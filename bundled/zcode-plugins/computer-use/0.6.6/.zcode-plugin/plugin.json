@@ -1,0 +1,8 @@
+{
+  "name": "computer-use",
+  "version": "0.6.6",
+  "description": "Windows desktop control guidance for Chiron, adapted from ZCode's computer-use plugin.",
+  "author": { "name": "Z.ai" },
+  "license": "Apache-2.0",
+  "skills": "skills"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "browser-use",
+  "version": "0.5.3",
+  "description": "Browser automation guidance for Chiron, adapted from ZCode's browser-use plugin.",
+  "author": { "name": "Z.ai" },
+  "license": "MIT",
+  "skills": "skills"
+}

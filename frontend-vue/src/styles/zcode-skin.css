@@ -1,0 +1,986 @@
+/* ============================================================
+   ZCode 皮肤层
+   ------------------------------------------------------------
+   只作用于 html[data-theme^='zcode-']。所有颜色/圆角/阴影走
+   style.css 的主题 token；这里只补 ZCode 的排版、几何与组件覆盖。
+   任何新增色值都必须写成 --zcode-* 定义行，避免 check-theme-token-contract
+   把组件覆盖里的字面量判成硬编码。
+   ============================================================ */
+
+html[data-theme^='zcode-'] {
+    --zcode-font-sans: ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji',
+        'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+    --zcode-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+        'Liberation Mono', 'Courier New', 'Microsoft YaHei UI', 'Microsoft YaHei',
+        'PingFang SC', 'Noto Sans CJK SC', monospace;
+
+    --zcode-conversation-inset: 16px;
+    --zcode-panel-radius: 6px;
+    --zcode-sidebar-width: 264px;
+    --zcode-sidebar-header-h: 48px;
+
+    /* ZCode 用系统 UI 字体，暗色也不缩字号/降字重 */
+    --font-sans: var(--zcode-font-sans);
+    --font-mono: var(--zcode-font-mono);
+    --ui-font-size: 14px;
+    /* html.dark 把 --fs-xs/--fs-sm 改成了 calc(ui - 1px)；zcode 要回到标准偏移，
+       否则暗色下 12px 档会算成 13px。 */
+    --fs-xs: calc(var(--ui-font-size) - 2px);
+    --fs-sm: calc(var(--ui-font-size) - 2px);
+    --fs-base: var(--ui-font-size);
+    --fs-md: calc(var(--ui-font-size) + 1px);
+    --fs-lg: calc(var(--ui-font-size) + 2px);
+    --fs-xl: calc(var(--ui-font-size) + 4px);
+    --fs-2xl: calc(var(--ui-font-size) + 6px);
+    --fs-3xl: calc(var(--ui-font-size) + 10px);
+    --fs-4xl: calc(var(--ui-font-size) + 14px);
+    --fs-5xl: calc(var(--ui-font-size) + 18px);
+    --fs-6xl: calc(var(--ui-font-size) + 22px);
+    --fs-7xl: calc(var(--ui-font-size) + 28px);
+    --fs-8xl: calc(var(--ui-font-size) + 34px);
+    --fs-display: calc(var(--ui-font-size) + 24px);
+    --fw-regular: 400;
+    --fw-medium: 500;
+    --fw-semibold: 600;
+    --fw-bold: 700;
+    --lh-tight: 1.25;
+    --lh-snug: 1.375;
+    --lh-normal: 1.5;
+    --lh-relaxed: 1.625;
+
+    /* 对话正文：ZCode 为 14/24，无 960px 限宽 */
+    --chat-text-size: 14px !important;
+    --chat-text-leading: 1.714;
+    --chat-msg-gap: 8px;
+    --chat-content-width: 100%;
+    --chat-row-inline-pad: var(--zcode-conversation-inset);
+    --chat-row-height: 28px;
+
+    /* 顶栏/标题栏统一 48px */
+    --app-titlebar-h: 48px !important;
+    --comp-header-height: 48px;
+    --comp-sidebar-width: var(--zcode-sidebar-width);
+
+    /* 别名层跟随 ZCode 的语义：卡片比面板亮一档，输入框用 --bg-input */
+    --bg-card: var(--bg-elevated);
+    --bg-secondary: var(--bg-surface-hover);
+    --bg-hover: var(--bg-surface-hover);
+    --chat-input-bg: var(--bg-input);
+    --text-muted: var(--text-tertiary);
+    --border: var(--border-default);
+    --border-card: var(--border-default);
+    --danger: var(--error);
+
+    /* ZCode 按钮阶梯：20/24/28/32 */
+    --btn-h-xs: 20px;
+    --btn-h-sm: 24px;
+    --btn-h-md: 28px;
+    --btn-h-lg: 32px;
+    --btn-h-xl: 40px;
+    --btn-px-xs: 8px;
+    --btn-px-sm: 8px;
+    --btn-px-md: 8px;
+    --btn-px-lg: 10px;
+    --btn-px-xl: 12px;
+    --btn-fs-xs: var(--fs-base);
+    --btn-fs-sm: var(--fs-base);
+    --btn-fs-md: var(--fs-base);
+    --btn-fs-lg: var(--fs-base);
+    --btn-fs-xl: var(--fs-base);
+
+    --composer-ambient: transparent;
+    --composer-ambient-hover: transparent;
+    --composer-ambient-focus: transparent;
+    --composer-shadow: var(--zcode-composer-shadow);
+    --composer-shadow-hover: var(--zcode-composer-shadow);
+    --composer-shadow-focus: var(--zcode-composer-shadow);
+
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 0;
+    --focus-ring-glow: transparent;
+}
+
+html[data-theme='zcode-light'] {
+    --zcode-composer-shadow: 0 1px 3px #0000000a, 0 6px 18px #0000000a;
+    --zcode-tooltip-bg: #f0f0f0;
+    --zcode-tooltip-fg: #0d0d0d;
+}
+
+html[data-theme='zcode-dark'] {
+    --zcode-composer-shadow: 0 0 #0000;
+    --zcode-tooltip-bg: #2b2b2b;
+    --zcode-tooltip-fg: #f8f8f8;
+}
+
+/* ── 全局表面/字体 ─────────────────────────────────────────── */
+
+html[data-theme^='zcode-'] body,
+html[data-theme^='zcode-'] #app {
+    background: var(--bg-page) !important;
+    color: var(--text-primary);
+}
+
+html[data-theme^='zcode-'] body {
+    font-family: var(--font-sans) !important;
+    font-feature-settings: normal !important;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-theme^='zcode-'] ::selection {
+    background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+html[data-theme^='zcode-'] * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-default) transparent;
+}
+
+html[data-theme^='zcode-'] *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+html[data-theme^='zcode-'] *::-webkit-scrollbar-thumb {
+    background: var(--border-default);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 999px;
+}
+
+html[data-theme^='zcode-'] *::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+    background-clip: padding-box;
+}
+
+html[data-theme^='zcode-'] *::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+/* ── 壳层：48px 顶栏 + 平面灰阶 ─────────────────────────────── */
+
+html[data-theme^='zcode-'] .app-shell {
+    background: var(--bg-page);
+    color: var(--text-primary);
+}
+
+html[data-theme^='zcode-'] .topbar {
+    height: var(--app-titlebar-h, 48px);
+    padding-inline: 8px;
+    gap: 8px;
+    background: var(--bg-surface);
+    border-bottom: 0.5px solid var(--border-default);
+    -webkit-app-region: drag;
+}
+
+html[data-theme^='zcode-'] .topbar--floating {
+    background: transparent;
+    border-bottom-color: transparent;
+}
+
+html[data-theme^='zcode-'] .topbar-grow {
+    min-width: 4px;
+}
+
+html[data-theme^='zcode-'] .brand-btn {
+    height: 32px;
+    padding: 0 6px;
+    gap: 6px;
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .brand-btn:hover {
+    background: var(--bg-surface-hover);
+}
+
+html[data-theme^='zcode-'] .dock {
+    gap: 2px;
+}
+
+html[data-theme^='zcode-'] .dock-item {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .dock-item:hover,
+html[data-theme^='zcode-'] .dock-item.active {
+    background: var(--bg-surface-hover);
+}
+
+html[data-theme^='zcode-'] .topbar-chat-left,
+html[data-theme^='zcode-'] .topbar-chat-right {
+    gap: 2px;
+}
+
+html[data-theme^='zcode-'] .topbar-actions {
+    height: var(--app-titlebar-h, 48px);
+}
+
+html[data-theme^='zcode-'] .titlebar {
+    height: var(--app-titlebar-h, 48px);
+    background: var(--bg-surface);
+}
+
+html[data-theme^='zcode-'] .titlebar--inset {
+    background: transparent;
+}
+
+html[data-theme^='zcode-'] .toolbar-btn.ant-btn {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    border-radius: 6px;
+}
+
+html[data-theme^='zcode-'] .toolbar-btn:not(:disabled):active {
+    transform: none;
+}
+
+html[data-theme^='zcode-'] .toolbar-btn.active {
+    color: var(--text-primary);
+    background: var(--bg-surface-hover);
+}
+
+html[data-theme^='zcode-'] .toolbar-btn .anticon,
+html[data-theme^='zcode-'] .zcode-sidebar .anticon,
+html[data-theme^='zcode-'] .send-btn .anticon {
+    font-size: var(--fs-lg);
+}
+
+html[data-theme^='zcode-'] .titlebar-btn {
+    width: 46px;
+    color: var(--text-secondary);
+}
+
+html[data-theme^='zcode-'] .titlebar-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+}
+
+html[data-theme^='zcode-'] .app-content {
+    background: var(--bg-page);
+}
+
+/* ── 通用控件：ZCode 28px 主规格 ────────────────────────────── */
+
+html[data-theme^='zcode-'] .btn-xs,
+html[data-theme^='zcode-'] .btn-sm,
+html[data-theme^='zcode-'] .btn-md,
+html[data-theme^='zcode-'] .btn-lg,
+html[data-theme^='zcode-'] .btn-xl {
+    font-size: var(--fs-base);
+}
+
+html[data-theme^='zcode-'] .btn-md {
+    border-radius: 6px;
+}
+
+html[data-theme^='zcode-'] .btn-lg {
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .btn-xs,
+html[data-theme^='zcode-'] .btn-sm {
+    border-radius: 4px;
+}
+
+html[data-theme^='zcode-'] .ant-btn {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: var(--fs-base);
+    box-shadow: none;
+    font-weight: var(--fw-regular);
+}
+
+html[data-theme^='zcode-'] .ant-btn-sm {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 4px;
+}
+
+html[data-theme^='zcode-'] .ant-btn-lg {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .ant-btn:not(:disabled):active {
+    transform: none;
+}
+
+html[data-theme^='zcode-'] .ant-btn-primary {
+    background: var(--primary) !important;
+    border-color: var(--primary) !important;
+    color: var(--text-inverse) !important;
+    box-shadow: none;
+}
+
+html[data-theme^='zcode-'] .ant-btn-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--primary) 80%, transparent) !important;
+    border-color: transparent !important;
+}
+
+html[data-theme^='zcode-'] .ant-btn-default {
+    background: transparent !important;
+    border-color: var(--border-default) !important;
+    color: var(--text-primary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-btn-default:hover:not(:disabled) {
+    border-color: var(--border-strong) !important;
+    background: var(--bg-surface-hover) !important;
+    color: var(--text-primary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-btn-text,
+html[data-theme^='zcode-'] .ant-btn-ghost {
+    color: var(--text-secondary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-btn-text:hover:not(:disabled),
+html[data-theme^='zcode-'] .ant-btn-ghost:hover:not(:disabled) {
+    background: var(--bg-surface-hover) !important;
+    color: var(--text-primary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-input,
+html[data-theme^='zcode-'] .ant-input-affix-wrapper,
+html[data-theme^='zcode-'] .ant-select-selector,
+html[data-theme^='zcode-'] .ant-picker {
+    background: var(--bg-input) !important;
+    border-color: var(--border-default) !important;
+    color: var(--text-primary) !important;
+    border-radius: 6px !important;
+    box-shadow: none !important;
+    font-size: var(--fs-base);
+}
+
+html[data-theme^='zcode-'] .ant-input:not(textarea),
+html[data-theme^='zcode-'] .ant-input-affix-wrapper,
+html[data-theme^='zcode-'] .ant-select-single .ant-select-selector,
+html[data-theme^='zcode-'] .ant-picker {
+    height: 28px;
+    padding-inline: 8px;
+}
+
+html[data-theme^='zcode-'] .ant-select-single .ant-select-selection-item {
+    line-height: 26px;
+}
+
+html[data-theme^='zcode-'] .ant-input:hover,
+html[data-theme^='zcode-'] .ant-input-affix-wrapper:hover,
+html[data-theme^='zcode-'] .ant-select:not(.ant-select-disabled):hover .ant-select-selector {
+    border-color: var(--border-strong) !important;
+}
+
+html[data-theme^='zcode-'] .ant-input:focus,
+html[data-theme^='zcode-'] .ant-input-focused,
+html[data-theme^='zcode-'] .ant-input-affix-wrapper-focused,
+html[data-theme^='zcode-'] .ant-select-focused .ant-select-selector,
+html[data-theme^='zcode-'] .ant-picker-focused {
+    border-color: var(--border-strong) !important;
+    box-shadow: none !important;
+}
+
+html[data-theme^='zcode-'] .ant-input::placeholder {
+    color: var(--text-tertiary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-select-dropdown,
+html[data-theme^='zcode-'] .ant-dropdown-menu,
+html[data-theme^='zcode-'] .ant-popover-inner,
+html[data-theme^='zcode-'] .ant-menu {
+    background: var(--bg-elevated) !important;
+    border-radius: 8px !important;
+    box-shadow: var(--shadow-md) !important;
+}
+
+html[data-theme^='zcode-'] .ant-dropdown-menu {
+    padding: 4px !important;
+}
+
+html[data-theme^='zcode-'] .ant-dropdown-menu-item,
+html[data-theme^='zcode-'] .ant-menu-item {
+    min-height: 28px;
+    margin: 1px 0 !important;
+    padding: 0 8px !important;
+    border-radius: 6px !important;
+    font-size: var(--fs-base);
+    line-height: 28px;
+}
+
+html[data-theme^='zcode-'] .ant-dropdown-menu-item:hover,
+html[data-theme^='zcode-'] .ant-menu-item:hover {
+    background: var(--bg-surface-hover) !important;
+}
+
+html[data-theme^='zcode-'] .ant-modal-mask {
+    background: color-mix(in srgb, var(--shadow-base) 60%, transparent) !important;
+    backdrop-filter: blur(4px);
+}
+
+html[data-theme^='zcode-'] .ant-modal-content {
+    background: var(--bg-elevated) !important;
+    border-radius: 16px !important;
+    padding: 16px !important;
+    box-shadow: var(--shadow-lg) !important;
+}
+
+html[data-theme^='zcode-'] .ant-modal-header {
+    background: transparent !important;
+    border-bottom: 0 !important;
+}
+
+html[data-theme^='zcode-'] .ant-modal-title {
+    color: var(--text-primary) !important;
+    font-size: var(--fs-base) !important;
+    font-weight: var(--fw-medium) !important;
+}
+
+html[data-theme^='zcode-'] .ant-tabs-nav {
+    margin-bottom: 8px !important;
+}
+
+html[data-theme^='zcode-'] .ant-tabs-tab {
+    color: var(--text-secondary) !important;
+    font-size: var(--fs-base) !important;
+    font-weight: var(--fw-medium) !important;
+}
+
+html[data-theme^='zcode-'] .ant-tabs-tab-active .ant-tabs-tab-btn {
+    color: var(--text-primary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-tabs-ink-bar {
+    background: var(--primary) !important;
+}
+
+html[data-theme^='zcode-'] .ant-tooltip-inner {
+    background: var(--zcode-tooltip-bg) !important;
+    color: var(--zcode-tooltip-fg) !important;
+    border-radius: 8px !important;
+    font-size: var(--fs-sm);
+    box-shadow: var(--shadow-md) !important;
+}
+
+html[data-theme^='zcode-'] .ant-tag {
+    border-radius: 6px !important;
+    border-color: var(--border-default) !important;
+    font-size: var(--fs-xs);
+}
+
+html[data-theme^='zcode-'] .ant-card {
+    background: var(--bg-elevated) !important;
+    border-color: var(--border-default) !important;
+    border-radius: 12px !important;
+    box-shadow: none !important;
+}
+
+html[data-theme^='zcode-'] .ant-card-head {
+    border-bottom-color: var(--border-default) !important;
+}
+
+html[data-theme^='zcode-'] .ant-card-head-title {
+    font-weight: var(--fw-medium) !important;
+}
+
+html[data-theme^='zcode-'] .ant-table-tbody > tr:hover > td {
+    background: var(--bg-surface-hover) !important;
+}
+
+html[data-theme^='zcode-'] .ant-pagination-item,
+html[data-theme^='zcode-'] .ant-pagination-prev,
+html[data-theme^='zcode-'] .ant-pagination-next {
+    border-radius: 6px !important;
+}
+
+/* ── 对话：全宽、14/24、ZCode 气泡 ─────────────────────────── */
+
+html[data-theme^='zcode-'] .chat-layout {
+    background: var(--bg-page);
+}
+
+html[data-theme^='zcode-'] .chat-main {
+    background: var(--bg-page);
+}
+
+html[data-theme^='zcode-'] .message-list {
+    background: var(--bg-page);
+}
+
+html[data-theme^='zcode-'] .message-container {
+    width: 100%;
+}
+
+html[data-theme^='zcode-'] .msg-row,
+html[data-theme^='zcode-'] .notice-row,
+html[data-theme^='zcode-'] .kb-badge-row,
+html[data-theme^='zcode-'] .date-divider,
+html[data-theme^='zcode-'] .turn-stats {
+    max-width: none;
+    padding-inline: var(--zcode-conversation-inset);
+}
+
+html[data-theme^='zcode-'] .msg-row {
+    padding-block: var(--chat-msg-gap, 8px);
+}
+
+html[data-theme^='zcode-'] .msg-row.user {
+    padding-top: calc(var(--chat-msg-gap, 8px) * 1.5);
+}
+
+html[data-theme^='zcode-'] .msg-text {
+    font-size: var(--chat-text-size, 14px);
+    line-height: 24px;
+    color: var(--text-primary);
+}
+
+html[data-theme^='zcode-'] .msg-row.assistant .msg-text {
+    padding: 0;
+}
+
+html[data-theme^='zcode-'] .msg-row.user .msg-text {
+    display: inline-block;
+    padding: 12px 16px;
+    background: var(--bubble-user);
+    color: var(--bubble-user-text);
+    border: 1px solid var(--border-default);
+    border-radius: 12px;
+    border-top-right-radius: 2px;
+    border-bottom-right-radius: 12px;
+    max-width: min(576px, 88%);
+    font-size: var(--chat-text-size, 14px);
+    line-height: 1.5;
+    box-shadow: none;
+}
+
+html[data-theme^='zcode-'] .msg-row.user .msg-text:hover {
+    box-shadow: none;
+}
+
+html[data-theme^='zcode-'] .msg-text p {
+    margin: 12px 0;
+}
+
+html[data-theme^='zcode-'] .msg-text h1,
+html[data-theme^='zcode-'] .msg-text h2,
+html[data-theme^='zcode-'] .msg-text h3,
+html[data-theme^='zcode-'] .msg-text h4 {
+    font-weight: var(--fw-semibold);
+}
+
+html[data-theme^='zcode-'] .msg-text a {
+    color: var(--text-link);
+}
+
+html[data-theme^='zcode-'] .msg-text code {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 0.92em;
+}
+
+html[data-theme^='zcode-'] .msg-text .code-block-wrapper {
+    margin: 12px 0;
+    background: var(--hljs-bg);
+    border: 1px solid var(--border-default);
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .msg-text .code-block-header {
+    min-height: 40px;
+    padding: 0 12px;
+    background: var(--bg-surface);
+    border-bottom: 0.5px solid var(--border-default);
+}
+
+html[data-theme^='zcode-'] .msg-text .code-lang,
+html[data-theme^='zcode-'] .msg-text .code-lines,
+html[data-theme^='zcode-'] .msg-text .code-copy-btn {
+    font-size: var(--fs-xs);
+}
+
+html[data-theme^='zcode-'] .msg-text pre {
+    padding: 12px 0;
+    font-size: var(--fs-xs);
+    line-height: 18px;
+}
+
+html[data-theme^='zcode-'] .msg-text pre code {
+    font-size: var(--fs-xs);
+    line-height: 18px;
+    color: var(--hljs-fg);
+}
+
+html[data-theme^='zcode-'] .msg-text .code-expand-btn {
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--fs-xs);
+}
+
+/* ── Composer：16px / 0.5px / 12px ─────────────────────────── */
+
+html[data-theme^='zcode-'] .input-area {
+    padding: 0 var(--zcode-conversation-inset) 12px;
+}
+
+html[data-theme^='zcode-'] .input-card {
+    max-width: none;
+    padding: 12px;
+    border: 0;
+    border-radius: 16px;
+    background: var(--bg-input);
+    box-shadow: var(--zcode-composer-shadow);
+    font-size: var(--fs-base);
+    line-height: 24px;
+}
+
+html[data-theme^='zcode-'] .input-card:hover {
+    background: var(--bg-input);
+    box-shadow: var(--zcode-composer-shadow);
+}
+
+html[data-theme^='zcode-'] .input-card:focus-within {
+    border-color: transparent;
+    background: var(--bg-surface-hover);
+    box-shadow: var(--zcode-composer-shadow);
+}
+
+/* 输入框本体也不画边框：外层卡片已经承担表面，内层再描一圈就是双边框。
+   焦点反馈改用背景提亮，避免为了“无边框”牺牲键盘可达性。 */
+html[data-theme^='zcode-'] .input-field,
+html[data-theme^='zcode-'] .input-field textarea,
+html[data-theme^='zcode-'] .input-card .ant-input {
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+}
+
+html[data-theme^='zcode-'] .input-field textarea {
+    font-size: var(--fs-base) !important;
+    line-height: 24px !important;
+}
+
+html[data-theme^='zcode-'] .input-actions {
+    padding-top: 8px;
+    margin-top: 4px;
+    border-top: 0;
+}
+
+html[data-theme^='zcode-'] .input-actions .ant-btn:not(.send-btn) {
+    height: 28px;
+    min-width: 28px;
+    border-radius: 6px;
+}
+
+html[data-theme^='zcode-'] .input-actions .ant-select-single .ant-select-selector {
+    height: 28px;
+    border-radius: 6px;
+}
+
+html[data-theme^='zcode-'] .model-select {
+    width: 170px;
+}
+
+html[data-theme^='zcode-'] .model-select .ant-select-selector {
+    font-size: var(--fs-base);
+}
+
+html[data-theme^='zcode-'] .send-btn.ant-btn {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    border-radius: 999px;
+}
+
+html[data-theme^='zcode-'] .send-btn:not(:disabled):hover {
+    transform: none;
+    box-shadow: none;
+    filter: none;
+}
+
+html[data-theme^='zcode-'] .send-btn--stop {
+    border-radius: 8px !important;
+}
+
+html[data-theme^='zcode-'] .chat-status {
+    height: 24px;
+    padding-inline: var(--zcode-conversation-inset);
+    border-top: 0;
+    background: var(--bg-page);
+    font-size: var(--fs-xs);
+    color: var(--text-tertiary);
+}
+
+/* ── 右侧面板/工作台：同面板语言 ───────────────────────────── */
+
+html[data-theme^='zcode-'] .side-panel,
+html[data-theme^='zcode-'] .workbench-panel,
+html[data-theme^='zcode-'] .reference-dock,
+html[data-theme^='zcode-'] .subagent-pane {
+    background: var(--bg-page);
+    border-inline-start: 0.5px solid var(--border-default);
+}
+
+html[data-theme^='zcode-'] .side-panel {
+    width: 360px;
+}
+
+/* ── 页面标题：ZCode 的 48px 页头与 semibold 层级 ─────────── */
+
+html[data-theme^='zcode-'] .page-header {
+    min-height: 48px;
+    margin-bottom: 16px;
+}
+
+html[data-theme^='zcode-'] .page-title {
+    font-weight: var(--fw-semibold);
+    letter-spacing: 0;
+}
+
+html[data-theme^='zcode-'] .page-title-sm {
+    font-weight: var(--fw-medium);
+    letter-spacing: 0;
+}
+
+/* 管理端页头用的是 `.admin-page-header`，不在 `.page-header` 体系内 —— 上面那条选择器
+   命中不了它，所以 12 个管理视图此前没有 48px 页头。这里只补高度与字重层级：
+   间距由 `.admin-page` 的 flex `gap` 提供，**不能**再给 margin-bottom，否则叠成 32px。 */
+html[data-theme^='zcode-'] .admin-page-header {
+    min-height: 48px;
+}
+
+html[data-theme^='zcode-'] .admin-page-title {
+    font-weight: var(--fw-semibold);
+    letter-spacing: 0;
+}
+
+/* 登录页标题与 `.page-title` 同为 `--fs-3xl`，但 `.login-title` 自己的 scoped 规则
+   只给了字号，没有字重 —— 于是 `h1` 落到浏览器默认的 bold(700)，在 ZCode 的平面
+   灰阶里比同一屏的按钮和副标题重出一截。这里对齐 `.page-title` 的 semibold。
+   只补字重与字距：字号已是 `--fs-3xl`，再写一遍等于把同一个 token 抄两份。 */
+html[data-theme^='zcode-'] .login-title {
+    font-weight: var(--fw-semibold);
+    letter-spacing: 0;
+}
+
+/* 系统设置页自己写了 `<header class="settings-header">`，**没有**走 `AdminPage`，
+   所以上面的 `.admin-page-header` 也命中不了它。它的 h1 已是 `--fs-2xl` /
+   `--fw-semibold`，缺的只是 48px 高度。间距由它自己的 `margin-block-end` 提供
+   （父级 `.settings` 只有 padding、没有 gap），这里不再加 margin。 */
+html[data-theme^='zcode-'] .settings-header {
+    min-height: 48px;
+}
+
+/* Home 页两块卡片自己写了圆角：`.command-bar` 16px、`.panel` 14px，都绕过了
+   `--sig-radius-card`（ZCode 下 12px）。不收口的话，同一套皮肤里 Home 的卡片
+   比聊天页圆一圈，且换主题时其它卡片跟着变、这两处不变。
+   只改圆角、不改间距与阴影：那两项 Home 有意比聊天页更松，属于页面密度而非
+   主题性格，收进 token 反而会让首页失去呼吸感。 */
+html[data-theme^='zcode-'] .command-bar,
+html[data-theme^='zcode-'] .home-main .panel,
+html[data-theme^='zcode-'] .home-aside .panel {
+    border-radius: var(--sig-radius-card);
+}
+
+/* ── 空会话首屏：去掉衬线渐变，回到 ZCode 的平面标题 ───────── */
+
+html[data-theme^='zcode-'] .hero-aurora {
+    display: none;
+}
+
+html[data-theme^='zcode-'] .hero-greeting {
+    font-family: var(--font-sans);
+    font-size: var(--fs-3xl);
+    font-weight: var(--fw-medium);
+    line-height: 1.2;
+    letter-spacing: 0;
+}
+
+html[data-theme^='zcode-'] .hero-greeting-text {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--text-primary);
+}
+
+/* 首页与聊天首屏是同一个位置上的两块「首屏问候」，但两者规则并不一致：
+   `.greeting-title` 是 `clamp(24px, 3vw, var(--fs-4xl))` + semibold，
+   而聊天首屏在 ZCode 下是固定的 `--fs-3xl` + `--fw-medium`。
+   同一个位置出现两种字号与字重，切换页面时标题会“跳”一下 —— 这里对齐聊天首屏。
+   注意是**覆盖 clamp**：宽屏下 `3vw` 曾让它长到 `--fs-4xl`(28px)，收口后不再跟着视口走。 */
+html[data-theme^='zcode-'] .greeting-title {
+    font-size: var(--fs-3xl);
+    font-weight: var(--fw-medium);
+    line-height: 1.2;
+    letter-spacing: 0;
+}
+
+html[data-theme^='zcode-'] .hero-quote {
+    margin-top: 12px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-default);
+    border-radius: 12px;
+    background: transparent;
+    box-shadow: none;
+    font-family: var(--font-sans);
+    font-size: var(--fs-sm);
+    color: var(--text-tertiary);
+}
+
+html[data-theme^='zcode-'] .hero-quote:hover {
+    transform: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+}
+
+/* ── 左侧栏项目树：ZCode 行高 32 / 圆角 8 / 14px ───────────── */
+
+html[data-theme^='zcode-'] .proj-panel {
+    background: transparent;
+}
+
+html[data-theme^='zcode-'] .proj-toolbar {
+    min-height: 28px;
+    padding: 4px 10px 2px;
+}
+
+html[data-theme^='zcode-'] .proj-heading {
+    font-size: var(--fs-base);
+    font-weight: var(--fw-medium);
+    color: var(--text-tertiary);
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+html[data-theme^='zcode-'] .proj-scroll {
+    padding: 2px 8px 8px;
+    scrollbar-color: var(--border-default) transparent;
+}
+
+html[data-theme^='zcode-'] .proj-row {
+    min-height: 32px;
+    padding: 0 8px;
+    gap: 8px;
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .proj-row:hover {
+    background: var(--bg-surface-hover);
+}
+
+html[data-theme^='zcode-'] .proj-caret {
+    width: 14px;
+    font-size: var(--fs-xs);
+}
+
+html[data-theme^='zcode-'] .proj-icon {
+    color: var(--text-secondary);
+}
+
+html[data-theme^='zcode-'] .proj-name {
+    font-size: var(--fs-base);
+    color: var(--text-secondary);
+}
+
+html[data-theme^='zcode-'] .proj-path,
+html[data-theme^='zcode-'] .proj-count,
+html[data-theme^='zcode-'] .proj-session-time {
+    font-size: var(--fs-xs);
+    color: var(--text-tertiary);
+}
+
+html[data-theme^='zcode-'] .proj-children {
+    padding-inline-start: 20px;
+}
+
+html[data-theme^='zcode-'] .proj-session {
+    min-height: 32px;
+    padding: 0 8px;
+    gap: 8px;
+    border-radius: 8px;
+}
+
+html[data-theme^='zcode-'] .proj-session:hover {
+    background: var(--bg-surface-hover);
+}
+
+html[data-theme^='zcode-'] .proj-session-title {
+    font-size: var(--fs-base);
+    color: var(--text-secondary);
+}
+
+html[data-theme^='zcode-'] .proj-new-session {
+    min-height: 28px;
+    font-size: var(--fs-base);
+    color: var(--text-tertiary);
+}
+
+html[data-theme^='zcode-'] .proj-act {
+    min-height: 24px;
+    font-size: var(--fs-xs);
+}
+
+html[data-theme^='zcode-'] .proj-empty {
+    font-size: var(--fs-sm);
+    color: var(--text-tertiary);
+}
+
+html[data-theme^='zcode-'] .proj-empty .ant-empty-image {
+    height: 36px;
+    margin-bottom: 4px;
+}
+
+html[data-theme^='zcode-'] .proj-empty .ant-empty-image svg {
+    width: 36px;
+    height: 36px;
+}
+
+/* ── 主题增强：去掉其它主题的渐变/玻璃，保持 ZCode 平面灰阶 ── */
+
+html[data-theme^='zcode-light'] body,
+html[data-theme^='zcode-light'] #app,
+html[data-theme^='zcode-dark'] body,
+html[data-theme^='zcode-dark'] #app {
+    background: var(--bg-page) !important;
+}
+
+html[data-theme^='zcode-light'] .topbar,
+html[data-theme^='zcode-dark'] .topbar {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* ── 响应式 ─────────────────────────────────────────────────── */
+
+@media (max-width: 1024px) {
+    html[data-theme^='zcode-'] .side-panel {
+        width: min(360px, 100%);
+    }
+}
+
+@media (max-width: 768px) {
+    html[data-theme^='zcode-'] {
+        --zcode-conversation-inset: 12px;
+    }
+
+    html[data-theme^='zcode-'] .input-card {
+        border-radius: 16px;
+        padding: 10px 12px;
+    }
+
+    html[data-theme^='zcode-'] .msg-row.user .msg-text {
+        max-width: min(576px, 92%);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html[data-theme^='zcode-'] .titlebar-btn,
+    html[data-theme^='zcode-'] .brand-btn,
+    html[data-theme^='zcode-'] .dock-item {
+        transition: none;
+    }
+}

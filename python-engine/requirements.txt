@@ -1,0 +1,78 @@
+# Python AI
+fastapi==0.165.0
+uvicorn==0.55.0
+# LLM Provider SDK
+anthropic==2.8.0
+openai==3.60.0
+# pymilvus 只服务记忆层的可选向量后端（MEMORY_VECTOR_BACKEND=milvus，默认 pg）。
+# 知识库已改用 PageIndex，不再需要向量库。
+pymilvus==3.0.3
+# 知识库检索引擎（PageIndex）：自托管 local 与 Cloud 共用同一 SDK。
+# ⚠ **暂未启用**：pageindex 0.4.3 → litellm 要求 openai<3.0.0，与本文件固定的
+#   openai==3.60.0 直接冲突（pip 解析 ResolutionImpossible，镜像构建会失败）。
+#   解冲突方案待定，见变更单：
+#     A) 把 openai 降到 2.54.0 —— 已验证整套依赖可解析（litellm 1.106.0 / pageindex 0.4.3
+#        与其它固定版本共存）；引擎只用 AsyncOpenAI 的基础面，responses 走自研 HTTP。
+#     B) 把 PageIndex 隔离到独立进程/容器（主依赖不动，代价是 sidecar + IPC）。
+#   定案前**不要**打开这一行。
+#pageindex==0.4.3
+# Redis
+redis==8.2.0
+# gRPC
+grpcio==1.85.4
+protobuf==7.36.2
+# PostgreSQL
+asyncpg==0.32.0
+python-multipart==0.0.34
+# 用户级 Cloud key 的加解密（app/knowledge/crypto.py，算法与 Go internal/settings 同构）
+cryptography==50.0.2
+pypdf==7.2.0
+python-docx==1.2.0
+# 浏览器工具（app/tools/browser.py）：Playwright。优先用 Playwright Chromium；
+# 未下载时自动回退系统 Chrome/Edge。也可用 CHIRON_BROWSER_EXECUTABLE 指定浏览器，
+# 或 CHIRON_BROWSER_CDP_URL 连接现有 CDP 端点。
+playwright==1.65.3
+# 桌面控制工具（app/tools/computer.py）：Windows UIAutomation；非 Windows 不安装。
+uiautomation==2.0.29; sys_platform == "win32"
+# HTTP / HTML —— app/gateway/router.py 顶层 import aiohttp、app/tools/web.py 顶层 import bs4，
+# 两者都不曾被任何已声明依赖传递带入（此前 CI 只装本文件，Mypy 与 Pytest 首次运行都会红）。
+# httpx **必须显式声明**（旧注释说"openai 会带入"，已失效）：
+# 本文件固定的 openai==3.60.0 改依赖 `httpx2`（pydantic 维护的 fork，import 名 `httpx2`），
+# anthropic / pydantic-ai 同样只带 httpx2，于是 `import httpx` 在干净 venv 里拿不到模块 ——
+# 而引擎有 17 个模块顶层 `import httpx`（app/http_client.py、app/tools/web.py…），
+# 整包导入直接失败。真机事故表现：首启装完 124 个包，界面却报"缺少模块 httpx"，
+# 本地模式完全打不开。不要删这一行来"减少依赖"。
+httpx==0.29.0
+aiohttp==3.14.5
+beautifulsoup4==4.15.0
+# 图片元数据（EXIF）—— app/media/analyzer.py 的 extract_metadata 用
+Pillow==13.0.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-dotenv==1.2.4
+PyJWT==2.15.1
+structlog==26.1.0
+# 可观测性（app/observability/metrics.py 顶层 import）
+prometheus-client==0.26.0
+psutil==7.2.2
+# OpenTelemetry：api/sdk/exporter 与 instrumentation 必须**同系配套**（1.44 系配 0.65b0）。
+# 这组版本由 pip 在全量放开约束时解出，是当前依赖树唯一自洽的组合 —— 单独升级其中任意一个
+# 都会与其它项冲突（例如 sdk 升到 1.45 就与 exporter 的 ~=1.44 以及 instrumentation 的
+# ~=1.44 同时对不上）。
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-grpc==1.45.2
+opentelemetry-instrumentation-fastapi==0.66b2
+opentelemetry-instrumentation-redis==0.66b2
+opentelemetry-instrumentation-httpx==0.66b2
+# Agent Tools & Workflow
+pydantic-ai==2.77.0
+# 本地语音转写（app/api/audio.py，对话页语音输入）。
+# 为什么必须在**这份清单**里：桌面端引擎 venv 的唯一依赖来源就是它
+#（frontend-vue/electron/runtime-install.cjs 直接 `uv pip install -r requirements.txt`），
+# 写进 pyproject 的 extra 在打包态不会被安装，表现是"代码在、端点 503、语音永远不可用"。
+# 版本固定在 1.2.x：1.2 起 ctranslate2 的 wheels 覆盖 win32-x64 的 cp312，
+# 与随包的 CPython 3.12 运行期一致；升到别的大版本前先确认该 wheel 仍然存在。
+# 它会带入 ctranslate2 / onnxruntime / tokenizers / huggingface-hub（约 100–200 MB），
+# 这是"完全离线转写"的固有代价 —— 模型文件本身在首次使用时才下载。
+faster-whisper==1.2.1

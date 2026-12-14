@@ -1,0 +1,7 @@
+# pageindex-service 的开发/测试依赖（生产镜像只装 requirements.txt）
+pytest==8.4.2
+pytest-asyncio==1.5.0
+httpx==0.28.1
+# CI 的 pageindex job 直接跑 `ruff check .`；此前漏在这里声明 ⇒ runner 上
+# `ruff: command not found`（exit 127），lint 门禁等于不存在。
+ruff>=0.11.0

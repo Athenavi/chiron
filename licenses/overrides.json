@@ -1,0 +1,9 @@
+{
+  "go": {
+    "github.com/kr/pretty": "MIT"
+  },
+  "python": {
+    "playwright": "Apache-2.0",
+    "uiautomation": "Apache-2.0"
+  }
+}

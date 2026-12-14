@@ -1,0 +1,300 @@
+# Chiron Desktop 打包配置（electron-builder）
+#
+# 形态：**自带本地服务栈**的桌面应用。安装包同时携带
+#   - `dist/` + `electron/`（前端与主进程，进 asar）；
+#   - `chiron.exe`（Go 网关，本地模式的唯一业务入口）；
+#   - `desktop-local/`（引导器 + `bin/` 下的 PG/Redis 二进制）；
+#   - `python-engine/`（聊天/知识库/记忆/图谱的实现方）；
+#   - `python-runtime/` + `uv/`（裸 CPython 与建 venv 的工具）。
+# 首启不下载任何东西，只在本机建 venv 装依赖。
+# 版本号采用 V0.1.261025.01 的语义：0.1 起步 → 261025 日期 → 01 当日序号。
+#
+# 发行策略：**只发布 Windows x64 安装包** + latest.yml 更新清单。
+#   - Linux/macOS 不再构建：本地模式的身份与数据隔离绑定 Windows
+#     （OS 账户映射 + icacls 收权 + Windows Hello），其它平台上这套前提不成立；
+#   - 不生成双架构合并安装包（electron-builder 的 universal installer，体积≈两倍）；
+#   - 不生成 .blockmap（差分更新文件），自动更新仍可用，只是每次全量下载。
+appId: com.chiron.agent
+productName: Chiron
+copyright: Copyright © 2026 Chiron
+
+directories:
+  output: release
+  buildResources: electron/resources
+
+# 只收运行期真正需要的东西
+#
+# **排除 node_modules**：前端运行时依赖（vue / echarts / mermaid / three …）已经由
+# Vite 打进 dist/，package.json 的 dependencies 只是构建期输入。把它们再整包塞进
+# asar 会让产物膨胀到 800MB+（实测 863MB app.asar / 1.3GB win-unpacked）。
+#
+# 代价：`electron-updater` 也被排除，且**未签名构建本来就不能自动更新**。
+# main.cjs 的 setupAutoUpdater 已有 try/catch，require 失败只记一条 warn 并跳过，
+# 不影响启动。签名接入后再按发布白名单加回。
+files:
+  - electron/**/*
+  - dist/**/*
+  - package.json
+  - "!node_modules/**"
+
+# 安装包产物体积不因此膨胀
+asar: true
+
+# 本地模式的可选组件（core / pageindex / langextract）放到 resources/components/，
+# 由主进程按需拉起（见 docs/desktop-local/contracts.md）。
+#
+# 用 `from: .` + glob 过滤而不是 `from: components`：组件目录平时并不存在
+# （二进制由 W4 的 components.cjs 在应用内下载，不进仓库）。两种写法今天都出得来
+# （app-builder-lib `out/fileMatcher.js::copyFiles()` 对 `from` 不存在只 warn 不抛），
+# 但 glob 过滤的语义更直白：匹配不到就是「不带组件」，将来目录出现则自动落到
+# resources/components/，构建配置永远不用因为缺目录而改。
+# **注意这条只对 components 成立** —— 缺了它功能只是少一块可选能力。
+# 网关那种"缺了就没业务入口"的资产不能用同样的取舍，见下面 extraResources 的第一条。
+extraResources:
+  # 前端产物**额外**放一份到 resources/web：Go 网关要托管它（CHIRON_WEB_ROOT），
+  # 分享链接（/share/<token>）才有一个别人也能打开的宿主。
+  #
+  # 为什么不直接给 asar 里的 dist：asar 是归档，只有 Node 的 fs 能透明读；
+  # 网关是独立的 Go 进程，普通文件 API 打不开归档内路径 —— 表现为"托管成功但永远 404"。
+  # 壳层按 `path.join(process.resourcesPath, 'web')` 定位（main.cjs 的 resolveWebRoot），
+  # 两侧路径必须一致。体积代价是 dist 多存一份（dist 已在 files 里进 asar，主窗口仍
+  # loadFile 读它）；这是"链接可分享"的必要成本。
+  - from: dist
+    to: web
+    filter:
+      - "**/*"
+  # Go 网关：本地模式的**唯一业务入口**。
+  #
+  # 放 resources/ 而不是 asar：它是原生可执行文件，asar 里无法直接执行
+  # （asar 是归档格式，只有 Node 的 fs 能透明读取，OS 无法 exec 归档内的文件）。
+  # 主进程按 `path.join(process.resourcesPath, 'chiron.exe')` 定位（见 main.cjs
+  # 的 resolveGatewayExe），两侧路径必须一致：这条 `to: .` 就是把产物摆到 resources 根。
+  #
+  # **产物目录 `assets/gateway/` 由 `scripts/build-gateway.mjs` 建**（`pnpm build:gateway`，
+  # 已串进 `desktop:pack` / `desktop:dist` 与 CI 的打包前置步骤）。
+  # 这里**不再**从仓库根 glob：根下那份 `chiron(.exe)` 是 `run.py` 的开发态产物，
+  # 拿它当打包输入有两个坑 —— 出包会覆盖正在用的开发二进制；更糟的是**陈旧**，
+  # 跳过构建时上个提交建的产物照样被 glob 命中，于是装包里的是"能跑但与前端不同源"的网关。
+  # glob 匹配不到只 warn 不报错（app-builder-lib `out/fileMatcher.js`），静默降级就是这么来的。
+  - from: assets/gateway
+    to: .
+    filter:
+      - "chiron.exe"
+      - "chiron"
+  - from: .
+    to: .
+    filter:
+      - "components/**/*"
+      - "!components/**/.gitkeep"
+  # 内置 ZCode 插件包（只读 vendor 副本）。引擎按 CHIRON_ZCODE_PLUGINS_PATH 读取；
+  # 打包态该变量由 local-stack.cjs 指向 resources/zcode-plugins。
+  # 许可证门禁在引擎侧：blocked 的包即使在这里也不会加载。
+  - from: ../bundled/zcode-plugins
+    to: zcode-plugins
+    filter:
+      - "**/*"
+      - "!README.md"
+  # 受管 CPython 解释器：引导器与 python-engine 共用这一份。
+  #
+  # 由 `desktop-local/scripts/prepare_python.py` 在打包前就位
+  # （`assets/python-runtime/<platform>/`，当前约 66MB）。
+  # 放 resources 而不是 asar：它是原生可执行文件，asar 内的文件无法被 OS 执行。
+  # 主进程按 `path.join(process.resourcesPath, 'python-runtime', '<plat>', ...)` 定位。
+  - from: assets/python-runtime
+    to: python-runtime
+    filter:
+      - "**/*"
+  # uv：仅用于**在该随包解释器之上建 venv 并装依赖**，不再用来下载解释器。
+  # 由 `desktop-local/scripts/prepare_uv.py` 就位（`assets/uv/<platform>/uv.exe`）。
+  - from: assets/uv
+    to: uv
+    filter:
+      - "**/*"
+  # Playwright Chromium：安装包内置的浏览器运行时（`prepare:browsers` 就位）。
+  # 运行时由 local-stack 注入 PLAYWRIGHT_BROWSERS_PATH；系统 Chrome/Edge 仍是回退。
+  - from: assets/playwright-browsers
+    to: playwright-browsers
+    filter:
+      - "**/*"
+  # Xerj 只读检索节点（`prepare:xerj` 就位）。缺失时构建脚本直接失败，
+  # 避免发布一个“插件页写着内置、实际没有二进制”的包。
+  - from: assets/xerj
+    to: xerj
+    filter:
+      - "**/*"
+  # Xerj 端口配置：必须与引擎 `xerj_mcp_url` 的 9200 一致，且避开 8080/8081。
+  - from: ../xerj.toml
+    to: xerj.toml
+  # 本地 core 源码（不放进 asar：Python 子进程需要真实文件路径）。
+  # `desktop-local/app/config.py` 的 REPO_ROOT = resources/，所以 migrations/
+  # 必须放在 resources/migrations，否则启动时找不到迁移目录。
+  #
+  # **同时携带 `bin/` 下的 PG 与 Redis 二进制**：它们在 `desktop-local/bin/`，
+  # 是 `**/*` 的一部分，因此随这条规则一起进包。这两个目录由
+  # `scripts/prepare_pg.py` 与 `scripts/prepare_redis.py` 在打包前就位，
+  # 仓库里不存在（`.gitignore` 忽略 `desktop-local/bin/`），所以打包机上必须先跑它们。
+  - from: ../desktop-local
+    to: desktop-local
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/.pytest_cache/**"
+      - "!**/*.egg-info/**"
+      - "!**/.venv/**"
+      # 不写 `!**/bin/**`：`bin/` 下的 PG 与 Redis 二进制是**刻意随包**的，
+      # 由 `**/*` 一并收进来。将来扩充排除规则时，别把它排掉。
+  - from: ../migrations
+    to: migrations
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+  # python-engine：聊天、知识库、记忆、图谱、能力发现的**唯一实现方**。
+  #
+  # 网关有一批路由要转给它，其中 memory/graphs/chat/capabilities 是 100% 依赖 ——
+  # 不带它，用户点这些入口只会拿到 `python engine not available`，
+  # 这正是"本地模式几乎不可用"的成因。
+  #
+  # 同样放 resources/ 而非 asar：它是 Python 源码目录，由子进程以
+  # `python -m app.main` 在真实路径下运行，asar 内的路径子进程读不到。
+  # 不带 tests/ evals/ examples/ docs：那些是开发期资产，进包只是白占体积。
+  - from: ../python-engine
+    to: python-engine
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/.pytest_cache/**"
+      - "!**/*.egg-info/**"
+      - "!**/.venv/**"
+      - "!tests/**"
+      - "!evals/**"
+      - "!examples/**"
+      - "!logs/**"
+      - "!out/**"
+      - "!data/**"
+  - from: ../alembic.ini
+    to: alembic.ini
+  # pageindex-service：知识库的**索引与检索实现方**。
+  #
+  # 与 python-engine 并列而不是放进 resources/components/：它是随包源码（不是
+  # 应用内下载的二进制组件），且有自己的 requirements.txt —— 解释器由
+  # `runtime-install.cjs` 的 `pageindex` 目标单独建 venv（与引擎的 openai 版本冲突，
+  # 不能合并）。
+  #
+  # 缺了它的表现是：知识库能建库、能上传，建索引永远停在 indexing ——
+  # `startLocalStack` 把知识库服务当可选组件，起不来不会阻断本地栈，
+  # 所以这类缺失不会在启动时报错，只会在这里悄悄丢能力。
+  - from: ../pageindex-service
+    to: pageindex-service
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/.pytest_cache/**"
+      - "!**/*.egg-info/**"
+      - "!**/.venv/**"
+      - "!tests/**"
+      - "!Dockerfile"
+  # **安装包携带一份 CPython 与 uv**（都不是运行时依赖的替代品，而是必需品）：
+  #   - `resources/python-runtime/<platform>/cpython-*/`：受管解释器，由
+  #     `desktop-local/scripts/prepare_python.py` 在打包前就位（约 66MB）；
+  #   - `resources/uv/<platform>/uv.exe`：只用来在解释器之上建 venv 并装依赖
+  #     （`prepare_uv.py`），**不再**用来下载解释器。
+  # 首启只做"建 venv + 按 pyproject.toml 装依赖"，两步都不碰 CPython 下载，
+  # 因此即使 github.com 不可达也能装起来；依赖装到 userData/local/runtime/venv。
+  # 体积换的是确定性：不会因为构建机/用户机 Python 版本不符而失效。
+  # CI 另有一步按安装包内真实路径复核运行时资产确实在包里。
+
+
+# Chromium 通过 file:// / Worker 直接读取 wasm 与 viewer 资源；
+# asar 内路径在这些加载器下不稳定，显式解包（不影响 asar 主体）。
+asarUnpack:
+  - dist/assets/*.wasm
+  - dist/vendor/**
+
+# 关掉不需要的高风险开关。asar 完整性校验保持关闭：当前产物未签名，
+# 开启 enableEmbeddedAsarIntegrityValidation 会导致启动失败，签名接入后再开。
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: ${productName}-${version}-win-${arch}.${ext}
+
+  # 代码签名 —— **默认不启用，但没有证书也必须能出包**。
+  #
+  # 不签名的代价不是"少一道保险"，而是**装不上**：未签名的 NSIS 安装包在 Windows 上
+  # 触发 SmartScreen 红屏（"Windows 已保护你的电脑"），企业环境直接按策略拒装 ——
+  # 而 Chiron 的定位正是"可私有化部署"。见 `docs/release-signing.md`。
+  #
+  # 三个容易写错、写错就不报错只在运行时才暴露的点：
+  #
+  # 1) **证书字段在 `signtoolOptions` 下面，不是 `win` 的顶层**。
+  #    electron-builder 26 起 `win.certificateFile` / `win.certificateSubjectName` /
+  #    `win.signingHashAlgorithms` 都已移除。`WindowsConfiguration` 是
+  #    `additionalProperties: false`（app-builder-lib `scheme.json`），写在顶层会被
+  #    schema 校验直接拒绝 —— 报错信息是 "should NOT have additional properties"，
+  #    不含"要不要放 signtoolOptions"的提示。
+  #
+  # 2) **不要在这里写 `${env.WIN_CSC_LINK}` 之类的宏**。
+  #    `expandMacro` 对未定义的环境变量**抛异常而不是返回空**
+  #    （app-builder-lib `out/util/macroExpander.js`，ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED），
+  #    于是"没有证书"从"跳过签名"变成"构建硬失败"。证书只能通过环境变量传，
+  #    不能通过 yml 宏传。
+  #
+  # 3) **签名必须由 electron-builder 自己完成，不要事后重签 exe**。
+  #    `latest.yml` 里的 sha512 是 electron-builder 在**签完之后**算的；事后重签
+  #    安装包会让哈希对不上，自动更新在用户机器上报校验失败。离线补签要用
+  #    `scripts/sign-windows.ps1`，且补签后必须重新生成 `latest.yml`（脚本会提醒）。
+  signtoolOptions:
+    # 显式单签 SHA-256。默认值是 `["sha1", "sha256"]` 双签 —— SHA-1 那一段
+    # 自 2023 年 CA/B 基线与 Windows 11 22H2 起已无验证价值，双签只是把
+    # 安装包的签名块撑大一倍、签名耗时翻倍。
+    signingHashAlgorithms:
+      - sha256
+    # 时间戳服务器（RFC 3161）。**不可省略**：没有时间戳的签名会在证书过期后失效，
+    # 用户的自动更新随即报签名无效。换成内网 TSA 时改这里。
+    # 若构建机无法访问外网：签名会失败（不是静默跳过）—— 此时要么放通该域名，
+    # 要么把 ELECTRON_BUILDER_OFFLINE 设为 true（代价是签名永久无时间戳，不建议发版用）。
+    rfc3161TimeStampServer: http://timestamp.digicert.com
+    # 以下两项**保持注释**：一旦填了就要求证书真实存在，缺证书会硬失败。
+    # 常规路径是走环境变量（见下），所以这里通常什么都不用填。
+    #
+    # 方案 A（推荐，CI 用）：证书走环境变量，本文件不动 ——
+    #     WIN_CSC_LINK          .pfx 的 base64，或一个可读的文件路径（file: 前缀也行）
+    #     WIN_CSC_KEY_PASSWORD  该 .pfx 的密码
+    #   `scripts/sign-windows.ps1` 与 electron-builder 读的是同一组变量，语义一致。
+    #
+    # 方案 B（本地离线出包用）：把 .pfx 摆在本机，只打开 certificateFile 这一行；
+    # 密码仍由 WIN_CSC_KEY_PASSWORD 环境变量提供，**不要写进本文件**（也不要写成宏，
+    # 缘由同上面第 2 点）——
+    # certificateFile: C:\certs\chiron-codesign.pfx
+    #
+    # 方案 C（EV 证书装在本机证书存储里，需要 Windows + 令牌）：只写 subject，
+    # 密码与私钥都由 CSP/令牌托管，yml 里没有秘密 ——
+    # certificateSubjectName: Chiron Technologies Co., Ltd.
+    #
+    # `forceCodeSigning` 默认 false（缺证书 = 跳过签名，构建继续）。正式对外发行时
+    # 可以临时设成 true 把它变成 fail-closed 门禁：宁可出不了包，也不要发出一份
+    # 用户装不上的安装包。**但不要默认打开** —— 那样本地与 PR 构建全红。
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  # 不生成 .blockmap：发行包只留安装包与 latest.yml
+  differentialPackage: false
+  # 即使将来重新加入多架构，也不生成体积翻倍的合并安装包（Chiron-*-win.exe）
+  buildUniversalInstaller: false
+
+# 自动更新：electron-updater 从 GitHub Releases 读取 latest*.yml。
+# CI 仍用 --publish never 构建，由 release job 统一上传资产。
+publish:
+  provider: github
+  owner: JulyZ0
+  repo: chiron-desktop

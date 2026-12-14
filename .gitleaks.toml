@@ -1,0 +1,20 @@
+# gitleaks 配置：只对**测试固定值**做路径级白名单。
+#
+# CI / 集成测试需要可预测的 JWT、DB 密码与 API key 形态；它们只存在于临时容器或
+# 测试进程里（见 docker-compose.integration.yml 的注释），不是真实部署凭据。
+# 这里按文件白名单而不是按值白名单：一旦有人在生产代码里复用这些值，路径规则不会
+# 放行；同时也避免把固定值本身写进配置形成第二份副本。
+title = "Chiron"
+
+[allowlist]
+description = "Integration/CI fixtures and redaction test vectors"
+paths = [
+  '''(^|/)docker-compose\.integration\.yml$''',
+  '''(^|/)\.github/workflows/.*\.ya?ml$''',
+  '''(^|/)python-engine/tests/.*''',
+  '''(^|/)python-engine/evals/.*''',
+  '''(^|/)internal/.*_test\.go$''',
+  '''(^|/)frontend-vue/electron/__tests__/.*''',
+  '''(^|/)frontend-vue/src/.*__tests__/.*''',
+  '''(^|/)scripts/integration/.*''',
+]

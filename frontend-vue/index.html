@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <!-- 字体由 @fontsource-variable/geist 本地打包，无需预连接外部字体源 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover" />
+    <meta name="theme-color" content="#151517" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Chiron AI Agent 工作平台</title>
+    <script>
+      /* 首帧主题：在 CSS/JS 加载前把 data-theme 落到 <html>，避免 zcode-dark 首帧闪白。
+         键与 stores/theme.ts 保持一致；新增主题时两边同时改。 */
+      (function () {
+        try {
+          var ids = ['notion', 'paper', 'terminal', 'aurora', 'zcode']
+          var stored = localStorage.getItem('chiron-theme') || 'zcode'
+          var theme = ids.indexOf(stored) >= 0 ? stored : 'zcode'
+          var pref = localStorage.getItem('chiron-theme-pref') || 'dark'
+          var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+          var mode = pref === 'light' || pref === 'dark' ? pref : systemDark ? 'dark' : 'light'
+          var bg = {
+            'notion-light': '#ffffff', 'notion-dark': '#0f172a',
+            'paper-light': '#fcfcfb', 'paper-dark': '#151515',
+            'terminal-light': '#f1f3f2', 'terminal-dark': '#060a09',
+            'aurora-light': '#f7f8ff', 'aurora-dark': '#0b0a14',
+            'zcode-light': '#f8f8f8', 'zcode-dark': '#161616'
+          }[theme + '-' + mode]
+          var root = document.documentElement
+          root.setAttribute('data-theme', theme + '-' + mode)
+          root.classList.toggle('dark', mode === 'dark')
+          root.style.colorScheme = mode
+          if (bg) root.style.setProperty('--boot-bg', bg)
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta && bg) meta.setAttribute('content', bg)
+        } catch (e) {}
+      })()
+    </script>
+    <style>
+      /* 启动加载动画 - 减少白屏时间 */
+      #app:empty::before {
+        content: '';
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: 40px;
+        height: 40px;
+        border: 3px solid var(--loading-bg, #1a1a1a);
+        border-top-color: var(--loading-color, #00ccaa);
+        border-radius: 50%;
+        animation: app-loading 0.8s linear infinite;
+      }
+      @keyframes app-loading {
+        to { transform: translate(-50%, -50%) rotate(360deg); }
+      }
+      /* 确保加载期间有背景色：首帧脚本会写入 --boot-bg */
+      body {
+        background: var(--boot-bg, #fafafa);
+        margin: 0;
+        padding: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

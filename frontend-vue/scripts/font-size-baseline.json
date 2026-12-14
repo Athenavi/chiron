@@ -1,0 +1,5 @@
+{
+  "src/components/common/ErrorBoundary.vue": 1,
+  "src/views/MediaView.vue": 1,
+  "src/views/NotFoundView.vue": 1
+}

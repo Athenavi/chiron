@@ -1,0 +1,16 @@
+# License texts and overrides
+
+`licenses/*.txt` 是 `THIRD_PARTY_NOTICES.md` 引用的标准许可证全文（SPDX 文本）。
+
+`licenses/overrides.json` 只登记**已人工核对上游 LICENSE** 的依赖，用于补充
+`scripts/check_licenses.py` 在缺少本地 evidence（`tmp/go-licenses.txt` /
+`tmp/python-licenses.json`）时的判定：
+
+| 条目 | 许可证 | 依据 |
+|---|---|---|
+| `github.com/kr/pretty` | MIT | go.mod 间接依赖；上游 `LICENSE` 为 MIT，但 `go-licenses` 未把它列为可链接包 |
+| `playwright` | Apache-2.0 | PyPI metadata / 上游 LICENSE |
+| `uiautomation` | Apache-2.0 | PyPI metadata / 上游 LICENSE |
+
+新增 override 时必须写明来源与核对日期，并在 `THIRD_PARTY_NOTICES.md` 保持同名条目；
+不要把 SKIP 静默改成 OK。

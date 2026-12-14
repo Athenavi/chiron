@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+# 提交前编码门禁：把 BOM / U+FFFD / 非法 UTF-8 挡在提交之前。
+#
+# 为什么前移：这类问题是**字节级**的，一旦入库就跟着分支走，而 UI 上完全看不出来
+# （BOM 会让 Dockerfile 的首个指令变成 `\ufeffFROM`、Makefile 首行变成非法规则，
+#  U+FFFD 曾让 pyproject 的依赖声明被吞进注释）。CI 会红，但那是 push 之后。
+#
+# 为什么用 `git ls-files` 的全库扫描而不是"只看暂存文件"：
+# 与 CI 跑的是**同一条命令**（scripts/check_source_encoding.py）。hook 与 CI 口径
+# 不一致时，人只会学会 `--no-verify`；口径一致时，红在哪里都是同一件事。
+#
+# 安装：bash scripts/install-git-hooks.sh（或 make hooks）
+set -u
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$root" || exit 0
+
+if command -v python >/dev/null 2>&1; then
+  exec python scripts/check_source_encoding.py
+elif command -v python3 >/dev/null 2>&1; then
+  exec python3 scripts/check_source_encoding.py
+fi
+
+echo "pre-commit: 找不到 python / python3，跳过编码检查（CI 仍会跑）" >&2
+exit 0

@@ -1,0 +1,175 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chiron-python-engine"
+version = "0.1.260825.01"
+description = "Chiron Python AI Engine - LLM Gateway / Agent推理 / RAG / 记忆管理"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+    {name = "Chiron Contributors"},
+]
+
+dependencies = [
+    # Web 框架
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    # LLM Provider SDK（自研多 Provider 适配）
+    "anthropic>=0.52.0",
+    "openai>=1.93.0",
+    # 向量数据库（仅记忆层的可选后端）
+    "pymilvus>=2.5.0",
+    # 知识库检索引擎（PageIndex）。⚠ 暂未启用：pageindex → litellm 要求 openai<3，
+    # 与本文件的 openai>=3 策略冲突；解冲突方案待定（见 requirements.txt 的说明）。
+    # "pageindex>=0.4.3",
+    # 用户级 Cloud key 的加解密（与 Go internal/settings 同算法）
+    "cryptography>=42.0",
+    # PostgreSQL (pgvector)
+    "asyncpg>=0.30.0",
+    # gRPC
+    "grpcio>=1.70.0",
+    "protobuf>=5.29.0",
+    # Redis
+    "redis>=5.3.0",
+    # 文档处理
+    "python-multipart>=0.0.20",
+    "pypdf>=7.0",
+    "python-docx>=1.1.0",
+    # 浏览器 / 桌面控制（app/tools/browser.py、app/tools/computer.py）
+    "playwright>=1.50",
+    "uiautomation>=2.0; sys_platform == 'win32'",
+    # HTTP / HTML —— gateway/router.py 顶层用 aiohttp、tools/web.py 顶层用 bs4
+    "aiohttp>=3.12.0",
+    "beautifulsoup4>=4.13.0",
+    # 图片元数据（EXIF）—— app/media/analyzer.py 的 extract_metadata 用
+    "Pillow>=13.0.0",
+    # 工具
+    "pydantic>=2.11.0",
+    "pydantic-settings>=2.10.0",
+    "python-dotenv>=1.1.0",
+    # 认证
+    "PyJWT>=2.10.0",
+    # 日志
+    "structlog>=25.4.0",
+    # 可观测性（app/observability/metrics.py 顶层 import prometheus_client / psutil）
+    "prometheus-client>=0.22.0",
+    "psutil>=6.0.0",
+    "opentelemetry-api>=1.33.0",
+    "opentelemetry-sdk>=1.33.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.33.0",
+    "opentelemetry-instrumentation-fastapi>=0.54b0",
+    "opentelemetry-instrumentation-redis>=0.54b0",
+    "opentelemetry-instrumentation-httpx>=0.54b0",
+    # S4：子 agent 结构化响应的 JSON Schema 校验（app/agent/subagent_runner.py）
+    "jsonschema>=4.23.0",
+]
+
+[project.optional-dependencies]
+# 本地嵌入模型（RAG：配置 LOCAL_EMBEDDING_MODEL 后启用）
+rag-local = [
+    "sentence-transformers>=3.0.0",
+]
+# S3 兼容对象存储（MediaStore 的 S3 后端，MinIO 亦走此路径）—— requirements-dev.txt 引用此项
+s3 = [
+    "boto3>=1.40.0",
+]
+dev = [
+    "pytest>=8.4.0",
+    "pytest-asyncio>=1.0.0",
+    "pytest-cov>=6.0.0",
+    # 并行跑用例（`-n auto --dist loadfile`）：串行稳定子集约 22 分钟，并行后分钟级。
+    "pytest-xdist>=3.8.0",
+    "ruff>=0.11.0",
+    "mypy>=1.15.0",
+    # 跨实例演练（tests/drills/multi_instance_drill.py）自签网关认可的 JWT 用
+    "PyJWT>=2.9.0",
+]
+
+[project.scripts]
+chiron-engine = "app.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+# 运行期数据目录（媒体库 / workspace 产物）不是源码。CI 是干净检出、本地不是 ——
+# 不排除会让 `ruff check .` 的**本地**结果与 CI 不一致（实测扫到
+# data/media/media/generated/*.py 并报 UP009）。
+exclude = ["data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试函数名用中文描述断言意图（如 `test_越界异常的消息即_error_字段`）。中文没有
+# 大小写概念，N802 的 lowercase 判定在这里没有意义，改写成拼音只会降低可读性。
+# 仅对 tests/ 放开这一条规则，app/ 下的生产代码仍受 N802 约束。
+"tests/**" = ["N802"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 的依赖注入**要求**把 Depends()/File() 等调用写在参数默认值里，
+# B008 对这种框架惯用法是误报。ruff 官方推荐用 extend-immutable-calls
+# 声明「调用结果不可变」的工厂函数。
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Depends",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Header",
+    "fastapi.Path",
+    "fastapi.Query",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+# `--strict-markers`：拼错的 marker 直接让收集阶段报错，而不是**静默地当成无标记**。
+# 后者是最坏的形态 —— 一个 `@pytest.mark.liv` 会悄悄回到默认集合里，
+# 于是"稳定子集"看起来干净、实际仍拖着外部依赖用例，失败时才在 CI 上暴露。
+# 新增 marker 必须先登记在下面的 markers 清单里。
+addopts = ["--strict-markers"]
+markers = [
+    "integration: marks tests as integration tests (deselect with '-m \"not integration\"')",
+    "live: 需要真实外部依赖(Redis 等)、但不需要 PostgreSQL 的用例；连不上即自跳过(与 integration 分开门控，避免被 PG autouse fixture 拦下)",
+    "network: 需要真实网络出口、或在本机拉起监听端口的服务进程（本地网关 / uvicorn 子进程 / provider HTTP 桩）的用例；受限环境（离线、端口受限、SDK 模块缺失）下不稳定，从稳定子集中排除",
+]
+
+# 稳定子集（P2-13）：`pytest -m "not live and not integration and not network"`
+# 只跑**零外部依赖**的用例 —— 不连 Redis/PG、不发真实网络、不起子进程。
+# CI 的单测 job 与 scripts/test-stability.sh 都按这个口径跑；外部依赖用例由
+# real-stack job 单独覆盖（那里有 service 容器与真实网关），不会有覆盖盲区。
+
+[tool.mypy]
+python_version = "3.11"
+# 目标平台只有 Windows（桌面端随包运行在 win32；CI runner 用 ubuntu 只是执行环境）。
+# 显式声明 platform 让 ctypes.WinDLL / get_last_error 等 Windows-only API 被正确解析；
+# POSIX-only 的分支（如 resource.setrlimit）按平台不可达处理，不再当作 Linux 代码检查。
+platform = "win32"
+# 全量门禁：mypy app/ acp_adapter/ 必须为 0（零 type: ignore、零新增豁免）。
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+
+# 无类型标注（或未声明的可选）第三方依赖：这些模块既没有 py.typed，也没有可直接使用的
+# stub 包 —— asyncpg / boto3 / botocore / python-docx / psutil / pymilvus，
+# 外加 sentence_transformers（本地嵌入的可选 extra，requirements.txt 刻意不装它）与
+# pdfplumber（PDF 解析的可选后备，requirements.txt 不装）。
+# 只放宽这些**模块的 import 解析**（它们的内部不参与检查），本仓库代码仍照常按 strict 检查。
+# 若日后要更严的检查，可分别评估 types-psutil / asyncpg-stubs。
+# jsonschema 同理（S4 用它做完整 JSON Schema 校验）：发行版不保证带 py.typed。
+[[tool.mypy.overrides]]
+module = ["asyncpg", "boto3.*", "botocore.*", "docx", "jsonschema", "langchain.*", "markitdown", "openpyxl", "opentelemetry.*", "pdfplumber", "psutil", "pymilvus", "sentence_transformers", "uiautomation", "unstructured.*", "uvicorn"]
+ignore_missing_imports = true
+
+# jsonschema 已在上面的 ignore_missing_imports 里，但发行版不带 py.typed：
+# 子模块（jsonschema.exceptions）按 import 检查时仍会报 import-untyped。
+# import-untyped 由**引用方**报告，所以落在调用文件的 override 上；不为它引入 types-jsonschema。
+[[tool.mypy.overrides]]
+module = ["app.tools.arg_validation"]
+disable_error_code = ["import-untyped"]

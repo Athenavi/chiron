@@ -1,0 +1,197 @@
+# Third-party notices
+
+Chiron itself is released under the MIT License (see `LICENSE`). This file lists the
+third-party components that are distributed with it and the licenses they carry.
+
+Keep this file in sync with `go.mod`, `python-engine/requirements.txt`,
+`pageindex-service/requirements.txt` and `desktop-local/pyproject.toml` when those
+lists change. The authoritative license text for each component is the one shipped
+with that component; the links below point at the upstream projects.
+
+## Go modules
+
+The Go build statically links these modules. All are MIT / BSD / Apache-2.0; no
+copyleft dependencies are present.
+
+
+### Apache-2.0
+
+`github.com/coreos/go-oidc/v3/oidc`, `github.com/go-jose/go-jose/v4`, `github.com/inconshreveable/mousetrap`, `github.com/klauspost/compress/internal`, `github.com/minio/crc64nvme`, `github.com/minio/md5-simd`, `github.com/minio/minio-go/v7`, `github.com/spf13/cobra`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace`, `gopkg.in/ini.v1`
+
+### BSD-2-Clause
+
+`github.com/gorilla/websocket`, `github.com/redis/go-redis/v9`, `github.com/zeebo/xxh3`
+
+### BSD-3-Clause
+
+`github.com/go-jose/go-jose/v4/json`, `github.com/gogo/protobuf`, `github.com/google/uuid`, `github.com/klauspost/compress/s2`, `github.com/klauspost/crc32`, `github.com/spf13/pflag`, `golang.org/x/crypto`, `golang.org/x/net`, `golang.org/x/oauth2`, `golang.org/x/sync/semaphore`, `golang.org/x/sys/cpu`, `golang.org/x/text`
+
+### MIT
+
+`github.com/cespare/xxhash/v2`, `github.com/dustin/go-humanize`, `github.com/golang-jwt/jwt/v5`, `github.com/jackc/pgpassfile`, `github.com/jackc/pgservicefile`, `github.com/jackc/pgx/v5`, `github.com/jackc/puddle/v2`, `github.com/klauspost/cpuid/v2`, `github.com/larksuite/oapi-sdk-go/v3`, `github.com/philhofer/fwd`, `github.com/rivo/uniseg`, `github.com/rs/xid`, `github.com/tinylib/msgp/msgp`, `go.uber.org/atomic`, `go.yaml.in/yaml/v3`, `gopkg.in/yaml.v3`
+
+
+## Python engine (production dependencies)
+
+`pymupdf` was removed because it is AGPL-3.0 (or commercial); PDF text, page-count and metadata extraction now use `pypdf` (BSD-3-Clause).
+
+### Apache-2.0
+
+`aiofile==3.12.3`, `aiohttp==3.14.5`, `aiosignal==1.4.0`, `anthropic==2.8.0`, `argcomplete==3.8.0`, `asyncpg==0.32.0`, `caio==0.12.10`, `cryptography==50.0.2`, `distro==1.9.0`, `fastmcp-slim==4.2.6`, `flatbuffers==25.12.19`, `frozenlist==1.8.0`, `google-auth==2.63.1`, `google-genai==2.34.0`, `googleapis-common-protos==1.76.0`, `grpcio==1.85.4`, `hf-xet==1.8.0`, `huggingface_hub==2.5.0`, `multidict==7.2.1`, `openai==3.60.0`, `opentelemetry-api==1.45.2`, `opentelemetry-exporter-http-transport==0.66b2`, `opentelemetry-exporter-otlp-common==0.66b2`, `opentelemetry-exporter-otlp-proto-common==1.45.2`, `opentelemetry-exporter-otlp-proto-grpc==1.45.2`, `opentelemetry-exporter-otlp-proto-http==1.45.2`, `opentelemetry-instrumentation-asgi==0.66b2`, `opentelemetry-instrumentation-fastapi==0.66b2`, `opentelemetry-instrumentation-httpx==0.66b2`, `opentelemetry-instrumentation-redis==0.66b2`, `opentelemetry-instrumentation==0.66b2`, `opentelemetry-proto==1.45.2`, `opentelemetry-sdk==1.45.2`, `opentelemetry-semantic-conventions==0.66b2`, `opentelemetry-util-http==0.66b2`, `packaging==26.4`, `playwright==1.65.3`, `prometheus_client==0.26.0`, `propcache==0.5.4`, `py-key-value-aio==0.5.0`, `pymilvus==3.0.3`, `python-multipart==0.0.34`, `regex==2026.11.30`, `requests==2.34.2`, `sniffio==1.3.1`, `structlog==26.1.0`, `tenacity==9.1.4`, `tokenizers==0.23.3`, `tzdata==2026.6`, `uiautomation==2.0.29` (Windows-only), `yarl==1.25.1`
+
+### Apache-2.0 OR BSD-3-Clause
+
+`python-dateutil==4.0.0`
+
+### BSD-2-Clause
+
+`Pygments==2.21.0`, `pyasn1==0.6.5`, `wrapt==2.5.2`
+
+### BSD-3-Clause
+
+`asgiref==3.13.0`, `av==19.0.2`, `click==8.5.1`, `colorama==0.4.6`, `fsspec==2026.9.0`, `httpcore2==2.17.0`, `httpcore==1.0.9`, `httpx2==2.17.0`, `httpx==0.29.0`, `idna==3.20`, `lxml==6.2.1`, `numpy==2.5.5`, `pandas==3.1.2`, `prompt_toolkit==3.0.53`, `protobuf==7.36.2`, `psutil==7.2.2`, `pycparser==3.12`, `pypdf==7.2.0`, `python-dotenv==1.2.4`, `sse-starlette==3.7.1`, `starlette==1.10.0`, `uvicorn==0.55.0`, `websockets==17.4`
+
+### ISC
+
+`dnspython==2.9.2`, `griffelib==2.4.1`
+
+### MIT
+
+`PyJWT==2.15.1`, `PyYAML==6.0.4`, `annotated-doc==0.0.7`, `annotated-types==0.8.0`, `anyio==4.16.0`, `attrs==26.1.0`, `beartype==0.23.1`, `beautifulsoup4==4.15.0`, `cachetools==8.0.5`, `cffi==2.1.1`, `charset-normalizer==3.5.3`, `ctranslate2==4.9.1`, `docstring_parser==0.18.0`, `exceptiongroup==1.3.2`, `executing==2.3.0`, `fastapi==0.165.0`, `faster-whisper==1.2.1`, `filelock==4.3.2`, `genai-prices==0.2.5`, `h11==0.16.0`, `jiter==0.19.0`, `jsonschema-specifications==2025.9.1`, `jsonschema==4.26.0`, `logfire-api==6.1.0`, `logfire-cli==0.1.21`, `logfire-sdk==6.1.0`, `logfire==6.1.0`, `markdown-it-py==4.3.0`, `mcp-types==2.3.0`, `mcp==2.3.0`, `mdurl==0.1.2`, `onnxruntime==1.32.0`, `pillow==13.0.0`, `platformdirs==4.14.9`, `pydantic-ai-slim==2.77.0`, `pydantic-ai==2.77.0`, `pydantic-evals==2.77.0`, `pydantic-graph==2.77.0`, `pydantic-settings==2.16.3`, `pydantic==2.14.4`, `pydantic_core==2.50.5`, `python-docx==1.2.0`, `redis==8.2.0`, `referencing==0.37.0`, `rich==15.0.0`, `rpds-py==2026.9.1`, `soupsieve==4.1.4`, `tiktoken==0.14.0`, `truststore==0.10.5`, `typing-inspection==0.4.5`, `urllib3==2.8.0`, `wcwidth==0.9.5`
+
+### MPL-2.0
+
+`certifi==2026.11.20`
+
+### MPL-2.0 AND (Apache-2.0 OR MIT)
+
+`orjson==3.13.0`
+
+### MPL-2.0 AND MIT
+
+`tqdm==4.70.1`
+
+### OTHER
+
+`pyasn1_modules==0.4.2`, `pyperclip==1.11.0`
+
+### PSF-2.0
+
+`aiohappyeyeballs==2.7.1`, `pywin32==312`, `typing_extensions==4.16.0`
+
+### Unlicense
+
+`email-validator==2.4.0`
+
+## PageIndex service (production dependencies)
+
+Direct dependencies:
+
+| Component | License |
+|---|---|
+| pageindex 0.4.4 | MIT (Vectify AI) |
+| litellm 1.106.2 | MIT |
+| mcp 2.3.0 | Apache-2.0 |
+| openai-agents 0.20.0 | MIT |
+| pypdfium2 5.15.2 | Apache-2.0 OR BSD-3-Clause |
+| PyPDF2 3.0.1 | BSD-3-Clause |
+| boto3 / botocore | Apache-2.0 |
+| fastapi / pydantic / pydantic-settings | MIT |
+| uvicorn / httpx / starlette / sse-starlette | BSD-3-Clause |
+| redis / pyjwt / pillow / tqdm | MIT (tqdm also MPL-2.0) |
+| cryptography | Apache-2.0 OR BSD-3-Clause |
+| asyncpg | Apache-2.0 |
+| certifi | MPL-2.0 |
+
+## desktop-local (data-stack launcher)
+
+| Component | License |
+|---|---|
+| pydantic / pydantic-settings / alembic / SQLAlchemy | MIT |
+| asyncpg / cryptography | Apache-2.0 (cryptography also BSD-3-Clause) |
+| redis / fakeredis | MIT / BSD-3-Clause |
+| python-dotenv | BSD-3-Clause |
+| embedded-postgres (package) | Apache-2.0 |
+| embedded PostgreSQL / pgvector binaries | PostgreSQL License |
+| psycopg2-binary | LGPL-3.0 with OpenSSL exception (dynamic import only) |
+
+`psycopg2-binary` is a dependency of `desktop-local` used for **synchronous** SQL
+(``run_sql`` / migrations / health checks via Alembic's `psycopg2` dialect). It is never
+statically linked into Chiron: the application imports it dynamically inside the helper
+functions, ships it as a separate wheel, and the async data path uses `asyncpg`. If
+psycopg2 is ever vendored or frozen into a distribution, treat it as LGPL-3.0 (with the
+upstream OpenSSL exception) and keep it dynamically linked / replaceable. The full
+LGPL-3.0 text is in `licenses/LGPL-3.0.txt`.
+
+## Bundled runtimes and services
+
+| Component | Version | License | Notes |
+|---|---|---|---|
+| Playwright Chromium | Playwright 1.65.3 | Apache-2.0 (Playwright) + Chromium's BSD-style licenses | Bundled by `desktop-local/scripts/prepare_browsers.py`; browser tools fall back to system Chrome/Edge |
+| Xerj (node + MCP) | 1.0.0-rc.105 (pinned) | Apache-2.0 | Bundled by `desktop-local/scripts/prepare_xerj.py` from `github.com/xerj-org/xerj` releases (8 targets, SHA-256 verified). Redistribution is allowed under Apache-2.0; keep the upstream LICENSE/NOTICE files with the binary. |
+
+## Bundled WebAssembly assets
+
+| Component | Version/source | License | Status |
+|---|---|---|---|
+| LibreDWG WebAssembly (`frontend-vue/public/wasm/cad/`) | LibreDWG upstream | GPL-3.0-or-later (upstream project) | **Requires legal review before open-source distribution.** The repository currently ships the WASM build without a LICENSE/NOTICE or written source offer. Either add full GPL compliance (license text + corresponding source offer) or move DWG preview to an optional component. |
+| Typst WASM (`frontend-vue/public/wasm/typst/`) | `@myriaddreamin/typst.ts` / `typst-assets@0.13.1` | Apache-2.0 (Typst) + OFL fonts | Add the upstream license texts and font notices; `fonts/README.md` records the asset source but not the licenses. |
+| OCCT WASM (`frontend-vue/public/wasm/model/`) | OCCT / occt-import-js | LGPL-2.1 | `LICENSE.occt.txt` and `LICENSE.occt-import-js.txt` are present; summarize in this file. |
+| SQLite WASM (`frontend-vue/public/wasm/data/sql-wasm.wasm`) | sql.js / SQLite | SQLite public domain; sql.js MIT | Add a notice row with the upstream version. |
+
+## Bundled ZCode plugins
+
+| Plugin | Version | License | Notes |
+|---|---|---|---|
+| `visualize` | 0.1.2 | Apache-2.0 | `skills/visualize/assets/vendor/` includes Floating UI (MIT), Lucide/D3 (ISC); see `skills/visualize/LICENSE.md` |
+| `design` | 0.8.0 | Apache-2.0 | `design-resources/` includes third-party templates (MIT); see the per-template `LICENSE` files |
+| `skill-creator` | 0.1.0 | MIT | |
+| `browser-use` | 0.5.3 | MIT | Skill text adapted for Chiron's Playwright-backed `browser_*` tools |
+| `computer-use` | 0.6.6 | Apache-2.0 | Skill text adapted for Chiron's Windows UIA `computer_*` tools |
+
+`pdf` / `documents` / `presentations` / `spreadsheets` are deliberately **not bundled**
+in this release: their skill frontmatter declares Proprietary while the shipped
+`LICENSE.txt` is Apache-2.0. See `bundled/zcode-plugins/README.md` for the license gate
+and update process.
+
+## Skills
+
+The skills under `market/skills/` are derived from the MIT-licensed
+[`obra/superpowers`](https://github.com/obra/superpowers) project at commit
+`67f513f3468ad2f7dd2d05ed95ce70fce3156e1d`. The upstream copyright notice and full
+MIT text are kept in `market/skills/LICENSE`; the file-by-file mapping and the one
+locally modified file are recorded in `market/skills/PROVENANCE.md`.
+
+When distributing these skills, keep both files and do not remove the upstream
+copyright notice. When adding or replacing a skill, update the source commit and the
+mapping first.
+
+## License texts
+
+Full texts for the licenses used by production dependencies live in `licenses/`:
+
+| File | License |
+|---|---|
+| `licenses/Apache-2.0.txt` | Apache-2.0 |
+| `licenses/MPL-2.0.txt` | MPL-2.0 |
+| `licenses/LGPL-3.0.txt` | LGPL-3.0 |
+| `licenses/PostgreSQL.txt` | PostgreSQL License |
+| `licenses/MIT.txt` | MIT |
+| `licenses/BSD-2-Clause.txt` | BSD-2-Clause |
+| `licenses/BSD-3-Clause.txt` | BSD-3-Clause |
+
+These texts were copied verbatim from the SPDX license-list-data repository
+(https://github.com/spdx/license-list-data, `text/<SPDX-id>.txt`); they are canonical
+templates, so MIT/BSD files carry `<year> <copyright holders>` placeholders rather than
+project-specific copyright lines. Per-package copyright notices remain with the
+corresponding packages (see each package's `LICENSE` / `dist-info`).
+
+Before publishing an installer, copy `licenses/` into the distribution's license
+directory. This file is the inventory, not a substitute for the texts themselves.
+
+`scripts/check_licenses.py` scans the production manifests (`go.mod`,
+`python-engine/requirements.txt`, `pageindex-service/requirements.txt`,
+`desktop-local/pyproject.toml`, `bundled/zcode-plugins/manifest.json`) and reports
+GPL/AGPL/SSPL/Commons Clause/Unknown licenses. Run it with `make check-licenses`.
+When the local evidence files `tmp/go-licenses.txt` / `tmp/python-licenses.json` are
+missing, the script reports **SKIP** (exit code 2) instead of passing.

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "source": "python-engine-tests",
+  "plugins": [
+    {
+      "name": "demo-plugin",
+      "version": "1.0.0",
+      "license": "MIT",
+      "license_status": "ok",
+      "tier": "skill",
+      "path": "demo-plugin/1.0.0",
+      "skills": null,
+      "commands": "commands",
+      "mcp": null,
+      "ui": null,
+      "sha256": "b9ac6d133f3dd07aed6eab11061d4435a7fc39f93fd2c253e91a9dd5af708ddc"
+    }
+  ]
+}

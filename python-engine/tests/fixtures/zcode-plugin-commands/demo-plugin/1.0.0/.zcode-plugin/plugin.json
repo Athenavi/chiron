@@ -1,0 +1,5 @@
+{
+  "name": "demo-plugin",
+  "version": "1.0.0",
+  "description": "Minimal ZCode plugin fixture used by python-engine tests."
+}
