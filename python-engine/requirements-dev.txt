@@ -25,4 +25,4 @@ PyJWT>=2.9.0
 # 队列 claim / fencing 的本地回归（H7）：`tests/test_queue_h7_fakeredis.py` 需要
 # **真的执行 Lua**，所以必须带 [lua] 额外依赖（底层是 lupa）。不带它时 EVAL 不可用，
 # 那批用例会退化成"什么都没验证"。
-fakeredis[lua]>=2.31.0
+fakeredis[lua]>=2.41.0
