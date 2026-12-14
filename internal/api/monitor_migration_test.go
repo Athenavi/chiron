@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // migrationsDir 走与生产同一条解析（config/resources.go）：以前写死

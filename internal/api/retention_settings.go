@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // ── H82：收紧数据保留期必须显式确认（PRD 9.10）──────────────────────────────

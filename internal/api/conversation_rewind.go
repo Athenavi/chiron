@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // ── 对话级 rewind（回到某一步重来）─────────────────────────────────────

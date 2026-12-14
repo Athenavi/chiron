@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/model"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/model"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )

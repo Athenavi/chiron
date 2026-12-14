@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	bot "github.com/JulyZ0/chiron-desktop/internal/im"
-	"github.com/JulyZ0/chiron-desktop/internal/im/config"
+	bot "github.com/Athenavi/chiron/internal/im"
+	"github.com/Athenavi/chiron/internal/im/config"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 )

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/monitor"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/monitor"
 )
 
 // ─────────────────────────────────────────────────────────────

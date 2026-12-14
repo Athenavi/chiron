@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/gorilla/websocket"
 )
 

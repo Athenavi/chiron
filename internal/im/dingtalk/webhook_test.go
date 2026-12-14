@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	bot "github.com/JulyZ0/chiron-desktop/internal/im"
-	"github.com/JulyZ0/chiron-desktop/internal/im/config"
+	bot "github.com/Athenavi/chiron/internal/im"
+	"github.com/Athenavi/chiron/internal/im/config"
 )
 
 // newWebhookTestAdapter 构造只允许 httptest 主机的 webhook 适配器。

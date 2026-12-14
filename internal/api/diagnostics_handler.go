@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/diagnostics"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/diagnostics"
 )
 
 // diagnostics_handler.go —— "配了但不生效"的自诊断端点。

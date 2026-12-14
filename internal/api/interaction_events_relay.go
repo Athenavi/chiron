@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // interactionEventsChannel 是引擎侧广播"多了一张待办"的 Redis 通道

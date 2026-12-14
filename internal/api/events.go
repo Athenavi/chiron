@@ -9,9 +9,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // sseWriteTimeout 是单帧 SSE 写入的期限。

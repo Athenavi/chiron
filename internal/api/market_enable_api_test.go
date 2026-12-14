@@ -19,9 +19,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/market"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/market"
 )
 
 // okVerifier 是"校验一定通过"的信任链替身（H5 的行为由 market_trust_api_test.go 覆盖）。

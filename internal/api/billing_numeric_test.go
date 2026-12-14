@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // 计费聚合「求和恒为 0」的回归（用户实测形态）。

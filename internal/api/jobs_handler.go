@@ -5,9 +5,9 @@ import (
 	"net/url"
 	"regexp"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // jobIDRe 与引擎侧 job_<10 hex> 的形状一致；这里只做路径卫生，避免把任意字符串

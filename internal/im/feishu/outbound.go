@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	bot "github.com/JulyZ0/chiron-desktop/internal/im"
+	bot "github.com/Athenavi/chiron/internal/im"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )

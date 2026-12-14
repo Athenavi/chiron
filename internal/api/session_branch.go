@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // branchCondenseTimeout：压缩是一次模型调用，给足时间但别无限等。

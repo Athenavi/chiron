@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // TestIngestUsageEventsRejectsMissingIdentity 固定住"归属不来自请求体"的第一道门。

@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/id"
-	"github.com/JulyZ0/chiron-desktop/internal/model"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/id"
+	"github.com/Athenavi/chiron/internal/model"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

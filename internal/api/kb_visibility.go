@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // handleKBVisibility 知识库共享可见性（owner-only）：PUT /v1/kb/{id}/visibility

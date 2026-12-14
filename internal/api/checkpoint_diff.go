@@ -24,9 +24,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // checkpointStatsWindowDays 是"平均规模"的统计窗口。

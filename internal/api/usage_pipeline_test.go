@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // 端到端记账：**带 usage 的 SSE 响应 → `usage_events` 的写入行**。

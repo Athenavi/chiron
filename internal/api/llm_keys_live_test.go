@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 	"github.com/google/uuid"
 )
 

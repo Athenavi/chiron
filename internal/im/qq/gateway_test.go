@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	bot "github.com/JulyZ0/chiron-desktop/internal/im"
-	"github.com/JulyZ0/chiron-desktop/internal/im/config"
+	bot "github.com/Athenavi/chiron/internal/im"
+	"github.com/Athenavi/chiron/internal/im/config"
 )
 
 func TestHandleDispatchDirectMessageUsesDirectChatType(t *testing.T) {

@@ -4,9 +4,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // AgentConfig GET /v1/internal/agent-config

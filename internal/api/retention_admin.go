@@ -27,7 +27,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // AdminRetentionInfo 是 GET /v1/admin/retention 的响应。

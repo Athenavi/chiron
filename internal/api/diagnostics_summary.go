@@ -35,9 +35,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // 诊断项状态。四值而不是三值：**unknown 与 warn 不是一回事** ——

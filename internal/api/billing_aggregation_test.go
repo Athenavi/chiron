@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // 计费页聚合的**口径**（不是取数实现）。

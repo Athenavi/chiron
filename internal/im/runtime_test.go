@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/broadcast"
 )
 
 type fakeSQL struct {

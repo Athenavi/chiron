@@ -3,7 +3,7 @@ package agentgoal
 import (
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/evidence"
+	"github.com/Athenavi/chiron/internal/evidence"
 )
 
 // P1：验收证据报告的投影。

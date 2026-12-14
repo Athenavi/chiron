@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/market"
+	"github.com/Athenavi/chiron/internal/market"
 )
 
 // newTestMarketHandler 构造一个只吃内置目录的 handler。

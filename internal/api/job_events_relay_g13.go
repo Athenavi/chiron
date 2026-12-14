@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // jobEventsChannel 是引擎侧广播**作业生命周期事件**的 Redis 通道。

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/im"
+	"github.com/Athenavi/chiron/internal/im"
 )
 
 func validProfile() im.Profile {

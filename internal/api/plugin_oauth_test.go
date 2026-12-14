@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // ── #10 MCP OAuth 网关侧：state 归属映射与公开回调 ───────────────────────────

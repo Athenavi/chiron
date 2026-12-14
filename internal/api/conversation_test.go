@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // TestConversationJSONBranchContract 钉住分支血缘的**序列化契约**。

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 func TestCheckpointGcIntervalDefaultAndSwitch(t *testing.T) {

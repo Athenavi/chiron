@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // ZcodePluginsHandler 是内置 ZCode 插件包清单与插件命令的只读入口。

@@ -36,8 +36,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // providerBackfillPath 是回填端点的路径（响应里把它交给前端，避免前端写死路由）。

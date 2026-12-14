@@ -23,7 +23,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/config"
+	"github.com/Athenavi/chiron/config"
 )
 
 // pluginAllowlistFileName 与引擎侧 app/tools/ssrf.py 的默认文件名**必须一致**。

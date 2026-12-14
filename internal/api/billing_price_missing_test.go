@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // 计费补齐（P1-9）的口径用例：

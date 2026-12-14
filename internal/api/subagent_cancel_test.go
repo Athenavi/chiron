@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // 回执键与引擎侧 app/subagent/affinity.py 的 ack_key 必须逐字一致：

@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // ── H27：trace 的按用户收窄（fail-closed）────────────────────────────────

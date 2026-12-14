@@ -3,9 +3,9 @@ package api
 import (
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // routes_system.go —— 系统（工具/健康/追踪）的路由注册。

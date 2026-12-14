@@ -3,7 +3,7 @@ package session
 import (
 	"context"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // tenantIDFromContext 取**隐式建会话**该用的租户：调用方 claims 里的 tenant，缺省默认租户。

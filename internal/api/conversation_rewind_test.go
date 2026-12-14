@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // TestRewindRejectsInvalidKeep 钉住「参数错误必须是 400」。

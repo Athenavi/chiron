@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/storage"
+	"github.com/Athenavi/chiron/internal/storage"
 )
 
 // newMediaTestHandler 用真实 LocalStore（临时目录）构造 handler。

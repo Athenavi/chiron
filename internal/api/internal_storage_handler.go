@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/JulyZ0/chiron-desktop/internal/storage"
+	"github.com/Athenavi/chiron/internal/storage"
 )
 
 // agentFilePrefix 是 agent 文件在 FileStore 里的顶层命名空间。

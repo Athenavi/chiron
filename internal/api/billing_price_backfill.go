@@ -40,8 +40,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // providerBackfillSampleLimit 是 dry_run 返回的示例条数上限（够看出规律，又不刷屏）。

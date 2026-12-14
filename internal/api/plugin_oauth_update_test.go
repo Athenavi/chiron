@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // ── Update 与 OAuth 凭据的交互 ─────────────────────────────────────────────

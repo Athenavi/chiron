@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/broadcast"
 )
 
 const (

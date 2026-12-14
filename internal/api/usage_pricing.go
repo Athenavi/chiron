@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // 按模型的成本换算（`usage_events.cost_cents` 的**唯一**写入依据）。

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // 与 routes_desktop_test.go 同判据：请求只有匹配到已注册的模式才会进入中间件链，

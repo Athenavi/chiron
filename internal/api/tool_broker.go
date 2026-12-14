@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // Tool Broker —— 危险工具（delete / external）的**服务端授权与审计**。

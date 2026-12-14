@@ -30,8 +30,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/market"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/market"
 )
 
 // extensionsDiagTimeout 是引擎侧读取的上限。诊断页的价值是"立刻给结论"，

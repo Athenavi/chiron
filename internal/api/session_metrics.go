@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // 会话遥测的**实时层写入端**。

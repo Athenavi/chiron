@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/db"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 

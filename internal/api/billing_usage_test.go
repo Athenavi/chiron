@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // 用量分摊端点（`GET /v1/billing/usage`）的契约。

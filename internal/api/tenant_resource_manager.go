@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // ── TenantResourceManager 租户资源隔离管理器 ──────────────────────────

@@ -22,10 +22,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/id"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/id"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // PlanHandler 是计划审批相关端点的依赖容器。

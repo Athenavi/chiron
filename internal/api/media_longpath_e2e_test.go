@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // 长路径的**端到端**用例：驱动真实的 `InternalCreateAsset` handler，

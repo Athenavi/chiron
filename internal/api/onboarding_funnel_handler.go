@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // STEP 引导漏斗（P0-3 的「完成率可查」验收）。

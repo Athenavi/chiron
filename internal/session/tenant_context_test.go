@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // A3：隐式建会话的租户必须来自调用方 claims，缺省才退回默认租户。

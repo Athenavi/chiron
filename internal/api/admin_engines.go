@@ -5,8 +5,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // ListEngines GET /v1/admin/engines

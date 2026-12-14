@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/cli"
+	"github.com/Athenavi/chiron/internal/cli"
 )
 
 // ── 打桩：用 httptest 复刻网关既有的两条链路（GET /events + POST /submit）──

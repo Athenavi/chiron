@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/kms"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/kms"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // H20：Provider 密钥的信封加密轮换（管理端）。

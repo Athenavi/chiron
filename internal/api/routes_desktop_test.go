@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // 这些用例盯的是**链路**（路由是否暴露、中间件是否挂齐）而不是 handler 实现，

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // 「禁网」能力等级的对外契约。

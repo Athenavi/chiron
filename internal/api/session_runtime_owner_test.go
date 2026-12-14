@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/model"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
+	"github.com/Athenavi/chiron/internal/model"
+	"github.com/Athenavi/chiron/internal/session"
 )
 
 // 会话归属判定的三条分支必须彼此独立 —— 尤其是"查询失败"绝不能滑向放行。

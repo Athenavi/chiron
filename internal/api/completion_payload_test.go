@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/agentgoal"
-	"github.com/JulyZ0/chiron-desktop/internal/evidence"
+	"github.com/Athenavi/chiron/internal/agentgoal"
+	"github.com/Athenavi/chiron/internal/evidence"
 )
 
 // completion 事件的 JSON 形状是**前端契约**：`completionNotice` 读顶层

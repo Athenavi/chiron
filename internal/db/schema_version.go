@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/config"
+	"github.com/Athenavi/chiron/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )

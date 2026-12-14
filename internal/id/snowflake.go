@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/config"
+	"github.com/Athenavi/chiron/config"
 )
 
 const (

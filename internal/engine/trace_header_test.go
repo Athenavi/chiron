@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/monitor"
+	"github.com/Athenavi/chiron/internal/monitor"
 )
 
 func TestInjectInternalTokenAddsTraceID(t *testing.T) {

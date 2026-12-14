@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // internalTokenMW 校验 X-Internal-Token，供 Go 网关内部端点（引擎配置下发）使用。

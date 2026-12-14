@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/evidence"
+	"github.com/Athenavi/chiron/internal/evidence"
 )
 
 // Verdict 是**单个义务**的状态。

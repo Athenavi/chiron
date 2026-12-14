@@ -24,8 +24,8 @@ import (
 	"sync"
 	"time"
 
-	bot "github.com/JulyZ0/chiron-desktop/internal/im"
-	"github.com/JulyZ0/chiron-desktop/internal/im/config"
+	bot "github.com/Athenavi/chiron/internal/im"
+	"github.com/Athenavi/chiron/internal/im/config"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"

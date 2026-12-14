@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/broadcast"
 )
 
 // errWriteConn 模拟"客户端已经消失"的响应：Write 立刻报错。

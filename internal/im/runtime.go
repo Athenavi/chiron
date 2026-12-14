@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/broadcast"
 )
 
 // API 是 Runtime 对 Chiron 业务面的窄接口。生产实现是 LocalAPI；单测用假件。

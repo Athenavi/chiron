@@ -9,12 +9,12 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/im"
-	"github.com/JulyZ0/chiron-desktop/internal/im/config"
-	"github.com/JulyZ0/chiron-desktop/internal/im/dingtalk"
-	"github.com/JulyZ0/chiron-desktop/internal/im/feishu"
-	"github.com/JulyZ0/chiron-desktop/internal/im/qq"
-	"github.com/JulyZ0/chiron-desktop/internal/im/weixin"
+	"github.com/Athenavi/chiron/internal/im"
+	"github.com/Athenavi/chiron/internal/im/config"
+	"github.com/Athenavi/chiron/internal/im/dingtalk"
+	"github.com/Athenavi/chiron/internal/im/feishu"
+	"github.com/Athenavi/chiron/internal/im/qq"
+	"github.com/Athenavi/chiron/internal/im/weixin"
 )
 
 func Adapter(dataDir string) im.AdapterFactory {

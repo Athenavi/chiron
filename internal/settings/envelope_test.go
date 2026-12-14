@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/kms"
+	"github.com/Athenavi/chiron/internal/kms"
 )
 
 // H20：新写入必须是 v2 信封，且密文里看不到明文。

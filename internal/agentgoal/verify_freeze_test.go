@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/evidence"
+	"github.com/Athenavi/chiron/internal/evidence"
 )
 
 // P0：回合 verify 冻结。

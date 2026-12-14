@@ -17,10 +17,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/id"
-	"github.com/JulyZ0/chiron-desktop/internal/storage"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/id"
+	"github.com/Athenavi/chiron/internal/storage"
 )
 
 // UploadHandler 提供通用分片上传（断点续传）：

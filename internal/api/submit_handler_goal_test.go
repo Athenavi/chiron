@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/agentgoal"
+	"github.com/Athenavi/chiron/internal/agentgoal"
 )
 
 func TestGoalEnforcePromptIncludesReasons(t *testing.T) {

@@ -1,9 +1,10 @@
-module github.com/JulyZ0/chiron-desktop
+module github.com/Athenavi/chiron
 
-// 最低工具链 1.26.6：govulncheck 在 go1.26.4 上报告的 24 个 stdlib CVE
-// （crypto/tls、net/http、encoding/asn1 等）在 1.26.5/1.26.6 修复。写在这里
-// 意味着用更旧的工具链构建会直接失败，而不是静默产出带洞的二进制。
-go 1.26.6
+// 最低工具链 1.26.12：govulncheck 在 go1.26.11 上报告的 stdlib CVE
+// （GO-2026-7037/7039/7049/7051/7052：net/http、net/http/httputil、mime/multipart 等）
+// 在 1.26.12 修复（更早的 1.26.5/1.26.6 还修了 crypto/tls、encoding/asn1 等 24 个）。
+// 写在这里意味着用更旧的工具链构建会直接失败，而不是静默产出带洞的二进制。
+go 1.26.12
 
 require (
 	github.com/coreos/go-oidc/v3 v3.21.0
@@ -17,8 +18,8 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	github.com/spf13/cobra v1.10.2
 	go.opentelemetry.io/otel v1.47.0
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	gopkg.in/yaml.v3 v3.0.1
 )

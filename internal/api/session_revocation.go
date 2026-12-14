@@ -17,7 +17,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // sessionRevocation 描述"这枚凭据为什么不能继续用于 path"。

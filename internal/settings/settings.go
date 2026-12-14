@@ -22,7 +22,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/kms"
+	"github.com/Athenavi/chiron/internal/kms"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

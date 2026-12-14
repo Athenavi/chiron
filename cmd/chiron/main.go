@@ -11,16 +11,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/api"
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/monitor"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
-	"github.com/JulyZ0/chiron-desktop/internal/storage"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/api"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/monitor"
+	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
+	"github.com/Athenavi/chiron/internal/storage"
 )
 
 // fatalExit 记录致命错误并**以非零退出码结束进程**（H12）。

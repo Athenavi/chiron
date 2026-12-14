@@ -1,6 +1,6 @@
 package agentgoal
 
-import "github.com/JulyZ0/chiron-desktop/internal/evidence"
+import "github.com/Athenavi/chiron/internal/evidence"
 
 // P1：验收证据报告。
 //

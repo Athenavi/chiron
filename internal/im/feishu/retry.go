@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	bot "github.com/JulyZ0/chiron-desktop/internal/im"
+	bot "github.com/Athenavi/chiron/internal/im"
 )
 
 // newIdempotencyKey returns a random key for the Feishu create/reply `uuid`

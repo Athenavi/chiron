@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
+	"github.com/Athenavi/chiron/internal/auth"
 )
 
 // ── H27：子 Agent 观测/取消的按用户隔离回归 ──

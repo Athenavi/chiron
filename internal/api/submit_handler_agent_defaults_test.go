@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/config"
+	"github.com/Athenavi/chiron/config"
 )
 
 // M20：后台「系统设置」的 agent.max_tokens / agent.max_turns 必须**真的**被读取。

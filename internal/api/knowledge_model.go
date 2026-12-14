@@ -26,8 +26,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // knowledgeModelHintNoModel 是"库里一个可用模型都没有"时的**可操作**说明。

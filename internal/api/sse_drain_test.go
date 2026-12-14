@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/broadcast"
 )
 
 // flushRecorder 是 handleSSE 需要的 ResponseWriter：支持 Flush 并记录写出的字节。

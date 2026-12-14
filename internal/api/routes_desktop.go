@@ -9,7 +9,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // registerDesktopRoutes 注册 `/v1/desktop/**`。

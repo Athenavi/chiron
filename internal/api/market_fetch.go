@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/market"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/market"
 )
 
 // engineDocumentFetcher 通过 Python 引擎抓取外部市场文档。

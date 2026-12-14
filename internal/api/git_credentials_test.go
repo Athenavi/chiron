@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // fakeCredDB 是最小 DB 面：只回答 handler 会问的几类查询。

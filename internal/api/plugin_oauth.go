@@ -27,7 +27,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
+	"github.com/Athenavi/chiron/internal/engine"
 )
 
 // PluginOAuth 是插件的 OAuth 客户端配置（插件级，不是全局配置）。

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // SQLDB 是 store 需要的最小数据库面。生产环境是 *db.DBManager，单测用内存替身。

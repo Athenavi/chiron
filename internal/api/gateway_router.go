@@ -13,17 +13,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/config"
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/broadcast"
-	"github.com/JulyZ0/chiron-desktop/internal/db"
-	"github.com/JulyZ0/chiron-desktop/internal/engine"
-	"github.com/JulyZ0/chiron-desktop/internal/im"
-	imfactory "github.com/JulyZ0/chiron-desktop/internal/im/factory"
-	"github.com/JulyZ0/chiron-desktop/internal/monitor"
-	"github.com/JulyZ0/chiron-desktop/internal/session"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
-	"github.com/JulyZ0/chiron-desktop/internal/storage"
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/broadcast"
+	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/engine"
+	"github.com/Athenavi/chiron/internal/im"
+	imfactory "github.com/Athenavi/chiron/internal/im/factory"
+	"github.com/Athenavi/chiron/internal/monitor"
+	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
+	"github.com/Athenavi/chiron/internal/storage"
 )
 
 func metricsAuthMW(cfg *config.Config, authMW routeMiddleware, h http.HandlerFunc) http.Handler {

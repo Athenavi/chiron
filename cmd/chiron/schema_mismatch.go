@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/config"
+	"github.com/Athenavi/chiron/config"
 )
 
 // schemaMismatchFix 是写给用户/运维的修复命令。前端「schema 不一致」页与错误页

@@ -28,8 +28,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulyZ0/chiron-desktop/internal/auth"
-	"github.com/JulyZ0/chiron-desktop/internal/settings"
+	"github.com/Athenavi/chiron/internal/auth"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // settingsCategoryKnowledge 是「知识库」页配置所在的 system_settings 分组。

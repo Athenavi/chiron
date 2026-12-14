@@ -3,7 +3,7 @@ package agentgoal
 import (
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/evidence"
+	"github.com/Athenavi/chiron/internal/evidence"
 )
 
 func collectorWith(calls [][2]string, results [][3]string) *evidence.Collector {

@@ -41,7 +41,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/JulyZ0/chiron-desktop/internal/db"
+	"github.com/Athenavi/chiron/internal/db"
 )
 
 // 零 token 行的四个来源标签（响应里的键名，同时也是前端的 i18n 键后缀）。

@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/JulyZ0/chiron-desktop/internal/im/config"
+	"github.com/Athenavi/chiron/internal/im/config"
 )
 
 func TestReadOutboundFileConfinement(t *testing.T) {
