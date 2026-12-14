@@ -3,13 +3,13 @@ fastapi==0.165.0
 uvicorn==0.55.0
 # LLM Provider SDK
 anthropic==2.8.0
-openai==3.60.0
+openai==3.66.0
 # pymilvus 只服务记忆层的可选向量后端（MEMORY_VECTOR_BACKEND=milvus，默认 pg）。
 # 知识库已改用 PageIndex，不再需要向量库。
 pymilvus==3.0.3
 # 知识库检索引擎（PageIndex）：自托管 local 与 Cloud 共用同一 SDK。
 # ⚠ **暂未启用**：pageindex 0.4.3 → litellm 要求 openai<3.0.0，与本文件固定的
-#   openai==3.60.0 直接冲突（pip 解析 ResolutionImpossible，镜像构建会失败）。
+#   openai==3.66.0 直接冲突（pip 解析 ResolutionImpossible，镜像构建会失败）。
 #   解冲突方案待定，见变更单：
 #     A) 把 openai 降到 2.54.0 —— 已验证整套依赖可解析（litellm 1.106.0 / pageindex 0.4.3
 #        与其它固定版本共存）；引擎只用 AsyncOpenAI 的基础面，responses 走自研 HTTP。
@@ -37,7 +37,7 @@ uiautomation==2.0.29; sys_platform == "win32"
 # HTTP / HTML —— app/gateway/router.py 顶层 import aiohttp、app/tools/web.py 顶层 import bs4，
 # 两者都不曾被任何已声明依赖传递带入（此前 CI 只装本文件，Mypy 与 Pytest 首次运行都会红）。
 # httpx **必须显式声明**（旧注释说"openai 会带入"，已失效）：
-# 本文件固定的 openai==3.60.0 改依赖 `httpx2`（pydantic 维护的 fork，import 名 `httpx2`），
+# 本文件固定的 openai==3.66.0 改依赖 `httpx2`（pydantic 维护的 fork，import 名 `httpx2`），
 # anthropic / pydantic-ai 同样只带 httpx2，于是 `import httpx` 在干净 venv 里拿不到模块 ——
 # 而引擎有 17 个模块顶层 `import httpx`（app/http_client.py、app/tools/web.py…），
 # 整包导入直接失败。真机事故表现：首启装完 124 个包，界面却报"缺少模块 httpx"，
