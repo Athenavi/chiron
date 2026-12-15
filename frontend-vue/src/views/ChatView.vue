@@ -306,7 +306,8 @@ function onToolbarMenu(info: { key: string | number }) {
   else if (info.key === 'trajectory') openPanel('trajectory')
   else if (info.key === 'map') synapseMapOpen.value = true
   else if (info.key === 'search') {
-    searchOpen.value ? closeSearch() : openSearch()
+    if (searchOpen.value) closeSearch()
+    else openSearch()
   } else if (info.key === 'export') exportMarkdown()
   else if (info.key === 'save_kb') saveToKbOpen.value = true
   else if (info.key === 'save_memory') saveToMemoryOpen.value = true

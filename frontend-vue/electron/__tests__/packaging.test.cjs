@@ -52,12 +52,19 @@ test('main.cjs：webRoot 由 resolveWebRoot() 算出并交给本地栈', () => {
     /webRoot:\s*resolveWebRoot\(\)/,
     'startLocalStack 必须收到 webRoot: resolveWebRoot()',
   )
-  // 实现只有一份（local-stack.cjs 的 resolver）：壳层把 resourcesPath 与开发态 dist
+  // 实现只有一份（local-stack.cjs 的 resolver）：壳层把 resourcesDir 与开发态 dist
   // 交给它算，不再自己拼 `resources/web` —— 两处各拼一份就会静默漂移。
+  // resourcesDir 走 appResourcesDir()：打包态 process.resourcesPath；开发态没有
+  // resourcesPath 下的 assets，回退到源码目录的 `assets`（ripgrep / cua-driver 落点）。
+  assert.match(
+      main,
+      /function appResourcesDir\s*\(\)[\s\S]{0,200}process\.resourcesPath/,
+      'appResourcesDir() 必须给出打包态 resourcesPath',
+  )
   assert.match(
     main,
-    /stack\.resolveWebRoot\(\{[\s\S]{0,120}process\.resourcesPath[\s\S]{0,120}devDist/,
-    'main.cjs 必须委托 local-stack.resolveWebRoot（打包态 resourcesPath / 开发态 dist）',
+      /stack\.resolveWebRoot\(\{[\s\S]{0,120}resourcesDir:\s*appResourcesDir\(\)[\s\S]{0,120}devDist/,
+      'main.cjs 必须委托 local-stack.resolveWebRoot（resourcesDir / 开发态 dist）',
   )
   assert.match(main, /return ''/, '拿不到 resolver 时必须返回空串而不是抛错')
 })

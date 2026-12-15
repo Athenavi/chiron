@@ -949,7 +949,7 @@ watch(
 
 .bvp-tab-close {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1;
   opacity: 0.55;
   border-radius: 3px;
@@ -966,7 +966,7 @@ watch(
   border: none;
   background: transparent;
   color: var(--text-tertiary, rgba(0, 0, 0, 0.55));
-  font-size: 16px;
+  font-size: var(--fs-lg);
   line-height: 1;
   padding: 2px 7px;
   border-radius: 6px;
