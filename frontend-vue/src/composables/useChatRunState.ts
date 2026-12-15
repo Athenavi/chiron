@@ -23,7 +23,7 @@
  * JS 单线程 + Vue 渲染是异步的，所以模板永远看不到这个临时指向（净变化为零）；
  * 换来的是 SSE 回调里二十多处 `items.value…` 不需要改成"按 sid 查表"。
  */
-import {computed, getCurrentScope, reactive, shallowRef} from 'vue'
+import {computed, getCurrentInstance, reactive, shallowRef} from 'vue'
 
 import type { SubagentEvent } from '../api/subagent'
 import type { ChatItem } from '../components/chat/chat-types'
@@ -120,13 +120,31 @@ export const RUNTIME_CACHE_LIMIT = 8
  * contextSnapshot 与 turnStartedAt 一起清空。放在模块级后，切走再切回仍拿到同一份
  * 响应式状态；页面整页刷新才清空（届时重新从服务端加载）。
  */
-const sharedRuntimes = reactive(new Map<string, SessionRunState>())
+/**
+ * 会话运行时按**应用实例（appContext）**分组缓存：
+ * - 同一应用内（生产）路由切走卸载再挂载，组件拿到同一个 appContext，复用同一张表；
+ * - 不同 `mount()` 的单测各自建新 app，天然隔离，不会因固定会话 id 互相污染；
+ * - 脱离组件的直接调用每次独立 Map。
+ */
+const sharedRuntimesByApp = new WeakMap<object, Map<string, SessionRunState>>()
+
+function sharedRuntimesOf(appContext: object): Map<string, SessionRunState> {
+    let map = sharedRuntimesByApp.get(appContext)
+    if (!map) {
+        map = reactive(new Map<string, SessionRunState>())
+        sharedRuntimesByApp.set(appContext, map)
+    }
+    return map
+}
 
 export function useChatRunState(getActiveSessionId: () => string) {
-    // 组件 setup 内使用模块级缓存（路由切走卸载再挂载仍共享同一份运行态）；
+    // 组件 setup 内按 appContext 共享模块级缓存（路由切走卸载再挂载仍拿到同一份运行态）；
     // 脱离组件作用域（直接单测调用）时每次给独立 Map，避免测试之间相互污染。
-    const runtimes = getCurrentScope()
-        ? sharedRuntimes
+    // 必须用 getCurrentInstance 而不是 getCurrentScope：测试文件本身/顶层代码也可能
+    // 处于某个 effectScope 中，那会让多个用例共用同一张表。
+    const instance = getCurrentInstance()
+    const runtimes = instance
+        ? sharedRuntimesOf(instance.appContext)
         : reactive(new Map<string, SessionRunState>())
 
   function runOf(sid: string): SessionRunState {

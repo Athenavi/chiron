@@ -387,6 +387,9 @@ async function handleBrowserMessage(msg, deps = {}) {
  * 否则它连单测都 require 不了。
  */
 let activeBrowserView = null
+// 多标签管理器（main.cjs 注入）：tab_list/create/switch/close 由主进程维护的
+// WebContentsView 集合执行，设备通道只负责转发。
+let browserTabHandlers = null
 
 function setActiveBrowserView(view) {
   activeBrowserView = view
@@ -394,6 +397,10 @@ function setActiveBrowserView(view) {
 
 function getActiveBrowserView() {
   return activeBrowserView
+}
+
+function setBrowserTabHandlers(handlers) {
+    browserTabHandlers = handlers || null
 }
 
 async function handleDeviceOp(msg, deps = {}) {
@@ -1041,7 +1048,10 @@ function createDeviceFSBridge({
             // “项目根”变成一个与它无关的前置条件。
             const isBrowser = String((msg && msg.op) || '') === 'browser'
             const result = isBrowser
-              ? await handleBrowserMessage(msg, { getView: () => getActiveBrowserView() })
+                ? await handleBrowserMessage(msg, {
+                    getView: () => getActiveBrowserView(),
+                    tabs: browserTabHandlers || undefined,
+                })
               : await handleDeviceOp(msg, { isRootGranted, requestRootApproval })
             payload = JSON.stringify({ id: replyId, ok: true, ...result })
           } catch (err) {
@@ -1146,6 +1156,7 @@ function createDeviceFSBridge({
 
 module.exports = {
   setActiveBrowserView,
+    setBrowserTabHandlers,
   createDeviceFSBridge,
   handleDeviceOp,
   runDeviceGit,

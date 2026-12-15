@@ -171,6 +171,44 @@ async function handleBrowserOp(request, deps = {}) {
   }
 
   if (!op) throw new Error('browser op is required')
+    // 标签操作落到主进程的标签管理器（main.cjs 注入 deps.tabs），不依赖当前活动
+    // 视图的 DOM —— 页面里没有"另一个标签"这种东西。
+    if (op === 'tab_list' || op === 'tab_create' || op === 'tab_switch' || op === 'tab_close') {
+        const tabs = deps.tabs
+        if (!tabs) {
+            throw new Error(
+                `browser ${op} is not supported on the desktop client: no tab manager is wired up`,
+            )
+        }
+        push('start', {target: '', detail: `开始 ${op}`})
+        try {
+            let result
+            if (op === 'tab_list') {
+                const list = typeof tabs.listTabs === 'function' ? await tabs.listTabs() : []
+                result = {tabs: Array.isArray(list) ? list : []}
+                push('done', {detail: `共 ${result.tabs.length} 个标签`})
+            } else if (op === 'tab_create') {
+                const url = String(params.url || '').trim()
+                const tab = await tabs.createTab(url)
+                push('done', {target: url, detail: `已创建标签 ${tab && tab.id}`})
+                result = tab
+            } else if (op === 'tab_switch') {
+                const tabId = params.tab_id ?? params.tabId ?? params.id
+                const tab = await tabs.switchTab(tabId)
+                push('done', {detail: `切换到标签 ${tab && tab.id}`})
+                result = tab
+            } else {
+                const tabId = params.tab_id ?? params.tabId ?? params.id
+                const closed = await tabs.closeTab(tabId)
+                push('done', {detail: `关闭标签 ${tabId}`})
+                result = closed
+            }
+            return {result, events}
+        } catch (err) {
+            push('error', {detail: String((err && err.message) || err).slice(0, 200)})
+            throw err
+        }
+    }
   const view = deps.getView ? deps.getView(sessionId) : null
   if (!view) {
     // 没有视图 = 客户端没打开浏览器面板。这是"用户没开面板"，不是"工具坏了"，
@@ -319,17 +357,6 @@ async function handleBrowserOp(request, deps = {}) {
         events,
       }
     }
-
-    case 'tab_list':
-    case 'tab_create':
-    case 'tab_switch':
-    case 'tab_close':
-      // 桌面端一个会话只有一块视图。多标签会让"用户在看哪一页"变含糊，
-      // 而 agent 的 tab_* 语义在单视图下没有对应物。明确报不支持，
-      // 好过返回假的 tab_id 让模型按错误前提继续行动。
-      throw new Error(
-        `browser ${op} is not supported on the desktop client: one view per session`,
-      )
 
     default:
       throw new Error(`unsupported browser op: ${op}`)

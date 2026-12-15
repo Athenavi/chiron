@@ -2620,6 +2620,20 @@ function stopTurnTimer() {
   turnStartedAt.value = 0
 }
 
+/**
+ * 只停本地走秒定时器，不动 turnStartedAt。
+ *
+ * 用于组件卸载（用户切到别的页面）：起点属于会话运行态，回合还在跑；如果这里
+ * 把 turnStartedAt 清零，切回来时上下文/耗时都会归零。真正的回合结束才走
+ * stopTurnTimer（它同时清起点）。
+ */
+function pauseTurnTimer() {
+  if (turnTimer) {
+    clearInterval(turnTimer);
+    turnTimer = null
+  }
+}
+
 // 切回一个**仍在跑**的会话时只恢复走秒，不重设起点（起点已随该会话的 runtime 保存）。
 // immediate：从别的页面切回 ChatView 时组件是新挂载的，run state 里已经存着
 // 仍在运行回合的 turnStartedAt；不立即启动时钟的话 elapsedNow 会一直停在挂载时刻。
@@ -2823,7 +2837,8 @@ onUnmounted(() => {
   unsubQuickAskText = undefined
   unregisterAuthScopedReset?.()
   unregisterAuthScopedReset = undefined
-  stopTurnTimer()
+  // 只暂停走秒，不清起点：切回来时还要按会话运行态里的墙钟起点继续计时。
+  pauseTurnTimer()
   closeAllSessionStreams()
   disposeSubagentStream()
   if (unifiedDoneTimer) { clearTimeout(unifiedDoneTimer); unifiedDoneTimer = null }

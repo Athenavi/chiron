@@ -221,6 +221,14 @@ function bridge() {
   return api?.browserView as BrowserViewBridge | undefined
 }
 
+interface BrowserTab {
+  id: number
+  url?: string
+  title?: string
+  loading?: boolean
+  active?: boolean
+}
+
 interface ViewState {
   attached?: boolean
   visible?: boolean
@@ -229,6 +237,8 @@ interface ViewState {
   loading?: boolean
   canGoBack?: boolean
   canGoForward?: boolean
+  activeTabId?: number
+  tabs?: BrowserTab[]
 }
 
 interface BrowserViewBridge {
@@ -243,6 +253,11 @@ interface BrowserViewBridge {
   forward?: () => Promise<boolean>
   reload?: () => Promise<boolean>
   getState?: () => Promise<ViewState | null>
+  /** 多标签：主进程维护标签集合（每个标签一个 WebContentsView）。 */
+  listTabs?: () => Promise<BrowserTab[]>
+  createTab?: (url?: string) => Promise<BrowserTab>
+  switchTab?: (tabId: number) => Promise<BrowserTab>
+  closeTab?: (tabId: number) => Promise<{ closed: number; active: number }>
   /** 订阅页面状态（URL/标题/加载/历史），返回取消订阅函数。 */
   onState?: (callback: (state: ViewState) => void) => () => void
 }
@@ -272,6 +287,8 @@ const pageTitle = ref('')
 const loading = ref(false)
 const canGoBack = ref(false)
 const canGoForward = ref(false)
+const tabs = ref<BrowserTab[]>([])
+const activeTabId = ref(0)
 const addressInput = ref(isBlankUrl(liveUrl.value) ? '' : liveUrl.value)
 const addressFocused = ref(false)
 const addressRef = ref<HTMLInputElement | null>(null)
@@ -290,6 +307,53 @@ function applyState(next: ViewState | null | undefined): void {
   if (typeof next.loading === 'boolean') loading.value = next.loading
   if (typeof next.canGoBack === 'boolean') canGoBack.value = next.canGoBack
   if (typeof next.canGoForward === 'boolean') canGoForward.value = next.canGoForward
+  if (typeof next.activeTabId === 'number') activeTabId.value = next.activeTabId
+  if (Array.isArray(next.tabs)) tabs.value = next.tabs
+}
+
+function tabLabel(tab: BrowserTab): string {
+  const title = String(tab.title || '').trim()
+  if (title) return title.slice(0, 24)
+  const raw = String(tab.url || '').trim()
+  if (!raw || isBlankUrl(raw)) return t('chat.browser_view_untitled')
+  try {
+    return new URL(raw).host.slice(0, 24) || raw.slice(0, 24)
+  } catch {
+    return raw.slice(0, 24)
+  }
+}
+
+async function createTab(): Promise<void> {
+  const api = bridge()
+  if (!api?.createTab) return
+  try {
+    await api.createTab('')
+    lastError.value = ''
+  } catch (err) {
+    lastError.value = String((err as { message?: string })?.message || err)
+  }
+}
+
+async function switchTab(tabId: number): Promise<void> {
+  const api = bridge()
+  if (!api?.switchTab) return
+  try {
+    await api.switchTab(tabId)
+    lastError.value = ''
+  } catch (err) {
+    lastError.value = String((err as { message?: string })?.message || err)
+  }
+}
+
+async function closeTab(tabId: number): Promise<void> {
+  const api = bridge()
+  if (!api?.closeTab) return
+  try {
+    await api.closeTab(tabId)
+    lastError.value = ''
+  } catch (err) {
+    lastError.value = String((err as { message?: string })?.message || err)
+  }
 }
 
 async function syncLiveState(): Promise<void> {
@@ -496,6 +560,43 @@ watch(
         @keydown="onResizeKey"
         @pointerdown="onResizeStart"
     />
+    <div
+        v-if="canEmbed && !showHint && tabs.length > 0"
+        class="bvp-tabs"
+        role="tablist"
+    >
+      <button
+          v-for="tab in tabs"
+          :key="tab.id"
+          :aria-selected="tab.id === activeTabId"
+          :class="{ active: tab.id === activeTabId }"
+          :title="tab.url || tabLabel(tab)"
+          class="bvp-tab"
+          role="tab"
+          type="button"
+          @click="switchTab(tab.id)"
+      >
+        <span class="bvp-tab-title">{{ tabLabel(tab) }}</span>
+        <span
+            v-if="tabs.length > 1"
+            :aria-label="t('chat.browser_view_close_tab')"
+            :title="t('chat.browser_view_close_tab')"
+            class="bvp-tab-close"
+            role="button"
+            tabindex="0"
+            @click.stop="closeTab(tab.id)"
+            @keydown.enter.stop="closeTab(tab.id)"
+        >×</span>
+      </button>
+      <button
+          :aria-label="t('chat.browser_view_new_tab')"
+          :title="t('chat.browser_view_new_tab')"
+          class="bvp-tab-new"
+          type="button"
+          @click="createTab"
+      >+
+      </button>
+    </div>
     <header class="bvp-bar">
       <span class="bvp-dot" :class="{ live: visible && !showHint }" aria-hidden="true" />
       <div class="bvp-nav">
@@ -799,5 +900,81 @@ watch(
   font-size: var(--fs-xs);
   line-height: 1.6;
   color: var(--text-tertiary, rgba(0, 0, 0, 0.45));
+}
+
+/* ── 多标签条 ────────────────────────────────────────────── */
+.bvp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+}
+
+.bvp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--text-tertiary, rgba(0, 0, 0, 0.55));
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  cursor: pointer;
+  flex: 0 1 auto;
+}
+
+.bvp-tab:hover {
+  background: var(--surface-hover, rgba(0, 0, 0, 0.04));
+}
+
+.bvp-tab.active {
+  background: var(--surface-elevated, #fff);
+  color: var(--text-primary, rgba(0, 0, 0, 0.86));
+  border-color: var(--border-subtle, rgba(0, 0, 0, 0.08));
+  border-bottom-color: transparent;
+}
+
+.bvp-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bvp-tab-close {
+  flex: none;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.55;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.bvp-tab-close:hover {
+  opacity: 1;
+  background: var(--surface-hover, rgba(0, 0, 0, 0.08));
+}
+
+.bvp-tab-new {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary, rgba(0, 0, 0, 0.55));
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.bvp-tab-new:hover {
+  background: var(--surface-hover, rgba(0, 0, 0, 0.05));
+  color: var(--text-primary, rgba(0, 0, 0, 0.86));
 }
 </style>

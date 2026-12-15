@@ -219,6 +219,11 @@ function createBrowserViewHost(electron, options = {}) {
 
   const partition = String(options.partition || BROWSER_PARTITION)
   const hosts = new Map()
+    // Electron 的 webRequest.onBeforeRequest 每个 session 只有一个监听槽，重复安装会
+    // 直接覆盖前一个。多标签共享同一 partition/session，所以拦截器只能装一次，在回调
+    // 里按 webContents 找到所属标签读它的策略；找不到归属（如主 frame 外的请求）时
+    // 只要有任一标签处于 offline 就拦截，保守优先。
+    let webRequestGuardInstalled = false
 
     function resolveWindow(key) {
         const window = options.getWindow ? options.getWindow(key) : null
@@ -296,11 +301,21 @@ function createBrowserViewHost(electron, options = {}) {
         if (wc && typeof wc.setBackgroundThrottling === 'function') {
             wc.setBackgroundThrottling(false)
         }
-    // 离线策略：挂在这个视图自己的 session 上（独立 partition，不影响主界面）。
-    // 幂等：同一 partition 只有一个 session，重复设置会覆盖同一份过滤器。
-        if (wc && wc.session && typeof wc.session.webRequest.onBeforeRequest === 'function') {
+        // 离线策略：挂在共享 session 上（独立 partition，不影响主界面）。整个 host 只装
+        // 一次拦截器，避免后建标签覆盖先建标签的监听器。
+        if (!webRequestGuardInstalled && wc && wc.session && typeof wc.session.webRequest.onBeforeRequest === 'function') {
+            webRequestGuardInstalled = true
       wc.session.webRequest.onBeforeRequest((details, callback) => {
-        const policy = entry.networkPolicy
+          const entries = Array.from(hosts.values())
+          const owner = entries.find(item => {
+              const itemWc = item.view && item.view.webContents
+              return itemWc && typeof itemWc.id === 'number' && itemWc.id === details.webContentsId
+          })
+          const policy = owner
+              ? owner.networkPolicy
+              : entries.some(item => item.networkPolicy === 'offline')
+                  ? 'offline'
+                  : 'inherit'
         if (shouldAllowNetworkRequest(details.url, policy)) {
           callback({})
           return

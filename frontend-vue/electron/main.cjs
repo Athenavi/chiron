@@ -715,17 +715,105 @@ function assertTrustedSender(event) {
  */
 let browserViewHost = null
 
+// ── 浏览器标签页 ─────────────────────────────────────────────
+//
+// 每个标签是一个独立的 WebContentsView（hostId），同一时刻只有活动标签挂在窗口上。
+// 标签 id 从 1 递增；第一个标签沿用 hostId `main`：browserEngineEnv 的 prepare 依赖
+// 这个固定键，也让设备通道在用户没打开面板时有一个确定的视图可用。
+let browserTabs = []
+let browserActiveTabId = 0
+let browserNextTabId = 1
+let browserLastBounds = null
+let browserAttached = false
+let browserVisible = false
+let browserLastNetworkPolicy = 'inherit'
+
+function hostIdForBrowserTab(tabId) {
+    return tabId === 1 ? 'main' : `main#${tabId}`
+}
+
+function ensureBrowserTabState() {
+    if (browserTabs.length === 0) {
+        browserTabs = [{id: 1, hostId: 'main'}]
+        browserActiveTabId = 1
+        if (browserNextTabId < 2) browserNextTabId = 2
+    }
+}
+
+function activeBrowserTab() {
+    ensureBrowserTabState()
+    return browserTabs.find(tab => tab.id === browserActiveTabId) || browserTabs[0]
+}
+
+function activeBrowserHostId() {
+    return activeBrowserTab().hostId
+}
+
+function browserTabInfo(tab) {
+    let state = null
+    if (browserViewHost) {
+        try {
+            state = browserViewHost.getState(tab.hostId)
+        } catch (err) {
+            logMain('debug', `browser tab state failed: ${err?.message || err}`)
+        }
+    }
+    return {
+        id: tab.id,
+        url: String((state && state.url) || ''),
+        title: String((state && state.title) || ''),
+        loading: Boolean(state && state.loading),
+        active: tab.id === browserActiveTabId,
+    }
+}
+
+function browserStateSnapshot() {
+    ensureBrowserTabState()
+    const hostId = activeBrowserHostId()
+    const fallback = {
+        hostId,
+        attached: false,
+        visible: false,
+        url: '',
+        title: '',
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+    }
+    let state = fallback
+    let webContentsId = null
+    if (browserViewHost) {
+        try {
+            state = browserViewHost.getState(hostId) || fallback
+            webContentsId = browserViewHost.webContentsId(hostId)
+        } catch (err) {
+            logMain('debug', `browser state failed: ${err?.message || err}`)
+        }
+    }
+    return {
+        ...state,
+        hostId,
+        webContentsId,
+        activeTabId: browserActiveTabId,
+        tabs: browserTabs.map(tab => browserTabInfo(tab)),
+    }
+}
+
+function pushBrowserViewState() {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    mainWindow.webContents.send('desktop:browser-view-state', browserStateSnapshot())
+}
+
 function getBrowserViewHost() {
   if (browserViewHost) return browserViewHost
+    ensureBrowserTabState()
   browserViewHost = browserViewModule.createBrowserViewHost(
     { WebContentsView },
       {
           getWindow: () => mainWindow,
           // 地址栏/前进后退不能靠轮询：页面导航、标题变化、加载完成都由视图推上来。
-          onStateChange: (state) => {
-              if (!mainWindow || mainWindow.isDestroyed()) return
-              mainWindow.webContents.send('desktop:browser-view-state', state)
-          },
+          // 多标签下这里推聚合状态（活动标签字段 + tabs 列表），前端一次同步。
+          onStateChange: () => pushBrowserViewState(),
       },
   )
   return browserViewHost
@@ -757,7 +845,8 @@ async function browserEngineEnv() {
         // （“AI 说点过了，但屏幕上什么都没变”）。
         try {
             env.CHIRON_BROWSER_VIEW_URL = browserViewModule.VIEW_MARKER_URL
-            getBrowserViewHost().prepare('main', browserViewModule.VIEW_MARKER_URL)
+            ensureBrowserTabState()
+            getBrowserViewHost().prepare(activeBrowserHostId(), browserViewModule.VIEW_MARKER_URL)
             // 设备通道不走本地 BrowserManager，也要拿到同一个视图。
             deviceFsModule.setActiveBrowserView(browserViewForDevice())
         } catch (err) {
@@ -775,7 +864,7 @@ async function browserEngineEnv() {
           if (!browserViewHost) return { skipped: 'no-view' }
           const script = browserHighlight.buildHighlightScript(request)
           try {
-            return await browserViewHost.executeJavaScript('main', script)
+              return await browserViewHost.executeJavaScript(activeBrowserHostId(), script)
           } catch (err) {
             // 高亮失败不能影响操作：这里只记 debug，由引擎侧当作"画不上"忽略。
             logMain('debug', `browser highlight failed: ${err?.message || err}`)
@@ -806,7 +895,8 @@ async function browserEngineEnv() {
 function browserViewForDevice() {
   if (!browserViewHost) return null
     try {
-        return browserViewHost.ensureView('main')
+        ensureBrowserTabState()
+        return browserViewHost.ensureView(activeBrowserHostId())
     } catch (err) {
         logMain('warn', `browser view ensure failed: ${err?.message || err}`)
         return null
@@ -843,39 +933,161 @@ function registerBrowserViewIpc() {
   // 最近一次下发的联网策略。渲染进程在**会话切换时**就会推送，而视图要到用户
   // 打开面板才创建（attach），两者顺序不确定 —— 所以这里记住最后一次，attach
   // 成功后补发一次，避免"策略先到、视图后建"时拦截器停在默认值上。
-  let lastNetworkPolicy = 'inherit'
-  const flushNetworkPolicy = () => {
-    if (!browserViewHost) return false
-    return browserViewHost.setNetworkPolicy('main', lastNetworkPolicy)
-  }
   const guard = (event) => {
     assertTrustedSender(event)
     // 只有主界面能操作这个视图：辅助页（setup/error）没有浏览器面板。
     return true
   }
+    const flushNetworkPolicy = () => {
+        if (!browserViewHost) return false
+        ensureBrowserTabState()
+        let applied = false
+        for (const tab of browserTabs) {
+            if (browserViewHost.setNetworkPolicy(tab.hostId, browserLastNetworkPolicy)) applied = true
+        }
+        return applied
+    }
+    // 切标签 / 新建 / 关闭后都要把设备通道的视图引用同步到当前活动标签。
+    const syncDeviceView = () => {
+        try {
+            deviceFsModule.setActiveBrowserView(browserViewForDevice())
+        } catch (err) {
+            logMain('warn', `browser device view sync failed: ${err?.message || err}`)
+        }
+    }
+    // 把新活动标签挂到上次 attach 的位置；没有挂在窗口上时只更新 active 指针。
+    const applyActiveTabMount = (previousTab) => {
+        if (!browserViewHost) return
+        if (previousTab && previousTab.id !== browserActiveTabId && browserAttached) {
+            try {
+                browserViewHost.detach(previousTab.hostId)
+            } catch (err) {
+                logMain('debug', `browser tab detach failed: ${err?.message || err}`)
+            }
+        }
+        if (browserAttached && browserLastBounds) {
+            try {
+                browserViewHost.attach(activeBrowserHostId(), browserLastBounds)
+                browserViewHost.setVisible(activeBrowserHostId(), browserVisible)
+            } catch (err) {
+                logMain('warn', `browser tab attach failed: ${err?.message || err}`)
+            }
+        }
+    }
+    const activateBrowserTab = (tabId) => {
+        ensureBrowserTabState()
+        const id = Number(tabId)
+        const target = browserTabs.find(tab => tab.id === id)
+        if (!target) throw new Error(`tab ${id} not found`)
+        const previous = browserTabs.find(tab => tab.id === browserActiveTabId)
+        browserActiveTabId = target.id
+        applyActiveTabMount(previous)
+        syncDeviceView()
+        pushBrowserViewState()
+        return browserTabInfo(target)
+    }
+    const createBrowserTab = (rawUrl = '') => {
+        ensureBrowserTabState()
+        const host = getBrowserViewHost()
+        const tab = {id: browserNextTabId++, hostId: ''}
+        tab.hostId = hostIdForBrowserTab(tab.id)
+        browserTabs.push(tab)
+        try {
+            host.ensureView(tab.hostId)
+            host.setNetworkPolicy(tab.hostId, browserLastNetworkPolicy)
+        } catch (err) {
+            logMain('warn', `browser tab create failed: ${err?.message || err}`)
+        }
+        const target = String(rawUrl || '').trim()
+        if (target) {
+            if (!browserViewModule.isAllowedNavigationUrl(target)) {
+                browserTabs = browserTabs.filter(item => item.id !== tab.id)
+                try {
+                    host.destroy(tab.hostId)
+                } catch {
+                    // 刚建出来的视图销毁失败不影响调用方看到真正的错误。
+                }
+                throw new Error(`不允许导航到该地址：${target.slice(0, 120)}`)
+            }
+            try {
+                const wc = host.getView(tab.hostId)?.webContents
+                if (wc && typeof wc.loadURL === 'function') {
+                    void Promise.resolve(wc.loadURL(target)).catch(err => {
+                        logMain('warn', `browser tab load failed: ${err?.message || err}`)
+                    })
+                }
+            } catch (err) {
+                logMain('warn', `browser tab load failed: ${err?.message || err}`)
+            }
+        }
+        return activateBrowserTab(tab.id)
+    }
+    const closeBrowserTab = (tabId) => {
+        ensureBrowserTabState()
+        const id = Number(tabId)
+        const index = browserTabs.findIndex(tab => tab.id === id)
+        if (index < 0) throw new Error(`tab ${id} not found`)
+        if (browserTabs.length <= 1) throw new Error('cannot close the last tab')
+        const [removed] = browserTabs.splice(index, 1)
+        const wasActive = removed.id === browserActiveTabId
+        if (wasActive) {
+            const next = browserTabs[Math.min(index, browserTabs.length - 1)]
+            browserActiveTabId = next.id
+            applyActiveTabMount(removed)
+        }
+        if (browserViewHost) {
+            try {
+                browserViewHost.destroy(removed.hostId)
+            } catch (err) {
+                logMain('debug', `browser tab destroy failed: ${err?.message || err}`)
+            }
+        }
+        syncDeviceView()
+        pushBrowserViewState()
+        return {closed: removed.id, active: browserActiveTabId}
+    }
+    const listBrowserTabs = () => {
+        ensureBrowserTabState()
+        return browserTabs.map(browserTabInfo)
+    }
+
+    // 设备通道的 tab_* 操作落到同一套标签上；未注册时 device-browser 仍会给出明确的不支持提示。
+    if (typeof deviceFsModule.setBrowserTabHandlers === 'function') {
+        deviceFsModule.setBrowserTabHandlers({
+            listTabs: listBrowserTabs,
+            createTab: createBrowserTab,
+            switchTab: tabId => activateBrowserTab(tabId),
+            closeTab: tabId => closeBrowserTab(tabId),
+        })
+    }
 
   ipcMain.handle('desktop:browser-view-attach', (event, rect) => {
     guard(event)
+      ensureBrowserTabState()
     const host = getBrowserViewHost()
-    const attached = host.attach('main', rect)
+      if (rect) browserLastBounds = rect
+      const attached = host.attach(activeBrowserHostId(), rect)
+      browserAttached = true
+      browserVisible = true
     // 把视图交给设备通道：服务端下发的 browser_* 要能找到它。
-    // 只在 attach 成功后注入：没有视图时它们应该报“面板未打开”，
-    // 而不是拿到一个半成品去执行。
     deviceFsModule.setActiveBrowserView(browserViewForDevice())
     // 视图刚建出来，把之前暂存的策略补上：否则挂载到首次同步之间是放行状态。
     if (attached) flushNetworkPolicy()
+      pushBrowserViewState()
     return attached
   })
 
   ipcMain.handle('desktop:browser-view-set-bounds', (event, rect) => {
     guard(event)
     if (!browserViewHost) return false
-    return browserViewHost.setBounds('main', rect)
+      if (rect) browserLastBounds = rect
+      return browserViewHost.setBounds(activeBrowserHostId(), rect)
   })
 
   ipcMain.handle('desktop:browser-view-set-visible', (event, visible) => {
     guard(event)
     if (!browserViewHost) return false
+      ensureBrowserTabState()
     const minimized = Boolean(mainWindow && mainWindow.isMinimized && mainWindow.isMinimized())
     // 最小化时必须隐藏：原生视图不会跟着收进任务栏，会浮在桌面上。
     const show = browserViewModule.shouldShowView({
@@ -883,7 +1095,10 @@ function registerBrowserViewIpc() {
       minimized,
       bounds: { width: 1, height: 1 },
     })
-    return browserViewHost.setVisible('main', show)
+      browserVisible = show
+      const ok = browserViewHost.setVisible(activeBrowserHostId(), show)
+      pushBrowserViewState()
+      return ok
   })
 
   /**
@@ -895,41 +1110,65 @@ function registerBrowserViewIpc() {
    */
   ipcMain.handle('desktop:browser-view-network-policy', (event, policy) => {
     guard(event)
-    lastNetworkPolicy = String(policy || 'inherit')
+      browserLastNetworkPolicy = String(policy || 'inherit')
     return flushNetworkPolicy()
   })
 
   ipcMain.handle('desktop:browser-view-detach', (event) => {
     guard(event)
     if (!browserViewHost) return false
-    return browserViewHost.detach('main')
+      browserAttached = false
+      const ok = browserViewHost.detach(activeBrowserHostId())
+      pushBrowserViewState()
+      return ok
   })
 
     // 用户自己操作地址栏/前进后退：这条链路与 agent 的 browser_* 共用同一个
     // WebContentsView，所以用户看到的就是 agent 正在操作的页面。
     ipcMain.handle('desktop:browser-view-navigate', async (event, url) => {
         guard(event)
-        return getBrowserViewHost().navigate('main', String(url || ''))
+        ensureBrowserTabState()
+        return getBrowserViewHost().navigate(activeBrowserHostId(), String(url || ''))
     })
 
     ipcMain.handle('desktop:browser-view-back', (event) => {
         guard(event)
-        return browserViewHost ? browserViewHost.goBack('main') : false
+        return browserViewHost ? browserViewHost.goBack(activeBrowserHostId()) : false
     })
 
     ipcMain.handle('desktop:browser-view-forward', (event) => {
         guard(event)
-        return browserViewHost ? browserViewHost.goForward('main') : false
+        return browserViewHost ? browserViewHost.goForward(activeBrowserHostId()) : false
     })
 
     ipcMain.handle('desktop:browser-view-reload', (event) => {
         guard(event)
-        return browserViewHost ? browserViewHost.reload('main') : false
+        return browserViewHost ? browserViewHost.reload(activeBrowserHostId()) : false
     })
 
     ipcMain.handle('desktop:browser-view-get-state', (event) => {
         guard(event)
-        return browserViewHost ? browserViewHost.getState('main') : null
+        return browserStateSnapshot()
+    })
+
+    ipcMain.handle('desktop:browser-view-list-tabs', (event) => {
+        guard(event)
+        return listBrowserTabs()
+    })
+
+    ipcMain.handle('desktop:browser-view-create-tab', (event, url) => {
+        guard(event)
+        return createBrowserTab(String(url || ''))
+    })
+
+    ipcMain.handle('desktop:browser-view-switch-tab', (event, tabId) => {
+        guard(event)
+        return activateBrowserTab(tabId)
+    })
+
+    ipcMain.handle('desktop:browser-view-close-tab', (event, tabId) => {
+        guard(event)
+        return closeBrowserTab(tabId)
     })
 
   // ── 语音输入：Windows 自带 Microsoft 语音识别（SAPI / System.Speech） ──
@@ -944,7 +1183,7 @@ function registerBrowserViewIpc() {
   // 本机实测 `InstalledRecognizers` 可能为空（只装了 TTS 语音包）—— 那不是错误，
   // 是"没装识别语言包"，status 如实返回后由界面给出可执行的提示。
   ipcMain.handle('desktop:voice-status', async (event) => {
-    if (guard(event)) return { available: false, cultures: [], reason: 'forbidden' }
+      guard(event)
     // `InstalledRecognizers` 是**静态**属性：不需要构造引擎实例。这一点很重要 ——
     // 没有任何识别语言包的机器上 `New-Object SpeechRecognitionEngine` 会直接抛
     // `InvalidOperationException`，用静态属性才能把"没装"和"探测失败"区分开。
@@ -968,7 +1207,7 @@ function registerBrowserViewIpc() {
   })
 
   ipcMain.handle('desktop:voice-listen', async (event, options) => {
-    if (guard(event)) return { ok: false, text: '', error: 'forbidden' }
+      guard(event)
     const seconds = Math.min(60, Math.max(3, Number(options?.seconds) || 15))
     // 一次听写：`Recognize()` 阻塞到说出一句或静音超时。超时交给引擎自带的
     // `InitialSilenceTimeout` / `BabbleTimeout`，不另起计时器 —— 让 SAPI 自己在
@@ -1008,23 +1247,7 @@ function registerBrowserViewIpc() {
 
   ipcMain.handle('desktop:browser-view-status', (event) => {
     guard(event)
-      if (!browserViewHost) {
-          return {
-              hostId: 'main',
-              attached: false,
-              visible: false,
-              url: '',
-              title: '',
-              loading: false,
-              canGoBack: false,
-              canGoForward: false,
-              webContentsId: null,
-          }
-      }
-      return {
-          ...browserViewHost.getState('main'),
-      webContentsId: browserViewHost.webContentsId('main'),
-    }
+      return browserStateSnapshot()
   })
 }
 
@@ -1287,6 +1510,7 @@ async function tryStartGoStack(options = {}) {
     // （与网关 `deriveSubsecret` 同算法，见 local-stack.cjs）。
     const appSecret = ensureAppSecret(dataDir)
     const started = await stack.startLocalStack({
+        resourcesDir: appResourcesDir(),
       launcher: { command: launch.command, cwd: launch.cwd },
       dataDir,
       exe: gatewayExe,
@@ -1392,11 +1616,31 @@ function resolveGatewayExe() {
  * （改了一处、另一处仍指向旧位置）。
  * 找不到就返回空串：网关不托管，本地栈照常启动（分享链接退化为不可对外）。
  */
+/**
+ * 随包资源根。
+ *
+ * 打包态是 `process.resourcesPath`（electron-builder 的 extraResources 落点）；
+ * 开发态没有 resourcesPath 下的 assets（`electron:dev` 直接跑源码），回退到
+ * `frontend-vue/assets` —— ripgrep / cua-driver 的二进制在那里。
+ * 不传这个值时 local-stack 只能拼出 `<process.resourcesPath>/ripgrep/...`，
+ * 开发态永远找不到二进制，`RIPGREP_ENABLED=true` 也会退回内置扫描。
+ */
+function appResourcesDir() {
+    if (app.isPackaged) return process.resourcesPath
+    try {
+        const devAssets = path.join(__dirname, '..', 'assets')
+        if (fs.existsSync(devAssets)) return devAssets
+    } catch {
+        // 极端路径下 existsSync 也可能抛（权限/盘符），退回打包口径。
+    }
+    return process.resourcesPath
+}
+
 function resolveWebRoot() {
   const stack = loadOptionalModule('./local-stack.cjs')
   if (!stack || typeof stack.resolveWebRoot !== 'function') return ''
   return stack.resolveWebRoot({
-    resourcesDir: process.resourcesPath,
+      resourcesDir: appResourcesDir(),
     devDist: path.join(__dirname, '..', 'dist'),
   })
 }
@@ -2655,6 +2899,12 @@ function createWindow() {
       logMain('debug', `browser view destroy failed: ${err?.message || err}`)
     }
     browserViewHost = null
+      browserTabs = []
+      browserActiveTabId = 0
+      browserNextTabId = 1
+      browserLastBounds = null
+      browserAttached = false
+      browserVisible = false
     mainWindow = null
   })
 
