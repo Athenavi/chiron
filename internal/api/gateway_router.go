@@ -325,7 +325,7 @@ func NewGatewayRouter(
 	uploadHandler.RegisterRoutes(mux, authMW, rlMW)
 
 	// 模型路由：对话可用模型列表
-	mux.Handle("GET /v1/models", authMW(rlMW(http.HandlerFunc(ListUserModels))))
+	mux.Handle("GET /v1/models", authMW(rlMW(ListUserModels(cfg))))
 
 	// 新用户引导（P0-3）：三步进度读写。
 	onboardingHandler := NewOnboardingHandler()

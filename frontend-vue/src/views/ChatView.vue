@@ -3829,6 +3829,7 @@ function continueGeneration() {
       :action-label="browserActionLabel"
       :network-policy="activeNetworkPolicy"
       :unavailable-reason="browserUnavailableReason"
+      :handle-side="layoutSwapped ? 'left' : 'right'"
       @close="toggleBrowserDock()"
     />
     <ChatReferenceDock
@@ -5008,7 +5009,14 @@ function continueGeneration() {
    会被编译成 `.chat-layout.is-swapped .side-panel[data-v-父]`，**永不匹配**。
    :deep() 让作用域 id 落在 .chat-layout（父组件自己的元素）上，从而真正命中。 */
 .chat-layout.is-swapped :deep(.side-panel) { order: -1; }
-.chat-layout.is-swapped :deep(.workbench-panel) { order: 2; }
+
+.chat-layout.is-swapped :deep(.workbench-panel) {
+  order: 3;
+}
+
+.chat-layout.is-swapped :deep(.browser-view-panel) {
+  order: 2;
+}
 .chat-layout.is-swapped :deep(.reference-dock) { order: 1; }
 
 /* ZCode 皮肤：左侧栏在左，主会话居中，工作台/参考栏靠右，右侧面板最后。
@@ -5016,6 +5024,7 @@ function continueGeneration() {
 .chat-layout.has-zcode-sidebar :deep(.zcode-sidebar) { order: -1; }
 .chat-layout.has-zcode-sidebar .chat-main { order: 0; }
 .chat-layout.has-zcode-sidebar :deep(.workbench-panel),
+.chat-layout.has-zcode-sidebar :deep(.browser-view-panel),
 .chat-layout.has-zcode-sidebar :deep(.reference-dock),
 .chat-layout.has-zcode-sidebar :deep(.subagent-pane) { order: 2; }
 .chat-layout.has-zcode-sidebar :deep(.side-panel) { order: 3; }
@@ -5032,6 +5041,7 @@ function continueGeneration() {
 
 .chat-layout.has-zcode-sidebar :deep(.side-panel),
 .chat-layout.has-zcode-sidebar :deep(.workbench-panel),
+.chat-layout.has-zcode-sidebar :deep(.browser-view-panel),
 .chat-layout.has-zcode-sidebar :deep(.reference-dock) {
   margin-block: 8px;
   margin-inline-end: 8px;

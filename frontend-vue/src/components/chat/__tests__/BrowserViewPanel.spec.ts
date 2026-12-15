@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest'
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {flushPromises, mount} from '@vue/test-utils'
 
 import BrowserViewPanel from '../BrowserViewPanel.vue'
@@ -113,5 +113,71 @@ describe('BrowserViewPanel（内嵌浏览器面板）', () => {
 
         wrapper.unmount()
         expect(listenerCount()).toBe(0)
+    })
+})
+
+describe('BrowserViewPanel 宽度拖拽', () => {
+    const BASE_WIDTH = 400
+    const WIDTH_KEY = 'chiron:browser-panel-width:v1'
+    let rectSpy: ReturnType<typeof vi.spyOn>
+
+    beforeEach(() => {
+        localStorage.clear()
+        rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+            width: BASE_WIDTH, height: 600, top: 0, left: 0, right: BASE_WIDTH, bottom: 600, x: 0, y: 0,
+            toJSON: () => ({}),
+        } as DOMRect)
+    })
+
+    afterEach(() => {
+        rectSpy.mockRestore()
+        localStorage.clear()
+    })
+
+    async function firePointer(el: Element, type: string, clientX: number) {
+        const ev = new MouseEvent(type, {bubbles: true, cancelable: true})
+        Object.defineProperty(ev, 'clientX', {value: clientX})
+        Object.defineProperty(ev, 'pointerId', {value: 1})
+        el.dispatchEvent(ev)
+        await flushPromises()
+    }
+
+    it('默认有宽度，拖动手柄可调整并持久化，双击恢复默认', async () => {
+        installBridge()
+        const wrapper = mount(BrowserViewPanel, {props: {visible: false, handleSide: 'right'}})
+        await flushPromises()
+        const pane = wrapper.get('.bvp').element as HTMLElement
+        expect(pane.style.width).toBe('420px')
+
+        const handle = wrapper.get('.bvp-resize').element
+        await firePointer(handle, 'pointerdown', 500)
+        await firePointer(handle, 'pointermove', 560)
+        expect(pane.style.width).toBe(`${BASE_WIDTH + 60}px`)
+        expect(localStorage.getItem(WIDTH_KEY)).toBeNull()
+        await firePointer(handle, 'pointerup', 560)
+        expect(localStorage.getItem(WIDTH_KEY)).toBe(String(BASE_WIDTH + 60))
+
+        await wrapper.get('.bvp-resize').trigger('dblclick')
+        expect(pane.style.width).toBe('420px')
+        expect(localStorage.getItem(WIDTH_KEY)).toBeNull()
+    })
+
+    it('左侧手柄方向相反', async () => {
+        installBridge()
+        const wrapper = mount(BrowserViewPanel, {props: {visible: false, handleSide: 'left'}})
+        await flushPromises()
+        const handle = wrapper.get('.bvp-resize').element
+        await firePointer(handle, 'pointerdown', 500)
+        await firePointer(handle, 'pointermove', 440)
+        await firePointer(handle, 'pointerup', 440)
+        expect(localStorage.getItem(WIDTH_KEY)).toBe(String(BASE_WIDTH + 60))
+    })
+
+    it('有本地记忆时渲染即恢复宽度', async () => {
+        installBridge()
+        localStorage.setItem(WIDTH_KEY, '520')
+        const wrapper = mount(BrowserViewPanel, {props: {visible: false}})
+        await flushPromises()
+        expect((wrapper.get('.bvp').element as HTMLElement).style.width).toBe('520px')
     })
 })

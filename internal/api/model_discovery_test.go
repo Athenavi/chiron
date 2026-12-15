@@ -1,6 +1,11 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Athenavi/chiron/config"
+	"github.com/Athenavi/chiron/internal/settings"
+)
 
 // TestInferContextWindow 锁死 P1-f 的行为：
 // 模型发现写回 llm_models 时必须给出**可用**的上下文窗口（此前写死 0，
@@ -73,8 +78,8 @@ func TestPlanModelSyncPreservesUserState(t *testing.T) {
 // 网关**没上报**窗口时，只在"之前不知道"的时候用名字推断补一次，绝不覆盖已有值。
 func TestPlanModelSyncWindowBackfillOnly(t *testing.T) {
 	existing := []existingModel{
-		{ID: "row-known", Name: "claude-sonnet-4", Window: 111111}, // 已有值 ⇒ 不许动
-		{ID: "row-unknown", Name: "gpt-4o", Window: 0},             // 未知 ⇒ 推断补一次
+		{ID: "row-known", Name: "claude-sonnet-4", Window: 111111},    // 已有值 ⇒ 不许动
+		{ID: "row-unknown", Name: "gpt-4o", Window: 0},                // 未知 ⇒ 推断补一次
 		{ID: "row-hintless", Name: "opencode-zen-unknown", Window: 0}, // 推不出来 ⇒ 不补
 	}
 	// 三条都没上报窗口（Window 为 0）——正是"网关不给元数据"的现场。
@@ -174,5 +179,26 @@ func TestPlanModelSyncEmptyDiscoveryClears(t *testing.T) {
 	}
 	if len(plan.Delete) != 1 || plan.Delete[0] != "row-1" {
 		t.Fatalf("空发现应清掉现有行，实得 %v", plan.Delete)
+	}
+}
+
+// TestDecryptKeysetProviderKey 锁死 H20 后的口径：Redis keyset 的 `k` 是密文，
+// 模型发现必须解密后才能拿去打上游 /models（否则 Bearer 里是一条 `v2:...` 必然 401）。
+func TestDecryptKeysetProviderKey(t *testing.T) {
+	cfg := &config.Config{AppSecret: "unit-test-secret"}
+	cipher, err := settings.New(nil, cfg.AppSecret).EncryptString("sk-live-key")
+	if err != nil {
+		t.Fatalf("EncryptString: %v", err)
+	}
+	if got := decryptKeysetProviderKey(cfg, "openai", cipher); got != "sk-live-key" {
+		t.Fatalf("密文应被还原为明文，实得 %q（cipher=%q）", got, cipher)
+	}
+	// 无前缀的历史明文值保持兼容
+	if got := decryptKeysetProviderKey(cfg, "openai", "sk-legacy"); got != "sk-legacy" {
+		t.Fatalf("旧明文值应原样返回，实得 %q", got)
+	}
+	// 解不开时返回空串（跳过该 key，绝不拿密文当 token）
+	if got := decryptKeysetProviderKey(cfg, "openai", "v2:not-a-valid-envelope"); got != "" {
+		t.Fatalf("非法密文应返回空串，实得 %q", got)
 	}
 }

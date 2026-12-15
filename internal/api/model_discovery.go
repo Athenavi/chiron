@@ -25,8 +25,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Athenavi/chiron/config"
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/db"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 const (
@@ -51,8 +53,10 @@ type llmKeysetProvider struct {
 }
 
 // keysetActiveProviders 返回 Redis keyset 中存在 active key 的 provider 列表。
-// keyset 结构：HASH llm:keys:{provider}，field=digest12，value=JSON {"k":明文,"s":status}。
-func keysetActiveProviders(ctx context.Context) []llmKeysetProvider {
+// keyset 结构：HASH llm:keys:{provider}，field=digest12，value=JSON {"k":密文,"s":status}。
+// `k` 与引擎 KeyRing 同构（H20 起为 v1/v2 密文；无前缀的旧值按明文兼容），
+// 这里必须解密成明文后才能用于出站 /models 请求。
+func keysetActiveProviders(ctx context.Context, cfg *config.Config) []llmKeysetProvider {
 	if db.Redis == nil {
 		return nil
 	}
@@ -89,11 +93,41 @@ func keysetActiveProviders(ctx context.Context) []llmKeysetProvider {
 			if item.S != "" && item.S != "active" {
 				continue
 			}
-			out = append(out, llmKeysetProvider{Name: provider, Key: item.K})
+			key := decryptKeysetProviderKey(cfg, provider, item.K)
+			if key == "" {
+				continue
+			}
+			out = append(out, llmKeysetProvider{Name: provider, Key: key})
 			break // 一个 provider 取一个 key 即可发现模型列表
 		}
 	}
 	return out
+}
+
+// decryptKeysetProviderKey 把 Redis keyset 里的 `k` 还原成明文。
+//
+// H20 起网关镜像进 Redis 的是**密文**（v1/v2 信封），与引擎 app/gateway/key_ring.py
+// 的 `_decode_key` 保持同一口径：
+//   - 无前缀的历史值按明文处理（兼容旧镜像）；
+//   - 有密文前缀但解不开 ⇒ 返回空串（跳过该把 key），绝不把密文当 Bearer token 打上游。
+func decryptKeysetProviderKey(cfg *config.Config, provider, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "v1:") && !strings.HasPrefix(raw, "v2:") {
+		return raw
+	}
+	if cfg == nil || cfg.AppSecret == "" {
+		slog.Warn("dynamic models: cannot decrypt provider key (APP_SECRET unavailable)", "provider", provider)
+		return ""
+	}
+	plain, err := settings.New(db.Pool, cfg.AppSecret).DecryptString(raw)
+	if err != nil {
+		slog.Warn("dynamic models: provider key decrypt failed", "provider", provider, "error", err)
+		return ""
+	}
+	return strings.TrimSpace(plain)
 }
 
 // providerModelsBaseURL 解析 provider 的 OpenAI 兼容 base（不含 "/models"）。
@@ -445,7 +479,7 @@ func inferContextWindow(modelID string) int {
 // ListModelsForUser 是 GET /v1/models 的实现：
 // 先对“Redis keyset 有 active key 且本地节流已过期”的 provider 动态拉取模型并回写
 // llm_models（DB 缓存），再返回 enabled 模型列表。任何 provider 拉取失败仅告警，不回滚旧缓存。
-func ListModelsForUser(w http.ResponseWriter, r *http.Request) {
+func ListModelsForUser(cfg *config.Config, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pool := db.ReadPool()
 	if pool == nil {
@@ -453,7 +487,7 @@ func ListModelsForUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, p := range keysetActiveProviders(ctx) {
+	for _, p := range keysetActiveProviders(ctx, cfg) {
 		if modelsRecentlySynced(p.Name) {
 			continue
 		}

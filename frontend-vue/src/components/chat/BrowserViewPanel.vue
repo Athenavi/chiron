@@ -24,6 +24,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
+import {clampDockWidth, CHAT_DOCK_MAX_RATIO, CHAT_DOCK_MIN_WIDTH} from './chatLayout'
 
 const { t } = useI18n()
 
@@ -39,6 +40,8 @@ const props = withDefaults(
     unavailableReason?: string
     /** 当前会话的联网策略。'offline' 时视图层也要拦外呼（页面自身请求不经过工具层）。 */
     networkPolicy?: string
+    /** 分栏手柄贴哪条边：由父布局的 `is-swapped` 决定 */
+    handleSide?: 'left' | 'right'
   }>(),
   {
     visible: false,
@@ -46,6 +49,7 @@ const props = withDefaults(
     url: '',
     unavailableReason: '',
     networkPolicy: 'inherit',
+    handleSide: 'right',
   },
 )
 
@@ -57,6 +61,110 @@ const emit = defineEmits<{
 const hostRef = ref<HTMLElement | null>(null)
 const attached = ref(false)
 const lastError = ref('')
+
+// ── 面板宽度：可拖拽 + 本地记忆（与 WorkbenchPanel 同一套约定） ──
+const WIDTH_KEY = 'chiron:browser-panel-width:v1'
+const DEFAULT_WIDTH = 420
+const MIN_WIDTH = Math.max(300, CHAT_DOCK_MIN_WIDTH)
+const MAX_RATIO = CHAT_DOCK_MAX_RATIO
+const DEAD_ZONE_PX = 4
+
+const paneRef = ref<HTMLElement | null>(null)
+const paneWidth = ref<number | null>(readStoredWidth())
+const resizing = ref(false)
+
+function readStoredWidth(): number | null {
+  try {
+    const raw = localStorage.getItem(WIDTH_KEY)
+    if (!raw) return null
+    const n = Number.parseInt(raw, 10)
+    return Number.isFinite(n) && n > 0 ? n : null
+  } catch {
+    return null
+  }
+}
+
+function persistWidth(): void {
+  try {
+    if (paneWidth.value) localStorage.setItem(WIDTH_KEY, String(paneWidth.value))
+    else localStorage.removeItem(WIDTH_KEY)
+  } catch {
+    // 存不下就只在本次运行内生效
+  }
+}
+
+function clampWidth(next: number): number {
+  return clampDockWidth({
+    next,
+    pane: paneRef.value,
+    minWidth: MIN_WIDTH,
+    maxRatio: MAX_RATIO,
+  })
+}
+
+let pressing = false
+let startX = 0
+let startWidth = 0
+
+function onResizeStart(e: PointerEvent): void {
+  const el = paneRef.value
+  if (!el) return
+  pressing = true
+  resizing.value = false
+  startX = e.clientX
+  startWidth = el.getBoundingClientRect().width || DEFAULT_WIDTH
+  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+}
+
+function onResizeMove(e: PointerEvent): void {
+  if (!pressing) return
+  const dx = e.clientX - startX
+  if (!resizing.value) {
+    if (Math.abs(dx) < DEAD_ZONE_PX) return
+    resizing.value = true
+    window.addEventListener('keydown', onResizeEscape, true)
+  }
+  // 手柄在左（面板在右）时向右拖是变窄
+  const signed = props.handleSide === 'left' ? -dx : dx
+  paneWidth.value = clampWidth(startWidth + signed)
+}
+
+function onResizeEnd(e: PointerEvent): void {
+  pressing = false
+  ;(e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId)
+  if (!resizing.value) return
+  resizing.value = false
+  window.removeEventListener('keydown', onResizeEscape, true)
+  persistWidth()
+}
+
+function onResizeEscape(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || !resizing.value) return
+  resizing.value = false
+  pressing = false
+  paneWidth.value = readStoredWidth()
+  window.removeEventListener('keydown', onResizeEscape, true)
+}
+
+function onResizeKey(e: KeyboardEvent): void {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+  e.preventDefault()
+  const base = paneWidth.value ?? paneRef.value?.getBoundingClientRect().width ?? DEFAULT_WIDTH
+  const step = props.handleSide === 'left' ? -16 : 16
+  const next = clampWidth(base + (e.key === 'ArrowLeft' ? -step : step))
+  paneWidth.value = next
+  persistWidth()
+}
+
+function resetWidth(): void {
+  paneWidth.value = null
+  persistWidth()
+}
+
+const paneStyle = computed(() => ({
+  width: `${paneWidth.value ?? DEFAULT_WIDTH}px`,
+  flex: '0 0 auto',
+}))
 
 /**
  * 主进程的浏览器视图桥。
@@ -298,6 +406,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onResizeEscape, true)
   ro?.disconnect()
   ro = null
   unsubscribeState?.()
@@ -324,7 +433,26 @@ watch(
 </script>
 
 <template>
-  <section class="bvp">
+  <section
+      ref="paneRef"
+      :class="[`handle-${handleSide}`, { resizing }]"
+      :style="paneStyle"
+      class="bvp"
+  >
+    <div
+        :aria-label="t('auth.drag_to_resize_double_click_to_reset')"
+        :class="`handle-${handleSide}`"
+        aria-orientation="vertical"
+        class="bvp-resize"
+        role="separator"
+        tabindex="0"
+        @dblclick="resetWidth"
+        @keydown="onResizeKey"
+        @pointercancel="onResizeEnd"
+        @pointerdown="onResizeStart"
+        @pointermove="onResizeMove"
+        @pointerup="onResizeEnd"
+    />
     <header class="bvp-bar">
       <span class="bvp-dot" :class="{ live: visible && !showHint }" aria-hidden="true" />
       <div class="bvp-nav">
@@ -415,12 +543,55 @@ watch(
 
 <style scoped>
 .bvp {
+  position: relative; /* 分栏手柄的定位锚点 */
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   height: 100%;
   background: var(--surface, #fff);
   border-inline-start: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  overflow: hidden;
+}
+
+.bvp.handle-left {
+  border-inline-start: 0;
+  border-inline-end: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+/* 分栏手柄：平时不可见，悬停/拖动/聚焦时才显形（与 WorkbenchPanel 一致） */
+.bvp-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: var(--z-sticky);
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease-out);
+  touch-action: none;
+}
+
+.bvp-resize.handle-left {
+  left: -3px;
+}
+
+.bvp-resize.handle-right {
+  right: -3px;
+}
+
+.bvp-resize:hover,
+.bvp.resizing .bvp-resize {
+  background: var(--primary-bg);
+}
+
+.bvp-resize:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.bvp.resizing {
+  user-select: none;
 }
 
 .bvp-bar {
