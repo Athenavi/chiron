@@ -174,7 +174,14 @@ def test_local_source_copies_without_network(monkeypatch, tmp_path):
 # ---------------------------------------------------------------- 下载与解压
 
 
-def _fake_download_zip(tmp_path: Path, monkeypatch, *, triple: str, body: bytes = b"MZ" + b"z" * 2048):
+def _fake_download_zip(
+        tmp_path: Path,
+        monkeypatch,
+        *,
+        triple: str,
+        body: bytes = b"MZ" + b"z" * 2048,
+        urls: list[str] | None = None,
+):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(f"ripgrep-16.0.0-{triple}/rg.exe", body)
@@ -182,6 +189,8 @@ def _fake_download_zip(tmp_path: Path, monkeypatch, *, triple: str, body: bytes 
     digest = hashlib.sha256(blob).hexdigest()
 
     def _download(url: str, dest: Path) -> None:
+        if urls is not None:
+            urls.append(url)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if url.endswith(".sha256"):
             dest.write_text(f"SHA256 hash of x.zip:\r\n{digest}\r\n", encoding="utf-8")
@@ -199,6 +208,17 @@ def test_download_release_verifies_checksum_and_extracts(monkeypatch, tmp_path):
     target = prepare_ripgrep.download_release("16.0.0", tmp_path / "out")
     assert target.is_file() and target.name == "rg.exe"
     assert target.read_bytes().startswith(b"MZ")
+
+
+def test_download_release_uses_unprefixed_tag(monkeypatch, tmp_path):
+    """ripgrep 的 release tag 是 16.0.0（无 v 前缀），带 v 会 404。"""
+    _pin(monkeypatch)
+    triple, _ext, _name = prepare_ripgrep.target_triple()
+    urls: list[str] = []
+    _fake_download_zip(tmp_path, monkeypatch, triple=triple, urls=urls)
+    prepare_ripgrep.download_release("16.0.0", tmp_path / "out")
+    assert urls and all("/download/16.0.0/" in url for url in urls)
+    assert all("/download/v16.0.0/" not in url for url in urls)
 
 
 def test_download_release_rejects_bad_checksum(monkeypatch, tmp_path):

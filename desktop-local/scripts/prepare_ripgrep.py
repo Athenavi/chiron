@@ -158,7 +158,9 @@ def _extract(asset: Path, ext: str, name: str, dest_dir: Path) -> Path:
 
 def download_release(version: str, dest_dir: Path) -> Path:
     ver = version[1:] if version.startswith("v") else version
-    tag = f"v{ver}"
+    # ripgrep 的 release tag 不带 v 前缀（release 页即 `releases/tag/16.0.0`）；
+    # 拼成 `v16.0.0` 会 404。
+    tag = ver
     target, ext, name = target_triple()
     asset_name = f"ripgrep-{ver}-{target}.{ext}"
     base = f"https://github.com/{REPO}/releases/download/{tag}"

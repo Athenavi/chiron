@@ -34,7 +34,6 @@ import argparse
 import hashlib
 import os
 import platform
-import re
 import shutil
 import sys
 import tarfile
