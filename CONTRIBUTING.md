@@ -8,16 +8,16 @@ Issue，按 [SECURITY.md](SECURITY.md) 私密报告。
 
 ## 1. 你可以贡献什么
 
-| 类型 | 具体例子 | 入口 |
-|---|---|---|
-| Bug 报告 | 可复现的崩溃、错误提示、回归；附版本/提交、最小复现、脱敏日志 | [Issue](https://github.com/JulyZ0/chiron-desktop/issues/new/choose) |
-| 文档 | README、架构图、错误文案、部署/开发说明；中英阿三语 | 直接 PR，或先开 Issue 讨论结构 |
-| 翻译 | `frontend-vue/src/locales/` 的 en-US / ar（RTL）文案 | 先读 `pnpm run check:ui` 的 i18n 规则 |
-| 场景测试 | 在你的项目、Windows 版本、IM 平台上跑真实任务并记录失败模式 | Issue / Discussions「展示」 |
-| 技能 / 插件 | 可复用的工作流、MCP server、技能（含权限声明与示例） | `market/`、`python-engine/app/plugins/` |
-| UI / UX | 布局、可访问性、窄屏、RTL；附截图/录屏与前后对比 | 先开 Issue 对齐范围 |
-| 代码 | 修 bug、补测试、性能、平台适配 | `good first issue` / `help wanted` |
-| 社区 | 回答问题、复现别人的 bug、整理 FAQ、主持路线图讨论 | GitHub Discussions |
+| 类型      | 具体例子                                            | 入口                                                            |
+|---------|-------------------------------------------------|---------------------------------------------------------------|
+| Bug 报告  | 可复现的崩溃、错误提示、回归；附版本/提交、最小复现、脱敏日志                 | [Issue](https://github.com/Athenavi/chiron/issues/new/choose) |
+| 文档      | README、架构图、错误文案、部署/开发说明；中英阿三语                   | 直接 PR，或先开 Issue 讨论结构                                          |
+| 翻译      | `frontend-vue/src/locales/` 的 en-US / ar（RTL）文案 | 先读 `pnpm run check:ui` 的 i18n 规则                              |
+| 场景测试    | 在你的项目、Windows 版本、IM 平台上跑真实任务并记录失败模式             | Issue / Discussions「展示」                                       |
+| 技能 / 插件 | 可复用的工作流、MCP server、技能（含权限声明与示例）                 | `market/`、`python-engine/app/plugins/`                        |
+| UI / UX | 布局、可访问性、窄屏、RTL；附截图/录屏与前后对比                      | 先开 Issue 对齐范围                                                 |
+| 代码      | 修 bug、补测试、性能、平台适配                               | `good first issue` / `help wanted`                            |
+| 社区      | 回答问题、复现别人的 bug、整理 FAQ、主持路线图讨论                   | GitHub Discussions                                            |
 
 **什么样的贡献会被接受**：范围清晰、有测试或可验证证据、不引入未声明的安全/许可风险、
 尊重现有架构边界。**不会被接受**：批量格式化/重命名式 PR、夹带无关改动、把真实密钥或
@@ -63,9 +63,9 @@ Electron 壳与打包见 [本地模式契约](docs/desktop-local/contracts.md)�
 
 ## 3. 找到第一个任务
 
-1. 优先看 [`good first issue`](https://github.com/JulyZ0/chiron-desktop/labels/good%20first%20issue)：
+1. 优先看 [`good first issue`](https://github.com/Athenavi/chiron/labels/good%20first%20issue)：
    边界清晰、不涉及核心架构，维护者会给出文件位置与验收方式。
-2. 看 [`help wanted`](https://github.com/JulyZ0/chiron-desktop/labels/help%20wanted)：
+2. 看 [`help wanted`](https://github.com/Athenavi/chiron/labels/help%20wanted)：
    确实需要外部帮助、维护者短期不会做的方向。
 3. 想改新功能：**先开 Issue 说清问题与方案**，得到方向确认后再写代码，避免大 PR 白做。
 4. 不确定从哪开始：在 Discussions「问答」里描述你的背景与兴趣，维护者会帮你找切口。

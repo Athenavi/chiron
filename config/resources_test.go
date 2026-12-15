@@ -132,7 +132,7 @@ func TestResourcePathBrokenEnvFallsThrough(t *testing.T) {
 func TestResourcePathDevRepoRoot(t *testing.T) {
 	clearResourceEnv(t)
 	base := t.TempDir()
-	repo := filepath.Join(base, "chiron-desktop")
+	repo := filepath.Join(base, "chiron")
 	want := mkMigrations(t, repo)
 	exe := filepath.Join(base, "go-build-temp", "b001") // 测试二进制常在临时目录
 	if err := os.MkdirAll(exe, 0o755); err != nil {

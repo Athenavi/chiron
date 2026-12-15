@@ -117,7 +117,7 @@ Electron（file:// 上的 dist/ 界面）
 
 ## §5 数据目录与隔离
 
-数据目录默认为 `%APPDATA%\gh_JulyZ0_chiron`。不用包名 `frontend-vue`：那是安装后默认会得到的目录名，用户既认不出也不敢删。
+数据目录默认为 `%APPDATA%\gh_Athenavi_chiron`。不用包名 `frontend-vue`：那是安装后默认会得到的目录名，用户既认不出也不敢删。
 
 目录名可配置：`CHIRON_DESKTOP_USER_DATA_DIR_NAME` 只接受**单段**目录名（拒绝 `/`、`\`、`.`、`..`）；需要完全自定义绝对路径时用 `CHIRON_DESKTOP_USER_DATA`（隔离模式下仍必须位于当前用户的 appData 之内）。从旧默认名 `gh_Athenavi_chiron` 升级时，主进程会尝试一次性 rename；失败则继续使用旧目录，不会让用户看到“数据丢了”。
 

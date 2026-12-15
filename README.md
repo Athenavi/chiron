@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/chiron-logo-detail.svg" width="180" alt="Chiron"></p>
 
-[![CI](https://github.com/JulyZ0/chiron-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/JulyZ0/chiron-desktop/actions/workflows/ci.yml)
+[![CI](https://github.com/Athenavi/chiron/actions/workflows/ci.yml/badge.svg)](https://github.com/Athenavi/chiron/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
@@ -73,7 +73,7 @@ Electron（Windows 桌面）
 ### 1. 获取代码并准备 Python 环境
 
 ```bash
-git clone https://github.com/JulyZ0/chiron-desktop.git
+git clone https://github.com/Athenavi/chiron.git
 cd chiron-desktop
 
 python -m venv .venv
@@ -136,7 +136,7 @@ pnpm dev               # http://localhost:5173
 [本地模式契约](docs/desktop-local/contracts.md)。
 
 > 不想手动起服务？Windows 桌面安装包会把网关、引擎、PG、Redis 一起拉起；
-> 发行包从 [Releases](https://github.com/JulyZ0/chiron-desktop/releases) 获取，
+> 发行包从 [Releases](https://github.com/Athenavi/chiron/releases) 获取，
 > 部署与备份见 [运维手册](docs/ops-runbook.md)。
 
 ## 参与贡献
@@ -148,8 +148,8 @@ pnpm dev               # http://localhost:5173
 - **场景测试**：在你的机器、项目、IM 平台上跑真实任务并记录失败模式。
 - **技能 / 插件 / MCP**：把可复用的工作流做成技能或插件，附权限声明与示例。
 - **UI / UX**：布局、可访问性、窄屏与 RTL；附截图或录屏。
-- **代码**：从 [`good first issue`](https://github.com/JulyZ0/chiron-desktop/labels/good%20first%20issue)
-  或 [`help wanted`](https://github.com/JulyZ0/chiron-desktop/labels/help%20wanted) 开始。
+- **代码**：从 [`good first issue`](https://github.com/Athenavi/chiron/labels/good%20first%20issue)
+  或 [`help wanted`](https://github.com/Athenavi/chiron/labels/help%20wanted) 开始。
 
 先读：
 
@@ -158,7 +158,7 @@ pnpm dev               # http://localhost:5173
 - [行为准则](CODE_OF_CONDUCT.md)：社区互动标准与私密举报方式。
 - [安全策略](SECURITY.md)：**不要公开提交漏洞 Issue**，走 GitHub Security Advisories。
 
-讨论入口：GitHub [Discussions](https://github.com/JulyZ0/chiron-desktop/discussions)
+讨论入口：GitHub [Discussions](https://github.com/Athenavi/chiron/discussions)
 （公告 / 想法 / 问答 / 展示）。不要在多个渠道重复刷同一诉求；一个 Issue 或 Discussion
 足够，维护者会同步结论。
 

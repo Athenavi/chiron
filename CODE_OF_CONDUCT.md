@@ -44,7 +44,7 @@
 ## 执行
 
 可私密联系当前 Maintainer 举报滥用、骚扰或其他不可接受的行为：通过 GitHub 联系
-[@JulyZ0](https://github.com/JulyZ0)（当前 Maintainer，名单见 [GOVERNANCE.md](GOVERNANCE.md)）。
+[@Athenavi](https://github.com/Athenavi)（当前 Maintainer，名单见 [GOVERNANCE.md](GOVERNANCE.md)）。
 **不要在公开 Issue/Discussion 中描述事件细节。**
 
 所有投诉都会被**及时且公平**地审查与调查。维护者有义务尊重举报者的隐私与安全；

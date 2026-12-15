@@ -1010,7 +1010,7 @@ async function testPlugin(p: Plugin) {
             <label class="form-label">{{ $t('common.mcp_oauth_client_id') }}</label>
             <Input
               v-model:value="form.oauthClientId"
-              placeholder="chiron-desktop"
+              placeholder="chiron"
               class="mono-input"
             />
             <div class="form-hint">{{ $t('common.mcp_oauth_hint') }}</div>

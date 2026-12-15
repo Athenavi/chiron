@@ -128,7 +128,7 @@ def test_dev_repo_root_found_by_walking_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """开发态：CWD 在仓库深处，向上才能看到 migrations/versions。"""
-    repo = tmp_path / "chiron-desktop"
+    repo = tmp_path / "chiron"
     versions = _mk_migrations(repo)
     engine = tmp_path / "go-build" / "python-engine"
     (engine / "app").mkdir(parents=True)
