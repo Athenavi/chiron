@@ -77,6 +77,17 @@ const WINDOW_CAPABILITIES = {
   // 主界面：除辅助页专属之外的**全部**特权通道（显式列出，能力面一眼可读）。
   main: new Set([
     'desktop:begin-two-factor',
+      'desktop:browser-view-attach',
+      'desktop:browser-view-back',
+      'desktop:browser-view-detach',
+      'desktop:browser-view-forward',
+      'desktop:browser-view-get-state',
+      'desktop:browser-view-navigate',
+      'desktop:browser-view-network-policy',
+      'desktop:browser-view-reload',
+      'desktop:browser-view-set-bounds',
+      'desktop:browser-view-set-visible',
+      'desktop:browser-view-status',
     'desktop:check-update',
     'desktop:clear-token',
     'desktop:confirm-two-factor',

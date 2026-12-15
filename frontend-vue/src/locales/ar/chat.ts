@@ -484,6 +484,11 @@ export default {
   browser_title: "لوحة المتصفح",
   browser_view_blank: "في انتظار أن يفتح الوكيل صفحة",
   browser_view_close: "إغلاق لوحة المتصفح",
+    browser_view_back: "رجوع",
+    browser_view_forward: "تقدم",
+    browser_view_reload: "إعادة التحميل",
+    browser_view_address_placeholder: "أدخل عنوان URL واضغط Enter",
+    browser_view_action: "جارٍ تنفيذ {action}",
   browser_view_unavailable:
     "لوحة المتصفح متاحة في تطبيق سطح المكتب فقط. هذه البيئة تشغّل متصفحاً بلا واجهة، وتظهر النتائج في مخرجات الأدوات",
   workbench_no_vcs: "هذا المشروع بلا نظام تحكم بالإصدارات، لذا لا توجد تغييرات لعرضها. ما زال بإمكانك تصفح الملفات.",

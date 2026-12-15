@@ -456,5 +456,18 @@ contextBridge.exposeInMainWorld('chironDesktop', {
     setNetworkPolicy: policy =>
       ipcRenderer.invoke('desktop:browser-view-network-policy', policy),
     status: () => ipcRenderer.invoke('desktop:browser-view-status', null),
+      navigate: url => ipcRenderer.invoke('desktop:browser-view-navigate', url),
+      back: () => ipcRenderer.invoke('desktop:browser-view-back', null),
+      forward: () => ipcRenderer.invoke('desktop:browser-view-forward', null),
+      reload: () => ipcRenderer.invoke('desktop:browser-view-reload', null),
+      getState: () => ipcRenderer.invoke('desktop:browser-view-get-state', null),
+      /** 订阅页面状态（URL/标题/加载/历史），返回取消订阅函数。 */
+      onState: callback => {
+          if (typeof callback !== 'function') return () => {
+          }
+          const handler = (_event, state) => callback(state)
+          ipcRenderer.on('desktop:browser-view-state', handler)
+          return () => ipcRenderer.removeListener('desktop:browser-view-state', handler)
+      },
   },
 })

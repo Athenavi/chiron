@@ -272,3 +272,100 @@ test('宿主：setNetworkPolicy 立即影响后续请求判定', () => {
   assert.equal(host.setNetworkPolicy('main', 'offline'), true)
   assert.equal(host.setNetworkPolicy('missing', 'offline'), false)
 })
+
+test('宿主：prepare 在没有窗口时也常驻建视图并加载标记地址', () => {
+  const calls = []
+
+  class FakeView {
+    constructor(opts) {
+      this.opts = opts
+      this.webContents = {
+        id: 9,
+        on: (evt) => calls.push(['on', evt]),
+        setWindowOpenHandler: () => calls.push(['openHandler']),
+        getURL: () => bv.VIEW_MARKER_URL,
+        loadURL: async (url) => {
+          calls.push(['loadURL', url])
+        },
+      }
+    }
+
+    setBackgroundColor() {
+    }
+
+    setBounds() {
+    }
+
+    setVisible() {
+    }
+  }
+
+  // 主窗口还没创建：引擎要先通过 CDP 看到页面，所以这里必须允许 detached。
+  const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => null})
+  const view = host.prepare('main', bv.VIEW_MARKER_URL)
+
+  assert.ok(view, '应创建视图')
+  assert.deepEqual(calls.filter(([k]) => k === 'loadURL'), [['loadURL', bv.VIEW_MARKER_URL]])
+  const state = host.getState('main')
+  assert.equal(state.attached, false, 'prepare 不挂到窗口上')
+  assert.equal(state.url, bv.VIEW_MARKER_URL)
+  assert.ok(view.opts.webPreferences.partition === 'persist:chiron-browser')
+})
+
+test('宿主：导航按钮走 webContents 历史，状态变化会推送', () => {
+  const states = []
+  const hits = {back: 0, forward: 0, reload: 0}
+
+  class FakeView {
+    constructor() {
+      this.webContents = {
+        id: 3,
+        on() {
+        },
+        setWindowOpenHandler() {
+        },
+        getURL: () => 'https://example.com/',
+        navigationHistory: {
+          canGoBack: () => true,
+          canGoForward: () => false,
+          goBack: () => {
+            hits.back += 1
+          },
+          goForward: () => {
+            hits.forward += 1
+          },
+        },
+        reload: () => {
+          hits.reload += 1
+        },
+      }
+    }
+
+    setBackgroundColor() {
+    }
+
+    setBounds() {
+    }
+
+    setVisible() {
+    }
+  }
+
+  const host = bv.createBrowserViewHost(
+      {WebContentsView: FakeView},
+      {getWindow: () => null, onStateChange: (state) => states.push(state)},
+  )
+  host.ensureView('main')
+
+  assert.equal(host.goBack('main'), true)
+  assert.equal(host.goForward('main'), false, '不能前进时不该调用')
+  assert.equal(host.reload('main'), true)
+  assert.deepEqual(hits, {back: 1, forward: 0, reload: 1})
+
+  host.setVisible('main', true)
+  assert.ok(states.some((s) => s.visible === true), '应推送可见状态')
+})
+
+test('isAllowedNavigationUrl：常驻视图的 about:blank 标记也要放行', () => {
+  assert.equal(bv.isAllowedNavigationUrl(bv.VIEW_MARKER_URL), true)
+})

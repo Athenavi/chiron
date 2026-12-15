@@ -49,8 +49,11 @@ export interface ChatSsePorts {
   runOf: (sid: string) => SessionRunState
   onTextChunk: (text: string) => void
   onThinkingChunk: (text: string) => void
-  /** 工具调用事件 → 视图侧附加动作（F4：本回合写过的文件）；投影本身仍在这里。 */
-  onToolCall?: (d: Record<string, unknown>) => void
+    /**
+     * 工具调用事件 → 视图侧附加动作（F4：本回合写过的文件）。
+     * `sid` 是事件所属会话：视图可能已经切走，面板类动作需要据此避免打扰。
+     */
+    onToolCall?: (d: Record<string, unknown>, sid?: string) => void
   flushStreamingFlags: () => void
   applyTodos: (sid: string, todos: unknown[], revision: unknown) => void
   mergeStats: (
@@ -124,7 +127,7 @@ export function createSseDispatcher(ports: ChatSsePorts) {
       ports.onThinkingChunk(String(d.content ?? evt.content ?? ''))
     } else if (type === 'tool_call') {
       projectToolCall(ports.items.value, d)
-      ports.onToolCall?.(d)
+        ports.onToolCall?.(d, sid)
     } else if (type === 'tool_result') {
       projectToolResult(ports.items.value, d)
     } else if (type === 'todo_updated') {

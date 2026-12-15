@@ -194,6 +194,27 @@ class _FakeContext:
         raise AssertionError("CDP 模式不该新建页面")
 
 
+class _FakePage:
+    """一个足够像 Playwright Page 的替身：URL 与跨导航标记。"""
+
+    def __init__(self, url: str, *, marker: bool = False) -> None:
+        self._url = url
+        self._marker = marker
+
+    def url(self) -> str:
+        return self._url
+
+    async def evaluate(self, _script: str):
+        return self._marker
+
+
+class _NewPageContext(_FakeContext):
+    async def new_page(self):
+        page = _FakePage("about:blank")
+        self.pages.append(page)
+        return page
+
+
 class _FakeBrowser:
     """CDP 连上来的浏览器：已经有 context，且 close 有副作用。"""
 
@@ -219,6 +240,7 @@ class _FakePlaywright:
 async def test_cdp_adopts_existing_context_instead_of_creating_one():
     """CDP 模式必须复用已有 context：新建的那批页面用户看不见。"""
     manager = browser.BrowserManager()
+    manager._cdp_attached = True
     existing = _FakeContext()
     fake_browser = _FakeBrowser()
     fake_browser.contexts = [existing]
@@ -226,6 +248,110 @@ async def test_cdp_adopts_existing_context_instead_of_creating_one():
     ctx = await manager._adopt_or_create_context(fake_browser)
 
     assert ctx is existing, "应复用连上来的 context"
+
+
+@pytest.mark.asyncio
+async def test_cdp_adopts_embedded_view_page_by_marker_url(monkeypatch):
+    """CDP 模式必须认领桌面的内嵌视图页，否则页面用户看不见。"""
+    monkeypatch.setenv("CHIRON_BROWSER_VIEW_URL", "about:blank#chiron-browser-view")
+    manager = browser.BrowserManager()
+    view = _FakePage("about:blank#chiron-browser-view")
+    ctx = _FakeContext()
+    ctx.pages = [_FakePage("http://localhost:5173/"), view]
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [ctx]
+    manager._browser = fake_browser
+    manager._cdp_attached = True
+
+    tabs = await manager._tabs_for("local")
+
+    assert len(tabs) == 1
+    assert tabs[0].page is view
+
+
+@pytest.mark.asyncio
+async def test_cdp_prefers_context_that_holds_embedded_view(monkeypatch):
+    """内嵌视图在独立 Electron partition，不保证是 contexts[0]。"""
+    monkeypatch.setenv("CHIRON_BROWSER_VIEW_URL", "about:blank#chiron-browser-view")
+    manager = browser.BrowserManager()
+    manager._cdp_attached = True
+    main_ctx = _FakeContext()
+    main_ctx.pages = [_FakePage("http://localhost:5173/")]
+    view_ctx = _FakeContext()
+    view = _FakePage("about:blank#chiron-browser-view")
+    view_ctx.pages = [view]
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [main_ctx, view_ctx]
+    manager._browser = fake_browser
+
+    tabs = await manager._tabs_for("local")
+
+    assert manager._contexts["local"] is view_ctx
+    assert len(tabs) == 1
+    assert tabs[0].page is view
+
+
+@pytest.mark.asyncio
+async def test_launched_browser_isolates_context_per_owner():
+    """自己 launch 的浏览器按 owner 隔离 context，第二个 owner 不能复用第一个。"""
+    manager = browser.BrowserManager()
+
+    class _Launched:
+        def __init__(self) -> None:
+            self.contexts: list[_FakeContext] = []
+            self.created = 0
+
+        async def new_context(self):
+            self.created += 1
+            ctx = _FakeContext()
+            self.contexts.append(ctx)
+            return ctx
+
+    fake_browser = _Launched()
+    manager._browser = fake_browser
+    manager._cdp_attached = False
+
+    first = await manager._context("tenant-a:user-1")
+    second = await manager._context("tenant-a:user-2")
+
+    assert first is not second
+    assert fake_browser.created == 2
+
+
+@pytest.mark.asyncio
+async def test_cdp_adopts_view_page_after_user_navigation(monkeypatch):
+    """用户导航后初始 URL 已消失，仍要能靠页面里的标记认领。"""
+    monkeypatch.setenv("CHIRON_BROWSER_VIEW_URL", "about:blank#chiron-browser-view")
+    manager = browser.BrowserManager()
+    main_page = _FakePage("http://localhost:5173/")
+    view = _FakePage("https://example.com/", marker=True)
+    ctx = _FakeContext()
+    ctx.pages = [main_page, view]
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [ctx]
+    manager._browser = fake_browser
+    manager._cdp_attached = True
+
+    tabs = await manager._tabs_for("local")
+
+    assert len(tabs) == 1
+    assert tabs[0].page is view
+
+
+@pytest.mark.asyncio
+async def test_without_view_marker_keeps_new_page_fallback(monkeypatch):
+    """没有桌面视图（团队模式/headless）时行为不变：照常新建页面。"""
+    monkeypatch.delenv("CHIRON_BROWSER_VIEW_URL", raising=False)
+    manager = browser.BrowserManager()
+    ctx = _NewPageContext()
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [ctx]
+    manager._browser = fake_browser
+    manager._cdp_attached = True
+
+    tab = await manager._current("local")
+
+    assert tab.page is ctx.pages[-1], "没有标记时不应吞掉原有新建路径"
 
 
 @pytest.mark.asyncio

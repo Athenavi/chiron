@@ -484,6 +484,11 @@ export default {
   browser_title: "默认浏览器面板",
   browser_view_blank: "等待 agent 打开页面",
   browser_view_close: "关闭浏览器面板",
+    browser_view_back: "后退",
+    browser_view_forward: "前进",
+    browser_view_reload: "刷新",
+    browser_view_address_placeholder: "输入网址后回车",
+    browser_view_action: "正在执行 {action}",
   browser_view_unavailable:
     "浏览器面板只在桌面端可用；当前环境由无头浏览器执行，结果会出现在工具输出里",
   workbench_no_vcs: "这个项目没有版本控制，看不到改动。文件仍可正常浏览。",

@@ -102,6 +102,7 @@ describe('createSseDispatcher：事件 → 生命周期', () => {
     onSSE({ type: 'tool_call', data: { id: 'tc1', name: 'write_file', arguments: '{"path":"a.ts"}' } }, 's1')
     expect(onToolCall).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'write_file', arguments: '{"path":"a.ts"}' }),
+        's1',
     )
   })
 

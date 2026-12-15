@@ -132,6 +132,20 @@ def browser_runtime_status() -> dict[str, object]:
     }
 
 
+def _page_url(page: Any) -> str:
+    """读取 Playwright 页面 URL；页面正在关闭时返回空串，不把旁路信息变成异常。"""
+    getter = getattr(page, "url", None)
+    try:
+        return str(getter() or "") if callable(getter) else str(getter or "")
+    except Exception:  # noqa: BLE001 — 页面销毁竞态
+        return ""
+
+
+def _is_view_page(page: Any, marker: str) -> bool:
+    url = _page_url(page)
+    return bool(url) and (url == marker or url.startswith(marker))
+
+
 @dataclass
 class _Tab:
     id: int
@@ -319,22 +333,104 @@ class BrowserManager:
     async def _adopt_or_create_context(self, browser: Any) -> Any:
         """取一个能用的 BrowserContext。
 
-        CDP 模式下**必须复用**已有的 context，不能 new：连上来的浏览器里页面已经挂在
-        它的默认 context 上（那是用户眼前的那一块视图），新建 context 会得到一批用户
-        看不见的隐藏页面 —— 工具照样"成功"，屏幕上却什么都没发生。
+        CDP 连接（桌面端内嵌视图）时**复用**已有 context：页面已经挂在视图所在
+        的分区里，新建 context 会得到一批用户看不见的隐藏页面 —— 工具照样
+        "成功"，屏幕上却什么都没发生。若环境给了视图地址标记，还要优先选**含
+        内嵌视图页面**的那个 context（Electron 的视图在独立 partition，未必是
+        `contexts[0]`），否则网络闸门也只挂在了错误的 context 上。
 
-        自己 launch 的浏览器则相反：没有现成 context，必须新建。判据取
-        `browser.contexts` 是否非空，而不是看环境变量 —— 降级路径（CDP 连不上、
-        回落到 launch）也要走对。
+        自己 launch 的浏览器则相反：每个 owner 必须新建 context（租户隔离）。
+        CDP 降级到 launch 时 `_cdp_attached` 为 False，也走这条隔离路径。
         """
         existing = list(getattr(browser, "contexts", []) or [])
+        if not self._cdp_attached:
+            return await browser.new_context()
+        view_ctx = await self._view_context(existing)
+        if view_ctx is not None:
+            return view_ctx
         if existing:
             return existing[0]
         return await browser.new_context()
 
+    async def _view_context(self, contexts: list[Any]) -> Any | None:
+        """在所有 CDP context 中找内嵌视图页所在的 context；找不到返回 None。
+
+        视图可能在独立 partition（`persist:chiron-browser`），不保证是第一个
+        context。判据与 `_adopt_view_page` 一致：初始 URL 标记优先，跨导航靠
+        `window.__chironView`。
+        """
+        marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip()
+        if not marker or not contexts:
+            return None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        while True:
+            for ctx in contexts:
+                for page in list(getattr(ctx, "pages", []) or []):
+                    if _is_view_page(page, marker):
+                        return ctx
+            for ctx in contexts:
+                for page in list(getattr(ctx, "pages", []) or []):
+                    try:
+                        if await page.evaluate("window.__chironView === true"):
+                            return ctx
+                    except Exception:  # noqa: BLE001 — 页面正在加载/销毁
+                        continue
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
+
     async def _tabs_for(self, owner: str) -> list[_Tab]:
-        await self._context(owner)
-        return self._tabs[owner]
+        ctx = await self._context(owner)
+        tabs = self._tabs[owner]
+        if tabs:
+            return tabs
+        # CDP 模式下用户眼前已经有一个视图页面。必须先认领它，而不是等到
+        # `_current` 里新建 —— 新建出来的页面用户看不见，工具却会返回成功。
+        page = await self._adopt_view_page(ctx)
+        if page is not None:
+            tab = _Tab(id=self._next_tab, page=page)
+            self._next_tab += 1
+            tabs.append(tab)
+            self._active[owner] = tab.id
+        return tabs
+
+    async def _adopt_view_page(self, ctx: Any) -> Any | None:
+        """找到桌面端的内嵌视图页面；找不到返回 None（保持原有 headless 行为）。
+
+        两个判据，按可靠性排序：
+          1. 初始 URL 标记（`CHIRON_BROWSER_VIEW_URL`）—— 视图刚建好时命中；
+          2. 页面里的 `window.__chironView` —— 用户自己导航过之后，初始 URL 已经
+             不在了，只有这个跨导航注入的标记还能认出它。
+
+        只等 2 秒：页面在启动时就应该加载完成；等太久会让首次 browser_* 调用
+        无谓地卡住。等不到就回落到新建页面（旧行为，至少功能可用）。
+        """
+        marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip()
+        if not self._cdp_attached or not marker:
+            return None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        while True:
+            # 同一 CDP context 下多个 owner 会共享页面：已经认领过的直接复用，
+            # 避免把同一个 page 挂成两个 tab。
+            for tabs in self._tabs.values():
+                for tab in tabs:
+                    if _is_view_page(tab.page, marker):
+                        return tab.page
+            pages = list(getattr(ctx, "pages", []) or [])
+            for page in pages:
+                if _is_view_page(page, marker):
+                    return page
+            for page in pages:
+                try:
+                    if await page.evaluate("window.__chironView === true"):
+                        return page
+                except Exception:  # noqa: BLE001 — 页面正在加载/销毁，下一轮再试
+                    continue
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
 
     async def _new_tab(self, owner: str, url: str = "") -> _Tab:
         ctx = await self._context(owner)

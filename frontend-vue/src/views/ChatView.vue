@@ -35,7 +35,7 @@ import { fetchComponentsHealth, isComponentUp, type ComponentsHealth } from '../
 import { fetchBrowserRuntimeStatus } from '../api/systemHealth'
 import ChatReferenceDock from '../components/chat/ChatReferenceDock.vue'
 import BrowserViewPanel from '../components/chat/BrowserViewPanel.vue'
-import { browserDockOpen, toggleBrowserDock } from '../components/chat/useBrowserDock'
+import {browserDockOpen, setBrowserDockOpen, toggleBrowserDock} from '../components/chat/useBrowserDock'
 import ZCodeSidebar from '../components/shell/ZCodeSidebar.vue'
 import { useAuthStore } from '../stores/auth'
 import { privateKey } from '../utils/privateStorage'
@@ -1066,6 +1066,28 @@ function noteTurnWrite(d: Record<string, unknown>): void {
   if (!key) return
   if (turnWrittenPaths.value.some(p => normalizeForCompare(p) === key)) return
   turnWrittenPaths.value = [...turnWrittenPaths.value, path]
+}
+
+/** 最近一次浏览器工具调用的人类可读动作名（展示在面板底部）。 */
+const browserActionLabel = ref('')
+
+/**
+ * agent 调 browser_* 时自动展开面板。
+ *
+ * 面板默认收起，用户不知道 agent 正在操作什么；反过来 agent 也不会替用户展开。
+ * 结果是“AI 说点过了，但屏幕上什么都没变”。工具调用一到就展开，并让原生视图
+ * attach 出来（引擎那边已经认领了同一个内嵌视图页面）。
+ *
+ * 只响应当前会话的事件：SSE 可能来自用户已经切走的会话。
+ */
+function noteBrowserToolCall(d: Record<string, unknown>, sid?: string): void {
+  const name = String(d.name ?? '')
+  if (!name.startsWith('browser_')) return
+  if (sid && activeSessionId.value && sid !== activeSessionId.value) return
+  setBrowserDockOpen(true)
+  browserActionLabel.value = t('chat.browser_view_action', {
+    action: name.slice('browser_'.length),
+  })
 }
 /**
  * ── SSE 连接**按会话**持有（H59）──
@@ -2272,6 +2294,7 @@ onMounted(loadPluginSurfaces)
 const backgroundJobs = useBackgroundJobs()
 watch(browserDockOpen, (open) => {
   if (open) void refreshBrowserRuntime()
+  else browserActionLabel.value = ''
 })
 
 watch(activeSessionId, (id) => {
@@ -3264,7 +3287,10 @@ const onSSEMessage = createSseDispatcher({
   runOf,
   onTextChunk,
   onThinkingChunk,
-  onToolCall: noteTurnWrite,
+  onToolCall: (d, sid) => {
+    noteTurnWrite(d)
+    noteBrowserToolCall(d, sid)
+  },
   flushStreamingFlags,
   applyTodos: (sid, todos, revision) => {
     todoPanel.applyEvent(sid, todos as never, revision as never)
@@ -3800,6 +3826,7 @@ function continueGeneration() {
       v-if="browserDockOpen"
       class="browser-view-panel"
       :visible="browserDockOpen"
+      :action-label="browserActionLabel"
       :network-policy="activeNetworkPolicy"
       :unavailable-reason="browserUnavailableReason"
       @close="toggleBrowserDock()"

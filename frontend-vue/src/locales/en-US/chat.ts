@@ -481,6 +481,11 @@ export default {
   browser_title: "Browser panel",
   browser_view_blank: "Waiting for the agent to open a page",
   browser_view_close: "Close the browser panel",
+    browser_view_back: "Back",
+    browser_view_forward: "Forward",
+    browser_view_reload: "Reload",
+    browser_view_address_placeholder: "Enter a URL and press Enter",
+    browser_view_action: "Running {action}",
   browser_view_unavailable:
     "The browser panel is only available in the desktop app. This environment runs a headless browser; results appear in the tool output",
   workbench_no_vcs: "This project has no version control, so there are no changes to show. Files are still browsable.",

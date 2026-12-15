@@ -67,16 +67,33 @@ const lastError = ref('')
 function bridge() {
   const api = (window as unknown as { chironDesktop?: { browserView?: Record<string, unknown> } })
     .chironDesktop
-  return api?.browserView as
-    | {
-        attach: (rect: Rect) => Promise<{ attached: boolean; webContentsId: number }>
-        setBounds: (rect: Rect) => Promise<boolean>
-        setVisible: (v: boolean) => Promise<boolean>
-        detach: () => Promise<boolean>
-        setNetworkPolicy: (policy: string) => Promise<boolean>
-        status: () => Promise<{ attached: boolean; webContentsId: number | null; url: string }>
-      }
-    | undefined
+  return api?.browserView as BrowserViewBridge | undefined
+}
+
+interface ViewState {
+  attached?: boolean
+  visible?: boolean
+  url?: string
+  title?: string
+  loading?: boolean
+  canGoBack?: boolean
+  canGoForward?: boolean
+}
+
+interface BrowserViewBridge {
+  attach: (rect: Rect) => Promise<{ attached: boolean; webContentsId: number }>
+  setBounds: (rect: Rect) => Promise<boolean>
+  setVisible: (v: boolean) => Promise<boolean>
+  detach: () => Promise<boolean>
+  setNetworkPolicy: (policy: string) => Promise<boolean>
+  status: () => Promise<{ attached: boolean; webContentsId: number | null; url: string }>
+  navigate?: (url: string) => Promise<unknown>
+  back?: () => Promise<boolean>
+  forward?: () => Promise<boolean>
+  reload?: () => Promise<boolean>
+  getState?: () => Promise<ViewState | null>
+  /** 订阅页面状态（URL/标题/加载/历史），返回取消订阅函数。 */
+  onState?: (callback: (state: ViewState) => void) => () => void
 }
 
 interface Rect {
@@ -85,6 +102,102 @@ interface Rect {
   width: number
   height: number
 }
+
+/** 视图的占位地址（about:blank 与它的 # 标记）不该出现在地址栏里。 */
+function isBlankUrl(url: string): boolean {
+  return !url || url === 'about:blank' || url.startsWith('about:blank#')
+}
+
+/** 用户输入的地址：只有 http/https 才算完整地址，其余补 https://（主进程还会再校验）。 */
+function normalizeAddress(raw: string): string {
+  const value = raw.trim()
+  if (!value) return ''
+  if (/^https?:\/\//i.test(value)) return value
+  return `https://${value}`
+}
+
+const liveUrl = ref(props.url || '')
+const pageTitle = ref('')
+const loading = ref(false)
+const canGoBack = ref(false)
+const canGoForward = ref(false)
+const addressInput = ref(isBlankUrl(liveUrl.value) ? '' : liveUrl.value)
+const addressFocused = ref(false)
+const addressRef = ref<HTMLInputElement | null>(null)
+let unsubscribeState: (() => void) | undefined
+
+/** 主进程推来的状态（agent 导航、用户点链接、前进后退都会触发）。 */
+function applyState(next: ViewState | null | undefined): void {
+  if (!next) return
+  if (typeof next.url === 'string') {
+    liveUrl.value = next.url
+    if (!addressFocused.value) {
+      addressInput.value = isBlankUrl(next.url) ? '' : next.url
+    }
+  }
+  if (typeof next.title === 'string') pageTitle.value = next.title
+  if (typeof next.loading === 'boolean') loading.value = next.loading
+  if (typeof next.canGoBack === 'boolean') canGoBack.value = next.canGoBack
+  if (typeof next.canGoForward === 'boolean') canGoForward.value = next.canGoForward
+}
+
+async function syncLiveState(): Promise<void> {
+  const api = bridge()
+  if (!api) return
+  try {
+    if (api.getState) {
+      applyState(await api.getState())
+    } else if (api.status) {
+      const status = await api.status()
+      applyState({url: status.url})
+    }
+  } catch {
+    // 旁路状态读不到不影响面板挂载；页面本身仍然可用。
+  }
+}
+
+async function navigateTo(address: string): Promise<void> {
+  const api = bridge()
+  const target = normalizeAddress(address)
+  if (!api?.navigate || !target) return
+  lastError.value = ''
+  try {
+    await api.navigate(target)
+    addressInput.value = target
+  } catch (err) {
+    // 非法地址/离线拦截都会在这里抛：显示原因，不把用户输入清掉。
+    lastError.value = String((err as Error)?.message || err)
+  }
+}
+
+async function submitAddress(): Promise<void> {
+  await navigateTo(addressInput.value)
+}
+
+async function goBack(): Promise<void> {
+  const api = bridge()
+  if (!api?.back) return
+  await api.back().catch(() => false)
+}
+
+async function goForward(): Promise<void> {
+  const api = bridge()
+  if (!api?.forward) return
+  await api.forward().catch(() => false)
+}
+
+async function reload(): Promise<void> {
+  const api = bridge()
+  if (!api?.reload) return
+  await api.reload().catch(() => false)
+}
+
+watch(() => props.url, (next) => {
+  liveUrl.value = String(next || '')
+  if (!addressFocused.value) {
+    addressInput.value = isBlankUrl(liveUrl.value) ? '' : liveUrl.value
+  }
+})
 
 /** 量当前矩形。取整到 CSS px：亚像素会让原生视图与 DOM 之间出现 1px 缝。 */
 function measure(): Rect | null {
@@ -171,6 +284,9 @@ async function teardown(): Promise<void> {
 
 onMounted(async () => {
   await nextTick()
+  const api = bridge()
+  if (api?.onState) unsubscribeState = api.onState(applyState)
+  void syncLiveState()
   if (typeof ResizeObserver !== 'undefined' && hostRef.value) {
     ro = new ResizeObserver(scheduleSync)
     ro.observe(hostRef.value)
@@ -184,6 +300,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   ro = null
+  unsubscribeState?.()
+  unsubscribeState = undefined
   window.removeEventListener('resize', scheduleSync)
   window.removeEventListener('scroll', scheduleSync, true)
   if (rafId) cancelAnimationFrame(rafId)
@@ -209,15 +327,53 @@ watch(
   <section class="bvp">
     <header class="bvp-bar">
       <span class="bvp-dot" :class="{ live: visible && !showHint }" aria-hidden="true" />
-      <span
-        class="bvp-url"
-        :title="url"
-      >{{ url || t('chat.browser_view_blank') }}</span>
-      <span
-        v-if="actionLabel"
-        class="bvp-action"
-        :title="actionLabel"
-      >{{ actionLabel }}</span>
+      <div class="bvp-nav">
+        <button
+            :aria-label="t('chat.browser_view_back')"
+            :disabled="!canEmbed || showHint || !canGoBack"
+            :title="t('chat.browser_view_back')"
+            class="bvp-icon"
+            type="button"
+            @click="goBack"
+        >‹
+        </button>
+        <button
+            :aria-label="t('chat.browser_view_forward')"
+            :disabled="!canEmbed || showHint || !canGoForward"
+            :title="t('chat.browser_view_forward')"
+            class="bvp-icon"
+            type="button"
+            @click="goForward"
+        >›
+        </button>
+        <button
+            :aria-label="t('chat.browser_view_reload')"
+            :class="{ spinning: loading }"
+            :disabled="!canEmbed || showHint"
+            :title="t('chat.browser_view_reload')"
+            class="bvp-icon"
+            type="button"
+            @click="reload"
+        >↻
+        </button>
+      </div>
+      <form class="bvp-address" @submit.prevent="submitAddress">
+        <input
+            ref="addressRef"
+            v-model="addressInput"
+            :aria-label="t('chat.browser_view_address_placeholder')"
+            :disabled="!canEmbed || showHint"
+            :placeholder="t('chat.browser_view_address_placeholder')"
+            :title="liveUrl || pageTitle"
+            autocomplete="off"
+            class="bvp-address-input"
+            inputmode="url"
+            spellcheck="false"
+            type="text"
+            @blur="addressFocused = false"
+            @focus="addressFocused = true"
+        />
+      </form>
       <button
         type="button"
         class="bvp-close"
@@ -226,6 +382,12 @@ watch(
         @click="emit('close')"
       >×</button>
     </header>
+    <div
+        v-if="actionLabel"
+        :title="actionLabel"
+        class="bvp-action"
+    >{{ actionLabel }}
+    </div>
 
     <!--
       占位区：这块矩形就是原生视图要覆盖的位置。
@@ -296,13 +458,88 @@ watch(
   padding-inline-start: 2px;
 }
 
+.bvp-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.bvp-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary, rgba(0, 0, 0, 0.65));
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bvp-icon:hover:not(:disabled) {
+  background: var(--hover, rgba(0, 0, 0, 0.06));
+}
+
+.bvp-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.bvp-icon.spinning {
+  animation: bvp-spin var(--dur-spin) linear infinite;
+}
+
+@keyframes bvp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bvp-address {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.bvp-address-input {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.04));
+  color: var(--text-primary, inherit);
+  font-size: var(--fs-xs);
+  font-family: inherit;
+  outline: none;
+}
+
+.bvp-address-input:focus {
+  border-color: var(--accent, #2f7cf6);
+  background: var(--surface, #fff);
+}
+
+.bvp-address-input:disabled {
+  opacity: 0.5;
+}
+
+/* 动作标签单独一行：地址栏需要完整的可点击宽度，挤在同一行会两头都看不清。 */
 .bvp-action {
-  flex: 0 1 auto;
-  max-width: 45%;
+  display: block;
+  max-width: none;
+  padding: 3px 10px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--fs-xs);
   color: var(--text-tertiary, rgba(0, 0, 0, 0.45));
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
 }
 
 .bvp-close {

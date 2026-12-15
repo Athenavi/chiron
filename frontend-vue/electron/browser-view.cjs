@@ -33,6 +33,18 @@ const BROWSER_PARTITION = 'persist:chiron-browser'
 const VIEW_BACKGROUND = '#ffffff'
 
 /**
+ * 常驻视图的初始地址，同时也是引擎认领页面的标记。
+ *
+ * 为什么需要一个标记：CDP 连接后同一个 context 里既有主界面又有视图（见
+ * `pickViewPage`）。引擎不能凭空知道哪个 page 属于视图 —— 只按"第一个页面"选，
+ * 可能把导航打到聊天界面上。这里给视图一个唯一的初始 URL，引擎连接后按它认领，
+ * 之后页面怎么导航都不影响已经认领的 tab。
+ *
+ * 用 fragment 而不是 query：fragment 不参与请求，也不会被站点看到。
+ */
+const VIEW_MARKER_URL = 'about:blank#chiron-browser-view'
+
+/**
  * 允许导航到的协议。
  *
  * 只放行 http/https —— 与引擎侧 `_validate_url` 保持同一口径。这里的拦截是**第二道**：
@@ -54,7 +66,8 @@ const ALLOWED_PROTOCOLS = new Set(['http:', 'https:'])
 function isAllowedNavigationUrl(rawUrl) {
   const url = String(rawUrl ?? '').trim()
   if (!url) return false
-  if (url === 'about:blank') return true
+    // `about:blank#fragment` 也是空白页：常驻视图用它做初始标记（VIEW_MARKER_URL）。
+    if (url === 'about:blank' || url.startsWith('about:blank#')) return true
   try {
     return ALLOWED_PROTOCOLS.has(new URL(url).protocol)
   } catch {
@@ -207,14 +220,58 @@ function createBrowserViewHost(electron, options = {}) {
   const partition = String(options.partition || BROWSER_PARTITION)
   const hosts = new Map()
 
-  function ensureHost(hostId) {
+    function resolveWindow(key) {
+        const window = options.getWindow ? options.getWindow(key) : null
+        if (!window) return null
+        const destroyed = typeof window.isDestroyed === 'function' && window.isDestroyed()
+        return destroyed ? null : window
+    }
+
+    /** 视图当前的可见状态。读取失败一律降级为 false，不把旁路信息变成异常。 */
+    function readState(entry) {
+        const wc = entry.view.webContents
+        const invoke = (target, name) => {
+            try {
+                return typeof target?.[name] === 'function' ? Boolean(target[name]()) : false
+            } catch {
+                return false
+            }
+        }
+        const history = wc?.navigationHistory
+        const canGoBack = history ? invoke(history, 'canGoBack') : invoke(wc, 'canGoBack')
+        const canGoForward = history ? invoke(history, 'canGoForward') : invoke(wc, 'canGoForward')
+        return {
+            hostId: entry.key,
+            attached: Boolean(entry.attached),
+            visible: Boolean(entry.visible),
+            url: typeof wc?.getURL === 'function' ? String(wc.getURL() || '') : '',
+            title: String(entry.title || ''),
+            loading: Boolean(entry.loading),
+            canGoBack,
+            canGoForward,
+        }
+    }
+
+    /** 把状态推给外面（主进程转成 IPC 事件）。回调是旁路，失败不能影响页面。 */
+    function emitState(entry) {
+        if (typeof options.onStateChange !== 'function') return
+        try {
+            options.onStateChange(readState(entry))
+        } catch {
+            // 状态推送失败不需要重试：下一次导航/加载事件还会再推一次。
+        }
+    }
+
+    function ensureHost(hostId, ensureOptions = {}) {
     const key = String(hostId || 'default')
     const existing = hosts.get(key)
     if (existing) return existing
 
-    const window = options.getWindow ? options.getWindow(key) : null
-    const destroyed = window && typeof window.isDestroyed === 'function' && window.isDestroyed()
-    if (!window || destroyed) {
+        const window = resolveWindow(key)
+        // 默认仍要求窗口：attach / navigate 是"用户眼前这一块"的操作，没有窗口就
+        // 没有可以挂的地方。只有常驻视图（prepare / 设备通道）允许先建后挂 ——
+        // 引擎启动时主窗口可能还没创建，但 CDP 必须先能看到这个页面。
+        if (!window && ensureOptions.allowDetached !== true) {
       throw new Error(`找不到可用于承载浏览器的窗口：${key}`)
     }
 
@@ -234,9 +291,14 @@ function createBrowserViewHost(electron, options = {}) {
     }
 
     const wc = view.webContents
+        // 后台也要能跑：agent 完全可以在面板收起时导航；被节流后 load/截图会表现为
+        // "工具成功了但页面没动"，而且用户打开面板前看不到任何征兆。
+        if (wc && typeof wc.setBackgroundThrottling === 'function') {
+            wc.setBackgroundThrottling(false)
+        }
     // 离线策略：挂在这个视图自己的 session 上（独立 partition，不影响主界面）。
     // 幂等：同一 partition 只有一个 session，重复设置会覆盖同一份过滤器。
-    if (wc.session && typeof wc.session.webRequest.onBeforeRequest === 'function') {
+        if (wc && wc.session && typeof wc.session.webRequest.onBeforeRequest === 'function') {
       wc.session.webRequest.onBeforeRequest((details, callback) => {
         const policy = entry.networkPolicy
         if (shouldAllowNetworkRequest(details.url, policy)) {
@@ -251,33 +313,84 @@ function createBrowserViewHost(electron, options = {}) {
     }
 
     // 页面自己发起的导航也要过协议检查（工具参数校验管不到这里）。
-    wc.on('will-navigate', (event, url) => {
-      if (!isAllowedNavigationUrl(url)) {
-        event.preventDefault()
-        // 不静默：被拦下的地址要能出现在日志里，否则排查时只能看到"点了没反应"。
-        console.warn('[browser-view] 拒绝导航（非 http/https）:', String(url).slice(0, 200))
-      }
-    })
-    // `window.open` / target=_blank 走新窗口路径，同样拦。
-    // 一律 deny：agent 的 tab 语义由工具层 tab_* 管，弹窗会让视图失去控制。
-    wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+        if (wc && typeof wc.on === 'function') {
+            wc.on('will-navigate', (event, url) => {
+                if (!isAllowedNavigationUrl(url)) {
+                    event.preventDefault()
+                    // 不静默：被拦下的地址要能出现在日志里，否则排查时只能看到"点了没反应"。
+                    console.warn('[browser-view] 拒绝导航（非 http/https）:', String(url).slice(0, 200))
+                }
+            })
+            // `window.open` / target=_blank 走新窗口路径，同样拦。
+            // 一律 deny：agent 的 tab 语义由工具层 tab_* 管，弹窗会让视图失去控制。
+            if (typeof wc.setWindowOpenHandler === 'function') {
+                wc.setWindowOpenHandler(() => ({action: 'deny'}))
+            }
+
+            // 状态回传：前端地址栏/按钮不能靠轮询，否则用户看到的 URL 永远慢一拍。
+            wc.on('dom-ready', () => {
+                // 跨导航的身份标记：引擎连上 CDP 后，context 里同时有主界面和视图。
+                // 初始 URL 只能认出第一次加载；用户自己导航过之后，就只能靠页面里的
+                // 标记认领，否则引擎会新建一个用户看不见的 tab（回到“AI 说点了但没反应”）。
+                if (typeof wc.executeJavaScript !== 'function') return
+                Promise.resolve(wc.executeJavaScript('window.__chironView = true', true)).catch(() => {
+                })
+            })
+            wc.on('did-start-loading', () => {
+                entry.loading = true
+                emitState(entry)
+            })
+            wc.on('did-stop-loading', () => {
+                entry.loading = false
+                emitState(entry)
+            })
+            wc.on('did-navigate', () => {
+                entry.title = ''
+                emitState(entry)
+            })
+            wc.on('did-navigate-in-page', () => emitState(entry))
+            wc.on('page-title-updated', (_event, title) => {
+                entry.title = String(title || '')
+                emitState(entry)
+            })
+        }
 
     // networkPolicy 由 setNetworkPolicy 更新；拦截器读的是这个活引用，
     // 所以策略变了不需要重装监听。
-    const entry = { view, window, visible: false, attached: false, partition, networkPolicy: 'inherit' }
+        const entry = {
+            key,
+            view,
+            window,
+            visible: false,
+            attached: false,
+            partition,
+            networkPolicy: 'inherit',
+            title: '',
+            loading: false,
+            prepared: false,
+        }
     hosts.set(key, entry)
     return entry
   }
 
   async function attach(hostId, bounds) {
-    const entry = ensureHost(hostId)
+      const entry = ensureHost(hostId, {allowDetached: true})
+      if (!entry.window) {
+          const window = resolveWindow(entry.key)
+          if (!window) {
+              throw new Error(`找不到可用于承载浏览器的窗口：${entry.key}`)
+          }
+          entry.window = window
+      }
     if (!entry.attached) {
       entry.window.contentView.addChildView(entry.view)
       entry.attached = true
     }
     entry.view.setBounds(toViewBounds(bounds))
     entry.visible = true
-    return { attached: true, webContentsId: entry.view.webContents.id }
+      emitState(entry)
+      const wc = entry.view.webContents
+      return {attached: true, webContentsId: wc && typeof wc.id === 'number' ? wc.id : null}
   }
 
   function setBounds(hostId, bounds) {
@@ -294,6 +407,7 @@ function createBrowserViewHost(electron, options = {}) {
     if (entry.attached && typeof entry.view.setVisible === 'function') {
       entry.view.setVisible(Boolean(visible))
     }
+      emitState(entry)
     return true
   }
 
@@ -322,6 +436,103 @@ function createBrowserViewHost(electron, options = {}) {
     hosts.delete(key)
     return true
   }
+
+    /**
+     * 建好常驻视图并加载初始标记地址，但**不挂到窗口上**。
+     *
+     * 引擎启动时主窗口可能还没创建；CDP 必须先能看到这个页面，否则引擎会回落到
+     * 自己 launch 的 headless Chromium —— 页面能操作，但用户在界面上什么都看不到。
+     * 挂载仍然由 attach 完成，所以"默认关着面板"不会占用户的屏幕。
+     */
+    function prepare(hostId, url) {
+        const entry = ensureHost(hostId, {allowDetached: true})
+        if (!entry.prepared) {
+            entry.prepared = true
+            const target = String(url || VIEW_MARKER_URL)
+            const wc = entry.view.webContents
+            if (wc && typeof wc.loadURL === 'function') {
+                try {
+                    Promise.resolve(wc.loadURL(target)).catch((err) => {
+                        console.warn(
+                            '[browser-view] 常驻视图初始地址加载失败:',
+                            target,
+                            String((err && err.message) || err).slice(0, 200),
+                        )
+                    })
+                } catch (err) {
+                    console.warn('[browser-view] 常驻视图初始地址加载失败:', target, String(err).slice(0, 200))
+                }
+            }
+        }
+        return entry.view
+    }
+
+    /** 取视图；不存在就常驻建一个（设备通道在面板打开前也要能执行 browser_*）。 */
+    function ensureView(hostId) {
+        return ensureHost(hostId, {allowDetached: true}).view
+    }
+
+    function getState(hostId) {
+        const key = String(hostId || 'default')
+        const entry = hosts.get(key)
+        if (!entry) {
+            return {
+                hostId: key,
+                attached: false,
+                visible: false,
+                url: '',
+                title: '',
+                loading: false,
+                canGoBack: false,
+                canGoForward: false,
+            }
+        }
+        return readState(entry)
+    }
+
+    function historyAction(hostId, direction) {
+        const entry = hosts.get(String(hostId || 'default'))
+        const wc = entry && entry.view.webContents
+        if (!wc) return false
+        const history = wc.navigationHistory
+        const allowed = direction === 'back' ? 'canGoBack' : 'canGoForward'
+        const action = direction === 'back' ? 'goBack' : 'goForward'
+        try {
+            if (history && typeof history[action] === 'function') {
+                if (typeof history[allowed] === 'function' && !history[allowed]()) return false
+                history[action]()
+                return true
+            }
+            if (typeof wc[action] === 'function') {
+                if (typeof wc[allowed] === 'function' && !wc[allowed]()) return false
+                wc[action]()
+                return true
+            }
+        } catch {
+            return false
+        }
+        return false
+    }
+
+    function goBack(hostId) {
+        return historyAction(hostId, 'back')
+    }
+
+    function goForward(hostId) {
+        return historyAction(hostId, 'forward')
+    }
+
+    function reload(hostId) {
+        const entry = hosts.get(String(hostId || 'default'))
+        const wc = entry && entry.view.webContents
+        if (!wc || typeof wc.reload !== 'function') return false
+        try {
+            wc.reload()
+            return true
+        } catch {
+            return false
+        }
+    }
 
   async function navigate(hostId, url) {
     if (!isAllowedNavigationUrl(url)) {
@@ -355,7 +566,8 @@ function createBrowserViewHost(electron, options = {}) {
 
   function webContentsId(hostId) {
     const entry = hosts.get(String(hostId || 'default'))
-    return entry ? entry.view.webContents.id : null
+      const wc = entry && entry.view.webContents
+      return wc && typeof wc.id === 'number' ? wc.id : null
   }
 
   function currentUrl(hostId) {
@@ -375,6 +587,12 @@ function createBrowserViewHost(electron, options = {}) {
     detach,
     destroy,
     destroyAll,
+      prepare,
+      ensureView,
+      getState,
+      goBack,
+      goForward,
+      reload,
     navigate,
     executeJavaScript,
     webContentsId,
@@ -387,6 +605,7 @@ function createBrowserViewHost(electron, options = {}) {
 
 module.exports = {
   BROWSER_PARTITION,
+    VIEW_MARKER_URL,
   isAllowedNavigationUrl,
   toViewBounds,
   shouldShowView,

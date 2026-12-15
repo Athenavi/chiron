@@ -719,7 +719,14 @@ function getBrowserViewHost() {
   if (browserViewHost) return browserViewHost
   browserViewHost = browserViewModule.createBrowserViewHost(
     { WebContentsView },
-    { getWindow: () => mainWindow },
+      {
+          getWindow: () => mainWindow,
+          // 地址栏/前进后退不能靠轮询：页面导航、标题变化、加载完成都由视图推上来。
+          onStateChange: (state) => {
+              if (!mainWindow || mainWindow.isDestroyed()) return
+              mainWindow.webContents.send('desktop:browser-view-state', state)
+          },
+      },
   )
   return browserViewHost
 }
@@ -743,7 +750,20 @@ async function browserEngineEnv() {
   const cdpUrl = await browserCdp
     .readCdpEndpoint({ userDataDir: app.getPath('userData') })
     .catch(() => null)
-  if (cdpUrl) env.CHIRON_BROWSER_CDP_URL = cdpUrl
+    if (cdpUrl) {
+        env.CHIRON_BROWSER_CDP_URL = cdpUrl
+        // 先建好常驻视图，再把它的初始地址告诉引擎。顺序不能反：
+        // 引擎连上 CDP 后要按这个地址认领页面，否则它会新建一个用户看不见的 tab
+        // （“AI 说点过了，但屏幕上什么都没变”）。
+        try {
+            env.CHIRON_BROWSER_VIEW_URL = browserViewModule.VIEW_MARKER_URL
+            getBrowserViewHost().prepare('main', browserViewModule.VIEW_MARKER_URL)
+            // 设备通道不走本地 BrowserManager，也要拿到同一个视图。
+            deviceFsModule.setActiveBrowserView(browserViewForDevice())
+        } catch (err) {
+            logMain('warn', `browser view prepare failed: ${err?.message || err}`)
+        }
+    }
 
   try {
     if (!browserHighlightService) {
@@ -776,12 +796,21 @@ async function browserEngineEnv() {
 /**
  * 取当前活动的原生视图（设备通道执行 browser_* 用）。
  *
- * 返回 null 是合法且常见的：用户没打开浏览器面板、
- * 或窗口刚关。设备通道会把它翻译成一条能指导动作的错误（“先打开面板”）。
+ * 视图不存在时**现场建一个**（detached），而不是返回 null。
+ *
+ * 旧行为要求用户先打开面板：面板默认收起 ⇒ `getView` 为 null ⇒ 每条设备通道
+ * 的 browser_* 都报“先打开面板”。但 agent 才是调用方，用户根本不知道该先点
+ * 哪里。现在视图先建好（不可见），agent 的操作照常执行；前端收到工具调用后
+ * 自动打开面板并 attach，用户就能看到同一块页面。
  */
 function browserViewForDevice() {
   if (!browserViewHost) return null
-  return browserViewHost.getView('main')
+    try {
+        return browserViewHost.ensureView('main')
+    } catch (err) {
+        logMain('warn', `browser view ensure failed: ${err?.message || err}`)
+        return null
+    }
 }
 
 /**
@@ -876,6 +905,33 @@ function registerBrowserViewIpc() {
     return browserViewHost.detach('main')
   })
 
+    // 用户自己操作地址栏/前进后退：这条链路与 agent 的 browser_* 共用同一个
+    // WebContentsView，所以用户看到的就是 agent 正在操作的页面。
+    ipcMain.handle('desktop:browser-view-navigate', async (event, url) => {
+        guard(event)
+        return getBrowserViewHost().navigate('main', String(url || ''))
+    })
+
+    ipcMain.handle('desktop:browser-view-back', (event) => {
+        guard(event)
+        return browserViewHost ? browserViewHost.goBack('main') : false
+    })
+
+    ipcMain.handle('desktop:browser-view-forward', (event) => {
+        guard(event)
+        return browserViewHost ? browserViewHost.goForward('main') : false
+    })
+
+    ipcMain.handle('desktop:browser-view-reload', (event) => {
+        guard(event)
+        return browserViewHost ? browserViewHost.reload('main') : false
+    })
+
+    ipcMain.handle('desktop:browser-view-get-state', (event) => {
+        guard(event)
+        return browserViewHost ? browserViewHost.getState('main') : null
+    })
+
   // ── 语音输入：Windows 自带 Microsoft 语音识别（SAPI / System.Speech） ──
   //
   // 为什么不用 Web Speech API：`webkitSpeechRecognition` 的识别后端是 Google 在线
@@ -952,11 +1008,22 @@ function registerBrowserViewIpc() {
 
   ipcMain.handle('desktop:browser-view-status', (event) => {
     guard(event)
-    if (!browserViewHost) return { attached: false, webContentsId: null, url: '' }
-    return {
-      attached: true,
+      if (!browserViewHost) {
+          return {
+              hostId: 'main',
+              attached: false,
+              visible: false,
+              url: '',
+              title: '',
+              loading: false,
+              canGoBack: false,
+              canGoForward: false,
+              webContentsId: null,
+          }
+      }
+      return {
+          ...browserViewHost.getState('main'),
       webContentsId: browserViewHost.webContentsId('main'),
-      url: browserViewHost.currentUrl('main'),
     }
   })
 }
