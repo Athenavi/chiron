@@ -1,7 +1,7 @@
 """注释卫生守卫：只检查**本次改动新增的行**，让注释债务只减不增。
 
 为什么只查 diff：存量里大量注释在解释「为什么」（取舍、踩过的坑），全量清理必然误伤。
-新写/改动的代码按 `CONTRIBUTING.md` 的「代码注释」小节来，旧代码保持不动。
+新写/改动的代码保持注释简洁、只解释「为什么」，旧代码保持不动。
 
 **两级判定**——分开是为了不制造假阳性：
 
@@ -121,7 +121,7 @@ def scan(path: str, added: set[int]) -> tuple[list[str], list[str]]:
             if len(first_raw) - len(first_raw.lstrip()) > 0:
                 warns.append(
                     f"{path}:{first_no}-{block[-1][0]} 函数体内连续注释 {len(block)} 行"
-                    " —— 讲设计取舍/背景推导的应移入 docs/"
+                    " —— 讲设计取舍/背景推导的应移入设计说明或提交信息"
                 )
         block.clear()
 

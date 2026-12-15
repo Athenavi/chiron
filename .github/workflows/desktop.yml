@@ -282,7 +282,7 @@ jobs:
       # 为什么不在 yml 里写 `${env.WIN_CSC_LINK}` 宏：未定义时 macroExpander 抛异常
       # （ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED），「跳过签名」会变成「构建硬失败」。
       # 未配置 secret 时 WIN_CSC_LINK 是空串，本 step 与下面的验签整体跳过 —— 不配
-      # 证书也能出包（产物未签名，仅供自用，见 docs/release-signing.md）。
+      # 证书也能出包（产物未签名，仅供自用，见 frontend-vue/electron-builder.yml 的 win.signtoolOptions）。
       - name: Prepare code signing certificate
         if: ${{ env.WIN_CSC_LINK != '' }}
         shell: pwsh

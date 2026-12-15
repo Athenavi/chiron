@@ -57,4 +57,4 @@ fi
   shasum -a 256 db.dump volumes.tgz manifest.txt > SHA256SUMS )
 
 echo "==> done: $DEST"
-echo "    恢复见 docs/ops-runbook.md（先演练，再上线）"
+echo "    恢复见备份包内 manifest.txt 与数据库快照（先演练，再上线）"

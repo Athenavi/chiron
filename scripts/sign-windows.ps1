@@ -20,8 +20,8 @@
     重复执行不会叠加签名块，也不会因为"目标已有签名"而失败。
 
     **不要用它替代 electron-builder 的签名。** 正途是在打包时签
-    （`frontend-vue/electron-builder.yml` 的 `win.signtoolOptions` + 环境变量，
-    见 docs/release-signing.md）。本脚本的两个用处是：
+    （`frontend-vue/electron-builder.yml` 的 `win.signtoolOptions` + 环境变量）。
+    本脚本的两个用处是：
 
       1. 出包后用**第三方工具独立验签**（`-Mode Verify`）—— 别只信构建日志；
       2. 构建机没有证书、事后在别处补签（`-Mode Sign` / `-Mode Auto`）。此时
@@ -295,7 +295,7 @@ if ($Mode -ne 'Verify') {
             }
             default {
                 Write-Skip "no certificate configured (WIN_CSC_LINK unset) - skipping signing, build continues"
-                Write-Host "        see docs/release-signing.md for how to enable signing" -ForegroundColor DarkGray
+                Write-Host "        see electron-builder.yml win.signtoolOptions for how to enable signing" -ForegroundColor DarkGray
                 exit 0
             }
         }

@@ -3,7 +3,6 @@
 
 # 关键面：这些路径的改动建议**必须**有人看过再合。
 /SECURITY.md            @JulyZ0
-/CODE_OF_CONDUCT.md     @JulyZ0
 /.github/               @JulyZ0
 /migrations/            @JulyZ0
 /internal/api/          @JulyZ0

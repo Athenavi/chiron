@@ -4,7 +4,7 @@ name: Evals (nightly)
 #
 #   smoke   ：**PR**，确定性替身 provider（零密钥、零费用）—— 在 `ci.yml` 的 `evals` job
 #   full    ：**nightly / 手动**，真实模型 —— 本文件（`mode=full`）
-#   compare ：**本地命令** `python -m evals.cli compare a.json b.json`（见 `evals/README.md`）
+#   compare ：**本地命令** `python -m evals.cli compare a.json b.json`（见 `python-engine/evals/cli.py`）
 #             —— 它只读两份 JSON 打印对照表，不需要 runner，不该占 CI 分钟数。
 #
 # 为什么真实模型的评测**不能**作 PR 门禁：

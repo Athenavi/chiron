@@ -51,9 +51,6 @@ GATES: list[tuple[str, str]] = [
     # 钉住**行为**（扫描 pytest 的 skipped 行并失败），不钉报错文案：
     # 文案改一次措辞不该让门禁自检红，而 `grep -qE '^[0-9]+ skipped'` 被删掉才是真缺失。
     ("沙箱隔离用例不许静默 skip", r"-qE '\^\[0-9\]\+ skipped'"),
-    # ── H21：文档必须被 CI 守住 ──
-    ("文档断链检查", r"run:\s*python scripts/check_doc_links\.py"),
-    ("Markdown 表格结构检查", r"run:\s*python scripts/check_md_tables\.py"),
     # ── L29：供应链 ──
     ("pip-audit（版本显式固定）", r"pip-audit==\d+\.\d+\.\d+"),
     ("SBOM 工具（syft，版本显式固定）", r"anchore/syft/main/install\.sh[\s\S]{0,120}v\d+\.\d+\.\d+"),
