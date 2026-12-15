@@ -1,0 +1,240 @@
+{
+  "summary": {
+    "files": 2339,
+    "lines": 609008,
+    "comments": 59596,
+    "removable_whole_line": 48771,
+    "kept_tool_directives": 1775,
+    "docstrings": 8068,
+    "inline_skipped": 983,
+    "by_language": {
+      "ts": {
+        "comments": 8797,
+        "removable": 8461,
+        "kept": 12,
+        "inline": 324
+      },
+      "go": {
+        "comments": 21372,
+        "removable": 20771,
+        "kept": 7,
+        "inline": 595
+      },
+      "python": {
+        "comments": 25466,
+        "removable": 15642,
+        "kept": 9824,
+        "inline": 0
+      },
+      "vue": {
+        "comments": 3961,
+        "removable": 3897,
+        "kept": 0,
+        "inline": 64
+      }
+    }
+  },
+  "top_files": [
+    {
+      "path": "python-engine/app/agent/runtime.py",
+      "comments": 1259,
+      "removable": 1105,
+      "kept": 154,
+      "docstrings": 113,
+      "inline": 0
+    },
+    {
+      "path": "frontend-vue/electron/main.cjs",
+      "comments": 654,
+      "removable": 650,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 4
+    },
+    {
+      "path": "frontend-vue/src/views/ChatView.vue",
+      "comments": 612,
+      "removable": 595,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 17
+    },
+    {
+      "path": "internal/api/submit_handler.go",
+      "comments": 495,
+      "removable": 489,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 6
+    },
+    {
+      "path": "python-engine/app/config.py",
+      "comments": 495,
+      "removable": 487,
+      "kept": 8,
+      "docstrings": 6,
+      "inline": 0
+    },
+    {
+      "path": "python-engine/app/main.py",
+      "comments": 577,
+      "removable": 472,
+      "kept": 105,
+      "docstrings": 72,
+      "inline": 0
+    },
+    {
+      "path": "frontend-vue/electron/local-stack.cjs",
+      "comments": 422,
+      "removable": 422,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 0
+    },
+    {
+      "path": "frontend-vue/src/api/index.ts",
+      "comments": 427,
+      "removable": 420,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 7
+    },
+    {
+      "path": "python-engine/app/agent/subagent_runner.py",
+      "comments": 425,
+      "removable": 373,
+      "kept": 52,
+      "docstrings": 32,
+      "inline": 0
+    },
+    {
+      "path": "internal/api/market_install.go",
+      "comments": 336,
+      "removable": 335,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 1
+    },
+    {
+      "path": "internal/api/project_files.go",
+      "comments": 302,
+      "removable": 298,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 4
+    },
+    {
+      "path": "python-engine/app/agent/git_checkpoint.py",
+      "comments": 387,
+      "removable": 287,
+      "kept": 100,
+      "docstrings": 100,
+      "inline": 0
+    },
+    {
+      "path": "internal/api/project_git.go",
+      "comments": 274,
+      "removable": 273,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 1
+    },
+    {
+      "path": "python-engine/app/agent/compaction.py",
+      "comments": 291,
+      "removable": 255,
+      "kept": 36,
+      "docstrings": 36,
+      "inline": 0
+    },
+    {
+      "path": "internal/api/sessionmap.go",
+      "comments": 247,
+      "removable": 245,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 2
+    },
+    {
+      "path": "internal/api/file_refs.go",
+      "comments": 239,
+      "removable": 239,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 0
+    },
+    {
+      "path": "internal/engine/python_client.go",
+      "comments": 240,
+      "removable": 235,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 5
+    },
+    {
+      "path": "frontend-vue/src/components/workbench/WorkbenchPanel.vue",
+      "comments": 221,
+      "removable": 219,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 2
+    },
+    {
+      "path": "internal/api/sessionmap_projects.go",
+      "comments": 205,
+      "removable": 205,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 0
+    },
+    {
+      "path": "config/config.go",
+      "comments": 220,
+      "removable": 191,
+      "kept": 1,
+      "docstrings": 0,
+      "inline": 28
+    },
+    {
+      "path": "cmd/chiron/main.go",
+      "comments": 186,
+      "removable": 185,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 1
+    },
+    {
+      "path": "internal/session/manager_messages.go",
+      "comments": 185,
+      "removable": 185,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 0
+    },
+    {
+      "path": "frontend-vue/src/components/chat/ChatInput.vue",
+      "comments": 188,
+      "removable": 182,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 6
+    },
+    {
+      "path": "python-engine/app/tools/sandbox.py",
+      "comments": 229,
+      "removable": 182,
+      "kept": 47,
+      "docstrings": 38,
+      "inline": 0
+    },
+    {
+      "path": "internal/api/session_runtime.go",
+      "comments": 181,
+      "removable": 177,
+      "kept": 0,
+      "docstrings": 0,
+      "inline": 4
+    }
+  ],
+  "regenerate": "python scripts/comment_cleanup.py --report-dir <dir>"
+}
