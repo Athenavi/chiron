@@ -679,11 +679,9 @@ class Settings(BaseSettings):
     grep_over_cap: str = "head"
 
     # ── 可选外部能力后端（按需启用；默认关 = 与既有实现逐字一致）──
-    #
     # 三项都是**进程级功能开关**，列在桌面端 `ENGINE_TOGGLES` 白名单里（桌面端启动
     # 引擎时没有 shell 可以设环境变量）。默认关的理由是「行为不变优先」：开启任一项
     # 都会换掉工具链里的一个实现，必须显式选择并承受其失败模式。
-    #
     # ripgrep（`app/tools/ripgrep.py`）：开启后 `LocalWorkspaceBackend.grep` 用
     # `rg --json` 子进程扫描，不再是纯 Python 逐行匹配。二进制按
     # `CHIRON_RG_BIN` → 随包 `resources/ripgrep/<platform_key>/rg[.exe]` → PATH 查找；

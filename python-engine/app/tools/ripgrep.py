@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from app.backends.protocol import GrepMatch, GrepResult
 
@@ -88,7 +89,7 @@ def build_command(rg: str, base: Path, pattern: str) -> list[str]:
     return cmd
 
 
-def _decode_path(obj: dict) -> str:
+def _decode_path(obj: dict[str, Any]) -> str:
     text = obj.get("text")
     if isinstance(text, str):
         return text
@@ -96,7 +97,7 @@ def _decode_path(obj: dict) -> str:
     return os.fsdecode(raw)
 
 
-def _decode_line(lines: dict) -> str:
+def _decode_line(lines: dict[str, Any]) -> str:
     text = lines.get("text")
     if isinstance(text, str):
         return text.rstrip("\r\n")

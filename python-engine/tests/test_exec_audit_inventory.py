@@ -109,6 +109,18 @@ EXEMPT = {
         "列表形式调用、不经 shell，且已走 `sandboxed_env()` + 隔离档位 + Job Object。"
         "模型只能通过 LSP 协议请求跳转/诊断，无法指定 argv；起停由 LspSessionManager 记录"
     ),
+    "tools/ripgrep.py": (
+        "grep 工具的可选后端实现（RIPGREP_ENABLED 开启时）：唯一开进程的位置是用随包 rg "
+        "做只读搜索——argv 是固定参数（--json/--no-config/--no-ignore/--hidden/--sort path）"
+        "加工具入参 pattern 与经 safe_join 的搜索根，列表调用、不经 shell。它是只读搜索的"
+        "实现替换（关闭时逐行读文件），不是 agent 执行的命令，不混进 exec_audit"
+    ),
+    "tools/cuadriver.py": (
+        "computer_* 工具的可选后端实现（CUA_DRIVER_ENABLED 开启时）：起进程的位置是调用外部 "
+        "cua-driver CLI（status/serve/call/stop），argv 由模块常量与 JSON 序列化的工具入参拼出，"
+        "列表调用、不经 shell。它是桌面自动化工具的执行后端而非 shell 命令；external 级别审批、"
+        "credential=isolated 禁用与人工确认由 tool_policy/工具层统一管控"
+    ),
 }
 
 #: 已知缺口（**不是豁免**）：目前为空 —— `mcp/client.py` / `skill/manager.py` 已通过

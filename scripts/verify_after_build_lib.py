@@ -22,7 +22,7 @@
 | id | 端点 | 判据 |
 | --- | --- | --- |
 | 0a | runtime-state.json | 可读、schema=1、gatewayPort 合法 |
-| g | `--resources` 指向的 `resources/`（磁盘） | xerj 存在且可执行、`<platform>/chromium-*` 存在；**排在 `/ready` 之前** |
+| g | `--resources` 指向的 `resources/`（磁盘） | xerj、ripgrep、cua-driver（含 uia 配套）存在且可执行、`<platform>/chromium-*` 存在；**排在 `/ready` 之前** |
 | 0b | GET /ready → POST /v1/auth/session | 栈就绪（PG/Redis up）且拿到 owner 会话 |
 | a | GET /v1/admin/deps/list | 200 且 `tool` ∈ {uv, pip} 且 `packages` 非空 |
 | b | GET /v1/system/isolation | `effective` 与 `requested` 一致且不低于 floor；`restricted` 不可用即 FAIL |
@@ -1005,12 +1005,20 @@ class ArtifactProbe:
     browsers_root: str = ""
     browsers_variants: list[str] = field(default_factory=list)
     other_platform_keys: list[str] = field(default_factory=list)
+    ripgrep_path: str = ""
+    ripgrep_size: int = 0
+    ripgrep_executable: bool = False
+    cuadriver_path: str = ""
+    cuadriver_size: int = 0
+    cuadriver_executable: bool = False
+    cuadriver_uia_path: str = ""
+    cuadriver_uia_size: int = 0
 
 
 def _platform_key() -> str:
     """当前平台的 extraResources 键（`assets/<area>/<key>/...` 里的一段）。
 
-    与 `desktop-local/scripts/prepare_{xerj,browsers,python,uv}.py` 是**同一个拼法**。
+    与 `desktop-local/scripts/prepare_{xerj,browsers,ripgrep,cuadriver,python,uv}.py` 是**同一个拼法**。
     这里重复实现而不 import：`desktop-local/scripts/` 不是包（没有 `__init__.py`），
     且本脚本要能被单独拷走运行（`verify-after-build.ps1` 只调它这一个文件）。
     两处拼法一致由 `test_verify_after_build.py::test_platform_key_matches_prepare_scripts`
@@ -1045,7 +1053,7 @@ def _is_executable(path: Path) -> bool:
 
 
 def probe_artifacts(resources_dir: str, platform_key: str = "") -> ArtifactProbe:
-    """只读探测 `resources/` 下的 Xerj 与 Chromium 产物。不抛异常。"""
+    """只读探测 `resources/` 下的 Xerj、ripgrep、cua-driver 与 Chromium 产物。不抛异常。"""
     key = (platform_key or "").strip() or _platform_key()
     root = Path(resources_dir).expanduser() if resources_dir else None
     probe = ArtifactProbe(resources_dir=str(root or ""))
@@ -1060,6 +1068,32 @@ def probe_artifacts(resources_dir: str, platform_key: str = "") -> ArtifactProbe
         if xerj.is_file():
             probe.xerj_size = xerj.stat().st_size
             probe.xerj_executable = _is_executable(xerj)
+    except OSError:
+        pass
+
+    # ripgrep：`resources/ripgrep/<key>/rg[.exe]`（electron-builder.yml 的 `to: ripgrep`）。
+    rg = root / "ripgrep" / key / ("rg.exe" if os.name == "nt" else "rg")
+    probe.ripgrep_path = str(rg)
+    try:
+        if rg.is_file():
+            probe.ripgrep_size = rg.stat().st_size
+            probe.ripgrep_executable = _is_executable(rg)
+    except OSError:
+        pass
+
+    # cua-driver：`resources/cua-driver/<key>/cua-driver[.exe]` 与同目录的
+    # `cua-driver-uia[.exe]`（Windows 结构化元素读取的配套进程，缺了主程序能启动但元素查询失败）。
+    suffix = ".exe" if os.name == "nt" else ""
+    cua = root / "cua-driver" / key / f"cua-driver{suffix}"
+    cua_uia = root / "cua-driver" / key / f"cua-driver-uia{suffix}"
+    probe.cuadriver_path = str(cua)
+    probe.cuadriver_uia_path = str(cua_uia)
+    try:
+        if cua.is_file():
+            probe.cuadriver_size = cua.stat().st_size
+            probe.cuadriver_executable = _is_executable(cua)
+        if cua_uia.is_file():
+            probe.cuadriver_uia_size = cua_uia.stat().st_size
     except OSError:
         pass
 
@@ -1084,9 +1118,11 @@ def probe_artifacts(resources_dir: str, platform_key: str = "") -> ArtifactProbe
 def judge_artifacts(probe: ArtifactProbe, platform_key: str = "") -> Check:
     """g：打包产物是否真的进了 `resources/`。
 
-    三条判据，任一不满足即 FAIL —— 因为这三样各自缺失都会让某个功能**整体不可用**，
+    五条判据，任一不满足即 FAIL —— 因为这几样各自缺失都会让某个功能**整体不可用**，
     且表现都不指向"包缺文件"：
       · 缺 Xerj ⇒ 只读检索节点起不来，插件页写着"内置"；
+      · 缺 ripgrep ⇒ `RIPGREP_ENABLED` 开启后 grep 直接报错（不静默降级）；
+      · 缺 cua-driver 或 uia 配套 ⇒ `CUA_DRIVER_ENABLED` 开启后 `computer_*` 直接报错；
       · Chromium 是 0 字节/空目录 ⇒ 浏览器工具回退系统 Chrome，行为不受控；
       · 平台键下没有 chromium-* ⇒ 打进去的是别的架构。
     """
@@ -1126,6 +1162,22 @@ def judge_artifacts(probe: ArtifactProbe, platform_key: str = "") -> Check:
         # 真实二进制是几十 MB；几百字节必然是下载中断的残留或占位文件。
         problems.append(f"xerj 体积异常（{probe.xerj_size} 字节，疑似下载中断的残留）")
 
+    if not probe.ripgrep_size:
+        problems.append(f"缺 ripgrep 二进制（{probe.ripgrep_path}）")
+    elif not probe.ripgrep_executable:
+        problems.append(f"ripgrep 存在但不可执行（{probe.ripgrep_path}）")
+    elif probe.ripgrep_size < 1024:
+        problems.append(f"ripgrep 体积异常（{probe.ripgrep_size} 字节，疑似下载中断的残留）")
+
+    if not probe.cuadriver_size:
+        problems.append(f"缺 cua-driver 二进制（{probe.cuadriver_path}）")
+    elif not probe.cuadriver_executable:
+        problems.append(f"cua-driver 存在但不可执行（{probe.cuadriver_path}）")
+    elif probe.cuadriver_size < 1024:
+        problems.append(f"cua-driver 体积异常（{probe.cuadriver_size} 字节，疑似下载中断的残留）")
+    if probe.cuadriver_size and probe.cuadriver_uia_size < 1024:
+        problems.append(f"缺 cua-driver-uia 配套或体积异常（{probe.cuadriver_uia_path}）")
+
     if not probe.browsers_variants:
         problems.append(f"平台键 {key or '(未知)'} 下没有 chromium-* 目录（{probe.browsers_root}）")
     if probe.other_platform_keys:
@@ -1138,6 +1190,14 @@ def judge_artifacts(probe: ArtifactProbe, platform_key: str = "") -> Check:
         "resources_dir": probe.resources_dir,
         "platform_key": key,
         "xerj": {"path": probe.xerj_path, "size": probe.xerj_size, "executable": probe.xerj_executable},
+        "ripgrep": {"path": probe.ripgrep_path, "size": probe.ripgrep_size, "executable": probe.ripgrep_executable},
+        "cuadriver": {
+            "path": probe.cuadriver_path,
+            "size": probe.cuadriver_size,
+            "executable": probe.cuadriver_executable,
+            "uia_path": probe.cuadriver_uia_path,
+            "uia_size": probe.cuadriver_uia_size,
+        },
         "browsers": {"root": probe.browsers_root, "variants": probe.browsers_variants},
     }
     if problems:
@@ -1147,8 +1207,9 @@ def judge_artifacts(probe: ArtifactProbe, platform_key: str = "") -> Check:
             status=FAIL,
             detail="；".join(problems),
             hint=(
-                "先跑 `npm run prepare:xerj` 与 `npm run prepare:browsers`，再重新打包；"
-                "都不缺的话看 frontend-vue/electron-builder.yml 的 extraResources 条目是否被删"
+                "先跑 `npm run prepare:xerj`、`npm run prepare:browsers`、`npm run prepare:ripgrep` 与 "
+                "`npm run prepare:cua-driver`，再重新打包；都不缺的话看 "
+                "frontend-vue/electron-builder.yml 的 extraResources 条目是否被删"
             ),
             evidence=evidence,
             notes=notes,
@@ -1157,7 +1218,10 @@ def judge_artifacts(probe: ArtifactProbe, platform_key: str = "") -> Check:
         id="g",
         title=title,
         status=PASS,
-        detail=f"xerj {probe.xerj_size} 字节；chromium {', '.join(probe.browsers_variants)}",
+        detail=(
+            f"xerj {probe.xerj_size} 字节；ripgrep {probe.ripgrep_size} 字节；"
+            f"cua-driver {probe.cuadriver_size} 字节；chromium {', '.join(probe.browsers_variants)}"
+        ),
         evidence=evidence,
         notes=notes,
     )

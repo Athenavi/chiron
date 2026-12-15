@@ -278,6 +278,18 @@ jobs:
         working-directory: desktop-local
         run: python scripts/prepare_xerj.py
 
+      # ripgrep：grep 的可选后端（RIPGREP_ENABLED 开启时使用）。与 xerj 同口径：
+      # 仅标准库、平台键目录、版本白名单 + SHA-256 校验，失败即非零退出。
+      - name: Prepare bundled ripgrep binary
+        working-directory: desktop-local
+        run: python scripts/prepare_ripgrep.py
+
+      # cua-driver：computer_* 的可选后端（CUA_DRIVER_ENABLED 开启时使用）。
+      # 只抽运行最小集（cua-driver / uia / cursor-theme），校验上游 SHA256SUMS。
+      - name: Prepare bundled cua-driver binary
+        working-directory: desktop-local
+        run: python scripts/prepare_cuadriver.py
+
       # 把证书 secret 落成真实文件，让 electron-builder 与验签脚本拿到同一个路径。
       # 为什么不在 yml 里写 `${env.WIN_CSC_LINK}` 宏：未定义时 macroExpander 抛异常
       # （ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED），「跳过签名」会变成「构建硬失败」。
@@ -423,6 +435,40 @@ jobs:
               fail=1
             else
               echo "ok  ${xerj_bin#"$root/"}  $xerj_size bytes"
+            fi
+          fi
+
+          # ripgrep：缺了它 RIPGREP_ENABLED 开启后 grep 会报错（不静默降级）。
+          rg_bin="$root/ripgrep/${{ matrix.runtime_platform }}/rg.exe"
+          if [[ ! -f "$rg_bin" ]]; then
+            echo "::error::缺少 $rg_bin —— RIPGREP_ENABLED 开启后 grep 不可用"
+            ls -la "$root/ripgrep" 2>/dev/null || true
+            fail=1
+          else
+            rg_size=$(wc -c < "$rg_bin")
+            if [[ "$rg_size" -lt 1024 ]]; then
+              echo "::error::$rg_bin 只有 $rg_size 字节 —— 疑似下载中断的残留"
+              fail=1
+            else
+              echo "ok  ${rg_bin#"$root/"}  $rg_size bytes"
+            fi
+          fi
+
+          # cua-driver：缺了它 CUA_DRIVER_ENABLED 开启后 computer_* 会报错。
+          # 主程序与 uia 配套必须在同一平台键目录下。
+          cua_bin="$root/cua-driver/${{ matrix.runtime_platform }}/cua-driver.exe"
+          cua_uia="$root/cua-driver/${{ matrix.runtime_platform }}/cua-driver-uia.exe"
+          if [[ ! -f "$cua_bin" || ! -f "$cua_uia" ]]; then
+            echo "::error::缺少 $cua_bin 或 $cua_uia —— CUA_DRIVER_ENABLED 开启后 computer_* 不可用"
+            ls -la "$root/cua-driver" 2>/dev/null || true
+            fail=1
+          else
+            cua_size=$(wc -c < "$cua_bin")
+            if [[ "$cua_size" -lt 1024 ]]; then
+              echo "::error::$cua_bin 只有 $cua_size 字节 —— 疑似下载中断的残留"
+              fail=1
+            else
+              echo "ok  ${cua_bin#"$root/"}  $cua_size bytes"
             fi
           fi
 

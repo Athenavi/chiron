@@ -1235,6 +1235,9 @@ function buildEngineEnv(info, options = {}) {
   // 猜不到安装目录（venv 在 userData 下、uv 在 Program Files 下），只能由壳层给。
   // 开发态（`process.resourcesPath` 不存在）不写这一项：引擎会退回 PATH 上的 uv。
   const resourcesDir = resolveResourcesDir(options)
+    // 引擎的可选后端也按同一份资源根查找：`ripgrep/<平台键>/rg[.exe]`（RIPGREP_ENABLED）与
+    // `cua-driver/<平台键>/cua-driver[.exe]`（CUA_DRIVER_ENABLED，同目录带 uia 配套）。
+    // 目录布局由 desktop-local/scripts/prepare_{ripgrep,cuadriver}.py 决定，引擎侧不再另配 env。
   if (resourcesDir && (options.env || {}).CHIRON_RESOURCES_DIR === undefined) {
     env.CHIRON_RESOURCES_DIR = resourcesDir
   }

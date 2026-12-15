@@ -167,6 +167,12 @@ Thumbs.db
 # 随安装包内置的 Xerj 节点（`prepare_xerj.py` 就位，版本与 SHA-256 由脚本固定）。
 # 二进制不入库；许可证与来源见 THIRD_PARTY_NOTICES.md。
 /frontend-vue/assets/xerj/
+# 随安装包内置的 ripgrep（`prepare_ripgrep.py` 就位；MIT/Unlicense 双许可，见声明）。
+# 二进制不入库；`electron-builder.yml` 映射成 `resources/ripgrep/`。
+/frontend-vue/assets/ripgrep/
+# 随安装包内置的 cua-driver（`prepare_cuadriver.py` 就位，仅 MIT 运行时最小集）。
+# 二进制不入库；`electron-builder.yml` 映射成 `resources/cua-driver/`。
+/frontend-vue/assets/cua-driver/
 # 构建脚本的临时探针目录（本地排查用）
 /.probe/
 

@@ -529,6 +529,9 @@ class ArtifactJudgementTests(unittest.TestCase):
     """
 
     def _make_resources(self, tmp: str, *, xerj: bytes | None = b"MZ" + b"\0" * 4096,
+                        ripgrep: bytes | None = b"MZ" + b"\0" * 4096,
+                        cuadriver: bytes | None = b"MZ" + b"\0" * 4096,
+                        cuadriver_uia: bytes | None = b"MZ" + b"\0" * 4096,
                         chromium: tuple[str, ...] = ("chromium-1234",),
                         key: str = "win32-x64") -> str:
         root = Path(tmp) / "resources"
@@ -538,6 +541,20 @@ class ArtifactJudgementTests(unittest.TestCase):
             exe.write_bytes(xerj)
             if os.name != "nt":
                 exe.chmod(0o755)
+        if ripgrep is not None:
+            rg = root / "ripgrep" / key / ("rg.exe" if os.name == "nt" else "rg")
+            rg.parent.mkdir(parents=True, exist_ok=True)
+            rg.write_bytes(ripgrep)
+            if os.name != "nt":
+                rg.chmod(0o755)
+        suffix = ".exe" if os.name == "nt" else ""
+        for name, payload in (("cua-driver", cuadriver), ("cua-driver-uia", cuadriver_uia)):
+            if payload is not None:
+                exe = root / "cua-driver" / key / f"{name}{suffix}"
+                exe.parent.mkdir(parents=True, exist_ok=True)
+                exe.write_bytes(payload)
+                if os.name != "nt":
+                    exe.chmod(0o755)
         browsers = root / "playwright-browsers" / key
         browsers.mkdir(parents=True, exist_ok=True)
         for name in chromium:
@@ -556,6 +573,36 @@ class ArtifactJudgementTests(unittest.TestCase):
             check = vab.judge_artifacts(vab.probe_artifacts(root, "win32-x64"), "win32-x64")
         self.assertEqual(check.status, vab.PASS)
         self.assertIn("chromium-1234", check.detail)
+        self.assertIn("ripgrep", check.detail)
+        self.assertIn("cua-driver", check.detail)
+
+    def test_missing_ripgrep_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_resources(tmp, ripgrep=None)
+            check = vab.judge_artifacts(vab.probe_artifacts(root, "win32-x64"), "win32-x64")
+        self.assertEqual(check.status, vab.FAIL)
+        self.assertIn("ripgrep", check.detail)
+
+    def test_tiny_ripgrep_is_treated_as_truncated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_resources(tmp, ripgrep=b"MZ")
+            check = vab.judge_artifacts(vab.probe_artifacts(root, "win32-x64"), "win32-x64")
+        self.assertEqual(check.status, vab.FAIL)
+        self.assertIn("体积异常", check.detail)
+
+    def test_missing_cuadriver_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_resources(tmp, cuadriver=None)
+            check = vab.judge_artifacts(vab.probe_artifacts(root, "win32-x64"), "win32-x64")
+        self.assertEqual(check.status, vab.FAIL)
+        self.assertIn("cua-driver", check.detail)
+
+    def test_missing_cuadriver_uia_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_resources(tmp, cuadriver_uia=None)
+            check = vab.judge_artifacts(vab.probe_artifacts(root, "win32-x64"), "win32-x64")
+        self.assertEqual(check.status, vab.FAIL)
+        self.assertIn("cua-driver-uia", check.detail)
 
     def test_missing_xerj_fails(self) -> None:
         """缺 Xerj 时插件页仍写着"内置" —— 必须在构建期红，而不是运行期静默。"""
@@ -599,7 +646,7 @@ class ArtifactJudgementTests(unittest.TestCase):
         self.assertTrue(any("linux-x64" in n for n in check.notes))
 
     def test_platform_key_matches_prepare_scripts(self) -> None:
-        """平台键必须与两个 prepare 脚本同拼法。
+        """平台键必须与各 prepare 脚本同拼法。
 
         两处是重复实现（`desktop-local/scripts/` 不是包，且本脚本要能单独拷走运行），
         所以用这条测试钉住：改了一边没改另一边就会红。
@@ -608,7 +655,7 @@ class ArtifactJudgementTests(unittest.TestCase):
 
         repo_root = Path(__file__).resolve().parents[2]
         scripts_dir = repo_root / "desktop-local" / "scripts"
-        for name in ("prepare_xerj", "prepare_browsers"):
+        for name in ("prepare_xerj", "prepare_browsers", "prepare_ripgrep", "prepare_cuadriver"):
             spec = importlib.util.spec_from_file_location(f"_cmp_{name}", scripts_dir / f"{name}.py")
             self.assertIsNotNone(spec)
             module = importlib.util.module_from_spec(spec)

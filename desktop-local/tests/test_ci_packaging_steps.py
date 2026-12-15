@@ -1,7 +1,7 @@
-"""钉住「发布流水线必须真的把 xerj 与 Chromium 装进安装包」。
+"""钉住「发布流水线必须真的把 xerj、Chromium、ripgrep 与 cua-driver 装进安装包」。
 
-**为什么值得写**：这两样东西的缺失方式都极安静。`frontend-vue/assets/xerj/` 与
-`assets/playwright-browsers/` 都不进 git，CI checkout 上根本不存在；而
+**为什么值得写**：这几样东西的缺失方式都极安静。`frontend-vue/assets/{xerj,playwright-browsers,ripgrep,cua-driver}/`
+都不进 git，CI checkout 上根本不存在；而
 `electron-builder.yml` 对 `extraResources.from` 缺目录**只 warn 不报错**
 （app-builder-lib `out/fileMatcher.js` 的 `statOrNull` 为 null 时直接 return）。
 于是少跑一个 prepare 脚本，构建照样成功、安装包照样产出，只是里面没有它们 ——
@@ -59,12 +59,12 @@ def _step_text(name: str) -> str:
 
 
 def test_ci_runs_both_bundle_prepare_scripts_before_packaging():
-    """两个 prepare 脚本都必须在 electron-builder 之前跑到。
+    """四个 prepare 脚本都必须在 electron-builder 之前跑到。
 
     顺序是硬的：`extraResources` 在打包那一刻读目录，晚了就等于没跑。
     """
     pack = _index_of(r"electron-builder")
-    for script in ("prepare_browsers.py", "prepare_xerj.py"):
+    for script in ("prepare_browsers.py", "prepare_xerj.py", "prepare_ripgrep.py", "prepare_cuadriver.py"):
         step = _index_of(rf"python scripts/{script}")
         assert step < pack, (
             f"{script} 排在 electron-builder 之后（步骤行 {step} vs {pack}）—— "
@@ -104,6 +104,9 @@ def test_packaged_assets_step_asserts_xerj_and_chromium():
     assert "xerj" in step, "产物断言没有检查 xerj —— 缺了它只读检索整体不可用"
     assert "playwright-browsers" in step, "产物断言没有检查 playwright-browsers"
     assert "chromium" in step, "产物断言没有检查 chromium-* 目录"
+    assert "ripgrep" in step, "产物断言没有检查 ripgrep —— 开启 RIPGREP_ENABLED 后 grep 不可用"
+    assert "cua-driver" in step, "产物断言没有检查 cua-driver —— 开启 CUA_DRIVER_ENABLED 后 computer_* 不可用"
+    assert "cua-driver-uia" in step, "产物断言没有检查 cua-driver-uia 配套"
     # 光提到路径还不够：必须真的进 fail 分支。
     assert "fail=1" in step, "产物断言里没有 fail=1，缺件也不会让 CI 红"
 
@@ -118,6 +121,8 @@ def test_extra_resources_still_ship_both_assets():
     for source, target in (
         ("assets/playwright-browsers", "playwright-browsers"),
         ("assets/xerj", "xerj"),
+        ("assets/ripgrep", "ripgrep"),
+        ("assets/cua-driver", "cua-driver"),
     ):
         assert f"from: {source}" in builder, f"electron-builder.yml 不再收 {source}"
         assert f"to: {target}" in builder, f"electron-builder.yml 不再把它落到 {target}"

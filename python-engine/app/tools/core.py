@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -741,7 +742,7 @@ async def outline_file(
         fallback = False
         wanted = set(outline_lines)
 
-        def _hits():
+        def _hits() -> Iterator[tuple[int, str]]:
             for number, raw in enumerate(result.content.splitlines(), start=1):
                 if number in wanted:
                     yield number, raw
@@ -751,7 +752,7 @@ async def outline_file(
         except re.error as exc:  # pragma: no cover - 表内正则都经过测试覆盖
             return {"error": f"invalid outline pattern: {exc}", "path": path, "count": 0, "entries": []}
 
-        def _hits():
+        def _hits() -> Iterator[tuple[int, str]]:
             for number, raw in enumerate(result.content.splitlines(), start=1):
                 if matcher.search(raw):
                     yield number, raw

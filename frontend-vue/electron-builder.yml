@@ -122,6 +122,21 @@ extraResources:
     to: xerj
     filter:
       - "**/*"
+  # ripgrep：grep 的可选后端（`RIPGREP_ENABLED` 开启时使用；默认关）。
+  # 布局与引擎 `app/tools/ripgrep.py` 的查找一致：`resources/ripgrep/<平台键>/rg[.exe]`。
+  # 由 `desktop-local/scripts/prepare_ripgrep.py` 就位；`extraResources` 对缺失的
+  # from 只 warn 不报错，所以 CI 与 `verify-after-build` 都断言它存在。
+  - from: assets/ripgrep
+    to: ripgrep
+    filter:
+      - "**/*"
+  # cua-driver：`computer_*` 的可选后端（`CUA_DRIVER_ENABLED` 开启时使用；默认关）。
+  # 布局与引擎 `app/tools/cuadriver.py` 的查找一致：
+  # `resources/cua-driver/<平台键>/cua-driver[.exe]`（同目录须带 cua-driver-uia）。
+  - from: assets/cua-driver
+    to: cua-driver
+    filter:
+      - "**/*"
   # Xerj 端口配置：必须与引擎 `xerj_mcp_url` 的 9200 一致，且避开 8080/8081。
   - from: ../xerj.toml
     to: xerj.toml
