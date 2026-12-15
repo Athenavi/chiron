@@ -178,3 +178,5 @@ Thumbs.db
 /python-engine/.h8-pytest-tmp/*
 
 /tmp/
+
+rust/target/
