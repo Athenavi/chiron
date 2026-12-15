@@ -1,0 +1,179 @@
+"""ripgrep 后端（``grep`` 的可选实现）。
+
+默认关闭（``Settings.ripgrep_enabled`` / ``RIPGREP_ENABLED``）；关闭时
+``LocalWorkspaceBackend.grep`` 走本模块之外的纯 Python 逐行匹配，行为逐字不变。
+
+开启后，``LocalWorkspaceBackend.grep`` 把每个搜索根交给 ``rg --json`` 子进程：
+
+- 二进制查找顺序：``CHIRON_RG_BIN`` → ``<CHIRON_RESOURCES_DIR>/ripgrep/<platform_key>/rg[.exe]``
+  （安装包随包提供）→ ``PATH`` 里的 ``rg``；都找不到时返回明确 error，不静默回退。
+- 参数口径刻意对齐原 Python 实现：``--no-config``（不读用户配置）、``--no-ignore --hidden``
+  （原实现遍历全部文件，不看 .gitignore、不跳过隐藏文件）、``--sort path``（确定性顺序）；
+  用 ``--glob '!**/.chiron/**'`` 排除内部产物目录：比关闭时 ``local._is_internal``
+  只跳过搜索根下 ``.chiron`` 更宽一点（任意层级的 ``.chiron`` 目录也排除；ripgrep 的
+  glob 语义里 ``!.chiron/**`` 连搜索根下的 ``.chiron`` 都不排除，必须带 ``**/``）。
+- 不传 ``--pcre2``：Rust 正则不支持 look-around / 反向引用时 rg 以退出码 2 报
+  ``regex parse error`` —— 此时返回 ``None``，由调用方回退到 Python ``re``（保持既有
+  正则语义可用），而不是把一个"rg 不支持"的正则误报成用户输入错误。
+- 达到 ``max_results`` 后终止子进程，``truncated=True, reason="budget"`` ——
+  截断由产生它的这一层给出。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from app.backends.protocol import GrepMatch, GrepResult
+
+logger = logging.getLogger(__name__)
+
+_RESOURCE_SUBDIR = "ripgrep"
+_EXCLUDE_GLOBS = ("!**/.chiron/**",)
+
+
+def is_enabled() -> bool:
+    """是否启用 ripgrep（每次现读 Settings，测试可直接 monkeypatch）。"""
+    from app.config import settings
+
+    return bool(getattr(settings, "ripgrep_enabled", False))
+
+
+def platform_key() -> str:
+    """与 ``desktop-local/scripts/prepare_ripgrep.py`` / ``verify_after_build_lib._platform_key`` 同名。"""
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if machine in {"arm64", "aarch64"}:
+        cpu = "arm64"
+    elif machine in {"amd64", "x86_64"}:
+        cpu = "x64"
+    else:
+        return ""
+    if system == "windows":
+        return f"win32-{cpu}"
+    if system == "darwin":
+        return f"darwin-{cpu}"
+    if system == "linux":
+        return f"linux-{cpu}"
+    return ""
+
+
+def find_rg() -> str | None:
+    """按优先级找 rg 可执行文件：显式环境变量 → 随包资源 → PATH。"""
+    explicit = os.environ.get("CHIRON_RG_BIN", "").strip()
+    if explicit:
+        return explicit
+    key = platform_key()
+    resources = os.environ.get("CHIRON_RESOURCES_DIR", "").strip()
+    if key and resources:
+        exe = "rg.exe" if os.name == "nt" else "rg"
+        candidate = Path(resources) / _RESOURCE_SUBDIR / key / exe
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("rg")
+
+
+def build_command(rg: str, base: Path, pattern: str) -> list[str]:
+    cmd = [rg, "--json", "--no-config", "--no-ignore", "--hidden", "--sort", "path"]
+    for glob in _EXCLUDE_GLOBS:
+        cmd.extend(["--glob", glob])
+    cmd.extend(["-e", pattern, "--", str(base)])
+    return cmd
+
+
+def _decode_path(obj: dict) -> str:
+    text = obj.get("text")
+    if isinstance(text, str):
+        return text
+    raw = base64.b64decode(obj.get("bytes", "")) if obj.get("bytes") else b""
+    return os.fsdecode(raw)
+
+
+def _decode_line(lines: dict) -> str:
+    text = lines.get("text")
+    if isinstance(text, str):
+        return text.rstrip("\r\n")
+    raw = base64.b64decode(lines.get("bytes", "")) if lines.get("bytes") else b""
+    return raw.decode("utf-8", errors="replace").rstrip("\r\n")
+
+
+def _unsupported_regex(stderr: str) -> bool:
+    """rg 因正则语法超出 Rust regex 能力而退出时，调用方应回退 Python re。"""
+    lower = stderr.lower()
+    return "regex parse error" in lower or "look-around" in lower or "backreference" in lower
+
+
+def grep(base: Path, pattern: str, max_results: int) -> GrepResult | None:
+    """对 ``base`` 做一次 ripgrep 搜索。
+
+    返回 ``GrepResult`` 表示本次已给出结论（含错误）；返回 ``None`` 表示"rg 不支持这个
+    正则，请调用方回退 Python ``re``"。
+    """
+    rg = find_rg()
+    if not rg:
+        return GrepResult(
+            error=(
+                "ripgrep is enabled (RIPGREP_ENABLED=true) but no rg binary was found; "
+                "install ripgrep, set CHIRON_RG_BIN, or bundle resources/ripgrep/<platform>"
+            )
+        )
+    if not base.exists():
+        # 与原 Python 遍历一致：不存在的路径不是错误，只是零命中。
+        return GrepResult()
+
+    cmd = build_command(rg, base, pattern)
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    matches: list[GrepMatch] = []
+    truncated = False
+    with tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, creationflags=creationflags)
+        except OSError as exc:
+            return GrepResult(error=f"ripgrep failed to start ({rg}): {exc}")
+        assert proc.stdout is not None
+        try:
+            for raw in proc.stdout:
+                try:
+                    event = json.loads(raw)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if event.get("type") != "match":
+                    continue
+                if len(matches) >= max_results:
+                    truncated = True
+                    break
+                data = event.get("data") or {}
+                matches.append(
+                    GrepMatch(
+                        path=_decode_path(data.get("path") or {}),
+                        line_number=int(data.get("line_number", 0)),
+                        line=_decode_line(data.get("lines") or {}),
+                    )
+                )
+        finally:
+            if truncated:
+                proc.terminate()
+            try:
+                rc = proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = proc.wait()
+            proc.stdout.close()
+        err.seek(0)
+        stderr = err.read().decode("utf-8", errors="replace").strip()
+
+    if truncated:
+        return GrepResult(matches=matches, truncated=True, reason="budget")
+    if rc in (0, 1):
+        return GrepResult(matches=matches)
+    if rc == 2 and _unsupported_regex(stderr):
+        logger.info("ripgrep rejected pattern; falling back to Python re: %s", stderr[:200])
+        return None
+    return GrepResult(error=f"ripgrep failed (exit {rc}): {stderr[:300] or 'no stderr'}")

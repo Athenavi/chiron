@@ -76,3 +76,17 @@ pydantic-ai==2.77.0
 # 它会带入 ctranslate2 / onnxruntime / tokenizers / huggingface-hub（约 100–200 MB），
 # 这是"完全离线转写"的固有代价 —— 模型文件本身在首次使用时才下载。
 faster-whisper==1.2.1
+# 代码骨架的语法树后端（app/tools/treesitter.py；TREE_SITTER_ENABLED 开启时使用，默认关）。
+# 只固定需要的 8 个单语言 grammar 包（均为 MIT，总 wheel 体积 < 1 MB），不引
+# tree-sitter-language-pack（那会带进整套 grammar）。.vue / .sql 仍走 core 的正则表。
+# 升级任一版本前先跑 python-engine/tests/test_treesitter_outline.py：节点类型名随
+# grammar 版本变化，骨架会静默变空而不是报错。
+tree-sitter==0.27.0
+tree-sitter-python==0.25.0
+tree-sitter-javascript==0.25.0
+tree-sitter-typescript==0.23.2
+tree-sitter-go==0.25.0
+tree-sitter-rust==0.24.2
+tree-sitter-java==0.23.5
+tree-sitter-bash==0.25.1
+tree-sitter-ruby==0.23.1

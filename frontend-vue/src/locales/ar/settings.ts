@@ -537,6 +537,15 @@ export default {
   engine_env_memory_distill_enabled: "تقطير الذاكرة لكل دورة",
   engine_env_memory_distill_enabled_desc:
     "يضيف نداءً إضافيًّا للنموذج في كل دورة لكتابة خلاصة الدورة في الذاكرة طويلة الأمد (تزداد الكلفة مع حجم المحادثة).",
+  engine_env_ripgrep_enabled: "البحث في الملفات عبر ripgrep",
+  engine_env_ripgrep_enabled_desc:
+      "يشغّل grep_files عبر ثنائية ripgrep المضمّنة (أسرع ويحترم قواعد التجاهل)؛ عند التعطيل يُستخدم المطابقة بسطر عبر Python.",
+  engine_env_tree_sitter_enabled: "هيكل الكود عبر tree-sitter",
+  engine_env_tree_sitter_enabled_desc:
+      "يستخرج تعريفات الدوال والأصناف والبنى بشجرة الصياغة في outline_file (py/js/ts/go/rs/java/rb/sh)؛ اللغات الأخرى تبقى على التعبيرات النمطية.",
+  engine_env_cua_driver_enabled: "التحكم بسطح المكتب عبر cua-driver",
+  engine_env_cua_driver_enabled_desc:
+      "يشغّل أدوات computer_* عبر أداة cua-driver الخارجية (متعددة المنصات وتسليم في الخلفية)؛ عند التعطيل يُستخدم تنفيذ Windows UI Automation المدمج.",
 
   two_factor_title: "التحقق بخطوتين",
   two_factor_intro:

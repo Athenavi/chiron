@@ -11,6 +11,10 @@ addon + 权限 broker，无法在 Chiron 内直接复用。这里用 Windows UIA
 
 所有动作都是 ``external`` 级（需要人工确认 + 二次校验）；``credential=isolated``
 下整体禁用 —— 屏幕与桌面应用里能看到用户的凭据。
+
+``CUA_DRIVER_ENABLED`` 开启时，同一批工具（名称、入参、返回形状不变）改由外部
+``cua-driver`` CLI 执行（见 ``app/tools/cuadriver.py``）：跨平台、默认后台交付。
+默认关闭，仍走本文件的 UIAutomation 实现。
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import logging
 import sys
 from typing import Any
 
+from app.tools import cuadriver
 from app.tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -257,16 +262,27 @@ async def _run(fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
     return await asyncio.to_thread(fn, *args, **kwargs)
 
 
+async def _via_cuadriver(method: str, *args: Any) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(getattr(cuadriver, method), *args)
+    except cuadriver.CuaDriverError as exc:
+        raise ComputerUnavailableError(str(exc)) from exc
+
+
 # ── 工具实现 ──────────────────────────────────────────────────
 
 
 async def computer_list_windows() -> dict[str, Any]:
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("list_windows")
     return await _run(_list_windows_sync)
 
 
 async def computer_get_app_state(
     window: str = "", depth: int = 4, max_elements: int = 200
 ) -> dict[str, Any]:
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("get_app_state", window, depth, max_elements)
     return await _run(_state_sync, window, depth, max_elements)
 
 
@@ -279,6 +295,8 @@ async def computer_click(
 ) -> dict[str, Any]:
     if not window and not name and not automation_id and not (x > 0 and y > 0):
         return {"error": "provide window/name/automation_id or x/y"}
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("click", window, name, automation_id, x, y)
     return await _run(_click_sync, window, name, automation_id, x, y)
 
 
@@ -290,6 +308,8 @@ async def computer_type(
 ) -> dict[str, Any]:
     if not text:
         return {"error": "text is required"}
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("type_text", window, name, automation_id, text)
     return await _run(_type_sync, window, name, automation_id, text)
 
 
@@ -301,22 +321,30 @@ async def computer_set_value(
 ) -> dict[str, Any]:
     if not value:
         return {"error": "value is required"}
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("set_value", window, name, automation_id, value)
     return await _run(_set_value_sync, window, name, automation_id, value)
 
 
 async def computer_key(keys: str) -> dict[str, Any]:
     if not keys:
         return {"error": "keys is required"}
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("key", keys)
     return await _run(_key_sync, keys)
 
 
 async def computer_scroll(
     window: str = "", direction: str = "down", amount: int = 3
 ) -> dict[str, Any]:
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("scroll", window, direction, amount)
     return await _run(_scroll_sync, window, direction, amount)
 
 
 async def computer_screenshot() -> dict[str, Any]:
+    if cuadriver.is_enabled():
+        return await _via_cuadriver("screenshot")
     return await _run(_screenshot_sync)
 
 

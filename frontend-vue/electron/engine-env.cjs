@@ -55,6 +55,24 @@ const ENGINE_TOGGLES = Object.freeze([
     type: 'boolean',
     default: false,
   }),
+  /* 以下三项是「可选工具后端」：默认关 = 既有实现（纯 Python grep / 正则 outline /
+     Windows UIA computer）。开启后引擎分别改用 ripgrep 子进程 / tree-sitter 语法树 /
+     外部 cua-driver CLI；二进制由安装包随包提供或开发者自行安装。 */
+  Object.freeze({
+    env: 'RIPGREP_ENABLED',
+    type: 'boolean',
+    default: false,
+  }),
+  Object.freeze({
+    env: 'TREE_SITTER_ENABLED',
+    type: 'boolean',
+    default: false,
+  }),
+  Object.freeze({
+    env: 'CUA_DRIVER_ENABLED',
+    type: 'boolean',
+    default: false,
+  }),
 ])
 
 /** 按 env 名索引，便于校验时 O(1) 查表 */

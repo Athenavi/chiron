@@ -125,6 +125,17 @@ test('文件缺失 / 损坏一律当没配过，且不抛', () => {
   assert.deepEqual(readEngineEnvSettings(dir), { SUPERAGENT_TAKEOVER_ENABLED: true })
 })
 
+test('可选工具后端开关都在白名单里且默认关', () => {
+  for (const name of ['RIPGREP_ENABLED', 'TREE_SITTER_ENABLED', 'CUA_DRIVER_ENABLED']) {
+    const spec = ENGINE_TOGGLES.find((item) => item.env === name)
+    assert.ok(spec, `${name} must be in ENGINE_TOGGLES`)
+    assert.equal(spec.default, false)
+    assert.equal(togglesToEnv({[name]: true})[name], 'true')
+    assert.equal(togglesToEnv({[name]: false})[name], 'false')
+    assert.equal(togglesToEnv({})[name], undefined)
+  }
+})
+
 test('每个白名单项都带类型与默认值（UI 要显示"默认关"）', () => {
   for (const spec of ENGINE_TOGGLES) {
     assert.equal(typeof spec.env, 'string')

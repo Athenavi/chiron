@@ -535,6 +535,15 @@ export default {
   engine_env_memory_distill_enabled: "Per-turn memory distillation",
   engine_env_memory_distill_enabled_desc:
     "Adds one extra model call per turn to write the turn's key points into long-term memory (cost grows with conversation volume).",
+  engine_env_ripgrep_enabled: "ripgrep file search",
+  engine_env_ripgrep_enabled_desc:
+      "Runs grep_files through the bundled ripgrep binary (faster, respects ignore rules); when off, pure-Python line matching is used.",
+  engine_env_tree_sitter_enabled: "tree-sitter code outline",
+  engine_env_tree_sitter_enabled_desc:
+      "Extracts function/class/struct definitions with syntax trees in outline_file (py/js/ts/go/rs/java/rb/sh); other languages keep using regex.",
+  engine_env_cua_driver_enabled: "cua-driver desktop control",
+  engine_env_cua_driver_enabled_desc:
+      "Runs the computer_* tools through the external cua-driver CLI (cross-platform, background delivery); when off, the built-in Windows UI Automation implementation is used.",
 
   two_factor_title: "Two-factor authentication",
   two_factor_intro:

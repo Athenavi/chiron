@@ -78,6 +78,8 @@ GREP_OVER_CAP_DEFAULT = "head"
 #: 刻意用正则而不是语法树：tree-sitter 要额外依赖与编译产物，而这里要的只是
 #: "函数/类/结构体定义大致在哪一行"。正则会漏（多行签名、宏生成的声明）也会多
 #: （字符串里的 `def `），但作为**索引**够用——它只负责指路，内容仍由 `read_file` 给。
+#: 如需更准的骨架，可显式开启 `TREE_SITTER_ENABLED`（见 `app/tools/treesitter.py`）；
+#: 默认仍走这张正则表，`.vue` / `.sql` 在任何情况下都只走正则。
 OUTLINE_PATTERNS: dict[str, str] = {
     ".py": r"^(\s*)(?:async\s+)?(?:def|class)\s+\w+",
     ".js": r"^(\s*)(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w+|^(\s*)(?:export\s+)?const\s+\w+\s*=\s*(?:async\s*)?\(",
@@ -708,11 +710,14 @@ async def outline_file(
     再只读那一小段，比"从第 1 行开始一屏一屏翻到目标出现"省下的不只是 token ——
     每翻一屏都是一次工具往返，翻八屏就是八轮，长任务里轮数比 token 更稀缺。
 
-    正则是有意为之的取舍（见 `OUTLINE_PATTERNS` 的说明）：它给的是**索引**，允许漏和
+    默认用正则提取（见 `OUTLINE_PATTERNS` 的说明），它给的是**索引**，允许漏和
     多报；真正的代码仍由 `read_file` 提供。因此结果里明确带上 `fallback` 标记，
-    让模型知道"这个扩展名没有专门规则，骨架可能不完整"，而不是把缺失当成"文件里没有定义"。
+    让模型知道"这个扩展名没有专门规则，骨架可能不完整"，而不是把缺失当成
+    "文件里没有定义"。开启 `TREE_SITTER_ENABLED` 后受支持扩展名改走语法树
+    （`app/tools/treesitter.py`），条目形状与 `fallback` 语义不变。
     """
     from app.backends.context import get_backend
+    from app.tools import treesitter
 
     backend = get_backend()
     # `limit=0` = 读全文：这里**必须**看全文才能找全定义（与 read_file 的分页语义不同，
@@ -721,17 +726,39 @@ async def outline_file(
     if result.error:
         return {"error": result.error, "path": path, "count": 0, "entries": []}
 
-    pattern, fallback = _outline_regex(Path(path).suffix)
-    try:
-        matcher = re.compile(pattern)
-    except re.error as exc:  # pragma: no cover - 表内正则都经过测试覆盖
-        return {"error": f"invalid outline pattern: {exc}", "path": path, "count": 0, "entries": []}
+    suffix = Path(path).suffix
+    outline_lines: list[int] | None = None
+    backend_note = ""
+    if treesitter.is_enabled() and treesitter.supports(suffix):
+        try:
+            outline_lines = treesitter.definition_lines(result.content, suffix)
+        except Exception as exc:  # 缺 grammar / 解析失败：回退正则并注明，不让骨架整体失败
+            logger.warning("tree-sitter outline unavailable, falling back to regex: %s", exc)
+            backend_note = f"tree-sitter unavailable ({type(exc).__name__}); fell back to regex"
+
+    pattern, fallback = _outline_regex(suffix)
+    if outline_lines is not None:
+        fallback = False
+        wanted = set(outline_lines)
+
+        def _hits():
+            for number, raw in enumerate(result.content.splitlines(), start=1):
+                if number in wanted:
+                    yield number, raw
+    else:
+        try:
+            matcher = re.compile(pattern)
+        except re.error as exc:  # pragma: no cover - 表内正则都经过测试覆盖
+            return {"error": f"invalid outline pattern: {exc}", "path": path, "count": 0, "entries": []}
+
+        def _hits():
+            for number, raw in enumerate(result.content.splitlines(), start=1):
+                if matcher.search(raw):
+                    yield number, raw
 
     entries: list[dict[str, Any]] = []
     truncated = False
-    for number, raw in enumerate(result.content.splitlines(), start=1):
-        if not matcher.search(raw):
-            continue
+    for number, raw in _hits():
         if len(entries) >= max_lines:
             # 命中数超上限：如实报告，否则"骨架只有 400 条"会被误读成"文件只有 400 个定义"。
             truncated = True
@@ -752,6 +779,8 @@ async def outline_file(
         "entries": entries,
         "fallback": fallback,
     }
+    if backend_note:
+        payload["note"] = backend_note
     if truncated:
         payload["truncated"] = True
         payload["note"] = (

@@ -134,6 +134,33 @@ def _grep_sync(base: Path, regex: re.Pattern[str], max_results: int) -> GrepResu
     )
 
 
+def _ripgrep_enabled() -> bool:
+    """惰性导入：避免 `backends.local` 在导入期拉起 `app.tools` 的注册链。"""
+    from app.tools import ripgrep
+
+    return ripgrep.is_enabled()
+
+
+def _search_sync(
+        base: Path, pattern: str, regex: re.Pattern[str] | None, max_results: int
+) -> GrepResult:
+    """单目录搜索分发：`RIPGREP_ENABLED` 开时先走 rg，rg 不支持该正则再回退 Python re。
+
+    `regex is None` 专属于"开启了 ripgrep"的路径（Python 模式在调用前已编译好正则）。
+    """
+    if regex is None:
+        from app.tools import ripgrep
+
+        result = ripgrep.grep(base, pattern, max_results)
+        if result is not None:
+            return result
+        try:
+            regex = re.compile(pattern)
+        except re.error as exc:
+            return GrepResult(error=f"invalid pattern: {exc}")
+    return _grep_sync(base, regex, max_results)
+
+
 #: 判二进制时探测的头部字节数（与 Reasonix 的 `readFileBinaryPeek` 同值）。
 _BINARY_PEEK = 8 * 1024
 #: UTF-16 的每个 ASCII 字符都含 0x00 —— 带 BOM 的 UTF-16 不是二进制（Reasonix 同款教训：
@@ -442,21 +469,23 @@ class LocalWorkspaceBackend:
         self, pattern: str, *, path: str = ".", max_results: int = 100
     ) -> GrepResult:
         base = safe_join(path)
-        try:
-            regex = re.compile(pattern)
-        except re.error as exc:
-            return GrepResult(error=f"invalid pattern: {exc}")
+        regex: re.Pattern[str] | None = None
+        if not _ripgrep_enabled():
+            try:
+                regex = re.compile(pattern)
+            except re.error as exc:
+                return GrepResult(error=f"invalid pattern: {exc}")
 
         # 目录遍历 + 逐文件读取下沉到线程池：这是本层最重的阻塞点。
         root, fallback = _shadow_read_roots()
         mirror = _mirror_path(base, root, fallback) if fallback is not None else None
         if mirror is None:
-            return await asyncio.to_thread(_grep_sync, base, regex, max_results)
+            return await asyncio.to_thread(_search_sync, base, pattern, regex, max_results)
 
         # 懒拷贝：未物化的文件只在真实仓库里，必须两边都搜（影子优先、按路径去重）。
         def _grep_both() -> GrepResult:
-            primary = _grep_sync(base, regex, max_results) if base.exists() else GrepResult()
-            secondary = _grep_sync(mirror, regex, max_results)
+            primary = _search_sync(base, pattern, regex, max_results) if base.exists() else GrepResult()
+            secondary = _search_sync(mirror, pattern, regex, max_results)
             merged = list(primary.matches)
             seen = {match.path for match in primary.matches}
             for match in secondary.matches:
