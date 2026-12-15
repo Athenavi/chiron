@@ -345,10 +345,15 @@ async def _run_prompt_skill(skill: SkillDef, params: dict[str, Any]) -> str:
     if gateway is None:
         return "error: LLM gateway not initialized"
 
+    from app.config import settings
+    from app.tools.context import get_tool_context
+
+    model = str(get_tool_context("llm_model") or "").strip() or settings.default_model
+
     prompt = _render_template(skill.source, params, skill.parameters)
     messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
     text = ""
-    async for chunk in gateway.chat_stream(messages=messages):
+    async for chunk in gateway.chat_stream(messages=messages, model=model):
         if chunk.content:
             text += chunk.content
     return text or "(empty response)"

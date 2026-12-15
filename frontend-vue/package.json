@@ -38,6 +38,7 @@
     "desktop:dist": "npm run build:gateway && npm run prepare:runtime && npm run prepare:browsers && npm run prepare:xerj && npm run prepare:ripgrep && npm run prepare:cua-driver && npm run build:desktop && electron-builder",
     "test": "vitest run",
     "test:watch": "vitest",
+    "version:set": "node scripts/set-version.mjs",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
     "check:ui": "node scripts/check-node-version.mjs && node scripts/check-z-index-tokens.mjs && node scripts/check-theme-token-contract.mjs && node scripts/check-theme-token-parity.mjs && node scripts/check-motion-tokens.mjs && node scripts/check-font-size-ratchet.mjs && node scripts/check-i18n.mjs && node scripts/check-i18n-keys.mjs && node scripts/check-i18n-usage.mjs && node scripts/check-a11y.mjs && node scripts/check-transcript-scroll.mjs && node scripts/check-rtl-logical.mjs",

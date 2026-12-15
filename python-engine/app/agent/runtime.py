@@ -2834,6 +2834,16 @@ class AgentRuntime:
                 subagent_depth=task.subagent_depth,
                 experts=experts,
                 activated_tools=acts,
+                # H4：会话显式下发的嵌套授权（workbench_context.run_code_grants）。
+                # 没有该字段时保持 None（= 不放行任何 delete/external 嵌套调用）。
+                run_code_grants=(
+                    (task.workbench_context or {}).get("run_code_grants")
+                    if isinstance(
+                        (task.workbench_context or {}).get("run_code_grants"),
+                        (list, tuple, set, frozenset),
+                    )
+                    else None
+                ),
                 # C3：工作台选中的项目 → 工具侧（记住 / 召回 / 遗忘）按它隔离记忆
                 project=(task.workbench_context or {}).get("project") or "",
                 # S0：项目身份快照（id/provider/device_id/root/root_key）。当前只登记，
@@ -3634,6 +3644,17 @@ class AgentRuntime:
                 # 落盘 —— 因为 `on_overflow` 是同步回调，它自己不能 await Redis 写入。
                 overflow_dropped: list[tuple[str, str]] = []
                 overflow_folds: list[dict[str, Any]] = []
+
+                # 工具激活刷新（Token Economy）：`tool_search` 在上一轮把新工具加入
+                # 会话级 `activated_tools`；若这里不重新计算工具表，本轮 LLM 仍然只
+                # 看到旧的 `tools`，新激活的工具永远下发不了（调用即 "not registered
+                # for this run"）。只在运行时工具集（未显式指定 task.tools）时刷新。
+                if not task.tools:
+                    _refreshed_tools = _restrict_tools_to_plugins(
+                        self._get_core_tools(mode_cfg), task.workbench_context
+                    )
+                    if _refreshed_tools and _refreshed_tools != tools:
+                        tools = _refreshed_tools
 
                 _llm_stream = self._chat_stream_with_retry(
                     messages,

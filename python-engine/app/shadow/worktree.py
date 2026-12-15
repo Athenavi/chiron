@@ -1,18 +1,27 @@
-"""用 git worktree 把真实项目投影成影子目录。
+"""用影子私有 git 目录把真实项目投影成影子目录。
 
 为什么不是全量复制：本机实测 1.6GB ``node_modules`` 用 robocopy 要 56s，而
-88MB tracked 源码逐字节复制不到 1s。worktree 只复制源码/配置，``.git`` 历史仍
-留在真实仓库里；影子里的 ``.git`` 是一个指向 ``<real>/.git/worktrees/...`` 的
-小文件。
+88MB tracked 源码逐字节复制不到 1s。对象库仍复用真实仓库的历史：影子自己的
+``gitdir`` 通过 ``objects/info/alternates`` 只读引用 ``<real>/.git/objects``，
+但索引 / HEAD / refs / 锁文件全部在影子私有 ``gitdir`` 内。
+
+此前用的是 ``git worktree add``，影子 ``.git`` 指向
+``<real>/.git/worktrees/...``，于是影子里任何写 git 的操作（``git commit`` 的
+``index.lock`` 等）都落在**真实仓库的 .git 里** —— 在低完整性 ``low_il`` 隔离下
+真实仓库不可写，表现为 ``index.lock: Permission denied``；同时也会污染真实仓库的
+worktree 元数据。改为私有 gitdir 后，影子内 git 操作只写影子沙箱目录。
 
 创建步骤（顺序有意为之）：
 
-1. ``git worktree add --no-checkout``；
-2. ``git read-tree HEAD`` 填索引（不填的话 status 全是 untracked）；
-3. 按真实工作区**逐字节**复制 tracked 文件（避免 autocrlf 把 LF 变 CRLF）；
-4. 复制 untracked 非 ignore 文件；
-5. 选择性复制小型 ignored 配置（``.env`` 等）；
-6. 用 tracked 的当前状态做一个 base commit，让 Agent 看到一个“干净的起点”。
+1. ``git init --separate-git-dir <shadow gitdir>``（worktree 里的 ``.git`` 只是
+   指向影子私有 gitdir 的文件）；
+2. 写 ``<gitdir>/objects/info/alternates`` 指向真实仓库对象库；
+3. ``git read-tree <anchor>`` 填索引，并 ``update-ref --no-deref HEAD <anchor>``
+   把 HEAD 指向锚点提交；
+4. 按真实工作区**逐字节**复制 tracked 文件（避免 autocrlf 把 LF 变 CRLF）；
+5. 复制 untracked 非 ignore 文件；
+6. 选择性复制小型 ignored 配置（``.env`` 等）；
+7. 用 tracked 的当前状态做一个 base commit，让 Agent 看到一个“干净的起点”。
 
 ``credential=isolated`` 时，密钥文件只写脱敏占位，真实值不进入影子。
 """
@@ -163,15 +172,19 @@ def _git(
     timeout: int = 120,
     check: bool = True,
     extra_config: tuple[tuple[str, str], ...] = (),
+        extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     cmd = ["git", "-C", str(cwd)]
     for key, value in extra_config:
         cmd.extend(("-c", f"{key}={value}"))
     cmd.extend(args)
+    env = _git_env()
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         cmd,
         cwd=str(cwd),
-        env=_git_env(),
+        env=env,
         capture_output=True,
         timeout=timeout,
     )
@@ -189,6 +202,165 @@ def repo_root(real_root: Path) -> Path:
     if not raw:
         raise ShadowError("git did not report a repository root")
     return Path(raw).resolve()
+
+
+#: 影子私有 gitdir 在影子根目录下的固定名字（与 worktree 同级）。
+_SHADOW_GITDIR_NAME = "gitdir"
+
+
+def _real_git_common_dir(real_root: Path) -> Path:
+    """真实仓库的公共 git 目录（普通仓库即 ``<real>/.git``）。"""
+    proc = _git(real_root, "rev-parse", "--git-common-dir", check=False)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ShadowError(f"cannot locate git common dir for shadow: {detail}")
+    raw = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not raw:
+        raise ShadowError("git did not report a git common dir")
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = (real_root / candidate).resolve()
+    return candidate
+
+
+def _init_shadow_gitdir(real_root: Path, worktree: Path, shadow_gitdir: Path) -> None:
+    """为影子初始化**私有** gitdir，并通过 alternates 只读复用真实对象库。
+
+    关键点：不在真实仓库注册 linked worktree（那会把 index/HEAD/锁文件放进
+    ``<real>/.git/worktrees/...``，低完整性隔离下写失败且污染真实仓库）。
+    """
+    if shadow_gitdir.exists():
+        _rmtree(shadow_gitdir)
+    shadow_gitdir.parent.mkdir(parents=True, exist_ok=True)
+    init = _git(
+        real_root,
+        "init",
+        "--quiet",
+        f"--separate-git-dir={shadow_gitdir}",
+        str(worktree),
+        check=False,
+    )
+    if init.returncode != 0:
+        detail = init.stderr.decode("utf-8", errors="replace").strip()
+        raise ShadowError(f"git init for shadow gitdir failed: {detail}")
+
+    real_git = _real_git_common_dir(real_root)
+    real_objects = real_git / "objects"
+    info = shadow_gitdir / "objects" / "info"
+    try:
+        info.mkdir(parents=True, exist_ok=True)
+        # git alternates 一行一个路径；正斜杠形式在 Windows 上也可被 git 正确解析。
+        # 必须显式 newline="\n"：Windows 默认把 \n 翻成 \r\n，git 会把行尾 \r 当成路径的一部分。
+        (info / "alternates").write_text(
+            real_objects.resolve().as_posix() + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    except OSError as exc:
+        raise ShadowError(f"cannot write shadow alternates: {exc}") from exc
+
+    # 私有 gitdir 的 config 是全新的，不会继承真实仓库的提交身份；原 linked
+    # worktree 共享真实仓库 config，因此影子里 `git commit` 能用用户的 user.*。
+    # 复制 local 身份保持既有行为（_git_env 屏蔽 global config，不复制就报
+    # "unable to auto-detect email address"）。
+    for key in ("user.name", "user.email"):
+        proc = _git(real_root, "config", "--local", "--get", key, check=False)
+        if proc.returncode != 0:
+            continue
+        value = proc.stdout.decode("utf-8", errors="replace").strip()
+        if value:
+            _git(worktree, "config", "--local", key, value, check=False)
+
+
+def _gitdir_target_of(worktree: Path) -> Path | None:
+    """解析 worktree/.git 文件里的 ``gitdir:`` 目标；不是文件/没有该行返回 None。"""
+    git_file = worktree / ".git"
+    try:
+        if not git_file.is_file():
+            return None
+        text = git_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    raw = text[len("gitdir:"):].strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = worktree / candidate
+    try:
+        return candidate.resolve()
+    except OSError:
+        return Path(os.path.abspath(candidate))
+
+
+def is_legacy_worktree(worktree: Path) -> bool:
+    """是否是旧式 linked worktree（``.git`` 指向真实仓库 ``.git/worktrees/...``）。"""
+    target = _gitdir_target_of(worktree)
+    if target is None:
+        return False
+    private = worktree.parent / _SHADOW_GITDIR_NAME
+    try:
+        return target != private.resolve()
+    except OSError:
+        return os.path.normcase(str(target)) != os.path.normcase(str(private))
+
+
+def upgrade_legacy_worktree(real_root: Path, worktree: Path) -> bool:
+    """把旧式 linked worktree 升级为私有 gitdir（就地，保留工作区与 HEAD/index）。
+
+    升级后影子内写 git（commit 等）不再触碰真实仓库 ``.git``。返回是否执行了升级。
+    """
+    if not is_legacy_worktree(worktree):
+        return False
+    git_file = worktree / ".git"
+    try:
+        original_git_text = git_file.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ShadowError(f"cannot read legacy shadow .git file: {exc}") from exc
+    legacy_dir = _gitdir_target_of(worktree)
+
+    # 旧 worktree 解析后的 HEAD（detached sha 或分支 tip 的 sha）——新私有仓库里
+    # refs 不一定存在，所以固定写成 detached sha。
+    head_sha = ""
+    head_proc = _git(worktree, "rev-parse", "HEAD", check=False)
+    if head_proc.returncode == 0:
+        head_sha = head_proc.stdout.decode("ascii", errors="replace").strip()
+
+    try:
+        git_file.unlink()
+    except OSError as exc:
+        raise ShadowError(f"cannot replace legacy shadow .git file: {exc}") from exc
+
+    shadow_gitdir = worktree.parent / _SHADOW_GITDIR_NAME
+    try:
+        _init_shadow_gitdir(real_root, worktree, shadow_gitdir)
+        if legacy_dir is not None and legacy_dir.is_dir():
+            # 迁移 index：保留旧影子的暂存/工作区状态（不改变 diff 基准）。
+            src_index = legacy_dir / "index"
+            if src_index.is_file():
+                shutil.copy2(src_index, shadow_gitdir / "index")
+        if head_sha:
+            moved = _git(
+                worktree,
+                "update-ref",
+                "--no-deref",
+                "HEAD",
+                head_sha,
+                check=False,
+            )
+            if moved.returncode != 0:
+                detail = moved.stderr.decode("utf-8", errors="replace").strip()
+                raise ShadowError(f"git update-ref for shadow HEAD failed: {detail}")
+    except Exception:
+        # 升级失败：恢复旧 .git 文件，保持旧式影子仍可被读取/清理。
+        try:
+            git_file.write_text(original_git_text, encoding="utf-8")
+        except OSError:
+            pass
+        raise
+    return True
 
 
 def require_repo_root(real_root: Path) -> None:
@@ -791,24 +963,19 @@ def create_worktree(
     # "用户还没提交"与"基线曾有 HEAD、现在读不到"。
     anchor = original_head or synthetic_base_commit(real_root)
 
-    add = _git(
-        real_root,
-        "worktree",
-        "add",
-        "--no-checkout",
-        "--detach",
-        str(worktree),
-        anchor,
-        check=False,
-    )
-    if add.returncode != 0:
-        detail = add.stderr.decode("utf-8", errors="replace").strip()
-        raise ShadowError(f"git worktree add failed: {detail}")
+    # 影子私有 gitdir：不注册 linked worktree，不写真实仓库 `.git`。对象库通过
+    # `objects/info/alternates` 复用真实 repo（只读引用），索引/HEAD/锁文件都在
+    # 影子目录内，低完整性隔离下也能提交。
+    _init_shadow_gitdir(real_root, worktree, worktree.parent / "gitdir")
 
     read_tree = _git(worktree, "read-tree", anchor, check=False)
     if read_tree.returncode != 0:
         detail = read_tree.stderr.decode("utf-8", errors="replace").strip()
         raise ShadowError(f"git read-tree failed: {detail}")
+    head_ref = _git(worktree, "update-ref", "--no-deref", "HEAD", anchor, check=False)
+    if head_ref.returncode != 0:
+        detail = head_ref.stderr.decode("utf-8", errors="replace").strip()
+        raise ShadowError(f"git update-ref for shadow HEAD failed: {detail}")
 
     entries: dict[str, mf.FileEntry] = {}
     # 没进影子的文件（体积超限/符号链接/读失败）：以前只 `skipped += 1`，用户和 Agent
@@ -922,14 +1089,19 @@ def _rmtree(path: Path) -> None:
 
 
 def remove_worktree(real_root: Path | None, worktree: Path) -> None:
-    """删除 worktree；真实仓库不可达时退回直接删目录，之后由 prune 清理。"""
+    """删除影子 worktree（及私有 gitdir）；真实仓库不可达时退回直接删目录。"""
     if real_root is not None:
         root = Path(real_root)
         if root.is_dir():
+            # 兼容旧式 linked worktree 的注销；私有 gitdir 新式影子没有登记，这里是 no-op。
             _git(root, "worktree", "remove", "--force", str(worktree), check=False)
             _git(root, "worktree", "prune", check=False)
     if worktree.exists():
         _rmtree(worktree)
+    # 私有 gitdir 不是用户数据（对象库引用真实仓库），随影子一并删除。
+    private_gitdir = worktree.parent / _SHADOW_GITDIR_NAME
+    if private_gitdir.exists():
+        _rmtree(private_gitdir)
     # journal 不是用户数据，可安全删除
     journal = worktree.parent / "journal"
     if journal.exists():

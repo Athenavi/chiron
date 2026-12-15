@@ -1157,6 +1157,11 @@ async def ensure_shadow(
                 raise wt.ShadowError(
                     "shadow belongs to a different project root; discard or rebuild it first"
                 )
+            # 旧式影子（git worktree，.git 指向真实仓库 .git/worktrees/...）就地升级为
+            # 私有 gitdir：否则影子内 commit 写真实 .git 的 index.lock，在 low_il
+            # 隔离下 Permission denied。
+            if wt.is_legacy_worktree(worktree):
+                await asyncio.to_thread(wt.upgrade_legacy_worktree, real_root, worktree)
             _reconcile_credentials_locked(
                 project_id, real_root, worktree, meta, credential_policy
             )
@@ -1718,6 +1723,42 @@ async def migrate_commits(
             )
         except OSError as exc:
             return {"ok": False, "error": f"journal_write_failed: {exc}"}
+
+        # 影子私有 gitdir：alternates 只读取真实对象库，影子内新提交的对象写在
+        # 影子自己的 objects 里，真实仓库还看不到。先用本地 fetch 把对象搬进真实
+        # 仓库（写临时 ref 以便 upload-pack 发送，随后清理），再建临时分支。
+        fetch_ref = f"refs/chiron/fetch-{token}"
+        fetched = wt._git(  # noqa: SLF001
+            real_root,
+            "fetch",
+            "--no-tags",
+            str(worktree),
+            f"HEAD:{fetch_ref}",
+            check=False,
+            # _git_env 默认禁用所有协议（GIT_ALLOW_PROTOCOL=""）；本地路径 fetch
+            # 走 file 协议，这里只对这一次对象搬运显式放开。
+            extra_config=(("protocol.file.allow", "always"),),
+            # _git_env 的 GIT_ALLOW_PROTOCOL="" 是协议白名单上限（优先于 config），
+            # 这里只在这一次本地对象搬运中放开 file 协议。
+            extra_env={"GIT_ALLOW_PROTOCOL": "file"},
+        )
+        if fetched.returncode != 0:
+            return {
+                "ok": False,
+                "error": "fetch_failed",
+                "detail": fetched.stderr.decode("utf-8", errors="replace").strip(),
+            }
+        have = wt._git(  # noqa: SLF001
+            real_root, "cat-file", "-e", f"{range_to}^{{commit}}", check=False
+        )
+        if have.returncode != 0:
+            wt._git(real_root, "update-ref", "-d", fetch_ref, check=False)  # noqa: SLF001
+            return {
+                "ok": False,
+                "error": "fetch_failed",
+                "detail": "shadow commit objects are not visible in real repo after fetch",
+            }
+        wt._git(real_root, "update-ref", "-d", fetch_ref, check=False)  # noqa: SLF001
 
         # 临时分支指向**区间末端**（不是当前影子 HEAD：HEAD 可能已被 apply 推进）。
         created = wt._git(real_root, "branch", branch, range_to, check=False)  # noqa: SLF001

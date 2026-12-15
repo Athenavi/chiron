@@ -10,7 +10,8 @@
 #
 # 版本号是唯一真相在 tag 上：推 v0.1.261025.01 时，
 # 打包前会把 frontend-vue/package.json 的 version 改写成 0.1.261025.01，
-# 这样安装包文件名、app 内 version、Release 标题三者一致。
+# 这样安装包文件名、app 内 version、Release 标题三者一致；发布成功后
+# sync-version job 再把该版本提交回默认分支，让仓库 package.json 跟上 Release。
 #
 # 签名与公证不在本工作流内完成（需要 Apple Developer 证书与 Windows EV 证书）。
 # 未配置证书时 electron-builder 产出未签名包 —— 可自用，不可公开分发。
@@ -156,22 +157,8 @@ jobs:
           # zip 自带 msys-*.dll，prepare_redis.py 会把 exe 与同目录 DLL 一起拷走
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append
 
-      # 先跑门禁再打包：任何一项红了都不该出安装包
-      - name: Check UI contracts
-        working-directory: frontend-vue
-        run: pnpm check:ui
-
-      - name: Typecheck
-        working-directory: frontend-vue
-        # 与 PR / ci-smoke 同一入口、同一参数；任何非零退出都阻止打包。
-        run: |
-          node --test scripts/ci-typecheck.test.cjs
-          bash scripts/ci-typecheck.sh
-
-      - name: Unit tests
-        working-directory: frontend-vue
-        run: pnpm test
-
+      # 前端门禁（check:ui / 类型检查 / 单测）不在这里串行跑：它们移到下方 verify job
+      # 在 ubuntu-latest 上与 Windows 打包并行执行，release 同时等待两边通过。
       - name: Build frontend
         working-directory: frontend-vue
         run: pnpm exec vite build --mode desktop
@@ -186,15 +173,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          node -e "
-            const fs = require('fs');
-            const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            const before = p.version;
-            p.version = process.env.VERSION;
-            fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
-            console.log('version: ' + before + ' -> ' + p.version);
-          "
+        run: node scripts/set-version.mjs "$VERSION"
 
       # 图标缺失时 electron-builder 不报错，会静默用 Electron 默认图标。
       # 这里提前断言，让缺资产在 CI 里直接红掉，而不是等用户装上发现是默认图标。
@@ -229,13 +208,29 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
 
-      # 就位随包的运行时资产（CPython、uv）与 redis 二进制。
+      # 运行期资产（uv/CPython/Chromium/xerj/ripgrep/cua-driver）都不进 git。
+      # 版本由 prepare_*.py 内常量、uv_manifest.json 与 python-engine/requirements.txt 固定，
+      # 所以用这些文件的哈希做缓存键：发布时命中缓存即可跳过 ~1GB 的下载与解压。
+      # 哈希一变（升级版本/改脚本）自动换新 cache，不会复用旧二进制。
+      - name: Cache bundled runtime assets
+        uses: actions/cache@v4
+        with:
+          path: |
+            frontend-vue/assets/uv
+            frontend-vue/assets/python-runtime
+            frontend-vue/assets/playwright-browsers
+            frontend-vue/assets/xerj
+            frontend-vue/assets/ripgrep
+            frontend-vue/assets/cua-driver
+          key: desktop-assets-${{ runner.os }}-${{ hashFiles('desktop-local/scripts/prepare_uv.py', 'desktop-local/scripts/uv_manifest.json', 'desktop-local/scripts/prepare_python.py', 'desktop-local/scripts/prepare_browsers.py', 'desktop-local/scripts/prepare_xerj.py', 'desktop-local/scripts/prepare_ripgrep.py', 'desktop-local/scripts/prepare_cuadriver.py', 'python-engine/requirements.txt') }}
+
+      # 就位随包的运行时资产（CPython、uv）与 redis / 浏览器 / 检索二进制。
       # **必须在 electron-builder 之前跑**：
       #   1) 这些产物都不进 git，CI checkout 上根本没有；
       #   2) electron-builder 对缺失的 `extraResources.from` 只 warn 不报错
       #      （app-builder-lib out/fileMatcher.js: `statOrNull(from)` 为 null 时
       #      `log.warn(...)` 后直接 return），所以缺了也照样出包 —— 打出的是残包。
-      # 三个脚本各自带"真实跑一次"的自检，失败即退出非零，把问题挡在出包之前。
+      # 每个脚本各自带"真实跑一次"的自检，失败即退出非零，把问题挡在出包之前。
       #
       # **必须显式传 --platform**，不能让脚本按 runner 自己推断：
       # runner 架构与 electron-builder 的 target 架构是两件事，按 target 走才对。
@@ -243,52 +238,31 @@ jobs:
         working-directory: desktop-local
         run: python scripts/prepare_uv.py --platform ${{ matrix.runtime_platform }}
 
-      # 解释器用上一步的 uv 下载：uv 自带官方清单并逐文件校验 SHA256，
-      # 仓库里不再重复维护第二份哈希。**必须排在 prepare_uv 之后**。
-      - name: Prepare bundled CPython runtime
+      # 其余运行期资产互相独立（写不同目录、彼此无先后依赖），放在同一个 bash 步骤里
+      # 并行准备：串行只会把各自网络等待叠加起来。prepare_python 仍排在 uv 之后。
+      # 收集每个后台子进程退出码，任一失败都让本步骤非零退出。
+      - name: Prepare bundled runtime assets (parallel)
         working-directory: desktop-local
-        run: python scripts/prepare_python.py --platform ${{ matrix.runtime_platform }}
-
-      - name: Prepare bundled redis binary
-        working-directory: desktop-local
-        run: python scripts/prepare_redis.py
-
-      # Playwright Chromium：安装包内置的浏览器运行时。
-      #
-      # **为什么必须在这里跑**：`electron-builder.yml` 的 `extraResources` 里
-      # `assets/playwright-browsers` 是唯一来源，而该目录不进 git（CI checkout 上
-      # 根本不存在）。electron-builder 对缺失的 from 只 warn 不报错，所以少了这一步
-      # 照样出包 —— 装完浏览器工具回退系统 Chrome/Edge，行为不受控。
-      #
-      # 产物目录由脚本自己按 host 推平台键（`platform.system()/machine()`），
-      # **不接受 `--platform`**（与 uv/python 两个脚本不同）。当前 matrix 只有
-      # windows-latest + win32-x64，host 与 target 一致，无歧义。
-      # **将来加 macOS/Linux 或 arm64 交叉打包时，必须先给这个脚本补 `--platform`**，
-      # 否则会把宿主架构的浏览器打进目标架构的包 —— 出包正常、运行时崩。
-      - name: Prepare bundled Playwright Chromium
-        working-directory: desktop-local
-        run: python scripts/prepare_browsers.py
-
-      # Xerj 只读检索节点：`electron-builder.yml` 里 `assets/xerj` 同样只 warn 不报错。
-      # 默认向上游问 latest release，但只采用 `ALLOWED_VERSIONS` 白名单里的版本
-      # （否则回退 DEFAULT_VERSION 并告警）；下载后逐文件校验 SHA256，失败即非零退出，
-      # 不会像缺目录那样静默降级。同样按 host 推平台键，**不接受 `--platform`**，
-      # 交叉打包时需先补参数（理由同上一条）。
-      - name: Prepare bundled Xerj binary
-        working-directory: desktop-local
-        run: python scripts/prepare_xerj.py
-
-      # ripgrep：grep 的可选后端（RIPGREP_ENABLED 开启时使用）。与 xerj 同口径：
-      # 仅标准库、平台键目录、版本白名单 + SHA-256 校验，失败即非零退出。
-      - name: Prepare bundled ripgrep binary
-        working-directory: desktop-local
-        run: python scripts/prepare_ripgrep.py
-
-      # cua-driver：computer_* 的可选后端（CUA_DRIVER_ENABLED 开启时使用）。
-      # 只抽运行最小集（cua-driver / uia / cursor-theme），校验上游 SHA256SUMS。
-      - name: Prepare bundled cua-driver binary
-        working-directory: desktop-local
-        run: python scripts/prepare_cuadriver.py
+        shell: bash
+        env:
+          RUNTIME_PLATFORM: ${{ matrix.runtime_platform }}
+        run: |
+          set -euo pipefail
+          pids=()
+          # 解释器用上一步的 uv 下载（uv 自带官方清单并逐文件校验 SHA256）。
+          python scripts/prepare_python.py --platform "$RUNTIME_PLATFORM" & pids+=($!)
+          python scripts/prepare_redis.py & pids+=($!)
+          # Playwright Chromium：安装包内置的浏览器运行时（缺了会退回系统 Chrome/Edge，行为不受控）。
+          python scripts/prepare_browsers.py & pids+=($!)
+          # Xerj / ripgrep / cua-driver：按白名单版本下载并校验 SHA256。
+          python scripts/prepare_xerj.py & pids+=($!)
+          python scripts/prepare_ripgrep.py & pids+=($!)
+          python scripts/prepare_cuadriver.py & pids+=($!)
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
 
       # 把证书 secret 落成真实文件，让 electron-builder 与验签脚本拿到同一个路径。
       # 为什么不在 yml 里写 `${env.WIN_CSC_LINK}` 宏：未定义时 macroExpander 抛异常
@@ -311,6 +285,15 @@ jobs:
           # 写回 GITHUB_ENV 覆盖 job 级的 base64 值：后续步骤只认这一个真实路径。
           "WIN_CSC_LINK=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "certificate written to $pfx"
+
+      # 缓存 Electron / electron-builder 下载的工具与 zip，避免每次发布重新拉取。
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-downloads-${{ runner.os }}-${{ hashFiles('frontend-vue/pnpm-lock.yaml') }}
 
       - name: Package desktop app
         working-directory: frontend-vue
@@ -503,9 +486,43 @@ jobs:
             frontend-vue/release/*-win-x64.exe
             frontend-vue/release/latest.yml
 
+  # ── 前端门禁（与 Windows 打包并行）──────────────────────────────────────
+  # 这些检查原本串在 build job 最前面：在 Windows runner 上跑完整 vitest 与 vue-tsc
+  # 会把打包开始时间往后推几分钟。它们不依赖 Windows 产物，移到 ubuntu-latest 与
+  # build 并行，release 同时 needs [build, verify] —— 总时长取两者较大值。
+  verify:
+    name: verify frontend gates
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-vue
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend-vue/.nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend-vue/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check UI contracts
+        run: pnpm check:ui
+      - name: Typecheck
+        # 与 PR / ci-smoke 同一入口、同一参数；任何非零退出都阻止发布。
+        run: |
+          node --test scripts/ci-typecheck.test.cjs
+          bash scripts/ci-typecheck.sh
+      - name: Unit tests
+        run: pnpm test
+      - name: Version script tests
+        run: node --test scripts/set-version.test.mjs
+
   release:
     name: publish release
-    needs: build
+    needs: [ build, verify ]
     # 两个大小写都要：build 的触发条件是 v*/V*，本仓历史 tag 用大写 V
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
     runs-on: ubuntu-latest
@@ -539,3 +556,44 @@ jobs:
           generate_release_notes: false # 用我们自己的说明，不要 GitHub 的 PR 摘要
           draft: true # 先存为草稿；确认签名状况后执行 scripts/publish_release.py <tag> --yes 公开
           files: artifacts/**/*
+
+  # ── 把 tag 版本同步回仓库的 package.json ───────────────────────────────
+  # 版本号唯一真相是 tag。build job 只在打包的临时工作区里盖章；发布成功后在这里
+  # 把 frontend-vue/package.json 的 version 提交回默认分支，让仓库版本跟上 Release。
+  # 只在 tag 发布时运行（workflow_dispatch 没有版本 tag，不提交）。
+  sync-version:
+    name: sync package version
+    needs: [ build, verify, release ]
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend-vue/.nvmrc
+      - name: Stamp tag version into package.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node frontend-vue/scripts/set-version.mjs "$TAG"
+      - name: Commit and push package.json version
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#[vV]}"
+          if git diff --quiet -- frontend-vue/package.json; then
+            echo "frontend-vue/package.json 已是 ${version}，无需提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend-vue/package.json
+          git commit -m "chore(release): sync frontend-vue version to ${version} [skip ci]"
+          git fetch origin "$DEFAULT_BRANCH"
+          git rebase "origin/$DEFAULT_BRANCH"
+          git push origin "HEAD:${DEFAULT_BRANCH}"

@@ -74,7 +74,12 @@ class ToolProxy:
 
     async def _call(self, name: str, args: dict[str, Any]) -> Any:
         if name not in self._names:
-            raise ToolCallError(name, f"tool '{name}' not registered for this run")
+            raise ToolCallError(
+                name,
+                f"tool '{name}' not registered for this run "
+                "(run_code only exposes the fixed capability scope; "
+                "call other tools from the main loop instead)",
+            )
 
         async with self._lock:
             self._call_id += 1

@@ -763,10 +763,16 @@ class MemoryService:
         mode = "keyword"
 
         if qvec:
-            mode = "semantic"
             scorer = CosineScorer(qvec)
+            needle = q.lower()
             for item in items:
                 if not item.embedding:
+                    # 写入时嵌入失败（_embed fail-soft 返回 None）的条目没有向量：
+                    # 语义模式此前直接跳过，导致 remember 写入的条目搜不到。
+                    # 对这类条目做一次关键词子串兜底（低分排在最后）。
+                    hay = f"{item.item_key} {item.item_value}".lower()
+                    if needle in hay:
+                        hits.append((item, 0.0, float(item.confidence)))
                     continue
                 sim = scorer.score(item.embedding)
                 if sim < SIMILARITY_THRESHOLD:
@@ -778,7 +784,16 @@ class MemoryService:
                     item.status != "active",
                 )
                 hits.append((item, sim, score))
-            hits.sort(key=lambda t: -t[2])
+            if hits:
+                mode = "semantic"
+                hits.sort(key=lambda t: -t[2])
+            else:
+                # 有向量但没有任何条目过阈值 ⇒ 退回关键词，避免"有嵌入却整片空结果"。
+                mode = "keyword"
+                for item in items:
+                    hay = f"{item.item_key} {item.item_value}".lower()
+                    if needle in hay:
+                        hits.append((item, 0.0, float(item.confidence)))
         else:
             needle = q.lower()
             for item in items:
