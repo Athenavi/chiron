@@ -19,7 +19,7 @@ const path = require('node:path')
  * 从旧默认名 `gh_Athenavi_chiron` 升级时，主进程会尝试一次性 rename；失败则继续
  * 使用旧目录，不会让用户看到“数据丢了”。
  */
-const USER_DATA_DIR_NAME = 'gh_JulyZ0_chiron'
+const USER_DATA_DIR_NAME = 'gh_Athenavi_chiron'
 
 /**
  * 旧版默认目录名。只用于一次性迁移：新目录不存在且旧目录存在时，主进程会尝试

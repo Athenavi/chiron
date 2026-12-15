@@ -127,7 +127,7 @@ integration-static:
 
 # ── 重建后验收（P0-1）──
 # 前置：桌面应用**已在本机启动**（本地模式）。端口从
-# %APPDATA%\gh_JulyZ0_chiron\local\runtime-state.json 读，不接受手填。
+# %APPDATA%\gh_Athenavi_chiron\local\runtime-state.json 读，不接受手填。
 # 退出码：0=无 FAIL，1=有 FAIL，2=环境不具备（应用没起来/换不到会话）。
 verify-after-build:
 	bash scripts/verify-after-build.sh

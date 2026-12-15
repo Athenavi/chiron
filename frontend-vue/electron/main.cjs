@@ -2732,7 +2732,7 @@ async function confirmExecutableOpen(info = {}) {
  * - 安装包必须与清单里的 `sha512` 一致才会被执行；
  * - 安装是**用户显式点击**的动作，不做静默升级。
  */
-const UPDATE_REPO = process.env.CHIRON_UPDATE_REPO || 'JulyZ0/chiron-desktop'
+const UPDATE_REPO = process.env.CHIRON_UPDATE_REPO || 'Athenavi/chiron'
 const UPDATE_MANIFEST_URL = `https://github.com/${UPDATE_REPO}/releases/latest/download/latest.yml`
 const UPDATE_HTTP_TIMEOUT_MS = 15000
 const UPDATE_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000
@@ -3174,7 +3174,7 @@ try {
     override: process.env.CHIRON_DESKTOP_USER_DATA,
     enforceIsolation: enforceUserDataIsolation,
   })
-  // 默认目录名从 gh_Athenavi_chiron 改为 gh_JulyZ0_chiron：全新安装直接用新目录；
+  // 默认目录名从 gh_Athenavi_chiron 改为 gh_Athenavi_chiron：全新安装直接用新目录；
   // 老用户升级时把旧目录整体 rename 过去。rename 失败（占用/跨卷/权限）就继续用旧目录，
   // 绝不因为改名让用户“看起来丢了数据”。
   const usingDefaultName =

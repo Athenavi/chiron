@@ -9,13 +9,13 @@
     "node": ">=22"
   },
   "author": {
-    "name": "JulyZ0",
-    "email": "JulyZ0@users.noreply.github.com"
+    "name": "Athenavi",
+    "email": "Athenavi@users.noreply.github.com"
   },
-  "homepage": "https://github.com/JulyZ0/chiron-desktop",
+  "homepage": "https://github.com/Athenavi/chiron",
   "repository": {
     "type": "git",
-    "url": "https://github.com/JulyZ0/chiron-desktop.git"
+    "url": "https://github.com/Athenavi/chiron.git"
   },
   "scripts": {
     "dev": "vite",

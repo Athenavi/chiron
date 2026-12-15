@@ -11,7 +11,7 @@ may be asked to upgrade before a report is investigated.
 
 Report privately through GitHub Security Advisories:
 
-<https://github.com/JulyZ0/chiron-desktop/security/advisories/new>
+<https://github.com/Athenavi/chiron/security/advisories/new>
 
 Please include:
 

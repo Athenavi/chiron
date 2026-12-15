@@ -133,7 +133,7 @@ class RuntimeStateTests(unittest.TestCase):
     def test_default_path_uses_appdata(self) -> None:
         env = {"APPDATA": r"C:\Users\x\AppData\Roaming"}
         path = vab.default_runtime_state_path(env)
-        self.assertTrue(path.endswith(os.path.join("gh_JulyZ0_chiron", "local", "runtime-state.json")))
+        self.assertTrue(path.endswith(os.path.join("gh_Athenavi_chiron", "local", "runtime-state.json")))
         self.assertIn("AppData", path)
 
     def test_desktop_user_data_override_wins(self) -> None:

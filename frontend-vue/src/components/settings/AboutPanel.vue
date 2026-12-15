@@ -19,7 +19,7 @@ const { t } = useI18n()
 
 /** 单一源码仓库（开源后不再拆主仓库/桌面端仓库）。 */
 const REPOS = [
-  { key: 'main', url: 'https://github.com/JulyZ0/chiron-desktop' },
+  { key: 'main', url: 'https://github.com/Athenavi/chiron' },
 ] as const
 </script>
 

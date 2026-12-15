@@ -27,7 +27,7 @@ const stack = require('../local-stack.cjs')
 const { probeDataEnv } = require('../runtime-probe.cjs')
 
 const VALID_SECRET = 'x'.repeat(32)
-const DATA_DIR = path.join(path.sep, 'Users', 'someone', 'AppData', 'Roaming', 'gh_JulyZ0_chiron', 'local')
+const DATA_DIR = path.join(path.sep, 'Users', 'someone', 'AppData', 'Roaming', 'gh_Athenavi_chiron', 'local')
 
 /** 引擎最终看到的环境：`options.env` 压过 process.env，所以显式给空对象做干净基线 */
 function engineEnv() {
