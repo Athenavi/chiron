@@ -1,0 +1,15 @@
+{
+  "counts": {
+    "desktop_ipc": 54,
+    "frontend_api_paths": 192,
+    "http_routes": 496,
+    "sse_families": 7
+  },
+  "generated_by": "scripts/extract_contracts.py",
+  "sources": {
+    "frontend_api": "frontend-vue/src/api/**/*.ts",
+    "http": "internal/api/*.go (HandleFunc/Handle)",
+    "ipc": "frontend-vue/electron/preload.cjs",
+    "sse": "contracts/versioned.json"
+  }
+}

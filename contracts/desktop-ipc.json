@@ -1,0 +1,272 @@
+[
+  {
+    "call": "invoke",
+    "channel": "desktop:begin-two-factor",
+    "method": "beginTwoFactor"
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-attach",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:browser-view-detach",
+    "method": "detach"
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-network-policy",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-set-bounds",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-set-visible",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:browser-view-status",
+    "method": "status"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:check-update",
+    "method": "checkUpdate"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:clear-token",
+    "method": "clearToken"
+  },
+  {
+    "call": null,
+    "channel": "desktop:confirm-two-factor",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:copy-text",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:disable-two-factor",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-app-info",
+    "method": "getAppInfo"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-device-bridge-status",
+    "method": "getDeviceBridgeStatus"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-device-id",
+    "method": "getDeviceId"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-device-settings",
+    "method": "getDeviceSettings"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-engine-env-settings",
+    "method": "getEngineEnvSettings"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-global-shortcuts",
+    "method": "getGlobalShortcuts"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-hello-availability",
+    "method": "getHelloAvailability"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-model-config",
+    "method": "getModelConfig"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-os-account",
+    "method": "getOsAccount"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-token",
+    "method": "getToken"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:get-two-factor-status",
+    "method": "getTwoFactorStatus"
+  },
+  {
+    "call": null,
+    "channel": "desktop:grant-project-root",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:install-mount-dep",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:install-update",
+    "method": "installUpdate"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:mount-deps-status",
+    "method": "getMountDepsStatus"
+  },
+  {
+    "call": null,
+    "channel": "desktop:notify-native",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:open-path",
+    "method": "openPath"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:open-setup",
+    "method": "openSetup"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:pick-directory",
+    "method": "pickDirectory"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:pick-document",
+    "method": "pickDocument"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:project-roots",
+    "method": "listProjectRoots"
+  },
+  {
+    "call": null,
+    "channel": "desktop:regenerate-recovery-codes",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:restart",
+    "method": "restart"
+  },
+  {
+    "call": null,
+    "channel": "desktop:restart-component",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:restart-local-backend",
+    "method": "restartLocalBackend"
+  },
+  {
+    "call": null,
+    "channel": "desktop:revoke-project-root",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:runtime-stage",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:save-engine-env-settings",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:save-model-config",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:save-token",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:set-api-url",
+    "method": "setApiUrl"
+  },
+  {
+    "call": null,
+    "channel": "desktop:set-global-shortcut",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:set-mode",
+    "method": "setMode"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:shell-graphics",
+    "method": "shellGraphics"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:shell-process-memory",
+    "method": "shellProcessMemory"
+  },
+  {
+    "call": null,
+    "channel": "desktop:test-api-url",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:tray-unread",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:update-status",
+    "method": "getUpdateStatus"
+  },
+  {
+    "call": null,
+    "channel": "desktop:verify-lock-password",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:voice-listen",
+    "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:voice-status",
+    "method": "voiceStatus"
+  },
+  {
+    "call": null,
+    "channel": "desktop:wipe-local-data",
+    "method": null
+  }
+]

@@ -1,0 +1,4466 @@
+[
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "cancelMW)",
+    "line": 289,
+    "method": "POST",
+    "mount": "",
+    "path": "/cancel",
+    "source_path": "/cancel"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "authMW(RequirePermission(auth.PermAdminRead)(",
+    "line": 43,
+    "method": "GET",
+    "mount": "",
+    "path": "/docs/",
+    "source_path": "/docs/"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(sseHandler)))",
+    "line": 295,
+    "method": "GET",
+    "mount": "",
+    "path": "/events",
+    "source_path": "/events"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "http.HandlerFunc(handleHealth))",
+    "line": 38,
+    "method": "GET",
+    "mount": "",
+    "path": "/health",
+    "source_path": "/health"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "rlMW(http.HandlerFunc(mediaHandler.ServeSignedMedia)))",
+    "line": 39,
+    "method": "GET",
+    "mount": "",
+    "path": "/media/s/{assetID}",
+    "source_path": "/media/s/{assetID}"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(metricsAuthMW(cfg, authMW, systemHandler.PrometheusMetrics)))",
+    "line": 40,
+    "method": "GET",
+    "mount": "",
+    "path": "/metrics",
+    "source_path": "/metrics"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "http.HandlerFunc(handleReadiness))",
+    "line": 47,
+    "method": "GET",
+    "mount": "",
+    "path": "/ready",
+    "source_path": "/ready"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(searchHandler.Search))))",
+    "line": 26,
+    "method": "GET",
+    "mount": "",
+    "path": "/search",
+    "source_path": "/search"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "submitMW)",
+    "line": 280,
+    "method": "POST",
+    "mount": "",
+    "path": "/submit",
+    "source_path": "/submit"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(handleActivities))))",
+    "line": 401,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/activities",
+    "source_path": "/v1/activities"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ListApiKeys)",
+    "line": 130,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/api-keys",
+    "source_path": "/api-keys"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(adminHandler.ListLLMKeys)))))",
+    "line": 192,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/api-keys",
+    "source_path": "/v1/admin/api-keys"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.AddApiKey)",
+    "line": 133,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/api-keys",
+    "source_path": "/api-keys"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.AddLLMKey)))))",
+    "line": 193,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/api-keys",
+    "source_path": "/v1/admin/api-keys"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.DeleteApiKey)",
+    "line": 135,
+    "method": "DELETE",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/api-keys/{id}",
+    "source_path": "/api-keys/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.DeleteLLMKey)))))",
+    "line": 198,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/admin/api-keys/{id}",
+    "source_path": "/v1/admin/api-keys/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.UpdateApiKey)",
+    "line": 134,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/api-keys/{id}",
+    "source_path": "/api-keys/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.UpdateLLMKeyStatus)))))",
+    "line": 194,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/api-keys/{id}",
+    "source_path": "/v1/admin/api-keys/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.UpdateLLMKeyWeight)))))",
+    "line": 197,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/api-keys/{id}/weight",
+    "source_path": "/v1/admin/api-keys/{id}/weight"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ListAuditLogs)",
+    "line": 54,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/audit-logs",
+    "source_path": "/audit-logs"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(auditReadMW(adminStrip))))",
+    "line": 68,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/audit-logs",
+    "source_path": "/v1/admin/audit-logs"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ExportAuditLogs)",
+    "line": 55,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/audit-logs/export.csv",
+    "source_path": "/audit-logs/export.csv"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(auditReadMW(adminStrip))))",
+    "line": 69,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/audit-logs/export.csv",
+    "source_path": "/v1/admin/audit-logs/export.csv"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(BackfillModelPriceProviders(dbProviderBackfillStore{})))))",
+    "line": 96,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/billing/backfill-provider",
+    "source_path": "/v1/admin/billing/backfill-provider"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(ImportModelPrices(dbPriceStore{})))))",
+    "line": 94,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/billing/model-prices/import",
+    "source_path": "/v1/admin/billing/model-prices/import"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(http.HandlerFunc(GetPriceCoverage)))))",
+    "line": 83,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/billing/price-coverage",
+    "source_path": "/v1/admin/billing/price-coverage"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(GetPriceSources)))))",
+    "line": 87,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/billing/price-sources",
+    "source_path": "/v1/admin/billing/price-sources"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetCacheStats)",
+    "line": 103,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/cache/stats",
+    "source_path": "/cache/stats"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 162,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/cache/stats",
+    "source_path": "/v1/admin/cache/stats"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(CheckpointGcHandler(pythonClient))))))",
+    "line": 102,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/checkpoints/gc",
+    "source_path": "/v1/admin/checkpoints/gc"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.DatabaseConfigs)",
+    "line": 24,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/database/configs",
+    "source_path": "/database/configs"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 143,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/database/configs",
+    "source_path": "/v1/admin/database/configs"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.DatabaseOptimize)",
+    "line": 27,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/database/optimize/{action}",
+    "source_path": "/database/optimize/{action}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 145,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/database/optimize/{action}",
+    "source_path": "/v1/admin/database/optimize/{action}"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.DatabaseQuery)",
+    "line": 26,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/database/query",
+    "source_path": "/database/query"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 144,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/database/query",
+    "source_path": "/v1/admin/database/query"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.DatabaseStatus)",
+    "line": 25,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/database/status",
+    "source_path": "/database/status"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 142,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/database/status",
+    "source_path": "/v1/admin/database/status"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(writeMW(http.HandlerFunc(h.Install)))))",
+    "line": 649,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/deps/install",
+    "source_path": "/v1/admin/deps/install"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(readMW(http.HandlerFunc(h.Jobs)))))",
+    "line": 646,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/deps/jobs",
+    "source_path": "/v1/admin/deps/jobs"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(readMW(http.HandlerFunc(h.Job)))))",
+    "line": 647,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/deps/jobs/{id}",
+    "source_path": "/v1/admin/deps/jobs/{id}"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(readMW(http.HandlerFunc(h.List)))))",
+    "line": 644,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/deps/list",
+    "source_path": "/v1/admin/deps/list"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(readMW(http.HandlerFunc(h.Search)))))",
+    "line": 645,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/deps/search",
+    "source_path": "/v1/admin/deps/search"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(readMW(http.HandlerFunc(h.ListSnapshots)))))",
+    "line": 648,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/deps/snapshots",
+    "source_path": "/v1/admin/deps/snapshots"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(writeMW(http.HandlerFunc(h.CreateSnapshot)))))",
+    "line": 651,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/deps/snapshots",
+    "source_path": "/v1/admin/deps/snapshots"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(writeMW(http.HandlerFunc(h.RestoreSnapshot))))",
+    "line": 652,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/deps/snapshots/{id}/restore",
+    "source_path": "/v1/admin/deps/snapshots/{id}/restore"
+  },
+  {
+    "file": "internal/api/deps_admin.go",
+    "handler": "authMW(rlMW(writeMW(http.HandlerFunc(h.Uninstall)))))",
+    "line": 650,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/deps/uninstall",
+    "source_path": "/v1/admin/deps/uninstall"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetDiagnostics)",
+    "line": 79,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/diagnostics",
+    "source_path": "/diagnostics"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 58,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/diagnostics",
+    "source_path": "/v1/admin/diagnostics"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetExtensionsDiagnostic)",
+    "line": 86,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/diagnostics/extensions",
+    "source_path": "/diagnostics/extensions"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 76,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/diagnostics/extensions",
+    "source_path": "/v1/admin/diagnostics/extensions"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetDiagnosticsSummary)",
+    "line": 82,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/diagnostics/summary",
+    "source_path": "/diagnostics/summary"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 73,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/diagnostics/summary",
+    "source_path": "/v1/admin/diagnostics/summary"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ListEngines)",
+    "line": 110,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/engines",
+    "source_path": "/engines"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 60,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/engines",
+    "source_path": "/v1/admin/engines"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ExportTenantData)",
+    "line": 116,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/export",
+    "source_path": "/export"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 66,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/export",
+    "source_path": "/v1/admin/export"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetGatewayBreakers)",
+    "line": 126,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/gateway/breakers",
+    "source_path": "/gateway/breakers"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 188,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/gateway/breakers",
+    "source_path": "/v1/admin/gateway/breakers"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ResetGatewayBreaker)",
+    "line": 127,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/gateway/reset-breaker",
+    "source_path": "/gateway/reset-breaker"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 189,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/gateway/reset-breaker",
+    "source_path": "/v1/admin/gateway/reset-breaker"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 103,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/kb",
+    "source_path": "/v1/admin/kb"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.RotateKMS)))))",
+    "line": 204,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/kms/rotate",
+    "source_path": "/v1/admin/kms/rotate"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(adminHandler.KMSStatus)))))",
+    "line": 203,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/kms/status",
+    "source_path": "/v1/admin/kms/status"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetKnowledgeInfo)",
+    "line": 148,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/knowledge",
+    "source_path": "/knowledge"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 236,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/knowledge",
+    "source_path": "/v1/admin/knowledge"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.SaveKnowledgeInfo)",
+    "line": 149,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/knowledge",
+    "source_path": "/knowledge"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 237,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/knowledge",
+    "source_path": "/v1/admin/knowledge"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.TestKnowledgeService)",
+    "line": 151,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/knowledge/test",
+    "source_path": "/knowledge/test"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 239,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/knowledge/test",
+    "source_path": "/v1/admin/knowledge/test"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(adminHandler.ListLLMProviders)))))",
+    "line": 207,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/llm-providers",
+    "source_path": "/v1/admin/llm-providers"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.SetLLMProviderConfig)))))",
+    "line": 208,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/llm-providers/{id}",
+    "source_path": "/v1/admin/llm-providers/{id}"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminWrite)(http.HandlerFunc(systemHandler.SetLogLevel)))))",
+    "line": 45,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/log-level",
+    "source_path": "/v1/admin/log-level"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetMailConfig)",
+    "line": 112,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/mail",
+    "source_path": "/mail"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 62,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/mail",
+    "source_path": "/v1/admin/mail"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.SaveMailConfig)",
+    "line": 113,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/mail",
+    "source_path": "/mail"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 63,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/mail",
+    "source_path": "/v1/admin/mail"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.TestMail)",
+    "line": 114,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/mail/test",
+    "source_path": "/mail/test"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 64,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/mail/test",
+    "source_path": "/v1/admin/mail/test"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.TriggerMaintenance)",
+    "line": 89,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/maintenance",
+    "source_path": "/maintenance"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 99,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/maintenance",
+    "source_path": "/v1/admin/maintenance"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.Metrics)",
+    "line": 53,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/metrics",
+    "source_path": "/metrics"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 42,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/metrics",
+    "source_path": "/v1/admin/metrics"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(UpsertModelPrice)))))",
+    "line": 91,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/model-prices/{model}",
+    "source_path": "/v1/admin/model-prices/{model}"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.ListModels)",
+    "line": 34,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/models",
+    "source_path": "/models"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 214,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/models",
+    "source_path": "/v1/admin/models"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.CreateModel)",
+    "line": 35,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/models",
+    "source_path": "/models"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 215,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/models",
+    "source_path": "/v1/admin/models"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.BatchUpdateModels)",
+    "line": 38,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/models/batch",
+    "source_path": "/models/batch"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 218,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/models/batch",
+    "source_path": "/v1/admin/models/batch"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.DeleteModel)",
+    "line": 40,
+    "method": "DELETE",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/models/{id}",
+    "source_path": "/models/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 220,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/admin/models/{id}",
+    "source_path": "/v1/admin/models/{id}"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.UpdateModel)",
+    "line": 39,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/models/{id}",
+    "source_path": "/models/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 219,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/models/{id}",
+    "source_path": "/v1/admin/models/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetMonitorHistory)",
+    "line": 118,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/monitor/history",
+    "source_path": "/monitor/history"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 171,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/monitor/history",
+    "source_path": "/v1/admin/monitor/history"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetMonitorOverview)",
+    "line": 108,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/monitor/overview",
+    "source_path": "/monitor/overview"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 169,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/monitor/overview",
+    "source_path": "/v1/admin/monitor/overview"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetOnboardingFunnel)",
+    "line": 88,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/onboarding/funnel",
+    "source_path": "/onboarding/funnel"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 98,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/onboarding/funnel",
+    "source_path": "/v1/admin/onboarding/funnel"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetPerformance)",
+    "line": 106,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/performance",
+    "source_path": "/performance"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 165,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/performance",
+    "source_path": "/v1/admin/performance"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "personas.ListAdmin)",
+    "line": 73,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/personas",
+    "source_path": "/personas"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 115,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/personas",
+    "source_path": "/v1/admin/personas"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "personas.Create)",
+    "line": 74,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/personas",
+    "source_path": "/personas"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminWriteMW(adminStrip))))",
+    "line": 116,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/personas",
+    "source_path": "/v1/admin/personas"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "personas.Delete)",
+    "line": 76,
+    "method": "DELETE",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/personas/{id}",
+    "source_path": "/personas/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminWriteMW(adminStrip))))",
+    "line": 118,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/admin/personas/{id}",
+    "source_path": "/v1/admin/personas/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "personas.Update)",
+    "line": 75,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/personas/{id}",
+    "source_path": "/personas/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminWriteMW(adminStrip))))",
+    "line": 117,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/personas/{id}",
+    "source_path": "/v1/admin/personas/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "personas.SetDefault)",
+    "line": 77,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/personas/{id}/default",
+    "source_path": "/personas/{id}/default"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminWriteMW(adminStrip))))",
+    "line": 119,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/personas/{id}/default",
+    "source_path": "/v1/admin/personas/{id}/default"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(adminHandler.GetPluginAllowlist)))))",
+    "line": 244,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/plugin-allowlist",
+    "source_path": "/v1/admin/plugin-allowlist"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.UpdatePluginAllowlist)))))",
+    "line": 245,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/plugin-allowlist",
+    "source_path": "/v1/admin/plugin-allowlist"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetQueueStats)",
+    "line": 98,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/queue",
+    "source_path": "/queue"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 148,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/queue",
+    "source_path": "/v1/admin/queue"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.FlushQueue)",
+    "line": 99,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/queue/flush",
+    "source_path": "/queue/flush"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 149,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/queue/flush",
+    "source_path": "/v1/admin/queue/flush"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.PauseQueue)",
+    "line": 100,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/queue/pause",
+    "source_path": "/queue/pause"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 150,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/queue/pause",
+    "source_path": "/v1/admin/queue/pause"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetRedis)",
+    "line": 93,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/redis",
+    "source_path": "/redis"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 127,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/redis",
+    "source_path": "/v1/admin/redis"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.UpdateRedis)",
+    "line": 94,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/redis",
+    "source_path": "/redis"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 128,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/redis",
+    "source_path": "/v1/admin/redis"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.RedisFlushAll)",
+    "line": 31,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/redis/flush-all",
+    "source_path": "/redis/flush-all"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 134,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/redis/flush-all",
+    "source_path": "/v1/admin/redis/flush-all"
+  },
+  {
+    "file": "internal/api/admin_ops.go",
+    "handler": "h.RedisSlowLog)",
+    "line": 30,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/redis/slow-log",
+    "source_path": "/redis/slow-log"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 133,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/redis/slow-log",
+    "source_path": "/v1/admin/redis/slow-log"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.TestRedis)",
+    "line": 95,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/redis/test",
+    "source_path": "/redis/test"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 129,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/redis/test",
+    "source_path": "/v1/admin/redis/test"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetRetentionInfo)",
+    "line": 121,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/retention",
+    "source_path": "/retention"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 176,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/retention",
+    "source_path": "/v1/admin/retention"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(adminHandler.RetentionPreviewHandler)))))",
+    "line": 181,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/retention/preview",
+    "source_path": "/v1/admin/retention/preview"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.RunRetentionNow)",
+    "line": 122,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/retention/run",
+    "source_path": "/retention/run"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 177,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/retention/run",
+    "source_path": "/v1/admin/retention/run"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetServiceInfo)",
+    "line": 143,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/service",
+    "source_path": "/service"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 231,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/service",
+    "source_path": "/v1/admin/service"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.SaveServiceInfo)",
+    "line": 144,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/service",
+    "source_path": "/service"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 232,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/service",
+    "source_path": "/v1/admin/service"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetSettings)",
+    "line": 139,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/settings",
+    "source_path": "/settings"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 225,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/settings",
+    "source_path": "/v1/admin/settings"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.SaveSettings)",
+    "line": 138,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/settings",
+    "source_path": "/settings"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 226,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/settings",
+    "source_path": "/v1/admin/settings"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.RevokeShares)))))",
+    "line": 159,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/admin/shares",
+    "source_path": "/v1/admin/shares"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(http.HandlerFunc(adminHandler.ListShares)))))",
+    "line": 155,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/shares",
+    "source_path": "/v1/admin/shares"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(http.HandlerFunc(adminHandler.RevokeShare)))))",
+    "line": 156,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/admin/shares/{id}",
+    "source_path": "/v1/admin/shares/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetStorage)",
+    "line": 90,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/storage",
+    "source_path": "/storage"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformReadMW(adminStrip))))",
+    "line": 122,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/storage",
+    "source_path": "/v1/admin/storage"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.UpdateStorage)",
+    "line": 91,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/storage",
+    "source_path": "/storage"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 123,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/storage",
+    "source_path": "/v1/admin/storage"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.TestStorage)",
+    "line": 92,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/storage/test",
+    "source_path": "/storage/test"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(platformWriteMW(adminStrip))))",
+    "line": 124,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/storage/test",
+    "source_path": "/v1/admin/storage/test"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.SystemInfo)",
+    "line": 70,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/system",
+    "source_path": "/system"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 56,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/system",
+    "source_path": "/v1/admin/system"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 79,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/usage/catalog",
+    "source_path": "/v1/admin/usage/catalog"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ListUsers)",
+    "line": 56,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users",
+    "source_path": "/users"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 43,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/users",
+    "source_path": "/v1/admin/users"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.CreateUser)",
+    "line": 57,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users",
+    "source_path": "/users"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 47,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/users",
+    "source_path": "/v1/admin/users"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.DeleteUser)",
+    "line": 60,
+    "method": "DELETE",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}",
+    "source_path": "/users/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 49,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/admin/users/{id}",
+    "source_path": "/v1/admin/users/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.GetUser)",
+    "line": 58,
+    "method": "GET",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}",
+    "source_path": "/users/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(adminReadMW(adminStrip))))",
+    "line": 44,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/admin/users/{id}",
+    "source_path": "/v1/admin/users/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.UpdateUser)",
+    "line": 59,
+    "method": "PUT",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}",
+    "source_path": "/users/{id}"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 48,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/admin/users/{id}",
+    "source_path": "/v1/admin/users/{id}"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "func(w http.ResponseWriter, req *http.Request) {",
+    "line": 63,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}/disable",
+    "source_path": "/users/{id}/disable"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 53,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/users/{id}/disable",
+    "source_path": "/v1/admin/users/{id}/disable"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "func(w http.ResponseWriter, req *http.Request) {",
+    "line": 66,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}/enable",
+    "source_path": "/users/{id}/enable"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 54,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/users/{id}/enable",
+    "source_path": "/v1/admin/users/{id}/enable"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ForceLogout)",
+    "line": 69,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}/force-logout",
+    "source_path": "/users/{id}/force-logout"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 55,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/users/{id}/force-logout",
+    "source_path": "/v1/admin/users/{id}/force-logout"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.CreateUserInvite)",
+    "line": 62,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}/invite",
+    "source_path": "/users/{id}/invite"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 52,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/users/{id}/invite",
+    "source_path": "/v1/admin/users/{id}/invite"
+  },
+  {
+    "file": "internal/api/admin.go",
+    "handler": "h.ResetUserPassword)",
+    "line": 61,
+    "method": "POST",
+    "mount": "/v1/admin",
+    "path": "/v1/admin/users/{id}/password/reset",
+    "source_path": "/users/{id}/password/reset"
+  },
+  {
+    "file": "internal/api/routes_admin.go",
+    "handler": "authMW(rlMW(usersManageMW(adminStrip))))",
+    "line": 50,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/admin/users/{id}/password/reset",
+    "source_path": "/v1/admin/users/{id}/password/reset"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(submitHandler.SubmitAnswer))))",
+    "line": 51,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/answer",
+    "source_path": "/v1/agent/answer"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(submitHandler.SubmitApproval))))",
+    "line": 49,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/approval",
+    "source_path": "/v1/agent/approval"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "cancelMW)",
+    "line": 290,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/cancel",
+    "source_path": "/v1/agent/cancel"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(interactionH.ListForUser))))",
+    "line": 91,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agent/interactions",
+    "source_path": "/v1/agent/interactions"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(UserSSEHandler(eventHub))))",
+    "line": 93,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agent/interactions/stream",
+    "source_path": "/v1/agent/interactions/stream"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(interactionH.Resolve))))",
+    "line": 87,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/interactions/{interaction_id}/resolve",
+    "source_path": "/v1/agent/interactions/{interaction_id}/resolve"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(submitHandler.SubmitInterrupt))))",
+    "line": 54,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/interrupt",
+    "source_path": "/v1/agent/interrupt"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 70,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agent/output-controls",
+    "source_path": "/v1/agent/output-controls"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 74,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/refine",
+    "source_path": "/v1/agent/refine"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(interactionH.List))))",
+    "line": 85,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agent/sessions/{session_id}/interactions",
+    "source_path": "/v1/agent/sessions/{session_id}/interactions"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(submitHandler.RecoverSession))))",
+    "line": 63,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/sessions/{session_id}/recover",
+    "source_path": "/v1/agent/sessions/{session_id}/recover"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(submitHandler.SubmitSteer))))",
+    "line": 58,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/steer",
+    "source_path": "/v1/agent/steer"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "submitMW)",
+    "line": 282,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agent/submit",
+    "source_path": "/v1/agent/submit"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.List))))",
+    "line": 431,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agents",
+    "source_path": "/v1/agents"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.Create))))",
+    "line": 432,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agents",
+    "source_path": "/v1/agents"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 468,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agents/dispatch",
+    "source_path": "/v1/agents/dispatch"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.ListSessions))))",
+    "line": 438,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agents/sessions",
+    "source_path": "/v1/agents/sessions"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.GetSession))))",
+    "line": 439,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agents/sessions/{id}",
+    "source_path": "/v1/agents/sessions/{id}"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.Delete))))",
+    "line": 435,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/agents/{id}",
+    "source_path": "/v1/agents/{id}"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.Get))))",
+    "line": 433,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/agents/{id}",
+    "source_path": "/v1/agents/{id}"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.Update))))",
+    "line": 434,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/agents/{id}",
+    "source_path": "/v1/agents/{id}"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.Run))))",
+    "line": 437,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/agents/{id}/run",
+    "source_path": "/v1/agents/{id}/run"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(agentHandler.SetVisibility))))",
+    "line": 436,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/agents/{id}/visibility",
+    "source_path": "/v1/agents/{id}/visibility"
+  },
+  {
+    "file": "internal/api/api_keys_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 173,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/api-keys",
+    "source_path": "/v1/api-keys"
+  },
+  {
+    "file": "internal/api/api_keys_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Create))))",
+    "line": 174,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/api-keys",
+    "source_path": "/v1/api-keys"
+  },
+  {
+    "file": "internal/api/api_keys_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Revoke))))",
+    "line": 175,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/api-keys/{id}",
+    "source_path": "/v1/api-keys/{id}"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(AudioAvailabilityHandler(pythonClient))))",
+    "line": 424,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/audio/availability",
+    "source_path": "/v1/audio/availability"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(AudioTranscribeHandler(pythonClient))))",
+    "line": 423,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/audio/transcribe",
+    "source_path": "/v1/audio/transcribe"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "rlMW(http.HandlerFunc(AcceptInvite)))",
+    "line": 18,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/invite/accept",
+    "source_path": "/v1/auth/invite/accept"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "rlMW(http.HandlerFunc(authHandler.Login)))",
+    "line": 14,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/login",
+    "source_path": "/v1/auth/login"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(authHandler.Logout))))",
+    "line": 23,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/logout",
+    "source_path": "/v1/auth/logout"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(authHandler.ChangePassword))))",
+    "line": 37,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/password",
+    "source_path": "/v1/auth/password"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(authHandler.Profile))))",
+    "line": 32,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/auth/profile",
+    "source_path": "/v1/auth/profile"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(authHandler.UpdateProfile))))",
+    "line": 33,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/auth/profile",
+    "source_path": "/v1/auth/profile"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "rlMW(http.HandlerFunc(authHandler.Refresh)))",
+    "line": 16,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/refresh",
+    "source_path": "/v1/auth/refresh"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "rlMW(http.HandlerFunc(authHandler.Register)))",
+    "line": 15,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/register",
+    "source_path": "/v1/auth/register"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "rlMW(http.HandlerFunc(authHandler.Session)))",
+    "line": 25,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/auth/session",
+    "source_path": "/v1/auth/session"
+  },
+  {
+    "file": "internal/api/routes_auth.go",
+    "handler": "rlMW(http.HandlerFunc(authHandler.LocalBootstrapSession)))",
+    "line": 30,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/auth/session",
+    "source_path": "/v1/auth/session"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(BackfillUsageProvider))))",
+    "line": 461,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/billing/backfill-provider",
+    "source_path": "/v1/billing/backfill-provider"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(ListModelPrices))))",
+    "line": 463,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/billing/prices",
+    "source_path": "/v1/billing/prices"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminWrite)(http.HandlerFunc(systemHandler.PriceSync)))))",
+    "line": 48,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/billing/prices/sync",
+    "source_path": "/v1/billing/prices/sync"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(GetRoutingSuggestions))))",
+    "line": 465,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/billing/routing-suggestions",
+    "source_path": "/v1/billing/routing-suggestions"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(GetUsage))))",
+    "line": 455,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/billing/usage",
+    "source_path": "/v1/billing/usage"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(ExportUsageCSV))))",
+    "line": 458,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/billing/usage/export.csv",
+    "source_path": "/v1/billing/usage/export.csv"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(capP(pathFn(\"/v1/capabilities\")))))",
+    "line": 355,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/capabilities",
+    "source_path": "/v1/capabilities"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(capP(pathFn(\"/v1/capabilities/search\")))))",
+    "line": 356,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/capabilities/search",
+    "source_path": "/v1/capabilities/search"
+  },
+  {
+    "file": "internal/api/openai_compat.go",
+    "handler": "authMW(rlMW(OpenAICompletionsHandler(pythonClient))))",
+    "line": 454,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/chat/completions",
+    "source_path": "/v1/chat/completions"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(chatP(pathParamSuffix(\"/v1/chat/sessions\", \"/messages\")))))",
+    "line": 349,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/chat/sessions/{id}/messages",
+    "source_path": "/v1/chat/sessions/{id}/messages"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.ToolOutput))))",
+    "line": 40,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/chat/sessions/{id}/tool-calls/{tcID}/output",
+    "source_path": "/v1/chat/sessions/{id}/tool-calls/{tcID}/output"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(userConcurrencyMW(userSem, chatP(pathFn(\"/v1/chat/submit\"))))))",
+    "line": 348,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/chat/submit",
+    "source_path": "/v1/chat/submit"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(CheckpointDiffHandler(pythonClient)))))",
+    "line": 397,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/checkpoints/{cid}/diff",
+    "source_path": "/v1/checkpoints/{cid}/diff"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(CheckpointIndexHandler(pythonClient)))))",
+    "line": 401,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/checkpoints/{cid}/index",
+    "source_path": "/v1/checkpoints/{cid}/index"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(CheckpointIndexPatchHandler(pythonClient)))))",
+    "line": 403,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/checkpoints/{cid}/index-patch/{sha}",
+    "source_path": "/v1/checkpoints/{cid}/index-patch/{sha}"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(CheckpointPreflightHandler()))))",
+    "line": 392,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/checkpoints/{cid}/preflight",
+    "source_path": "/v1/checkpoints/{cid}/preflight"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(CheckpointRestoreHandler(pythonClient)))))",
+    "line": 391,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/checkpoints/{cid}/restore",
+    "source_path": "/v1/checkpoints/{cid}/restore"
+  },
+  {
+    "file": "internal/api/zcode_plugins_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ListCommands))))",
+    "line": 27,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/commands",
+    "source_path": "/v1/commands"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.List))))",
+    "line": 20,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/conversations",
+    "source_path": "/v1/conversations"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.Create))))",
+    "line": 21,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations",
+    "source_path": "/v1/conversations"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.Delete))))",
+    "line": 31,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/conversations/{id}",
+    "source_path": "/v1/conversations/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.Get))))",
+    "line": 22,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/conversations/{id}",
+    "source_path": "/v1/conversations/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.Update))))",
+    "line": 30,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/conversations/{id}",
+    "source_path": "/v1/conversations/{id}"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(BranchConversationHandler(sessionMgr, pythonClient))))",
+    "line": 393,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/branch",
+    "source_path": "/v1/conversations/{id}/branch"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(BranchRetryHandler(sessionMgr, pythonClient))))",
+    "line": 396,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/branch/retry",
+    "source_path": "/v1/conversations/{id}/branch/retry"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(ForkConversationHandler(sessionMgr))))",
+    "line": 390,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/fork",
+    "source_path": "/v1/conversations/{id}/fork"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.ForkPoints))))",
+    "line": 26,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/conversations/{id}/fork-points",
+    "source_path": "/v1/conversations/{id}/fork-points"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(planHandler.GetPlan))))",
+    "line": 49,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/conversations/{id}/plan",
+    "source_path": "/v1/conversations/{id}/plan"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(planHandler.RevisePlan))))",
+    "line": 50,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/plan",
+    "source_path": "/v1/conversations/{id}/plan"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(planHandler.PlanApprovalEpoch))))",
+    "line": 55,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/conversations/{id}/plan/epoch",
+    "source_path": "/v1/conversations/{id}/plan/epoch"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(planHandler.DecidePlan))))",
+    "line": 53,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/plan/{plan_id}/decide",
+    "source_path": "/v1/conversations/{id}/plan/{plan_id}/decide"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(conversationHandler.Rewind))))",
+    "line": 29,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/rewind",
+    "source_path": "/v1/conversations/{id}/rewind"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(shareHandler.Revoke))))",
+    "line": 61,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/conversations/{id}/share",
+    "source_path": "/v1/conversations/{id}/share"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(shareHandler.GetActive))))",
+    "line": 60,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/conversations/{id}/share",
+    "source_path": "/v1/conversations/{id}/share"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(shareHandler.Create))))",
+    "line": 59,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/conversations/{id}/share",
+    "source_path": "/v1/conversations/{id}/share"
+  },
+  {
+    "file": "internal/api/routes_desktop.go",
+    "handler": "authMW(rlMW(DesktopInferHandler(pythonClient))))",
+    "line": 26,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/desktop/infer",
+    "source_path": "/v1/desktop/infer"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "internalTokenMW(cfg, DeviceBrowserHandler()))",
+    "line": 55,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/device-browser/",
+    "source_path": "/v1/device-browser/"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(",
+    "line": 303,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/device-fs/ticket",
+    "source_path": "/v1/device-fs/ticket"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(sseHandler)))",
+    "line": 296,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/events",
+    "source_path": "/v1/events"
+  },
+  {
+    "file": "internal/api/git_credentials.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 120,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/git/credentials",
+    "source_path": "/v1/git/credentials"
+  },
+  {
+    "file": "internal/api/git_credentials.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Create))))",
+    "line": 121,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/git/credentials",
+    "source_path": "/v1/git/credentials"
+  },
+  {
+    "file": "internal/api/git_credentials.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Available))))",
+    "line": 125,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/git/credentials/available",
+    "source_path": "/v1/git/credentials/available"
+  },
+  {
+    "file": "internal/api/git_credentials.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Delete))))",
+    "line": 124,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/git/credentials/{id}",
+    "source_path": "/v1/git/credentials/{id}"
+  },
+  {
+    "file": "internal/api/git_credentials.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Update))))",
+    "line": 122,
+    "method": "PATCH",
+    "mount": "",
+    "path": "/v1/git/credentials/{id}",
+    "source_path": "/v1/git/credentials/{id}"
+  },
+  {
+    "file": "internal/api/git_credentials.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Rotate))))",
+    "line": 123,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/git/credentials/{id}/rotate",
+    "source_path": "/v1/git/credentials/{id}/rotate"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 59,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/im/connections",
+    "source_path": "/v1/im/connections"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Create))))",
+    "line": 60,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/connections",
+    "source_path": "/v1/im/connections"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Delete))))",
+    "line": 62,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/im/connections/{id}",
+    "source_path": "/v1/im/connections/{id}"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Update))))",
+    "line": 61,
+    "method": "PATCH",
+    "mount": "",
+    "path": "/v1/im/connections/{id}",
+    "source_path": "/v1/im/connections/{id}"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.BindCode))))",
+    "line": 64,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/bind-code",
+    "source_path": "/v1/im/connections/{id}/bind-code"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Chats))))",
+    "line": 67,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/chats",
+    "source_path": "/v1/im/connections/{id}/chats"
+  },
+  {
+    "file": "internal/api/im_profile.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetProfile))))",
+    "line": 14,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/profile",
+    "source_path": "/v1/im/connections/{id}/profile"
+  },
+  {
+    "file": "internal/api/im_profile.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.PutProfile))))",
+    "line": 15,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/profile",
+    "source_path": "/v1/im/connections/{id}/profile"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Rotate))))",
+    "line": 63,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/rotate",
+    "source_path": "/v1/im/connections/{id}/rotate"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Test))))",
+    "line": 66,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/test",
+    "source_path": "/v1/im/connections/{id}/test"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Unbind))))",
+    "line": 65,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/connections/{id}/unbind",
+    "source_path": "/v1/im/connections/{id}/unbind"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.FeishuRegisterPoll))))",
+    "line": 73,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/feishu/registration/poll",
+    "source_path": "/v1/im/feishu/registration/poll"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.FeishuRegisterStart))))",
+    "line": 72,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/feishu/registration/start",
+    "source_path": "/v1/im/feishu/registration/start"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.WeixinLoginPoll))))",
+    "line": 70,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/weixin/login/poll",
+    "source_path": "/v1/im/weixin/login/poll"
+  },
+  {
+    "file": "internal/api/im_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.WeixinLoginStart))))",
+    "line": 69,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/im/weixin/login/start",
+    "source_path": "/v1/im/weixin/login/start"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, AgentConfig(cfg))))",
+    "line": 71,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/agent-config",
+    "source_path": "/v1/internal/agent-config"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(ExecAuditIngestHandler))))",
+    "line": 85,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/audit/exec",
+    "source_path": "/v1/internal/audit/exec"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(IngestProjectCheckpoint))))",
+    "line": 90,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/checkpoints",
+    "source_path": "/v1/internal/checkpoints"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.DBBatchExecute))))",
+    "line": 101,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/db/batch-execute",
+    "source_path": "/v1/internal/db/batch-execute"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.DBExecute))))",
+    "line": 100,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/db/execute",
+    "source_path": "/v1/internal/db/execute"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.DatabaseHealth))))",
+    "line": 102,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/db/health",
+    "source_path": "/v1/internal/db/health"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.DBQuery))))",
+    "line": 99,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/db/query",
+    "source_path": "/v1/internal/db/query"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, EngineConfig(cfg))))",
+    "line": 49,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/engine-config",
+    "source_path": "/v1/internal/engine-config"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, KnowledgeConfig(cfg))))",
+    "line": 66,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/knowledge-config",
+    "source_path": "/v1/internal/knowledge-config"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, KnowledgeModel(cfg))))",
+    "line": 61,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/knowledge-model",
+    "source_path": "/v1/internal/knowledge-model"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(mediaHandler.InternalCreateAsset))))",
+    "line": 114,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/media/assets",
+    "source_path": "/v1/internal/media/assets"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(handleModelRoutesSync))))",
+    "line": 76,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/model-routes",
+    "source_path": "/v1/internal/model-routes"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.PythonEngineHealth))))",
+    "line": 104,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/python/health",
+    "source_path": "/v1/internal/python/health"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.RedisDel))))",
+    "line": 108,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/redis/del",
+    "source_path": "/v1/internal/redis/del"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.RedisGet))))",
+    "line": 106,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/redis/get",
+    "source_path": "/v1/internal/redis/get"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.RedisHealth))))",
+    "line": 109,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/redis/health",
+    "source_path": "/v1/internal/redis/health"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(systemHandler.RedisSet))))",
+    "line": 107,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/redis/set",
+    "source_path": "/v1/internal/redis/set"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, internalStorage.StorageDelete)))",
+    "line": 125,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/storage/delete",
+    "source_path": "/v1/internal/storage/delete"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, internalStorage.StorageList)))",
+    "line": 124,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/storage/list",
+    "source_path": "/v1/internal/storage/list"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, internalStorage.StorageRead)))",
+    "line": 122,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/internal/storage/read",
+    "source_path": "/v1/internal/storage/read"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, internalStorage.StorageWrite)))",
+    "line": 123,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/storage/write",
+    "source_path": "/v1/internal/storage/write"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(ToolAuthorizeHandler))))",
+    "line": 81,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/tool-authorize",
+    "source_path": "/v1/internal/tool-authorize"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(internalTokenMW(cfg, http.HandlerFunc(IngestUsageEvents))))",
+    "line": 96,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/internal/usage-events",
+    "source_path": "/v1/internal/usage-events"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(jobsH.List))))",
+    "line": 99,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/jobs",
+    "source_path": "/v1/jobs"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(jobsH.Get))))",
+    "line": 100,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/jobs/{job_id}",
+    "source_path": "/v1/jobs/{job_id}"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(jobsH.Kill))))",
+    "line": 101,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/jobs/{job_id}/kill",
+    "source_path": "/v1/jobs/{job_id}/kill"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathFn(\"/v1/kb\")))))",
+    "line": 257,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb",
+    "source_path": "/v1/kb"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathFn(\"/v1/kb\")))))",
+    "line": 258,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/kb",
+    "source_path": "/v1/kb"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathFn(\"/v1/kb/admin/list\")))))",
+    "line": 264,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/admin/list",
+    "source_path": "/v1/kb/admin/list"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathFn(\"/v1/kb/settings\")))))",
+    "line": 261,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/settings",
+    "source_path": "/v1/kb/settings"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathFn(\"/v1/kb/settings\")))))",
+    "line": 262,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/kb/settings",
+    "source_path": "/v1/kb/settings"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathFn(\"/v1/kb/settings/verify\")))))",
+    "line": 263,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/kb/settings/verify",
+    "source_path": "/v1/kb/settings/verify"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParam(\"/v1/kb\")))))",
+    "line": 267,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/kb/{id}",
+    "source_path": "/v1/kb/{id}"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParam(\"/v1/kb\")))))",
+    "line": 265,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/{id}",
+    "source_path": "/v1/kb/{id}"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParam(\"/v1/kb\")))))",
+    "line": 266,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/kb/{id}",
+    "source_path": "/v1/kb/{id}"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/build\")))))",
+    "line": 277,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/kb/{id}/build",
+    "source_path": "/v1/kb/{id}/build"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 312,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/kb/{id}/documents",
+    "source_path": "/v1/kb/{id}/documents"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/documents\")))))",
+    "line": 276,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/{id}/documents",
+    "source_path": "/v1/kb/{id}/documents"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 268,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/kb/{id}/documents",
+    "source_path": "/v1/kb/{id}/documents"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(previewP(func(r *http.Request) string {",
+    "line": 288,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/{id}/documents/{doc_id}/preview",
+    "source_path": "/v1/kb/{id}/documents/{doc_id}/preview"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/query\")))))",
+    "line": 278,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/kb/{id}/query",
+    "source_path": "/v1/kb/{id}/query"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/reindex\")))))",
+    "line": 311,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/kb/{id}/reindex",
+    "source_path": "/v1/kb/{id}/reindex"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/stats\")))))",
+    "line": 305,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/{id}/stats",
+    "source_path": "/v1/kb/{id}/stats"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/status\")))))",
+    "line": 300,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/kb/{id}/status",
+    "source_path": "/v1/kb/{id}/status"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(pathParamSuffix(\"/v1/kb\", \"/status\")))))",
+    "line": 297,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/kb/{id}/status",
+    "source_path": "/v1/kb/{id}/status"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(http.HandlerFunc(handleKBVisibility))))",
+    "line": 293,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/kb/{id}/visibility",
+    "source_path": "/v1/kb/{id}/visibility"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(kbRateMW(kbP(func(r *http.Request) string {",
+    "line": 306,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/knowledge/{id}/stats",
+    "source_path": "/v1/knowledge/{id}/stats"
+  },
+  {
+    "file": "internal/api/market_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Catalog))))",
+    "line": 32,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/market/catalog",
+    "source_path": "/v1/market/catalog"
+  },
+  {
+    "file": "internal/api/market_install.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 207,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/market/install",
+    "source_path": "/v1/market/install"
+  },
+  {
+    "file": "internal/api/market_install.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Install))))",
+    "line": 205,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/market/install",
+    "source_path": "/v1/market/install"
+  },
+  {
+    "file": "internal/api/market_install.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Uninstall))))",
+    "line": 206,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/market/install/{source}/{kind}/{id}",
+    "source_path": "/v1/market/install/{source}/{kind}/{id}"
+  },
+  {
+    "file": "internal/api/market_install.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Disable))))",
+    "line": 209,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/market/install/{source}/{kind}/{id}/disable",
+    "source_path": "/v1/market/install/{source}/{kind}/{id}/disable"
+  },
+  {
+    "file": "internal/api/market_install.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Enable))))",
+    "line": 208,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/market/install/{source}/{kind}/{id}/enable",
+    "source_path": "/v1/market/install/{source}/{kind}/{id}/enable"
+  },
+  {
+    "file": "internal/api/market_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Item))))",
+    "line": 33,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/market/items/{source}/{id}",
+    "source_path": "/v1/market/items/{source}/{id}"
+  },
+  {
+    "file": "internal/api/market_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.sources.List))))",
+    "line": 39,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/market/sources",
+    "source_path": "/v1/market/sources"
+  },
+  {
+    "file": "internal/api/market_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.sources.Create))))",
+    "line": 40,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/market/sources",
+    "source_path": "/v1/market/sources"
+  },
+  {
+    "file": "internal/api/market_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.sources.Delete))))",
+    "line": 41,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/market/sources/{id}",
+    "source_path": "/v1/market/sources/{id}"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.List))))",
+    "line": 19,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/media",
+    "source_path": "/v1/media"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Create))))",
+    "line": 20,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media",
+    "source_path": "/v1/media"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.BatchDelete))))",
+    "line": 26,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/batch-delete",
+    "source_path": "/v1/media/batch-delete"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.CompleteUpload))))",
+    "line": 25,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/complete",
+    "source_path": "/v1/media/complete"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Copy))))",
+    "line": 27,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/copy",
+    "source_path": "/v1/media/copy"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.ListFolders))))",
+    "line": 22,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/media/folders",
+    "source_path": "/v1/media/folders"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.CreateFolder))))",
+    "line": 21,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/folders",
+    "source_path": "/v1/media/folders"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.PresignUpload))))",
+    "line": 24,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/presign",
+    "source_path": "/v1/media/presign"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Upload))))",
+    "line": 23,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/upload",
+    "source_path": "/v1/media/upload"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Delete))))",
+    "line": 31,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/media/{id}",
+    "source_path": "/v1/media/{id}"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Update))))",
+    "line": 28,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/media/{id}",
+    "source_path": "/v1/media/{id}"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Download))))",
+    "line": 29,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/media/{id}/download",
+    "source_path": "/v1/media/{id}/download"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.Share))))",
+    "line": 30,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/{id}/share",
+    "source_path": "/v1/media/{id}/share"
+  },
+  {
+    "file": "internal/api/routes_media.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(mediaHandler.SignMedia))))",
+    "line": 38,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/media/{id}/sign",
+    "source_path": "/v1/media/{id}/sign"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/conflicts\")))))",
+    "line": 381,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/memory/conflicts",
+    "source_path": "/v1/memory/conflicts"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathParamNamed(\"/v1/memory/conflicts\", \"conflict_id\", \"\")))))",
+    "line": 383,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/memory/conflicts/{conflict_id}",
+    "source_path": "/v1/memory/conflicts/{conflict_id}"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathParamNamed(\"/v1/memory/conflicts\", \"conflict_id\", \"/resolve\")))))",
+    "line": 382,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/memory/conflicts/{conflict_id}/resolve",
+    "source_path": "/v1/memory/conflicts/{conflict_id}/resolve"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/organize\")))))",
+    "line": 378,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/memory/organize",
+    "source_path": "/v1/memory/organize"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/organize/status\")))))",
+    "line": 379,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/memory/organize/status",
+    "source_path": "/v1/memory/organize/status"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/profile\")))))",
+    "line": 369,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/memory/profile",
+    "source_path": "/v1/memory/profile"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/profile\")))))",
+    "line": 370,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/memory/profile",
+    "source_path": "/v1/memory/profile"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/profile\")))))",
+    "line": 371,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/memory/profile",
+    "source_path": "/v1/memory/profile"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/profile/clear\")))))",
+    "line": 376,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/memory/profile/clear",
+    "source_path": "/v1/memory/profile/clear"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathParam(\"/v1/memory/profile\")))))",
+    "line": 372,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/memory/profile/{id}",
+    "source_path": "/v1/memory/profile/{id}"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathParamSuffix(\"/v1/memory/profile\", \"/scope\")))))",
+    "line": 375,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/memory/profile/{id}/scope",
+    "source_path": "/v1/memory/profile/{id}/scope"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/search\")))))",
+    "line": 377,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/memory/search",
+    "source_path": "/v1/memory/search"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(memP(pathFn(\"/v1/memory/summaries\")))))",
+    "line": 380,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/memory/summaries",
+    "source_path": "/v1/memory/summaries"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminRead)(http.HandlerFunc(systemHandler.Metrics)))))",
+    "line": 44,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/metrics",
+    "source_path": "/v1/metrics"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(ListUserModels))))",
+    "line": 328,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/models",
+    "source_path": "/v1/models"
+  },
+  {
+    "file": "internal/api/notifications.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Clear))))",
+    "line": 372,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/notifications",
+    "source_path": "/v1/notifications"
+  },
+  {
+    "file": "internal/api/notifications.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 368,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/notifications",
+    "source_path": "/v1/notifications"
+  },
+  {
+    "file": "internal/api/notifications.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.MarkRead))))",
+    "line": 370,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/notifications/read",
+    "source_path": "/v1/notifications/read"
+  },
+  {
+    "file": "internal/api/notifications.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.UnreadCount))))",
+    "line": 369,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/notifications/unread",
+    "source_path": "/v1/notifications/unread"
+  },
+  {
+    "file": "internal/api/notifications.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Delete))))",
+    "line": 371,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/notifications/{id}",
+    "source_path": "/v1/notifications/{id}"
+  },
+  {
+    "file": "internal/api/onboarding_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetStatus))))",
+    "line": 66,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/onboarding",
+    "source_path": "/v1/onboarding"
+  },
+  {
+    "file": "internal/api/onboarding_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.CompleteStep))))",
+    "line": 67,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/onboarding/step",
+    "source_path": "/v1/onboarding/step"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(personaHandler.ListForUser))))",
+    "line": 36,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/personas",
+    "source_path": "/v1/personas"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.List))))",
+    "line": 14,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/plugins",
+    "source_path": "/v1/plugins"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.GetAuthorization))))",
+    "line": 18,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/plugins/authorization",
+    "source_path": "/v1/plugins/authorization"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.SetAuthorization))))",
+    "line": 19,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/plugins/authorization",
+    "source_path": "/v1/plugins/authorization"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.Builtin))))",
+    "line": 16,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/plugins/builtin",
+    "source_path": "/v1/plugins/builtin"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "rlMW(http.HandlerFunc(pluginHandler.OAuthCallback)))",
+    "line": 34,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/plugins/oauth/callback",
+    "source_path": "/v1/plugins/oauth/callback"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.Uninstall))))",
+    "line": 24,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/plugins/{name}",
+    "source_path": "/v1/plugins/{name}"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.Update))))",
+    "line": 22,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/plugins/{name}",
+    "source_path": "/v1/plugins/{name}"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.Approve))))",
+    "line": 20,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/plugins/{name}/approve",
+    "source_path": "/v1/plugins/{name}/approve"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.Install))))",
+    "line": 21,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/plugins/{name}/install",
+    "source_path": "/v1/plugins/{name}/install"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.RevokeOAuth))))",
+    "line": 30,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/plugins/{name}/oauth",
+    "source_path": "/v1/plugins/{name}/oauth"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.BeginOAuth))))",
+    "line": 28,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/plugins/{name}/oauth/begin",
+    "source_path": "/v1/plugins/{name}/oauth/begin"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.OAuthStatus))))",
+    "line": 29,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/plugins/{name}/oauth/status",
+    "source_path": "/v1/plugins/{name}/oauth/status"
+  },
+  {
+    "file": "internal/api/routes_plugin.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(pluginHandler.Test))))",
+    "line": 23,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/plugins/{name}/test",
+    "source_path": "/v1/plugins/{name}/test"
+  },
+  {
+    "file": "internal/api/routes_proxy.go",
+    "handler": "authMW(rlMW(userConcurrencyMW(userSem, chatP(pathFn(\"/v1/chat/submit\"))))))",
+    "line": 351,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/quick-execute",
+    "source_path": "/v1/quick-execute"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(searchHandler.Search))))",
+    "line": 27,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/search",
+    "source_path": "/v1/search"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjects))))",
+    "line": 73,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects",
+    "source_path": "/v1/session-map/projects"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.CreateProject))))",
+    "line": 74,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects",
+    "source_path": "/v1/session-map/projects"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.DeleteWorkspace))))",
+    "line": 82,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}",
+    "source_path": "/v1/session-map/projects/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.PatchProject))))",
+    "line": 75,
+    "method": "PATCH",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}",
+    "source_path": "/v1/session-map/projects/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectChanges))))",
+    "line": 101,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/changes",
+    "source_path": "/v1/session-map/projects/{id}/changes"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.CheckpointHealthHandler))))",
+    "line": 127,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/checkpoint-health",
+    "source_path": "/v1/session-map/projects/{id}/checkpoint-health"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.CheckpointSettingsHandler))))",
+    "line": 130,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/checkpoint-settings",
+    "source_path": "/v1/session-map/projects/{id}/checkpoint-settings"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.CheckpointSettingsPutHandler))))",
+    "line": 131,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/checkpoint-settings",
+    "source_path": "/v1/session-map/projects/{id}/checkpoint-settings"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectCheckpoints))))",
+    "line": 122,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/checkpoints",
+    "source_path": "/v1/session-map/projects/{id}/checkpoints"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ShowProjectCommit))))",
+    "line": 119,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/commit",
+    "source_path": "/v1/session-map/projects/{id}/commit"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.GetDeviceWriteLease))))",
+    "line": 77,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/device-write",
+    "source_path": "/v1/session-map/projects/{id}/device-write"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.SetDeviceWriteLease))))",
+    "line": 78,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/device-write",
+    "source_path": "/v1/session-map/projects/{id}/device-write"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectDiff))))",
+    "line": 116,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/diff",
+    "source_path": "/v1/session-map/projects/{id}/diff"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ReadProjectFile))))",
+    "line": 95,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/file",
+    "source_path": "/v1/session-map/projects/{id}/file"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.RawProjectFile))))",
+    "line": 98,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/file/raw",
+    "source_path": "/v1/session-map/projects/{id}/file/raw"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectFiles))))",
+    "line": 91,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/files",
+    "source_path": "/v1/session-map/projects/{id}/files"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.SearchProjectFiles))))",
+    "line": 94,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/files/search",
+    "source_path": "/v1/session-map/projects/{id}/files/search"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.SearchProjectContent))))",
+    "line": 97,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/files/search-content",
+    "source_path": "/v1/session-map/projects/{id}/files/search-content"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectLog))))",
+    "line": 118,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git-log",
+    "source_path": "/v1/session-map/projects/{id}/git-log"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.BranchProjectGit))))",
+    "line": 114,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/branch",
+    "source_path": "/v1/session-map/projects/{id}/git/branch"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectGitBranches))))",
+    "line": 113,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/branches",
+    "source_path": "/v1/session-map/projects/{id}/git/branches"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.CommitProjectGit))))",
+    "line": 107,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/commit",
+    "source_path": "/v1/session-map/projects/{id}/git/commit"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.GenerateCommitMessage))))",
+    "line": 109,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/commit-message",
+    "source_path": "/v1/session-map/projects/{id}/git/commit-message"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.DiscardProjectGit))))",
+    "line": 111,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/discard",
+    "source_path": "/v1/session-map/projects/{id}/git/discard"
+  },
+  {
+    "file": "internal/api/project_pr.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetPullRequest))))",
+    "line": 57,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/pr",
+    "source_path": "/v1/session-map/projects/{id}/git/pr"
+  },
+  {
+    "file": "internal/api/project_pr.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.CreatePullRequest))))",
+    "line": 59,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/pr",
+    "source_path": "/v1/session-map/projects/{id}/git/pr"
+  },
+  {
+    "file": "internal/api/project_pr.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.RefreshPullRequest))))",
+    "line": 61,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/pr/status",
+    "source_path": "/v1/session-map/projects/{id}/git/pr/status"
+  },
+  {
+    "file": "internal/api/project_git_push.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Push))))",
+    "line": 70,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/push",
+    "source_path": "/v1/session-map/projects/{id}/git/push"
+  },
+  {
+    "file": "internal/api/project_git_push.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ListRemotes))))",
+    "line": 68,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/remotes",
+    "source_path": "/v1/session-map/projects/{id}/git/remotes"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.StageProjectGit))))",
+    "line": 104,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/stage",
+    "source_path": "/v1/session-map/projects/{id}/git/stage"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.UnstageProjectGit))))",
+    "line": 105,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/git/unstage",
+    "source_path": "/v1/session-map/projects/{id}/git/unstage"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetProject))))",
+    "line": 372,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/isolation",
+    "source_path": "/v1/session-map/projects/{id}/isolation"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.PutProject))))",
+    "line": 373,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/isolation",
+    "source_path": "/v1/session-map/projects/{id}/isolation"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListProjectSessions))))",
+    "line": 83,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/sessions",
+    "source_path": "/v1/session-map/projects/{id}/sessions"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.UnbindProjectSession))))",
+    "line": 85,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/sessions/{sid}",
+    "source_path": "/v1/session-map/projects/{id}/sessions/{sid}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.BindProjectSession))))",
+    "line": 84,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/sessions/{sid}",
+    "source_path": "/v1/session-map/projects/{id}/sessions/{sid}"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowStatus))))",
+    "line": 377,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow",
+    "source_path": "/v1/session-map/projects/{id}/shadow"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowApply))))",
+    "line": 379,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/apply",
+    "source_path": "/v1/session-map/projects/{id}/shadow/apply"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowDiff))))",
+    "line": 378,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/diff",
+    "source_path": "/v1/session-map/projects/{id}/shadow/diff"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowDiscard))))",
+    "line": 382,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/discard",
+    "source_path": "/v1/session-map/projects/{id}/shadow/discard"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowMaterialize))))",
+    "line": 388,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/materialize",
+    "source_path": "/v1/session-map/projects/{id}/shadow/materialize"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowMigrate))))",
+    "line": 385,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/migrate",
+    "source_path": "/v1/session-map/projects/{id}/shadow/migrate"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowMigrateAbort))))",
+    "line": 386,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/migrate/abort",
+    "source_path": "/v1/session-map/projects/{id}/shadow/migrate/abort"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowRebuild))))",
+    "line": 383,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/rebuild",
+    "source_path": "/v1/session-map/projects/{id}/shadow/rebuild"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ShadowSync))))",
+    "line": 381,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/shadow/sync",
+    "source_path": "/v1/session-map/projects/{id}/shadow/sync"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ProjectTimelineHandler))))",
+    "line": 126,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/timeline",
+    "source_path": "/v1/session-map/projects/{id}/timeline"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.GetProjectVCS))))",
+    "line": 134,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/vcs",
+    "source_path": "/v1/session-map/projects/{id}/vcs"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.InitProjectVCS))))",
+    "line": 135,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/projects/{id}/vcs/init",
+    "source_path": "/v1/session-map/projects/{id}/vcs/init"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.SessionProject))))",
+    "line": 139,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/sessions/{sid}/project",
+    "source_path": "/v1/session-map/sessions/{sid}/project"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListUnassignedSessions))))",
+    "line": 137,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/unassigned-sessions",
+    "source_path": "/v1/session-map/unassigned-sessions"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ListWorkspaces))))",
+    "line": 65,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/workspaces",
+    "source_path": "/v1/session-map/workspaces"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.CreateWorkspace))))",
+    "line": 66,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/workspaces",
+    "source_path": "/v1/session-map/workspaces"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.DeleteWorkspace))))",
+    "line": 69,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/session-map/workspaces/{id}",
+    "source_path": "/v1/session-map/workspaces/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.GetWorkspace))))",
+    "line": 67,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/session-map/workspaces/{id}",
+    "source_path": "/v1/session-map/workspaces/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.SaveWorkspace))))",
+    "line": 68,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/session-map/workspaces/{id}",
+    "source_path": "/v1/session-map/workspaces/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(smHandler.ForkNode))))",
+    "line": 70,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/session-map/workspaces/{id}/fork-node",
+    "source_path": "/v1/session-map/workspaces/{id}/fork-node"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetSession))))",
+    "line": 374,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/sessions/{id}/isolation",
+    "source_path": "/v1/sessions/{id}/isolation"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.PutSession))))",
+    "line": 375,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/sessions/{id}/isolation",
+    "source_path": "/v1/sessions/{id}/isolation"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.GetMetrics))))",
+    "line": 451,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/sessions/{session_id}/metrics",
+    "source_path": "/v1/sessions/{session_id}/metrics"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.GetRuntime))))",
+    "line": 449,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/sessions/{session_id}/runtime",
+    "source_path": "/v1/sessions/{session_id}/runtime"
+  },
+  {
+    "file": "internal/api/gateway_router.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.PutRuntime))))",
+    "line": 450,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/sessions/{session_id}/runtime",
+    "source_path": "/v1/sessions/{session_id}/runtime"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.DispatchSubagent))))",
+    "line": 85,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/sessions/{session_id}/subagents",
+    "source_path": "/v1/sessions/{session_id}/subagents"
+  },
+  {
+    "file": "internal/api/routes_public.go",
+    "handler": "rlMW(http.HandlerFunc(shareHandler.PublicGet)))",
+    "line": 32,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/share/{id}",
+    "source_path": "/v1/share/{id}"
+  },
+  {
+    "file": "internal/api/routes_conversation.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(shareHandler.List))))",
+    "line": 141,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/shares",
+    "source_path": "/v1/shares"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.proxy))))",
+    "line": 30,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/skills",
+    "source_path": "/v1/skills"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.proxy))))",
+    "line": 31,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/skills/",
+    "source_path": "/v1/skills/"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.proxy))))",
+    "line": 35,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/skills/discover",
+    "source_path": "/v1/skills/discover"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(h.proxy)))))",
+    "line": 33,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/skills/generate",
+    "source_path": "/v1/skills/generate"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(h.proxy)))))",
+    "line": 32,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/skills/install",
+    "source_path": "/v1/skills/install"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.proxyDelete))))",
+    "line": 34,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/skills/{name}",
+    "source_path": "/v1/skills/{name}"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(h.proxy)))))",
+    "line": 37,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/skills/{name}",
+    "source_path": "/v1/skills/{name}"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(h.patchMeta)))))",
+    "line": 47,
+    "method": "PATCH",
+    "mount": "",
+    "path": "/v1/skills/{name}/meta",
+    "source_path": "/v1/skills/{name}/meta"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.register))))",
+    "line": 41,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/skills/{name}/register",
+    "source_path": "/v1/skills/{name}/register"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(h.proxy)))))",
+    "line": 38,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/skills/{name}/run",
+    "source_path": "/v1/skills/{name}/run"
+  },
+  {
+    "file": "internal/api/skill_handler.go",
+    "handler": "authMW(rlMW(sanitizeMW(http.HandlerFunc(h.upgrade)))))",
+    "line": 45,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/skills/{name}/upgrade",
+    "source_path": "/v1/skills/{name}/upgrade"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.ListRuns))))",
+    "line": 71,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/subagent/runs",
+    "source_path": "/v1/subagent/runs"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetRun))))",
+    "line": 72,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/subagent/runs/{run_id}",
+    "source_path": "/v1/subagent/runs/{run_id}"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.CancelRun))))",
+    "line": 76,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/subagent/runs/{run_id}/cancel",
+    "source_path": "/v1/subagent/runs/{run_id}/cancel"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetRunEvents))))",
+    "line": 73,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/subagent/runs/{run_id}/events",
+    "source_path": "/v1/subagent/runs/{run_id}/events"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.RerunRun))))",
+    "line": 80,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/subagent/runs/{run_id}/rerun",
+    "source_path": "/v1/subagent/runs/{run_id}/rerun"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.SteerRun))))",
+    "line": 83,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/subagent/runs/{run_id}/steer",
+    "source_path": "/v1/subagent/runs/{run_id}/steer"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.CancelSessionRuns))))",
+    "line": 77,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/subagent/sessions/{session_id}/cancel",
+    "source_path": "/v1/subagent/sessions/{session_id}/cancel"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 544,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/superagent/interrupt",
+    "source_path": "/v1/superagent/interrupt"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 535,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/superagent/presence",
+    "source_path": "/v1/superagent/presence"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 538,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/superagent/segment/{session_id}",
+    "source_path": "/v1/superagent/segment/{session_id}"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetSettings))))",
+    "line": 529,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/superagent/settings",
+    "source_path": "/v1/superagent/settings"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.PutSettings))))",
+    "line": 530,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/superagent/settings",
+    "source_path": "/v1/superagent/settings"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {",
+    "line": 532,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/superagent/status",
+    "source_path": "/v1/superagent/status"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 525,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/superagent/takeovers",
+    "source_path": "/v1/superagent/takeovers"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Create))))",
+    "line": 526,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/superagent/takeovers",
+    "source_path": "/v1/superagent/takeovers"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Delete))))",
+    "line": 528,
+    "method": "DELETE",
+    "mount": "",
+    "path": "/v1/superagent/takeovers/{id}",
+    "source_path": "/v1/superagent/takeovers/{id}"
+  },
+  {
+    "file": "internal/api/routes_superagent.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Update))))",
+    "line": 527,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/superagent/takeovers/{id}",
+    "source_path": "/v1/superagent/takeovers/{id}"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(systemHandler.BrowserStatus))))",
+    "line": 39,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/browser-status",
+    "source_path": "/v1/system/browser-status"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(systemHandler.ComponentsHealth))))",
+    "line": 37,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/components",
+    "source_path": "/v1/system/components"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminRead)(http.HandlerFunc(systemHandler.HealthScores)))))",
+    "line": 34,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/health",
+    "source_path": "/v1/system/health"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Pulse))))",
+    "line": 370,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/pulse",
+    "source_path": "/v1/system/pulse"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminRead)(http.HandlerFunc(systemHandler.Spans)))))",
+    "line": 42,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/spans",
+    "source_path": "/v1/system/spans"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminRead)(http.HandlerFunc(systemHandler.Traces)))))",
+    "line": 43,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/traces",
+    "source_path": "/v1/system/traces"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminRead)(http.HandlerFunc(h.GetGlobal)))))",
+    "line": 365,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/workspace-isolation",
+    "source_path": "/v1/system/workspace-isolation"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminWrite)(http.HandlerFunc(h.PutGlobal)))))",
+    "line": 366,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/system/workspace-isolation",
+    "source_path": "/v1/system/workspace-isolation"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminWrite)(http.HandlerFunc(h.ShadowConfigCheck)))))",
+    "line": 390,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/system/workspace-isolation/shadow-config",
+    "source_path": "/v1/system/workspace-isolation/shadow-config"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminRead)(http.HandlerFunc(h.ShadowList)))))",
+    "line": 393,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/system/workspace-isolation/shadows",
+    "source_path": "/v1/system/workspace-isolation/shadows"
+  },
+  {
+    "file": "internal/api/isolation_settings.go",
+    "handler": "authMW(rlMW(RequirePermission(auth.PermAdminWrite)(http.HandlerFunc(h.ShadowSweep)))))",
+    "line": 394,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/system/workspace-isolation/shadows/sweep",
+    "source_path": "/v1/system/workspace-isolation/shadows/sweep"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(toolHandler.ListTools))))",
+    "line": 27,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/tools",
+    "source_path": "/v1/tools"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(traceHandler.ListTraces))))",
+    "line": 52,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/traces",
+    "source_path": "/v1/traces"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(traceHandler.GetTrace))))",
+    "line": 53,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/traces/{trace_id}",
+    "source_path": "/v1/traces/{trace_id}"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(traceHandler.GetTraceGraph))))",
+    "line": 55,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/traces/{trace_id}/graph",
+    "source_path": "/v1/traces/{trace_id}/graph"
+  },
+  {
+    "file": "internal/api/uploads.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Init))))",
+    "line": 690,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/uploads",
+    "source_path": "/v1/uploads"
+  },
+  {
+    "file": "internal/api/uploads.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.GetProgress))))",
+    "line": 693,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/uploads/{id}",
+    "source_path": "/v1/uploads/{id}"
+  },
+  {
+    "file": "internal/api/uploads.go",
+    "handler": "authMW(http.HandlerFunc(h.PutChunk)))",
+    "line": 692,
+    "method": "PUT",
+    "mount": "",
+    "path": "/v1/uploads/{id}/chunks/{index}",
+    "source_path": "/v1/uploads/{id}/chunks/{index}"
+  },
+  {
+    "file": "internal/api/uploads.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.Complete))))",
+    "line": 694,
+    "method": "POST",
+    "mount": "",
+    "path": "/v1/uploads/{id}/complete",
+    "source_path": "/v1/uploads/{id}/complete"
+  },
+  {
+    "file": "internal/api/routes_system.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(GetUsageBudget))))",
+    "line": 41,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/usage/budget",
+    "source_path": "/v1/usage/budget"
+  },
+  {
+    "file": "internal/api/zcode_plugins_handler.go",
+    "handler": "authMW(rlMW(http.HandlerFunc(h.List))))",
+    "line": 25,
+    "method": "GET",
+    "mount": "",
+    "path": "/v1/zcode-plugins",
+    "source_path": "/v1/zcode-plugins"
+  },
+  {
+    "file": "internal/api/routes_agent.go",
+    "handler": "DeviceFSHandler(deviceHubSingleton, deviceTicketSingleton))",
+    "line": 302,
+    "method": "GET",
+    "mount": "",
+    "path": "/ws/device-fs",
+    "source_path": "/ws/device-fs"
+  }
+]
