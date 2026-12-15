@@ -296,5 +296,5 @@ nsis:
 # CI 仍用 --publish never 构建，由 release job 统一上传资产。
 publish:
   provider: github
-  owner: JulyZ0
-  repo: chiron-desktop
+  owner: Athenavi
+  repo: chiron

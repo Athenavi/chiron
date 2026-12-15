@@ -24,7 +24,7 @@ function manifest(over = {}) {
   return {
     version: '1.2.3',
     file: {
-      url: 'https://github.com/JulyZ0/chiron-desktop/releases/download/v1.2.3/Chiron-1.2.3-x64.exe',
+        url: 'https://github.com/Athenavi/chiron/releases/download/v1.2.3/Chiron-1.2.3-x64.exe',
       size: 1024,
       sha512: SHA,
       ...(over.file || {}),

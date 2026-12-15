@@ -30,7 +30,7 @@ test('默认根是可识别的固定名，不跟 package.json 的 name 走', () 
     shared.USER_DATA_DIR_NAME,
     'userData 根必须用 shared 里那个固定名',
   )
-  assert.equal(shared.USER_DATA_DIR_NAME, 'gh_JulyZ0_chiron')
+    assert.equal(shared.USER_DATA_DIR_NAME, 'gh_Athenavi_chiron')
   // 名字里不该出现 Electron 默认的那个包名：那正是本次要摆脱的东西
   assert.ok(!resolved.includes('frontend-vue'), `不该再落到 frontend-vue 目录：${resolved}`)
 })
@@ -84,7 +84,7 @@ test('拿不到 appData 时返回空串，让调用方保持 Electron 默认值'
 
 test('isPathInside：子路径成立，越界与兄弟目录不成立', () => {
   const base = path.join(path.sep, 'Users', 'alice', 'AppData', 'Roaming')
-  assert.equal(shared.isPathInside(base, path.join(base, 'gh_JulyZ0_chiron')), true)
+    assert.equal(shared.isPathInside(base, path.join(base, 'gh_Athenavi_chiron')), true)
   assert.equal(shared.isPathInside(base, base), true, '自身算在内部')
   assert.equal(shared.isPathInside(base, path.join(base, '..', '..', 'Public')), false)
   assert.equal(shared.isPathInside(base, path.join(path.sep, 'ProgramData', 'chiron')), false)
@@ -155,7 +155,7 @@ test('main.cjs 必须在单实例锁之前改写 userData', () => {
   // 改写必须走共享口径，别在 main.cjs 里另写一份目录名
   assert.match(source, /shared\.resolveUserDataDir\(/)
   assert.ok(
-    !/['"]gh_JulyZ0_chiron['"]/.test(source),
+      !/['"]gh_Athenavi_chiron['"]/.test(source),
     '目录名只留在 shared.cjs，main.cjs 里写死第二份就会两处漂移',
   )
 })

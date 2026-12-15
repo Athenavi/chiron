@@ -12,7 +12,7 @@
 
 本机桌面应用**已经启动**（本地模式），且 `runtime-state.json` 存在：
 
-    %APPDATA%\\gh_JulyZ0_chiron\\local\\runtime-state.json
+    %APPDATA%\\gh_Athenavi_chiron\\local\\runtime-state.json
 
 端口一律从状态文件读，不接受手填 —— 桌面栈的网关/引擎端口是**随机**的，
 写死一个默认值只会在下次启动时指向空气。
@@ -77,11 +77,11 @@ from typing import Any
 #: 是同一个数：读不懂的版本一律拒绝，绝不"猜字段"。
 STATE_SCHEMA = 1
 
-#: Electron userData 的目录名（契约 §5 默认 `gh_JulyZ0_chiron`；可被
+#: Electron userData 的目录名（契约 §5 默认 `gh_Athenavi_chiron`；可被
 #: `CHIRON_DESKTOP_USER_DATA_DIR_NAME` 覆盖，只接受单段目录名）。
 APP_DIR_NAME = (
     os.environ.get("CHIRON_DESKTOP_USER_DATA_DIR_NAME", "").strip()
-    or "gh_JulyZ0_chiron"
+    or "gh_Athenavi_chiron"
 )
 
 #: 本地模式的数据子目录（contracts.md）与状态文件名。
@@ -429,7 +429,7 @@ def judge_ready(result: HttpResult) -> Check:
             detail=_http_failure(result, "网关端口可能已过期"),
             hint=(
                 "① 桌面应用是否在运行；② runtime-state.json 是否过期（重启应用会重写）；"
-                "③ 看 %APPDATA%\\gh_JulyZ0_chiron\\logs\\main.log 与 local\\logs\\ 里的启动错误"
+                "③ 看 %APPDATA%\\gh_Athenavi_chiron\\logs\\main.log 与 local\\logs\\ 里的启动错误"
             ),
         )
     data = envelope_data(result.payload)

@@ -1,14 +1,13 @@
 # 默认所有路径都请维护者 review。
-* @JulyZ0
+* @Athenavi
 
 # 关键面：这些路径的改动建议**必须**有人看过再合。
-/SECURITY.md            @JulyZ0
-/CODE_OF_CONDUCT.md     @JulyZ0
-/.github/               @JulyZ0
-/migrations/            @JulyZ0
-/internal/api/          @JulyZ0
-/internal/auth/         @JulyZ0
-/internal/db/           @JulyZ0
-/python-engine/app/agent/  @JulyZ0
-/python-engine/app/api/    @JulyZ0
-/deploy/                @JulyZ0
+/SECURITY.md            @Athenavi
+/.github/               @Athenavi
+/migrations/            @Athenavi
+/internal/api/          @Athenavi
+/internal/auth/         @Athenavi
+/internal/db/           @Athenavi
+/python-engine/app/agent/  @Athenavi
+/python-engine/app/api/    @Athenavi
+/deploy/                @Athenavi

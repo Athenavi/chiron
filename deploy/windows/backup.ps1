@@ -3,7 +3,7 @@
   Consistent offline backup of Chiron desktop data.
 
 .DESCRIPTION
-  The data directory (%APPDATA%\gh_JulyZ0_chiron) contains embedded
+  The data directory (%APPDATA%\gh_Athenavi_chiron) contains embedded
   PostgreSQL/Redis data, config, logs and components. Copying PGDATA while the
   app is running yields a corrupt snapshot, so this script refuses by default
   when Chiron is running. Use -Force only inside a maintenance window (the DB
@@ -16,7 +16,7 @@
 [CmdletBinding()]
 param(
   [string]$BackupDir = (Join-Path $env:USERPROFILE "ChironBackups"),
-  [string]$DataDir = (Join-Path $env:APPDATA "gh_JulyZ0_chiron"),
+  [string]$DataDir = (Join-Path $env:APPDATA "gh_Athenavi_chiron"),
   [switch]$Force
 )
 

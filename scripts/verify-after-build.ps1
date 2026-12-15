@@ -9,7 +9,7 @@
     green" while nothing is checked.
 
     Preconditions: the desktop app is already running in local mode, so that
-    %APPDATA%\gh_JulyZ0_chiron\local\runtime-state.json exists. Ports are read
+    %APPDATA%\gh_Athenavi_chiron\local\runtime-state.json exists. Ports are read
     from that file (they are random per launch); never type them by hand.
 
     The script prints PASS/FAIL/SKIP per assertion plus the next place to look,

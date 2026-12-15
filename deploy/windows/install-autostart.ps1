@@ -91,6 +91,6 @@ Get-ScheduledTask -TaskName $TaskName | Get-ScheduledTaskInfo |
 
 Write-Host ""
 Write-Host "Notes:"
-Write-Host "  - Data dir: $env:APPDATA\gh_JulyZ0_chiron"
+Write-Host "  - Data dir: $env:APPDATA\gh_Athenavi_chiron"
 Write-Host "  - Backup:   .\deploy\windows\backup.ps1 -BackupDir D:\ChironBackups"
 Write-Host "  - TLS/proxy: docs\team-domain-deployment.md"
