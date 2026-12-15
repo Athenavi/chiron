@@ -2,21 +2,25 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
-vi.mock('../../api', () => ({
-  uploadFile: vi.fn(),
-  listModels: vi.fn(async () => []),
-  // 语音输入依赖的这两个函数必须显式给出：不写的话 `onMounted` 里的探测与
-  // `finishRecording` 的转写都会拿到 `undefined` 去调用。眼下 jsdom 没有
-  // `navigator.mediaDevices`，`canRecordAudio` 提前为 false 把这两条路挡住了 ——
-  // 测试靠"环境恰好缺能力"通过，正是最脆的那种绿。
-  getAudioAvailability: vi.fn(async () => ({
-    available: false,
-    reason: 'test: no microphone in jsdom',
-    model: '',
-    loaded: false,
-  })),
-  transcribeAudio: vi.fn(async () => ({ text: '', language: '', duration: 0 })),
-}))
+vi.mock('../../../api', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../api')>()
+    return {
+        ...actual,
+        uploadFile: vi.fn(),
+        listModels: vi.fn(async () => []),
+        // 语音输入依赖的这两个函数必须显式给出：不写的话 `onMounted` 里的探测与
+        // `finishRecording` 的转写都会拿到 `undefined` 去调用。眼下 jsdom 没有
+        // `navigator.mediaDevices`，`canRecordAudio` 提前为 false 把这两条路挡住了 ——
+        // 测试靠"环境恰好缺能力"通过，正是最脆的那种绿。
+        getAudioAvailability: vi.fn(async () => ({
+            available: false,
+            reason: 'test: no microphone in jsdom',
+            model: '',
+            loaded: false,
+        })),
+        transcribeAudio: vi.fn(async () => ({text: '', language: '', duration: 0})),
+    }
+})
 
 const zcodeCommandsApi = vi.hoisted(() => ({
   listZcodeCommands: vi.fn(async () => [] as unknown[]),
@@ -24,6 +28,7 @@ const zcodeCommandsApi = vi.hoisted(() => ({
 vi.mock('../../../api/zcodeCommands', () => zcodeCommandsApi)
 
 import ChatInput from '../ChatInput.vue'
+import {listModels} from '../../../api'
 import { Select } from 'ant-design-vue'
 import { EFFORT_DEFAULT } from '../effort'
 import { useAuthStore } from '../../../stores/auth'
@@ -54,6 +59,20 @@ beforeEach(() => {
 })
 
 describe('ChatInput（输入区交互）', () => {
+    it('列表到达时自动填充首个模型，但不向父组件上报 model-change（避免覆盖会话已保存模型）', async () => {
+        vi.mocked(listModels).mockResolvedValueOnce([
+            {
+                provider: 'opencode-go',
+                name: 'deepseek-v4.1-flash',
+                display_name: 'deepseek-v4.1-flash',
+                context_window: 1000000
+            },
+        ] as any)
+        const wrapper = mountInput({model: ''})
+        await flushPromises()
+        expect(wrapper.emitted('model-change')).toBeUndefined()
+    })
+
   it('↑ 召回最近发送的内容，↓ 越过最近一条后回到自己的草稿', async () => {
     const wrapper = mountInput()
     const ta = wrapper.find('textarea')

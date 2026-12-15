@@ -132,6 +132,7 @@ describe('BrowserViewPanel 宽度拖拽', () => {
     afterEach(() => {
         rectSpy.mockRestore()
         localStorage.clear()
+        document.body.innerHTML = ''
     })
 
     async function firePointer(el: Element, type: string, clientX: number) {
@@ -144,7 +145,10 @@ describe('BrowserViewPanel 宽度拖拽', () => {
 
     it('默认有宽度，拖动手柄可调整并持久化，双击恢复默认', async () => {
         installBridge()
-        const wrapper = mount(BrowserViewPanel, {props: {visible: false, handleSide: 'right'}})
+        const wrapper = mount(BrowserViewPanel, {
+            attachTo: document.body,
+            props: {visible: false, handleSide: 'right'},
+        })
         await flushPromises()
         const pane = wrapper.get('.bvp').element as HTMLElement
         expect(pane.style.width).toBe('420px')
@@ -164,7 +168,10 @@ describe('BrowserViewPanel 宽度拖拽', () => {
 
     it('左侧手柄方向相反', async () => {
         installBridge()
-        const wrapper = mount(BrowserViewPanel, {props: {visible: false, handleSide: 'left'}})
+        const wrapper = mount(BrowserViewPanel, {
+            attachTo: document.body,
+            props: {visible: false, handleSide: 'left'},
+        })
         await flushPromises()
         const handle = wrapper.get('.bvp-resize').element
         await firePointer(handle, 'pointerdown', 500)
@@ -176,8 +183,38 @@ describe('BrowserViewPanel 宽度拖拽', () => {
     it('有本地记忆时渲染即恢复宽度', async () => {
         installBridge()
         localStorage.setItem(WIDTH_KEY, '520')
-        const wrapper = mount(BrowserViewPanel, {props: {visible: false}})
+        const wrapper = mount(BrowserViewPanel, {
+            attachTo: document.body,
+            props: {visible: false},
+        })
         await flushPromises()
         expect((wrapper.get('.bvp').element as HTMLElement).style.width).toBe('520px')
+    })
+
+    it('拖拽期间隐藏原生视图，松手后恢复可见并同步新矩形', async () => {
+        const {bridge} = installBridge()
+        const wrapper = mount(BrowserViewPanel, {
+            attachTo: document.body,
+            props: {visible: true, handleSide: 'right'},
+        })
+        await flushPromises()
+        bridge.setVisible.mockClear()
+        bridge.setBounds.mockClear()
+        const pane = wrapper.get('.bvp').element as HTMLElement
+        const handle = wrapper.get('.bvp-resize').element
+
+        await firePointer(handle, 'pointerdown', 500)
+        expect(bridge.setVisible).toHaveBeenCalledWith(false)
+
+        await firePointer(handle, 'pointermove', 560)
+        expect(pane.style.width).toBe(`${BASE_WIDTH + 60}px`)
+        await firePointer(handle, 'pointerup', 560)
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        await flushPromises()
+        expect(bridge.setVisible).toHaveBeenLastCalledWith(true)
+        expect(bridge.setBounds).toHaveBeenCalled()
+
+        wrapper.unmount()
     })
 })

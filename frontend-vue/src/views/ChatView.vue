@@ -1597,29 +1597,95 @@ function flushPendingInboxWake() {
 function clearPendingInboxWake() {
   currentRun.value.pendingInboxWake = false
 }
+
+// 用户的对话偏好（模式 / 思考档位 / 输出风格 / 语言 / 思考语言）都是**请求级**参数，
+// 不进会话 runtime；但 ChatView 会随路由切换卸载重建，只用组件内 ref 会在切去其它
+// 页面再回来时全部回落到默认值。这里存 localStorage（与 `chiron.chat.persona` 同一层级的
+// 本机偏好），读写失败一律回退默认。
+const CHAT_SETTINGS_KEY = 'chiron.chat.settings.v1'
+const CHAT_MODES = ['normal', 'code'] as const
+const CHAT_OUTPUT_STYLES = ['default', 'concise', 'detailed', 'teaching', 'code'] as const
+const CHAT_LANGUAGES = ['auto', 'zh-CN', 'en-US', 'ar'] as const
+
+interface StoredChatSettings {
+  mode: string
+  effort: string
+  outputStyle: string
+  language: string
+  reasoningLanguage: string
+}
+
+function loadChatSettings(): StoredChatSettings {
+  const fallback: StoredChatSettings = {
+    mode: 'normal',
+    effort: '',
+    outputStyle: 'default',
+    language: 'auto',
+    reasoningLanguage: 'auto',
+  }
+  try {
+    const raw = localStorage.getItem(CHAT_SETTINGS_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<Record<keyof StoredChatSettings, unknown>>
+    const pick = (value: unknown, allowed: readonly string[], dflt: string) => {
+      const text = typeof value === 'string' ? value : ''
+      return allowed.includes(text) ? text : dflt
+    }
+    return {
+      mode: pick(parsed.mode, CHAT_MODES, fallback.mode),
+      effort: normalizeEffort(parsed.effort),
+      outputStyle: pick(parsed.outputStyle, CHAT_OUTPUT_STYLES, fallback.outputStyle),
+      language: pick(parsed.language, CHAT_LANGUAGES, fallback.language),
+      reasoningLanguage: pick(parsed.reasoningLanguage, CHAT_LANGUAGES, fallback.reasoningLanguage),
+    }
+  } catch {
+    return fallback
+  }
+}
+
+const storedChatSettings = loadChatSettings()
+
 // ── 输出控制（差距B）：输出风格 / 语言偏好 ──
 //
 // 与对话模式同一处置：**请求级实时状态**，经 llm_config 随每条消息下发（服务端不存储，
 // 避免"前端选、服务端存储、runtime"三份状态漂移）。取值集合须与
 // `python-engine/app/agent/output_controls.py` 的枚举逐字一致。
-const outputStyle = ref<string>('default')
-const language = ref<string>('auto')
+const outputStyle = ref<string>(storedChatSettings.outputStyle)
+const language = ref<string>(storedChatSettings.language)
 // D2：思考语言 —— 与回复语言分开设置（请求级实时状态，同样随 llm_config 下发）。
-const reasoningLanguage = ref<string>('auto')
+const reasoningLanguage = ref<string>(storedChatSettings.reasoningLanguage)
+
+function persistChatSettings(): void {
+  try {
+    const snapshot: StoredChatSettings = {
+      mode: mode.value === 'code' ? 'code' : 'normal',
+      effort: normalizeEffort(effort.value),
+      outputStyle: outputStyle.value,
+      language: language.value,
+      reasoningLanguage: reasoningLanguage.value,
+    }
+    localStorage.setItem(CHAT_SETTINGS_KEY, JSON.stringify(snapshot))
+  } catch {
+    /* 隐私模式 / 配额满：仅本次会话内生效 */
+  }
+}
 
 function onOutputStyleChange(v: unknown) {
   outputStyle.value = String(v) || 'default'
+  persistChatSettings()
 }
 function onLanguageChange(v: unknown) {
   language.value = String(v) || 'auto'
+  persistChatSettings()
 }
 function onReasoningLanguageChange(v: unknown) {
   reasoningLanguage.value = String(v) || 'auto'
+  persistChatSettings()
 }
 
 /** 默认模式：会话没记（或记了个不认识的值）时回落到它 —— **绝不能沿用上一个会话的模式** */
 const DEFAULT_MODE = 'normal'
-const mode = ref(DEFAULT_MODE)
+const mode = ref(storedChatSettings.mode)
 
 // ── 模型路由：会话 llm_config.model（空 = 后端默认路由） ──
 const llmModel = ref('')
@@ -1658,11 +1724,12 @@ const modeOptions = computed(() =>
  * 控件在「对话设置」弹层里（ChatInput）；档位顺序/标签与响应归一化由
  * `components/chat/effort.ts` 统一提供，避免两处各写一份后漂移。
  */
-const effort = ref('')
+const effort = ref<string>(storedChatSettings.effort)
 
 /** 思考档位切换：与模型/模式同一套持久化（走 buildLlmConfig → 会话 llm_config） */
 function onEffortChange(v: string) {
   effort.value = normalizeEffort(v)
+  persistChatSettings()
   persistRuntime({})
   notify.info(
     effort.value ? t('chat.reasoning_level_level', { level: effortLabelOf(t, effort.value) }) : t('auth.reasoning_level_reset_to_default'),
@@ -1808,6 +1875,12 @@ function actionableStreamError(raw: string): string {
   if (isProviderAuthError(raw)) {
     return `${t('chat.model_provider_authentication_failed_check_the_provider_and_api_key_in_settings')}（${raw}）`
   }
+  // OpenCode 工作区隐私开关：所选模型只有「训练请求数据」的端点可用，而控制台未开启
+  // “Allow paid endpoints that train on request data” 时上游返回 400。这不是 key 或
+  // 模型名写错，而是 provider 账号侧设置；给一句可行动的中文提示并保留原文。
+  if (/trains on request data|Allow paid endpoints that train on request data/i.test(raw)) {
+    return `${t('chat.model_provider_requires_training_data_opt_in')}（${raw}）`
+  }
   if (/Model is unavailable|\b404\b/i.test(raw)) {
     return `${t('chat.the_selected_model_is_unavailable_pick_another_model')}（${raw}）`
   }
@@ -1851,6 +1924,7 @@ function onModeChange(raw: string) {
   const m = raw === 'minimal' ? 'normal' : raw
   if (m === mode.value) return
   mode.value = m
+  persistChatSettings()
   const opt = modeOptions.value.find(o => o.value === m)
   const preset = MODE_PRESETS.value[m]
   notify.info(
@@ -2693,11 +2767,19 @@ onMounted(async () => {
   })
   // 统一任务模式不自动切换普通会话；其余保持原有行为。
   // N7：优先恢复当前项目标签上次停留的会话；它已删则退回最近会话。
+  // 恢复顺序：当前活动会话（切走其它页面时 Pinia store 仍记得的会话）→ 当前项目上次
+  // 停留的会话 → 最近会话。**必须 force 重拉**：组件随路由切换重建后 `llmModel` /
+  // 消息区都回到初始值，而 `switchSession` 对同 id 默认直接返回，会导致模型恢复被跳过、
+  // 被列表兜底成第一个模型（用户看到"切回页面后模型和设置被改了"）。
+  const existingSession = (sid: string) => !!sid && sessions.value.some(s => s.id === sid)
   const rememberedSession = projectWorkspace.active ? lastProjectSession(projectWorkspace.active) : ''
-  if (!unifiedMode.value && rememberedSession && sessions.value.some(s => s.id === rememberedSession)) {
-    await switchSession(rememberedSession)
-  } else if (!unifiedMode.value && sessions.value.length > 0) {
-    await switchSession(sessions.value[0].id)
+  const restoreSessionId =
+      (existingSession(activeSessionId.value) ? activeSessionId.value : '')
+      || (existingSession(rememberedSession) ? rememberedSession : '')
+      || sessions.value[0]?.id
+      || ''
+  if (!unifiedMode.value && restoreSessionId) {
+    await switchSession(restoreSessionId, {force: true})
   }
   // 迷你输入框提交（F10 后半）：**等会话恢复完**再发。提前发会在 activeSessionId
   // 仍为空时新建一个会话，与正在恢复的历史会话并存 —— 用户看到的是"多出一个空会话"。
@@ -5050,6 +5132,11 @@ function continueGeneration() {
   background: var(--bg-page);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
+}
+
+/* 内置浏览器面板的分栏手柄贴在面板外侧，不能被圆角面板的 overflow:hidden 裁掉 */
+.chat-layout.has-zcode-sidebar :deep(.browser-view-panel) {
+  overflow: visible;
 }
 
 @media (max-width: 1024px) {

@@ -414,6 +414,7 @@ export default {
   failed_to_create_the_conversation_please_retry: "فشل إنشاء المحادثة، حاول مرة أخرى",
   model_provider_authentication_failed_check_the_provider_and_api_key_in_settings: "فشل التحقق من مزوّد النموذج: تحقّق من مفتاح API الخاص به في الإعدادات",
   the_selected_model_is_unavailable_pick_another_model: "النموذج المحدد غير متاح: اختر نموذجاً آخر",
+    model_provider_requires_training_data_opt_in: "هذا النموذج محجوب بسبب إعداد خصوصية مساحة العمل لدى المزوّد: فعّل «Allow paid endpoints that train on request data» في وحدة تحكّم OpenCode أو اختر نموذجاً آخر",
   tour_no_model_title: "لم يتم ضبط أي نموذج بعد",
   tour_no_model_desc: "لا يمكن إرسال هذه الرسالة الآن — خطوة إعداد واحدة وستعمل المحادثة.",
   tour_pick_model_title: "اختر النموذج من هنا",

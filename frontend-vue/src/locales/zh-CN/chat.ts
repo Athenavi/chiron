@@ -414,6 +414,7 @@ export default {
   failed_to_create_the_conversation_please_retry: "会话创建失败，请重试",
   model_provider_authentication_failed_check_the_provider_and_api_key_in_settings: "模型服务商认证失败：请到设置里检查该服务商的 API Key",
   the_selected_model_is_unavailable_pick_another_model: "所选模型不可用：请换一个模型",
+    model_provider_requires_training_data_opt_in: "当前模型被服务商的工作区隐私设置拦截：请到 OpenCode 控制台开启「Allow paid endpoints that train on request data」，或换用其他模型",
   tour_no_model_title: "还没配置模型",
   tour_no_model_desc: "这条消息现在发不出去 —— 只差一步配置，配完就能正常对话。",
   tour_pick_model_title: "在这里选模型",

@@ -1,7 +1,7 @@
 {
   "name": "frontend-vue",
   "private": true,
-  "version": "0.261129.09",
+  "version": "1.261215.1",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "Chiron Desktop — AI agent workspace (Electron shell)",

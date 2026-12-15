@@ -409,6 +409,7 @@ export default {
   failed_to_create_the_conversation_please_retry: "Failed to create the conversation, please retry",
   model_provider_authentication_failed_check_the_provider_and_api_key_in_settings: "Model provider authentication failed: check that provider's API key in Settings",
   the_selected_model_is_unavailable_pick_another_model: "The selected model is unavailable: pick another model",
+    model_provider_requires_training_data_opt_in: "This model is blocked by the provider's workspace privacy setting: enable \"Allow paid endpoints that train on request data\" in the OpenCode console, or pick another model",
   tour_no_model_title: "No model configured yet",
   tour_no_model_desc: "This message can't be sent right now — one setup step and the conversation works.",
   tour_pick_model_title: "Pick a model here",

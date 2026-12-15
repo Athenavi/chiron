@@ -104,6 +104,39 @@ func keysetActiveProviders(ctx context.Context, cfg *config.Config) []llmKeysetP
 	return out
 }
 
+// ensureProviderKeysets 在 DB 仍有 key 但 Redis keyset 缺失时自愈。
+//
+// Redis 只是运行层镜像（DB 是权威）：管理端 FLUSHDB / Redis 重启（桌面态
+// `--appendonly no --save ""`）都会让 `llm:keys:*` 凭空消失，而启动回填只在网关
+// 启动时跑一次。此后 /v1/models 扫不到 provider（模型发现停摆），引擎 KeyRing 也会
+// 一直报 `configured=0`。这里只对「DB 有记录但 Redis 里没有对应 hash」的 provider
+// 重放 syncProviderKeyset；已存在的 keyset 不动，避免把引擎的冷却/LRU 瞬态字段重置。
+func ensureProviderKeysets(ctx context.Context, cfg *config.Config) {
+	if db.Redis == nil || db.Pool == nil || cfg == nil {
+		return
+	}
+	providers, err := distinctLLMKeyProviders(ctx, db.Pool)
+	if err != nil || len(providers) == 0 {
+		return
+	}
+	prefix := db.RedisKey("llm:keys:")
+	missing := make([]string, 0, len(providers))
+	for _, p := range providers {
+		if p == "" {
+			continue
+		}
+		if db.Redis.Exists(ctx, prefix+p).Val() == 0 {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if n := hydrateKeysetsForProviders(ctx, cfg, missing); n > 0 {
+		slog.Info("llm keysets rehydrated from DB", "providers", n, "missing", len(missing))
+	}
+}
+
 // decryptKeysetProviderKey 把 Redis keyset 里的 `k` 还原成明文。
 //
 // H20 起网关镜像进 Redis 的是**密文**（v1/v2 信封），与引擎 app/gateway/key_ring.py
@@ -486,6 +519,10 @@ func ListModelsForUser(cfg *config.Config, w http.ResponseWriter, r *http.Reques
 		ServiceUnavailable(w, "database not available")
 		return
 	}
+
+	// 发现模型前先确认 Redis keyset 没丢（被 FLUSHDB / Redis 重启清空时从 DB 权威层自愈），
+	// 否则 keysetActiveProviders 扫不到任何 provider，模型发现也不再运行。
+	ensureProviderKeysets(ctx, cfg)
 
 	for _, p := range keysetActiveProviders(ctx, cfg) {
 		if modelsRecentlySynced(p.Name) {

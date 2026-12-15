@@ -105,15 +105,56 @@ function clampWidth(next: number): number {
 let pressing = false
 let startX = 0
 let startWidth = 0
+// 拖拽期间原生 WebContentsView 会盖在面板上并吞掉鼠标事件（指针一进入页面区，
+// pointermove 就断了），所以按下手柄时先把它藏起来，松开/取消后再同步矩形恢复。
+let suspendView = false
+let dragHandle: HTMLElement | null = null
+let dragPointerId: number | undefined
+
+function removeDragListeners(): void {
+  window.removeEventListener('pointermove', onResizeMove)
+  window.removeEventListener('pointerup', onResizeEnd)
+  window.removeEventListener('pointercancel', onResizeEnd)
+  window.removeEventListener('keydown', onResizeEscape, true)
+  if (dragHandle && dragPointerId !== undefined) {
+    try {
+      dragHandle.releasePointerCapture?.(dragPointerId)
+    } catch {
+      // 指针已释放或元素已卸载时 release 会抛，忽略。
+    }
+    dragHandle = null
+  }
+  dragPointerId = undefined
+}
+
+function restoreViewAfterResize(): void {
+  if (!suspendView) return
+  suspendView = false
+  scheduleSync()
+}
 
 function onResizeStart(e: PointerEvent): void {
   const el = paneRef.value
-  if (!el) return
+  if (!el || (e.pointerType === 'mouse' && e.button !== 0)) return
   pressing = true
   resizing.value = false
   startX = e.clientX
   startWidth = el.getBoundingClientRect().width || DEFAULT_WIDTH
-  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  dragHandle = e.currentTarget as HTMLElement
+  dragPointerId = e.pointerId
+  try {
+    dragHandle.setPointerCapture?.(e.pointerId)
+  } catch {
+    // 指针已失效时不阻断拖拽：window 级监听仍然有效。
+  }
+  suspendView = true
+  const api = bridge()
+  if (api && props.visible && !showHint.value) {
+    void api.setVisible(false).catch(() => false)
+  }
+  window.addEventListener('pointermove', onResizeMove)
+  window.addEventListener('pointerup', onResizeEnd)
+  window.addEventListener('pointercancel', onResizeEnd)
 }
 
 function onResizeMove(e: PointerEvent): void {
@@ -129,21 +170,23 @@ function onResizeMove(e: PointerEvent): void {
   paneWidth.value = clampWidth(startWidth + signed)
 }
 
-function onResizeEnd(e: PointerEvent): void {
+function onResizeEnd(): void {
+  if (!pressing) return
   pressing = false
-  ;(e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId)
-  if (!resizing.value) return
+  removeDragListeners()
+  const moved = resizing.value
   resizing.value = false
-  window.removeEventListener('keydown', onResizeEscape, true)
-  persistWidth()
+  if (moved) persistWidth()
+  restoreViewAfterResize()
 }
 
 function onResizeEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || !resizing.value) return
-  resizing.value = false
   pressing = false
+  resizing.value = false
+  removeDragListeners()
   paneWidth.value = readStoredWidth()
-  window.removeEventListener('keydown', onResizeEscape, true)
+  restoreViewAfterResize()
 }
 
 function onResizeKey(e: KeyboardEvent): void {
@@ -327,9 +370,12 @@ const showHint = computed(() => !canEmbed.value || Boolean(props.unavailableReas
 /** 把当前矩形推给主进程。attach 只在第一次做，之后只 setBounds。 */
 async function syncBounds(): Promise<void> {
   const api = bridge()
-  if (!api || !props.visible || showHint.value) {
+  if (!api) return
+  // 拖拽期间视图被临时隐藏：等松手后由 scheduleSync 统一同步矩形并恢复可见。
+  if (suspendView) return
+  if (!props.visible || showHint.value) {
     // 不该显示时明确隐藏：原生视图不会因为 DOM 里的 div 没了就自动消失。
-    if (api) await api.setVisible(false).catch(() => false)
+    await api.setVisible(false).catch(() => false)
     return
   }
   if (!attached.value) {
@@ -406,7 +452,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onResizeEscape, true)
+  removeDragListeners()
   ro?.disconnect()
   ro = null
   unsubscribeState?.()
@@ -448,10 +494,7 @@ watch(
         tabindex="0"
         @dblclick="resetWidth"
         @keydown="onResizeKey"
-        @pointercancel="onResizeEnd"
         @pointerdown="onResizeStart"
-        @pointermove="onResizeMove"
-        @pointerup="onResizeEnd"
     />
     <header class="bvp-bar">
       <span class="bvp-dot" :class="{ live: visible && !showHint }" aria-hidden="true" />
@@ -544,6 +587,7 @@ watch(
 <style scoped>
 .bvp {
   position: relative; /* 分栏手柄的定位锚点 */
+  z-index: var(--z-content); /* 手柄伸到面板外，需压过同级的会话区 */
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -551,7 +595,8 @@ watch(
   height: 100%;
   background: var(--surface, #fff);
   border-inline-start: 1px solid var(--border, rgba(0, 0, 0, 0.08));
-  overflow: hidden;
+  /* 不能裁剪：手柄贴在面板外侧，否则伸出的可点击区会被切掉 */
+  overflow: visible;
 }
 
 .bvp.handle-left {
@@ -559,12 +604,14 @@ watch(
   border-inline-end: 1px solid var(--border, rgba(0, 0, 0, 0.08));
 }
 
-/* 分栏手柄：平时不可见，悬停/拖动/聚焦时才显形（与 WorkbenchPanel 一致） */
+/* 分栏手柄：平时不可见，悬停/拖动/聚焦时才显形（与 WorkbenchPanel 一致）。
+   整条贴在面板**外侧**：面板内的区域被原生 WebContentsView 盖着，HTML 手柄
+   在那里点不到，只有伸出面板外、落在会话区上的这部分能稳定命中。 */
 .bvp-resize {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 6px;
+  width: 8px;
   z-index: var(--z-sticky);
   cursor: col-resize;
   background: transparent;
@@ -573,11 +620,11 @@ watch(
 }
 
 .bvp-resize.handle-left {
-  left: -3px;
+  left: -8px;
 }
 
 .bvp-resize.handle-right {
-  right: -3px;
+  right: -8px;
 }
 
 .bvp-resize:hover,

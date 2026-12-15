@@ -369,3 +369,47 @@ test('宿主：导航按钮走 webContents 历史，状态变化会推送', () =
 test('isAllowedNavigationUrl：常驻视图的 about:blank 标记也要放行', () => {
   assert.equal(bv.isAllowedNavigationUrl(bv.VIEW_MARKER_URL), true)
 })
+
+test('宿主：target=_blank / window.open 的 http(s) 链接在当前视图打开', async () => {
+    const loaded = []
+    let openHandler = null
+
+    class FakeView {
+        constructor() {
+            this.webContents = {
+                id: 3,
+                on() {
+                },
+                setWindowOpenHandler: (fn) => {
+                    openHandler = fn
+                },
+                loadURL: async (url) => {
+                    loaded.push(url)
+                },
+                getURL: () => '',
+            }
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+    }
+
+    const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => null})
+    host.ensureView('main')
+    assert.equal(typeof openHandler, 'function')
+
+    assert.deepEqual(openHandler({url: 'https://example.org/path'}), {action: 'deny'})
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(loaded, ['https://example.org/path'])
+
+    assert.deepEqual(openHandler({url: 'file:///C:/secret.txt'}), {action: 'deny'})
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(loaded, ['https://example.org/path'], '非 http(s) 不应在当前视图加载')
+
+    assert.deepEqual(openHandler({url: 'about:blank'}), {action: 'deny'})
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(loaded, ['https://example.org/path'], 'about:blank 不应清空当前页面')
+})

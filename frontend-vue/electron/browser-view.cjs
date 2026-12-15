@@ -321,10 +321,31 @@ function createBrowserViewHost(electron, options = {}) {
                     console.warn('[browser-view] 拒绝导航（非 http/https）:', String(url).slice(0, 200))
                 }
             })
-            // `window.open` / target=_blank 走新窗口路径，同样拦。
-            // 一律 deny：agent 的 tab 语义由工具层 tab_* 管，弹窗会让视图失去控制。
+            // `window.open` / target=_blank 走新窗口路径：不新建窗口（那会让视图
+            // 失去控制、agent 也看不到新页面），但在**当前视图**里打开目标地址。
+            // 直接 deny 会让常见的 target=_blank 链接点了完全没反应。
             if (typeof wc.setWindowOpenHandler === 'function') {
-                wc.setWindowOpenHandler(() => ({action: 'deny'}))
+                wc.setWindowOpenHandler((details) => {
+                    const target = String((details && details.url) || '').trim()
+                    // about:blank 通常是 `window.open('', '_blank')` 要自己写内容，
+                    // 在当前视图加载反而会把用户正在看的页面清空，不处理。
+                    const isHttpTarget = isAllowedNavigationUrl(target) && !/^about:/i.test(target)
+                    if (isHttpTarget) {
+                        // 先让本次 open 请求结束，再在当前视图导航，避免被 deny 取消。
+                        Promise.resolve()
+                            .then(() => wc.loadURL(target))
+                            .catch((err) => {
+                                console.warn(
+                                    '[browser-view] 新窗口链接在当前视图打开失败:',
+                                    target.slice(0, 200),
+                                    String((err && err.message) || err).slice(0, 200),
+                                )
+                            })
+                    } else {
+                        console.warn('[browser-view] 拒绝新窗口（非 http/https）:', target.slice(0, 200))
+                    }
+                    return {action: 'deny'}
+                })
             }
 
             // 状态回传：前端地址栏/按钮不能靠轮询，否则用户看到的 URL 永远慢一拍。
