@@ -1,0 +1,427 @@
+//! 网关配置：集中存放所有可调参数、默认值、环境变量名与对外文案。
+//!
+//! 业务代码不得再散落魔法值，一律从这里读取。
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use axum::http::HeaderValue;
+
+use crate::error::ConfigError;
+
+// ---------------------------------------------------------------------------
+// 监听地址
+// ---------------------------------------------------------------------------
+
+/// 默认监听端口。
+pub const DEFAULT_BIND_PORT: u16 = 8080;
+
+/// 默认监听地址（仅本机回环，避免骨架阶段意外暴露到公网）。
+pub const DEFAULT_BIND_ADDR: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_BIND_PORT);
+
+// ---------------------------------------------------------------------------
+// 限额与超时
+// ---------------------------------------------------------------------------
+
+/// 默认请求体上限：64 KiB。
+pub const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// 默认请求超时（秒）。
+pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 15;
+
+/// 默认请求超时。
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(DEFAULT_REQUEST_TIMEOUT_SECS);
+
+/// 默认 SSE 心跳间隔（秒）。
+pub const DEFAULT_SSE_HEARTBEAT_INTERVAL_SECS: u64 = 15;
+
+/// 默认 SSE 心跳间隔。
+pub const DEFAULT_SSE_HEARTBEAT_INTERVAL: Duration =
+    Duration::from_secs(DEFAULT_SSE_HEARTBEAT_INTERVAL_SECS);
+
+/// 广播通道容量：每个 SSE 订阅者最多积压这么多未读事件。
+pub const SSE_BROADCAST_CAPACITY: usize = 256;
+
+/// SSE 心跳间隔的下限，避免 0 间隔把 runtime 打满。
+pub const SSE_HEARTBEAT_MIN_INTERVAL: Duration = Duration::from_millis(1);
+
+// ---------------------------------------------------------------------------
+// 路由路径
+// ---------------------------------------------------------------------------
+
+/// 默认健康检查路径。
+pub const DEFAULT_HEALTH_PATH: &str = "/healthz";
+
+/// 默认 SSE 事件路径。
+pub const DEFAULT_EVENTS_PATH: &str = "/v1/events";
+
+/// 默认鉴权会话路径（骨架阶段固定返回 501）。
+pub const DEFAULT_AUTH_SESSION_PATH: &str = "/v1/auth/session";
+
+/// CORS 允许来源的协议前缀。
+pub const ORIGIN_SCHEME_HTTP: &str = "http://";
+pub const ORIGIN_SCHEME_HTTPS: &str = "https://";
+
+// ---------------------------------------------------------------------------
+// 环境变量名
+// ---------------------------------------------------------------------------
+
+/// 监听地址环境变量，格式 `<ip>:<port>`。
+pub const ENV_BIND_ADDR: &str = "CHIRON_GATEWAY_BIND_ADDR";
+/// 请求体上限环境变量，单位字节，必须大于 0。
+pub const ENV_MAX_BODY_BYTES: &str = "CHIRON_GATEWAY_MAX_BODY_BYTES";
+/// 请求超时环境变量，单位秒，必须大于 0。
+pub const ENV_REQUEST_TIMEOUT_SECS: &str = "CHIRON_GATEWAY_REQUEST_TIMEOUT_SECS";
+/// SSE 心跳间隔环境变量，单位秒，必须大于 0。
+pub const ENV_SSE_HEARTBEAT_SECS: &str = "CHIRON_GATEWAY_SSE_HEARTBEAT_SECS";
+/// CORS 允许来源环境变量，逗号分隔；不设置即不启用 CORS。
+pub const ENV_CORS_ORIGINS: &str = "CHIRON_GATEWAY_CORS_ORIGINS";
+/// 健康检查路径环境变量。
+pub const ENV_HEALTH_PATH: &str = "CHIRON_GATEWAY_HEALTH_PATH";
+/// SSE 路径环境变量。
+pub const ENV_EVENTS_PATH: &str = "CHIRON_GATEWAY_EVENTS_PATH";
+/// 鉴权会话路径环境变量。
+pub const ENV_AUTH_SESSION_PATH: &str = "CHIRON_GATEWAY_AUTH_SESSION_PATH";
+
+// ---------------------------------------------------------------------------
+// 响应文案
+// ---------------------------------------------------------------------------
+
+/// 健康检查成功状态值。
+pub const HEALTH_STATUS_OK: &str = "ok";
+
+/// 404 错误码。
+pub const ERROR_CODE_NOT_FOUND: &str = "not_found";
+/// 404 文案。
+pub const ERROR_MESSAGE_NOT_FOUND: &str = "resource not found";
+
+/// 501 错误码：占位接口明确声明未实现。
+pub const ERROR_CODE_NOT_IMPLEMENTED: &str = "not_implemented";
+/// 501 文案。
+pub const ERROR_MESSAGE_NOT_IMPLEMENTED: &str = "session authentication is not implemented";
+
+/// 413 错误码。
+pub const ERROR_CODE_PAYLOAD_TOO_LARGE: &str = "payload_too_large";
+/// 413 文案。
+pub const ERROR_MESSAGE_PAYLOAD_TOO_LARGE: &str = "request body exceeds the configured limit";
+
+/// 400 错误码。
+pub const ERROR_CODE_BAD_REQUEST: &str = "bad_request";
+/// 400 文案：Content-Length 头部非法。
+pub const ERROR_MESSAGE_BAD_CONTENT_LENGTH: &str = "content-length header is invalid";
+
+// ---------------------------------------------------------------------------
+// SSE 事件定义
+// ---------------------------------------------------------------------------
+
+/// SSE 就绪事件名。
+pub const SSE_READY_EVENT: &str = "ready";
+/// SSE 就绪事件数据。
+pub const SSE_READY_DATA: &str = "gateway-ready";
+/// SSE 心跳事件名。
+pub const SSE_HEARTBEAT_EVENT: &str = "heartbeat";
+/// SSE 心跳事件数据。
+pub const SSE_HEARTBEAT_DATA: &str = "keep-alive";
+/// SSE 业务消息事件名。
+pub const SSE_MESSAGE_EVENT: &str = "message";
+
+// ---------------------------------------------------------------------------
+// 配置结构
+// ---------------------------------------------------------------------------
+
+/// 网关运行时配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// TCP 监听地址。
+    pub bind_addr: SocketAddr,
+    /// 请求体上限（字节）。
+    pub max_body_bytes: usize,
+    /// 请求超时。
+    pub request_timeout: Duration,
+    /// SSE 心跳间隔。
+    pub sse_heartbeat_interval: Duration,
+    /// CORS 允许来源；为空表示不安装 CORS 层。
+    pub cors_origins: Vec<String>,
+    /// 健康检查路径。
+    pub health_path: String,
+    /// SSE 事件路径。
+    pub events_path: String,
+    /// 鉴权会话路径（占位）。
+    pub auth_session_path: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind_addr: DEFAULT_BIND_ADDR,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            sse_heartbeat_interval: DEFAULT_SSE_HEARTBEAT_INTERVAL,
+            cors_origins: Vec::new(),
+            health_path: DEFAULT_HEALTH_PATH.to_owned(),
+            events_path: DEFAULT_EVENTS_PATH.to_owned(),
+            auth_session_path: DEFAULT_AUTH_SESSION_PATH.to_owned(),
+        }
+    }
+}
+
+impl Config {
+    /// 从进程环境变量读取配置，任何非法取值都会返回错误（严格解析）。
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// 用自定义查表函数读取配置，语义与 [`Config::from_env`] 完全一致，便于测试。
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&'static str) -> Option<String>,
+    {
+        let mut config = Self::default();
+
+        if let Some(raw) = read(&lookup, ENV_BIND_ADDR)? {
+            config.bind_addr =
+                raw.parse::<SocketAddr>()
+                    .map_err(|_| ConfigError::InvalidValue {
+                        key: ENV_BIND_ADDR,
+                        value: raw.clone(),
+                        reason: "expected <ip>:<port>",
+                    })?;
+        }
+
+        if let Some(raw) = read(&lookup, ENV_MAX_BODY_BYTES)? {
+            let value = raw
+                .parse::<usize>()
+                .map_err(|_| ConfigError::InvalidValue {
+                    key: ENV_MAX_BODY_BYTES,
+                    value: raw.clone(),
+                    reason: "expected a positive integer",
+                })?;
+            if value == 0 {
+                return Err(ConfigError::InvalidValue {
+                    key: ENV_MAX_BODY_BYTES,
+                    value: raw,
+                    reason: "must be greater than zero",
+                });
+            }
+            config.max_body_bytes = value;
+        }
+
+        if let Some(raw) = read(&lookup, ENV_REQUEST_TIMEOUT_SECS)? {
+            config.request_timeout =
+                Duration::from_secs(parse_positive_seconds(ENV_REQUEST_TIMEOUT_SECS, &raw)?);
+        }
+
+        if let Some(raw) = read(&lookup, ENV_SSE_HEARTBEAT_SECS)? {
+            config.sse_heartbeat_interval =
+                Duration::from_secs(parse_positive_seconds(ENV_SSE_HEARTBEAT_SECS, &raw)?);
+        }
+
+        if let Some(raw) = read(&lookup, ENV_CORS_ORIGINS)? {
+            config.cors_origins = parse_origins(&raw)?;
+        }
+
+        if let Some(raw) = read(&lookup, ENV_HEALTH_PATH)? {
+            config.health_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_EVENTS_PATH)? {
+            config.events_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_AUTH_SESSION_PATH)? {
+            config.auth_session_path = normalize_path(&raw);
+        }
+
+        Ok(config)
+    }
+
+    /// 心跳间隔取下限，保证不会因为 0 间隔把 runtime 打满。
+    pub fn effective_heartbeat_interval(&self) -> Duration {
+        self.sse_heartbeat_interval.max(SSE_HEARTBEAT_MIN_INTERVAL)
+    }
+}
+
+/// 读取一个环境变量：未设置返回 `Ok(None)`，空值视为错误，成功时返回 trim 后的值。
+fn read<F>(lookup: &F, key: &'static str) -> Result<Option<String>, ConfigError>
+where
+    F: Fn(&'static str) -> Option<String>,
+{
+    match lookup(key) {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Err(ConfigError::InvalidValue {
+                    key,
+                    value: raw,
+                    reason: "must not be empty",
+                })
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+    }
+}
+
+/// 解析必须大于 0 的秒数。
+fn parse_positive_seconds(key: &'static str, raw: &str) -> Result<u64, ConfigError> {
+    let value = raw.parse::<u64>().map_err(|_| ConfigError::InvalidValue {
+        key,
+        value: raw.to_owned(),
+        reason: "expected a positive integer number of seconds",
+    })?;
+    if value == 0 {
+        return Err(ConfigError::InvalidValue {
+            key,
+            value: raw.to_owned(),
+            reason: "must be greater than zero",
+        });
+    }
+    Ok(value)
+}
+
+/// 解析逗号分隔的 CORS 允许来源列表，并校验每个来源可放入 HTTP 头部。
+fn parse_origins(raw: &str) -> Result<Vec<String>, ConfigError> {
+    let mut origins = Vec::new();
+    for candidate in raw.split(',') {
+        let origin = candidate.trim();
+        if origin.is_empty() {
+            continue;
+        }
+        if !is_valid_origin(origin) {
+            return Err(ConfigError::InvalidValue {
+                key: ENV_CORS_ORIGINS,
+                value: raw.to_owned(),
+                reason: "each origin must be http(s)://host[:port] without path or whitespace",
+            });
+        }
+        origins.push(origin.to_owned());
+    }
+    Ok(origins)
+}
+
+fn is_valid_origin(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix(ORIGIN_SCHEME_HTTP)
+        .or_else(|| origin.strip_prefix(ORIGIN_SCHEME_HTTPS))
+    else {
+        return false;
+    };
+    !rest.is_empty()
+        && !rest.contains(char::is_whitespace)
+        && !rest.contains('/')
+        && HeaderValue::from_str(origin).is_ok()
+}
+
+/// 规整路由路径，保证以 `/` 开头（axum 的 route 要求）。
+pub fn normalize_path(raw: &str) -> String {
+    if raw.starts_with('/') {
+        raw.to_owned()
+    } else {
+        format!("/{raw}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn lookup_from(pairs: &[(&'static str, &str)]) -> impl Fn(&'static str) -> Option<String> {
+        let map: HashMap<&'static str, String> = pairs
+            .iter()
+            .map(|(key, value)| (*key, (*value).to_owned()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn defaults_match_documented_values() {
+        let config = Config::default();
+        assert_eq!(config.bind_addr, DEFAULT_BIND_ADDR);
+        assert_eq!(config.bind_addr.port(), DEFAULT_BIND_PORT);
+        assert_eq!(config.max_body_bytes, DEFAULT_MAX_BODY_BYTES);
+        assert_eq!(config.request_timeout, DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(
+            config.sse_heartbeat_interval,
+            DEFAULT_SSE_HEARTBEAT_INTERVAL
+        );
+        assert!(config.cors_origins.is_empty());
+        assert_eq!(config.health_path, DEFAULT_HEALTH_PATH);
+        assert_eq!(config.events_path, DEFAULT_EVENTS_PATH);
+        assert_eq!(config.auth_session_path, DEFAULT_AUTH_SESSION_PATH);
+    }
+
+    #[test]
+    fn empty_environment_keeps_defaults() {
+        let config = Config::from_lookup(|_| None).expect("defaults must parse");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn valid_environment_overrides_defaults() {
+        let config = Config::from_lookup(lookup_from(&[
+            (ENV_BIND_ADDR, "0.0.0.0:9000"),
+            (ENV_MAX_BODY_BYTES, "1024"),
+            (ENV_REQUEST_TIMEOUT_SECS, "3"),
+            (ENV_SSE_HEARTBEAT_SECS, "2"),
+            (ENV_CORS_ORIGINS, "https://a.example, https://b.example"),
+            (ENV_HEALTH_PATH, "healthz"),
+            (ENV_EVENTS_PATH, "/stream"),
+            (ENV_AUTH_SESSION_PATH, "/v1/auth"),
+        ]))
+        .expect("valid env must parse");
+
+        assert_eq!(config.bind_addr, "0.0.0.0:9000".parse().expect("addr"));
+        assert_eq!(config.max_body_bytes, 1024);
+        assert_eq!(config.request_timeout, Duration::from_secs(3));
+        assert_eq!(config.sse_heartbeat_interval, Duration::from_secs(2));
+        assert_eq!(
+            config.cors_origins,
+            vec![
+                "https://a.example".to_owned(),
+                "https://b.example".to_owned()
+            ]
+        );
+        assert_eq!(config.health_path, "/healthz");
+        assert_eq!(config.events_path, "/stream");
+        assert_eq!(config.auth_session_path, "/v1/auth");
+    }
+
+    #[test]
+    fn invalid_values_are_rejected() {
+        let cases: &[(&'static str, &str)] = &[
+            (ENV_BIND_ADDR, "not-an-address"),
+            (ENV_BIND_ADDR, "127.0.0.1"),
+            (ENV_MAX_BODY_BYTES, "0"),
+            (ENV_MAX_BODY_BYTES, "-1"),
+            (ENV_MAX_BODY_BYTES, "10MiB"),
+            (ENV_REQUEST_TIMEOUT_SECS, "0"),
+            (ENV_REQUEST_TIMEOUT_SECS, "1.5"),
+            (ENV_SSE_HEARTBEAT_SECS, "abc"),
+            (ENV_HEALTH_PATH, "   "),
+            (ENV_CORS_ORIGINS, "https://a.example,bad origin"),
+        ];
+
+        for (key, value) in cases {
+            let error = Config::from_lookup(lookup_from(&[(*key, *value)]))
+                .expect_err("invalid value must be rejected");
+            assert!(
+                matches!(error, ConfigError::InvalidValue { .. }),
+                "unexpected error for {key}={value}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn heartbeat_interval_has_a_floor() {
+        let config = Config {
+            sse_heartbeat_interval: Duration::ZERO,
+            ..Config::default()
+        };
+        assert_eq!(
+            config.effective_heartbeat_interval(),
+            SSE_HEARTBEAT_MIN_INTERVAL
+        );
+    }
+}

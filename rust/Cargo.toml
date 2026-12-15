@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/chiron-contract",
     "crates/chiron-desktop",
+    "crates/chiron-engine",
+    "crates/chiron-gateway",
     "crates/chiron-web",
 ]
 

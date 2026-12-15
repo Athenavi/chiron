@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- 与 src/config.rs 的 PAGE_TITLE 保持一致 -->
+    <title>Chiron · gpui-kit 1.0.0 (web)</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #101014;
+        color: #e6e6e6;
+        font-family: system-ui, "Segoe UI", sans-serif;
+      }
+      #chiron-root {
+        display: flex;
+        height: 100%;
+        width: 100%;
+      }
+      #chiron-canvas {
+        display: block;
+        flex: 1 1 auto;
+        width: 100%;
+        height: 100%;
+      }
+      #chiron-status {
+        position: fixed;
+        left: 12px;
+        bottom: 12px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.55);
+        font-size: 12px;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 元素 id 与 src/config.rs 的 ROOT_ELEMENT_ID / CANVAS_ELEMENT_ID /
+         STATUS_ELEMENT_ID 一一对应；构建脚本把本文件从 web/ 拷到 dist/。 -->
+    <div id="chiron-root">
+      <canvas id="chiron-canvas"></canvas>
+    </div>
+    <output id="chiron-status"></output>
+
+    <script type="module">
+      // 产物名来自 src/config.rs 的 WASM_ARTIFACT_STEM（chiron_web），
+      // 由 scripts/build-wasm.ps1 里的 $WasmArtifactStem 生成。
+      import init from "./chiron_web.js";
+
+      const LOG_PREFIX = "[chiron-web]"; // 与 src/config.rs 的 LOG_PREFIX 一致
+      const status = document.getElementById("chiron-status");
+
+      status.textContent = `${LOG_PREFIX} loading`;
+
+      try {
+        await init();
+        status.textContent = `${LOG_PREFIX} ready`;
+      } catch (err) {
+        status.textContent = `${LOG_PREFIX} failed: ${err}`;
+        console.error(LOG_PREFIX, err);
+        throw err;
+      }
+    </script>
+  </body>
+</html>

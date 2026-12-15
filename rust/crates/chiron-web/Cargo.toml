@@ -9,3 +9,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 gpui-kit = { workspace = true, default-features = false, features = ["gpui-pre", "component", "assets"] }
+
+# wasm 入口专用依赖：只在 wasm32 目标下拉取，桌面/测试构建不受影响。
+# 版本与 Cargo.lock 中已解析的 wasm-bindgen 0.2.130、console_error_panic_hook 0.1.7 对齐。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+wasm-bindgen = "0.2"
