@@ -163,6 +163,17 @@ const topbarSlots = inject<TopbarSlots | null>(TOPBAR_SLOTS, null)
 // 那条只有 36px 高，常驻项只留会话导航与两个视图开关。
 // 菜单项在渲染时求值，故与 themeStore 的初始化顺序无关。
 const toolbarMenuItems = computed(() => [
+  // 顶栏常驻只留高频视图开关；后台任务/轨迹/会话地图/会话内检索并入溢出菜单，
+  // 避免标题栏 36px 右端堆 10+ 个纯图标按钮。
+  {
+    key: 'jobs',
+    label: runningBackgroundJobs.value > 0 ? `${t('chat.jobs_title')} (${runningBackgroundJobs.value})` : t('chat.jobs_title'),
+    icon: () => h(Clock),
+  },
+  {key: 'trajectory', label: t('common.view_past_questions'), icon: () => h(History)},
+  {key: 'map', label: t('chat.open_session_map'), icon: () => h(MapIcon)},
+  {key: 'search', label: t('chat.search_in_this_session_text_and_reasoning'), icon: () => h(Search)},
+  {type: 'divider' as const},
   { key: 'export', label: t('common.export_as_markdown'), icon: () => h(ExportOutlined), disabled: !items.value.length },
   { key: 'save_kb', label: t('knowledge.save_to_knowledge_base'), icon: () => h(CloudUploadOutlined), disabled: !hasSessionContent.value },
   { key: 'save_memory', label: t('common.remember_this'), icon: () => h(DatabaseOutlined), disabled: !hasSessionContent.value },
@@ -291,7 +302,12 @@ function toggleLayout() {
 }
 
 function onToolbarMenu(info: { key: string | number }) {
-  if (info.key === 'export') exportMarkdown()
+  if (info.key === 'jobs') openPanel('jobs')
+  else if (info.key === 'trajectory') openPanel('trajectory')
+  else if (info.key === 'map') synapseMapOpen.value = true
+  else if (info.key === 'search') {
+    searchOpen.value ? closeSearch() : openSearch()
+  } else if (info.key === 'export') exportMarkdown()
   else if (info.key === 'save_kb') saveToKbOpen.value = true
   else if (info.key === 'save_memory') saveToMemoryOpen.value = true
   else if (info.key === 'save_agent') openSaveAsAgent()
@@ -2605,10 +2621,12 @@ function stopTurnTimer() {
 }
 
 // 切回一个**仍在跑**的会话时只恢复走秒，不重设起点（起点已随该会话的 runtime 保存）。
+// immediate：从别的页面切回 ChatView 时组件是新挂载的，run state 里已经存着
+// 仍在运行回合的 turnStartedAt；不立即启动时钟的话 elapsedNow 会一直停在挂载时刻。
 watch(turnStartedAt, (started) => {
   if (started > 0) runClock()
   else if (turnTimer) { clearInterval(turnTimer); turnTimer = null }
-})
+}, {immediate: true})
 
 /** 会话缓存键：按账号隔离（localStorage 是浏览器级的，不带账号维度会跨账号残留） */
 const sessionsCacheKey = computed(() => privateKey('chat_sessions', authStore.user?.id))
@@ -4218,21 +4236,6 @@ function continueGeneration() {
                 <MenuOutlined />
               </template>
             </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: panelOpen && panelView === 'jobs', 'has-running-jobs': runningBackgroundJobs > 0 }"
-              :title="runningBackgroundJobs > 0 ? `${$t('chat.jobs_title')} (${runningBackgroundJobs})` : $t('chat.jobs_title')"
-              :aria-label="runningBackgroundJobs > 0 ? `${$t('chat.jobs_title')} (${runningBackgroundJobs})` : $t('chat.jobs_title')"
-              :aria-expanded="panelOpen && panelView === 'jobs'"
-              aria-controls="chat-side-panel"
-              @click="openPanel('jobs')"
-            >
-              <template #icon>
-                <Clock />
-              </template>
-            </Button>
             <!-- 插件 UI 面板：没有「内置 + loadable + ui」的包时整颗按钮不渲染 ——
                  入口不该比它打开的内容更永久。 -->
             <Button
@@ -4251,51 +4254,6 @@ function continueGeneration() {
                 <LayoutGrid />
               </template>
             </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: panelOpen && panelView === 'trajectory' }"
-              :title="panelOpen && panelView === 'trajectory' ? $t('common.collapse_trace') : $t('common.view_past_questions')"
-              :aria-label="panelOpen && panelView === 'trajectory' ? $t('common.collapse_trace') : $t('common.view_past_questions')"
-              :aria-expanded="panelOpen && panelView === 'trajectory'"
-              aria-controls="chat-side-panel"
-              @click="openPanel('trajectory')"
-            >
-              <template #icon>
-                <History />
-              </template>
-            </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: synapseMapOpen }"
-              :title="$t('chat.open_session_map')"
-              :aria-label="$t('chat.open_session_map')"
-              @click="synapseMapOpen = true"
-            >
-              <template #icon>
-                <MapIcon />
-              </template>
-            </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: searchOpen }"
-              :title="searchOpen ? $t('common.close_search') : $t('chat.search_in_this_session_text_and_reasoning')"
-              :aria-label="searchOpen ? $t('common.close_search') : $t('chat.search_in_this_session_text_and_reasoning')"
-              @click="searchOpen ? closeSearch() : openSearch()"
-            >
-              <template #icon>
-                <Search />
-              </template>
-            </Button>
-            <!-- 用 #overlay + <Menu>，与 ChatSidePanel 里那个**确实可用**的会话菜单保持一致。
-                 此前这里用 :menu="{ items, onClick }"，表现是**点击完全不弹菜单**：
-                 Console 无报错、命中的确实是按钮本身 ⇒ 既不是遮挡也不是渲染异常。
-                 对齐到已验证可用的写法（trigger 用字符串、Button 加 @click.stop、菜单走 #overlay）。 -->
             <Dropdown
               trigger="click"
               placement="bottomRight"

@@ -23,7 +23,7 @@
  * JS 单线程 + Vue 渲染是异步的，所以模板永远看不到这个临时指向（净变化为零）；
  * 换来的是 SSE 回调里二十多处 `items.value…` 不需要改成"按 sid 查表"。
  */
-import { computed, reactive, shallowRef } from 'vue'
+import {computed, getCurrentScope, reactive, shallowRef} from 'vue'
 
 import type { SubagentEvent } from '../api/subagent'
 import type { ChatItem } from '../components/chat/chat-types'
@@ -114,13 +114,20 @@ export interface SessionRunState {
  */
 export const RUNTIME_CACHE_LIMIT = 8
 
+/**
+ * 会话运行时在**模块级**保存：ChatView 路由切走（如去工作台/设置页）会卸载组件，
+ * 若 Map 定义在 composable 里，切回来组件重建会把 items（含上下文构成事件）、
+ * contextSnapshot 与 turnStartedAt 一起清空。放在模块级后，切走再切回仍拿到同一份
+ * 响应式状态；页面整页刷新才清空（届时重新从服务端加载）。
+ */
+const sharedRuntimes = reactive(new Map<string, SessionRunState>())
+
 export function useChatRunState(getActiveSessionId: () => string) {
-  /**
-   * ⚠️ 必须是**响应式** Map：`items` / `loading` 是从这里派生的 computed，
-   * 而流式输出靠 `items.value.push(...)` 追加 —— 底层若不是响应式的，push 不会触发
-   * 任何重渲染，表现为"流式期间界面不动、消息结束后一次性跳出全部内容"。
-   */
-  const runtimes = reactive(new Map<string, SessionRunState>())
+    // 组件 setup 内使用模块级缓存（路由切走卸载再挂载仍共享同一份运行态）；
+    // 脱离组件作用域（直接单测调用）时每次给独立 Map，避免测试之间相互污染。
+    const runtimes = getCurrentScope()
+        ? sharedRuntimes
+        : reactive(new Map<string, SessionRunState>())
 
   function runOf(sid: string): SessionRunState {
     let run = runtimes.get(sid)

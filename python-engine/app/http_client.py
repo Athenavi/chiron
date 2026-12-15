@@ -42,6 +42,12 @@ def get_shared_client(
             follow_redirects=follow_redirects,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
         )
+        # 共享 client 在**构造时**就装上连接级 IP 钉住：否则任何直接调
+        # `client.get/post`（如 web search）的路径都不经过 fetch_url_safe 的加固，
+        # DNS rebinding 防护对它们静默失效。失败时 fail-closed，不返回裸 client。
+        from app.tools.ssrf import harden_async_client
+
+        harden_async_client(client)
         _clients[key] = client
     return client
 
