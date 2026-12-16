@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import importlib
 import logging
-from functools import lru_cache
+from functools import cache
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ def _language_ptr(suffix: str) -> object:
     return getattr(module, attr)()
 
 
-@lru_cache(maxsize=None)
+@cache
 def _language_for(suffix: str) -> object:
     """按扩展名缓存 ``tree_sitter.Language``（grammar 编译一次即可，Parser 每次新建）。
 

@@ -2518,6 +2518,10 @@ async function startXerj(options = {}) {
   } catch (err) {
     return { ok: false, reason: 'data-dir', message: err && err.message }
   }
+    // 端口可由调用方覆盖：单测用空闲端口隔离本机可能正在运行的 xerj 节点，
+    // 否则 9200 已被真实节点监听时，假子进程刚退出也会被误判为就绪。
+    const port =
+        Number.isInteger(options.xerjPort) && options.xerjPort > 0 ? options.xerjPort : 9200
   const args = ['--insecure', '--bind', '127.0.0.1', '--data-dir', dataDir]
   const config = resolveXerjConfig(options)
   if (config) args.push('--config', config)
@@ -2548,7 +2552,7 @@ async function startXerj(options = {}) {
   state.xerj = record
     // 进程已退出（如 data-dir 格式版本高于当前二进制支持的上限）就别空等 8 秒；
     // 失败时把 stderr 尾部写进 main.log，否则只剩一句“8s 内未监听”无法定位。
-    const up = await waitForTcp(9200, '127.0.0.1', 8000, () => record.exited)
+    const up = await waitForTcp(port, '127.0.0.1', 8000, () => record.exited)
   if (!up) {
       const tail = String(record.stderrTail || record.stdoutTail || '')
           .replace(/\s+/g, ' ')
@@ -2556,21 +2560,21 @@ async function startXerj(options = {}) {
           .slice(-600)
       const why = record.exited
           ? `进程已退出（${record.error || `code=${record.exitCode ?? '?'}`}）`
-          : '8s 内未监听 9200'
+          : `8s 内未监听 ${port}`
       const message = `Xerj 未就绪：${why}（${exe}）${tail ? `：${tail}` : ''}；编码检索会降级；插件页会显示不可用`
       log(message)
       return {
           ok: false,
           reason: 'not-listening',
-          port: 9200,
+          port,
           up: false,
           pid: child.pid,
           message,
           stderrTail: record.stderrTail,
       }
   }
-    log(`Xerj 已就绪：http://127.0.0.1:9200`)
-    return {ok: true, port: 9200, up: true, pid: child.pid}
+    log(`Xerj 已就绪：http://127.0.0.1:${port}`)
+    return {ok: true, port, up: true, pid: child.pid}
 }
 
 async function stopXerj() {

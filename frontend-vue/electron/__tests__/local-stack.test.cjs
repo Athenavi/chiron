@@ -1937,7 +1937,17 @@ test('startXerj 在进程退出时快速失败，并把 stderr 原因写进日�
     stack._setLog(msg => logs.push(msg))
     t.after(() => stack._setLog(null))
 
-    const promise = stack.startXerj({resourcesDir: resources, dataDir: path.join(tmp, 'data')})
+    const net = require('node:net')
+    const probe = net.createServer()
+    await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
+    const closedPort = probe.address().port
+    await new Promise(resolve => probe.close(resolve))
+
+    const promise = stack.startXerj({
+        resourcesDir: resources,
+        dataDir: path.join(tmp, 'data'),
+        xerjPort: closedPort,
+    })
     child.stderr.write('Error: xerj-console bootstrap: format version 4 > supported 3\n')
     child.emit('exit', 1)
     const result = await promise
