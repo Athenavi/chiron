@@ -230,3 +230,35 @@ Get-AuthenticodeSignature frontend-vue\release\Chiron-*-win-x64.exe |
 - [ ] 在一台干净的 Windows 上双击安装，**没有** SmartScreen 红屏
 - [ ] 最后才执行 `python scripts/publish_release.py <tag> --yes` 把草稿转为公开
       （该脚本刻意保持 `draft: true`，就是为了让「签名确认」这一步有地方发生）
+
+## 9 自动更新签名（Ed25519，与 Authenticode 独立）
+
+自动更新启动安装器前的门禁（H45）要求：
+
+- 客户端内嵌公钥：`frontend-vue/electron/update-pubkey.cjs`（Ed25519 SPKI DER 的 base64）；
+- Release 上安装包旁的 `<installer>.sig` 资产（安装包字节的 Ed25519 签名，base64）；
+- 客户端下载 `.sig` 到 `job.signature`，与内嵌公钥、安装包的 sha512 一起校验通过才启动安装器。
+
+生成密钥对（离线，一次）：
+
+```bash
+node scripts/generate-update-key.mjs
+```
+
+- `publicKeyBase64` 写入 `frontend-vue/electron/update-pubkey.cjs`；
+- `privateKeyBase64` 只配置成 GitHub Actions Secret `CHIRON_UPDATE_SIGNING_KEY`（不写仓库）。
+
+发布流水线：`desktop.yml` 的 `Sign update installer` 步骤在 electron-builder 出包后运行
+`node scripts/sign-update.mjs --dir frontend-vue/release`，为每个 `*-win-x64.exe` 生成
+`.exe.sig` 并随 artifact 上传；未配置 secret 时该步骤失败，拒绝产出无法自动安装的发布包。
+
+本地签名验证：
+
+```bash
+CHIRON_UPDATE_SIGNING_KEY='<base64 pkcs8>' node scripts/sign-update.mjs --dir frontend-vue/release
+node --test frontend-vue/electron/__tests__/update-signing.test.cjs
+```
+
+密钥轮换：换 `update-pubkey.cjs` 公钥 + 换 secret。旧客户端只认旧公钥，无法验证新密钥签出的包
+—— 必须先发一版带新公钥、但用旧私钥签名的版本，让用户升级后再轮换私钥；
+已经安装的旧版（没有内嵌公钥）只能手动安装一次带此功能的新版本。

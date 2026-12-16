@@ -38,6 +38,9 @@ jobs:
     env:
       WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
       WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      # 自动更新签名私钥（Ed25519 PKCS8 DER base64）：未配置时 Sign update installer 失败，
+      # 拒绝产出客户端无法验证的发布包（见 docs/release-signing.md 第 9 节）。
+      CHIRON_UPDATE_SIGNING_KEY: ${{ secrets.CHIRON_UPDATE_SIGNING_KEY }}
     strategy:
       fail-fast: false
       matrix:
@@ -301,6 +304,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # 自动更新签名资产：为最终安装包生成同名 `.sig`（Ed25519，安装包字节签名）。
+      # 与 Authenticode 代码签名是两回事：这里签的是自动更新门的发布者身份。
+      # 缺 secret 时脚本非零退出 —— 拒绝产出客户端无法验证的发布包。
+      - name: Sign update installer
+        shell: bash
+        run: node scripts/sign-update.mjs --dir frontend-vue/release
+        env:
+          CHIRON_UPDATE_SIGNING_KEY: ${{ secrets.CHIRON_UPDATE_SIGNING_KEY }}
+
       # 出包后独立验签：抓的是「构建日志说签名成功、用户装上仍红屏」——证书链不完整
       # 或时间戳缺失。没有证书时必然红，所以与 Prepare 同一个 if 守卫。
       # 为什么放在 Package 之后：必须验的是 electron-builder 实际产出的字节；
@@ -479,11 +491,12 @@ jobs:
         with:
           name: chiron-desktop-${{ matrix.platform }}
           if-no-files-found: error
-          # 只收 x64 安装包与更新清单：electron-builder 仍会在 release/ 下留 blockmap
-          # 与 builder-debug.yml，这里用精确文件名把它们挡在 artifact 之外，
-          # Release 也就不会出现一堆无关文件。
+          # 只收 x64 安装包、更新清单与自动更新签名资产：electron-builder 仍会在
+          # release/ 下留 blockmap 与 builder-debug.yml，这里用精确文件名把它们挡在
+          # artifact 之外，Release 也就不会出现一堆无关文件。
           path: |
             frontend-vue/release/*-win-x64.exe
+            frontend-vue/release/*-win-x64.exe.sig
             frontend-vue/release/latest.yml
 
   # ── 前端门禁（与 Windows 打包并行）──────────────────────────────────────

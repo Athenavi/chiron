@@ -18,6 +18,10 @@ from __future__ import annotations
 import importlib
 import logging
 from functools import cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import tree_sitter
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +113,7 @@ def _language_ptr(suffix: str) -> object:
 
 
 @cache
-def _language_for(suffix: str) -> object:
+def _language_for(suffix: str) -> tree_sitter.Language:
     """按扩展名缓存 ``tree_sitter.Language``（grammar 编译一次即可，Parser 每次新建）。
 
     此前每次 ``outline_file`` 都重新 ``Language(...)``；对单文件是额外开销，放在

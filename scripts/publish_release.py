@@ -44,6 +44,12 @@ def main() -> int:
         # 客户端在线升级读的是 releases/latest/download/latest.yml；缺了它，
         # 即使 Release 公开，升级检查仍会 404。
         print("警告：该 Release 没有 latest.yml —— 客户端在线检查仍会 404。")
+    for exe in sorted(a for a in assets if a.lower().endswith(".exe")):
+        if f"{exe}.sig" not in assets:
+            print(
+                f"警告：{exe} 缺少签名资产 {exe}.sig —— 客户端自动更新会报 "
+                "missing-signature，无法直接安装。"
+            )
     if data.get("isPrerelease"):
         # GitHub 的 /releases/latest 只认稳定版：预发布版本会让所有客户端
         # （包括还不会回退到发布列表的旧版本）读 latest.yml 时 404。

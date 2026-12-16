@@ -128,11 +128,13 @@ const {
   parseReleasesAtom,
   manifestUrlForTag,
   installerUrlForTag,
+    signatureUrlForInstaller,
 } = require('./update-check.cjs')
 const {
   validateLatestManifest,
   gateInstallerLaunch,
 } = require('./update-manifest.cjs')
+const {UPDATE_PUBKEY} = require('./update-pubkey.cjs')
 const { normalizeUnread, trayTooltip, showWindowLabel } = require('./tray-badge.cjs')
 
 /** 开发模式：`electron . --dev` 时连 Vite dev server，否则加载 dist/ */
@@ -3315,6 +3317,7 @@ function newUpdateJobFromLatest() {
     url: installerUrlForTag(UPDATE_REPO, lastUpdate.tag || '', file.url),
     asset: path.basename(file.url),
     sha512: file.sha512 || '',
+      signature: '',
     total: 0,
     downloaded: 0,
     message: '',
@@ -3331,6 +3334,45 @@ async function sha512File(file) {
   })
 }
 
+/**
+ * 取安装包的 Ed25519 签名资产（`<installer-url>.sig`，base64 文本）。
+ * 发布流水线在出包后由 scripts/sign-update.mjs 生成并随 Release 上传；
+ * 客户端在启动安装器前下载它，存进 job.signature 供 gateInstallerLaunch 验证。
+ */
+async function fetchInstallerSignature(job) {
+    const url = signatureUrlForInstaller(job.url)
+    if (!url) {
+        throw Object.assign(new Error('安装包签名地址无效，已拒绝启动'), {reason: 'signature'})
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), UPDATE_HTTP_TIMEOUT_MS)
+    try {
+        const res = await net.fetch(url, {
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {'User-Agent': `Chiron/${app.getVersion()}`},
+        })
+        if (!res.ok) {
+            throw Object.assign(
+                new Error(`安装包签名文件不可用（HTTP ${res.status}），已拒绝启动`),
+                {reason: 'signature'},
+            )
+        }
+        const text = (await res.text()).replace(/\s+/g, '')
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text) || Buffer.from(text, 'base64').length !== 64) {
+            throw Object.assign(new Error('安装包签名文件格式无效，已拒绝启动'), {reason: 'signature'})
+        }
+        return text
+    } catch (err) {
+        if (err?.name === 'AbortError') {
+            throw Object.assign(new Error('下载安装包签名超时，已拒绝启动'), {reason: 'signature'})
+        }
+        throw err
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 async function runUpdateJob() {
   const job = updateJob
   const dir = path.join(updateRootDir(), job.version)
@@ -3340,10 +3382,19 @@ async function runUpdateJob() {
 
   const openInstaller = async () => {
     // H45：执行安装器前过完整门禁（摘要 + 发布者签名）。
-    //
-    // 未配置内嵌公钥时 gate 会返回 `no-public-key` —— 这是**预期**的 fail-closed：
-    // 发布签名根尚未落地（PRD 9.4 决策 4），此时"检查更新/下载"仍可用，
-    // 但**不会**执行一个无法证明来源的二进制。
+      // 公钥内嵌在 update-pubkey.cjs（可用 CHIRON_UPDATE_PUBKEY 覆盖，仅测试/轮换用）；
+      // `.sig` 从同一 Release 下载后存进 job.signature，缺失或格式不对同样 fail-closed。
+      if (!job.signature) {
+          try {
+              job.signature = await fetchInstallerSignature(job)
+              await persistUpdateJob(true)
+          } catch (err) {
+              job.state = 'error'
+              job.message = (err && err.message) || String(err)
+              await persistUpdateJob(true)
+              return
+          }
+      }
     let bytes = null
     try {
       bytes = await fs.promises.readFile(final)
@@ -3357,7 +3408,7 @@ async function runUpdateJob() {
       buffer: bytes,
       manifest: { file: { sha512: job.sha512 } },
       installerSignature: job.signature || '',
-      publicKey: String(process.env.CHIRON_UPDATE_PUBKEY || '').trim(),
+        publicKey: String(process.env.CHIRON_UPDATE_PUBKEY || '').trim() || UPDATE_PUBKEY,
     })
     if (!gate.ok) {
       job.state = 'error'

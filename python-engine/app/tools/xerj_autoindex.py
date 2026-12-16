@@ -126,7 +126,7 @@ def _run_autoindex(root: str, key: str) -> None:
             _remember_failure(key)
             return
         prefix = _prefix_for(root)
-        cmd = [
+        cmd: list[str] = [
             exe,
             "--disable-feedback",
             "autoindex",
@@ -140,20 +140,24 @@ def _run_autoindex(root: str, key: str) -> None:
         ]
         env = os.environ.copy()
         env["XERJ_DISABLE_FEEDBACK"] = "true"
-        kwargs: dict[str, object] = {
-            "stdin": subprocess.DEVNULL,
-            "capture_output": True,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "timeout": _AUTOINDEX_TIMEOUT_SECS,
-            "env": env,
-            "check": False,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        creationflags = (
+            int(getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
+        )
         logger.info("xerj autoindex 开始：root=%s prefix=%s", root, prefix)
-        proc = subprocess.run(cmd, **kwargs)
+        # 显式关键字调用（不用 dict[str, object] 解包）：mypy 无法验证解包后的
+        # 参数类型，会报 run() 的 overload 不匹配；同时保持各参数类型可见。
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_AUTOINDEX_TIMEOUT_SECS,
+            env=env,
+            check=False,
+            creationflags=creationflags,
+        )
         if proc.returncode in _SUCCESS_CODES:
             with _lock:
                 _indexed.add(key)

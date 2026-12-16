@@ -1,0 +1,77 @@
+'use strict'
+/**
+ * 自动更新签名链路（H45 / H51）：内嵌公钥、`.sig` 地址推导、发布签名脚本与客户端接线。
+ *
+ * 现场：安装器启动门禁要求 Ed25519 公钥 + 签名，但客户端没有任何公钥来源，
+ * 发布产物里也没有 `.sig`，于是自动更新必然报 no-public-key / missing-signature。
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const {execFileSync} = require('node:child_process')
+
+const {verifySignature} = require('../update-manifest.cjs')
+const {signatureUrlForInstaller} = require('../update-check.cjs')
+const {UPDATE_PUBKEY} = require('../update-pubkey.cjs')
+
+test('内嵌公钥必须是合法的 Ed25519 SPKI（公钥非空且可解析）', () => {
+    assert.ok(UPDATE_PUBKEY && typeof UPDATE_PUBKEY === 'string')
+    const key = crypto.createPublicKey({
+        key: Buffer.from(UPDATE_PUBKEY, 'base64'),
+        format: 'der',
+        type: 'spki',
+    })
+    assert.equal(key.asymmetricKeyType, 'ed25519')
+})
+
+test('signatureUrlForInstaller 只在 GitHub HTTPS 发布地址后追加 .sig', () => {
+    const url = 'https://github.com/Athenavi/chiron/releases/download/V1.0.0/Chiron-1.0.0-win-x64.exe'
+    assert.equal(signatureUrlForInstaller(url), `${url}.sig`)
+    assert.equal(signatureUrlForInstaller('http://github.com/o/r/releases/download/v/x.exe'), '')
+    assert.equal(signatureUrlForInstaller('https://evil.example/x.exe'), '')
+    assert.equal(signatureUrlForInstaller(''), '')
+})
+
+test('sign-update.mjs：生成的 .sig 可通过 verifySignature；缺失私钥时拒绝产出', () => {
+    const {publicKey, privateKey} = crypto.generateKeyPairSync('ed25519')
+    const privateKeyBase64 = privateKey.export({format: 'der', type: 'pkcs8'}).toString('base64')
+    const publicKeyBase64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-update-sign-'))
+    const installer = path.join(tmp, 'Chiron-9.9.9-win-x64.exe')
+    const bytes = Buffer.from('fake installer bytes')
+    fs.writeFileSync(installer, bytes)
+    const script = path.resolve(__dirname, '../../..', 'scripts', 'sign-update.mjs')
+    try {
+        execFileSync(process.execPath, [script, installer], {
+            env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64},
+            stdio: 'pipe',
+        })
+        const signature = fs.readFileSync(`${installer}.sig`, 'utf8').trim()
+        assert.equal(verifySignature(bytes, signature, publicKeyBase64).ok, true)
+        assert.equal(verifySignature(Buffer.from('tampered'), signature, publicKeyBase64).ok, false)
+
+        assert.throws(() =>
+            execFileSync(process.execPath, [script, installer], {
+                env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: ''},
+                stdio: 'pipe',
+            }),
+        )
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('main.cjs：安装器启动前下载 .sig 并用内嵌公钥校验', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '..', 'main.cjs'), 'utf8')
+    assert.match(src, /require\('\.\/update-pubkey\.cjs'\)/)
+    assert.match(src, /signatureUrlForInstaller\(job\.url\)/)
+    assert.match(src, /fetchInstallerSignature\(job\)/)
+    assert.match(
+        src,
+        /publicKey:\s*String\(process\.env\.CHIRON_UPDATE_PUBKEY \|\| ''\)\.trim\(\) \|\| UPDATE_PUBKEY/,
+    )
+})

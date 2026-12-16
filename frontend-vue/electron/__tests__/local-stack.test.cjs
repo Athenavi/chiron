@@ -1927,9 +1927,18 @@ test('startXerj 在进程退出时快速失败，并把 stderr 原因写进日�
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-xerj-test-'))
     t.after(() => fs.rmSync(tmp, {recursive: true, force: true}))
     const resources = path.join(tmp, 'resources')
-    const exeDir = path.join(resources, 'xerj', 'win32-x64')
+  const platformKey =
+      process.platform === 'win32'
+          ? 'win32-x64'
+          : process.platform === 'darwin'
+              ? process.arch === 'arm64'
+                  ? 'darwin-arm64'
+                  : 'darwin-x64'
+              : 'linux-x64'
+  const exeName = process.platform === 'win32' ? 'xerj.exe' : 'xerj'
+  const exeDir = path.join(resources, 'xerj', platformKey)
     fs.mkdirSync(exeDir, {recursive: true})
-    fs.writeFileSync(path.join(exeDir, 'xerj.exe'), 'stub')
+  fs.writeFileSync(path.join(exeDir, exeName), 'stub')
 
     const child = fakeChild()
     withFakeSpawn(t, child)

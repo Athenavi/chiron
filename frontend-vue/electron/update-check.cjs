@@ -265,7 +265,24 @@ function installerUrlForTag(repo, tag, file) {
   return `https://github.com/${repo}/${dir}/${encodeURIComponent(file)}`
 }
 
+/** 安装包签名资产地址：同一 release 下 `<installer>.sig`（仅限 GitHub HTTPS 发布地址）。 */
+function signatureUrlForInstaller(installerUrl) {
+    const raw = String(installerUrl || '').trim()
+    if (!raw) return ''
+    try {
+        const url = new URL(raw)
+        if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com') return ''
+        url.pathname = `${url.pathname}.sig`
+        url.search = ''
+        url.hash = ''
+        return url.toString()
+    } catch {
+        return ''
+    }
+}
+
 module.exports = {
+    signatureUrlForInstaller,
   parseSemver,
   isPrereleaseVersion,
   comparePrereleaseIdentifier,
