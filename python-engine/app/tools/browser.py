@@ -45,6 +45,59 @@ _MAX_TEXT = 8000
 _MAX_HTML = 20000
 
 
+def _read_element_js(selector: str) -> str:
+    """在页面主世界定位元素并读取 text/html；不依赖 Playwright locator 的等待语义。
+
+    读操作不该走 Playwright 的 actionability 等待：在 Electron CDP 视图上 locator 对
+    普通 CSS（h1/p/div）会等到 15s 超时，而页面实际有元素。另外 ``*`` 必须读整个
+    body —— ``document.querySelector('*')`` 命中 html，head 很大时会把 body 截掉。
+    """
+    sel = json.dumps(str(selector or ""), ensure_ascii=False)
+    return f"""(() => {{
+  const raw = {sel};
+  const s = String(raw || '').trim();
+  const find = () => {{
+    if (!s) return null;
+    if (s === '*' || s === 'body' || s === 'html') return document.body || document.documentElement;
+    if (s.startsWith('text=')) {{
+      const needle = s.slice(5).replace(/^["']|["']$/g, '');
+      const all = Array.from(document.querySelectorAll('*'));
+      return all.find((el) => ((el.innerText || el.textContent || '').trim().includes(needle))) || null;
+    }}
+    if (s.startsWith('role=')) {{
+      const rest = s.slice(5);
+      const i = rest.indexOf('[');
+      const role = (i < 0 ? rest : rest.slice(0, i)).trim();
+      const label = i < 0 ? '' : rest.slice(i + 1).replace(/\\]$/, '').replace(/^name=["']?|["']?$/g, '');
+      const roleOf = (el) => {{
+        const explicit = el.getAttribute && el.getAttribute('role');
+        if (explicit) return explicit;
+        if (el.matches && el.matches('button,input[type=button],input[type=submit]')) return 'button';
+        if (el.matches && el.matches('a[href]')) return 'link';
+        if (el.matches && el.matches('input,textarea')) return 'textbox';
+        return '';
+      }};
+      const all = Array.from(document.querySelectorAll('*'));
+      return all.find((el) => {{
+        if (roleOf(el) !== role) return false;
+        if (!label) return true;
+        const name = (el.innerText || (el.getAttribute && el.getAttribute('aria-label')) || el.value || '').trim();
+        return name.includes(label);
+      }}) || null;
+    }}
+    try {{ return document.querySelector(s); }} catch (e) {{ return null; }}
+  }};
+  const el = find();
+  if (!el) return {{ found: false }};
+  return {{
+    found: true,
+    tag: String(el.tagName || ''),
+    text: String(el.innerText || el.textContent || ''),
+    html: String(el.innerHTML || ''),
+  }};
+}})()"""
+
+
 class BrowserUnavailableError(RuntimeError):
     """浏览器后端不可用（未安装 / 无浏览器二进制 / CDP 连不上）。"""
 
@@ -432,13 +485,70 @@ class BrowserManager:
                 return None
             await asyncio.sleep(0.1)
 
-    async def _new_tab(self, owner: str, url: str = "") -> _Tab:
-        ctx = await self._context(owner)
-        page = await ctx.new_page()
+    def _register_tab(self, owner: str, page: Any) -> _Tab:
         tab = _Tab(id=self._next_tab, page=page)
         self._next_tab += 1
-        self._tabs[owner].append(tab)
+        self._tabs.setdefault(owner, []).append(tab)
         self._active[owner] = tab.id
+        return tab
+
+    async def _wait_for_new_page(
+            self, ctx: Any, known_ids: set[int], timeout: float = 2.0
+    ) -> Any | None:
+        """等 CDP context 里出现一个新 page（Electron 新标签被 CDP 发现）。"""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            for page in list(getattr(ctx, "pages", []) or []):
+                if id(page) not in known_ids:
+                    return page
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.05)
+
+    async def _new_tab(self, owner: str, url: str = "") -> _Tab:
+        ctx = await self._context(owner)
+        if self._cdp_attached:
+            tabs = self._tabs.get(owner) or []
+            opener = tabs[-1].page if tabs else await self._adopt_view_page(ctx)
+            if opener is not None:
+                known = {id(page) for page in (getattr(ctx, "pages", []) or [])}
+                try:
+                    target_url = url or "about:blank"
+                    # Electron 不支持 CDP Target.createTarget（ctx.new_page() 会报
+                    # "Protocol error (Target.createTarget): Not supported"）。让已有
+                    # 内嵌页面 window.open 一次，由主进程的标签管理器创建新的
+                    # WebContentsView 标签，再把它认领回 Playwright 的 page 列表。
+                    script = (
+                            "(() => { window.open("
+                            + json.dumps(target_url, ensure_ascii=False)
+                            + ", '_blank'); return true; })()"
+                    )
+                    await opener.evaluate(script)
+                    page = await self._wait_for_new_page(ctx, known)
+                    if page is not None:
+                        tab = self._register_tab(owner, page)
+                        if url:
+                            await page.goto(
+                                url, wait_until="domcontentloaded", timeout=30000
+                            )
+                        return tab
+                except Exception as exc:  # noqa: BLE001 — 回退到原生新建并给出可行动错误
+                    logger.warning("CDP window.open new tab failed: %s", exc)
+            try:
+                page = await ctx.new_page()
+            except Exception as exc:  # noqa: BLE001 — Electron 不支持 Target.createTarget
+                raise BrowserUnavailableError(
+                    "cannot create a browser tab in this embedded browser: the desktop "
+                    "view refused CDP Target.createTarget, and no new view appeared via "
+                    "window.open (reopen the browser panel or restart the session)"
+                ) from exc
+            tab = self._register_tab(owner, page)
+            if url:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            return tab
+        page = await ctx.new_page()
+        tab = self._register_tab(owner, page)
         if url:
             await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         return tab
@@ -489,19 +599,37 @@ class BrowserManager:
         return {"ok": True, **await self._info(owner, tab)}
 
     async def type_text(
-        self, owner: str, selector: str, text: str, tab_id: int | None = None
+            self,
+            owner: str,
+            selector: str,
+            text: str,
+            tab_id: int | None = None,
+            *,
+            press_enter: bool = False,
     ) -> dict[str, Any]:
         tab = await self._current(owner, tab_id)
         await tab.page.locator(selector).first.fill(text, timeout=15000)
+        if press_enter:
+            # 提交表单：隐藏/不存在的提交按钮点不到，Enter 才是页面真正接受的提交路径。
+            await tab.page.keyboard.press("Enter")
         return {"ok": True, **await self._info(owner, tab)}
 
     async def read(
         self, owner: str, selector: str, tab_id: int | None = None
     ) -> dict[str, Any]:
         tab = await self._current(owner, tab_id)
-        locator = tab.page.locator(selector).first
-        text = await locator.inner_text(timeout=15000)
-        html = await locator.inner_html(timeout=15000)
+        # 用页面内 JS 直接读：不依赖 Playwright locator 的等待/严格模式（Electron
+        # CDP 视图上对 h1/p/div 会 15s 超时），并且 * 读取整个 body 而不是被 head
+        # 占满的 documentElement。
+        raw = await tab.page.evaluate(_read_element_js(selector))
+        if not isinstance(raw, dict) or not raw.get("found"):
+            return {
+                "error": f"element not found for selector: {selector[:120]}",
+                "selector": selector,
+                **await self._info(owner, tab),
+            }
+        text = str(raw.get("text") or "")
+        html = str(raw.get("html") or "")
         return {
             "text": text[:_MAX_TEXT],
             "html": html[:_MAX_HTML],
@@ -583,7 +711,18 @@ class BrowserManager:
         target = next((tab for tab in tabs if tab.id == tab_id), None)
         if target is None:
             raise BrowserUnavailableError(f"tab {tab_id} not found")
-        await target.page.close()
+        if self._cdp_attached and len(tabs) <= 1:
+            # 关掉最后一个标签不能 close() 那个内嵌视图：page.close() 会把 Electron
+            # 的 WebContentsView 一起销毁，之后 ctx.new_page() 只会报
+            # Target.createTarget: Not supported，整个上下文永久失效。恢复成初始
+            # 空白标记页，既保留视图又能被 _adopt_view_page 重新认领。
+            marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip() or "about:blank"
+            try:
+                await target.page.goto(marker, wait_until="domcontentloaded", timeout=5000)
+            except Exception:  # noqa: BLE001 — 清理失败也不能吞掉 close 的结果
+                logger.debug("reset last embedded tab failed", exc_info=True)
+        else:
+            await target.page.close()
         self._tabs[owner] = [tab for tab in tabs if tab.id != tab_id]
         if self._active.get(owner) == tab_id:
             self._active[owner] = self._tabs[owner][-1].id if self._tabs[owner] else 0
@@ -641,7 +780,13 @@ class BrowserBackend(Protocol):
     ) -> dict[str, Any]: ...
 
     async def type_text(
-        self, owner: str, selector: str, text: str, tab_id: int | None = None
+            self,
+            owner: str,
+            selector: str,
+            text: str,
+            tab_id: int | None = None,
+            *,
+            press_enter: bool = False,
     ) -> dict[str, Any]: ...
 
     async def read(
@@ -858,12 +1003,20 @@ async def browser_click(selector: str, tab_id: int | None = None) -> dict[str, A
 
 
 async def browser_type(
-    selector: str, text: str, tab_id: int | None = None
+        selector: str,
+        text: str,
+        tab_id: int | None = None,
+        press_enter: bool = False,
 ) -> dict[str, Any]:
     if not selector or not text:
         return {"error": "selector and text are required"}
     await _notify_highlight("type", selector=selector, label="输入")
-    result = await _mgr().type_text(_owner(), selector, text, tab_id)
+    if press_enter:
+        result = await _mgr().type_text(
+            _owner(), selector, text, tab_id, press_enter=True
+        )
+    else:
+        result = await _mgr().type_text(_owner(), selector, text, tab_id)
     return _redirect_denial(result, "browser_type") or result
 
 
@@ -947,11 +1100,13 @@ _TOOL_DEFS: list[tuple[str, str, dict[str, Any], list[str], Any]] = [
     ),
     (
         "browser_type",
-        "Type text into an element",
+        "Type text into an element. Set press_enter=true to press Enter afterwards "
+        "(submits the form even when the submit button is hidden or absent).",
         {
             "selector": {"type": "string"},
             "text": {"type": "string"},
             "tab_id": {"type": "integer"},
+            "press_enter": {"type": "boolean", "default": False},
         },
         ["selector", "text"],
         browser_type,

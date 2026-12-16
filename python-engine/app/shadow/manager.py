@@ -747,7 +747,13 @@ def _dirty_secret_paths(project_id: str, real_root: Path, worktree: Path) -> lis
         fallback_root=lazy.fallback_for(meta),
         lazy=lazy.is_lazy(meta),
     )
-    return [change.path for change in mf.diff(base, current) if change.sensitive]
+    # 依赖缓存（如 go/pkg/mod 里的第三方测试 *.pem）不算 Agent 对项目密钥的改动：
+    # 它们是生成物/第三方夹具，切换 credential policy 覆盖它们不会丢用户编辑。
+    return [
+        change.path
+        for change in mf.diff(base, current)
+        if change.sensitive and not mf.is_noise(change.path)
+    ]
 
 
 def _conflicts(real_root: Path, base: mf.Manifest, changes: list[mf.Change]) -> list[str]:

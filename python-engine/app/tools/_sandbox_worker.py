@@ -146,8 +146,13 @@ def _write_msg(msg: dict[str, Any]) -> None:
 
     使用 os.write(1, ...) 直接写 fd 1，绕过 stdio 缓冲层；
     Windows 与 POSIX 上一致立即推送，避免 block-buffered pipe。
+
+    一律用 ASCII JSON（``ensure_ascii=True``）：工具结果可能包含 Windows 路径解码
+    留下的孤立 surrogate（如 ``\\udca3``），``ensure_ascii=False`` 后 ``.encode("utf-8")``
+    会直接抛 ``UnicodeEncodeError: surrogates not allowed``，把整个 run_code 子进程打崩。
+    JSON 转义后跨管道的字节是纯 ASCII，不依赖子进程/父进程的本地代码页。
     """
-    data = (json.dumps(msg, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+    data = (json.dumps(msg, ensure_ascii=True, default=str) + "\n").encode("utf-8")
     # 分块写：Windows 上 os.write 可能不一次写完
     written = 0
     while written < len(data):
@@ -160,9 +165,20 @@ def _write_msg(msg: dict[str, Any]) -> None:
 def _read_msg() -> str:
     """读一行 JSON 从 stdin（协议输入）。
 
-    用 sys.stdin.readline 阻塞读；父进程按行写，每次一行。
+    必须以 UTF-8 二进制读取：不能用 ``sys.stdin.readline()``，Windows 管道下文本流按
+    系统代码页（中文系统为 cp936）解码父进程写入的 UTF-8 JSON，含中文/emoji 的工具
+    结果会被解成乱码或代理字符，随后 ``json.loads`` 失败（``invalid IPC response``）
+    或写回时抛 ``UnicodeEncodeError``，表现为 remember / git_diff / kb_search 等工具
+    在 run_code 中随机崩溃或子进程异常退出。
     """
-    return sys.stdin.readline()
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is not None:
+        raw = bytes(stream.readline())
+    else:  # pragma: no cover - 仅无 buffer 的奇怪替换流
+        raw = sys.stdin.readline().encode("utf-8", errors="replace")
+    if not raw:
+        return ""
+    return raw.decode("utf-8", errors="replace")
 
 
 def _run_program(code: str, tool_names: list[str]) -> int:

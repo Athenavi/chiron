@@ -65,6 +65,69 @@ SOURCE_MCP = "mcp"
 HIDDEN_SOURCES: frozenset[str] = frozenset({SOURCE_MCP})
 
 
+def _compact_schema(schema: Any) -> dict[str, Any]:
+    """把工具参数 schema 压成「参数名 + 类型 + 必填 + 嵌套结构」。
+
+    保留 ``type`` / ``enum`` / ``default`` / 上下界 / ``required`` / ``items`` /
+    ``oneOf`` / ``anyOf`` / 嵌套 ``properties``；丢掉 description 等解释文本
+    （完整 schema 里的参数说明常有几千字）。``use_capability`` 的无参发现要能一次
+    说清 ``xerj_batch_search`` 的 ``queries`` 是对象数组而不是字符串数组。
+    """
+    if not isinstance(schema, dict):
+        return {}
+    out: dict[str, Any] = {}
+    if "type" in schema:
+        out["type"] = schema["type"]
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        out["properties"] = {
+            str(name): _compact_property(value) for name, value in properties.items()
+        }
+    required = schema.get("required")
+    if isinstance(required, list) and required:
+        out["required"] = [str(item) for item in required]
+    if isinstance(schema.get("additionalProperties"), bool):
+        out["additionalProperties"] = schema["additionalProperties"]
+    return out
+
+
+def _compact_property(spec: Any) -> dict[str, Any]:
+    if not isinstance(spec, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in (
+            "type",
+            "enum",
+            "default",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+    ):
+        if key in spec:
+            out[key] = spec[key]
+    properties = spec.get("properties")
+    if isinstance(properties, dict):
+        out["properties"] = {
+            str(name): _compact_property(value) for name, value in properties.items()
+        }
+    required = spec.get("required")
+    if isinstance(required, list) and required:
+        out["required"] = [str(item) for item in required]
+    items = spec.get("items")
+    if isinstance(items, dict):
+        out["items"] = _compact_property(items)
+    for key in ("oneOf", "anyOf"):
+        alternatives = spec.get(key)
+        if isinstance(alternatives, list):
+            out[key] = [_compact_property(item) for item in alternatives]
+    if isinstance(spec.get("additionalProperties"), bool):
+        out["additionalProperties"] = spec["additionalProperties"]
+    return out
+
+
 @dataclass
 class ToolDef:
     name: str
@@ -182,18 +245,28 @@ class ToolRegistry:
     def list_names(self) -> list[str]:
         return list(self._tools.keys())
 
-    def list_capabilities(self, user_id: str = "") -> list[dict[str, str]]:
+    def list_capabilities(self, user_id: str = "") -> list[dict[str, Any]]:
         """列出**隐藏来源**的能力（供 use_capability 的按需发现使用）。
 
         与 ``to_openai_tools`` 互补：那些**不进模型可见清单**的工具（MCP / 插件），
         从这里能被列出来，模型据此知道代理背后有哪些能力。
+
+        每条附一份**压缩后的参数 schema**（类型/枚举/必填/嵌套结构，不含长篇
+        description）：模型第一次调用就能写对参数，而不是靠 422 试错；同时不至于把
+        20 个 MCP 工具的完整 schema 全塞进上下文（那会抵消代理工具省 token 的意义）。
         """
         user_id = self._resolve_user(user_id)
-        out: list[dict[str, str]] = []
+        out: list[dict[str, Any]] = []
         for tool in self._tools.values():
             if tool.source not in HIDDEN_SOURCES or not self._visible(tool, user_id):
                 continue
-            out.append({"name": tool.name, "description": tool.description})
+            out.append(
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": _compact_schema(tool.parameters),
+                }
+            )
         return sorted(out, key=lambda t: t["name"])
 
     def _visible(self, tool: ToolDef, user_id: str) -> bool:

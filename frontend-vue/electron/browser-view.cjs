@@ -218,6 +218,8 @@ function createBrowserViewHost(electron, options = {}) {
   }
 
   const partition = String(options.partition || BROWSER_PARTITION)
+    const onOpenNewTab =
+        typeof options.onOpenNewTab === 'function' ? options.onOpenNewTab : null
   const hosts = new Map()
     // Electron 的 webRequest.onBeforeRequest 每个 session 只有一个监听槽，重复安装会
     // 直接覆盖前一个。多标签共享同一 partition/session，所以拦截器只能装一次，在回调
@@ -342,20 +344,37 @@ function createBrowserViewHost(electron, options = {}) {
             if (typeof wc.setWindowOpenHandler === 'function') {
                 wc.setWindowOpenHandler((details) => {
                     const target = String((details && details.url) || '').trim()
-                    // about:blank 通常是 `window.open('', '_blank')` 要自己写内容，
-                    // 在当前视图加载反而会把用户正在看的页面清空，不处理。
-                    const isHttpTarget = isAllowedNavigationUrl(target) && !/^about:/i.test(target)
-                    if (isHttpTarget) {
-                        // 先让本次 open 请求结束，再在当前视图导航，避免被 deny 取消。
-                        Promise.resolve()
-                            .then(() => wc.loadURL(target))
-                            .catch((err) => {
+                    const isBlank = !target || /^about:blank/i.test(target)
+                    const isHttpTarget = isAllowedNavigationUrl(target) && !isBlank
+                    if (isHttpTarget || isBlank) {
+                        let openedInNewTab = false
+                        if (onOpenNewTab) {
+                            try {
+                                openedInNewTab = Boolean(onOpenNewTab(isHttpTarget ? target : ''))
+                            } catch (err) {
                                 console.warn(
-                                    '[browser-view] 新窗口链接在当前视图打开失败:',
-                                    target.slice(0, 200),
+                                    '[browser-view] 新建标签失败:',
                                     String((err && err.message) || err).slice(0, 200),
                                 )
-                            })
+                            }
+                        }
+                        if (openedInNewTab) {
+                            // 主进程已创建独立 WebContentsView 标签：当前视图保持不动。
+                        } else if (isHttpTarget) {
+                            // 没有标签管理器（旧/单测环境）：保持在当前视图打开，
+                            // 避免 target=_blank 链接点了没反应。
+                            Promise.resolve()
+                                .then(() => wc.loadURL(target))
+                                .catch((err) => {
+                                    console.warn(
+                                        '[browser-view] 新窗口链接在当前视图打开失败:',
+                                        target.slice(0, 200),
+                                        String((err && err.message) || err).slice(0, 200),
+                                    )
+                                })
+                        } else {
+                            console.warn('[browser-view] 拒绝新窗口（非 http/https）:', target.slice(0, 200))
+                        }
                     } else {
                         console.warn('[browser-view] 拒绝新窗口（非 http/https）:', target.slice(0, 200))
                     }

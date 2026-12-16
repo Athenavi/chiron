@@ -110,9 +110,18 @@ class DeviceBrowserBackend:
         return await self._call(owner, "click", {"selector": selector})
 
     async def type_text(
-        self, owner: str, selector: str, text: str, tab_id: int | None = None
+            self,
+            owner: str,
+            selector: str,
+            text: str,
+            tab_id: int | None = None,
+            *,
+            press_enter: bool = False,
     ) -> dict[str, Any]:
-        return await self._call(owner, "type", {"selector": selector, "text": text})
+        params: dict[str, Any] = {"selector": selector, "text": text}
+        if press_enter:
+            params["press_enter"] = True
+        return await self._call(owner, "type", params)
 
     async def read(self, owner: str, selector: str, tab_id: int | None = None) -> dict[str, Any]:
         return await self._call(owner, "read", {"selector": selector})

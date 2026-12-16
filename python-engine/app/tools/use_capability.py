@@ -106,6 +106,9 @@ async def use_capability(
             "count": len(caps),
             "note": (
                 "Pass {'capability': '<name>', 'arguments': {...}} to invoke one. "
+                "Each entry's `parameters` field is the compact JSON Schema for that "
+                "capability — match its property names and nested shapes exactly "
+                "(e.g. arrays of objects must be objects, not strings). "
                 "These are external integrations; built-in tools are called directly. "
                 "If a built-in tool is not in the current tool list, activate it with "
                 "tool_search first, then call it directly on the next turn."

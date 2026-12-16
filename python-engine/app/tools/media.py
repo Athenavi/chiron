@@ -822,25 +822,72 @@ async def file_analyzer(
     """分析文件内容（PDF/CSV/Excel/图片/文本等）。
 
     Args:
-        file_url: 文件 URL
+        file_url: 文件 URL（http/https）或工作区内的文件路径（相对路径/
+            Windows 绝对路径）。本地路径直接经工作区后端读取，不经过 URL/SSRF 校验。
         analysis_type: 分析类型（auto/pdf/csv/image/text）
         custom_prompt: 自定义分析提示词
 
     Returns:
         包含分析结果的字典
     """
-    # SSRF 防护
-    assert_safe_url(file_url)
+    raw_input = str(file_url or "").strip()
+    if not raw_input:
+        return {"error": "file_url is required"}
+
+    from urllib.parse import unquote, urlparse
+
+    try:
+        parsed = urlparse(raw_input)
+        scheme = parsed.scheme.lower()
+    except Exception:  # noqa: BLE001 — 解析失败按本地路径处理，交给后端校验
+        parsed = None
+        scheme = ""
+
+    is_remote = scheme in ("http", "https")
+    if is_remote:
+        # SSRF 防护（仅针对远端 URL）
+        assert_safe_url(raw_input)
+    elif scheme == "file":
+        local_path = unquote(parsed.path) if parsed is not None else raw_input
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:/", local_path):
+            local_path = local_path[1:]
+    elif len(raw_input) >= 2 and raw_input[1] == ":" and raw_input[0].isalpha():
+        # Windows 盘符路径（C:\foo）：urlparse 会把 "c" 当成 scheme，不能送进
+        # assert_safe_url（否则报 blocked scheme: c）。
+        local_path = raw_input
+    elif scheme and len(scheme) > 1:
+        return {
+            "error": (
+                f"blocked scheme: {scheme} (only http/https URLs or workspace file paths "
+                "are supported)"
+            )
+        }
+    else:
+        local_path = raw_input
 
     from app.config import settings as s
 
     try:
-        # 下载文件
-        async with shared_client(timeout=s.http_timeout_long, follow_redirects=False) as client:
-            resp = await fetch_url_safe(client, file_url)
-            resp.raise_for_status()
-            file_data = resp.content
-            content_type = resp.headers.get("content-type", "")
+        if is_remote:
+            # 下载文件
+            async with shared_client(timeout=s.http_timeout_long, follow_redirects=False) as client:
+                resp = await fetch_url_safe(client, raw_input)
+                resp.raise_for_status()
+                file_data = resp.content
+                content_type = resp.headers.get("content-type", "")
+            file_name = raw_input.split("?", 1)[0]
+        else:
+            # 本地工作区文件：走同一后端（影子/远程后端都适用），不碰 URL 规则。
+            from app.backends.context import get_backend
+
+            local_result = await get_backend().read_bytes(local_path)
+            if local_result.error:
+                return {"error": local_result.error}
+            file_data = local_result.data
+            import mimetypes
+
+            content_type = mimetypes.guess_type(local_path)[0] or "application/octet-stream"
+            file_name = local_path
 
         # 文件大小限制（100MB）
         if len(file_data) > MAX_DOWNLOAD_SIZE:
@@ -848,9 +895,10 @@ async def file_analyzer(
 
         # 根据类型决定分析策略
         is_image = content_type.startswith("image/") or analysis_type == "image"
-        is_pdf = "pdf" in content_type or analysis_type == "pdf" or file_url.lower().endswith(".pdf")
-        is_csv = "csv" in content_type or analysis_type == "csv" or file_url.lower().endswith(".csv")
-        is_excel = "spreadsheet" in content_type or analysis_type in ("excel", "xlsx") or file_url.lower().endswith((".xlsx", ".xls"))
+        is_pdf = "pdf" in content_type or analysis_type == "pdf" or file_name.lower().endswith(".pdf")
+        is_csv = "csv" in content_type or analysis_type == "csv" or file_name.lower().endswith(".csv")
+        is_excel = "spreadsheet" in content_type or analysis_type in ("excel", "xlsx") or file_name.lower().endswith(
+            (".xlsx", ".xls"))
 
         if is_image and analysis_type != "text":
             b64 = base64.b64encode(file_data).decode("ascii")
@@ -1047,11 +1095,17 @@ registry.register(
 
 registry.register(
     name="file_analyzer",
-    description="Analyze a file (PDF, CSV, Excel, image, text) and extract its content and insights.",
+    description=(
+        "Analyze a file (PDF, CSV, Excel, image, text) and extract its content and insights. "
+        "Accepts an http/https URL or a workspace-relative file path (e.g. 'docs/report.pdf')."
+    ),
     parameters={
         "type": "object",
         "properties": {
-            "file_url": {"type": "string", "description": "File URL to analyze"},
+            "file_url": {
+                "type": "string",
+                "description": "File URL (http/https) or workspace-relative file path to analyze",
+            },
             "analysis_type": {
                 "type": "string",
                 "enum": ["auto", "pdf", "csv", "image", "text", "excel"],

@@ -276,7 +276,36 @@ async function handleBrowserOp(request, deps = {}) {
          })()`,
         true,
       )
-      push('done', { detail: `已输入 ${text.length} 字符` })
+        const pressEnter = params.press_enter === true || params.pressEnter === true
+        if (pressEnter) {
+            let sent = false
+            if (wc && typeof wc.sendInputEvent === 'function') {
+                try {
+                    wc.sendInputEvent({type: 'keyDown', keyCode: 'Enter'})
+                    wc.sendInputEvent({type: 'char', keyCode: '\r'})
+                    wc.sendInputEvent({type: 'keyUp', keyCode: 'Enter'})
+                    sent = true
+                } catch {
+                    sent = false
+                }
+            }
+            if (!sent) {
+                await wc.executeJavaScript(
+                    `(() => {
+               const el = document.__chironTarget;
+               if (!el) return false;
+               const form = el.form || (el.closest && el.closest('form'));
+               if (form && typeof form.requestSubmit === 'function') {
+                 form.requestSubmit();
+                 return true;
+               }
+               return false;
+             })()`,
+                    true,
+                )
+            }
+        }
+        push('done', {detail: `已输入 ${text.length} 字符${pressEnter ? '并回车提交' : ''}`})
       return { result: { ok: true, url: wc.getURL(), title: wc.getTitle() }, events }
     }
 
@@ -284,9 +313,13 @@ async function handleBrowserOp(request, deps = {}) {
       await locate(params.selector)
       const out = await wc.executeJavaScript(
         `(() => {
-           const el = document.__chironTarget;
+           const raw = ${JSON.stringify(String(params.selector ?? ''))};
+           const sel = String(raw || '').trim();
+           const el = (sel === '*' || sel === 'body' || sel === 'html')
+             ? (document.body || document.documentElement)
+             : document.__chironTarget;
            if (!el) return { text: '', html: '' };
-           return { text: el.innerText || '', html: el.innerHTML || '' };
+           return { text: el.innerText || el.textContent || '', html: el.innerHTML || '' };
          })()`,
         true,
       )

@@ -702,7 +702,11 @@ def _copy_ignored_configs(
         except ValueError:
             continue
         rel_dir = "" if rel_dir == "." else rel_dir
-        dirnames[:] = [name for name in dirnames if name not in mf.NOISE_DIRS]
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not mf.is_noise(f"{rel_dir}/{name}" if rel_dir else name)
+        ]
         for name in filenames:
             rel = f"{rel_dir}/{name}" if rel_dir else name
             rel = rel.replace("\\", "/")
@@ -1125,7 +1129,11 @@ def refresh_secret_files(
         except ValueError:
             continue
         rel_dir = "" if rel_dir == "." else rel_dir
-        dirnames[:] = [name for name in dirnames if name not in mf.NOISE_DIRS]
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not mf.is_noise(f"{rel_dir}/{name}" if rel_dir else name)
+        ]
         for name in filenames:
             rel = f"{rel_dir}/{name}" if rel_dir else name
             rel = rel.replace("\\", "/")

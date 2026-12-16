@@ -723,6 +723,7 @@ let browserViewHost = null
 let browserTabs = []
 let browserActiveTabId = 0
 let browserNextTabId = 1
+let browserOpenNewTabHandler = null
 let browserLastBounds = null
 let browserAttached = false
 let browserVisible = false
@@ -814,6 +815,13 @@ function getBrowserViewHost() {
           // 地址栏/前进后退不能靠轮询：页面导航、标题变化、加载完成都由视图推上来。
           // 多标签下这里推聚合状态（活动标签字段 + tabs 列表），前端一次同步。
           onStateChange: () => pushBrowserViewState(),
+          // 引擎在 CDP 模式下无法用 Target.createTarget 建新标签：让它通过
+          // window.open 请求主进程的标签管理器建一个真正的 WebContentsView。
+          onOpenNewTab: url => {
+              if (typeof browserOpenNewTabHandler !== 'function') return false
+              browserOpenNewTabHandler(url)
+              return true
+          },
       },
   )
   return browserViewHost
@@ -1050,6 +1058,9 @@ function registerBrowserViewIpc() {
         ensureBrowserTabState()
         return browserTabs.map(browserTabInfo)
     }
+
+    // CDP 模式下引擎用 window.open 请求新建标签（Electron 不支持 Target.createTarget）。
+    browserOpenNewTabHandler = url => createBrowserTab(String(url || ''))
 
     // 设备通道的 tab_* 操作落到同一套标签上；未注册时 device-browser 仍会给出明确的不支持提示。
     if (typeof deviceFsModule.setBrowserTabHandlers === 'function') {

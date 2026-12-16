@@ -115,18 +115,49 @@ def sdk_usage_text() -> str:
     )
 
 
-def _render_result(value: Any) -> Any:
-    """规范化返回值（json-serializable），限制递归深度防栈溢出。"""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
+def _clean_text(value: str) -> str:
+    """把无法编码成 UTF-8 的孤立 surrogate 替换掉。
+
+    Windows 路径/管道解码偶尔会留下 ``\\udxxx``；它在 Python 字符串里可用，但一旦
+    序列化到 UTF-8（JSON 响应、IPC、日志）就抛 ``UnicodeEncodeError: surrogates
+    not allowed``，表现为整次工具调用崩溃。边界处统一净化，保留其余文本不变。
+    """
     try:
-        return json.loads(
-            json.dumps(
-                value, ensure_ascii=False, default=str, check_circular=True, indent=None
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _sanitize_value(value: Any) -> Any:
+    """递归替换字符串里的孤立 surrogate（dict key 一并处理）。"""
+    if isinstance(value, str):
+        return _clean_text(value)
+    if isinstance(value, dict):
+        return {_sanitize_value(k): _sanitize_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_value(item) for item in value)
+    return value
+
+
+def _render_result(value: Any) -> Any:
+    """规范化返回值（json-serializable），限制递归深度防栈溢出，并净化孤立 surrogate。"""
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    if isinstance(value, str):
+        return _clean_text(value)
+    try:
+        return _sanitize_value(
+            json.loads(
+                json.dumps(
+                    value, ensure_ascii=False, default=str, check_circular=True, indent=None
+                )
             )
         )
     except (ValueError, RecursionError, OverflowError):
-        return str(value)
+        return _clean_text(str(value))
 
 
 # ── subprocess 隔离模式 ──────────────────────────────────────────────
@@ -308,7 +339,7 @@ def _run_subprocess_sync(
                     "code": code,
                     "tools": tool_names,
                 },
-                ensure_ascii=False,
+                ensure_ascii=True,
             )
             + "\n"
         )
@@ -405,7 +436,7 @@ def _run_subprocess_sync(
 
                 try:
                     proc.stdin.write(
-                        json.dumps(resp, ensure_ascii=False, default=str) + "\n"
+                        json.dumps(resp, ensure_ascii=True, default=str) + "\n"
                     )
                     proc.stdin.flush()
                 except (BrokenPipeError, OSError):
@@ -417,15 +448,15 @@ def _run_subprocess_sync(
             elif mtype == "done":
                 _wait_proc_sync(proc)
                 return {
-                    "logs": str(msg.get("logs", ""))[-MAX_LOG_CHARS:],
+                    "logs": _clean_text(str(msg.get("logs", "")))[-MAX_LOG_CHARS:],
                     "result": _render_result(msg.get("result")),
                 }
             elif mtype == "error":
                 _wait_proc_sync(proc)
                 return {
                     "isError": True,
-                    "message": str(msg.get("message", "unknown subprocess error")),
-                    "logs": str(msg.get("logs", ""))[-MAX_LOG_CHARS:],
+                    "message": _clean_text(str(msg.get("message", "unknown subprocess error"))),
+                    "logs": _clean_text(str(msg.get("logs", "")))[-MAX_LOG_CHARS:],
                 }
             else:
                 logger.warning("unknown IPC message type: %s", mtype)
