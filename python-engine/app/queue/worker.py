@@ -1113,12 +1113,12 @@ class QueueWorker:
         if not settings.internal_token:
             raise RuntimeError("agent_followup 需要 internal_token 才能调用网关")
 
-        from app.http_client import shared_client
+        from app.http_client import internal_client
 
         url = f"{settings.gateway_internal_url.rstrip('/')}/v1/internal/agent-followup"
         headers = {"X-Internal-Token": settings.internal_token}
         try:
-            async with shared_client(timeout=20.0) as client:
+            async with internal_client(timeout=20.0) as client:
                 resp = await client.post(url, json=payload, headers=headers)
         except Exception as exc:  # noqa: BLE001 - 网关暂时不可达（重启/滚动升级）
             raise RetryLaterError(f"agent_followup transport error: {exc}") from exc

@@ -47,7 +47,7 @@ from app.backends.protocol import (
     ReadResult,
     WriteResult,
 )
-from app.http_client import shared_client
+from app.http_client import internal_client
 from app.tools.context import get_session_id, get_tenant_id, get_user_id
 
 logger = logging.getLogger(__name__)
@@ -142,7 +142,7 @@ class RemoteExecBackend:
         # 服务侧的超时也由它自己兜（它有自己的 RLIMIT）；这里只是网络层上限
         wait = float(timeout) if timeout else self._timeout
         try:
-            async with shared_client(timeout=wait) as client:
+            async with internal_client(timeout=wait) as client:
                 resp = await client.post(
                     f"{self._url}{SERVICE_RUN_PATH}",
                     json=payload,

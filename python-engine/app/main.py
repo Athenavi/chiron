@@ -1396,11 +1396,11 @@ async def _probe_sandbox_service(url: str, token: str, *, timeout: float = 3.0) 
     用于**启动门禁**：`backend=service` 时服务不可达 ⇒ 生产拒绝启动（fail-closed）；
     仅 `DEGRADED_MODE=true`（单机开发）才告警并回退进程内执行。
     """
-    from app.http_client import shared_client
+    from app.http_client import internal_client
 
     probe = f"{url.rstrip('/')}/v1/internal/exec/health"
     try:
-        async with shared_client(timeout=timeout) as client:
+        async with internal_client(timeout=timeout) as client:
             resp = await client.get(probe, headers={"X-Internal-Token": token})
         return resp.status_code == 200
     except Exception as exc:  # noqa: BLE001 — 不可达即"不健康"

@@ -144,9 +144,9 @@ class MCPClient:
             raise ValueError(f"Unsupported transport: {self.transport}")
 
         try:
-            from app.http_client import shared_client
+            from app.http_client import internal_client
 
-            async with shared_client() as client:
+            async with internal_client() as client:
                 http_resp = await client.post(
                     f"{self.server_url}/rpc",
                     json={
@@ -226,9 +226,9 @@ class MCPClient:
             raise ValueError(f"Unsupported transport: {self.transport}")
 
         try:
-            from app.http_client import shared_client
+            from app.http_client import internal_client
 
-            async with shared_client() as client:
+            async with internal_client() as client:
                 http_resp = await client.post(
                     f"{self.server_url}/rpc",
                     json={

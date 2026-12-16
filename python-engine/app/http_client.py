@@ -28,27 +28,58 @@ _DEFAULT_TIMEOUT = 5.0
 
 #: 按 (timeout 秒 | None, follow_redirects) 缓存的共享 client。
 _clients: dict[tuple[float | None, bool], httpx.AsyncClient] = {}
+#: 同一份缓存，但**不装** SSRF 连接级钉住，仅供运维配置的内部服务地址使用。
+_internal_clients: dict[tuple[float | None, bool], httpx.AsyncClient] = {}
 
 
-def get_shared_client(
-    timeout: float | None = _DEFAULT_TIMEOUT, *, follow_redirects: bool = False
+def _new_client(
+        timeout: float | None, follow_redirects: bool, *, harden: bool
 ) -> httpx.AsyncClient:
-    """返回（并按需创建）共享 client。调用方**不得**关闭它。"""
-    key: tuple[float | None, bool] = (timeout, bool(follow_redirects))
-    client = _clients.get(key)
-    if client is None or client.is_closed:
-        client = httpx.AsyncClient(
-            timeout=timeout,
-            follow_redirects=follow_redirects,
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
-        )
+    client = httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=follow_redirects,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+    )
+    if harden:
         # 共享 client 在**构造时**就装上连接级 IP 钉住：否则任何直接调
         # `client.get/post`（如 web search）的路径都不经过 fetch_url_safe 的加固，
         # DNS rebinding 防护对它们静默失效。失败时 fail-closed，不返回裸 client。
         from app.tools.ssrf import harden_async_client
 
         harden_async_client(client)
+    return client
+
+
+def get_shared_client(
+        timeout: float | None = _DEFAULT_TIMEOUT, *, follow_redirects: bool = False
+) -> httpx.AsyncClient:
+    """返回（并按需创建）**已装 SSRF 连接级钉住**的共享 client。调用方**不得**关闭它。"""
+    key: tuple[float | None, bool] = (timeout, bool(follow_redirects))
+    client = _clients.get(key)
+    if client is None or client.is_closed:
+        client = _new_client(timeout, bool(follow_redirects), harden=True)
         _clients[key] = client
+    return client
+
+
+def get_internal_client(
+        timeout: float | None = _DEFAULT_TIMEOUT, *, follow_redirects: bool = False
+) -> httpx.AsyncClient:
+    """返回（并按需创建）**不加 SSRF 钉住**的内部服务共享 client。
+
+    仅供引擎 → 网关（`gateway_internal_url`）/ 沙箱服务（`sandbox_service_url`）/
+    集群内远端引擎 / 审计发货等**运维配置的内部服务地址**（默认就是
+    `127.0.0.1` 或 `sandbox-service` 这类内网地址）。这些目标不是用户输入，
+    若被连接级 SSRF 钉住当作内网探测拦下，本地栈与集群内网会整体断联。
+
+    禁止用于用户可控 URL（`web_fetch` / `web_search` / `skill_install` / 媒体附件等
+    仍使用 `shared_client()` + `fetch_url_safe()` 的加固路径）。
+    """
+    key: tuple[float | None, bool] = (timeout, bool(follow_redirects))
+    client = _internal_clients.get(key)
+    if client is None or client.is_closed:
+        client = _new_client(timeout, bool(follow_redirects), harden=False)
+        _internal_clients[key] = client
     return client
 
 
@@ -75,11 +106,30 @@ async def shared_client(
     yield get_shared_client(timeout, follow_redirects=follow_redirects)
 
 
+@asynccontextmanager
+async def internal_client(
+        timeout: float | None = _DEFAULT_TIMEOUT, *, follow_redirects: bool = False
+) -> AsyncIterator[httpx.AsyncClient]:
+    """上下文管理器形式：yield 内部服务共享 client（不加 SSRF 连接级钉住）。
+
+    与 :func:`shared_client` 一样，若 `httpx.AsyncClient` 被测试 monkeypatch
+    替换，则不走缓存、每次直接构造，避免缓存命中让打桩失效。
+    """
+    if httpx.AsyncClient is not _ORIGINAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(
+                timeout=timeout, follow_redirects=follow_redirects
+        ) as client:
+            yield client
+        return
+    yield get_internal_client(timeout, follow_redirects=follow_redirects)
+
+
 async def aclose_all() -> None:
     """关闭全部共享 client（应用关闭时调用）。"""
-    for client in list(_clients.values()):
-        try:
-            await client.aclose()
-        except Exception:  # noqa: BLE001 — 关闭失败不应阻塞进程退出
-            pass
-    _clients.clear()
+    for cache in (_clients, _internal_clients):
+        for client in list(cache.values()):
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001 — 关闭失败不应阻塞进程退出
+                pass
+        cache.clear()

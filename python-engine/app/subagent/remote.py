@@ -153,9 +153,9 @@ async def run_remote(
         "unattended": bool(unattended),
     }
     try:
-        from app.http_client import shared_client
+        from app.http_client import internal_client
 
-        async with shared_client(timeout=timeout) as client:
+        async with internal_client(timeout=timeout) as client:
             response = await client.post(
                 f"{base_url}{REMOTE_RUN_PATH}",
                 json=body,

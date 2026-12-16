@@ -234,9 +234,9 @@ async def _post_batch(batch: list[dict[str, Any]]) -> bool:
 
     token = getattr(settings, "internal_token", "") or os.getenv("INTERNAL_TOKEN", "")
     try:
-        from app.http_client import shared_client
+        from app.http_client import internal_client
 
-        async with shared_client(timeout=SHIP_TIMEOUT_SECONDS) as client:
+        async with internal_client(timeout=SHIP_TIMEOUT_SECONDS) as client:
             resp = await client.post(
                 url, json={"records": batch}, headers={"X-Internal-Token": token}
             )
