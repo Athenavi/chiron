@@ -541,9 +541,6 @@ export default {
   engine_env_tree_sitter_enabled: "tree-sitter code outline",
   engine_env_tree_sitter_enabled_desc:
       "Extracts function/class/struct definitions with syntax trees in outline_file (py/js/ts/go/rs/java/rb/sh); other languages keep using regex.",
-  engine_env_cua_driver_enabled: "cua-driver desktop control",
-  engine_env_cua_driver_enabled_desc:
-      "Runs the computer_* tools through the external cua-driver CLI (cross-platform, background delivery); when off, the built-in Windows UI Automation implementation is used.",
 
   two_factor_title: "Two-factor authentication",
   two_factor_intro:

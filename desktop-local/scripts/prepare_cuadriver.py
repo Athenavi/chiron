@@ -2,10 +2,10 @@
 
 ## 为什么随包
 
-``CUA_DRIVER_ENABLED`` 是可选后端开关（默认关，见 ``python-engine/app/tools/cuadriver.py``）。
-开启后 ``computer_*`` 改由外部 ``cua-driver`` CLI 执行；引擎按 ``CHIRON_CUA_DRIVER_BIN`` →
-``<CHIRON_RESOURCES_DIR>/cua-driver/<平台键>/cua-driver[.exe]`` → PATH 查找。安装包内带
-一份，开启即用。
+cua-driver 是内置 MCP 插件（见 ``python-engine/app/plugins/builtin.py``），完整工具集
+以 ``SOURCE_MCP`` 隐藏来源注册、经 ``use_capability`` 渐进式披露。引擎按
+``CHIRON_CUA_DRIVER_BIN`` → ``<CHIRON_RESOURCES_DIR>/cua-driver/<平台键>/cua-driver[.exe]``
+→ PATH 查找；安装包内带一份，开箱即用。
 
 ## 来源与许可
 

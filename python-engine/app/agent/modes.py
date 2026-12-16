@@ -89,15 +89,6 @@ CORE_TOOL_NAMES = frozenset(
         "browser_tab_create",
         "browser_tab_switch",
         "browser_tab_close",
-        # Windows 桌面控制（UIA）；动作是 external 级，运行时仍需人工确认。
-        "computer_list_windows",
-        "computer_get_app_state",
-        "computer_click",
-        "computer_type",
-        "computer_set_value",
-        "computer_key",
-        "computer_scroll",
-        "computer_screenshot",
         "best_of_n",  # 差距D：多条路并排比较后选优（重构/修 bug/设计取舍）
         # 模型自主整理上下文。注册了却不可见 = 这条能力等于不存在（`media_create` 踩过
         # 同一个坑）。它只在模型主动调用时才占上下文，平时零成本。

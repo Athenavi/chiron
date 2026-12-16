@@ -99,6 +99,8 @@ _EXTERNAL_TOOLS: frozenset[str] = frozenset({"web_fetch", "web_search", "skill_i
 _PREFIX_LEVELS: tuple[tuple[str, str], ...] = (
     ("browser", EXTERNAL),
     ("computer", EXTERNAL),
+    # cua-driver 内置 MCP 插件工具（`cua-driver_<tool>`）：完整桌面控制 = external。
+    ("cua-driver", EXTERNAL),
     ("web_", EXTERNAL),
     ("mcp_", EXTERNAL),
 )

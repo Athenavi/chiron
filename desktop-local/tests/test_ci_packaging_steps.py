@@ -105,7 +105,7 @@ def test_packaged_assets_step_asserts_xerj_and_chromium():
     assert "playwright-browsers" in step, "产物断言没有检查 playwright-browsers"
     assert "chromium" in step, "产物断言没有检查 chromium-* 目录"
     assert "ripgrep" in step, "产物断言没有检查 ripgrep —— 开启 RIPGREP_ENABLED 后 grep 不可用"
-    assert "cua-driver" in step, "产物断言没有检查 cua-driver —— 开启 CUA_DRIVER_ENABLED 后 computer_* 不可用"
+    assert "cua-driver" in step, "产物断言没有检查 cua-driver —— 内置桌面控制插件会静默不可用"
     assert "cua-driver-uia" in step, "产物断言没有检查 cua-driver-uia 配套"
     # 光提到路径还不够：必须真的进 fail 分支。
     assert "fail=1" in step, "产物断言里没有 fail=1，缺件也不会让 CI 红"

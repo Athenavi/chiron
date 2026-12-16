@@ -126,7 +126,7 @@ test('文件缺失 / 损坏一律当没配过，且不抛', () => {
 })
 
 test('可选工具后端开关都在白名单里且默认关', () => {
-  for (const name of ['RIPGREP_ENABLED', 'TREE_SITTER_ENABLED', 'CUA_DRIVER_ENABLED']) {
+    for (const name of ['RIPGREP_ENABLED', 'TREE_SITTER_ENABLED']) {
     const spec = ENGINE_TOGGLES.find((item) => item.env === name)
     assert.ok(spec, `${name} must be in ENGINE_TOGGLES`)
     assert.equal(spec.default, false)

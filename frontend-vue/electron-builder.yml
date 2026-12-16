@@ -134,9 +134,9 @@ extraResources:
     to: ripgrep
     filter:
       - "**/*"
-  # cua-driver：`computer_*` 的可选后端（`CUA_DRIVER_ENABLED` 开启时使用；默认关）。
-  # 布局与引擎 `app/tools/cuadriver.py` 的查找一致：
-  # `resources/cua-driver/<平台键>/cua-driver[.exe]`（同目录须带 cua-driver-uia）。
+  # cua-driver：内置 MCP 插件（`app/plugins/builtin.py`，完整工具集经 use_capability 披露）。
+  # 布局与引擎查找一致：`resources/cua-driver/<平台键>/cua-driver[.exe]`
+  # （同目录须带 cua-driver-uia）。
   - from: assets/cua-driver
     to: cua-driver
     filter:

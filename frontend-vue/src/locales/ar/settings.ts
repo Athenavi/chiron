@@ -543,9 +543,6 @@ export default {
   engine_env_tree_sitter_enabled: "هيكل الكود عبر tree-sitter",
   engine_env_tree_sitter_enabled_desc:
       "يستخرج تعريفات الدوال والأصناف والبنى بشجرة الصياغة في outline_file (py/js/ts/go/rs/java/rb/sh)؛ اللغات الأخرى تبقى على التعبيرات النمطية.",
-  engine_env_cua_driver_enabled: "التحكم بسطح المكتب عبر cua-driver",
-  engine_env_cua_driver_enabled_desc:
-      "يشغّل أدوات computer_* عبر أداة cua-driver الخارجية (متعددة المنصات وتسليم في الخلفية)؛ عند التعطيل يُستخدم تنفيذ Windows UI Automation المدمج.",
 
   two_factor_title: "التحقق بخطوتين",
   two_factor_intro:

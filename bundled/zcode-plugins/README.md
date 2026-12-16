@@ -11,7 +11,6 @@
 | `design` | 0.8.0 | Apache-2.0 | Web/App 原型、HTML 演示稿技能与模板 |
 | `skill-creator` | 0.1.0 | MIT | 技能创建、编辑与迭代技能 |
 | `browser-use` | 0.5.3 | MIT | 浏览器自动化技能，适配 Chiron 的 Playwright `browser_*` 工具 |
-| `computer-use` | 0.6.6 | Apache-2.0 | Windows 桌面控制技能，适配 Chiron 的 UIA `computer_*` 工具 |
 
 `pdf` / `documents` / `presentations` / `spreadsheets` 已在 manifest 中登记为
 `license_status: "blocked"`：上游 skill frontmatter 写的是 **Proprietary**，而

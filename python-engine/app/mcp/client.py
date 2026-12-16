@@ -25,6 +25,11 @@ MCP_FALLBACK_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[-1]
 MCP_MAX_LIST_PAGES = 50
 MCP_REQUEST_TIMEOUT = 30.0
 MCP_CANCEL_TIMEOUT = 1.0
+#: stdio 子进程 stdout/stderr 单行读取上限（字节）。asyncio 默认 64 KiB：
+#: ``tools/list`` 这类单行 JSON 很容易超过它（cua-driver 的清单就远超 64 KiB），
+#: 触发 ``LimitOverrunError`` 后整条连接直接失败，工具一个都注册不上。
+#: 8 MiB 足够容纳大工具清单，同时仍为失控 server 保留上限。
+MCP_STDIO_LINE_LIMIT = 8 * 1024 * 1024
 #: 反向请求方法名（server → client）。
 SAMPLING_METHOD = "sampling/createMessage"
 ELICITATION_METHOD = "elicitation/create"
@@ -148,6 +153,11 @@ def assert_server_connectable(server: ServerDef, *, role: str = "engine") -> Non
     # 而 `credential=isolated` 的承诺就是"Agent 不接触用户凭据"。
     # broker 是凭据的持有者，放行（它本来就不把凭据交给 Agent）。
     if role == "broker":
+        return
+    # 部署者受信的内置插件（app/plugins/builtin.py 的静态清单：随包/本机安装，env 不含
+    # 用户凭据）允许引擎直连。写型内置插件（cua-driver）在 credential=isolated 下仍由
+    # `credential_tool_denial` 按 source=mcp + read_only=False 整批禁用，不依赖这里。
+    if server.builtin:
         return
     if policy.isolated_credentials and not server.read_only:
         raise PermissionError(
@@ -793,6 +803,7 @@ class MCPClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
+                limit=MCP_STDIO_LINE_LIMIT,
             )
         except OSError as exc:
             # 拉起插件进程失败同样要留痕（谁、哪个插件、哪个命令、为什么失败）

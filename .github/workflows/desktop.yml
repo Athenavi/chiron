@@ -437,12 +437,12 @@ jobs:
             fi
           fi
 
-          # cua-driver：缺了它 CUA_DRIVER_ENABLED 开启后 computer_* 会报错。
+          # cua-driver：内置 MCP 插件，缺了它桌面控制整体不可用。
           # 主程序与 uia 配套必须在同一平台键目录下。
           cua_bin="$root/cua-driver/${{ matrix.runtime_platform }}/cua-driver.exe"
           cua_uia="$root/cua-driver/${{ matrix.runtime_platform }}/cua-driver-uia.exe"
           if [[ ! -f "$cua_bin" || ! -f "$cua_uia" ]]; then
-            echo "::error::缺少 $cua_bin 或 $cua_uia —— CUA_DRIVER_ENABLED 开启后 computer_* 不可用"
+            echo "::error::缺少 $cua_bin 或 $cua_uia —— 内置 cua-driver 插件不可用"
             ls -la "$root/cua-driver" 2>/dev/null || true
             fail=1
           else

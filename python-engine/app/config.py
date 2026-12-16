@@ -692,11 +692,8 @@ class Settings(BaseSettings):
     # 扩展名（py/js/ts/go/rs/java/rb/sh）用语法树提取定义行，未覆盖的扩展名
     # （.vue/.sql/未知）继续走原正则；开启但依赖缺失时回退正则并在 note 里说明。
     tree_sitter_enabled: bool = False
-    # cua-driver（`app/tools/computer.py`）：开启后 8 个 `computer_*` 工具改由外部
-    # cua-driver CLI（`serve` 后台守护 + `call`）执行，覆盖 Windows/Linux/macOS；
-    # 二进制经 `CHIRON_CUA_DRIVER_BIN` 或 PATH 的 `cua-driver` 查找，未找到时报错。
-    # 关闭时保持原地实现（Windows UIAutomation / PIL），行为不变。
-    cua_driver_enabled: bool = False
+    # （桌面控制 cua-driver 作为内置 MCP 插件随包提供，见 app/plugins/builtin.py；
+    #  不再有 computer_* 工具或 CUA_DRIVER_ENABLED 开关。）
 
     # 为空则引擎不向 Redis 注册,网关回退静态 PYTHON_ENGINE_ADDRESS。
     engine_advertise_url: str = ""

@@ -166,6 +166,9 @@ def test_isolated_credential_gate_blocks_browser_and_write_mcp(tmp_path) -> None
     assert credential_tool_denial("some_mcp_tool", source="mcp") is not None
     # 明确声明只读的检索类 server：仍可用
     assert credential_tool_denial("kb_search", source="mcp", read_only=True) is None
+    # cua-driver 内置插件：即使声明只读也必须按前缀整体禁用
+    assert credential_tool_denial("cua-driver_list_apps", source="mcp", read_only=False) is not None
+    assert credential_tool_denial("cua-driver_list_apps", source="mcp", read_only=True) is not None
     # 内置文件/web 工具不受影响（凭证策略不是"禁网"）
     assert credential_tool_denial("read_file") is None
     assert credential_tool_denial("web_fetch") is None
@@ -301,6 +304,8 @@ def test_fail_closed_credential_denial_blocks_credential_carriers() -> None:
     """凭证闸门崩溃时，可能携带用户凭据的入口一律拒。"""
     assert fail_closed_credential_denial("browser_navigate") is not None
     assert fail_closed_credential_denial("computer_screenshot") is not None
+    assert fail_closed_credential_denial("cua-driver_launch_app") is not None
+    assert fail_closed_network_denial("cua-driver_list_apps") is not None
     assert fail_closed_credential_denial("use_capability") is not None
     assert fail_closed_credential_denial("mcp_tool", source="mcp") is not None
 

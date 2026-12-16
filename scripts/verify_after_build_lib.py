@@ -1122,7 +1122,7 @@ def judge_artifacts(probe: ArtifactProbe, platform_key: str = "") -> Check:
     且表现都不指向"包缺文件"：
       · 缺 Xerj ⇒ 只读检索节点起不来，插件页写着"内置"；
       · 缺 ripgrep ⇒ `RIPGREP_ENABLED` 开启后 grep 直接报错（不静默降级）；
-      · 缺 cua-driver 或 uia 配套 ⇒ `CUA_DRIVER_ENABLED` 开启后 `computer_*` 直接报错；
+      · 缺 cua-driver 或 uia 配套 ⇒ 内置 cua-driver MCP 插件会静默不可用；
       · Chromium 是 0 字节/空目录 ⇒ 浏览器工具回退系统 Chrome，行为不受控；
       · 平台键下没有 chromium-* ⇒ 打进去的是别的架构。
     """

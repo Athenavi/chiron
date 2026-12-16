@@ -118,20 +118,6 @@
       "mcp": null,
       "ui": null,
       "sha256": "ecefb7022d4da83ef1e6a6497071cf33c82d5b71511ae0ffa56b397535059d7e"
-    },
-    {
-      "name": "computer-use",
-      "version": "0.6.6",
-      "author": "Z.ai",
-      "license": "Apache-2.0",
-      "license_status": "ok",
-      "tier": "skill+native",
-      "path": "computer-use/0.6.6",
-      "skills": "skills",
-      "commands": null,
-      "mcp": null,
-      "ui": null,
-      "sha256": "60d70d41e51113a331aca0a9205880316647ba147e5502308d788e133454c599"
     }
   ]
 }

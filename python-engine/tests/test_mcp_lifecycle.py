@@ -343,6 +343,59 @@ async def test_connect_stdio_sends_initialized_before_tools_list(monkeypatch) ->
         await client.close()
 
 
+async def test_connect_stdio_raises_stream_limit_for_large_tool_lists(monkeypatch) -> None:
+    """cua-driver 的 tools/list 单行 >64KiB；stdio 读取上限必须显式放大。"""
+    stdout = asyncio.StreamReader(limit=client_module.MCP_STDIO_LINE_LIMIT)
+    stderr = asyncio.StreamReader()
+    stderr.feed_eof()
+    huge_blob = "x" * 200_000
+    seen_limit: dict[str, object] = {}
+
+    class ScriptedStdin(_Stdin):
+        def write(self, data: bytes) -> None:
+            super().write(data)
+            message = self.messages[-1]
+            if message["method"] == "initialize":
+                stdout.feed_data(
+                    json.dumps(_response(message["id"], {"protocolVersion": "2024-11-05"})).encode()
+                    + b"\n"
+                )
+            elif message["method"] == "tools/list":
+                payload = {
+                    "tools": [
+                        {
+                            "name": "cua-driver_huge",
+                            "description": huge_blob,
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                }
+                line = json.dumps(_response(message["id"], payload)).encode()
+                assert len(line) > 64 * 1024
+                stdout.feed_data(line + b"\n")
+
+    async def spawn(*args, **kwargs):
+        seen_limit["limit"] = kwargs.get("limit")
+        return _Process(ScriptedStdin(), stdout, stderr)
+
+    monkeypatch.setattr("app.tools.ssrf.command_allowed", lambda command: True)
+    monkeypatch.setattr("app.tools.sandbox.sandboxed_env", lambda: {})
+    monkeypatch.setattr("app.isolation.attach_job", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.plugins.audit.record_plugin", lambda **kwargs: None)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+
+    server = ServerDef(name="cua-driver", command="python", read_only=False, builtin=True)
+    client = MCPClient([server])
+    try:
+        await client._connect_stdio(server)  # noqa: SLF001
+        assert seen_limit["limit"] == client_module.MCP_STDIO_LINE_LIMIT
+        assert client_module.MCP_STDIO_LINE_LIMIT >= 8 * 1024 * 1024
+        names = [t.name for t in client.tools]
+        assert names == ["cua-driver_huge"]
+    finally:
+        await client.close()
+
+
 async def _http_connection(monkeypatch, handler) -> HTTPSSEConnection:
     original_client = httpx.AsyncClient
     transport = httpx.MockTransport(handler)

@@ -32,7 +32,7 @@ python-docx==1.2.0
 # 未下载时自动回退系统 Chrome/Edge。也可用 CHIRON_BROWSER_EXECUTABLE 指定浏览器，
 # 或 CHIRON_BROWSER_CDP_URL 连接现有 CDP 端点。
 playwright==1.65.3
-# 桌面控制工具（app/tools/computer.py）：Windows UIAutomation；非 Windows 不安装。
+# Windows UIAutomation（cua-driver 的 cua-driver-uia 配套亦依赖）；非 Windows 不安装。
 uiautomation==2.0.29; sys_platform == "win32"
 # HTTP / HTML —— app/gateway/router.py 顶层 import aiohttp、app/tools/web.py 顶层 import bs4，
 # 两者都不曾被任何已声明依赖传递带入（此前 CI 只装本文件，Mypy 与 Pytest 首次运行都会红）。

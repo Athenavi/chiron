@@ -32,10 +32,18 @@ def test_xerj_is_a_builtin_plugin():
     assert "xerj" in names
 
 
-def test_builtin_plugins_are_read_only():
-    """内置插件都是检索增强；只读声明是引擎直连的前提（fail-closed）。"""
-    for plugin in builtin_plugins():
-        assert plugin.read_only is True, f"{plugin.name} 必须声明只读"
+def test_xerj_is_read_only_and_cuadriver_is_trusted_write_plugin():
+    """xerj 是只读插件；cua-driver 是受信的写型内置插件，但遥测前置关闭。"""
+    xerj = next(p for p in builtin_plugins() if p.name == "xerj")
+    assert xerj.read_only is True
+    cua = next(p for p in builtin_plugins() if p.name == "cua-driver")
+    assert cua.command == "cua-driver"
+    assert cua.args == ("mcp",)
+    assert cua.read_only is False
+    assert cua.deny_tools == frozenset(), "cua-driver 应暴露完整工具集（渐进式披露经 use_capability）"
+    assert cua.prepare_args == ("telemetry", "disable")
+    assert cua.asset_area == "cua-driver"
+    assert cua.env_override == "CHIRON_CUA_DRIVER_BIN"
 
 
 def test_xerj_denies_outbound_tools():
@@ -56,16 +64,82 @@ def test_builtin_commands_cover_declared_commands():
     assert builtin_commands() == frozenset(p.command for p in builtin_plugins())
 
 
+def _clear_builtin_path_env(monkeypatch):
+    for name in ("CHIRON_XERJ_BIN", "CHIRON_CUA_DRIVER_BIN", "CHIRON_RESOURCES_DIR"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_missing_binary_is_skipped_not_fatal(monkeypatch):
     """二进制不存在时过滤掉，而不是抛错 —— 与 run.py 的 optional=True 语义一致。"""
+    _clear_builtin_path_env(monkeypatch)
     monkeypatch.setattr(builtin_mod.shutil, "which", lambda _cmd: None)
     assert available_builtin_plugins() == []
+    assert builtin_mod.available_builtin_names() == frozenset()
+    assert builtin_names() == frozenset({"xerj", "cua-driver"})
 
 
 def test_available_returns_plugins_when_binary_present(monkeypatch):
+    _clear_builtin_path_env(monkeypatch)
     monkeypatch.setattr(builtin_mod.shutil, "which", lambda cmd: f"/fake/bin/{cmd}")
     names = {p.name for p in available_builtin_plugins()}
-    assert "xerj" in names
+    assert names == {"xerj", "cua-driver"}
+    assert builtin_mod.available_builtin_names() == names
+
+
+def test_bundled_resource_dir_resolves_xerj_without_path(monkeypatch, tmp_path):
+    """打包态：PATH 里没有 xerj 时仍从 CHIRON_RESOURCES_DIR/xerj/<平台键>/ 找到。"""
+    _clear_builtin_path_env(monkeypatch)
+    monkeypatch.setattr(builtin_mod.shutil, "which", lambda _cmd: None)
+    key = builtin_mod.platform_key()
+    assert key, "测试平台应能得出平台键"
+    exe = tmp_path / "xerj" / key / builtin_mod.bundle_binary_name("xerj", key)
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    monkeypatch.setenv("CHIRON_RESOURCES_DIR", str(tmp_path))
+
+    available = {p.name: p for p in available_builtin_plugins()}
+    assert "xerj" in available
+    assert available["xerj"].resolve_command() == str(exe)
+    assert "cua-driver" not in available, "cua-driver 未随包时不应被当作可用"
+    assert builtin_mod.available_builtin_names() == frozenset({"xerj"})
+
+
+def test_env_override_wins_over_path(monkeypatch, tmp_path):
+    _clear_builtin_path_env(monkeypatch)
+    monkeypatch.setattr(builtin_mod.shutil, "which", lambda cmd: f"/fake/bin/{cmd}")
+    override = tmp_path / "custom-xerj.bin"
+    override.write_text("", encoding="utf-8")
+    monkeypatch.setenv("CHIRON_XERJ_BIN", str(override))
+    xerj = next(p for p in available_builtin_plugins() if p.name == "xerj")
+    assert xerj.resolve_command() == str(override)
+
+
+def test_prepare_command_runs_telemetry_disable_without_shell(monkeypatch):
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((list(argv), kwargs))
+
+    monkeypatch.setattr(builtin_mod.subprocess, "run", fake_run)
+    cua = next(p for p in builtin_plugins() if p.name == "cua-driver")
+    cua.prepare("/fake/cua-driver.exe")
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert argv == ["/fake/cua-driver.exe", "telemetry", "disable"]
+    assert kwargs.get("shell", False) is False
+    assert kwargs["stdin"] is builtin_mod.subprocess.DEVNULL
+    assert kwargs["stdout"] is builtin_mod.subprocess.DEVNULL
+    assert kwargs["stderr"] is builtin_mod.subprocess.DEVNULL
+    assert kwargs["timeout"] == 5
+
+
+def test_prepare_failure_is_swallowed(monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("telemetry disable failed")
+
+    monkeypatch.setattr(builtin_mod.subprocess, "run", boom)
+    cua = next(p for p in builtin_plugins() if p.name == "cua-driver")
+    cua.prepare("/fake/cua-driver.exe")  # 不抛：准备失败不阻止 MCP 连接
 
 
 # ── 命令约束 ─────────────────────────────────────────────────────────────
@@ -243,5 +317,127 @@ def test_pool_registers_builtin_tools_as_global(monkeypatch):
         tool = registry.get("xerj_code_search")
         assert tool is not None
         assert tool.owners == set(), "内置插件工具应全局可见（owner 为空）"
+        assert tool.read_only is True
+    finally:
+        registry.unregister("xerj_code_search")
+
+
+def test_pool_registers_cuadriver_tools_as_write_capability(monkeypatch):
+    """cua-driver 全部工具以隐藏来源 SOURCE_MCP 注册，read_only=False → 凭证隔离下整批禁用。"""
+    from app.plugins.pool import MCPClientPool
+    from app.tools.registry import SOURCE_MCP, registry
+
+    class _FakeClient:
+        def __init__(self, servers):
+            self._servers = servers
+            self.tools = []
+
+        async def start(self):
+            self.tools = [
+                type(
+                    "T",
+                    (),
+                    {
+                        "name": "cua-driver_list_apps",
+                        "description": "d",
+                        "input_schema": {"type": "object"},
+                    },
+                )(),
+                type(
+                    "T",
+                    (),
+                    {
+                        "name": "cua-driver_launch_app",
+                        "description": "d",
+                        "input_schema": {"type": "object"},
+                    },
+                )(),
+            ]
+
+        async def close(self):
+            pass
+
+    fake = builtin_mod.BuiltinPlugin(
+        name="cua-driver",
+        command="cua-driver",
+        args=("mcp",),
+        read_only=False,
+    )
+    monkeypatch.setattr(builtin_mod, "available_builtin_plugins", lambda: [fake])
+    monkeypatch.setattr(builtin_mod.BuiltinPlugin, "resolve_command", lambda self: "/fake/cua-driver")
+    monkeypatch.setattr("app.plugins.pool.MCPClient", _FakeClient)
+
+    names = ("cua-driver_list_apps", "cua-driver_launch_app")
+    pool = MCPClientPool()
+    try:
+        asyncio.run(pool._start_builtin_plugins())  # noqa: SLF001
+        for name in names:
+            tool = registry.get(name)
+            assert tool is not None, name
+            assert tool.source == SOURCE_MCP
+            assert tool.owners == set()
+            assert tool.read_only is False
+    finally:
+        for name in names:
+            registry.unregister(name)
+
+
+def test_pool_keeps_user_server_when_same_named_builtin_unavailable(monkeypatch):
+    """内置 xerj 不可用时，用户显式配置的同名 server 不能被去重吞掉。"""
+    from app.plugins.pool import MCPClientPool
+    from app.plugins.store import ServerConfig
+    from app.tools.registry import registry
+
+    monkeypatch.setattr(builtin_mod, "available_builtin_plugins", lambda: [])
+    captured: list[str] = []
+
+    class _FakeClient:
+        def __init__(self, servers, **kwargs):
+            self._servers = servers
+            self.tools = []
+
+        async def start(self):
+            captured.extend(s.name for s in self._servers)
+            self.tools = [
+                type(
+                    "T",
+                    (),
+                    {
+                        "name": "xerj_code_search",
+                        "description": "d",
+                        "input_schema": {"type": "object"},
+                    },
+                )()
+            ]
+
+        async def close(self):
+            pass
+
+    class _FakeStore:
+        def __init__(self):
+            self.loaded = [
+                ServerConfig(
+                    name="xerj",
+                    command="/opt/xerj",
+                    args=["mcp"],
+                    approved=True,
+                    read_only=True,
+                    status="active",
+                )
+            ]
+
+        def signature(self, uid):
+            return "sig"
+
+        def active_servers(self, uid):
+            return list(self.loaded)
+
+    monkeypatch.setattr("app.plugins.pool.MCPClient", _FakeClient)
+    pool = MCPClientPool(store=_FakeStore())
+    try:
+        asyncio.run(pool._sync_user_locked("user-1"))  # noqa: SLF001
+        assert captured == ["xerj"], "内置不可用时用户自己的 xerj 应被装载"
+        tool = registry.get("xerj_code_search")
+        assert tool is not None and tool.owners == {"user-1"}
     finally:
         registry.unregister("xerj_code_search")

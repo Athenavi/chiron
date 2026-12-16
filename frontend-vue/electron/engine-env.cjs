@@ -55,9 +55,10 @@ const ENGINE_TOGGLES = Object.freeze([
     type: 'boolean',
     default: false,
   }),
-  /* 以下三项是「可选工具后端」：默认关 = 既有实现（纯 Python grep / 正则 outline /
-     Windows UIA computer）。开启后引擎分别改用 ripgrep 子进程 / tree-sitter 语法树 /
-     外部 cua-driver CLI；二进制由安装包随包提供或开发者自行安装。 */
+    /* 以下两项是「可选工具后端」：默认关 = 既有实现（纯 Python grep / 正则 outline）。
+       开启后引擎分别改用 ripgrep 子进程 / tree-sitter 语法树；二进制由安装包随包提供或
+       开发者自行安装。cua-driver 不再有开关：它作为内置 MCP 插件随包提供（见
+       python-engine/app/plugins/builtin.py）。 */
   Object.freeze({
     env: 'RIPGREP_ENABLED',
     type: 'boolean',
@@ -65,11 +66,6 @@ const ENGINE_TOGGLES = Object.freeze([
   }),
   Object.freeze({
     env: 'TREE_SITTER_ENABLED',
-    type: 'boolean',
-    default: false,
-  }),
-  Object.freeze({
-    env: 'CUA_DRIVER_ENABLED',
     type: 'boolean',
     default: false,
   }),

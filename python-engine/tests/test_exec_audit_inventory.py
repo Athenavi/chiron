@@ -115,11 +115,11 @@ EXEMPT = {
         "加工具入参 pattern 与经 safe_join 的搜索根，列表调用、不经 shell。它是只读搜索的"
         "实现替换（关闭时逐行读文件），不是 agent 执行的命令，不混进 exec_audit"
     ),
-    "tools/cuadriver.py": (
-        "computer_* 工具的可选后端实现（CUA_DRIVER_ENABLED 开启时）：起进程的位置是调用外部 "
-        "cua-driver CLI（status/serve/call/stop），argv 由模块常量与 JSON 序列化的工具入参拼出，"
-        "列表调用、不经 shell。它是桌面自动化工具的执行后端而非 shell 命令；external 级别审批、"
-        "credential=isolated 禁用与人工确认由 tool_policy/工具层统一管控"
+    "plugins/builtin.py": (
+        "内置 MCP 插件启动前的一次性准备命令（cua-driver 的 `telemetry disable`）："
+        "argv 全部是模块常量（command + prepare_args），列表调用、不经 shell、5s 超时、"
+        "失败不阻塞；与 MCP 插件进程本身由 mcp/client.py 的 plugin audit 记录同类，"
+        "属于隐私合规前置动作而不是 agent 执行的命令"
     ),
 }
 

@@ -154,7 +154,7 @@ async def tool_search(query: str = "", limit: int = 8) -> dict[str, Any]:
             "OpenAI function-calling 只允许调用本轮已声明的工具，"
             "所以**本轮不要直接调用它们** —— 请先把发现告知用户，下一轮再发起调用。"
             "注意：`run_code` 子进程内只能调用同一套 run_code 作用域内的工具"
-            "（browser_* / computer_* / best_of_n 等不在其中），"
+            "（browser_* / cua-driver_* / best_of_n 等不在其中），"
             "这些工具请在主循环直接调用，不要在 run_code 里调用。"
         )
     return {
@@ -176,7 +176,7 @@ registry.register(
         "(Chinese is supported, e.g. '浏览器', '生成图片', '跑工作流'), or leave it empty "
         "to list everything available. Matched tools become callable from the NEXT turn "
         "in the main loop; `run_code` subprocesses can only call the fixed run_code "
-        "capability scope, not browser_*/computer_*/best_of_n."
+        "capability scope, not browser_*/cua-driver_*/best_of_n."
     ),
     parameters={
         "type": "object",

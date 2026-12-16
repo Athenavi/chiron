@@ -41,6 +41,8 @@ var toolLevelPrefixes = []struct {
 }{
 	{"browser", ToolLevelExternal},
 	{"computer", ToolLevelExternal},
+	// cua-driver 内置 MCP 插件工具（`cua-driver_<tool>`）：完整桌面控制 = external。
+	{"cua-driver", ToolLevelExternal},
 	{"web_", ToolLevelExternal},
 	{"mcp_", ToolLevelExternal},
 }

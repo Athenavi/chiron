@@ -540,9 +540,6 @@ export default {
   engine_env_tree_sitter_enabled: "tree-sitter 代码骨架",
   engine_env_tree_sitter_enabled_desc:
       "开启后 outline_file 用语法树提取函数/类/结构体定义（支持 py/js/ts/go/rs/java/rb/sh），其余语言继续用正则。",
-  engine_env_cua_driver_enabled: "cua-driver 桌面控制",
-  engine_env_cua_driver_enabled_desc:
-      "开启后 computer_* 工具改由外部 cua-driver CLI 执行（跨平台、后台投递）；关闭时使用内置的 Windows UI Automation 实现。",
 
   // ── 两步验证（TOTP，可选）──
   // 措辞原则：说清"它挡的是什么"（旁人趁你走开操作窗口），以及"丢了设备怎么办"（恢复码）。

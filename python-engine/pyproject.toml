@@ -37,7 +37,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "pypdf>=7.0",
     "python-docx>=1.1.0",
-    # 浏览器 / 桌面控制（app/tools/browser.py、app/tools/computer.py）
+    # 浏览器自动化（app/tools/browser.py）；cua-driver 桌面控制经内置 MCP 插件接入
     "playwright>=1.50",
     "uiautomation>=2.0; sys_platform == 'win32'",
     # HTTP / HTML —— gateway/router.py 顶层用 aiohttp、tools/web.py 顶层用 bs4

@@ -3,7 +3,7 @@
 **为什么值得写**：cua-driver 的 release 资产没有逐资产 ``.sha256``，只有 release 级
 ``SHA256SUMS``；且包里混有不需要的 SDK DLL / Node runtime，全量解压会把几十 MB
 无关文件塞进安装包。提取清单、`uia` 配套、校验和白名单任何一处退化，都只能在
-用户打开 `CUA_DRIVER_ENABLED` 后暴露。所有用例**不联网**。
+元数据任何一处退化，都只能在用户启用内置 cua-driver 插件后暴露。所有用例**不联网**。
 """
 
 from __future__ import annotations

@@ -168,6 +168,8 @@ class MCPClientPool:
             if not command:
                 continue
             server_def = _builtin_to_def(plugin, command)
+            # 启动前的一次性准备（cua-driver 关闭遥测）：同步 subprocess 放线程里，失败不阻塞。
+            await asyncio.to_thread(plugin.prepare, command)
             client = MCPClient([server_def])
             try:
                 await client.start()
@@ -186,12 +188,15 @@ class MCPClientPool:
                     parameters=tool.input_schema,
                     handler=_make_tool_handler(client, tool.name),
                     source=SOURCE_MCP,
-                    # 内置插件是**只读检索**（见 app/plugins/builtin.py 的声明）：
-                    # credential=isolated 下仍然可用，否则凭证隔离会把知识库检索一起关掉。
+                    # 工具级凭证闸门按这里的声明判定：只读插件（xerj）在
+                    # credential=isolated 下仍可用；写型插件（cua-driver）整批被拒。
                     read_only=bool(plugin.read_only),
                 )
             logger.info(
-                "内置插件 %s 已装载：%d 个工具（只读检索）", plugin.name, len(client.tools)
+                "内置插件 %s 已装载：%d 个工具（%s）",
+                plugin.name,
+                len(client.tools),
+                "只读" if plugin.read_only else "写型/完整能力",
             )
 
     async def _handle_remote_invocation(self, tool_name: str, args: dict[str, Any]) -> Any:
@@ -384,14 +389,16 @@ class MCPClientPool:
         servers = self._store.active_servers(uid)
         # 内置插件优先：用户配置里同名的 server 跳过，避免同一插件被拉起两条连接
         # （内置版带 deny_tools / 只读声明，语义更严格，不能让旧配置盖过它）。
-        from app.plugins.builtin import builtin_names
+        # 只遮蔽**当前确实可用**的内置插件：内置二进制缺失时它会被跳过，此时用户
+        # 显式配置的同名 server 必须保留，否则两边都不装载（xerj 在打包态就这样消失）。
+        from app.plugins.builtin import available_builtin_names
 
-        _shadowed = builtin_names()
+        _shadowed = available_builtin_names()
         if _shadowed:
             _kept = [s for s in servers if s.name not in _shadowed]
             if len(_kept) != len(servers):
                 logger.info(
-                    "用户 %s 的插件配置中有 %d 个与内置插件同名，已以内置为准",
+                    "用户 %s 的插件配置中有 %d 个与可用内置插件同名，已以内置为准",
                     uid,
                     len(servers) - len(_kept),
                 )
