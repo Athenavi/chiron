@@ -55,9 +55,10 @@ const ENGINE_TOGGLES = Object.freeze([
     type: 'boolean',
     default: false,
   }),
-    /* 以下两项是「可选工具后端」：默认关 = 既有实现（纯 Python grep / 正则 outline）。
-       开启后引擎分别改用 ripgrep 子进程 / tree-sitter 语法树；二进制由安装包随包提供或
-       开发者自行安装。cua-driver 不再有开关：它作为内置 MCP 插件随包提供（见
+    /* 以下两项是「可选工具后端」：ripgrep 默认关（关 = 纯 Python grep）；tree-sitter
+       默认开（关 = 正则 outline，开 = 语法树 outline），缺 grammar 时引擎自动回退正则
+       并在结果 note 里说明，不会让调用失败。二进制/语法包由安装包随包提供或开发者自行
+       安装。cua-driver 不再有开关：它作为内置 MCP 插件随包提供（见
        python-engine/app/plugins/builtin.py）。 */
   Object.freeze({
     env: 'RIPGREP_ENABLED',
@@ -67,7 +68,7 @@ const ENGINE_TOGGLES = Object.freeze([
   Object.freeze({
     env: 'TREE_SITTER_ENABLED',
     type: 'boolean',
-    default: false,
+      default: true,
   }),
 ])
 

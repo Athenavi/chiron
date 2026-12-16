@@ -20,6 +20,10 @@
 窄工具集（Profile 收窄、子 Agent 只读天花板等）可能没有 `todo_write` / `subagent`。
 此时提它们就是在教模型去调不存在的工具 —— 反而诱发无效调用与"能力缺失"的道歉。
 两个开关都为假时渲染空串，保证该模式的行为与引入前**逐字相同**。
+
+`has_subagent_result` 是同一原则的延伸：后台子代理只返回 run id，收集结果要调用
+`read_subagent_result` / `list_subagent_runs`；只有这两个工具也在本轮工具面里时才
+在规则里点名它们。
 """
 
 from __future__ import annotations
@@ -36,13 +40,22 @@ _PLAN_RULE = (
 )
 
 _DELEGATE_RULE = (
-    "- **Delegate work that is independent and self-contained.** Use `subagent` for side "
-    "quests that would otherwise flood this conversation with material you will not need "
-    "afterwards: reading and summarising several files, researching an area you know "
-    "nothing about, drafting a document, or a read-only review pass. Give it the goal and "
-    "the constraints, not a script. Do **not** delegate work on your own critical path, "
-    "work that needs the context you already hold, or a task that is a single tool call — "
-    "the handoff costs more than it saves."
+    "- **Delegate work that is independent and self-contained — proactively, without "
+    "waiting for the user to ask.** After planning, look for side work that can run in "
+    "parallel while you stay on the main path: exploring a separate area of the codebase, "
+    "comparing several candidate locations or approaches, a read-only review or test-gap "
+    "pass, summarising logs or docs, or drafting a document. Use `subagent` for each "
+    "independent piece that would otherwise flood this conversation with material you "
+    "will not need afterwards. Give it the goal and the constraints, not a script, and "
+    "say what concrete output you need back. Do **not** delegate work on your own "
+    "critical path, work that needs the context you already hold, or a task that is a "
+    "single tool call — the handoff costs more than it saves."
+)
+
+_DELEGATE_COLLECT_RULE = (
+    " When `subagent` runs in the background it returns a run id immediately: keep "
+    "working on the main path, then collect the result with `read_subagent_result(run_id)` "
+    "and use `list_subagent_runs` to see what is still running before you finish."
 )
 
 _BACKGROUND_RULE = (
@@ -68,7 +81,11 @@ _CONCISE_NOTE = (
 
 
 def render_planning_guidance(
-    *, has_todo: bool, has_subagent: bool, has_background: bool = False
+        *,
+        has_todo: bool,
+        has_subagent: bool,
+        has_background: bool = False,
+        has_subagent_result: bool = False,
 ) -> str:
     """渲染执行规范；三个能力都没有时返回空串（调用点据此保持原始 prompt 不变）。
 
@@ -79,7 +96,9 @@ def render_planning_guidance(
     if has_todo:
         rules.append(_PLAN_RULE)
     if has_subagent:
-        rules.append(_DELEGATE_RULE)
+        rules.append(
+            _DELEGATE_RULE + (_DELEGATE_COLLECT_RULE if has_subagent_result else "")
+        )
     if has_background:
         rules.append(_BACKGROUND_RULE)
     if not rules:

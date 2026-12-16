@@ -72,6 +72,29 @@ def test_delegation_rule_names_the_cost_and_the_exclusions():
     assert "single tool call" in out
 
 
+def test_delegation_is_proactive_and_names_background_collection():
+    """委派规则必须明确"主动寻找可并行的独立工作"，并在结果工具可见时点名
+    read_subagent_result / list_subagent_runs —— 后台 subagent 只返回 run_id，
+    没有读取入口则委派不闭环。"""
+    out = render_planning_guidance(
+        has_todo=True, has_subagent=True, has_subagent_result=True
+    )
+
+    assert "proactively" in out
+    assert "without waiting for the user" in out
+    assert "read_subagent_result" in out
+    assert "list_subagent_runs" in out
+
+
+def test_delegation_does_not_name_result_tools_when_absent():
+    """结果工具不在工具面里时不能点名它（与 has_subagent 同一个过滤原则）。"""
+    out = render_planning_guidance(has_todo=False, has_subagent=True)
+
+    assert "subagent" in out
+    assert "read_subagent_result" not in out
+    assert "list_subagent_runs" not in out
+
+
 @pytest.mark.parametrize(
     ("has_todo", "has_subagent"),
     [(True, True), (True, False), (False, True), (False, False)],

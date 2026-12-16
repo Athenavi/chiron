@@ -16,6 +16,7 @@ const {
   parseLatestYml,
   compareVersions,
   pickLatestRelease,
+  parseReleasesAtom,
   manifestUrlForTag,
   installerUrlForTag,
 } = require('../update-check.cjs')
@@ -105,4 +106,63 @@ test('main.cjs：latest.yml 404 时必须回退到发布列表，而不是直接
   const body = source.slice(start, source.indexOf('\n}\n', start))
   assert.match(body, /err\?\.status === 404/)
   assert.match(body, /checkUpdateViaReleaseList\(current\)/)
+})
+
+const ATOM_FEED = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/Athenavi/chiron/releases</id>
+  <title>Release notes from chiron</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1496497796/V1.261216.2</id>
+    <updated>2026-12-16T04:53:52Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Athenavi/chiron/releases/tag/V1.261216.2"/>
+    <title>Chiron V1.261216.2</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1496497796/V1.261215.1</id>
+    <updated>2026-12-15T11:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Athenavi/chiron/releases/tag/V1.261215.1"/>
+    <title>Chiron V1.261215.1</title>
+  </entry>
+</feed>`
+
+test('Atom feed 解析：取 tag 与发布页链接，忽略非 feed 内容', () => {
+  const releases = parseReleasesAtom(ATOM_FEED)
+  assert.equal(releases.length, 2)
+  assert.equal(releases[0].tag_name, 'V1.261216.2')
+  assert.equal(
+      releases[0].html_url,
+      'https://github.com/Athenavi/chiron/releases/tag/V1.261216.2',
+  )
+  assert.equal(releases[0].draft, false)
+  assert.deepEqual(parseReleasesAtom('<html>rate limited</html>'), [])
+})
+
+test('Atom feed 解析结果走同一套选择规则：取最新、不降级、遵守撤回/钉版', () => {
+  const releases = parseReleasesAtom(ATOM_FEED)
+  assert.equal(pickLatestRelease(releases, {current: '1.261215.1'}).tag, 'V1.261216.2')
+  assert.equal(pickLatestRelease(releases, {current: '1.261216.2'}), null)
+  assert.equal(
+      pickLatestRelease(releases, {current: '1.261215.1', withdrawn: ['V1.261216.2']}),
+      null,
+  )
+  assert.equal(
+      pickLatestRelease(releases, {current: '1.261215.1', pin: 'V1.261216.2'}).tag,
+      'V1.261216.2',
+  )
+})
+
+test('main.cjs：发布列表优先读 releases.atom（免 API 配额），REST API 只做兜底', () => {
+  const source = fs
+      .readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8')
+      .replace(/\r\n/g, '\n')
+  const start = source.indexOf('async function checkUpdateViaReleaseList(current)')
+  assert.ok(start > 0)
+  const end = source.indexOf('\n}\n', start)
+  const body = source.slice(start, end)
+  const atomFetchAt = body.indexOf('httpsGetBuffer(atomUrl)')
+  const apiFetchAt = body.indexOf('httpsGetBuffer(listUrl)')
+  assert.ok(atomFetchAt > 0, '必须请求 releases.atom')
+  assert.ok(apiFetchAt > atomFetchAt, 'releases.atom 优先于 GitHub REST API')
+  assert.match(body, /parseReleasesAtom\(xml\)/)
 })

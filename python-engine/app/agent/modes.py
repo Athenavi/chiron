@@ -64,6 +64,11 @@ CORE_TOOL_NAMES = frozenset(
         "execute_python",  # 执行 Python
         "git_status",  # 查看项目状态
         "read_file",  # 读取文件
+        # 文件骨架：先 outline 再按行 read，比整文件读取省往返。它也是 tree-sitter
+        # 后端（app/tools/treesitter.py）的唯一消费方 —— 此前它只出现在
+        # `nested_scope.RUN_CODE_CAPABILITIES` 里，顶层模型看不见 ⇒ 注册了却从未被
+        # 调用（"注册 ≠ 可见"的同一类坑）。
+        "outline_file",
         "ls",  # 列目录（非递归）
         "write_file",  # 写入/保存文件
         "replace_in_files",  # 跨文件查找替换（多处/多文件的同一处改动）
@@ -71,6 +76,11 @@ CORE_TOOL_NAMES = frozenset(
         "grep_files",  # 搜索文件
         "media_create",  # 产出可下载的资产（媒体库；含二进制——见 app/tools/media.py）
         "subagent",  # 子 agent 委派（多 agent 协作核心）
+        # 委派闭环：subagent 默认 run_in_background=true，只立即返回 run_id。
+        # 没有读取/列表工具，模型无法取回结果，也就不愿派发 —— 此前它们注册却不在
+        # 任何模式可见清单里（同 "注册 ≠ 可见"）。
+        "list_subagent_runs",
+        "read_subagent_result",
         "run_in_background",  # 长命令后台执行（构建/测试/服务），立即拿 job_id
         "job_output",  # 轮询后台作业状态/结果
         "job_kill",  # 终止后台作业（delete 级，需人工确认）
@@ -117,6 +127,9 @@ CORE_TOOL_NAMES = frozenset(
 CODE_TOOL_NAMES = frozenset(
     {
         "read_file",  # 读文件
+        # 先看骨架再按行 read：编码任务最常见的往返是"为了找一个函数把整文件读进来"；
+        # 它也是 tree-sitter 后端的入口（此前不在本清单 → 编码模式从不触发语法树）。
+        "outline_file",
         "write_file",  # 新建/整体覆盖
         "edit_file",  # 精确替换（改代码主力）
         "replace_in_files",  # 跨文件批量替换（重命名符号/改签名——edit_file 的唯一性在这里是障碍）
@@ -138,6 +151,9 @@ CODE_TOOL_NAMES = frozenset(
         # 委派：planning_guidance 按"工具是否存在"渲染委派规则；缺了它，
         # 编码模式的长任务只能单线程做，且提示词里的委派规范不会出现。
         "subagent",
+        # 委派闭环：后台子代理返回 run_id，模型必须能查运行列表并读回结果。
+        "list_subagent_runs",
+        "read_subagent_result",
         # 技能：项目里的 TDD/debug/迁移技能是编码闭环的一部分，不能只在 normal 可见。
         "skill_list",
         "skill_run",

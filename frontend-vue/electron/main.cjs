@@ -125,6 +125,7 @@ const {
   parseLatestYml,
   compareVersions,
   pickLatestRelease,
+  parseReleasesAtom,
   manifestUrlForTag,
   installerUrlForTag,
 } = require('./update-check.cjs')
@@ -3133,14 +3134,37 @@ function buildUpdateCheckResult(current, manifest, release) {
  */
 async function checkUpdateViaReleaseList(current) {
   const listUrl = `https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=30`
+  const atomUrl = `https://github.com/${UPDATE_REPO}/releases.atom`
+  let releases = null
+  // 首选 releases.atom：不消耗 GitHub REST API 的匿名配额（60 次/小时/IP）。
+  // 此前只查 API，出口 IP 配额耗尽时返回 HTTP 403，叠加 latest.yml 404 后
+  // 更新检查彻底失效；atom 是页面级资源，同样包含公开的预发布版本。
+  try {
+    const xml = (await httpsGetBuffer(atomUrl)).toString('utf8')
+    if (/<feed[\s>]/i.test(xml)) releases = parseReleasesAtom(xml)
+  } catch (_) {
+    // feed 不可用：下面退到 REST API（两者都失败才算真的读取失败）。
+  }
+  if (releases === null) {
+    try {
+      const raw = await httpsGetBuffer(listUrl)
+      releases = JSON.parse(raw.toString('utf8'))
+    } catch (err) {
+      return {
+        ok: false,
+        reason: 'not-published',
+        message: `更新清单不可用（latest.yml 404），读取发布列表也失败：${err?.message || String(err)}。请到发布页手动下载：https://github.com/${UPDATE_REPO}/releases`,
+        current,
+      }
+    }
+  }
   let release = null
   try {
-    const raw = await httpsGetBuffer(listUrl)
     // H57：把渠道/撤回/钉版策略显式传给选择器。
     //
     // 三者的取值都来自**主进程自己的配置**（环境变量），不接受渲染层输入 ——
     // 否则页面一句 \channel: stable\ 就能绕过运维的撤回决定。
-    release = pickLatestRelease(JSON.parse(raw.toString('utf8')), {
+    release = pickLatestRelease(releases, {
       current,
       channel: String(process.env.CHIRON_UPDATE_CHANNEL || '').trim() || undefined,
       withdrawn: String(process.env.CHIRON_UPDATE_WITHDRAWN || '')

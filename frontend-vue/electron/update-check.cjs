@@ -10,6 +10,12 @@
  * GitHub 的 `/releases/latest/download/latest.yml` 只看非预发布版本，于是必然 404 ——
  * 这不是"还没发布"，重试也不会变好。客户端必须能从公开的发布列表里自己挑最新版，
  * 否则每次检查更新都只能得到一条误导性的错误。
+ *
+ * ## 为什么发布列表优先走 Atom feed
+ *
+ * `api.github.com` 的匿名配额只有 60 次/小时/IP，共享出口或频繁检查很容易用光并
+ * 返回 HTTP 403（rate limit exceeded）。`releases.atom` 是页面级资源、不消耗 API
+ * 配额，包含公开的（含 pre-release）发布 tag；调用方以它为首选，REST API 只做兜底。
  */
 
 /** 极简 latest.yml 解析：只取 version / files[].url / files[].sha512 / path。 */
@@ -201,6 +207,51 @@ function pickLatestRelease(releases, options = {}) {
   if (current && compareVersions(best.tag, current) <= 0) return null
   return best
 }
+
+/**
+ * 解析 GitHub Releases 的 Atom feed（`https://github.com/<repo>/releases.atom`）。
+ *
+ * feed 不列资产清单：`assets` 填约定的 latest.yml 让 pickLatestRelease 参与筛选，
+ * 清单是否真的存在由调用方按 tag 下载并严格校验（404 不会静默放行）。
+ * 非 feed 文本（例如 200 的错误页）返回空数组，由调用方决定是否回退到 REST API。
+ */
+function parseReleasesAtom(xml) {
+  const text = String(xml || '')
+  if (!/<feed[\s>]/i.test(text)) return []
+  const releases = []
+  const seen = new Set()
+  const entryRe = /<entry[\s>][\s\S]*?<\/entry>/gi
+  let block
+  while ((block = entryRe.exec(text)) !== null) {
+    const link = /<link\b[^>]*\bhref="([^"]+)"/i.exec(block[0])
+    if (!link) continue
+    const href = link[1].replace(/&amp;/g, '&')
+    // 只认 github.com 的发布页链接；后续展示/下载地址都用固定 repo 重新拼装。
+    if (!/^https:\/\/github\.com\//i.test(href)) continue
+    const match = /\/releases\/tag\/([^"?#]+)/.exec(href)
+    if (!match) continue
+    let tag = match[1]
+    try {
+      tag = decodeURIComponent(tag)
+    } catch (_) {
+      // 非法 percent-encoding：保留原样，地址拼接处会再 encodeURIComponent。
+    }
+    tag = tag.trim()
+    if (!tag) continue
+    const key = tag.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    releases.push({
+      tag_name: tag,
+      html_url: href,
+      draft: false,
+      prerelease: isPrereleaseVersion(tag),
+      assets: [{name: 'latest.yml'}],
+    })
+  }
+  return releases
+}
+
 /** 指定 tag 的清单地址（草稿/预发布也能用，不经过 /releases/latest） */
 function manifestUrlForTag(repo, tag) {
   return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/latest.yml`
@@ -221,6 +272,7 @@ module.exports = {
   parseLatestYml,
   compareVersions,
   pickLatestRelease,
+  parseReleasesAtom,
   manifestUrlForTag,
   installerUrlForTag,
 }

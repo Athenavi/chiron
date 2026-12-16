@@ -682,10 +682,12 @@ class Settings(BaseSettings):
     # 写了无法识别的值会**报错**而不是静默回落 —— 见 core 的 `resolve_grep_over_cap_policy`。
     grep_over_cap: str = "head"
 
-    # ── 可选外部能力后端（按需启用；默认关 = 与既有实现逐字一致）──
+    # ── 可选外部能力后端（进程级功能开关）──
     # 三项都是**进程级功能开关**，列在桌面端 `ENGINE_TOGGLES` 白名单里（桌面端启动
-    # 引擎时没有 shell 可以设环境变量）。默认关的理由是「行为不变优先」：开启任一项
-    # 都会换掉工具链里的一个实现，必须显式选择并承受其失败模式。
+    # 引擎时没有 shell 可以设环境变量）。ripgrep 仍默认关（「行为不变优先」）；
+    # tree-sitter 默认开（2026-12 起）：它是 `outline_file` 的增强后端，缺 grammar 时
+    # 自动回退正则并在 note 里标注，开启不会让任何调用失败，而默认关会让语法树
+    # 即便装好了也从不参与 agent 运作。
     # ripgrep（`app/tools/ripgrep.py`）：开启后 `LocalWorkspaceBackend.grep` 用
     # `rg --json` 子进程扫描，不再是纯 Python 逐行匹配。二进制按
     # `CHIRON_RG_BIN` → 随包 `resources/ripgrep/<platform_key>/rg[.exe]` → PATH 查找；
@@ -695,7 +697,8 @@ class Settings(BaseSettings):
     # tree-sitter（`app/tools/treesitter.py`）：开启后 `outline_file` 对受支持的
     # 扩展名（py/js/ts/go/rs/java/rb/sh）用语法树提取定义行，未覆盖的扩展名
     # （.vue/.sql/未知）继续走原正则；开启但依赖缺失时回退正则并在 note 里说明。
-    tree_sitter_enabled: bool = False
+    # 默认开：`outline_file` 已加入 normal/code 的可见工具集，语法树才能参与 agent。
+    tree_sitter_enabled: bool = True
     # （桌面控制 cua-driver 作为内置 MCP 插件随包提供，见 app/plugins/builtin.py；
     #  不再有 computer_* 工具或 CUA_DRIVER_ENABLED 开关。）
 

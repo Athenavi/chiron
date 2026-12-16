@@ -252,3 +252,14 @@ class TestNetworkToolsAreVisible:
                 )
         finally:
             set_policy_context(None)
+
+
+def test_outline_file_and_subagent_result_tools_are_visible():
+    """注册 ≠ 可见：tree-sitter 的唯一入口 `outline_file` 与后台子代理的结果读取
+    工具必须出现在 normal / code 的可见工具集里，否则模型永远看不到它们
+    （tree-sitter 从不参与、委派没有读取闭环）。"""
+    from app.agent.modes import CODE_TOOL_NAMES
+
+    for tool_set in (CORE_TOOL_NAMES, CODE_TOOL_NAMES):
+        for name in ("outline_file", "list_subagent_runs", "read_subagent_result"):
+            assert name in tool_set, f"缺少可见工具 {name}"

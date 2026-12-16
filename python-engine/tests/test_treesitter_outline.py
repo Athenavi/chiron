@@ -1,9 +1,12 @@
 """tree-sitter 代码骨架（``outline_file`` 的可选后端）的回归测试。
 
 钉住三件事：
-  1. 默认关闭时行为不变：``outline_file`` 仍走正则（字符串里的 ``def`` 会被正则当成定义）；
+  1. 显式关闭时行为不变：``outline_file`` 仍走正则（字符串里的 ``def`` 会被正则当成定义）；
   2. 开启后各受支持语言的条目行号来自语法树，未覆盖的扩展名（.vue/.sql/未知）行为不变；
   3. grammar 缺失/解析失败时明确回退正则并在 ``note`` 里注明，不是静默换成另一份实现。
+
+默认值现为开启（``settings.tree_sitter_enabled``）：tree-sitter 是 ``outline_file`` 的
+增强后端，缺包时自动回退正则；若默认关，即使语法包已安装、工具已可见，语法树也不会参与。
 """
 
 from __future__ import annotations
@@ -63,13 +66,13 @@ def _enable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "tree_sitter_enabled", True)
 
 
-def test_switch_defaults_to_off() -> None:
-    assert settings.tree_sitter_enabled is False
+def test_switch_defaults_to_on() -> None:
+    assert settings.tree_sitter_enabled is True
 
 
 @pytest.mark.asyncio
 async def test_switch_off_keeps_regex_behavior(monkeypatch: pytest.MonkeyPatch) -> None:
-    """默认关 = 既有正则路径：docstring 里的 ``def`` 仍会被正则当成定义行。"""
+    """显式关 = 正则路径（保留作对照/回退）：docstring 里的 ``def`` 仍会被正则当成定义行。"""
     monkeypatch.setattr(settings, "tree_sitter_enabled", False)
     content = '"""\ndef fake_in_string():\n    pass\n"""\n\ndef real():\n    pass\n'
     set_backend(_StubBackend({"mod.py": content}))

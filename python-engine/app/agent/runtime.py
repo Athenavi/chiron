@@ -3161,6 +3161,12 @@ class AgentRuntime:
                     has_todo="todo_write" in _tool_names,
                     has_subagent="subagent" in _tool_names,
                     has_background="run_in_background" in _tool_names,
+                    # 只在读取/列表工具也真在工具面里时才提它们（收窄工具集的 profile
+                    # 可能只有 subagent 而没有结果入口）—— 不教模型调不存在的工具。
+                    has_subagent_result=(
+                            "read_subagent_result" in _tool_names
+                            and "list_subagent_runs" in _tool_names
+                    ),
                 ),
                 # 回合间叙述（后台「Agent 运行配置」）：``off``（默认）渲染空串 ⇒
                 # system 段与引入本项之前逐字相同。
