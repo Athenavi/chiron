@@ -904,15 +904,18 @@ async function browserEngineEnv() {
  * 自动打开面板并 attach，用户就能看到同一块页面。
  */
 function browserViewForDevice() {
-  if (!browserViewHost) return null
     try {
         ensureBrowserTabState()
-        return browserViewHost.ensureView(activeBrowserHostId())
+        return getBrowserViewHost().ensureView(activeBrowserHostId())
     } catch (err) {
         logMain('warn', `browser view ensure failed: ${err?.message || err}`)
         return null
     }
 }
+
+// 设备通道每次取视图都走这里：远程（cloud）模式不会执行 browserEngineEnv()，
+// 面板也可能从未打开过；不能依赖 attach 时写入的一次性快照。
+deviceFsModule.setActiveBrowserViewProvider(browserViewForDevice)
 
 /**
  * 跑一段 PowerShell 并取回 stdout。

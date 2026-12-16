@@ -295,6 +295,38 @@ test('主进程：set-api-url 把 allowInsecure 交给保存策略', () => {
   )
 })
 
+test('★ aux-preload：setApiUrl 必须把 allowInsecure 选项原样转给主进程', () => {
+  // 配置页跑在窄 preload 下，调的是 `host.setApiUrl(value, { allowInsecure })`。
+  // 这里曾只转发 url：勾了「允许不安全连接」也照样被主进程策略拒绝，
+  // 表现为"测试连接成功但保存报错"。
+  const vm = require('node:vm')
+  const source = fs.readFileSync(path.join(__dirname, '..', 'aux-preload.cjs'), 'utf8')
+  const calls = []
+  const exposed = {}
+  vm.runInNewContext(source, {
+    require: id => {
+      assert.equal(id, 'electron')
+      return {
+        contextBridge: {
+          exposeInMainWorld: (key, api) => {
+            exposed[key] = api
+          }
+        },
+        ipcRenderer: {
+          invoke: (...args) => {
+            calls.push(args);
+            return Promise.resolve(true)
+          }
+        },
+      }
+    },
+  })
+  exposed.chironDesktop.setApiUrl('http://192.168.1.10:8080', {allowInsecure: true})
+  assert.deepEqual(calls, [
+    ['desktop:set-api-url', 'http://192.168.1.10:8080', {allowInsecure: true}],
+  ])
+})
+
 // ------------------------------------------------------------------ 主进程接线
 
 test('main.cjs：建窗按运行模式分流，远程模式的待确认地址必须消费', () => {

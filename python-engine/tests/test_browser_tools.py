@@ -592,6 +592,38 @@ def test_client_project_routes_to_device_backend(monkeypatch):
         browser.set_device_project("")
 
 
+def test_server_project_does_not_route_to_device_backend(monkeypatch):
+    """provider=server 的项目即使带 project id 也不能走设备通道。
+
+    网关 /v1/device-browser/ 只认 provider=client 的项目；把服务端项目 id
+    传过去只会 409 browser_device_unavailable，而不是在服务端执行。
+    """
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "gateway_internal_url", "http://127.0.0.1:8080", raising=False)
+    monkeypatch.setattr(settings, "internal_token", "test-token", raising=False)
+    browser.set_device_project("proj-server-1", "server")
+    try:
+        assert isinstance(browser._mgr(), browser.BrowserManager)
+    finally:
+        browser.set_device_project("")
+
+
+def test_client_provider_routes_to_device_backend(monkeypatch):
+    """provider=client 时显式传给 set_device_project 也路由到设备后端。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "gateway_internal_url", "http://127.0.0.1:8080", raising=False)
+    monkeypatch.setattr(settings, "internal_token", "test-token", raising=False)
+    browser.set_device_project("proj-client-1", "client")
+    try:
+        from app.tools.browser_device import DeviceBrowserBackend
+
+        assert isinstance(browser._mgr(), DeviceBrowserBackend)
+    finally:
+        browser.set_device_project("")
+
+
 def test_client_project_without_config_fails_loud(monkeypatch):
     """配置缺失时必须报错，不能静默降级到本地 —— 那会让"已下放"变成假象。"""
     from app.config import settings

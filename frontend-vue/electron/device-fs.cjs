@@ -387,6 +387,9 @@ async function handleBrowserMessage(msg, deps = {}) {
  * 否则它连单测都 require 不了。
  */
 let activeBrowserView = null
+// 懒解析器：主进程注册 `() => browserViewForDevice()`，每次取视图时按当前活动标签
+// 动态解析（远程模式下没有 `browserEngineEnv` 预热，不能只在 attach 时记一次快照）。
+let activeBrowserViewProvider = null
 // 多标签管理器（main.cjs 注入）：tab_list/create/switch/close 由主进程维护的
 // WebContentsView 集合执行，设备通道只负责转发。
 let browserTabHandlers = null
@@ -395,7 +398,19 @@ function setActiveBrowserView(view) {
   activeBrowserView = view
 }
 
+function setActiveBrowserViewProvider(provider) {
+    activeBrowserViewProvider = typeof provider === 'function' ? provider : null
+    if (activeBrowserViewProvider) activeBrowserView = null
+}
+
 function getActiveBrowserView() {
+    if (activeBrowserViewProvider) {
+        try {
+            return activeBrowserViewProvider()
+        } catch {
+            return null
+        }
+    }
   return activeBrowserView
 }
 
@@ -1156,6 +1171,8 @@ function createDeviceFSBridge({
 
 module.exports = {
   setActiveBrowserView,
+    setActiveBrowserViewProvider,
+    getActiveBrowserView,
     setBrowserTabHandlers,
   createDeviceFSBridge,
   handleDeviceOp,

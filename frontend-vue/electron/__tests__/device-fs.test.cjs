@@ -16,6 +16,9 @@ const {
   canonicalRootKey,
   ensureInside,
   toWsUrl,
+    setActiveBrowserView,
+    setActiveBrowserViewProvider,
+    getActiveBrowserView,
 } = require('../device-fs.cjs')
 
 function tempProject(t) {
@@ -339,6 +342,29 @@ test('桥：断开后不再重连（stop 生效），且不会留下定时器', 
   await sleep(80)
   assert.equal(instances.length, 1)
   assert.equal(bridge.status().connected, false)
+})
+
+test('设备通道：活动浏览器视图由 provider 每次解析（远程模式懒建）', () => {
+    let current = {marker: 1}
+    try {
+        setActiveBrowserViewProvider(() => current)
+        assert.equal(getActiveBrowserView(), current)
+        // 切标签/面板首次 attach 后视图换了：不能停留在第一次的快照上。
+        current = {marker: 2}
+        assert.equal(getActiveBrowserView(), current)
+        // 解析抛错时只丢本次视图，不能把未处理异常带进设备消息循环。
+        setActiveBrowserViewProvider(() => {
+            throw new Error('boom')
+        })
+        assert.equal(getActiveBrowserView(), null)
+        // 未注册 provider 时保持旧的静态注入行为（兼容既有调用方/测试）。
+        setActiveBrowserViewProvider(null)
+        setActiveBrowserView({marker: 3})
+        assert.equal(getActiveBrowserView().marker, 3)
+    } finally {
+        setActiveBrowserViewProvider(null)
+        setActiveBrowserView(null)
+    }
 })
 
 test('桥：op 的回包只发回收到请求的那条连接，不串到重连后的新连接', async t => {

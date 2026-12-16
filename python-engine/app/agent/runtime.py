@@ -2522,15 +2522,16 @@ class AgentRuntime:
         wb_context = task.workbench_context if isinstance(task.workbench_context, dict) else {}
         workspace_mode = str(wb_context.get("workspace_mode") or "none").strip().lower()
         real_project_root = _project_root_of(task.workbench_context)
-        project_id = _project_locator_of(task.workbench_context).get("id", "")
-        # 浏览器归属：这个项目若属于用户的桌面客户端，agent 的
-        # browser_* 就要转给它执行，而不是在服务端起一个 headless
-        # Chromium（每会话 100–300MB）。写在 run 开头而不是每次工具调用：
-        # 归属在一场 run 内是稳定的，而工具是热路径。
+        locator = _project_locator_of(task.workbench_context)
+        project_id = locator.get("id", "")
+        # 浏览器归属：只有 provider=client 的项目属于用户的桌面客户端；
+        # 服务端项目/团队项目即使带了 project id 也不能把 browser_* 路由到设备，
+        # 否则设备通道会以 browser_device_unavailable 失败而不是在服务端执行。
+        # 写在 run 开头而不是每次工具调用：归属在一场 run 内是稳定的，而工具是热路径。
         try:
             from app.tools.browser import set_device_project
 
-            set_device_project(project_id)
+            set_device_project(project_id, locator.get("provider", ""))
         except Exception:  # noqa: BLE001 — 归属设置失败不该阻断整场 run
             logger.debug("set_device_project failed", exc_info=True)
         isolation_raw = wb_context.get("isolation")

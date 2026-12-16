@@ -825,13 +825,19 @@ _manager: BrowserManager | None = None
 _device_project: str = ""
 
 
-def set_device_project(project_id: str) -> None:
+def set_device_project(project_id: str, provider: str = "") -> None:
     """告诉浏览器工具：本次 run 的项目归属。
 
     空串 = 没有项目（纯聊天会话）。此时浏览器走服务端本地实现。
+    ``provider`` 非空时只接受 ``client``：网关的 ``/v1/device-browser/`` 只认
+    provider=client 的项目，服务端/团队项目把 id 传进来只会在网关 409。
     """
     global _device_project
-    _device_project = str(project_id or "").strip()
+    pid = str(project_id or "").strip()
+    prov = str(provider or "").strip().lower()
+    if prov and prov != "client":
+        pid = ""
+    _device_project = pid
 
 
 def _mgr() -> BrowserBackend:
