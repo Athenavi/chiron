@@ -2484,10 +2484,14 @@ function resolveXerjConfig(options = {}) {
   return fs.existsSync(dev) ? dev : ''
 }
 
-function waitForTcp(port, host, timeoutMs) {
+function waitForTcp(port, host, timeoutMs, shouldAbort) {
   return new Promise(resolve => {
     const deadline = Date.now() + timeoutMs
     const attempt = () => {
+        if (typeof shouldAbort === 'function' && shouldAbort()) {
+            resolve(false)
+            return
+        }
       const socket = net.connect({ port, host })
       const finish = ok => {
         socket.removeAllListeners()
@@ -2519,7 +2523,7 @@ async function startXerj(options = {}) {
   if (config) args.push('--config', config)
   let child
   try {
-    child = childProcess.spawn(exe, args, {
+      child = runtime().spawn(exe, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env: { ...process.env },
@@ -2542,13 +2546,31 @@ async function startXerj(options = {}) {
     record.exitCode = code
   })
   state.xerj = record
-  const up = await waitForTcp(9200, '127.0.0.1', 8000)
+    // 进程已退出（如 data-dir 格式版本高于当前二进制支持的上限）就别空等 8 秒；
+    // 失败时把 stderr 尾部写进 main.log，否则只剩一句“8s 内未监听”无法定位。
+    const up = await waitForTcp(9200, '127.0.0.1', 8000, () => record.exited)
   if (!up) {
-    log(`Xerj 未在 8s 内监听 9200（${exe}）：编码检索会降级；插件页会显示不可用`)
-  } else {
-    log(`Xerj 已就绪：http://127.0.0.1:9200`)
+      const tail = String(record.stderrTail || record.stdoutTail || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(-600)
+      const why = record.exited
+          ? `进程已退出（${record.error || `code=${record.exitCode ?? '?'}`}）`
+          : '8s 内未监听 9200'
+      const message = `Xerj 未就绪：${why}（${exe}）${tail ? `：${tail}` : ''}；编码检索会降级；插件页会显示不可用`
+      log(message)
+      return {
+          ok: false,
+          reason: 'not-listening',
+          port: 9200,
+          up: false,
+          pid: child.pid,
+          message,
+          stderrTail: record.stderrTail,
+      }
   }
-  return { ok: true, port: 9200, up, pid: child.pid }
+    log(`Xerj 已就绪：http://127.0.0.1:9200`)
+    return {ok: true, port: 9200, up: true, pid: child.pid}
 }
 
 async function stopXerj() {
@@ -2659,6 +2681,8 @@ module.exports = {
   stopLauncher,
   startEngine,
   stopEngine,
+    /** xerj 只读检索节点：启动失败时返回 ok:false + 真实原因（stderr 尾部） */
+    startXerj,
   /** 知识库检索服务（pageindex-service）：可选组件，失败不阻断本地栈 */
   startKnowledgeService,
   stopKnowledgeService,

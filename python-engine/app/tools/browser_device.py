@@ -63,7 +63,10 @@ class DeviceBrowserBackend:
         import httpx
 
         payload = {"op": op, "params": params or {}, "session_id": owner}
-        headers = {"authorization": f"Bearer {self._token}"}
+        # 网关 /v1/device-browser/ 由 internalTokenMW 保护，只认 X-Internal-Token
+        # （internal/api/engine_config.go:22）。此前这里发的是 Authorization: Bearer，
+        # 中间件取不到 X-Internal-Token 直接 401 —— 设备项目的 browser_* 全部不可用。
+        headers = {"X-Internal-Token": self._token}
         try:
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
                 resp = await client.post(self._endpoint(), json=payload, headers=headers)

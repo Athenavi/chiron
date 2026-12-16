@@ -621,6 +621,45 @@ async def test_device_backend_unavailable_is_not_silently_swallowed(monkeypatch)
         await backend.navigate("owner", "https://example.com/")
 
 
+@pytest.mark.asyncio
+async def test_device_backend_sends_internal_token_header(monkeypatch):
+    """网关 /v1/device-browser/ 只认 X-Internal-Token；发 Bearer 会被 401。"""
+    import httpx
+
+    from app.tools.browser_device import DeviceBrowserBackend
+
+    captured: dict = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"data": {"result": {"tabs": [], "op": "tab_list"}}}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            captured.update(url=url, json=json, headers=headers)
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    backend = DeviceBrowserBackend("http://127.0.0.1:33389", "internal-token-1", "proj-9")
+    result = await backend.tab_list("owner-1")
+
+    assert result == {"tabs": [], "op": "tab_list"}
+    assert captured["url"] == "http://127.0.0.1:33389/v1/device-browser/proj-9"
+    assert captured["headers"]["X-Internal-Token"] == "internal-token-1"
+    assert "authorization" not in {k.lower() for k in captured["headers"]}
+
+
 class RedirectManager(FakeManager):
     """操作后把标签"带到"某个地址的替身，用于验证跳转复查。"""
 

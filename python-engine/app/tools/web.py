@@ -19,6 +19,7 @@ WebProvider seam：默认 DuckDuckGoProvider，可通过 set_web_provider 替换
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from typing import Any
@@ -162,8 +163,9 @@ class DuckDuckGoProvider(WebProvider):
             )
             return []
 
-        # 主接口返回空壳（风控/改版）时回退 lite 接口；不把"空列表"当成正常结果。
+        # 主接口返回空壳（风控/改版/202 挑战页）时回退 lite 接口；不把"空列表"当成正常结果。
         assert_safe_url("https://lite.duckduckgo.com/lite/")
+        lite_results: list[dict[str, Any]] = []
         try:
             async with shared_client(timeout=settings.http_timeout_web, follow_redirects=True) as client:
                 lite = await client.post(
@@ -174,7 +176,7 @@ class DuckDuckGoProvider(WebProvider):
                 lite.raise_for_status()
             lite_results = self._parse_lite(BeautifulSoup(lite.text, "html.parser"), max_results)
             if not lite_results:
-                # 风控/出口被拦时两边都是 200 空壳：把状态码与体积记下来，否则线上
+                # 风控/出口被拦时两边都是空壳：把状态码与体积记下来，否则线上
                 # 只能看到 count:0，分不清是“真没结果”还是“provider 不可达”。
                 logger.warning(
                     "web_search empty: html status=%s len=%s results=0; lite status=%s len=%s results=0",
@@ -183,10 +185,84 @@ class DuckDuckGoProvider(WebProvider):
                     getattr(lite, "status_code", "?"),
                     len(str(getattr(lite, "text", "") or "")),
                 )
-            return lite_results
-        except Exception as exc:  # noqa: BLE001 — 回退失败交给上层报错
+        except Exception as exc:  # noqa: BLE001 — 回退失败交给下一层兜底
             logger.warning("web_search lite fallback failed: %s", exc)
+        if lite_results:
+            return lite_results
+        # DDG 主/lite 都拿不到结果（实测 httpx 被返回 HTTP 202 反爬挑战页，无 result__a）
+        # 时再退到 Bing HTML：同一出口下 httpx 能拿到 200 + li.b_algo，避免固定返回空。
+        return await self._search_bing(query, max_results)
+
+    async def _search_bing(self, query: str, max_results: int) -> list[dict[str, Any]]:
+        """Bing HTML 结果页兜底搜索（无 key；仅当 DDG 两路都空时调用）。"""
+        from app.config import settings
+        assert_safe_url("https://www.bing.com/search")
+        headers = {
+            **self._HEADERS,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Referer": "https://www.bing.com/",
+        }
+        try:
+            async with shared_client(timeout=settings.http_timeout_web, follow_redirects=True) as client:
+                resp = await client.get(
+                    "https://www.bing.com/search",
+                    # 显式钉住英文市场：实测默认/只有 setlang=en 时 Bing 会给 httpx
+                    # 返回与查询无关的缓存结果（搜 python 却返回知乎港股问答）；
+                    # 加 setmkt=en-US + cc=US 后返回 python.org / docs.python.org 等正常结果。
+                    params={"q": query, "setlang": "en", "setmkt": "en-US", "cc": "US"},
+                    headers=headers,
+                )
+                resp.raise_for_status()
+            results = self._parse_bing(BeautifulSoup(resp.text, "html.parser"), max_results)
+            if not results:
+                logger.warning(
+                    "web_search empty: bing status=%s len=%s results=0",
+                    getattr(resp, "status_code", "?"),
+                    len(str(getattr(resp, "text", "") or "")),
+                )
+            return results
+        except Exception as exc:  # noqa: BLE001 — 兜底失败交给上层给 warning，不抛
+            logger.warning("web_search bing fallback failed: %s", exc)
             return []
+
+    @staticmethod
+    def _parse_bing(soup: Any, max_results: int) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for li in soup.select("li.b_algo")[:max_results]:
+            a = li.select_one("h2 a")
+            if a is None:
+                continue
+            title = a.get_text(strip=True)
+            href = a.get("href", "")
+            url = DuckDuckGoProvider._decode_bing_redirect(href if isinstance(href, str) else "")
+            if not url:
+                continue
+            snippet = ""
+            sn = li.select_one(".b_caption p") or li.select_one(".b_snippet")
+            if sn is not None:
+                snippet = sn.get_text(" ", strip=True)
+            results.append({"title": title, "url": url, "snippet": snippet})
+        return results
+
+    @staticmethod
+    def _decode_bing_redirect(href: str) -> str:
+        """Bing 的结果有时包成 ``/ck/a?...&u=a1<base64url>``；解出真实 URL。"""
+        if not href:
+            return ""
+        if "bing.com/ck/a" in href:
+            raw = parse_qs(urlparse(href).query).get("u", [""])[0]
+            if raw.startswith("a1"):
+                encoded = raw[2:]
+                try:
+                    padded = encoded + "=" * (-len(encoded) % 4)
+                    decoded = base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
+                    if decoded.startswith(("http://", "https://")):
+                        return decoded
+                except Exception:  # noqa: BLE001 — 解不出就退回原链接
+                    pass
+        if href.startswith("//"):
+            return "https:" + href
+        return href
 
     @staticmethod
     def _decode_redirect(href: str) -> str:
@@ -473,7 +549,7 @@ async def web_search(
     if not results:
         payload["warning"] = (
             "web search returned no results: provider may be blocked or unreachable "
-            "(DuckDuckGo HTML/lite both empty)"
+            "(DuckDuckGo/Bing HTML all empty)"
         )
     return payload
 

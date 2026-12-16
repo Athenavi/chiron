@@ -1922,3 +1922,29 @@ test('引擎 10 分钟内崩 3 次：停止自动重启，并把崩溃日志与�
   assert.equal(calls.length, 5, '放弃自愈后不许再 spawn，否则就是刷屏兜圈')
   assert.equal(giveUps.length, 1, '放弃通知只发一次，避免崩溃循环里反复弹窗')
 })
+
+test('startXerj 在进程退出时快速失败，并把 stderr 原因写进日志', async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-xerj-test-'))
+    t.after(() => fs.rmSync(tmp, {recursive: true, force: true}))
+    const resources = path.join(tmp, 'resources')
+    const exeDir = path.join(resources, 'xerj', 'win32-x64')
+    fs.mkdirSync(exeDir, {recursive: true})
+    fs.writeFileSync(path.join(exeDir, 'xerj.exe'), 'stub')
+
+    const child = fakeChild()
+    withFakeSpawn(t, child)
+    const logs = []
+    stack._setLog(msg => logs.push(msg))
+    t.after(() => stack._setLog(null))
+
+    const promise = stack.startXerj({resourcesDir: resources, dataDir: path.join(tmp, 'data')})
+    child.stderr.write('Error: xerj-console bootstrap: format version 4 > supported 3\n')
+    child.emit('exit', 1)
+    const result = await promise
+
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'not-listening')
+    assert.equal(result.up, false)
+    assert.match(logs.join('\n'), /format version 4/)
+    assert.match(logs.join('\n'), /进程已退出/)
+})
