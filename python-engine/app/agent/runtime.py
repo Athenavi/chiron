@@ -2617,6 +2617,13 @@ class AgentRuntime:
             workspace_mode=workspace_mode,
         )
 
+        # xerj 会话自动索引：绑定/打开项目后在后台运行 `xerj autoindex <项目根>`，
+        # 幂等、不阻塞回合；服务不可达/无二进制只记日志。此前没有任何调用点，
+        # 编码模式的 xerj 检索因 catalog 为空而永远返回空结果。
+        from app.tools.xerj_autoindex import maybe_schedule_autoindex
+
+        maybe_schedule_autoindex(real_project_root)
+
         # 回合起点检查点（fail-open）：钩子内部吞掉所有异常，未绑定项目时直接跳过。
         # 放在这里而不是工具执行前，是因为"这一轮开始前的状态"才是回滚目标。
         #

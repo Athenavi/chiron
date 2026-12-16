@@ -26,7 +26,7 @@ from typing import Any
 
 from app.http_client import shared_client
 from app.media.store import get_store
-from app.tools.context import get_gateway, get_tenant_id, get_user_id
+from app.tools.context import get_gateway, get_tenant_id, get_tool_context, get_user_id
 from app.tools.registry import registry
 from app.tools.ssrf import assert_safe_url, fetch_url_safe
 
@@ -618,8 +618,17 @@ async def vision_analyze(
     """
     from app.media.analyzer import analyze_image
 
-    result = await analyze_image(image_url, prompt=prompt, gateway=get_gateway())
+    result = await analyze_image(
+        image_url,
+        prompt=prompt,
+        gateway=get_gateway(),
+        model=str(get_tool_context("llm_model") or "").strip() or None,
+    )
     if result.get("success"):
+        return result
+    # 只有 analyzer 没拿到网关时才走下面的降级：对同一条 gateway、同一个模型重试一遍
+    # 只会重复同一个 LLM 错误，还会把上游真实 message 再盖一层。
+    if "no LLM gateway" not in str(result.get("error") or ""):
         return result
     # analyze_image 失败时降级：用 llm 客户端直接调用
     try:
@@ -640,7 +649,11 @@ async def vision_analyze(
         gateway = get_gateway()
         if gateway is None:
             return {"success": False, "error": "no LLM gateway bound in tool context"}
-        model = os.getenv("VISION_MODEL", "gpt-4o")
+        model = (
+                os.getenv("VISION_MODEL")
+                or str(get_tool_context("llm_model") or "").strip()
+                or settings.default_model
+        )
         messages = [
             {
                 "role": "user",
@@ -654,11 +667,19 @@ async def vision_analyze(
             }
         ]
         response = await gateway.chat(messages, model=model)
+        content = response.content if hasattr(response, "content") else str(response)
+        if (
+                str(getattr(response, "finish_reason", "") or "") == "error"
+                or not str(content or "").strip()
+        ):
+            detail = str(
+                getattr(response, "message", "")
+                or f"model returned empty content (model={model})"
+            )
+            return {"success": False, "error": detail, "model": model}
         return {
             "success": True,
-            "analysis": (
-                response.content if hasattr(response, "content") else str(response)
-            ),
+            "analysis": content,
             "model": model,
             "analyzed_at": datetime.now(UTC).isoformat(),
         }
@@ -946,7 +967,11 @@ async def file_analyzer(
         gateway = get_gateway()
         if gateway is None:
             return {"error": "no LLM gateway bound in tool context"}
-        model = os.getenv("VISION_MODEL", "gpt-4o")
+        model = (
+                os.getenv("VISION_MODEL")
+                or str(get_tool_context("llm_model") or "").strip()
+                or s.default_model
+        )
         prompt_text = custom_prompt or f"""请分析以下文件内容：
 
 {text[:30000]}
@@ -957,9 +982,21 @@ async def file_analyzer(
 3. 关键数据/发现
 4. 可能的用途或建议"""
         response = await gateway.chat([{"role": "user", "content": prompt_text}], model=model)
+        analysis = response.content if hasattr(response, "content") else str(response)
+        if (
+                str(getattr(response, "finish_reason", "") or "") == "error"
+                or not str(analysis or "").strip()
+        ):
+            # 此前忽略 finish_reason/空内容：坏响应变成 {"success": True, "analysis": ""}，
+            # 只剩 file_type / text_length 两个字段，看起来像“分析成功”。
+            detail = str(
+                getattr(response, "message", "")
+                or f"model returned empty content (model={model})"
+            )
+            return {"error": f"file_analyzer LLM error: {detail}", "file_type": content_type}
         return {
             "success": True,
-            "analysis": response.content if hasattr(response, "content") else str(response),
+            "analysis": analysis,
             "file_type": content_type,
             "text_length": len(text),
             "analyzed_at": datetime.now(UTC).isoformat(),

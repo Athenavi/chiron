@@ -40,7 +40,7 @@ async def best_of_n(
         return {"error": "invalid candidates: " + "; ".join(errors)}
 
     from app.config import settings
-    from app.tools.context import get_gateway
+    from app.tools.context import get_gateway, get_tool_context
 
     gateway = get_gateway()
     if gateway is None:
@@ -50,7 +50,9 @@ async def best_of_n(
         gateway,
         task=str(task or ""),
         candidates=parsed,
-        model=settings.default_model,
+        # 此前用 settings.default_model（claude-sonnet-4…）：订阅网关部署里没有该模型
+        # 的 provider，judge 必然失败。优先跟随当前会话模型。
+        model=str(get_tool_context("llm_model") or "").strip() or settings.default_model,
         criteria=criteria,
     )
     if not judgment.ok:

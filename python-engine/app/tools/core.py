@@ -817,13 +817,11 @@ async def execute_python(code: str, timeout: int = 30) -> dict[str, Any]:
     """
     if not code:
         return {"error": "code is required"}
-    import base64
+    from app.tools.code_guard import wrap_execute_python_source
 
-    payload = base64.b64encode(code.encode("utf-8")).decode("ascii")
-    command = (
-        'python -c "import base64;'
-        f"exec(base64.b64decode('{payload}').decode('utf-8'))\""
-    )
+    # 包装格式（base64 + `python -c`）由 code_guard 单一来源定义；sandbox 在静态检查前
+    # 会用同一个模块的 unwrap 还原，检查真实用户代码而不是包装器里的 exec(...)。
+    command = f'python -c "{wrap_execute_python_source(code)}"'
     return await execute_command(command=command, timeout=timeout)
 
 

@@ -1196,9 +1196,19 @@ def _python_invocation_reason(argv: tuple[str, ...], assignments: tuple[str, ...
     return None
 
 
-def _python_source_reason(argv: tuple[str, ...], assignments: tuple[str, ...]) -> str | None:
-    from app.tools.code_guard import check_static
+def _check_python_source(code: str) -> str | None:
+    """对交给 `python -c` / python 脚本执行的源码做静态检查。
 
+    先还原 execute_python 的 base64 包装再检查真实用户代码：直接对包装器文本跑
+    check_static 会命中的是包装器自己的 `exec(...)`（工具自我锁死），而不是用户代码。
+    """
+    from app.tools.code_guard import check_static, unwrap_execute_python_source
+
+    unwrapped = unwrap_execute_python_source(code)
+    return check_static(unwrapped if unwrapped is not None else code)
+
+
+def _python_source_reason(argv: tuple[str, ...], assignments: tuple[str, ...]) -> str | None:
     reason = _python_invocation_reason(argv, assignments)
     if reason:
         return reason
@@ -1217,7 +1227,7 @@ def _python_source_reason(argv: tuple[str, ...], assignments: tuple[str, ...]) -
         if code is None:
             return str(read_reason)
     if code:
-        blocked = check_static(code)
+        blocked = _check_python_source(code)
         if blocked:
             return f"python code rejected — {blocked}"
     return None
@@ -1506,8 +1516,6 @@ async def _run_in_sandbox_impl(command: str, timeout: int = 120) -> dict[str, An
     #   * stdin（`python -`）→ 代码根本不出现在命令文本里，直接拒。
     # 静态检查不是完备隔离（可混淆绕过），但把能查的路都抬到与 run_code 一致的门槛。
     if _normalize_exe(prog) in ("python", "python3"):
-        from app.tools.code_guard import check_static
-
         invocation_reason = _python_invocation_reason((prog, *rest), ())
         if invocation_reason:
             return {"error": f"command blocked: {invocation_reason}"}
@@ -1524,7 +1532,7 @@ async def _run_in_sandbox_impl(command: str, timeout: int = 120) -> dict[str, An
             if code is None:
                 return {"error": f"command blocked: {read_reason}"}
         if code:
-            block_reason = check_static(code)
+            block_reason = _check_python_source(code)
             if block_reason:
                 return {"error": f"command blocked: python code rejected — {block_reason}"}
     else:

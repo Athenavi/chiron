@@ -2801,7 +2801,15 @@ function createWindow() {
     // 按钮、也没有托盘入口，等于把它弄丢了。
     mainWindow.on('minimize', () => {
       // 原生视图不会跟着收进任务栏，最小化后它会浮在桌面上 —— 必须显式隐藏。
-      browserViewHost?.setVisible('main', false)
+        // 覆盖所有标签的 hostId：此前硬编码只隐藏 'main'，多标签时非首标签的 hostId
+        // 是 `main#<id>`，最小化后它的视图仍会浮在桌面上。
+        if (browserViewHost) {
+            const hostIds = new Set(['main'])
+            for (const tab of browserTabs) {
+                if (tab && tab.hostId) hostIds.add(tab.hostId)
+            }
+            for (const hostId of hostIds) browserViewHost.setVisible(hostId, false)
+        }
       if (!tray || !mainWindow || mainWindow.isDestroyed()) return
       mainWindow.setSkipTaskbar(true)
     })

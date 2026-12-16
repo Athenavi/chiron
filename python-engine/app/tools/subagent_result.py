@@ -14,7 +14,11 @@ import logging
 from typing import Any
 
 from app.subagent.access import RUN_ACCESS_CLAUSE
-from app.tools.context import get_session_id, get_tenant_id, get_user_id
+from app.tools.context import (
+    get_session_id,
+    get_tenant_id_int,
+    get_user_id,
+)
 from app.tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -56,14 +60,17 @@ async def read_subagent_result(
     if pool is None:
         return {"error": "database unavailable"}
 
-    tenant_id = get_tenant_id()
+    # 同 list_subagent_runs：smallint 列必须传 int（get_tenant_id() 返回 str）。
+    tenant_id = get_tenant_id_int()
     user_id = get_user_id()
     root_session_id = get_session_id()
     try:
         row = await pool.fetchrow(RUN_SQL, run_id, tenant_id, user_id, root_session_id)
     except Exception as exc:  # noqa: BLE001 - 表缺失等
         logger.warning("read_subagent_result 查询失败: %s", str(exc)[:200])
-        return {"error": "subagent run store unavailable (check migration 5e244b718fd1)"}
+        return {
+            "error": f"subagent run store unavailable (check migrations): {str(exc)[:160]}"
+        }
     if not row:
         return {"error": f"subagent run not found: {run_id}"}
 

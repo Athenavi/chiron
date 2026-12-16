@@ -151,9 +151,15 @@ class DuckDuckGoProvider(WebProvider):
         results = self._parse_html(soup, max_results)
         if results:
             return results
-        if not str(getattr(resp, "text", "") or "").strip():
+        html_status = getattr(resp, "status_code", "?")
+        html_body = str(getattr(resp, "text", "") or "")
+        if not html_body.strip():
             # 空响应（网络层/测试打桩）没有可回退的页面，直接返回空结果；
             # 只有确实是"200 但没有任何结果链接"的 HTML 才尝试 lite 接口。
+            logger.warning(
+                "web_search empty: html status=%s len=0 (blank body, no lite fallback)",
+                html_status,
+            )
             return []
 
         # 主接口返回空壳（风控/改版）时回退 lite 接口；不把"空列表"当成正常结果。
@@ -166,7 +172,18 @@ class DuckDuckGoProvider(WebProvider):
                     headers=self._HEADERS,
                 )
                 lite.raise_for_status()
-            return self._parse_lite(BeautifulSoup(lite.text, "html.parser"), max_results)
+            lite_results = self._parse_lite(BeautifulSoup(lite.text, "html.parser"), max_results)
+            if not lite_results:
+                # 风控/出口被拦时两边都是 200 空壳：把状态码与体积记下来，否则线上
+                # 只能看到 count:0，分不清是“真没结果”还是“provider 不可达”。
+                logger.warning(
+                    "web_search empty: html status=%s len=%s results=0; lite status=%s len=%s results=0",
+                    html_status,
+                    len(html_body),
+                    getattr(lite, "status_code", "?"),
+                    len(str(getattr(lite, "text", "") or "")),
+                )
+            return lite_results
         except Exception as exc:  # noqa: BLE001 — 回退失败交给上层报错
             logger.warning("web_search lite fallback failed: %s", exc)
             return []

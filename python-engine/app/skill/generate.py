@@ -88,8 +88,12 @@ def extract_markdown(text: str) -> str:
     return "\n".join(body).strip()
 
 
+class LLMGenerationError(RuntimeError):
+    """技能生成的 LLM 调用失败（携带上游真实原因，供调用方结构化返回）。"""
+
+
 async def _llm_generate(*, name: str, description: str, model: str, max_tokens: int) -> str:
-    """一次 LLM 调用产出 SKILL.md 文本；失败返回空串（由调用方报明确错误）。"""
+    """一次 LLM 调用产出 SKILL.md 文本；失败抛出 :class:`LLMGenerationError`。"""
     from app.main import get_gateway
 
     try:
@@ -98,9 +102,16 @@ async def _llm_generate(*, name: str, description: str, model: str, max_tokens: 
         gateway = None
     if gateway is None:
         logger.warning("skill generate: LLM gateway unavailable")
-        return ""
+        raise LLMGenerationError("LLM gateway unavailable")
 
     from app.config import settings
+    from app.tools.context import get_tool_context
+
+    resolved_model = (
+            model
+            or str(get_tool_context("llm_model") or "").strip()
+            or settings.default_model
+    )
 
     prompt = [
         {
@@ -125,11 +136,19 @@ async def _llm_generate(*, name: str, description: str, model: str, max_tokens: 
 
         with llm_session_scope("skill-generate", key=stable_key(f"{name}\n{description}")):
             response = await gateway.chat(
-                messages=prompt, model=model or settings.default_model, max_tokens=max_tokens
+                messages=prompt, model=resolved_model, max_tokens=max_tokens
             )
     except Exception as exc:  # noqa: BLE001 — 生成失败以结构化结果返回
         logger.info("skill generate: LLM call failed: %s", str(exc)[:160])
-        return ""
+        raise LLMGenerationError(f"LLM call failed: {str(exc)[:160]}") from exc
+    if str(getattr(response, "finish_reason", "") or "") == "error":
+        # 此前忽略 finish_reason：上游错误响应被当成 "" → 外层报 "LLM returned no content"，
+        # 真实的“无 provider / 模型不兼容”原因被彻底吞掉。
+        detail = str(
+            getattr(response, "message", "") or f"no provider for model={resolved_model}"
+        )
+        logger.info("skill generate: LLM returned error: %s", detail[:160])
+        raise LLMGenerationError(f"LLM error: {detail}")
     return str(getattr(response, "content", "") or "")
 
 
@@ -154,9 +173,12 @@ async def generate_skill_md(
     if not _name_is_safe(skill_name):
         return GenerateOutcome(ok=False, error=f"invalid skill name: {skill_name!r}")
 
-    raw = await _llm_generate(
-        name=skill_name, description=text_description, model=model, max_tokens=max_tokens
-    )
+    try:
+        raw = await _llm_generate(
+            name=skill_name, description=text_description, model=model, max_tokens=max_tokens
+        )
+    except LLMGenerationError as exc:
+        return GenerateOutcome(ok=False, name=skill_name, error=str(exc))
     generated = extract_markdown(raw)
     if not generated:
         return GenerateOutcome(ok=False, name=skill_name, error="LLM returned no content")

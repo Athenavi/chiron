@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import ast
+import base64
 import builtins as _b
+import re
 import types as _types
 from collections.abc import Callable
 from typing import Any, NoReturn
@@ -114,6 +116,39 @@ BLOCKED_REEXPORT_NAMES = frozenset(
         "open_code",
     }
 )
+
+# ── execute_python 的源码包装（单一事实来源） ─────────────────────────────
+#
+# execute_python 不能把用户代码直接拼进 `python -c "<代码>"`（Windows/cmd 的引号与
+# 换行规则会截断），所以统一用 base64 包成这一句 inline 源码再交给沙箱。
+# 包装器自身含 `exec(...)`，而 sandbox 会对 `python -c` 的 inline 文本跑 check_static：
+# 不先还原就会 100% 命中 `call 'exec()' is not allowed` —— execute_python 曾因此自我锁死。
+# 包装格式只在这里定义一次；sandbox 用 unwrap 还原并检查**真实用户代码**（不放松安全性，
+# 手工伪造同格式的混淆也会被解包检查）。
+_EXECUTE_PYTHON_WRAPPER_RE = re.compile(
+    r"^import base64;exec\(base64\.b64decode\('([A-Za-z0-9+/=]+)'\)\.decode\('utf-8'\)\)$"
+)
+
+
+def wrap_execute_python_source(code: str) -> str:
+    """把用户源码编码为 execute_python 交给 `python -c` 的 inline 源码。"""
+    payload = base64.b64encode(code.encode("utf-8")).decode("ascii")
+    return f"import base64;exec(base64.b64decode('{payload}').decode('utf-8'))"
+
+
+def unwrap_execute_python_source(source: str) -> str | None:
+    """若是 execute_python 的包装则返回还原后的用户源码，否则返回 ``None``。
+
+    还原失败（非 base64 / 非 UTF-8）也返回 ``None``，调用方按原文检查（fail-closed）。
+    """
+    match = _EXECUTE_PYTHON_WRAPPER_RE.match(source.strip())
+    if match is None:
+        return None
+    try:
+        return base64.b64decode(match.group(1), validate=True).decode("utf-8")
+    except Exception:  # noqa: BLE001 — 任何解码异常都回退到按原文检查
+        return None
+
 
 DANGEROUS_CALLS = {
     "open",

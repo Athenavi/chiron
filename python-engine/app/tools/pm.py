@@ -13,7 +13,11 @@ from app.gateway.router import GatewayRouter
 from app.tools.registry import registry
 
 _gateway: GatewayRouter | None = None
-_default_model = "gpt-4o-mini"
+_default_model = ""
+
+
+class _LLMError(RuntimeError):
+    """PM 工具的 LLM 调用失败 —— 调用方转成显式的 {"error": ...}，绝不把占位文本当结果。"""
 
 
 def bind_gateway(gw: GatewayRouter, model: str = "") -> None:
@@ -23,19 +27,39 @@ def bind_gateway(gw: GatewayRouter, model: str = "") -> None:
         _default_model = model
 
 
+def _resolve_model() -> str:
+    """优先显式绑定的模型，其次当前会话模型，最后 ``settings.default_model``。
+
+    此前硬编码 ``gpt-4o-mini``：在只注册了订阅网关（如 opencode-go）的部署里该模型
+    没有 provider 可用，task_decompose 等全部返回 ``[LLM error]``。
+    """
+    from app.config import settings
+    from app.tools.context import get_tool_context
+
+    return (
+            _default_model
+            or str(get_tool_context("llm_model") or "").strip()
+            or settings.default_model
+    )
+
+
 async def _call_llm(system: str, user: str) -> str:
     if _gateway is None:
-        return f"[LLM unavailable]\n\n{user}"
+        raise _LLMError("no LLM gateway bound for PM tools")
+    model = _resolve_model()
     resp = await _gateway.chat(
         messages=[
             ChatMessage(role="system", content=system),
             ChatMessage(role="user", content=user),
         ],
-        model=_default_model,
+        model=model,
         max_tokens=2048,
     )
-    if resp.finish_reason == "error" or not resp.content:
-        return f"[LLM error]\n\n{user}"
+    if resp.finish_reason == "error":
+        # 不再把占位串当 output 返回（此前 "[LLM error]\n\n{user}" 看起来像正常结果）。
+        raise _LLMError(str(resp.message or f"no provider for model={model}"))
+    if not (resp.content or "").strip():
+        raise _LLMError(f"empty response from model={model}")
     return resp.content
 
 
@@ -50,7 +74,10 @@ async def prd_generate(description: str, context: str = "") -> dict[str, Any]:
         "Be specific, actionable, and well-structured. Output only the PRD content in Markdown."
     )
     user = f"Product: {description}" + (f"\nContext: {context}" if context else "")
-    out = await _call_llm(system, user)
+    try:
+        out = await _call_llm(system, user)
+    except _LLMError as exc:
+        return {"error": f"LLM error: {exc}"}
     return {"output": out, "prd": out}
 
 
@@ -63,9 +90,12 @@ async def tech_design(prd: str) -> dict[str, Any]:
         "4. **Data Model**\n5. **Module Breakdown**\n6. **Security Considerations**\n7. **Deployment Strategy**\n\n"
         "Output only the technical design in Markdown."
     )
-    out = await _call_llm(
-        system, f"Based on this PRD, generate a technical design:\n\n{prd}"
-    )
+    try:
+        out = await _call_llm(
+            system, f"Based on this PRD, generate a technical design:\n\n{prd}"
+        )
+    except _LLMError as exc:
+        return {"error": f"LLM error: {exc}"}
     return {"output": out}
 
 
@@ -77,9 +107,12 @@ async def task_decompose(prd: str) -> dict[str, Any]:
         "For each task include:\n- Task ID and Title\n- Description\n- Priority\n- Dependencies\n"
         "- Estimated Effort\n- Acceptance Criteria\n\nGroup tasks by phase or milestone. Output in Markdown."
     )
-    out = await _call_llm(
-        system, f"Decompose this PRD into development tasks:\n\n{prd}"
-    )
+    try:
+        out = await _call_llm(
+            system, f"Decompose this PRD into development tasks:\n\n{prd}"
+        )
+    except _LLMError as exc:
+        return {"error": f"LLM error: {exc}"}
     return {"output": out}
 
 
@@ -91,7 +124,10 @@ async def requirement_validate(requirements: str) -> dict[str, Any]:
         "Check for:\n1. Clarity\n2. Completeness\n3. Consistency\n4. Feasibility\n5. Testability\n\n"
         "For each issue provide Severity / Description / Recommendation. Output a Markdown validation report with summary score (PASS/CONDITIONAL/FAIL)."
     )
-    out = await _call_llm(system, f"Validate these requirements:\n\n{requirements}")
+    try:
+        out = await _call_llm(system, f"Validate these requirements:\n\n{requirements}")
+    except _LLMError as exc:
+        return {"error": f"LLM error: {exc}"}
     return {"output": out}
 
 

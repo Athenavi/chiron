@@ -25,7 +25,6 @@ from app.tools.context import (
     get_all,
     get_gateway,
     get_session_id,
-    get_tenant_id,
     get_tenant_id_int,
     get_tool_context,
     get_user_id,
@@ -387,7 +386,7 @@ async def subagent(
                 task,
                 followup_ctx={
                     "session_id": get_session_id(),
-                    "tenant_id": get_tenant_id(),
+                    "tenant_id": get_tenant_id_int(),
                     "user_id": get_user_id(),
                     "depth": depth,
                 },

@@ -413,3 +413,163 @@ test('宿主：target=_blank / window.open 的 http(s) 链接在当前视图打�
     await new Promise((resolve) => setImmediate(resolve))
     assert.deepEqual(loaded, ['https://example.org/path'], 'about:blank 不应清空当前页面')
 })
+
+test('宿主：webContents 被销毁后 navigate 会重建视图，不再抛 undefined.loadURL', async () => {
+    const views = []
+
+    class FakeView {
+        constructor() {
+            this.destroyed = false
+            this.listeners = {}
+            const wc = {
+                id: 100 + views.length,
+                on: (evt, fn) => {
+                    (this.listeners[evt] ||= []).push(fn)
+                },
+                setWindowOpenHandler() {
+                },
+                loadURL: async (url) => {
+                    this.loaded = url
+                },
+                getURL: () => this.loaded || '',
+                isDestroyed: () => this.destroyed,
+                close: () => {
+                    this.destroyed = true
+                },
+            }
+            this.webContents = wc
+            views.push(this)
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+
+        setBackgroundColor() {
+        }
+    }
+
+    const win = {
+        isDestroyed: () => false,
+        contentView: {
+            addChildView() {
+            }, removeChildView() {
+            }
+        },
+    }
+    const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => win})
+
+    host.ensureView('main')
+    assert.equal(views.length, 1)
+
+    // 页面自己 window.close()/渲染进程崩溃：WebContents 失效但没有经过 host.destroy()
+    views[0].destroyed = true
+    views[0].webContents = undefined
+
+    const res = await host.navigate('main', 'https://example.com/')
+    assert.equal(res.url, 'https://example.com/')
+    assert.equal(views.length, 2, '死条目应被摘除并重建视图')
+    assert.equal(host.webContentsId('main'), 101)
+})
+
+test('宿主：webContents destroyed 事件会立即清理 hosts 条目', () => {
+    let view
+
+    class FakeView {
+        constructor() {
+            this.listeners = {}
+            const wc = {
+                id: 5,
+                on: (evt, fn) => {
+                    (this.listeners[evt] ||= []).push(fn)
+                },
+                setWindowOpenHandler() {
+                },
+                getURL: () => '',
+                isDestroyed: () => false,
+                close: () => {
+                },
+            }
+            this.webContents = wc
+            view = this
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+    }
+
+    const win = {
+        isDestroyed: () => false,
+        contentView: {
+            addChildView() {
+            }, removeChildView() {
+            }
+        },
+    }
+    const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => win})
+    host.ensureView('main')
+    assert.equal(host.webContentsId('main'), 5)
+
+    for (const fn of view.listeners.destroyed || []) fn()
+
+    assert.equal(host.getView('main'), null)
+    assert.equal(host.webContentsId('main'), null)
+})
+
+test('宿主：窗口被销毁后 attach 重新绑定新窗口并重新挂载', async () => {
+    class FakeView {
+        constructor() {
+            this.webContents = {
+                id: 9,
+                on() {
+                },
+                setWindowOpenHandler() {
+                },
+                getURL: () => '',
+                isDestroyed: () => false,
+                close: () => {
+                },
+            }
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+    }
+
+    const added = []
+    const oldWin = {
+        isDestroyed: () => true,
+        contentView: {
+            addChildView() {
+            }, removeChildView() {
+            }
+        },
+    }
+    const newWin = {
+        isDestroyed: () => false,
+        contentView: {
+            addChildView: (v) => added.push(v),
+            removeChildView() {
+            },
+        },
+    }
+    let current = oldWin
+    const host = bv.createBrowserViewHost(
+        {WebContentsView: FakeView},
+        {getWindow: () => current},
+    )
+    host.ensureView('main')
+
+    current = newWin
+    await host.attach('main', {x: 0, y: 0, width: 10, height: 10})
+
+    assert.equal(added.length, 1, '新窗口应重新 addChildView')
+})

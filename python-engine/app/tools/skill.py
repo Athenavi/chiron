@@ -354,6 +354,9 @@ async def _run_prompt_skill(skill: SkillDef, params: dict[str, Any]) -> str:
     messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
     text = ""
     async for chunk in gateway.chat_stream(messages=messages, model=model):
+        if str(getattr(chunk, "finish_reason", "") or "") == "error":
+            detail = str(getattr(chunk, "message", "") or f"no provider for model={model}")
+            return f"error: LLM error: {detail}"
         if chunk.content:
             text += chunk.content
     return text or "(empty response)"

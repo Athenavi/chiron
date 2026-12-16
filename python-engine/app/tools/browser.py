@@ -711,16 +711,17 @@ class BrowserManager:
         target = next((tab for tab in tabs if tab.id == tab_id), None)
         if target is None:
             raise BrowserUnavailableError(f"tab {tab_id} not found")
-        if self._cdp_attached and len(tabs) <= 1:
-            # 关掉最后一个标签不能 close() 那个内嵌视图：page.close() 会把 Electron
-            # 的 WebContentsView 一起销毁，之后 ctx.new_page() 只会报
-            # Target.createTarget: Not supported，整个上下文永久失效。恢复成初始
-            # 空白标记页，既保留视图又能被 _adopt_view_page 重新认领。
+        if self._cdp_attached:
+            # CDP 附着在桌面端的嵌入式视图上：page.close() 会连带销毁 Electron 的
+            # WebContentsView（不只是关掉 Playwright 的页面），桌面端那个标签随后
+            # 会变成死 host（之前只保护了“最后一个标签”，关非最后标签照样踩坑）。
+            # 所以 CDP 模式下任何标签都不 close 视图：重置为空白标记页，从引擎
+            # 标签列表移除；真正移除桌面视图由桌面端标签管理器负责。
             marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip() or "about:blank"
             try:
                 await target.page.goto(marker, wait_until="domcontentloaded", timeout=5000)
             except Exception:  # noqa: BLE001 — 清理失败也不能吞掉 close 的结果
-                logger.debug("reset last embedded tab failed", exc_info=True)
+                logger.debug("reset embedded tab failed", exc_info=True)
         else:
             await target.page.close()
         self._tabs[owner] = [tab for tab in tabs if tab.id != tab_id]

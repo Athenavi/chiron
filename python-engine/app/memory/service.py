@@ -38,6 +38,7 @@ from app.memory.layers import (
     SessionContext,
     SlotType,
     SourceType,
+    as_utc_datetime,
     dot_product,
     recency_decay,
     rerank_score,
@@ -1723,7 +1724,10 @@ class MemoryService:
             0 if _source_value(getattr(item, "source", "")) == "user_confirmed" else 1
         )
         confidence = int(getattr(item, "confidence", 0) or 0)
-        last_used = float(getattr(item, "last_accessed_at", 0.0) or 0.0)
+        # 此前这里直接 float(last_accessed_at)：PG timestamptz 回来的是 datetime，
+        # 只要有任何一条 L2 条目就会在 _serialize_entries 里抛 TypeError，整个 recall 失败。
+        last_used_dt = as_utc_datetime(getattr(item, "last_accessed_at", None))
+        last_used = last_used_dt.timestamp() if last_used_dt is not None else 0.0
         return (confirmed, -confidence, -last_used)
 
     @classmethod

@@ -698,7 +698,8 @@ class SubagentRunStore:
         if "does not exist" in message or "UndefinedTable" in message:
             if not self._broken:
                 logger.warning(
-                    "subagent 运行表不可用（%s）：请执行迁移 5e244b718fd1 —— 本次运行不落库",
+                    "subagent 运行表不可用（%s）：请确认 subagent_runs 相关迁移已执行"
+                    "（alembic upgrade head）—— 本次运行不落库",
                     where,
                 )
             self._broken = True

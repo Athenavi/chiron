@@ -234,6 +234,36 @@ function createBrowserViewHost(electron, options = {}) {
         return destroyed ? null : window
     }
 
+    /**
+     * 条目是否仍然可用：原生视图和它的 webContents 都还活着。
+     *
+     * 页面自己调用 window.close()、渲染进程崩溃或 view 被外部销毁时，WebContents
+     * 会变成 undefined / isDestroyed()。此前 hosts 只在自己调用 destroy() 时才删条目，
+     * 于是残留的死条目被 ensureHost 原样返回，navigate 走到
+     * `entry.view.webContents.loadURL` 时抛
+     * `TypeError: Cannot read properties of undefined (reading 'loadURL')`（用户实测）。
+     */
+    function isEntryAlive(entry) {
+        if (!entry || !entry.view) return false
+        const wc = entry.view.webContents
+        if (!wc) return false
+        if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) return false
+        const viewDestroyed =
+            typeof entry.view.isDestroyed === 'function' && entry.view.isDestroyed()
+        return !viewDestroyed
+    }
+
+    /** 取仍然活着的条目；死条目就地摘除，让调用方重建。 */
+    function usableEntry(key) {
+        const entry = hosts.get(key)
+        if (!entry) return null
+        if (!isEntryAlive(entry)) {
+            hosts.delete(key)
+            return null
+        }
+        return entry
+    }
+
     /** 视图当前的可见状态。读取失败一律降级为 false，不把旁路信息变成异常。 */
     function readState(entry) {
         const wc = entry.view.webContents
@@ -271,7 +301,8 @@ function createBrowserViewHost(electron, options = {}) {
 
     function ensureHost(hostId, ensureOptions = {}) {
     const key = String(hostId || 'default')
-    const existing = hosts.get(key)
+        // 不能用 hosts.get 直接返回：死条目会让后续 loadURL 落到 undefined 的 webContents 上。
+        const existing = usableEntry(key)
     if (existing) return existing
 
         const window = resolveWindow(key)
@@ -425,17 +456,32 @@ function createBrowserViewHost(electron, options = {}) {
             prepared: false,
         }
     hosts.set(key, entry)
+        // 视图被页面/崩溃销毁时立即摘掉条目 —— 不依赖调用方记得先 destroy()。
+        // 只删仍然指向自己的条目：同 key 已经重建的新条目不能被迟到的事件误删。
+        if (wc && typeof wc.on === 'function') {
+            wc.on('destroyed', () => {
+                if (hosts.get(key) === entry) {
+                    hosts.delete(key)
+                    console.warn('[browser-view] 视图 webContents 已销毁，已清理 host:', key)
+                }
+            })
+        }
     return entry
   }
 
   async function attach(hostId, bounds) {
       const entry = ensureHost(hostId, {allowDetached: true})
-      if (!entry.window) {
+      const windowAlive =
+          entry.window &&
+          !(typeof entry.window.isDestroyed === 'function' && entry.window.isDestroyed())
+      if (!windowAlive) {
           const window = resolveWindow(entry.key)
           if (!window) {
               throw new Error(`找不到可用于承载浏览器的窗口：${entry.key}`)
           }
           entry.window = window
+          // 换了新窗口：旧窗口上的挂载关系已随窗口销毁，需要重新 addChildView。
+          entry.attached = false
       }
     if (!entry.attached) {
       entry.window.contentView.addChildView(entry.view)
@@ -449,14 +495,14 @@ function createBrowserViewHost(electron, options = {}) {
   }
 
   function setBounds(hostId, bounds) {
-    const entry = hosts.get(String(hostId || 'default'))
+      const entry = usableEntry(String(hostId || 'default'))
     if (!entry) return false
     entry.view.setBounds(toViewBounds(bounds))
     return true
   }
 
   function setVisible(hostId, visible) {
-    const entry = hosts.get(String(hostId || 'default'))
+      const entry = usableEntry(String(hostId || 'default'))
     if (!entry) return false
     entry.visible = Boolean(visible)
     if (entry.attached && typeof entry.view.setVisible === 'function') {
@@ -529,7 +575,7 @@ function createBrowserViewHost(electron, options = {}) {
 
     function getState(hostId) {
         const key = String(hostId || 'default')
-        const entry = hosts.get(key)
+        const entry = usableEntry(key)
         if (!entry) {
             return {
                 hostId: key,
@@ -546,7 +592,7 @@ function createBrowserViewHost(electron, options = {}) {
     }
 
     function historyAction(hostId, direction) {
-        const entry = hosts.get(String(hostId || 'default'))
+        const entry = usableEntry(String(hostId || 'default'))
         const wc = entry && entry.view.webContents
         if (!wc) return false
         const history = wc.navigationHistory
@@ -578,7 +624,7 @@ function createBrowserViewHost(electron, options = {}) {
     }
 
     function reload(hostId) {
-        const entry = hosts.get(String(hostId || 'default'))
+        const entry = usableEntry(String(hostId || 'default'))
         const wc = entry && entry.view.webContents
         if (!wc || typeof wc.reload !== 'function') return false
         try {
@@ -593,21 +639,28 @@ function createBrowserViewHost(electron, options = {}) {
     if (!isAllowedNavigationUrl(url)) {
       throw new Error(`不允许导航到该地址：${String(url).slice(0, 120)}`)
     }
+      const key = String(hostId || 'default')
     const entry = ensureHost(hostId)
-    await entry.view.webContents.loadURL(url)
-    return { url: entry.view.webContents.getURL() }
+      const wc = entry.view && entry.view.webContents
+      if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) {
+          // 极端竞态（ensureHost 刚建好就被销毁）下给出可诊断的错误，而不是 undefined.loadURL。
+          throw new Error(`视图不可用（webContents 已销毁）：${key}，请重新打开浏览器面板`)
+      }
+      await wc.loadURL(url)
+      return {url: wc.getURL()}
   }
 
   /** 注入脚本执行。P4 的每步高亮走这里：主进程自己注入，生命周期不受引擎连接影响。 */
   async function executeJavaScript(hostId, script) {
-    const entry = hosts.get(String(hostId || 'default'))
+      const key = String(hostId || 'default')
+      const entry = usableEntry(key)
     if (!entry) throw new Error(`视图不存在：${hostId}`)
     return entry.view.webContents.executeJavaScript(String(script), true)
   }
 
   /** 设定离线策略。'offline' 时视图层的请求拦截立即生效，不需要重建视图。 */
   function setNetworkPolicy(hostId, policy) {
-    const entry = hosts.get(String(hostId || 'default'))
+      const entry = usableEntry(String(hostId || 'default'))
     if (!entry) return false
     entry.networkPolicy = String(policy || 'inherit')
     return true
@@ -615,19 +668,21 @@ function createBrowserViewHost(electron, options = {}) {
 
   /** 取原生视图（设备通道执行 browser_* 时需要它）。 */
   function getView(hostId) {
-    const entry = hosts.get(String(hostId || 'default'))
+      const entry = usableEntry(String(hostId || 'default'))
     return entry ? entry.view : null
   }
 
   function webContentsId(hostId) {
-    const entry = hosts.get(String(hostId || 'default'))
+      const entry = usableEntry(String(hostId || 'default'))
       const wc = entry && entry.view.webContents
       return wc && typeof wc.id === 'number' ? wc.id : null
   }
 
   function currentUrl(hostId) {
-    const entry = hosts.get(String(hostId || 'default'))
-    return entry ? entry.view.webContents.getURL() : ''
+      const entry = usableEntry(String(hostId || 'default'))
+      if (!entry) return ''
+      const wc = entry.view && entry.view.webContents
+      return wc && typeof wc.getURL === 'function' ? String(wc.getURL() || '') : ''
   }
 
   /** 全部销毁：窗口关闭 / 引擎退出时调用，避免原生视图变成僵尸子窗口。 */

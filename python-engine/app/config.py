@@ -437,6 +437,10 @@ class Settings(BaseSettings):
     #: Go 网关撞车（Windows 允许 0.0.0.0:8080 与 127.0.0.1:8080 共存，会静默抢流量）。
     #: 端口只能从 `xerj.toml` 配（命令行没有端口开关），两者必须保持一致。
     xerj_mcp_url: str = "http://127.0.0.1:9200"
+    #: xerj 会话自动索引：会话绑定项目根时在后台运行 ``xerj autoindex``，
+    #: 让编码模式的代码检索有数据可查（此前服务虽 UP 但 catalog 为空）。
+    #: 关闭设 ``XERJ_AUTOINDEX_ENABLED=false``。
+    xerj_autoindex_enabled: bool = True
     #: 是否允许隔离档位**降级**后继续执行（默认 False = fail-closed）。
     #: 本机缺机制时，宁可拒绝执行也不静默退回未隔离状态 —— 与 README 的
     #: 「沙箱不可用时拒绝启动，不偷偷回退」保持一致。单机开发可设 true。
