@@ -263,7 +263,12 @@ class FileStoreBackend:
         return GlobResult(paths=sorted(paths))
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self,
+            pattern: str,
+            *,
+            path: str = ".",
+            max_results: int = 100,
+            glob: str = "",
     ) -> GrepResult:
         try:
             regex = re.compile(pattern)
@@ -277,6 +282,14 @@ class FileStoreBackend:
             if entry.get("is_dir"):
                 continue
             rel = str(entry.get("path", ""))
+            if glob:
+                from pathlib import PurePosixPath
+
+                try:
+                    if not PurePosixPath(rel).match(glob):
+                        continue
+                except ValueError:
+                    continue
             read = await self.read(rel, limit=0)
             if read.error:
                 continue

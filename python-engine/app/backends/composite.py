@@ -123,10 +123,10 @@ class CompositeBackend:
         return await backend.glob(pattern, path=inner)
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
     ) -> GrepResult:
         backend, inner = self._resolve(path)
-        return await backend.grep(pattern, path=inner, max_results=max_results)
+        return await backend.grep(pattern, path=inner, max_results=max_results, glob=glob)
 
     def supports_execution(self) -> bool:
         """执行能力**只**看默认后端 —— 挂载的路由是存储，不参与执行。"""

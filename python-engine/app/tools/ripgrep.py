@@ -7,11 +7,11 @@
 
 - 二进制查找顺序：``CHIRON_RG_BIN`` → ``<CHIRON_RESOURCES_DIR>/ripgrep/<platform_key>/rg[.exe]``
   （安装包随包提供）→ ``PATH`` 里的 ``rg``；都找不到时返回明确 error，不静默回退。
-- 参数口径刻意对齐原 Python 实现：``--no-config``（不读用户配置）、``--no-ignore --hidden``
-  （原实现遍历全部文件，不看 .gitignore、不跳过隐藏文件）、``--sort path``（确定性顺序）；
-  用 ``--glob '!**/.chiron/**'`` 排除内部产物目录：比关闭时 ``local._is_internal``
-  只跳过搜索根下 ``.chiron`` 更宽一点（任意层级的 ``.chiron`` 目录也排除；ripgrep 的
-  glob 语义里 ``!.chiron/**`` 连搜索根下的 ``.chiron`` 都不排除，必须带 ``**/``）。
+- 参数口径：``--no-config``（不读用户配置）、``--no-ignore --hidden``（不读 .gitignore、
+  仍搜隐藏文件，保持原语义）、``--sort path``（确定性顺序）；同时用
+  ``EXCLUDED_DIR_NAMES`` 生成一组 ``--glob '!**/<dir>/**'`` 排除依赖/构建/缓存目录
+  （``.git`` / ``node_modules`` / ``dist`` / ``build`` / ``release`` 等）。Python 回退
+  （``local._grep_sync``）使用同一名单剪枝，两条路径搜索范围一致。
 - 不传 ``--pcre2``：Rust 正则不支持 look-around / 反向引用时 rg 以退出码 2 报
   ``regex parse error`` —— 此时返回 ``None``，由调用方回退到 Python ``re``（保持既有
   正则语义可用），而不是把一个"rg 不支持"的正则误报成用户输入错误。
@@ -37,7 +37,34 @@ from app.backends.protocol import GrepMatch, GrepResult
 logger = logging.getLogger(__name__)
 
 _RESOURCE_SUBDIR = "ripgrep"
-_EXCLUDE_GLOBS = ("!**/.chiron/**",)
+
+#: grep 统一跳过的目录名（Python 回退与 ripgrep 两条路径共用同一名单）。
+#: 此前只排除 `.chiron`，而 ripgrep 开着 ``--no-ignore --hidden`` ⇒ 一次
+#: ``grep_files`` 会扫 ``node_modules``（GB 级）、``.git`` 与构建/缓存产物；
+#: 这正是「开了 ripgrep 代码搜索还是很慢」的主因。这些目录不是源码事实来源。
+EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".chiron",
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".tox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".next",
+        ".nuxt",
+        "dist",
+        "build",
+        "release",
+        "target",
+        "coverage",
+    }
+)
+#: ripgrep 排除 glob：``--glob '!**/<dir>/**'``（任意层级都排除）。
+_EXCLUDE_GLOBS = tuple(f"!**/{name}/**" for name in sorted(EXCLUDED_DIR_NAMES))
 
 
 def is_enabled() -> bool:
@@ -81,10 +108,12 @@ def find_rg() -> str | None:
     return shutil.which("rg")
 
 
-def build_command(rg: str, base: Path, pattern: str) -> list[str]:
+def build_command(rg: str, base: Path, pattern: str, include_glob: str = "") -> list[str]:
     cmd = [rg, "--json", "--no-config", "--no-ignore", "--hidden", "--sort", "path"]
     for glob in _EXCLUDE_GLOBS:
         cmd.extend(["--glob", glob])
+    if include_glob:
+        cmd.extend(["--glob", include_glob])
     cmd.extend(["-e", pattern, "--", str(base)])
     return cmd
 
@@ -111,11 +140,14 @@ def _unsupported_regex(stderr: str) -> bool:
     return "regex parse error" in lower or "look-around" in lower or "backreference" in lower
 
 
-def grep(base: Path, pattern: str, max_results: int) -> GrepResult | None:
+def grep(
+        base: Path, pattern: str, max_results: int, include_glob: str = ""
+) -> GrepResult | None:
     """对 ``base`` 做一次 ripgrep 搜索。
 
     返回 ``GrepResult`` 表示本次已给出结论（含错误）；返回 ``None`` 表示"rg 不支持这个
-    正则，请调用方回退 Python ``re``"。
+    正则，请调用方回退 Python ``re``"。``include_glob`` 非空时追加一条包含 glob
+    （`grep_files(..., glob=...)` 下推），仍是一次子进程扫描。
     """
     rg = find_rg()
     if not rg:
@@ -129,7 +161,7 @@ def grep(base: Path, pattern: str, max_results: int) -> GrepResult | None:
         # 与原 Python 遍历一致：不存在的路径不是错误，只是零命中。
         return GrepResult()
 
-    cmd = build_command(rg, base, pattern)
+    cmd = build_command(rg, base, pattern, include_glob=include_glob)
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     matches: list[GrepMatch] = []
     truncated = False

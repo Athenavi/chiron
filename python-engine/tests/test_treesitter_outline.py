@@ -229,3 +229,39 @@ async def test_enabled_path_respects_max_lines(monkeypatch: pytest.MonkeyPatch) 
     assert out.get("truncated") is True
     assert "stopped at 3 entries" in out["note"]
     assert out["fallback"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filename", "content", "expected"),
+    [
+        (
+                "mod.tsx",
+                "export interface I { a: string }\n"
+                "export function Foo(): JSX.Element { return <div/>; }\n"
+                "const Bar = () => <span/>;\n"
+                "const K = 1;\n",
+                [1, 2, 3],
+        ),
+        (
+                "mod.jsx",
+                "export function Foo() { return <div/>; }\n"
+                "const Bar = () => <span/>;\n"
+                "const K = 1;\n",
+                [1, 2],
+        ),
+        ("mod.mjs", "export function foo() {}\nclass C { m() {} }\n", [1, 2]),
+        ("mod.pyi", "def f(x: int) -> int: ...\nclass C: ...\n", [1, 2]),
+    ],
+)
+async def test_enabled_extended_extensions(
+        monkeypatch: pytest.MonkeyPatch, filename: str, content: str, expected: list[int]
+) -> None:
+    _require_grammars()
+    _enable(monkeypatch)
+    set_backend(_StubBackend({filename: content}))
+
+    out = await outline_file(filename)
+
+    assert [e["line"] for e in out["entries"]] == expected
+    assert out["fallback"] is False

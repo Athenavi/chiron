@@ -42,24 +42,42 @@ from app.backends.protocol import (
 )
 from app.tools.sandbox import safe_join
 
-#: 搜索引擎要跳过的**内部**目录（相对 workspace）。
-#:
-#: `.chiron` 是引擎自己的产物（执行输出落盘在 `.chiron/exec`，见 sandbox 的
-#: `EXEC_OFFLOAD_DIR`）。它不是用户的源码，但位于 workspace 内 —— 不过滤的话，
-#: 一次 grep 会把几十份构建日志当成命中返回，把真正的代码挤到预算之外。
-#: 只跳过自己的目录：`.git` / `node_modules` 等属于既有语义，改它们会改变用户
-#: 能搜到的范围，不做顺手的扩大。
-_INTERNAL_DIR = ".chiron"
+
+def _grep_skip_dir_names() -> frozenset[str]:
+    """grep 跳过的目录名——与 ripgrep 后端共用同一份 ``EXCLUDED_DIR_NAMES``。
+
+    此前这里只跳过搜索根下的 ``.chiron``；ripgrep 开启时又带 ``--no-ignore --hidden``，
+    于是 `grep_files` 会把 `node_modules`（GB 级）、`.git`、构建产物一起扫一遍。
+    两边改用同一名单，Python 回退也按目录剪枝，不再先 ``rglob`` 全量再逐行过滤。
+    """
+    from app.tools.ripgrep import EXCLUDED_DIR_NAMES
+
+    return EXCLUDED_DIR_NAMES
 
 
-def _is_internal(base: Path, candidate: Path) -> bool:
+def _grep_candidates(base: Path, skip_dirs: frozenset[str]) -> list[Path]:
+    """按路径序返回待搜文件；遍历期直接剪掉排除目录。"""
+    if not base.is_dir():
+        return [base]
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(name for name in dirnames if name not in skip_dirs)
+        files.extend(Path(dirpath) / name for name in filenames)
+    return sorted(files)
+
+
+def _glob_matches(path: Path, base: Path, pattern: str) -> bool:
+    """``grep_files(..., glob=...)`` 的单文件过滤（与 ``Path.glob('**/<glob>')`` 同口径）。"""
+    if not pattern:
+        return True
     try:
-        parts = candidate.relative_to(base).parts
+        rel = path.relative_to(base).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    try:
+        return Path(rel).match(pattern)
     except ValueError:
         return False
-    # `relative_to` 对 `candidate == base` 返回 `"."`（parts 为空）—— 直接取 [0]
-    # 会 IndexError。grep 允许直接指向单个文件，这条路径是真实会走到的。
-    return bool(parts) and parts[0] == _INTERNAL_DIR
 
 
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
@@ -94,20 +112,25 @@ def _append_bytes(target: Path, data: bytes) -> None:
         handle.write(data)
 
 
-
-def _grep_sync(base: Path, regex: re.Pattern[str], max_results: int) -> GrepResult:
+def _grep_sync(
+        base: Path, regex: re.Pattern[str], max_results: int, include_glob: str = ""
+) -> GrepResult:
     """`grep` 的同步实现（在工作线程中运行）：目录遍历 + **逐行流式**匹配。
 
     此前是 `read_text()` 读全文再 `splitlines()`：大仓库里一次 grep 会把每个候选
-    文件的完整内容读进内存，命中行的价值只是"定位到哪"，代价却按文件大小走。
-    改成流式读之后，驻留内存只有当前行 —— 匹配语义、扫描顺序、`max_results`
-    截断点都与原实现一致（`sorted` 保证确定性顺序，换来的内存是 O(1)）。
+    文件的完整内容读进内存；后来改成流式读，但仍然是 ``base.rglob("*")`` 全量遍历
+    且只跳过 ``.chiron`` —— ``node_modules`` / ``.git`` / 构建产物照样扫。现在遍历
+    期按 ``EXCLUDED_DIR_NAMES`` 剪枝（与 ripgrep 同一名单），并支持 ``include_glob``
+    单次扫描过滤，避免带 glob 时逐文件重复调用。
     """
-    candidates = sorted(base.rglob("*")) if base.is_dir() else [base]
+    skip_dirs = _grep_skip_dir_names()
+    candidates = _grep_candidates(base, skip_dirs)
     matches: list[GrepMatch] = []
     truncated = False
     for file in candidates:
-        if not file.is_file() or _is_internal(base, file):
+        if not file.is_file():
+            continue
+        if include_glob and not _glob_matches(file, base, include_glob):
             continue
         try:
             with open(file, encoding="utf-8", errors="replace") as handle:
@@ -142,23 +165,28 @@ def _ripgrep_enabled() -> bool:
 
 
 def _search_sync(
-        base: Path, pattern: str, regex: re.Pattern[str] | None, max_results: int
+        base: Path,
+        pattern: str,
+        regex: re.Pattern[str] | None,
+        max_results: int,
+        include_glob: str = "",
 ) -> GrepResult:
     """单目录搜索分发：`RIPGREP_ENABLED` 开时先走 rg，rg 不支持该正则再回退 Python re。
 
     `regex is None` 专属于"开启了 ripgrep"的路径（Python 模式在调用前已编译好正则）。
+    `include_glob` 是 `grep_files(..., glob=...)` 下推的包含过滤（一次扫描完成）。
     """
     if regex is None:
         from app.tools import ripgrep
 
-        result = ripgrep.grep(base, pattern, max_results)
+        result = ripgrep.grep(base, pattern, max_results, include_glob=include_glob)
         if result is not None:
             return result
         try:
             regex = re.compile(pattern)
         except re.error as exc:
             return GrepResult(error=f"invalid pattern: {exc}")
-    return _grep_sync(base, regex, max_results)
+    return _grep_sync(base, regex, max_results, include_glob=include_glob)
 
 
 #: 判二进制时探测的头部字节数（与 Reasonix 的 `readFileBinaryPeek` 同值）。
@@ -466,7 +494,7 @@ class LocalWorkspaceBackend:
         return GlobResult(paths=paths)
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
     ) -> GrepResult:
         base = safe_join(path)
         regex: re.Pattern[str] | None = None
@@ -480,12 +508,18 @@ class LocalWorkspaceBackend:
         root, fallback = _shadow_read_roots()
         mirror = _mirror_path(base, root, fallback) if fallback is not None else None
         if mirror is None:
-            return await asyncio.to_thread(_search_sync, base, pattern, regex, max_results)
+            return await asyncio.to_thread(
+                _search_sync, base, pattern, regex, max_results, include_glob=glob
+            )
 
         # 懒拷贝：未物化的文件只在真实仓库里，必须两边都搜（影子优先、按路径去重）。
         def _grep_both() -> GrepResult:
-            primary = _search_sync(base, pattern, regex, max_results) if base.exists() else GrepResult()
-            secondary = _search_sync(mirror, pattern, regex, max_results)
+            primary = (
+                _search_sync(base, pattern, regex, max_results, include_glob=glob)
+                if base.exists()
+                else GrepResult()
+            )
+            secondary = _search_sync(mirror, pattern, regex, max_results, include_glob=glob)
             merged = list(primary.matches)
             seen = {match.path for match in primary.matches}
             for match in secondary.matches:

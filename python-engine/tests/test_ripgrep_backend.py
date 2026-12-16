@@ -224,3 +224,31 @@ def test_build_command_flags(tmp_path: Path) -> None:
     assert cmd[cmd.index("--sort") + 1] == "path"
     assert cmd[cmd.index("-e") + 1] == "needle"
     assert cmd[-2:] == ["--", str(tmp_path)]
+
+
+def test_build_command_excludes_vendor_and_build_dirs(tmp_path: Path) -> None:
+    cmd = ripgrep.build_command("/path/rg", tmp_path, "needle")
+    for name in (".git", "node_modules", "dist", "build", "release", "target"):
+        assert f"!**/{name}/**" in cmd
+    assert "!**/.chiron/**" in cmd
+
+
+@pytest.mark.asyncio
+async def test_python_fallback_skips_excluded_dirs_and_honours_glob(
+        workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "ripgrep_enabled", False)
+    backend = LocalWorkspaceBackend()
+    await backend.write("src/hit.py", "needle here\n")
+    await backend.write("src/other.js", "needle here too\n")
+    await backend.write("node_modules/pkg/hit.js", "needle\n")
+    await backend.write("sub/node_modules/nested.js", "needle\n")
+    await backend.write(".git/hooks/hit", "needle\n")
+    await backend.write("dist/hit.js", "needle\n")
+    await backend.write("release/hit.txt", "needle\n")
+
+    all_hits = await backend.grep("needle", path=".")
+    assert sorted(_rel(m.path) for m in all_hits.matches) == ["src/hit.py", "src/other.js"]
+
+    py_hits = await backend.grep("needle", path=".", glob="*.py")
+    assert [_rel(m.path) for m in py_hits.matches] == ["src/hit.py"]

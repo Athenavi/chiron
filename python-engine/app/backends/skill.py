@@ -220,7 +220,7 @@ class SkillBackend:
         return GlobResult(error="glob is not supported on /skills/ (use ls or read)")
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
     ) -> GrepResult:
         return GrepResult(error="grep is not supported on /skills/ (use read)")
 

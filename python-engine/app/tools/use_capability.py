@@ -145,7 +145,30 @@ async def use_capability(
                 c["name"] for c in registry.list_capabilities() if _allowed(c["name"], selected)
             ],
         }
-    return await registry.execute(name, dict(arguments or {}))
+    args = dict(arguments or {})
+    # xerj 本地索引按项目派生 prefix（chiron-<hash>，见 xerj_autoindex）；
+    # 查询工具不传 prefix/index 时默认搜 ax-*，在这里补上当前项目的 prefix，
+    # 否则自动索引建好的数据永远搜不到。
+    if name in {
+        "xerj_def",
+        "xerj_references",
+        "xerj_batch_search",
+        "xerj_search",
+        "xerj_index_budget",
+    } and not args.get("prefix") and not args.get("index"):
+        try:
+            from app.config import settings
+
+            if getattr(settings, "xerj_autoindex_enabled", True):
+                from app.tools.context import get_tool_context
+                from app.tools.xerj_autoindex import prefix_for_root
+
+                prefix = prefix_for_root(str(get_tool_context("project_root", "") or ""))
+                if prefix:
+                    args["prefix"] = prefix
+        except Exception:  # noqa: BLE001 — 加默认前缀失败不能让查询本身不可用
+            logger.debug("xerj prefix injection skipped", exc_info=True)
+    return await registry.execute(name, args)
 
 
 registry.register(

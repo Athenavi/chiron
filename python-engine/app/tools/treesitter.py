@@ -1,7 +1,8 @@
 """tree-sitter 语法树代码骨架（``outline_file`` 的可选后端）。
 
-默认关闭（``Settings.tree_sitter_enabled`` / ``TREE_SITTER_ENABLED``）；关闭时
-``outline_file`` 继续走 ``core.py`` 的 ``OUTLINE_PATTERNS`` 正则表，行为逐字不变。
+默认开启（``Settings.tree_sitter_enabled`` / ``TREE_SITTER_ENABLED``）；缺 grammar 时
+自动回退正则并在 note 里注明。显式关闭时 ``outline_file`` 继续走 ``core.py`` 的
+``OUTLINE_PATTERNS`` 正则表，行为逐字不变。
 
 开启后，受支持的扩展名用语法树遍历提取定义节点的**行号**，条目形状
 （``line`` / ``depth`` / ``text`` / 截断）仍由 ``core.outline_file`` 统一生成；
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,18 @@ _DEFINITION_NODES: dict[str, frozenset[str]] = {
     ".sh": frozenset({"function_definition"}),
 }
 
+#: 复用同一语法树节点集的扩展名：``.pyi`` 与 ``.py`` 同语法；``.jsx/.mjs/.cjs`` 与
+#: ``.js`` 同语法；``.tsx`` 与 ``.ts`` 同节点类型（由 TSX 方言解析）。此前只有 8 个
+#: 扩展名，项目里常见的 ``.tsx/.jsx/.mjs/.cjs/.pyi`` 仍回退正则 —— 语法树装了也白装。
+for _alias, _canon in (
+        (".pyi", ".py"),
+        (".jsx", ".js"),
+        (".mjs", ".js"),
+        (".cjs", ".js"),
+        (".tsx", ".ts"),
+):
+    _DEFINITION_NODES[_alias] = _DEFINITION_NODES[_canon]
+
 #: js/ts 的 ``const f = (…) => …`` / ``const f = function (…) {…}`` 才算定义
 #: （与正则只认 ``const x = (`` 的意图一致，不把普通常量声明算进骨架）。
 _FUNCTION_VALUES = frozenset({"arrow_function", "function_expression", "function"})
@@ -65,6 +79,15 @@ _LANGUAGE_MODULES: dict[str, tuple[str, str]] = {
     ".rb": ("tree_sitter_ruby", "language"),
     ".sh": ("tree_sitter_bash", "language"),
 }
+_LANGUAGE_MODULES.update(
+    {
+        ".pyi": ("tree_sitter_python", "language"),
+        ".jsx": ("tree_sitter_javascript", "language"),
+        ".mjs": ("tree_sitter_javascript", "language"),
+        ".cjs": ("tree_sitter_javascript", "language"),
+        ".tsx": ("tree_sitter_typescript", "language_tsx"),
+    }
+)
 
 
 def is_enabled() -> bool:
@@ -85,6 +108,19 @@ def _language_ptr(suffix: str) -> object:
     return getattr(module, attr)()
 
 
+@lru_cache(maxsize=None)
+def _language_for(suffix: str) -> object:
+    """按扩展名缓存 ``tree_sitter.Language``（grammar 编译一次即可，Parser 每次新建）。
+
+    此前每次 ``outline_file`` 都重新 ``Language(...)``；对单文件是额外开销，放在
+    连续翻多个文件的路径上会被放大。Language 不可变、可跨线程共享；Parser 有状态，
+    因此只缓存 Language。
+    """
+    import tree_sitter
+
+    return tree_sitter.Language(_language_ptr(suffix))
+
+
 def definition_lines(content: str, suffix: str) -> list[int]:
     """返回定义所在的行号（1-based、升序去重）。
 
@@ -97,10 +133,9 @@ def definition_lines(content: str, suffix: str) -> list[int]:
         return []
     import tree_sitter
 
-    language = tree_sitter.Language(_language_ptr(key))
-    parser = tree_sitter.Parser(language)
+    parser = tree_sitter.Parser(_language_for(key))
     tree = parser.parse(content.encode("utf-8", errors="replace"))
-    is_js_like = key in (".js", ".ts")
+    is_js_like = key in (".js", ".ts", ".jsx", ".mjs", ".cjs", ".tsx")
 
     lines: set[int] = set()
     stack = [tree.root_node]

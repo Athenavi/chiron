@@ -695,8 +695,9 @@ class Settings(BaseSettings):
     # 才回退原实现）。桌面安装包默认随包提供该二进制。
     ripgrep_enabled: bool = False
     # tree-sitter（`app/tools/treesitter.py`）：开启后 `outline_file` 对受支持的
-    # 扩展名（py/js/ts/go/rs/java/rb/sh）用语法树提取定义行，未覆盖的扩展名
-    # （.vue/.sql/未知）继续走原正则；开启但依赖缺失时回退正则并在 note 里说明。
+    # 扩展名（py/pyi/js/jsx/mjs/cjs/ts/tsx/go/rs/java/rb/sh）用语法树提取定义行，
+    # 未覆盖的扩展名（.vue/.sql/未知）继续走原正则；开启但依赖缺失时回退正则并在
+    # note 里说明。
     # 默认开：`outline_file` 已加入 normal/code 的可见工具集，语法树才能参与 agent。
     tree_sitter_enabled: bool = True
     # （桌面控制 cua-driver 作为内置 MCP 插件随包提供，见 app/plugins/builtin.py；

@@ -208,9 +208,9 @@ class RemoteExecBackend:
         return await self._inner.glob(pattern, path=path)
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
     ) -> GrepResult:
-        return await self._inner.grep(pattern, path=path, max_results=max_results)
+        return await self._inner.grep(pattern, path=path, max_results=max_results, glob=glob)
 
     def supports_execution(self) -> bool:
         """沿用内层的判断：它不能执行时我们也无法替代（服务只负责"执行"，文件面仍是内层）。"""

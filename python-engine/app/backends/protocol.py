@@ -173,8 +173,15 @@ class BackendProtocol(Protocol):
     async def glob(self, pattern: str, *, path: str = ".") -> GlobResult: ...
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
-    ) -> GrepResult: ...
+            self,
+            pattern: str,
+            *,
+            path: str = ".",
+            max_results: int = 100,
+            glob: str = "",
+    ) -> GrepResult:
+        """按行搜索。`glob` 非空时只搜相对路径匹配该模式的文件（如 `*.py`）。"""
+        ...
 
     def supports_execution(self) -> bool:
         """该后端能否执行命令（不能时调用方应把执行类工具从工具面剔除）。"""

@@ -56,10 +56,16 @@ class _StubBackend:
         self.mtimes = dict(mtimes or {})
         self.stored: list[str] = []
 
-    async def grep(self, pattern: str, *, path: str = ".", max_results: int = 100) -> GrepResult:
+    async def grep(
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
+    ) -> GrepResult:
+        import fnmatch
+
         regex = re.compile(pattern)
         matches: list[GrepMatch] = []
         for name in sorted(self.files):
+            if glob and not fnmatch.fnmatch(name, glob):
+                continue
             for number, line in enumerate(self.files[name], start=1):
                 if not regex.search(line):
                     continue

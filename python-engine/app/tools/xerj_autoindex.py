@@ -75,6 +75,18 @@ def _prefix_for(root: str) -> str:
     return f"chiron-{digest}"
 
 
+def prefix_for_root(root: str) -> str:
+    """公开的 prefix 派生入口：自动索引与查询注入必须用同一算法。
+
+    ``use_capability`` 在调用 xerj 查询工具（xerj_def/xerj_search/...）且未显式给
+    ``prefix``/``index`` 时，会补上当前项目根的 prefix —— 否则 xerj 默认搜 ``ax-*``，
+    而 ``_run_autoindex`` 写的是 ``chiron-<hash>``，索引永远查不到。
+    空串/不存在/非目录返回 ``""``。
+    """
+    normalized = _normalize_root(root)
+    return _prefix_for(normalized) if normalized else ""
+
+
 def _xerj_command() -> str | None:
     """复用内置插件的二进制解析顺序：``CHIRON_XERJ_BIN`` → 随包 resources → PATH。"""
     for plugin in builtin_plugins():

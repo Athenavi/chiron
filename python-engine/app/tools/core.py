@@ -571,33 +571,19 @@ async def grep_files(
     mtimes: dict[str, float] = {}
     scan_truncated = False
 
-    if not glob:
-        found = await backend.grep(query, path=root or ".", max_results=GREP_COLLECT_MAX_HITS)
-        if found.error:
-            return _grep_failure(found.error)
-        pool = [(m.path, m.line_number, m.line) for m in found.matches]
-        scan_truncated = found.truncated
+    if glob:
+        # 带 glob 时也必须是一次后端扫描：此前先 glob 出候选，再对每个候选各调一次
+        # backend.grep（ripgrep 模式下就是每个文件 spawn 一个 rg 进程），文件一多
+        # 代码检索慢到不可用。把 glob 下推给后端，由 rg/本地遍历一次过滤完成。
+        found = await backend.grep(
+            query, path=root or ".", max_results=GREP_COLLECT_MAX_HITS, glob=glob
+        )
     else:
-        globbed = await backend.glob(f"**/{glob}", path=root or ".")
-        if globbed.error:
-            return _grep_failure(globbed.error)
-        for candidate in globbed.paths:
-            info = await backend.stat(candidate)
-            if info is None or not info.is_file:
-                continue
-            # glob 路径本来就要 stat 一次：顺手记下 mtime，排序时不必再问一遍。
-            mtimes[candidate] = float(getattr(info, "mtime", 0.0) or 0.0)
-            remaining = GREP_COLLECT_MAX_HITS - len(pool)
-            if remaining <= 0:
-                scan_truncated = True
-                break
-            one = await backend.grep(query, path=candidate, max_results=remaining)
-            if one.error:
-                logger.debug("Cannot grep file %s, skipping", candidate)
-                continue
-            pool.extend((m.path, m.line_number, m.line) for m in one.matches)
-            if one.truncated:
-                scan_truncated = True
+        found = await backend.grep(query, path=root or ".", max_results=GREP_COLLECT_MAX_HITS)
+    if found.error:
+        return _grep_failure(found.error)
+    pool = [(m.path, m.line_number, m.line) for m in found.matches]
+    scan_truncated = found.truncated
 
     await _stat_mtimes(backend, [path_ for path_, _line, _text in pool], mtimes)
     mtime_available = any(value > 0.0 for value in mtimes.values())

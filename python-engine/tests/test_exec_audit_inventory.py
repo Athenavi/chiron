@@ -115,6 +115,12 @@ EXEMPT = {
         "加工具入参 pattern 与经 safe_join 的搜索根，列表调用、不经 shell。它是只读搜索的"
         "实现替换（关闭时逐行读文件），不是 agent 执行的命令，不混进 exec_audit"
     ),
+    "tools/xerj_autoindex.py": (
+        "xerj 会话自动索引：后台线程调用固定 CLI `xerj --disable-feedback autoindex <项目根> "
+        "--url ... --prefix chiron-<hash> --quiet`，argv 由代码常量 + 当前项目根派生，"
+        "列表调用、不经 shell，只写 xerj 只读检索索引；不是 agent 执行的命令，"
+        "不混进 exec_audit（项目根来自 runtime 工具上下文而非模型传入的任意命令）"
+    ),
     "plugins/builtin.py": (
         "内置 MCP 插件启动前的一次性准备命令（cua-driver 的 `telemetry disable`）："
         "argv 全部是模块常量（command + prepare_args），列表调用、不经 shell、5s 超时、"

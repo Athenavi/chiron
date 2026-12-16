@@ -89,7 +89,9 @@ class _StubBackend:
     async def glob(self, pattern: str, *, path: str = ".") -> GlobResult:
         return GlobResult()
 
-    async def grep(self, pattern: str, *, path: str = ".", max_results: int = 100) -> GrepResult:
+    async def grep(
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
+    ) -> GrepResult:
         return GrepResult()
 
     def supports_execution(self) -> bool:
