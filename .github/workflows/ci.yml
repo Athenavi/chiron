@@ -260,10 +260,15 @@ jobs:
         #     同文件的用例留在一个 worker，避免并行敏感的共享状态互相踩
         #     （曾实测出两类：ContextVar 泄漏、以及按 `Path(".")` 快照真实仓库）。
         #     本地已验证 5539 passed / 0 failed。
+        #   * `--cov-fail-under=70` —— 覆盖率门禁。2026-12-17 本地同口径实测
+        #     app/ 覆盖 73%（55056 statements / 14994 missed），阈值留 3 个点缓冲；
+        #     覆盖率提升后同步上调（与 Makefile 的 `coverage` 目标保持一致）。
         run: >-
           python -m pytest tests -q
           -m "not live and not integration and not network"
           -n auto --dist loadfile
+          --cov=app --cov-report=term --cov-report=xml:coverage.xml
+          --cov-fail-under=70
 
   # ── 评测骨架（smoke 集）─────────────────────────────────────────────────
   #

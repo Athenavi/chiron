@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import {normalizeVersion, stampPackageVersion} from './set-version.mjs'
+import {normalizeVersion, stampPackageVersion, stampPyprojectVersion} from './set-version.mjs'
 
 test('normalizeVersion 去掉 v/V 前缀并接受本仓版本形状', () => {
     assert.equal(normalizeVersion('v1.261215.1'), '1.261215.1')
@@ -29,6 +29,55 @@ test('stampPackageVersion 只改 version，且重复执行幂等', () => {
 
         const second = stampPackageVersion('V1.261215.1', pkgPath)
         assert.deepEqual(second, {before: '1.261215.1', after: '1.261215.1', changed: false})
+    } finally {
+        fs.rmSync(dir, {recursive: true, force: true})
+    }
+})
+
+test('stampPyprojectVersion 只改 [project] 的 version，其余字节不变且幂等', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-set-version-'))
+    try {
+        const pyprojectPath = path.join(dir, 'pyproject.toml')
+        const original = [
+            '[build-system]',
+            'requires = ["setuptools>=68"]',
+            '',
+            '[project]',
+            'name = "chiron-python-engine"',
+            'version = "0.1.260825.01"  # release version',
+            'description = "Chiron Python AI Engine"',
+            '',
+            '[tool.demo]',
+            'version = "9.9.9"',
+            '',
+        ].join('\n')
+        fs.writeFileSync(pyprojectPath, original, 'utf8')
+
+        const first = stampPyprojectVersion('V1.261217.1', pyprojectPath)
+        assert.deepEqual(first, {before: '0.1.260825.01', after: '1.261217.1', changed: true})
+        const updated = fs.readFileSync(pyprojectPath, 'utf8')
+        assert.equal(
+            updated,
+            original.replace(
+                'version = "0.1.260825.01"  # release version',
+                'version = "1.261217.1"  # release version',
+            ),
+        )
+        assert.match(updated, /\[tool\.demo\]\nversion = "9\.9\.9"/)
+
+        const second = stampPyprojectVersion('v1.261217.1', pyprojectPath)
+        assert.deepEqual(second, {before: '1.261217.1', after: '1.261217.1', changed: false})
+    } finally {
+        fs.rmSync(dir, {recursive: true, force: true})
+    }
+})
+
+test('stampPyprojectVersion 缺少 [project] version 时拒绝而不是静默跳过', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-set-version-'))
+    try {
+        const pyprojectPath = path.join(dir, 'pyproject.toml')
+        fs.writeFileSync(pyprojectPath, '[project]\nname = "demo"\n', 'utf8')
+        assert.throws(() => stampPyprojectVersion('1.2.3', pyprojectPath), /缺少 \[project\] version/)
     } finally {
         fs.rmSync(dir, {recursive: true, force: true})
     }

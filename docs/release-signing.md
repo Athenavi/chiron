@@ -117,9 +117,13 @@ win:
 时间戳 `rfc3161TimeStampServer` 不可省略：没有时间戳的签名在证书过期当天集体
 失效，用户的自动更新随即报签名无效。
 
-## 5 CI 需要补的 step
+## 5 CI 接线（`.github/workflows/desktop.yml` 已落地）
 
-`.github/workflows/desktop.yml` **本仓尚未接线**（本文档只描述要加什么，不改工作流）。
+`.github/workflows/desktop.yml` 的 build job 已按本节接线：job 级 `env` 暴露
+`WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD`，`Package desktop app` 之前有
+`Prepare code signing certificate`、之后有 `Verify installer signature`，两者都带
+`if: ${{ env.WIN_CSC_LINK != '' }}` —— 没配 secret 时整体跳过、照常出包。下面保留接线形状
+与原因，改工作流时保持一致。
 
 ## 5.1 先在 build job 上声明一次环境变量
 
@@ -135,7 +139,7 @@ win:
       WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
 ```
 
-## 5.2 新增两个 step（`Package desktop app` 保持不动）
+## 5.2 签名相关 step（`Package desktop app` 本身不动）
 
 `Prepare code signing certificate` 插在 `Package desktop app` **之前**；
 `Verify installer signature` 插在它**之后** —— 验签必须发生在出包之后。

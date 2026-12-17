@@ -10,8 +10,18 @@
 | **A. 单机桌面托管** | 小团队、Windows 主机 + Caddy | 进程守护、日志轮转、数据目录备份、单点故障说明 |
 | **B. 容器化** | 多实例/云主机 | 生产 compose（gateway/engine/pageindex/pg/redis + healthcheck + 资源上限 + 卷）、迁移 job、反代 |
 
-当前仓库只有集成用 compose；生产编排见 [plan.md](plan.md) OPS-1。
-`make dev-up`/`docker-build` 引用的文件不在仓库里，不要照抄。
+当前仓库已有生产编排 `deploy/docker-compose.prod.yml`（配套 `deploy/Caddyfile`、
+`deploy/prod.env.example`、`deploy/gateway.Dockerfile`、`deploy/migrate.Dockerfile`）：
+
+```bash
+cp deploy/prod.env.example deploy/compose.env   # 填 APP_SECRET/CHIRON_DOMAIN/POSTGRES_PASSWORD/REDIS_PASSWORD
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/compose.env up -d --build
+```
+
+只有 caddy 发布 80/443；gateway/engine/pageindex/postgres/redis 只在 compose 网络内
+（`172.28.0.0/24`，与 `TRUSTED_PROXY_CIDRS` 对齐）。`migrate` 是一次性 job，
+`alembic upgrade head` 跑完后 gateway 才启动。`make dev-up`/`docker-build` 引用的文件
+不在仓库里，不要照抄。
 
 ## 2. 生产环境基线（必须显式设置）
 
@@ -63,7 +73,9 @@ POSTGRES_DSN='postgresql://…' CHIRON_DATA_DIR=/data \
    （各 2s / 3s）。总停机上界约 25s；任一段超时都会留下 `did NOT drain` / `incomplete`
    级别的 warn，照原样记录即可（不要用强杀"跳过"它）；
 4. 跑迁移：`DATABASE_DSN="$POSTGRES_DSN" alembic upgrade head`（alembic 只读
-   `DATABASE_DSN`；应用**不会**自动迁移，版本不匹配会拒绝启动并只开诊断端口）；
+   `DATABASE_DSN`；应用**不会**自动迁移，版本不匹配会拒绝启动并只开诊断端口）。
+   容器化部署下由 `migrate` 一次性 job 完成（`docker compose … run --rm migrate`
+   或在 `up -d --build` 时自动执行），失败即非零退出、gateway 不会启动；
 5. 启动新版本 → `GET /ready` 200 → 跑 `team_smoke --sse`；
 6. 失败回滚：停新版本 → 恢复上一版镜像/安装包 → 用备份恢复 DB 与卷（迁移不可逆时这是唯一路径）。
 
@@ -152,4 +164,6 @@ Chiron 桌面程序（owner = 首个 Windows 用户），本机反向代理终�
 
 ## 9. 已知未覆盖
 
-需要环境的验收项与任务编号见 [plan.md](plan.md)：L26/L28、OPS-1/OPS-2、C1/C1b/C2/C3、H51。
+需要环境的验收项与任务编号见 [plan.md](plan.md)：L26/L28、OPS-2、C1/C1b/C2/C3、H51。
+容器化形态（OPS-1）已由 `deploy/docker-compose.prod.yml` 提供编排与静态校验；
+尚未在真实 Linux 主机上演练（属于 L28 升级/回滚演练的输入）。

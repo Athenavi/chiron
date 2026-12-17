@@ -42,7 +42,6 @@
 |---|---|---|---|
 | L26 | 备份/恢复演练 | 空环境恢复后 `team_smoke` 通过；记录 RTO/RPO 与失败点 | Windows 主机、备份介质 |
 | L28 | 升级/回滚演练 | 含迁移失败回滚；旧版本可回退且数据可读 | 可重建的测试主机 |
-| OPS-1 | 生产 compose 入库（gateway/engine/pageindex/pg/redis） | healthcheck、资源上限、卷、迁移 job、反代示例齐全；`docker compose config` 通过 | Docker/Linux |
 | OPS-2 | retention 扩展到媒体/知识库 blob/日志/审计 | 后台可配置保留期；到期清理有审计与 dry-run | 与现有 GC 口径一致 |
 | C1 | 真实集成与压测 | 团队主机跑真实回合；记录并发/延迟/失败率 | 团队主机 |
 | C1b | 影子工作区真机 E2E | Git 项目创建影子、diff/apply/discard 与漂移中止均通过；lazy 模式物化后 shell 恢复 | Windows 主机 |
@@ -52,16 +51,16 @@
 
 ## P3 / 待决策
 
-| ID | 任务 | 说明 |
-|---|---|---|
-| ZP-3 | Office 四件套接入 | `pdf`/`documents`/`presentations`/`spreadsheets` 上游 skill 写 Proprietary、LICENSE 写 Apache-2.0；授权确认后 vendor 内容并接 `ui://` 面板 |
-| F11 | 共享会话 fork | 需 token→调用者工作区的复制接口、权限与审计；单独设计，不默认放开 |
-| H51 | 发布签名根 | 发布链路未接入签名根：桌面自动更新只校验 `latest.yml` 的 `sha512`（与安装包字节一致），市场侧是 `sha256` + 可选 Ed25519（`MARKET_TRUSTED_KEYS` 为空即 fail-closed），两者都依赖 HTTPS 传输层，没有离线可验的发布者身份。接入签名根需改造发布链路 |
-| H19/H22 | ACP 完整协议 / 构造性只读子 Agent | 待产品决策（当前建议暂缓） |
-| CP-3 | 设备侧 ACL/硬链接协议 | 设备代理目前已回传 mtime/mode；ACL/ADS/硬链接仍需读安全描述符/建链接的协议支持 |
-| BG-3 | 定时/周期后台任务（cron 语义） | 当前 `run_in_background` 只负责立即执行；周期调度需要持久化、时区、错过补偿与并发策略，单独设计后再开工 |
-| BG-4 | 作业历史跨重启/长期保留 | 目前结果与索引 24h TTL；若要长期可查，需要落库与 retention 口径，和现有 GC 一起设计 |
-| EXT-2 | 内置包 `sha256` 校验口径 | 引擎侧 `load_packages(verify=True)` + `tree_hash` 已就绪，两种情形**处理方式不同**：有内容目录且摘要**不符** ⇒ 写 `load_error`、拒绝加载；有内容目录但**缺摘要** ⇒ 只 `logger.warning`、照常加载 —— 这是 EXT-2 的已决策语义（null 仅告警），因为拒绝会让包从插件列表里消失，UI 连「为什么没启用」都没法展示。当前仅 `pdf`/`documents`/`presentations`/`spreadsheets` 四条为 `sha256: null`，且都是 `license_status: blocked`、无 `path`，本就不加载。需在 Office 四件套解禁、补内容目录时同步补摘要 |
+| ID      | 任务                      | 说明                                                                                                                                                                                                                                                                                                                                                             |
+|---------|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| ZP-3    | Office 四件套接入            | `pdf`/`documents`/`presentations`/`spreadsheets` 上游 skill 写 Proprietary、LICENSE 写 Apache-2.0；授权确认后 vendor 内容并接 `ui://` 面板                                                                                                                                                                                                                                      |
+| F11     | 共享会话 fork               | 需 token→调用者工作区的复制接口、权限与审计；单独设计，不默认放开                                                                                                                                                                                                                                                                                                                           |
+| H51     | 市场侧签名根                  | 桌面自动更新已接入发布者签名：`scripts/sign-update.mjs` 用 `CHIRON_UPDATE_SIGNING_KEY` 为安装包生成 `.sig`，客户端用内嵌公钥 `frontend-vue/electron/update-pubkey.cjs` 验签后才启动安装器；Windows Authenticode 签名在 `WIN_CSC_LINK` 配置后由 `desktop.yml` 接线。剩余：市场侧默认不内置信任根（`MARKET_TRUSTED_KEYS` 为空即 fail-closed），没有随产品分发的发布者公钥与密钥轮换流程；若要市场包默认带可离线验证的发布者身份，需内置信任根                                          |
+| H19/H22 | ACP 完整协议 / 构造性只读子 Agent | 待产品决策（当前建议暂缓）                                                                                                                                                                                                                                                                                                                                                  |
+| CP-3    | 设备侧 ACL/硬链接协议           | 设备代理目前已回传 mtime/mode；ACL/ADS/硬链接仍需读安全描述符/建链接的协议支持                                                                                                                                                                                                                                                                                                              |
+| BG-3    | 定时/周期后台任务（cron 语义）      | 当前 `run_in_background` 只负责立即执行；周期调度需要持久化、时区、错过补偿与并发策略，单独设计后再开工                                                                                                                                                                                                                                                                                                 |
+| BG-4    | 作业历史跨重启/长期保留            | 目前结果与索引 24h TTL；若要长期可查，需要落库与 retention 口径，和现有 GC 一起设计                                                                                                                                                                                                                                                                                                          |
+| EXT-2   | 内置包 `sha256` 校验口径       | 引擎侧 `load_packages(verify=True)` + `tree_hash` 已就绪，两种情形**处理方式不同**：有内容目录且摘要**不符** ⇒ 写 `load_error`、拒绝加载；有内容目录但**缺摘要** ⇒ 只 `logger.warning`、照常加载 —— 这是 EXT-2 的已决策语义（null 仅告警），因为拒绝会让包从插件列表里消失，UI 连「为什么没启用」都没法展示。当前仅 `pdf`/`documents`/`presentations`/`spreadsheets` 四条为 `sha256: null`，且都是 `license_status: blocked`、无 `path`，本就不加载。需在 Office 四件套解禁、补内容目录时同步补摘要 |
 
 ## 明确不做
 
@@ -79,7 +78,7 @@
 4. P1 按 ZP-2 → EG-1 → EXT-1 推进。
    EG-1 是 `network=offline` 下唯一不依赖外部主机、可独立完成的出网约束，策略下发已落地，
    剩代理本体；EXT-1 依赖它。
-5. 有主机后并行做 L26/L28，再排 OPS-1/OPS-2；C1/C1b/C2/C3 按可用性插入，不阻塞 P0。
+5. 有主机后并行做 L26/L28，再排 OPS-2；C1/C1b/C2/C3 按可用性插入，不阻塞 P0。
 6. 合入后：从本文件删除对应行；不需要保留“已完成”清单（git 历史即记录）。
 
 ## 更新规则

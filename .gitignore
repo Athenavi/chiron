@@ -13,6 +13,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+# 覆盖率产物（`make coverage` / CI 的 pytest-cov）
+.coverage
+.coverage.*
+coverage.xml
 # pytest 的 basetemp（测试里用 --basetemp/.pytest-tmp* 指到仓库内的临时目录）；
 # 每次跑测试都会重建，属于产物而非源码。
 .pytest-tmp*/

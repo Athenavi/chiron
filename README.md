@@ -74,7 +74,7 @@ Electron（Windows 桌面）
 
 ```bash
 git clone https://github.com/Athenavi/chiron.git
-cd chiron-desktop
+cd chiron
 
 python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
@@ -183,7 +183,9 @@ make dep-audit      # govulncheck / pip-audit / pnpm audit（缺工具记 SKIP�
 - Git 只提供**人触发**的本地写（暂存/提交/丢弃/分支）与受控 push/PR；不提供
   `reset --hard`、rebase、merge、冲突解决或历史改写；无内嵌终端。
 - 不做公有 SaaS 多租户、第三方代码的不可信执行市场。
-- 发布只校验同一仓库清单的 SHA-512，未接入发布签名；升级前请自行核对 Release。
+- 发布只校验同一仓库清单的 SHA-512（传输完整性），安装包另带 Ed25519 签名：客户端内嵌公钥
+  （`frontend-vue/electron/update-pubkey.cjs`）校验 Release 上的 `<installer>.sig`；
+  未配置签名密钥的发布流水线拒绝出包。升级前仍建议自行核对 Release。
 
 ## 文档
 
@@ -213,5 +215,4 @@ make dep-audit      # govulncheck / pip-audit / pnpm audit（缺工具记 SKIP�
 
 ## 许可
 
-MIT（见 [LICENSE](LICENSE)）。第三方组件许可清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；
-其中 LibreDWG WASM 为 GPL-3.0-or-later，分发或再分发前需满足相应许可义务。
+MIT（见 [LICENSE](LICENSE)）。第三方组件许可清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

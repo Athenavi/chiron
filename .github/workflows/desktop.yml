@@ -9,9 +9,9 @@
 #   workflow_dispatch     → 出包，只传 artifact，不发 Release
 #
 # 版本号是唯一真相在 tag 上：推 v0.1.261025.01 时，
-# 打包前会把 frontend-vue/package.json 的 version 改写成 0.1.261025.01，
+# 打包前会把 frontend-vue/package.json 与 python-engine/pyproject.toml 的 version 改写成 0.1.261025.01，
 # 这样安装包文件名、app 内 version、Release 标题三者一致；发布成功后
-# sync-version job 再把该版本提交回默认分支，让仓库 package.json 跟上 Release。
+# sync-version job 再把该版本提交回默认分支，让仓库里的版本号跟上 Release。
 #
 # 签名与公证不在本工作流内完成（需要 Apple Developer 证书与 Windows EV 证书）。
 # 未配置证书时 electron-builder 产出未签名包 —— 可自用，不可公开分发。
@@ -169,8 +169,9 @@ jobs:
         # 模式下把 base 设为 './'（相对路径），否则 /assets/*.js 会被解析成
         # file:///X:/assets/*.js（404 → 永久加载圈）。Web 部署仍用根绝对 base。
 
-      # tag 是版本号的唯一真相：改写 package.json，让产物名 / app version / Release 标题一致
-      - name: Stamp version into package.json
+      # tag 是版本号的唯一真相：改写 package.json 与 python-engine/pyproject.toml，
+      # 让产物名 / app version / Release 标题一致
+      - name: Stamp version into package.json and pyproject.toml
         if: steps.ver.outputs.version != ''
         working-directory: frontend-vue
         shell: bash
@@ -570,9 +571,9 @@ jobs:
           draft: true # 先存为草稿；确认签名状况后执行 scripts/publish_release.py <tag> --yes 公开
           files: artifacts/**/*
 
-  # ── 把 tag 版本同步回仓库的 package.json ───────────────────────────────
+  # ── 把 tag 版本同步回仓库的 package.json 与 python-engine/pyproject.toml ──
   # 版本号唯一真相是 tag。build job 只在打包的临时工作区里盖章；发布成功后在这里
-  # 把 frontend-vue/package.json 的 version 提交回默认分支，让仓库版本跟上 Release。
+  # 把两个文件的 version 提交回默认分支，让仓库版本跟上 Release。
   # 只在 tag 发布时运行（workflow_dispatch 没有版本 tag，不提交）。
   sync-version:
     name: sync package version
@@ -588,25 +589,25 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: frontend-vue/.nvmrc
-      - name: Stamp tag version into package.json
+      - name: Stamp tag version into package.json and pyproject.toml
         env:
           TAG: ${{ github.ref_name }}
         run: node frontend-vue/scripts/set-version.mjs "$TAG"
-      - name: Commit and push package.json version
+      - name: Commit and push version files
         shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#[vV]}"
-          if git diff --quiet -- frontend-vue/package.json; then
-            echo "frontend-vue/package.json 已是 ${version}，无需提交"
+          if git diff --quiet -- frontend-vue/package.json python-engine/pyproject.toml; then
+            echo "frontend-vue/package.json 与 python-engine/pyproject.toml 已是 ${version}，无需提交"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add frontend-vue/package.json
-          git commit -m "chore(release): sync frontend-vue version to ${version} [skip ci]"
+          git add frontend-vue/package.json python-engine/pyproject.toml
+          git commit -m "chore(release): sync versions to ${version} [skip ci]"
           git fetch origin "$DEFAULT_BRANCH"
           git rebase "origin/$DEFAULT_BRANCH"
           git push origin "HEAD:${DEFAULT_BRANCH}"

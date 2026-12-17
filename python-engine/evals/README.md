@@ -120,6 +120,9 @@ python -m evals.reproduce --model gpt-4o-mini --out-dir out
 
 ```bash
 # deepagents 侧（需先装依赖并配模型密钥）
+# 注意：仓库根的 vendor/ 被 .gitignore 忽略，参考副本不在仓库里，需自行 clone。
+git clone https://github.com/langchain-ai/deepagents.git vendor/deepagents
+git -C vendor/deepagents checkout 88312bb631aa40884a8be4870c14bb0750942b92
 pip install -e vendor/deepagents/libs/deepagents langchain-openai
 python -m evals.adapters.deepagents_agent --suite full --tier full \
     --model gpt-4o-mini --out out/deepagents-full.json
@@ -128,8 +131,10 @@ python -m evals.adapters.deepagents_agent --suite full --tier full \
 python -m evals.cli compare out/chiron-full.json out/deepagents-full.json
 ```
 
-**前置**：`vendor/deepagents` 需要额外的 langchain/langgraph 依赖与 API key，因此对标跑放在
+**前置**：deepagents 需要额外的 langchain/langgraph 依赖与 API key，因此对标跑放在
 **独立可选环境**，不阻塞主 CI（适配器里也做**延迟 import**：主依赖清单里没有它们）。
+上游副本不在仓库内（`vendor/` 被 `.gitignore` 忽略），按上面命令 clone 到 `vendor/deepagents`
+（或任意目录，`pip install -e <该目录>/libs/deepagents`）；上面固定的 commit 是当前对标所用版本。
 
 **⚠️ 尚未产出过一份真实对照**：适配器与对照命令都已就位，但"跑一次真实模型、两侧各出一份报告、
 把结论写进 `docs/`"还需要一个装好依赖与密钥的环境。这条按未完成记，不按已完成记。

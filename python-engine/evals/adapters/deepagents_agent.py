@@ -61,7 +61,9 @@ def _import_deepagents() -> tuple[Any, Any, Any]:
         raise SystemExit(
             "对比评测需要 deepagents 的依赖（langchain / langgraph / deepagents）。\n"
             "它们**不在**主依赖清单里（E3 的前置：独立可选环境）。参考安装：\n"
+            "  git clone https://github.com/langchain-ai/deepagents.git vendor/deepagents\n"
             "  pip install -e vendor/deepagents/libs/deepagents langchain-openai\n"
+            "（vendor/ 被 .gitignore 忽略，副本不在仓库内；换目录时把 -e 后的路径指向 libs/deepagents）\n"
             f"原始错误：{exc}"
         ) from exc
     return create_deep_agent, FilesystemBackend, HumanMessage
@@ -184,7 +186,7 @@ async def run_suite(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="evals-deepagents",
-        description="E3：用同一批固件跑 vendor/deepagents，产出可与 Chiron 对照的报告",
+        description="E3：用同一批固件跑 deepagents 上游，产出可与 Chiron 对照的报告",
     )
     parser.add_argument("--suite", default="full", help="固件名（不含 .json）")
     parser.add_argument("--tier", default="full", choices=["smoke", "full", ""])

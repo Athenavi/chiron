@@ -89,6 +89,12 @@ check: check-ci-gates check-go docs-check
 check-py:
 	cd python-engine && python -m pytest -q && ruff check . && mypy app/
 
+# 覆盖率门禁：与 CI engine job 同口径（稳定子集 + 并行）。
+# 基线：2026-12-17 本地实测 app/ 覆盖 73%（55056 statements / 14994 missed），
+# 阈值 70 留 3 个点缓冲；提升后同步上调 `--cov-fail-under` 与 ci.yml 的注释。
+coverage:
+	cd python-engine && python -m pytest -q -m "not live and not integration and not network" -n auto --dist loadfile --cov=app --cov-report=term-missing --cov-fail-under=70
+
 check-web:
 	cd frontend-vue && npm run build && npm test
 
@@ -152,6 +158,7 @@ docker-run:
 
 .PHONY: all build run clean test lint fmt dev dev-up dev-up-scale dev-down hooks \
 	docs-check check-go check check-py check-web check-all smoke smoke-fast \
+	coverage \
 	check-ci-gates check-licenses release-ready integration integration-static \
 	integration integration-static verify-after-build verify-after-build-json \
 	docker-build docker-run
