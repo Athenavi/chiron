@@ -33,6 +33,9 @@ _CORE_EFFICIENCY: tuple[str, ...] = (
     "cache_hit_rate",
     "avg_wall_ms",
     "avg_llm_ms",
+    "llm_call_ms_p50",
+    "llm_call_ms_p95",
+    "llm_call_ms_trimmed_mean",
     "avg_tool_ms",
     "avg_ttft_ms",
     "avg_context_peak_tokens",
@@ -42,6 +45,7 @@ _CORE_STABILITY: tuple[str, ...] = (
     "tool_arg_errors",
     "llm_errors",
     "truncations",
+    "llm_spikes",
     "interrupted",
     "errors",
 )

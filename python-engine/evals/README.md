@@ -92,17 +92,17 @@ python -m evals.cli run --suite smoke --submit chiron-loop \
 `Observation` / `TaskResult` / `TaskSummary` / `compare` 覆盖同一套维度；两侧适配器都从
 **真实事件**取值（没有的事件按安全默认值 0/空处理，旧调用方不受影响）：
 
-| 维度       | 字段                                                                                                                   | 口径                                                                                                                                                          |
-|----------|----------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| token 拆分 | `input_tokens` / `output_tokens`                                                                                     | 优先 `done` 事件总量，缺失时回退到逐次 `llm_call` span 求和                                                                                                                  |
-| 缓存       | `cached_tokens` / `cache_write_tokens` / `cache_hit_rate`                                                            | Chiron 读 `ChatResponse.cached_tokens`；deepagents 读 `usage_metadata.input_token_details.cache_read / cache_creation`                                         |
-| 模型耗时     | `llm_ms` / `ttft_ms` / `llm_call_ms_p50` / `llm_call_ms_p95`                                                         | 逐次 `llm_call` 的 `duration_ms`（deepagents 侧来自 LangChain 回调：`on_chat_model_start` → `on_llm_end/error`；TTFT 来自 `on_llm_new_token` 首个 token）                   |
-| 工具耗时     | `tool_ms` / `tool_call_ms_p50` / `tool_call_ms_p95`                                                                  | `tool_result` 事件的真实 `duration_ms`（deepagents 侧来自 `on_tool_start → on_tool_end/error` 配对）                                                                    |
-| 上下文峰值    | `context_peak_tokens`                                                                                                | 单次 `llm_call` 的最大 `input_tokens`                                                                                                                            |
-| 工具错误样本   | `tool_error_samples`                                                                                                 | 按 `(name, error[:200])` 聚合的错误计数（Top 10）；`Observation` / `TaskSummary` / `compare.tasks` 均带，`evals.summarize` 单独展示 Top 样本                                    |
-| 请求属性     | `llm_request_meta` / `config.llm_request`                                                                            | 每次运行记录 `client` / `model` / `streaming` / `stream_usage` / `temperature` / `x_opencode_session`（适配器写入 `done.llm_request_meta` 并透传到 Observation）             |
-| 稳定性      | `truncations` / `llm_errors` / `empty_responses` / `tool_errors` / `tool_arg_errors` / `interrupted` / `stop_reason` | `finish_reason == "length"`、模型错误、空回复、工具结果错误/参数错误、超时或递归上限中断、停止原因分类（`stop` / `length` / `error` / `max_turns` / `timeout` / `guardrail` / `tool_error_limit`） |
-| 墙钟波动     | `wall_ms_p50` / `wall_ms_p95` / `wall_ms_std`                                                                        | 同任务多次尝试（`repeat >= 2`）的墙钟分位数与总体标准差；单次运行分位数退化为该值、标准差为 0                                                                                                      |
+| 维度       | 字段                                                                                                                                  | 口径                                                                                                                                                          |
+|----------|-------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| token 拆分 | `input_tokens` / `output_tokens`                                                                                                    | 优先 `done` 事件总量，缺失时回退到逐次 `llm_call` span 求和                                                                                                                  |
+| 缓存       | `cached_tokens` / `cache_write_tokens` / `cache_hit_rate`                                                                           | Chiron 读 `ChatResponse.cached_tokens`；deepagents 读 `usage_metadata.input_token_details.cache_read / cache_creation`                                         |
+| 模型耗时     | `llm_ms` / `ttft_ms` / `llm_call_ms_p50` / `llm_call_ms_p95` / `llm_call_ms_trimmed_mean`                                           | 逐次 `llm_call` 的 `duration_ms`（deepagents 侧来自 LangChain 回调：`on_chat_model_start` → `on_llm_end/error`；TTFT 来自 `on_llm_new_token` 首个 token）                   |
+| 工具耗时     | `tool_ms` / `tool_call_ms_p50` / `tool_call_ms_p95`                                                                                 | `tool_result` 事件的真实 `duration_ms`（deepagents 侧来自 `on_tool_start → on_tool_end/error` 配对）                                                                    |
+| 上下文峰值    | `context_peak_tokens`                                                                                                               | 单次 `llm_call` 的最大 `input_tokens`                                                                                                                            |
+| 工具错误样本   | `tool_error_samples`                                                                                                                | 按 `(name, error[:200])` 聚合的错误计数（Top 10）；`Observation` / `TaskSummary` / `compare.tasks` 均带，`evals.summarize` 单独展示 Top 样本                                    |
+| 请求属性     | `llm_request_meta` / `config.llm_request`                                                                                           | 每次运行记录 `client` / `model` / `streaming` / `stream_usage` / `temperature` / `x_opencode_session`（适配器写入 `done.llm_request_meta` 并透传到 Observation）             |
+| 稳定性      | `truncations` / `llm_errors` / `empty_responses` / `tool_errors` / `tool_arg_errors` / `llm_spikes` / `interrupted` / `stop_reason` | `finish_reason == "length"`、模型错误、空回复、工具结果错误/参数错误、超时或递归上限中断、停止原因分类（`stop` / `length` / `error` / `max_turns` / `timeout` / `guardrail` / `tool_error_limit`） |
+| 墙钟波动     | `wall_ms_p50` / `wall_ms_p95` / `wall_ms_std`                                                                                       | 同任务多次尝试（`repeat >= 2`）的墙钟分位数与总体标准差；单次运行分位数退化为该值、标准差为 0                                                                                                      |
 
 `compare` 输出五层对照：`by_category_diff`（分类通过率）、`efficiency_diff`（全部效率指标 + `_spread` +
 `_leader` + `_direction`，其中 `cache_hit_rate` 越高越好、其余越低越好）、`stability_diff`（稳定性计数
@@ -286,7 +286,29 @@ python -m evals.cli compare out/chiron-full.json out/deepagents-full.json
   `smoke.json` 标 `full` 的 4 条任务）；`compare.fairness` 增加 `task_set_aligned` / `task_set_diff`，
   任务集合不一致时 `aligned=false`。
 
-**评测层改进（v5 之后，待 v6 全量复跑确认效果）**：
+**v6 全量对照（31 条 × repeat=2，2026-12-18；主环境已对齐 requirements：`openai==3.60.0` / `httpx==0.29.0`，两侧同
+session `chiron-eval`）**：
+
+| 侧             | pass@k  | avg@k  | avg_steps | avg_tool_calls | avg_tokens | avg_wall_ms | avg_llm_ms | llm_call_p50 | llm_call_p95 | llm_call_trimmed | avg_ttft_ms | tool_errors | llm_spikes |
+|---------------|---------|--------|-----------|----------------|------------|-------------|------------|--------------|--------------|------------------|-------------|-------------|------------|
+| `chiron-loop` | 100.00% | 91.94% | 5.94      | 6.18           | 59,795     | 29,002      | 20,313     | 3,115.7      | 5,306.4      | 3,223.4          | 1,789.8     | 106         | 155        |
+| `deepagents`  | 100.00% | 98.39% | 5.29      | 5.03           | 52,626     | 30,214      | 18,704     | 3,134.4      | 5,545.4      | 3,278.8          | 1,700.7     | 69          | 146        |
+
+- 公平性 `aligned=true`（含 `x_opencode_session=chiron-eval`、`task_set_aligned=true`、49 工具逐名一致）。两侧 `pass@k` 均
+  100%；
+  `avg@k` chiron-loop 91.94% vs deepagents 98.39%，chiron-loop 失败集中在 5 条「1/2」任务（long_task 2
+  条、rag/subagent/guardrail 各 1 条；
+  `max_turns` 5 次，**未触发 `tool_error_limit` 熔断**），deepagents 仅 `full-subagent-owned-artifact` 1/2。
+- 延迟：本轮 chiron-loop `avg_wall_ms` 更低（29,002 vs 30,214），`llm_call_ms_p50/p95/trimmed_mean` 也略低
+  （3,116/5,306/3,223 vs 3,134/5,545/3,279），与依赖对齐后的配对延迟结论一致；`avg_llm_ms` 仍高（20,313 vs 18,704，因步数更多），
+  `avg_tool_ms` 8,695 vs 8,393；`tool_errors` 106 vs 69、`llm_spikes` 155 vs 146。
+- 步数：chiron-loop 5.94（v5 5.98，几乎未降）vs deepagents 5.29（v5 4.19）；失败尝试仍以 `max_turns` 结束。v5 拆解（27 条无
+  max_turns 任务）
+  显示 +0.91 步差距中过半来自 3 条 long_task（单题最高 `full-long-task-recover-from-missing-file` +8 步；`write_file` 的
+  「file was read earlier but no longer exists — re-read before writing」与 `read_file` not found 重复错误是主要模式）；
+  后续需针对该错误循环与长任务计划行为优化，不要只依赖熔断阈值。
+
+**评测层改进（v5 之后，已在 v6 中使用）**：
 
 - **观测**：`Observation` / `TaskSummary` / `compare.tasks` 新增 `tool_error_samples`（工具名 + 错误摘要 + 次数）与
   `llm_request_meta`（client / model / streaming / stream_usage / temperature / x_opencode_session）；`evals.summarize`
@@ -322,6 +344,12 @@ python -m evals.cli compare out/chiron-full.json out/deepagents-full.json
     落后于 `requirements.txt` 固定值 `openai==3.60.0`/`httpx==0.29.0`，需对齐后复测）。
   - 优化方向：保持同 session 与配对分位统计；减少步数（并发/错误熔断已做，待 v6 复跑）；如需压长尾，可评估
     首 token 超时/重试或换路径；把主环境对齐到 requirements 固定版本后重新配对测。
+  - **对齐依赖后复测**（主环境升级到 `openai==3.60.0` / `httpx==0.29.0`，持久化配对 8 轮）：
+    Chiron 网关 total median **2175.5ms**（mean 2185.4）vs deepagents **2228.5ms**（mean 2315.6），
+    配对中位差 **-301ms**（5/8 快、3/8 慢）；直接 `AsyncOpenAI` 2336ms、裸 httpx 1889.5ms。
+    此前 Chiron 略慢的差异不再出现 ⇒ 延迟排序受环境版本与时段波动影响远大于循环实现差异；
+    后续延迟对照必须在同 session、长连接、轮转配对、median/p50/p95/trimmed mean 下进行，
+    并把 `llm_call_ms >= 3000ms` 的 `llm_spikes` 单独统计（报告已内置该字段）。
 
 **生成可复核的对照摘要**：
 

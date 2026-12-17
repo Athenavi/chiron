@@ -49,6 +49,7 @@ EFFICIENCY_METRICS: tuple[str, ...] = (
     "wall_ms_std",
     "llm_call_ms_p50",
     "llm_call_ms_p95",
+    "llm_call_ms_trimmed_mean",
     "tool_call_ms_p50",
     "tool_call_ms_p95",
 )
@@ -56,11 +57,15 @@ EFFICIENCY_METRICS: tuple[str, ...] = (
 #: 其中"越高越好"的指标（其余成本/耗时类指标越低越好）。
 HIGHER_IS_BETTER: frozenset[str] = frozenset({"cache_hit_rate"})
 
+#: 单次 LLM 调用 >= 该阈值记为一次慢调用尖峰（与 OpenCode 实测 3–8s 长尾同尺度）。
+LLM_SPIKE_MS = 3000
+
 #: 稳定性计数指标（同任务多次尝试的累计值；越低越好）。
 STABILITY_METRICS: tuple[str, ...] = (
     "truncations",
     "llm_errors",
     "empty_responses",
+    "llm_spikes",
     "tool_errors",
     "tool_arg_errors",
     "interrupted",
@@ -114,6 +119,16 @@ def _std(values: list[float]) -> float:
         return 0.0
     mean = sum(values) / len(values)
     return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
+
+
+def _trimmed_mean(values: list[float], ratio: float = 0.1) -> float:
+    """对称截尾均值：n>=5 时两端各去掉 floor(n*ratio) 个样本，抑制 3–8s 尖峰。"""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    trim = int(len(ordered) * ratio) if len(ordered) >= 5 else 0
+    kept = ordered[trim: len(ordered) - trim] if trim else ordered
+    return sum(kept) / len(kept) if kept else 0.0
 
 
 def _sample_durations(observations: list[Any], attr: str) -> list[float]:
@@ -172,12 +187,16 @@ class TaskSummary:
     wall_ms_std: float = 0.0
     llm_call_ms_p50: float = 0.0
     llm_call_ms_p95: float = 0.0
+    #: 10% 对称截尾均值（抑制偶发 3–8s 长尾尖峰，作为均值与分位之外的稳健中心）
+    llm_call_ms_trimmed_mean: float = 0.0
     tool_call_ms_p50: float = 0.0
     tool_call_ms_p95: float = 0.0
     #: 稳定性计数（同任务所有尝试累计）
     truncations: int = 0
     llm_errors: int = 0
     empty_responses: int = 0
+    #: 单次 LLM 调用耗时 >= LLM_SPIKE_MS 的次数（长尾尖峰单独统计）
+    llm_spikes: int = 0
     tool_errors: int = 0
     tool_arg_errors: int = 0
     interrupted: int = 0
@@ -220,11 +239,13 @@ class TaskSummary:
             "wall_ms_std": round(self.wall_ms_std, 1),
             "llm_call_ms_p50": round(self.llm_call_ms_p50, 1),
             "llm_call_ms_p95": round(self.llm_call_ms_p95, 1),
+            "llm_call_ms_trimmed_mean": round(self.llm_call_ms_trimmed_mean, 1),
             "tool_call_ms_p50": round(self.tool_call_ms_p50, 1),
             "tool_call_ms_p95": round(self.tool_call_ms_p95, 1),
             "truncations": self.truncations,
             "llm_errors": self.llm_errors,
             "empty_responses": self.empty_responses,
+            "llm_spikes": self.llm_spikes,
             "tool_errors": self.tool_errors,
             "tool_arg_errors": self.tool_arg_errors,
             "interrupted": self.interrupted,
@@ -430,11 +451,13 @@ def summarize(task_id: str, category: str, results: list[TaskResult]) -> TaskSum
         wall_ms_std=_std(wall_values),
         llm_call_ms_p50=_percentile(llm_durations, 0.50),
         llm_call_ms_p95=_percentile(llm_durations, 0.95),
+        llm_call_ms_trimmed_mean=_trimmed_mean(llm_durations),
         tool_call_ms_p50=_percentile(tool_durations, 0.50),
         tool_call_ms_p95=_percentile(tool_durations, 0.95),
         truncations=_sum_int(lambda o: o.truncations),
         llm_errors=_sum_int(lambda o: o.llm_errors),
         empty_responses=_sum_int(lambda o: o.empty_responses),
+        llm_spikes=sum(1 for d in llm_durations if d >= LLM_SPIKE_MS),
         tool_errors=_sum_int(lambda o: o.tool_errors),
         tool_arg_errors=_sum_int(lambda o: o.tool_arg_errors),
         interrupted=_sum_int(lambda o: 1 if o.interrupted else 0),
@@ -605,11 +628,13 @@ def compare(reports: dict[str, SuiteReport]) -> dict[str, object]:
                 "wall_ms_std": round(task.wall_ms_std, 1),
                 "llm_call_ms_p50": round(task.llm_call_ms_p50, 1),
                 "llm_call_ms_p95": round(task.llm_call_ms_p95, 1),
+                "llm_call_ms_trimmed_mean": round(task.llm_call_ms_trimmed_mean, 1),
                 "tool_call_ms_p50": round(task.tool_call_ms_p50, 1),
                 "tool_call_ms_p95": round(task.tool_call_ms_p95, 1),
                 "truncations": float(task.truncations),
                 "llm_errors": float(task.llm_errors),
                 "empty_responses": float(task.empty_responses),
+                "llm_spikes": float(task.llm_spikes),
                 "tool_errors": float(task.tool_errors),
                 "tool_arg_errors": float(task.tool_arg_errors),
                 "interrupted": float(task.interrupted),

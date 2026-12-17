@@ -435,3 +435,26 @@ def test_compare_flags_opencode_session_mismatch():
 
     assert fairness["aligned"] is False
     assert fairness["diff_keys"] == ["x_opencode_session"]
+
+
+def test_summary_reports_trimmed_mean_and_llm_spikes():
+    obs = Observation(
+        llm_samples=[{"duration_ms": 100} for _ in range(8)]
+                    + [{"duration_ms": 5000}, {"duration_ms": 6000}]
+    )
+    result = TaskResult(
+        task_id="t1",
+        category="file_edit",
+        passed=True,
+        evaluation=Evaluation(passed=True, success_checks=[], efficiency_notes=[]),
+        observation=obs,
+        attempt=1,
+    )
+
+    summary = summarize("t1", "file_edit", [result])
+
+    assert summary.llm_call_ms_trimmed_mean == 712.5
+    assert summary.llm_spikes == 2
+    payload = summary.to_dict()
+    assert payload["llm_call_ms_trimmed_mean"] == 712.5
+    assert payload["llm_spikes"] == 2
