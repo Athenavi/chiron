@@ -349,17 +349,22 @@ def _render_template(
 
 async def _run_prompt_skill(skill: SkillDef, params: dict[str, Any]) -> str:
     """prompt 技能：渲染模板 → LLM 生成。"""
-    from app.main import get_gateway
+    from app.tools.context import get_gateway as get_context_gateway
+    from app.tools.context import get_tool_context
 
-    try:
-        gateway = await get_gateway()
-    except Exception:  # noqa: BLE001 — 引擎未初始化时明确报错
-        return "error: LLM gateway not initialized"
+    # 工具上下文优先（在线 runtime 与评测适配器都会注入 gateway）；进程级网关作回落。
+    gateway = get_context_gateway()
+    if gateway is None:
+        from app.main import get_gateway
+
+        try:
+            gateway = await get_gateway()
+        except Exception:  # noqa: BLE001 — 引擎未初始化时明确报错
+            return "error: LLM gateway not initialized"
     if gateway is None:
         return "error: LLM gateway not initialized"
 
     from app.config import settings
-    from app.tools.context import get_tool_context
 
     model = str(get_tool_context("llm_model") or "").strip() or settings.default_model
 

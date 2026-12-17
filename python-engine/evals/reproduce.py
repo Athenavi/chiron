@@ -134,37 +134,135 @@ def _fail(checks: list[Precondition]) -> int:
     return 0
 
 
-def _run_chiron(*, base_url: str, api_key: str, out: Path, model: str, repeat: int) -> int:
+def _chiron_cli_args(
+        *,
+        submit: str,
+        base_url: str,
+        api_key: str,
+        out: Path,
+        model: str,
+        repeat: int,
+        max_turns: int = 20,
+        temperature: float = 0.7,
+) -> list[str]:
+    """构造 `evals.cli run` 的参数（Chiron 腿）。
+
+    * `--submit http`：`--base-url` / `--api-key` 指向本地 Chiron 网关；
+    * `--submit chiron-loop`：它们与 `--model` / `--max-turns` / `--temperature`
+      指向模型网关与模型参数（与 deepagents 侧同口径）。
+    """
+    args = [
+        "run",
+        "--suite", DEFAULT_SUITE,
+        "--tier", DEFAULT_TIER,
+        "--submit", submit,
+        "--repeat", str(repeat),
+        "--workdir", str(out.parent / "chiron-workspaces"),
+        "--report", str(out),
+    ]
+    if submit == "chiron-loop":
+        args += [
+            "--agent", "chiron-loop",
+            "--model", model,
+            "--base-url", base_url,
+            "--api-key", api_key,
+            "--max-turns", str(max_turns),
+            "--temperature", str(temperature),
+        ]
+    else:
+        args += [
+            "--agent", "chiron",
+            "--base-url", base_url,
+            "--api-key", api_key,
+        ]
+        if model:
+            args += ["--model", model]
+    return args
+
+
+def _run_chiron(
+        *,
+        submit: str = "http",
+        base_url: str,
+        api_key: str,
+        out: Path,
+        model: str,
+        repeat: int,
+        max_turns: int = 20,
+        temperature: float = 0.7,
+) -> int:
     from evals import cli
 
     return cli.main(
-        [
-            "run",
-            "--suite", DEFAULT_SUITE,
-            "--tier", DEFAULT_TIER,
-            "--submit", "http",
-            "--base-url", base_url,
-            "--api-key", api_key,
-            "--agent", "chiron",
-            "--repeat", str(repeat),
-            "--report", str(out),
-        ]
+        _chiron_cli_args(
+            submit=submit,
+            base_url=base_url,
+            api_key=api_key,
+            out=out,
+            model=model,
+            repeat=repeat,
+            max_turns=max_turns,
+            temperature=temperature,
+        )
     )
 
 
-def _run_deepagents(*, out: Path, model: str, repeat: int) -> int:
+def _deepagents_cmd(
+        *,
+        out: Path,
+        model: str,
+        repeat: int,
+        base_url: str = "",
+        api_key: str = "",
+        session_id: str = "",
+        max_turns: int = 20,
+        temperature: float = 0.7,
+) -> list[str]:
+    """构造 deepagents 侧子进程命令（独立环境，参数与 Chiron 腿同口径）。"""
+    cmd = [
+        sys.executable,
+        "-m",
+        "evals.adapters.deepagents_agent",
+        "--suite", DEFAULT_SUITE,
+        "--tier", DEFAULT_TIER,
+        "--model", model,
+        "--repeat", str(repeat),
+        "--out", str(out),
+        "--max-turns", str(max_turns),
+        "--temperature", str(temperature),
+    ]
+    if base_url:
+        cmd += ["--base-url", base_url]
+    if api_key:
+        cmd += ["--api-key", api_key]
+    if session_id:
+        cmd += ["--session-id", session_id]
+    return cmd
+
+
+def _run_deepagents(
+        *,
+        out: Path,
+        model: str,
+        repeat: int,
+        base_url: str = "",
+        api_key: str = "",
+        session_id: str = "",
+        max_turns: int = 20,
+        temperature: float = 0.7,
+) -> int:
     """跑 vendor 侧适配器（独立环境 ⇒ 子进程，避免污染本进程的 import）。"""
     proc = subprocess.run(  # noqa: S603 - 参数固定，来自本脚本而非用户输入拼接
-        [
-            sys.executable,
-            "-m",
-            "evals.adapters.deepagents_agent",
-            "--suite", DEFAULT_SUITE,
-            "--tier", DEFAULT_TIER,
-            "--model", model,
-            "--repeat", str(repeat),
-            "--out", str(out),
-        ],
+        _deepagents_cmd(
+            out=out,
+            model=model,
+            repeat=repeat,
+            base_url=base_url,
+            api_key=api_key,
+            session_id=session_id,
+            max_turns=max_turns,
+            temperature=temperature,
+        ),
         check=False,
     )
     return proc.returncode
@@ -187,8 +285,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="evals.reproduce", description="一键复现对标（E3）")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="两侧共用的模型名")
     parser.add_argument("--repeat", type=int, default=1, help="每条任务跑几次（pass@k）")
-    parser.add_argument("--base-url", default="http://127.0.0.1:8080")
-    parser.add_argument("--api-key", default="")
+    parser.add_argument(
+        "--chiron-submit",
+        choices=["http", "chiron-loop"],
+        default="http",
+        help="Chiron 腿：http（本地栈）或 chiron-loop（可插拔薄循环，同 deepagents 对照口径）",
+    )
+    parser.add_argument(
+        "--base-url", default="http://127.0.0.1:8080", help="本地 Chiron 网关地址（仅 http 腿）"
+    )
+    parser.add_argument("--api-key", default="", help="本地 Chiron 网关的 API key")
+    parser.add_argument(
+        "--model-base-url", default="", help="模型网关地址（chiron-loop 与 deepagents 腿共用）"
+    )
+    parser.add_argument(
+        "--model-api-key", default="", help="模型密钥（缺省读环境变量 / --api-key）"
+    )
+    parser.add_argument("--max-turns", type=int, default=20, help="两侧共用的最大往返轮数")
+    parser.add_argument("--temperature", type=float, default=0.7, help="两侧共用的采样温度")
+    parser.add_argument("--session-id", default="", help="opencode 网关的 x-opencode-session")
     parser.add_argument("--out-dir", default="out")
     parser.add_argument("--check", action="store_true", help="只体检，不跑")
     parser.add_argument("--compare", nargs="+", default=None, help="只对照已有报告")
@@ -196,6 +311,8 @@ def main(argv: list[str] | None = None) -> int:
 
     out_dir = Path(args.out_dir)
     api_key = args.api_key or _key_from_env()
+    model_api_key = args.model_api_key or api_key
+    need_stack = args.chiron_submit == "http"
 
     if args.compare:
         out = out_dir / "compare.json"
@@ -205,11 +322,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n对照表已写入 {out}")
         return 0
 
-    stack_healthy = None if args.check else _stack_healthy(args.base_url)
+    stack_healthy = (
+        None if (args.check or not need_stack) else _stack_healthy(args.base_url)
+    )
     checks = check_preconditions(
         base_url=args.base_url,
-        api_key=api_key,
-        need_stateful_stack=not args.check,
+        api_key=model_api_key,
+        need_stateful_stack=(need_stack and not args.check),
         stack_healthy=stack_healthy,
     )
     code = _fail(checks)
@@ -220,16 +339,35 @@ def main(argv: list[str] | None = None) -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    chiron_report = out_dir / "chiron-full.json"
+    chiron_report = out_dir / (
+        "chiron-loop-full.json"
+        if args.chiron_submit == "chiron-loop"
+        else "chiron-full.json"
+    )
     deepagents_report = out_dir / "deepagents-full.json"
 
     if _run_chiron(
-        base_url=args.base_url, api_key=api_key, out=chiron_report,
-        model=args.model, repeat=args.repeat,
+            submit=args.chiron_submit,
+            base_url=args.base_url if need_stack else args.model_base_url,
+            api_key=api_key if need_stack else model_api_key,
+            out=chiron_report,
+            model=args.model,
+            repeat=args.repeat,
+            max_turns=args.max_turns,
+            temperature=args.temperature,
     ) != 0:
         print("Chiron 侧未全部通过 —— 对照会失真，已中止", file=sys.stderr)
         return 1
-    if _run_deepagents(out=deepagents_report, model=args.model, repeat=args.repeat) != 0:
+    if _run_deepagents(
+            out=deepagents_report,
+            model=args.model,
+            repeat=args.repeat,
+            base_url=args.model_base_url,
+            api_key=model_api_key,
+            session_id=args.session_id,
+            max_turns=args.max_turns,
+            temperature=args.temperature,
+    ) != 0:
         print("deepagents 侧运行失败 —— 对照会失真，已中止", file=sys.stderr)
         return 1
 
@@ -241,7 +379,11 @@ def main(argv: list[str] | None = None) -> int:
                 "started_at": started,
                 "suite": DEFAULT_SUITE,
                 "tier": DEFAULT_TIER,
+                "chiron_submit": args.chiron_submit,
                 "model": args.model,
+                "model_base_url": args.model_base_url,
+                "max_turns": args.max_turns,
+                "temperature": args.temperature,
                 "repeat": args.repeat,
                 "fixture_sha256": fixture_fingerprint(),
                 "reports": [str(chiron_report), str(deepagents_report)],

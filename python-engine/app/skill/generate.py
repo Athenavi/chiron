@@ -94,18 +94,25 @@ class LLMGenerationError(RuntimeError):
 
 async def _llm_generate(*, name: str, description: str, model: str, max_tokens: int) -> str:
     """一次 LLM 调用产出 SKILL.md 文本；失败抛出 :class:`LLMGenerationError`。"""
-    from app.main import get_gateway
+    from app.tools.context import get_gateway as get_context_gateway
+    from app.tools.context import get_tool_context
 
-    try:
-        gateway = await get_gateway()
-    except Exception:  # noqa: BLE001 — 引擎未初始化
-        gateway = None
+    # 优先取工具上下文里的网关（与 best_of_n / media / subagent 同口径）：
+    # 在线 runtime 在回合上下文里注入 `gateway`，评测薄循环（evals/adapters）也走同一注入点；
+    # 进程级 `app.main.get_gateway()` 只在 FastAPI lifespan 之后才可用，作为回落保留。
+    gateway = get_context_gateway()
+    if gateway is None:
+        from app.main import get_gateway
+
+        try:
+            gateway = await get_gateway()
+        except Exception:  # noqa: BLE001 — 引擎未初始化
+            gateway = None
     if gateway is None:
         logger.warning("skill generate: LLM gateway unavailable")
         raise LLMGenerationError("LLM gateway unavailable")
 
     from app.config import settings
-    from app.tools.context import get_tool_context
 
     resolved_model = (
             model

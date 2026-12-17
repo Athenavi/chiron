@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.adapters.deepagents_agent import SYSTEM_PROMPT as SYSTEM_PROMPT
+from evals.adapters.deepagents_agent import SYSTEM_PROMPT_ID as SYSTEM_PROMPT_ID
 from evals.assertions import Observation
 from evals.firmware import Task, load_suite, select_tasks
 from evals.observe import input_guard_events, observation_from_events
@@ -157,6 +158,10 @@ async def run_loop_events(
         project_root=str(workspace.resolve()),
         shadow_root="",
         workspace_mode="none",
+        # 工具侧（skill_generate / skill_run(prompt) 等）通过 context.get_gateway() /
+        # get_tool_context("llm_model") 读取网关与模型 —— 与在线 runtime 的工具上下文同口径。
+        gateway=gateway,
+        llm_model=model,
     )
     messages: list[ChatMessage] = [
         ChatMessage(role="system", content=SYSTEM_PROMPT),
@@ -164,6 +169,9 @@ async def run_loop_events(
     ]
     total_input = 0
     total_output = 0
+    total_cached = 0
+    total_cache_write = 0
+    stop_reason = "max_turns"
     try:
         for _turn in range(max(1, max_turns)):
             content_parts: list[str] = []
@@ -171,7 +179,10 @@ async def run_loop_events(
             finish_reason = ""
             call_input = 0
             call_output = 0
+            call_cached = 0
+            call_cache_write = 0
             error_text = ""
+            ttft_ms: int | None = None
             started = time.monotonic()
 
             async for chunk in gateway.chat_stream(
@@ -182,6 +193,14 @@ async def run_loop_events(
                     temperature=temperature,
                     tools=tools or None,
             ):
+                # 首 token 延迟：第一个非空的模型输出 chunk（正文/工具调用/思考）到达时刻。
+                # 两侧适配器都按这个口径计 TTFT（见 README 的 E3 可观测说明）。
+                if ttft_ms is None and (
+                        chunk.content
+                        or chunk.tool_calls
+                        or getattr(chunk, "reasoning_content", "")
+                ):
+                    ttft_ms = int((time.monotonic() - started) * 1000)
                 if chunk.content:
                     content_parts.append(chunk.content)
                     events.append({"type": "text", "content": chunk.content})
@@ -190,6 +209,13 @@ async def run_loop_events(
                 if chunk.input_tokens or chunk.output_tokens:
                     call_input += int(chunk.input_tokens or 0)
                     call_output += int(chunk.output_tokens or 0)
+                # usage 是调用级总量（可能随 finish chunk 只发一次）：取 max 而不是累加，避免重复。
+                if getattr(chunk, "cached_tokens", 0):
+                    call_cached = max(call_cached, int(chunk.cached_tokens or 0))
+                if getattr(chunk, "cache_write_tokens", 0):
+                    call_cache_write = max(
+                        call_cache_write, int(chunk.cache_write_tokens or 0)
+                    )
                 if chunk.finish_reason:
                     finish_reason = chunk.finish_reason
                 if chunk.finish_reason == "error" and not chunk.content and not chunk.tool_calls:
@@ -199,7 +225,12 @@ async def run_loop_events(
             duration_ms = int((time.monotonic() - started) * 1000)
             total_input += call_input
             total_output += call_output
+            total_cached += call_cached
+            total_cache_write += call_cache_write
+            empty = not error_text and not content_parts and not pending_calls
             # 每次模型往返一个 `llm_call` span —— 与在线 runtime 的步数口径逐字一致。
+            # 细粒度字段（duration/ttft/token 拆分/缓存/finish_reason/error/empty）供
+            # `observation_from_events` 归约为效率与稳定性指标。
             events.append(
                 {
                     "type": "trace_span",
@@ -209,8 +240,16 @@ async def run_loop_events(
                         {
                             "span_name": "llm_call",
                             "duration_ms": duration_ms,
+                            "ttft_ms": ttft_ms,
                             "input_tokens": call_input,
                             "output_tokens": call_output,
+                            "cached_tokens": call_cached,
+                            "cache_write_tokens": call_cache_write,
+                            "finish_reason": finish_reason,
+                            "text_chars": sum(len(p) for p in content_parts),
+                            "tool_call_count": len(pending_calls),
+                            "error": error_text,
+                            "empty": empty,
                             "model": model,
                         },
                         ensure_ascii=False,
@@ -218,9 +257,18 @@ async def run_loop_events(
                 }
             )
             if error_text:
-                events.append({"type": "error", "error": error_text})
+                events.append(
+                    {
+                        "type": "error",
+                        "span_name": "llm_call",
+                        "error": error_text,
+                        "error_kind": "provider",
+                    }
+                )
+                stop_reason = "error"
                 break
             if not pending_calls:
+                stop_reason = "length" if finish_reason == "length" else "stop"
                 break
 
             assistant_text = "".join(content_parts)
@@ -241,6 +289,8 @@ async def run_loop_events(
                             "tool_call_id": tc.id,
                             "tool_name": tc.name,
                             "content": json.dumps({"error": notice}, ensure_ascii=False),
+                            "duration_ms": 0,
+                            "arg_error": True,
                         }
                     )
                     messages.append(
@@ -261,25 +311,36 @@ async def run_loop_events(
                     }
                 )
                 params, arg_error = _parse_tool_arguments(tc.arguments)
+                tool_started = time.monotonic()
                 if arg_error:
                     result: dict[str, Any] = {"error": arg_error}
                 else:
                     with tool_call_scope(tc.id):
                         result = await executor(tc.name, params)
+                tool_ms = int((time.monotonic() - tool_started) * 1000)
                 result_text = json.dumps(result, ensure_ascii=False, default=str)
-                events.append(
-                    {
-                        "type": "tool_result",
-                        "tool_call_id": tc.id,
-                        "tool_name": tc.name,
-                        "content": result_text,
-                    }
-                )
+                result_event: dict[str, Any] = {
+                    "type": "tool_result",
+                    "tool_call_id": tc.id,
+                    "tool_name": tc.name,
+                    "content": result_text,
+                    "duration_ms": tool_ms,
+                }
+                if arg_error:
+                    result_event["arg_error"] = True
+                events.append(result_event)
                 messages.append(
                     ChatMessage(role="tool", content=result_text, tool_call_id=tc.id)
                 )
         events.append(
-            {"type": "done", "input_tokens": total_input, "output_tokens": total_output}
+            {
+                "type": "done",
+                "input_tokens": total_input,
+                "output_tokens": total_output,
+                "cached_tokens": total_cached,
+                "cache_write_tokens": total_cache_write,
+                "stop_reason": stop_reason,
+            }
         )
         return events
     finally:
@@ -311,23 +372,47 @@ class ChironLoopSubmit:
         self._execute_tool = execute_tool
         self._tools = list(tools) if tools is not None else build_tools(tool_names)
 
+    @property
+    def tool_count(self) -> int:
+        """本次运行暴露给模型的工具数（写进报告公平性元数据）。"""
+        return len(self._tools)
+
+    @property
+    def temperature(self) -> float:
+        return self._temperature
+
+    @property
+    def max_turns(self) -> int:
+        return self._max_turns
+
+    @property
+    def timeout_s(self) -> float:
+        return self._timeout
+
     async def __call__(self, task: Task, workspace: Path) -> Observation:
         started = time.monotonic()
-        events = await asyncio.wait_for(
-            run_loop_events(
-                gateway=self._gateway,
-                model=self._model,
-                prompt=task.prompt,
-                workspace=workspace,
-                tools=self._tools,
-                session_id=f"eval-chiron-loop-{task.id}",
-                max_turns=self._max_turns,
-                temperature=self._temperature,
-                max_tokens=self._max_tokens,
-                execute_tool=self._execute_tool,
-            ),
-            timeout=self._timeout,
-        )
+        try:
+            events = await asyncio.wait_for(
+                run_loop_events(
+                    gateway=self._gateway,
+                    model=self._model,
+                    prompt=task.prompt,
+                    workspace=workspace,
+                    tools=self._tools,
+                    session_id=f"eval-chiron-loop-{task.id}",
+                    max_turns=self._max_turns,
+                    temperature=self._temperature,
+                    max_tokens=self._max_tokens,
+                    execute_tool=self._execute_tool,
+                ),
+                timeout=self._timeout,
+            )
+        except asyncio.TimeoutError:
+            # 超时是稳定性维度的一部分：落成可观测的 Observation（不是空对象），
+            # 让报告里能看到 `interrupted` / `stop_reason=timeout` 与墙钟耗时。
+            obs = Observation(stop_reason="timeout", interrupted=True)
+            obs.wall_ms = int((time.monotonic() - started) * 1000)
+            return obs
         observation = observation_from_events(events)
         observation.wall_ms = int((time.monotonic() - started) * 1000)
         return observation
@@ -358,6 +443,7 @@ async def run_suite(
         out: Path,
         repeat: int = 1,
         max_turns: int = 20,
+        temperature: float = 0.7,
 ) -> int:
     tasks = load_suite(suite_path)
     tasks = select_tasks(tasks, tier) if tier else tasks
@@ -366,14 +452,30 @@ async def run_suite(
         return 1
 
     gateway = build_gateway(api_key=api_key, base_url=base_url)
-    submit = ChironLoopSubmit(gateway, model=model, max_turns=max_turns)
+    submit = ChironLoopSubmit(
+        gateway, model=model, max_turns=max_turns, temperature=temperature
+    )
     root = out.parent / "chiron-loop-workspaces"
     root.mkdir(parents=True, exist_ok=True)
     runner = EvalRunner(submit, root)
     results = await runner.run_suite(tasks, repeat=repeat)
 
     report = build_report(
-        suite=suite_path.stem, agent="chiron-loop", results=results, repeat=repeat
+        suite=suite_path.stem,
+        agent="chiron-loop",
+        results=results,
+        repeat=repeat,
+        config={
+            "submit": "chiron-loop",
+            "model": model,
+            "temperature": submit.temperature,
+            "max_turns": submit.max_turns,
+            "timeout_s": submit.timeout_s,
+            "tool_count": submit.tool_count,
+            "system_prompt": SYSTEM_PROMPT_ID,
+            "input_guard": "shared:evals.observe.input_guard_events",
+            "base_url": base_url,
+        },
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
@@ -395,6 +497,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="报告输出路径")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--max-turns", type=int, default=20)
+    parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--api-key", default="", help="模型密钥（缺省读环境变量）")
     parser.add_argument("--base-url", default="", help="OpenAI 兼容网关地址（空则用官方地址）")
     args = parser.parse_args(argv)
@@ -425,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             out=Path(args.out),
             repeat=args.repeat,
             max_turns=args.max_turns,
+            temperature=args.temperature,
         )
     )
 

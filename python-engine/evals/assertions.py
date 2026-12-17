@@ -34,6 +34,36 @@ class Observation:
     #: 墙钟耗时（毫秒）
     wall_ms: int = 0
 
+    # ── 可观测性细分维度（均有安全默认值，旧调用方 `Observation()` 不受影响） ──
+    #: 输入 / 输出 token 拆分；`tokens == input_tokens + output_tokens`（`done` 给出时）
+    input_tokens: int = 0
+    output_tokens: int = 0
+    #: 命中的提示词缓存 token 与为写缓存多付的 token（Anthropic 系才有写侧）
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    #: 首 token 延迟（毫秒）：本次运行第一次模型输出到达的耗时；无输出/无流式时为 None
+    ttft_ms: int | None = None
+    #: 模型往返累计耗时 / 工具执行累计耗时（毫秒），均按事件里的 `duration_ms` 累计
+    llm_ms: int = 0
+    tool_ms: int = 0
+    #: 单次模型调用的最大 input_tokens（上下文峰值）
+    context_peak_tokens: int = 0
+    #: 异常/稳定性计数：max_tokens 截断、模型错误、空回复、工具错误、参数错误
+    truncations: int = 0
+    llm_errors: int = 0
+    empty_responses: int = 0
+    tool_errors: int = 0
+    tool_arg_errors: int = 0
+    #: 停止原因（stop / error / guardrail / max_turns / timeout / length）与中断标记
+    stop_reason: str = ""
+    interrupted: bool = False
+
+    #: 逐次模型调用样本（`duration_ms`/`ttft_ms`/token 拆分/finish_reason/error/empty）。
+    #: 用于计算 TTFT 与耗时的分位数与方差，而不只是均值。
+    llm_samples: list[dict] = field(default_factory=list)
+    #: 逐次工具执行样本（`name`/`duration_ms`/`error`/`arg_error`）。
+    tool_samples: list[dict] = field(default_factory=list)
+
     def event_types(self) -> list[str]:
         return [str(e.get("type", "")) for e in self.events]
 

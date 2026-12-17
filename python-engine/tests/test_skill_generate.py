@@ -219,3 +219,24 @@ async def test_invalid_output_never_touches_disk(monkeypatch, tmp_path: Path):
 
     assert outcome.ok is False
     assert not (tmp_path / "n").exists(), "校验不通过 ⇒ 一个字节都不该写"
+
+
+async def test_context_gateway_takes_precedence_over_process_gateway(monkeypatch):
+    """工具上下文里的 gateway 优先于 app.main 的进程级网关（评测薄循环无 lifespan）。"""
+    from app.tools.context import get_all, restore_context, set_tool_context
+
+    async def _no_gateway():
+        return None
+
+    monkeypatch.setattr("app.main.get_gateway", _no_gateway)
+    context_gateway = _FakeGateway(VALID_MD)
+    snapshot = get_all()
+    set_tool_context(gateway=context_gateway, llm_model="ctx-model")
+    try:
+        outcome = await generate_skill_md(description="summarize long text", name="summarize-text")
+    finally:
+        restore_context(snapshot)
+
+    assert outcome.ok is True
+    assert len(context_gateway.calls) == 1, "应走工具上下文注入的网关"
+    assert context_gateway.calls[0]["model"] == "ctx-model", "模型来自 llm_model 上下文键"

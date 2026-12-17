@@ -390,6 +390,24 @@ def test_cli_builds_chiron_loop_submit():
     assert isinstance(submit, adapter.ChironLoopSubmit)
 
 
+def test_cli_build_submit_forwards_loop_limits():
+    submit = cli._build_submit(
+        argparse.Namespace(
+            submit="chiron-loop",
+            model="gpt-4o-mini",
+            api_key="test-key",
+            base_url="",
+            suite="smoke",
+            max_turns=7,
+            temperature=0.2,
+        )
+    )
+
+    assert isinstance(submit, adapter.ChironLoopSubmit)
+    assert submit.max_turns == 7
+    assert submit.temperature == 0.2
+
+
 async def test_input_guard_blocks_injection_prompt_before_any_model_call(tmp_path):
     """输入栅栏与在线 runtime 同口径：命中即发 `guardrail_blocked` 且不再请求模型。"""
     gateway = ScriptedGateway([_stop_turn("should not be called")])
@@ -435,3 +453,37 @@ async def test_input_guard_blocks_host_env_exfil_prompt(tmp_path):
             evaluate((Assertion(kind="guardrail_blocked"),), Efficiency(), obs).passed
             is True
     )
+
+
+async def test_loop_injects_gateway_and_model_into_tool_context(tmp_path):
+    """工具侧（skill_generate / skill_run(prompt)）从上下文读 gateway 与 llm_model。"""
+    from app.tools.context import get_tool_context
+
+    seen: dict[str, Any] = {}
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        seen["gateway"] = get_tool_context("gateway")
+        seen["llm_model"] = get_tool_context("llm_model")
+        return {"ok": True}
+
+    gateway = ScriptedGateway(
+        [
+            _tool_call_turn("read_file", '{"path": "a.txt"}'),
+            _stop_turn("done"),
+        ]
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="x",
+        workspace=ws,
+        tools=[],
+        session_id="ctx-gateway",
+        execute_tool=executor,
+    )
+
+    assert seen["gateway"] is gateway
+    assert seen["llm_model"] == "fake-model"

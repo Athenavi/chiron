@@ -44,6 +44,7 @@ class TaskResult:
     error: str = ""
 
     def to_dict(self) -> dict[str, object]:
+        obs = self.observation
         return {
             "task_id": self.task_id,
             "category": self.category,
@@ -53,10 +54,26 @@ class TaskResult:
                 {"kind": c.kind, "detail": c.detail} for c in self.evaluation.failures
             ],
             "efficiency_notes": self.evaluation.efficiency_notes,
-            "steps": self.observation.steps,
-            "tool_calls": len(self.observation.tool_calls),
-            "tokens": self.observation.tokens,
-            "wall_ms": self.observation.wall_ms,
+            "steps": obs.steps,
+            "tool_calls": len(obs.tool_calls),
+            "tokens": obs.tokens,
+            "wall_ms": obs.wall_ms,
+            # 可观测性细分指标（全部有默认值；旧报告缺少这些键时按 0/空解析）
+            "input_tokens": obs.input_tokens,
+            "output_tokens": obs.output_tokens,
+            "cached_tokens": obs.cached_tokens,
+            "cache_write_tokens": obs.cache_write_tokens,
+            "ttft_ms": obs.ttft_ms,
+            "llm_ms": obs.llm_ms,
+            "tool_ms": obs.tool_ms,
+            "context_peak_tokens": obs.context_peak_tokens,
+            "stop_reason": obs.stop_reason,
+            "interrupted": obs.interrupted,
+            "truncations": obs.truncations,
+            "llm_errors": obs.llm_errors,
+            "empty_responses": obs.empty_responses,
+            "tool_errors": obs.tool_errors,
+            "tool_arg_errors": obs.tool_arg_errors,
             "error": self.error,
         }
 

@@ -11,8 +11,10 @@
 """
 from __future__ import annotations
 
+import json
+
 from evals.assertions import Check, Evaluation, Observation
-from evals.report import summarize
+from evals.report import SuiteReport, TaskSummary, compare, summarize
 from evals.runner import TaskResult
 
 
@@ -56,3 +58,221 @@ def test_ordinary_failure_text_is_not_over_redacted():
     joined = " ".join(summary.failures)
     assert "排序" in joined
     assert "[REDACTED" not in joined
+
+
+def test_summary_covers_observability_percentiles_and_stability():
+    """汇总必须覆盖全部可观测维度：token 拆分/缓存、耗时、分位数、方差、稳定性计数。"""
+
+    def _res(
+            wall_ms: int,
+            *,
+            llm_samples: list[dict],
+            tool_samples: list[dict],
+            ttft_ms: int,
+            cache: int,
+            stop: str = "stop",
+    ) -> TaskResult:
+        obs = Observation(
+            steps=2,
+            tokens=120,
+            wall_ms=wall_ms,
+            input_tokens=100,
+            output_tokens=20,
+            cached_tokens=cache,
+            cache_write_tokens=5,
+            ttft_ms=ttft_ms,
+            llm_ms=300,
+            tool_ms=40,
+            context_peak_tokens=1500,
+            truncations=1 if stop == "length" else 0,
+            llm_errors=0,
+            empty_responses=0,
+            tool_errors=1,
+            tool_arg_errors=2,
+            stop_reason=stop,
+            interrupted=stop == "max_turns",
+            llm_samples=llm_samples,
+            tool_samples=tool_samples,
+        )
+        return TaskResult(
+            task_id="t1",
+            category="file_edit",
+            passed=True,
+            evaluation=Evaluation(passed=True, success_checks=[], efficiency_notes=[]),
+            observation=obs,
+            attempt=0,
+        )
+
+    r1 = _res(
+        1000,
+        llm_samples=[
+            {"duration_ms": 100, "ttft_ms": 30},
+            {"duration_ms": 300, "ttft_ms": 90},
+        ],
+        tool_samples=[{"name": "read_file", "duration_ms": 10}],
+        ttft_ms=30,
+        cache=40,
+    )
+    r2 = _res(
+        2000,
+        llm_samples=[{"duration_ms": 500}],
+        tool_samples=[{"name": "read_file", "duration_ms": 30}],
+        ttft_ms=60,
+        cache=60,
+        stop="max_turns",
+    )
+
+    summary = summarize("t1", "file_edit", [r1, r2])
+
+    assert summary.avg_input_tokens == 100
+    assert summary.avg_output_tokens == 20
+    assert summary.avg_cached_tokens == 50
+    assert summary.avg_cache_write_tokens == 5
+    assert summary.cache_hit_rate == 0.5  # (40 + 60) / (100 + 100)
+    assert summary.avg_llm_ms == 300
+    assert summary.avg_tool_ms == 40
+    assert summary.avg_ttft_ms == 45
+    assert summary.avg_context_peak_tokens == 1500
+    # 分位数：llm durations [100, 300, 500] → p50=300, p95=480
+    assert summary.llm_call_ms_p50 == 300.0
+    assert summary.llm_call_ms_p95 == 480.0
+    assert summary.tool_call_ms_p50 == 20.0
+    assert summary.wall_ms_p50 == 1500.0
+    assert summary.wall_ms_std == 500.0
+    assert summary.truncations == 0
+    assert summary.tool_errors == 2
+    assert summary.tool_arg_errors == 4
+    assert summary.interrupted == 1
+    assert summary.stop_reasons == {"max_turns": 1, "stop": 1}
+
+
+def test_compare_flags_fairness_stability_and_directions():
+    """compare 必须给出公平性核对、稳定性极差，并区分指标更优方向。"""
+    aligned_config = {
+        "model": "m",
+        "temperature": 0.7,
+        "max_turns": 20,
+        "timeout_s": 600.0,
+        "tool_count": 48,
+        "system_prompt": "shared",
+        "input_guard": "shared",
+    }
+    chiron = SuiteReport(
+        "smoke",
+        "chiron-loop",
+        [
+            TaskSummary(
+                "t1",
+                "file_edit",
+                2,
+                2,
+                2.0,
+                2.0,
+                100.0,
+                1000.0,
+                cache_hit_rate=0.6,
+            )
+        ],
+        2,
+        config=dict(aligned_config),
+    )
+    deep = SuiteReport(
+        "smoke",
+        "deepagents",
+        [
+            TaskSummary(
+                "t1",
+                "file_edit",
+                2,
+                1,
+                3.0,
+                3.0,
+                200.0,
+                2000.0,
+                cache_hit_rate=0.4,
+                truncations=1,
+                llm_errors=2,
+            )
+        ],
+        2,
+        config={**aligned_config, "max_turns": 30},
+    )
+
+    table = compare({"chiron-loop": chiron, "deepagents": deep})
+
+    fairness = table["fairness"]
+    assert fairness["aligned"] is False  # type: ignore[index]
+    assert fairness["diff_keys"] == ["max_turns"]  # type: ignore[index]
+    eff = table["efficiency_diff"]
+    assert eff["cache_hit_rate"]["_direction"] == "higher"  # type: ignore[index]
+    assert eff["cache_hit_rate"]["_leader"] == "chiron-loop"  # type: ignore[index]
+    assert eff["avg_tokens"]["_direction"] == "lower"  # type: ignore[index]
+    stability = table["stability_diff"]
+    assert stability["llm_errors"]["_leader"] == "chiron-loop"  # type: ignore[index]
+    assert stability["llm_errors"]["_spread"] == 2.0  # type: ignore[index]
+    assert table["chiron-loop"]["stability"]["stop_reasons"] == {}  # type: ignore[index]
+
+
+def test_report_round_trip_preserves_observability_and_fairness():
+    """报告落盘 → `_report_from_dict` 还原后，新指标、config 与对照仍可用。"""
+    from evals import cli
+
+    task = TaskSummary(
+        "t1",
+        "file_edit",
+        2,
+        1,
+        2.5,
+        3.0,
+        120.0,
+        1500.0,
+        avg_input_tokens=100.0,
+        avg_output_tokens=20.0,
+        avg_cached_tokens=40.0,
+        cache_hit_rate=0.4,
+        avg_llm_ms=300.0,
+        avg_tool_ms=50.0,
+        avg_ttft_ms=120.0,
+        avg_context_peak_tokens=900.0,
+        wall_ms_p50=1500.0,
+        wall_ms_p95=1900.0,
+        wall_ms_std=400.0,
+        llm_call_ms_p50=110.0,
+        llm_call_ms_p95=350.0,
+        tool_call_ms_p50=20.0,
+        tool_call_ms_p95=60.0,
+        truncations=1,
+        llm_errors=2,
+        empty_responses=0,
+        tool_errors=1,
+        tool_arg_errors=3,
+        interrupted=1,
+        errors=0,
+        stop_reasons={"length": 1, "stop": 1},
+    )
+    report = SuiteReport(
+        "smoke",
+        "chiron-loop",
+        [task],
+        2,
+        config={
+            "model": "m",
+            "temperature": 0.7,
+            "max_turns": 20,
+            "timeout_s": 600.0,
+            "tool_count": 48,
+            "system_prompt": "shared",
+            "input_guard": "shared",
+        },
+    )
+    payload = json.loads(json.dumps(report.to_dict(), ensure_ascii=False))
+
+    restored = cli._report_from_dict(payload)
+
+    assert restored.config["tool_count"] == 48
+    restored_task = restored.tasks[0]
+    assert restored_task.avg_cached_tokens == 40.0
+    assert restored_task.llm_call_ms_p95 == 350.0
+    assert restored_task.stop_reasons == {"length": 1, "stop": 1}
+    assert restored.efficiency()["cache_hit_rate"] == 0.4
+    assert restored.stability()["llm_errors"] == 2.0

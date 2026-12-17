@@ -173,7 +173,14 @@ def test_observation_synthesizes_runtime_shaped_events_and_round_trips():
         "trace_span",
         "done",
     ]
-    assert obs.events[-1] == {"type": "done", "input_tokens": 30, "output_tokens": 9}
+    assert obs.events[-1] == {
+        "type": "done",
+        "input_tokens": 30,
+        "output_tokens": 9,
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "stop_reason": "stop",
+    }
     assert obs.events[0]["span_name"] == "llm_call"
     assert obs.events[1]["tool_call_id"] == "c1"
     assert obs.events[1]["tool_name"] == "write_file"
@@ -267,3 +274,163 @@ async def test_deepagents_submit_blocks_guarded_prompt_before_any_model_call(tmp
 
     assert obs.steps == 0
     assert "guardrail_blocked" in obs.event_types()
+
+
+# ── 可观测性同级指标（缓存 token、回调耗时/TTFT、错误/截断/空回复）──────────
+
+
+def test_cache_tokens_from_usage_details_are_recorded():
+    msg = AIMessage(
+        "done",
+        usage={
+            "input_tokens": 100,
+            "output_tokens": 10,
+            "input_token_details": {"cache_read": 60, "cache_creation": 15},
+        },
+    )
+
+    obs = adapter.observation_from_messages([msg])
+
+    assert obs.input_tokens == 100
+    assert obs.output_tokens == 10
+    assert obs.cached_tokens == 60
+    assert obs.cache_write_tokens == 15
+    assert obs.llm_samples[0]["cached_tokens"] == 60
+    assert obs.llm_samples[0]["cache_write_tokens"] == 15
+    assert obs.events[-1]["cached_tokens"] == 60
+    assert obs.events[-1]["cache_write_tokens"] == 15
+
+
+def test_callback_records_supply_llm_timing_ttft_and_tool_timing():
+    messages = [
+        AIMessage(
+            "",
+            tool_calls=[{"id": "c1", "name": "read_file", "args": {"path": "a.txt"}}],
+        ),
+        ToolMessage('{"content": "ok"}', tool_call_id="c1", name="read_file"),
+        AIMessage("done"),
+    ]
+
+    obs = adapter.observation_from_messages(
+        messages,
+        llm_records=[
+            {"duration_ms": 1200, "ttft_ms": 300, "finish_reason": "", "error": ""},
+            {"duration_ms": 500, "ttft_ms": 100, "finish_reason": "stop", "error": ""},
+        ],
+        tool_records=[
+            {
+                "name": "read_file",
+                "duration_ms": 42,
+                "output": '{"content": "ok"}',
+                "arg_error": False,
+                "error": None,
+            }
+        ],
+    )
+
+    assert obs.llm_ms == 1700
+    assert obs.ttft_ms == 300
+    assert obs.tool_ms == 42
+    assert [s["duration_ms"] for s in obs.llm_samples] == [1200, 500]
+    assert obs.llm_samples[0]["ttft_ms"] == 300
+    assert obs.tool_samples[0]["name"] == "read_file"
+    assert obs.tool_samples[0]["duration_ms"] == 42
+    assert obs.stop_reason == "stop"
+
+
+def test_finish_reason_length_and_empty_response_are_classified():
+    truncated = AIMessage("partial")
+    truncated.response_metadata = {"finish_reason": "length"}
+
+    obs = adapter.observation_from_messages([truncated])
+
+    assert obs.truncations == 1
+    assert obs.stop_reason == "length"
+    assert obs.llm_samples[0]["finish_reason"] == "length"
+
+    empty_obs = adapter.observation_from_messages([AIMessage("")])
+    assert empty_obs.empty_responses == 1
+
+
+def test_llm_error_record_marks_error_and_stop_reason():
+    obs = adapter.observation_from_messages(
+        [AIMessage("")],
+        llm_records=[
+            {
+                "duration_ms": 10,
+                "ttft_ms": None,
+                "finish_reason": "error",
+                "error": "boom",
+            }
+        ],
+    )
+
+    assert obs.llm_errors == 1
+    assert obs.stop_reason == "error"
+    assert obs.llm_samples[0]["error"] == "boom"
+
+
+def test_build_agent_for_eval_aligns_fairness_config(monkeypatch):
+    import sys
+    import types
+
+    captured: dict[str, Any] = {}
+
+    class FakeFilesystemMiddleware:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            captured["fs_kwargs"] = kwargs
+
+    class FakeGeneralPurposeSubagentProfile:
+        def __init__(self, enabled: bool = True) -> None:
+            self.enabled = enabled
+
+    class FakeHarnessProfile:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            captured["profile"] = self
+
+    def fake_register(key: str, profile: Any) -> None:
+        captured["profile_key"] = key
+        captured["registered"] = profile
+
+    fake_deepagents = types.SimpleNamespace(
+        GeneralPurposeSubagentProfile=FakeGeneralPurposeSubagentProfile,
+        HarnessProfile=FakeHarnessProfile,
+        register_harness_profile=fake_register,
+    )
+    fake_fs = types.SimpleNamespace(FilesystemMiddleware=FakeFilesystemMiddleware)
+    monkeypatch.setitem(sys.modules, "deepagents", fake_deepagents)
+    monkeypatch.setitem(
+        sys.modules, "deepagents.middleware.filesystem", fake_fs
+    )
+    monkeypatch.setattr(adapter, "_chiron_langchain_tools", lambda: ["tool-a"])
+
+    def fake_create(**kwargs: Any) -> str:
+        captured["create_kwargs"] = kwargs
+        return "agent"
+
+    class FakeModel:
+        model_name = "deepseek-v4.1-flash"
+
+    result = adapter._build_agent_for_eval(fake_create, FakeModel(), "backend")
+
+    assert result == "agent"
+    create_kwargs = captured["create_kwargs"]
+    assert create_kwargs["system_prompt"] == adapter.SYSTEM_PROMPT
+    assert create_kwargs["tools"] == ["tool-a"]
+    fs_kwargs = captured["fs_kwargs"]
+    assert fs_kwargs["tools"] == ["read_file"]
+    assert fs_kwargs["system_prompt"] == ""
+    assert fs_kwargs["tool_token_limit_before_evict"] is None
+    assert fs_kwargs["human_message_token_limit_before_evict"] is None
+    profile = captured["registered"]
+    assert profile.kwargs["general_purpose_subagent"].enabled is False
+    assert profile.kwargs["excluded_middleware"] == frozenset(
+        {"SummarizationMiddleware"}
+    )
+    assert captured["profile_key"] == "openai:deepseek-v4.1-flash"
+
+
+def test_build_tool_gateway_is_optional_without_api_key():
+    assert adapter._build_tool_gateway(api_key="", base_url="") is None

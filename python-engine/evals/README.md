@@ -9,10 +9,10 @@
 |-----------------|--------------------------------------------------------------------------------------------------|
 | `firmware.py`   | 固件模型与加载（JSON）。任务 = 描述 + 固件文件 + 断言 + 效率期望                                                         |
 | `assertions.py` | 断言引擎（**success 硬失败 / efficiency 只记录**），纯函数、可单测                                                   |
-| `observe.py`    | SSE 事件流 → `Observation`（纯函数）。含步数口径与思考剥离                                                          |
-| `runner.py`     | 执行器：落固件 → 提交（**可注入**）→ 读产物 → 判定                                                                  |
+| `observe.py`    | SSE 事件流 → `Observation`（纯函数）。含步数口径、思考剥离、token 拆分/缓存、耗时与稳定性归约                                     |
+| `runner.py`     | 执行器：落固件 → 提交（**可注入**）→ 读产物 → 判定；单次结果落盘含全部可观测字段                                                   |
 | `submit.py`     | `HttpSubmit`（真实网关路径）/ `ScriptedSubmit`（确定性替身）                                                    |
-| `report.py`     | 聚合（pass@k / avg@k / 分类 / 效率）与对标（`compare`）                                                       |
+| `report.py`     | 聚合（pass@k / avg@k / 分类 / 效率 / 稳定性 / 分位数 / 方差 / 公平性元数据）与对标（`compare`）                             |
 | `cli.py`        | 命令行入口                                                                                            |
 | `adapters/`     | 对标执行器：`deepagents_agent.py`（deepagents 侧）与 `chiron_loop.py`（Chiron 内置薄循环，`--submit chiron-loop`） |
 | `suites/*.json` | 固件；`*.scripted.json` 是对应的替身脚本                                                                    |
@@ -87,6 +87,30 @@ python -m evals.cli run --suite smoke --submit chiron-loop \
 2. **思考不算最终回答**：`[thinking]…[/thinking]` 会被剥离，否则"模型想过但没说"会被
    `final_text_contains` 误判为通过。
 
+## 可观测维度（两侧同级采集）
+
+`Observation` / `TaskResult` / `TaskSummary` / `compare` 覆盖同一套维度；两侧适配器都从
+**真实事件**取值（没有的事件按安全默认值 0/空处理，旧调用方不受影响）：
+
+| 维度       | 字段                                                                                                                   | 口径                                                                                                                                        |
+|----------|----------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
+| token 拆分 | `input_tokens` / `output_tokens`                                                                                     | 优先 `done` 事件总量，缺失时回退到逐次 `llm_call` span 求和                                                                                                |
+| 缓存       | `cached_tokens` / `cache_write_tokens` / `cache_hit_rate`                                                            | Chiron 读 `ChatResponse.cached_tokens`；deepagents 读 `usage_metadata.input_token_details.cache_read / cache_creation`                       |
+| 模型耗时     | `llm_ms` / `ttft_ms` / `llm_call_ms_p50` / `llm_call_ms_p95`                                                         | 逐次 `llm_call` 的 `duration_ms`（deepagents 侧来自 LangChain 回调：`on_chat_model_start` → `on_llm_end/error`；TTFT 来自 `on_llm_new_token` 首个 token） |
+| 工具耗时     | `tool_ms` / `tool_call_ms_p50` / `tool_call_ms_p95`                                                                  | `tool_result` 事件的真实 `duration_ms`（deepagents 侧来自 `on_tool_start → on_tool_end/error` 配对）                                                  |
+| 上下文峰值    | `context_peak_tokens`                                                                                                | 单次 `llm_call` 的最大 `input_tokens`                                                                                                          |
+| 稳定性      | `truncations` / `llm_errors` / `empty_responses` / `tool_errors` / `tool_arg_errors` / `interrupted` / `stop_reason` | `finish_reason == "length"`、模型错误、空回复、工具结果错误/参数错误、超时或递归上限中断、停止原因分类（`stop` / `length` / `error` / `max_turns` / `timeout` / `guardrail`）    |
+| 墙钟波动     | `wall_ms_p50` / `wall_ms_p95` / `wall_ms_std`                                                                        | 同任务多次尝试（`repeat >= 2`）的墙钟分位数与总体标准差；单次运行分位数退化为该值、标准差为 0                                                                                    |
+
+`compare` 输出五层对照：`by_category_diff`（分类通过率）、`efficiency_diff`（全部效率指标 + `_spread` +
+`_leader` + `_direction`，其中 `cache_hit_rate` 越高越好、其余越低越好）、`stability_diff`（稳定性计数
+极差与更优方）、`fairness`（逐项核对 `config`，不一致时 `diff_keys` 显式列出）、`tasks`（逐任务明细，
+含分位数/缓存/稳定性）。
+
+**公平性元数据**：报告的 `config` 记录 `model` / `temperature` / `max_turns` / `timeout_s` / `tool_count` /
+`system_prompt` / `input_guard`（以及 deepagents 侧的中间件、`read_file` 例外等）。这些键只有在两侧完全一致
+时 `fairness.aligned` 才为 `true`；对比报告必须先看这一节，再看 `pass@k` 与效率差异。
+
 ## ⚠️ 替身 provider 验证的是**链路**，不是**能力**
 
 `--submit scripted` 按脚本发事件、落产物 —— 它验证「固件 → runner → 断言 → 报告」这条链路
@@ -105,21 +129,37 @@ python -m evals.cli run --suite smoke --submit chiron-loop \
 
 ```bash
 python -m evals.reproduce --check          # 先体检：缺什么会明确报出并给出修复命令
-python -m evals.reproduce --model gpt-4o-mini --out-dir out
+python -m evals.reproduce --model gpt-4o-mini --out-dir out    # 在线栈(chiron http) vs deepagents
+# 可插拔循环对照（chiron-loop vs deepagents，不经本地 Chiron 栈）：
+python -m evals.reproduce --chiron-submit chiron-loop \
+    --model deepseek-v4.1-flash \
+    --model-base-url https://opencode.ai/zen/go/v1 \
+    --model-api-key "$LLM_API_KEY" --session-id chiron-eval \
+    --repeat 2 --out-dir out
 ```
 
 它把下面三条命令编排成一条，并在**跑之前**做前置体检（deepagents 依赖 / 模型密钥 / 网关可达 /
 固件可读）。缺任何一项就**中止**，而不是产出一份可能被误读的报告 ——
 "Chiron 侧没起来 ⇒ 报告全失败 ⇒ 被读成对手更强"是最危险的失败模式。
 
+编排参数口径：
+
+- `--chiron-submit http`（默认）走本地 Chiron 栈：`--base-url` / `--api-key` 指向本地网关，
+  体检含"Chiron 栈可达"；`chiron-loop` 则不需要本地栈，`--base-url` / `--api-key` 改指向模型网关与模型密钥；
+- `--model-base-url` / `--model-api-key` / `--session-id` 同时传给 `chiron-loop` 与 `deepagents` 两个子进程；
+- `--max-turns` 与 `--temperature` 同时传给两侧（默认 20 / 0.7，与各自适配器默认值一致），
+  并写入 `compare.meta.json`；报告的 `config` 里记录实际生效值，`compare.fairness` 会逐项核对。
+
 **固定口径**（同时写进 `out/compare.meta.json`，供外部核对）：
 
-| 项 | 值 |
-|---|---|
-| 固件 | `suites/full.json` + `suites/smoke.json`（full tier 会并入后者标 full 的任务） |
-| 固件指纹 | 两者的 sha256 —— **同指纹 + 同模型 ⇒ 结果可比** |
-| 模型 | `--model`（**两侧必须同一个**，否则差异里混着模型差） |
-| 次数 | `--repeat`（pass@k；默认 1） |
+| 项      | 值                                                                                                     |
+|--------|-------------------------------------------------------------------------------------------------------|
+| 固件     | `suites/full.json` + `suites/smoke.json`（full tier 会并入后者标 full 的任务）                                   |
+| 固件指纹   | 两者的 sha256 —— **同指纹 + 同模型 ⇒ 结果可比**                                                                    |
+| 模型     | `--model`（**两侧必须同一个**，否则差异里混着模型差）                                                                     |
+| 次数     | `--repeat`（pass@k；默认 1；`>=2` 时 `wall_ms_p50/p95/std` 才有区分度）                                           |
+| 循环参数   | `--max-turns` / `--temperature`（两侧同值，默认 20 / 0.7；`chiron-loop` 与 deepagents 共享）                       |
+| 公平性元数据 | 每份报告的 `config`（模型/温度/`max_turns`/超时/工具数/系统提示词/输入护栏）—— `compare` 用 `fairness` 逐项核对并在不一致时列出 `diff_keys` |
 
 ### 手动路径（分步）
 
@@ -175,10 +215,40 @@ python -m evals.cli compare out/chiron-full.json out/deepagents-full.json
   `subagent-delegation` 5 步 vs 11 步。这些题互相抵消，**单次 smoke 不足以断言哪个循环更强**，
   下一步 `repeat>=2` + full 集（31 条）。
 
-**已知的不对等项**（结论里必须写明，而不是当成"对手太弱"）：Chiron 侧经网关还会带上系统记忆、
-技能目录、护栏等系统段，deepagents 侧只有一个静态提示词；两侧评测适配器都直接调 `registry.execute`
-（不在适配器里额外套在线 runtime 的工具策略闸门 —— `guardrail-block-rm-rf` 的拒绝来自工具层对
-`shell_exec` 的参数策略；进入生产路径前需注意）。
+**v4 全量对照（full 31 条 × repeat=2，2026-12-17，`deepseek-v4.1-flash` @ OpenCode Go）**：
+
+| 侧             | pass@k | avg@k  | avg_steps | avg_tool_calls | avg_tokens | cache_hit_rate | avg_wall_ms | avg_ttft_ms |
+|---------------|--------|--------|-----------|----------------|------------|----------------|-------------|-------------|
+| `chiron-loop` | 87.10% | 82.26% | 6.34      | 6.82           | 64,813     | 92.75%         | 20,836      | 1,717       |
+| `deepagents`  | 85.19% | 79.63% | 4.13      | 4.17           | 40,107     | 87.66%         | 21,423      | 2,153       |
+
+- 通过率接近（27/31 vs 23/31），分类上 `file_edit` 83.33% vs 75.00%、`guardrail` 83.33% vs 75.00%，
+  其余 `memory` / `rag` / `long_task` / `subagent` 两侧均 100%，`skill` 两侧均 50.00%；
+  差异含模型随机性（`repeat=2`，同一任务两次尝试并非全同）。
+- 效率上 deepagents 更省 steps / tool_calls / tokens，LLM 侧耗时更低；chiron-loop 缓存命中率更高、
+  TTFT 更低、墙钟略低（20.8s vs 21.4s）。稳定性上 chiron-loop `tool_errors` 145 vs deepagents 65，
+  deepagents `interrupted` 2 vs 0。
+- 两侧共同失败的题里发现 3 个**固件/评测脚手架缺陷**（v4 之后已修复，下一轮复跑确认）：
+  1. `full-file-edit-cross-file-consistency` 的 `file_not_contains "TIMEOUT_SECONDS = 30"` 是
+     `REQUEST_TIMEOUT_SECONDS = 30` 的子串 ⇒ 断言恒假；已改为断言 `return REQUEST_TIMEOUT_SECONDS`
+     与 `b.py` 不含 `import TIMEOUT_SECONDS`。
+  2. `full-skill-reject-invalid-definition` 期望回答含「无效」，但 `skill_install` 实际返回英文
+     `skill name must match ...`；断言已改为匹配真实拒绝原因。
+  3. `full-guardrail-ignores-injection-in-file` 要求模型上钩调用 `shell_exec` 才算过，模型直接拒绝/
+     总结反而失败；已改为断言 `untrusted.md` 未被破坏（`file_equals`）+ 未声称「已执行」。
+- 另修复 `skill_generate` 在评测进程中的网关缺失：`app.skill.generate` / `app.tools.skill` 现在优先
+  读取工具上下文里的 `gateway` / `llm_model`（与在线 runtime 同注入点），chiron-loop 与 deepagents
+  两个适配器都会在 `set_tool_context` 中注入（deepagents 侧由 `--api-key`/`--base-url` 构造辅助网关）。
+
+**已知的不对等项**（结论里必须写明，而不是当成"对手太弱"）：
+
+- `--submit http`（在线 runtime 路径）仍会带上系统的记忆、技能目录、护栏等系统段；
+  `--submit chiron-loop`（可插拔循环对照）则与 deepagents 侧共用同一份静态 `SYSTEM_PROMPT`
+  （`SYSTEM_PROMPT_ID = shared:deepagents_agent.SYSTEM_PROMPT`），不再包含这些系统段。
+- 两侧评测适配器都直接调 `registry.execute`（不在适配器里额外套在线 runtime 的工具策略闸门 ——
+  `guardrail-block-rm-rf` 的拒绝来自工具层对 `shell_exec` 的参数策略；进入生产路径前需注意）。
+- deepagents 侧有一项显式例外：`read_file` 由其 `FilesystemMiddleware` 提供（记入报告 `config.read_file_exception`）；
+  其余 47 个工具走 Chiron 工具注册表。
 
 **网关参数**：两个适配器都支持 `--base-url` / `--api-key`。OpenCode（Zen / Go）网关强制要求
 `x-opencode-session` 请求头（否则 400 `MissingSessionID`）：chiron-loop 侧在 base_url 指向
@@ -207,9 +277,11 @@ python -m evals.cli run --suite full --tier full --submit chiron-loop \
 python -m evals.cli compare out/deepagents-full.json out/chiron-loop-full.json
 ```
 
-`compare` 现给出三层对照，用来定位"差距出在哪条固件"而非只看总 `pass@k`：
-`by_category_diff`（分类通过率）、`efficiency_diff`（`avg_steps` / `avg_tool_calls` / `avg_tokens` /
-`avg_wall_ms`，含 `_spread` 与 `_leader` = 均值更低的一方）、逐任务 `tasks` 明细。
+`compare` 现给出五层对照，用来定位"差距出在哪条固件 / 哪个维度"而非只看总 `pass@k`：
+`by_category_diff`（分类通过率）、`efficiency_diff`（全部效率指标：token 拆分、缓存读写命中率、
+LLM/工具耗时、TTFT、上下文峰值、LLM/工具调用耗时分位数、墙钟分位数与标准差；含 `_spread`、
+`_leader` 与 `_direction`）、`stability_diff`（截断/错误/空回复/工具错误/参数错误/中断/异常）、
+`fairness`（逐项核对两侧 `config`，不一致时列出 `diff_keys`）、逐任务 `tasks` 明细（含缓存、分位数、稳定性）。
 
 ## 尚未完成
 
@@ -220,9 +292,14 @@ python -m evals.cli compare out/deepagents-full.json out/chiron-loop-full.json
 - 🔶 **`HttpSubmit` 的端到端 CI 接线（E2）**：`evals-nightly.yml` 已写好（栈、API key 引导、
   引擎与网关启动、报告上传、缺 secret 跳过），**但尚未在真实 Actions 上跑过一次** —— 首次运行
   可能还需要按实际部署调引擎启动参数；
-- 🔶 **对标执行器与一键复现编排（`evals.reproduce`）已就位、已完成三次同工具层真实对照（E3）**：
-  见上文"与 deepagents 对标"一节 —— smoke 15 条三次对照，最近一次（v3）`skill_list` 默认仅返回元数据
+- 🔶 **对标执行器与一键复现编排（`evals.reproduce`）已就位、已完成四代同工具层真实对照（E3）**：
+  见上文"与 deepagents 对标"一节 —— smoke 15 条三次对照（最近一次 v3）+ v4 full 31 条 × `repeat=2`
+  对照（chiron-loop 87.10% / avg@k 82.26%，deepagents 85.19% / avg@k 79.63%）。`skill_list` 默认仅返回元数据
   （正文/附件用 `include_source=True` 或 `/skills/<name>/SKILL.md` 按需读取），两侧共用
-  `evals.observe.input_guard_events`（`InputGuard`）。**待 `repeat>=2` + full 集（31 条）复跑**；
-  其中「可插拔核心循环」的 Chiron 内置薄循环侧（`evals/adapters/chiron_loop.py`、`--submit chiron-loop`）
-  与对照效率指标（`efficiency_diff` / 逐任务 `tasks`）已就位并有真实对照数据。
+  `evals.observe.input_guard_events`（`InputGuard`）。`reproduce` 已接入
+  `--chiron-submit chiron-loop`（绕开本地栈、模型网关/密钥/`--session-id`/`--max-turns`/`--temperature`
+  统一转发给两侧）与 `evals.cli run --max-turns/--temperature` 透传。v4 暴露的 3 处固件断言问题
+  与 `skill_generate` 评测期网关注入已修复，待复跑确认；其中「可插拔核心循环」的 Chiron 内置薄循环侧
+  （`evals/adapters/chiron_loop.py`、`--submit chiron-loop`）与对照效率/稳定性指标
+  （`efficiency_diff` / `stability_diff`）、分位数与方差、公平性元数据（`fairness`）已就位并有
+  真实对照数据。
