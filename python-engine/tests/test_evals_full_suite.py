@@ -145,3 +145,17 @@ def test_file_not_contains_treats_missing_file_as_absent():
     )
 
     assert result.passed is True
+
+
+def test_full_tier_loader_merges_smoke_full_tasks():
+    """全量门禁必须并入 smoke 里标 full 的任务；cli 与适配器共用 `load_eval_tasks`。"""
+    from evals.firmware import load_eval_tasks
+
+    via_cli = [t.id for t in _load_tasks("full", "full")]
+    via_shared = [t.id for t in load_eval_tasks("full", "full")]
+    smoke_full = {t.id for t in load_eval_tasks("smoke", "full")}
+
+    assert via_shared == via_cli
+    assert smoke_full, "smoke.json 应有标 full 的任务"
+    assert smoke_full <= set(via_shared)
+    assert len(via_shared) == len(set(via_shared))

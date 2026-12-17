@@ -197,3 +197,32 @@ def select_tasks(tasks: list[Task], tier: str) -> list[Task]:
         msg = f"unknown tier: {tier!r} (allowed: {sorted(TIERS)})"
         raise ValueError(msg)
     return [t for t in tasks if tier in t.tiers]
+
+
+def load_eval_tasks(
+        suite: str, tier: str | None = None, *, suites_dir: Path | None = None
+) -> list[Task]:
+    """加载评测套件任务（`suite` 支持逗号分隔多个固件）。
+
+    `full` 会**自动并入 smoke**：tier 的语义是「这条任务属于哪一级门禁」，而不是
+    「它写在哪个文件里」。`smoke.json` 里有任务标着 `["smoke","full"]`，跑 full 集时
+    若漏掉它们，两侧对照就会跑在不同任务集合上（且 nightly 门禁比 PR 门禁还窄）。
+    """
+    base = suites_dir or (Path(__file__).resolve().parent / "suites")
+    names = [s.strip() for s in str(suite).split(",") if s.strip()]
+    if "full" in names and "smoke" not in names:
+        names.insert(0, "smoke")
+
+    tasks: list[Task] = []
+    seen: set[str] = set()
+    for name in names:
+        path = base / f"{name}.json"
+        if not path.is_file():
+            raise FileNotFoundError(f"suite not found: {path}")
+        for task in load_suite(path):
+            # 跨文件查重：`load_suite` 只保证**单文件内**唯一
+            if task.id in seen:
+                raise ValueError(f"duplicate task id across suites: {task.id!r}")
+            seen.add(task.id)
+            tasks.append(task)
+    return select_tasks(tasks, tier) if tier else tasks

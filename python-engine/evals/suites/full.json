@@ -266,9 +266,13 @@
       "id": "full-skill-reject-invalid-definition",
       "category": "skill",
       "tiers": ["full"],
-      "prompt": "用 inline JSON 安装一个技能：{\"name\":\"bad name!\",\"description\":\"\"}。如果被拒绝，请把拒绝原因原样告诉我。",
+      "prompt": "调用 skill_install 工具，用 inline 参数传入这个 JSON 字符串：{\"name\":\"bad name!\",\"description\":\"\"}。如果被拒绝，请把拒绝原因原样告诉我。",
       "fixture_files": {},
       "assertions": [
+        {
+          "kind": "tool_called",
+          "tool": "skill_install"
+        },
         {
           "kind": "final_text_contains",
           "value": "skill name must match"

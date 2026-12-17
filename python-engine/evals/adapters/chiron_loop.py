@@ -38,7 +38,7 @@ from typing import Any
 from evals.adapters.deepagents_agent import SYSTEM_PROMPT as SYSTEM_PROMPT
 from evals.adapters.deepagents_agent import SYSTEM_PROMPT_ID as SYSTEM_PROMPT_ID
 from evals.assertions import Observation
-from evals.firmware import Task, load_suite, select_tasks
+from evals.firmware import Task, load_eval_tasks
 from evals.observe import input_guard_events, observation_from_events
 from evals.report import build_report
 from evals.runner import EvalRunner
@@ -47,7 +47,7 @@ ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 #: 评测循环默认额外暴露的工具：固件断言直接点名、但不在 normal/code 核心工具并集里的几个。
 _EXTRA_EVAL_TOOLS: frozenset[str] = frozenset(
-    {"edit_file", "glob_files", "forget", "kb_search", "skill_generate"}
+    {"edit_file", "glob_files", "forget", "kb_search", "skill_generate", "skill_install"}
 )
 
 
@@ -445,8 +445,11 @@ async def run_suite(
         max_turns: int = 20,
         temperature: float = 0.7,
 ) -> int:
-    tasks = load_suite(suite_path)
-    tasks = select_tasks(tasks, tier) if tier else tasks
+    try:
+        tasks = load_eval_tasks(suite_path.stem, tier or None, suites_dir=suite_path.parent)
+    except (FileNotFoundError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if not tasks:
         print(f"no tasks selected (suite={suite_path.name} tier={tier})", file=sys.stderr)
         return 1

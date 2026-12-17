@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.assertions import Observation
-from evals.firmware import Task, load_suite, select_tasks
+from evals.firmware import Task, load_eval_tasks
 from evals.observe import (
     _extract_error,
     _strip_thinking,
@@ -60,7 +60,7 @@ SYSTEM_PROMPT_ID = "shared:deepagents_agent.SYSTEM_PROMPT"
 
 #: 同工具层里唯一的实现例外：`read_file` 由 deepagents `FilesystemMiddleware` 提供。
 #: 原因：`_REQUIRED_MIDDLEWARE` 强制保留 FilesystemMiddleware，且其 `tools=` 白名单必须包含
-#: `read_file`（见 `deepagents/graph.py`），桥接 Chiron 48 工具时只能跳过 Chiron 版 `read_file`。
+#: `read_file`（见 `deepagents/graph.py`），桥接 Chiron 49 工具时只能跳过 Chiron 版 `read_file`。
 #: 两侧同名的 `read_file` 行为语义一致（读取工作区文件），差异仅实现来源，报告里显式记录。
 READ_FILE_EXCEPTION = (
     "read_file 使用 deepagents FilesystemMiddleware 内置实现（Chiron registry.read_file 被跳过）"
@@ -439,7 +439,7 @@ def _chiron_langchain_tools() -> list[Any]:
     """把 Chiron 的评测工具集桥接为 LangChain `StructuredTool` 列表。
 
     工具名、描述、参数 JSON Schema 直接复用 `chiron_loop.build_tools()`（与 Chiron
-    薄循环同一份 48 工具），执行走同一个 `registry.execute` —— 「同工具层、只换循环」。
+    薄循环同一份 49 工具），执行走同一个 `registry.execute` —— 「同工具层、只换循环」。
     """
     from langchain_core.tools import StructuredTool  # type: ignore[import-not-found]
 
@@ -514,7 +514,7 @@ def _register_eval_harness_profile(model: Any) -> str:
 
 
 def _build_agent_for_eval(create: Any, model: Any, backend: Any) -> Any:
-    """构造评测用 deepagents agent：工具层 = Chiron 的 48 工具（仅换循环）。
+    """构造评测用 deepagents agent：工具层 = Chiron 的 49 工具（仅换循环）。
 
     * `tools=_chiron_langchain_tools()` 提供除 `read_file` 外的 47 个 Chiron 工具；
     * 自定义 `FilesystemMiddleware(tools=["read_file"])` 替换默认的文件系统中间件，
@@ -707,8 +707,11 @@ async def run_suite(
         max_turns: int = 20,
         temperature: float = 0.7,
 ) -> int:
-    tasks = load_suite(suite_path)
-    tasks = select_tasks(tasks, tier) if tier else tasks
+    try:
+        tasks = load_eval_tasks(suite_path.stem, tier or None, suites_dir=suite_path.parent)
+    except (FileNotFoundError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if not tasks:
         print(f"no tasks selected (suite={suite_path.name} tier={tier})", file=sys.stderr)
         return 1

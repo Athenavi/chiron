@@ -513,9 +513,20 @@ def compare(reports: dict[str, SuiteReport]) -> dict[str, object]:
         for key in FAIRNESS_KEYS
         if key in checks and not checks[key].get("_aligned", True)
     ]
+
+    # 任务集合一致性：两侧必须跑同一批固件（比配置核对更基础 —— 少跑几条的
+    # 那侧 pass@k 分母会变小，结论会失真）。`task_set_diff[agent]` 列出该侧缺失的任务。
+    task_sets = {agent: {t.task_id for t in report.tasks} for agent, report in reports.items()}
+    all_task_ids = set().union(*task_sets.values()) if task_sets else set()
+    task_set_diff = {
+        agent: sorted(all_task_ids - ids) for agent, ids in task_sets.items()
+    }
+    task_set_aligned = not any(task_set_diff.values())
     table["fairness"] = {
-        "aligned": not diff_keys,
+        "aligned": not diff_keys and task_set_aligned,
         "diff_keys": diff_keys,
+        "task_set_aligned": task_set_aligned,
+        "task_set_diff": task_set_diff,
         "checks": checks,
         "configs": configs,
     }

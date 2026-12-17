@@ -42,23 +42,12 @@ def _load_tasks(suite: str, tier: str | None) -> list[Task]:
     "它写在哪个文件里"。`smoke.json` 里有大量任务标着 `["smoke","full"]`，跑 full 集时若漏掉
     它们，nightly 门禁就比 PR 门禁还窄 —— 越靠后的门禁覆盖越少，这是危险的荒谬。
     """
-    names = [s.strip() for s in str(suite).split(",") if s.strip()]
-    if "full" in names and "smoke" not in names:
-        names.insert(0, "smoke")
+    from evals.firmware import load_eval_tasks
 
-    tasks: list[Task] = []
-    seen: set[str] = set()
-    for name in names:
-        path = SUITES_DIR / f"{name}.json"
-        if not path.is_file():
-            raise SystemExit(f"suite not found: {path}")
-        for task in load_suite(path):
-            # 跨文件查重：`load_suite` 只保证**单文件内**唯一
-            if task.id in seen:
-                raise SystemExit(f"duplicate task id across suites: {task.id!r}")
-            seen.add(task.id)
-            tasks.append(task)
-    return select_tasks(tasks, tier) if tier else tasks
+    try:
+        return load_eval_tasks(suite, tier, suites_dir=SUITES_DIR)
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _load_scripted(suite: str) -> dict[str, dict[str, Any]]:

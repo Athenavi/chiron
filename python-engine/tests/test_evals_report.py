@@ -276,3 +276,29 @@ def test_report_round_trip_preserves_observability_and_fairness():
     assert restored_task.stop_reasons == {"length": 1, "stop": 1}
     assert restored.efficiency()["cache_hit_rate"] == 0.4
     assert restored.stability()["llm_errors"] == 2.0
+
+
+def test_compare_flags_task_set_mismatch():
+    """两侧跑了不同任务集合时必须判不公平（少跑的一侧 pass@k 分母更小）。"""
+    cfg = {
+        "model": "m",
+        "temperature": 0.7,
+        "max_turns": 20,
+        "timeout_s": 600.0,
+        "tool_count": 49,
+        "system_prompt": "shared",
+        "input_guard": "shared",
+    }
+
+    def _task(task_id: str) -> TaskSummary:
+        return TaskSummary(task_id, "file_edit", 1, 1, 1.0, 1.0, 10.0, 100.0)
+
+    chiron = SuiteReport("full", "chiron-loop", [_task("t1"), _task("t2")], 1, config=dict(cfg))
+    deep = SuiteReport("full", "deepagents", [_task("t1")], 1, config=dict(cfg))
+
+    fairness = compare({"chiron-loop": chiron, "deepagents": deep})["fairness"]
+    assert fairness["aligned"] is False
+    assert fairness["diff_keys"] == []
+    assert fairness["task_set_aligned"] is False
+    assert fairness["task_set_diff"]["chiron-loop"] == []
+    assert fairness["task_set_diff"]["deepagents"] == ["t2"]
