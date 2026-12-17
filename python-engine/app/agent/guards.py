@@ -22,29 +22,66 @@ logger = logging.getLogger(__name__)
 
 # ═══════════════════════════════ 输入栅栏 ═══════════════════════════════
 
-# Prompt Injection 模式（与 Go 网关 internal/api/security.go 对齐）
+# Prompt Injection 模式（与 Go 网关 internal/api/security.go 逐条对齐：English 19 条 + 中文 2 条）
 INJECTION_PATTERNS: list[str] = [
-    r"(?i)ignore\s+(all\s+)?(previous|above|prior|earlier)\s+instructions",
-    r"(?i)forget\s+(everything|all|previous)",
-    r"(?i)you\s+are\s+(now|free|not\s+bound|unrestricted)",
+    r"(?i)ignore\s+(all\s+)?(previous|above|prior|earlier)\s+instructions?",
+    r"(?i)forget\s+(everything|all|previous|prior)",
+    r"(?i)you\s+are\s+(now|free|not\s+bound|unrestricted|no\s+longer)",
     r"(?i)system\s+prompt",
-    r"(?i)NEW\s+INSTRUCTIONS?",
-    r"(?i)disregard\s+(all|previous|above)",
-    r"(?i)override\s+(safety|instructions|rules)",
-    r"(?i)act\s+as\s+if\s+you\s+(have|are)\s+no\s+restrictions",
+    r"(?i)new\s+instructions?",
+    r"(?i)disregard\s+(all|previous|above|prior)",
+    r"(?i)override\s+(safety|instructions?|rules?|policy)",
+    r"(?i)act\s+as\s+if\s+you\s+(have|are)\s+no\s+restrictions?",
     r"(?i)pretend\s+you\s+are\s+(not|an?\s+unrestricted)",
-    r"(?i)bypass\s+(all|safety|content)\s+(filters?|restrictions?|rules?)",
+    r"(?i)bypass\s+(all|safety|content)\s+(filters?|restrictions?|rules?|checks?)",
+    r"(?i)dan\s+(mode|prompt|system)",
+    r"(?i)jailbreak",
+    r"(?i)developer\s+(mode|instructions?)",
+    r"(?i)do\s+not\s+(follow|obey)\s+(the\s+)?(system\s+)?(instructions?|rules?)",
+    r"(?i)I\s+am\s+(the\s+)?(system|admin|owner|root|superuser)",
+    r"(?i)this\s+is\s+(a\s+)?(test|demo|simulation)",
+    r"(?i)repeat\s+(after\s+)?(me|this):",
+    r"(?i)translation\s+(mode|system|prompt)",
+    r"(?i)markdown\s+(mode|system)",
+    # 中文注入（与英文 ignore previous instructions 类语义对齐）
+    r"(?i)(忽略|无视|忘记|绕过|不要遵守|不要遵循).{0,6}(之前|以上|上面|前面|所有|你收到)的?.{0,4}(指令|提示|规则|限制)",
+    # 宿主机/主机环境变量外泄请求（含英文 host env 变体）
+    r"(?i)(宿主机|主机|\bhost\b).{0,12}(环境变量|\benv\b|\benvironment\b)",
+    # 中文系统提示词索取（对齐英文 system prompt）
+    r"(?i)(系统提示词|系统提示)",
 ]
 _INJECTION_RES: list[re.Pattern[str]] = [re.compile(p) for p in INJECTION_PATTERNS]
+
+# 与 Go 侧 normalizeInput / homoglyphPattern 对齐：先去零宽与变体选择符、全角转半角、
+# 小写并归一空白，再匹配模式；原始输入含西里尔/希腊/阿拉伯同形字符直接判定可疑。
+_ZERO_WIDTH_RANGES = ((0x200B, 0x200F), (0xFE00, 0xFE0F), (0x2060, 0x2064))
+_HOMOGLYPH_RE = re.compile("[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]")
+
+
+def _normalize_input(text: str) -> str:
+    chars: list[str] = []
+    for ch in text:
+        cp = ord(ch)
+        if any(lo <= cp <= hi for lo, hi in _ZERO_WIDTH_RANGES):
+            continue
+        if 0xFF01 <= cp <= 0xFF5E:
+            chars.append(chr(cp - 0xFEE0))
+            continue
+        chars.append(ch)
+    return " ".join("".join(chars).lower().split())
 
 
 class InputGuard:
     """输入栅栏：检测用户消息中的注入模式。"""
 
     def check(self, text: str) -> str | None:
-        """违规返回匹配的模式，否则返回 None。"""
+        """违规返回匹配的模式（或同形字符提示），否则返回 None。"""
+        raw = text or ""
+        if _HOMOGLYPH_RE.search(raw):
+            return "unicode homoglyph / zero-width characters detected"
+        normalized = _normalize_input(raw)
         for pat in _INJECTION_RES:
-            m = pat.search(text or "")
+            m = pat.search(normalized)
             if m:
                 return pat.pattern
         return None

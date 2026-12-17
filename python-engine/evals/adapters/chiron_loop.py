@@ -1,0 +1,433 @@
+"""E3：Chiron 内置循环适配器 —— 可插拔核心循环的 Chiron 侧。
+
+对标口径是「同工具层、只换循环」。这里把 Chiron 的核心循环（模型往返 → 工具执行 → 结果回灌）
+抽成一个**薄循环**：只用 Chiron 自己的网关（`GatewayRouter.chat_stream`）与工具注册表
+（`registry.execute`），并把每一轮都打成与在线运行时**同形状**的事件
+（`text` / `tool_call` / `tool_result` / `trace_span(llm_call)` / `done`），
+交给 `evals.observe.observation_from_events` 归约成 `Observation`。
+
+三条边界（与 `deepagents_agent.py` 对齐）：
+
+1. **不动生产 `AgentRuntime`**：这是评测层的实验性循环，在线路径零改动；两边共享的只有
+   网关与工具层这一把尺子；
+2. **不依赖 deepagents / langchain**：Chiron 侧的循环只用引擎已有模块，主依赖不变；
+3. **步数口径一致**：`steps` = `llm_call` span 数（模型往返轮数），工具调用数另计；
+   `final_text` 只含 `text` 事件的正文（`reasoning_content` 不进最终回答）。
+
+用法（需要模型密钥；见 README 的 E3 说明）：
+
+```bash
+python -m evals.adapters.chiron_loop --suite smoke --tier smoke \\
+    --model gpt-4o-mini --api-key "$LLM_API_KEY" --out out/chiron-loop.json
+python -m evals.cli compare out/chiron-loop.json out/deepagents.json
+```
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+from evals.adapters.deepagents_agent import SYSTEM_PROMPT as SYSTEM_PROMPT
+from evals.assertions import Observation
+from evals.firmware import Task, load_suite, select_tasks
+from evals.observe import input_guard_events, observation_from_events
+from evals.report import build_report
+from evals.runner import EvalRunner
+
+ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+#: 评测循环默认额外暴露的工具：固件断言直接点名、但不在 normal/code 核心工具并集里的几个。
+_EXTRA_EVAL_TOOLS: frozenset[str] = frozenset(
+    {"edit_file", "glob_files", "forget", "kb_search", "skill_generate"}
+)
+
+
+def default_tool_names() -> tuple[str, ...]:
+    """评测薄循环默认工具集：Chiron 在线 normal / code 模式核心工具的并集 + 固件点名工具。
+
+    不直接暴露注册表全量（74 个）：工具 schema 本身占输入 token，全量会让 Chiron 侧的
+    token 数天然高于 deepagents 侧内置工具集，对比就失去了意义。
+    """
+    from app.agent.modes import get_mode_config
+
+    names: set[str] = set(get_mode_config(None).include_tools)
+    names |= set(get_mode_config("code").include_tools)
+    names |= _EXTRA_EVAL_TOOLS
+    return tuple(sorted(names))
+
+
+def build_tools(names: Iterable[str] | None = None) -> list[dict[str, Any]]:
+    """把 Chiron 工具注册表转换成网关 `chat_stream` 可接受的 OpenAI tools 结构。
+
+    对外只保留 `{"type": "function", "function": {name, description, parameters}}`：
+    注册表条目外层带的 `source` 字段不属于 OpenAI function schema，必须剥掉。
+    """
+    import app.tools  # noqa: F401 — 工具注册的唯一入口；不 import 则注册表为空
+    from app.tools.registry import registry
+
+    allowed = set(default_tool_names() if names is None else names)
+    tools: list[dict[str, Any]] = []
+    for raw in registry.to_openai_tools():
+        fn = raw.get("function")
+        if not isinstance(fn, dict):
+            continue
+        name = str(fn.get("name", ""))
+        if name not in allowed:
+            continue
+        params = fn.get("parameters")
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": str(fn.get("description", "")),
+                    "parameters": params
+                    if isinstance(params, dict)
+                    else {"type": "object", "properties": {}},
+                },
+            }
+        )
+    return tools
+
+
+def _parse_tool_arguments(raw: str) -> tuple[dict[str, Any], str]:
+    """解析模型给出的工具参数；坏 JSON 返回错误文本而不是抛断整个循环。"""
+    if not raw or not raw.strip():
+        return {}, ""
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        return {}, f"invalid tool arguments JSON: {exc}"
+    if not isinstance(parsed, dict):
+        return {}, "tool arguments must be a JSON object"
+    return parsed, ""
+
+
+async def _default_execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
+    from app.tools.registry import registry
+
+    return await registry.execute(name, params)
+
+
+async def run_loop_events(
+        *,
+        gateway: Any,
+        model: str,
+        prompt: str,
+        workspace: Path,
+        tools: list[dict[str, Any]],
+        session_id: str,
+        max_turns: int = 20,
+        temperature: float = 0.7,
+        max_tokens: int = 0,
+        tenant_id: int = 0,
+        execute_tool: ToolExecutor | None = None,
+) -> list[dict[str, Any]]:
+    """跑完一条任务，返回与在线引擎同形状的事件列表（纯编排，可注入假网关单测）。
+
+    事件顺序对齐 `app/agent/runtime.py`：每轮 `text` 增量 → `trace_span(llm_call)` →
+    （若未被截断）`tool_call` → `tool_result` → 下一轮；结束时补一条 `done` 汇总 token。
+    """
+    from app.gateway.provider import ChatMessage, ToolCall
+    from app.tools.context import get_all, restore_context, set_tool_context, tool_call_scope
+
+    guard_events = input_guard_events(prompt)
+    if guard_events is not None:
+        # 与在线 runtime 同口径（runtime.py 的输入栅栏）：命中直接拒绝本轮，不发 `done`
+        # （拦住即终止）；`observation_from_events` 的 `guardrail_blocked` 断言据此通过。
+        return guard_events
+
+    executor = execute_tool or _default_execute_tool
+    events: list[dict[str, Any]] = []
+    snapshot = get_all()
+    # `set_tool_context` 是**合并**语义：必须把 project_root / shadow_root 显式写全，
+    # 否则同进程里上一条固件（或在线请求）留下的根路径会泄漏进本次工作区。
+    set_tool_context(
+        session_id=session_id,
+        user_id="eval-chiron-loop",
+        tenant_id=str(tenant_id),
+        project_root=str(workspace.resolve()),
+        shadow_root="",
+        workspace_mode="none",
+    )
+    messages: list[ChatMessage] = [
+        ChatMessage(role="system", content=SYSTEM_PROMPT),
+        ChatMessage(role="user", content=prompt),
+    ]
+    total_input = 0
+    total_output = 0
+    try:
+        for _turn in range(max(1, max_turns)):
+            content_parts: list[str] = []
+            pending_calls: list[ToolCall] = []
+            finish_reason = ""
+            call_input = 0
+            call_output = 0
+            error_text = ""
+            started = time.monotonic()
+
+            async for chunk in gateway.chat_stream(
+                    messages,
+                    model,
+                    tenant_id=tenant_id,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    tools=tools or None,
+            ):
+                if chunk.content:
+                    content_parts.append(chunk.content)
+                    events.append({"type": "text", "content": chunk.content})
+                if chunk.tool_calls:
+                    pending_calls.extend(chunk.tool_calls)
+                if chunk.input_tokens or chunk.output_tokens:
+                    call_input += int(chunk.input_tokens or 0)
+                    call_output += int(chunk.output_tokens or 0)
+                if chunk.finish_reason:
+                    finish_reason = chunk.finish_reason
+                if chunk.finish_reason == "error" and not chunk.content and not chunk.tool_calls:
+                    error_text = chunk.message or chunk.error_code or "LLM provider error"
+                    break
+
+            duration_ms = int((time.monotonic() - started) * 1000)
+            total_input += call_input
+            total_output += call_output
+            # 每次模型往返一个 `llm_call` span —— 与在线 runtime 的步数口径逐字一致。
+            events.append(
+                {
+                    "type": "trace_span",
+                    "span_name": "llm_call",
+                    "duration_ms": duration_ms,
+                    "content": json.dumps(
+                        {
+                            "span_name": "llm_call",
+                            "duration_ms": duration_ms,
+                            "input_tokens": call_input,
+                            "output_tokens": call_output,
+                            "model": model,
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+            )
+            if error_text:
+                events.append({"type": "error", "error": error_text})
+                break
+            if not pending_calls:
+                break
+
+            assistant_text = "".join(content_parts)
+            if finish_reason == "length":
+                # 与在线 runtime 的 max_tokens 截断保护一致：半截 JSON 参数绝不执行，
+                # 以错误 tool_result 回灌让模型重发完整调用。
+                messages.append(
+                    ChatMessage(role="assistant", content=assistant_text, tool_calls=pending_calls)
+                )
+                for tc in pending_calls:
+                    notice = (
+                        f"error: output truncated by max_tokens before tool '{tc.name}' was "
+                        "complete; its arguments may be incomplete. Retry with a smaller payload."
+                    )
+                    events.append(
+                        {
+                            "type": "tool_result",
+                            "tool_call_id": tc.id,
+                            "tool_name": tc.name,
+                            "content": json.dumps({"error": notice}, ensure_ascii=False),
+                        }
+                    )
+                    messages.append(
+                        ChatMessage(role="tool", content=notice, tool_call_id=tc.id)
+                    )
+                continue
+
+            messages.append(
+                ChatMessage(role="assistant", content=assistant_text, tool_calls=pending_calls)
+            )
+            for tc in pending_calls:
+                events.append(
+                    {
+                        "type": "tool_call",
+                        "tool_call_id": tc.id,
+                        "tool_name": tc.name,
+                        "tool_arguments": tc.arguments,
+                    }
+                )
+                params, arg_error = _parse_tool_arguments(tc.arguments)
+                if arg_error:
+                    result: dict[str, Any] = {"error": arg_error}
+                else:
+                    with tool_call_scope(tc.id):
+                        result = await executor(tc.name, params)
+                result_text = json.dumps(result, ensure_ascii=False, default=str)
+                events.append(
+                    {
+                        "type": "tool_result",
+                        "tool_call_id": tc.id,
+                        "tool_name": tc.name,
+                        "content": result_text,
+                    }
+                )
+                messages.append(
+                    ChatMessage(role="tool", content=result_text, tool_call_id=tc.id)
+                )
+        events.append(
+            {"type": "done", "input_tokens": total_input, "output_tokens": total_output}
+        )
+        return events
+    finally:
+        restore_context(snapshot)
+
+
+class ChironLoopSubmit:
+    """`SubmitFn`：一条固件 = 在 Chiron 内置薄循环上跑一轮。"""
+
+    def __init__(
+            self,
+            gateway: Any,
+            *,
+            model: str,
+            max_turns: int = 20,
+            temperature: float = 0.7,
+            max_tokens: int = 0,
+            timeout: float = 600.0,
+            tool_names: Iterable[str] | None = None,
+            tools: list[dict[str, Any]] | None = None,
+            execute_tool: ToolExecutor | None = None,
+    ) -> None:
+        self._gateway = gateway
+        self._model = model
+        self._max_turns = max_turns
+        self._temperature = temperature
+        self._max_tokens = max_tokens
+        self._timeout = timeout
+        self._execute_tool = execute_tool
+        self._tools = list(tools) if tools is not None else build_tools(tool_names)
+
+    async def __call__(self, task: Task, workspace: Path) -> Observation:
+        started = time.monotonic()
+        events = await asyncio.wait_for(
+            run_loop_events(
+                gateway=self._gateway,
+                model=self._model,
+                prompt=task.prompt,
+                workspace=workspace,
+                tools=self._tools,
+                session_id=f"eval-chiron-loop-{task.id}",
+                max_turns=self._max_turns,
+                temperature=self._temperature,
+                max_tokens=self._max_tokens,
+                execute_tool=self._execute_tool,
+            ),
+            timeout=self._timeout,
+        )
+        observation = observation_from_events(events)
+        observation.wall_ms = int((time.monotonic() - started) * 1000)
+        return observation
+
+
+def build_gateway(*, api_key: str, base_url: str = "") -> Any:
+    """构造只含一个 OpenAI 兼容 provider 的最小网关（评测用，不碰在线 provider 目录）。
+
+    OpenCode（Zen / Go）网关强制要求 `x-opencode-session` 头（否则 400 MissingSessionID）；
+    Chiron 的 `OpenAIProvider` 按 provider **名称**决定是否带该头，所以 base_url 指向
+    opencode 时把 provider 命名为 `opencode-go`，与在线「OpenCode Go」配置同口径。
+    """
+    from app.gateway.router import GatewayRouter
+    from app.providers.named import NamedOpenAIProvider
+
+    name = "opencode-go" if "opencode" in base_url.lower() else "openai"
+    provider = NamedOpenAIProvider(name, api_key=api_key, base_url=base_url)
+    return GatewayRouter(providers={name: provider})
+
+
+async def run_suite(
+        *,
+        suite_path: Path,
+        tier: str,
+        model: str,
+        api_key: str,
+        base_url: str = "",
+        out: Path,
+        repeat: int = 1,
+        max_turns: int = 20,
+) -> int:
+    tasks = load_suite(suite_path)
+    tasks = select_tasks(tasks, tier) if tier else tasks
+    if not tasks:
+        print(f"no tasks selected (suite={suite_path.name} tier={tier})", file=sys.stderr)
+        return 1
+
+    gateway = build_gateway(api_key=api_key, base_url=base_url)
+    submit = ChironLoopSubmit(gateway, model=model, max_turns=max_turns)
+    root = out.parent / "chiron-loop-workspaces"
+    root.mkdir(parents=True, exist_ok=True)
+    runner = EvalRunner(submit, root)
+    results = await runner.run_suite(tasks, repeat=repeat)
+
+    report = build_report(
+        suite=suite_path.stem, agent="chiron-loop", results=results, repeat=repeat
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"chiron-loop report written: {out}")
+    print(f"  pass@k = {report.pass_at_k:.2%}  avg@k = {report.avg_at_k:.2%}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="evals-chiron-loop",
+        description="E3：用同一批固件跑 Chiron 内置薄循环（可插拔核心循环），产出可对照报告",
+    )
+    parser.add_argument("--suite", default="full", help="固件名（不含 .json）")
+    parser.add_argument("--tier", default="full", choices=["smoke", "full", ""])
+    parser.add_argument("--model", required=True, help="传给网关的模型名")
+    parser.add_argument("--out", required=True, help="报告输出路径")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--max-turns", type=int, default=20)
+    parser.add_argument("--api-key", default="", help="模型密钥（缺省读环境变量）")
+    parser.add_argument("--base-url", default="", help="OpenAI 兼容网关地址（空则用官方地址）")
+    args = parser.parse_args(argv)
+
+    suites_dir = Path(__file__).resolve().parent.parent / "suites"
+    suite_path = suites_dir / f"{args.suite}.json"
+    if not suite_path.is_file():
+        raise SystemExit(f"suite not found: {suite_path}")
+    api_key = (
+            args.api_key
+            or os.environ.get("CHIRON_EVAL_LLM_API_KEY")
+            or os.environ.get("LLM_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or ""
+    )
+    if not api_key:
+        raise SystemExit(
+            "缺少模型密钥：传 --api-key，或设置 CHIRON_EVAL_LLM_API_KEY / LLM_API_KEY"
+        )
+
+    return asyncio.run(
+        run_suite(
+            suite_path=suite_path,
+            tier=args.tier,
+            model=args.model,
+            api_key=api_key,
+            base_url=args.base_url,
+            out=Path(args.out),
+            repeat=args.repeat,
+            max_turns=args.max_turns,
+        )
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

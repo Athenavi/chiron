@@ -10,6 +10,10 @@ python -m evals.cli run --suite smoke --submit http \
 
 # 与对标结果对照（E3）
 python -m evals.cli compare out/chiron.json out/deepagents.json
+
+# Chiron 内置薄循环（可插拔核心循环：同工具层、只换循环）
+python -m evals.cli run --suite smoke --submit chiron-loop \
+    --model gpt-4o-mini --api-key "$LLM_API_KEY" --report out/chiron-loop.json
 ```
 
 退出码：**0 = 全部通过；1 = 有任务失败**（CI 可直接用）。
@@ -84,6 +88,15 @@ def _build_submit(args: argparse.Namespace) -> SubmitFn:
         if not args.base_url:
             raise SystemExit("--base-url is required with --submit http")
         return HttpSubmit(args.base_url, args.api_key or "")
+    if args.submit == "chiron-loop":
+        from evals.adapters.chiron_loop import ChironLoopSubmit, build_gateway
+
+        if not args.model:
+            raise SystemExit("--model is required with --submit chiron-loop")
+        if not args.api_key:
+            raise SystemExit("--api-key is required with --submit chiron-loop")
+        gateway = build_gateway(api_key=args.api_key, base_url=args.base_url or "")
+        return ChironLoopSubmit(gateway, model=args.model)
     from evals.submit import ScriptedSubmit
 
     return ScriptedSubmit(_load_scripted(args.suite))
@@ -119,8 +132,11 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     runner = EvalRunner(submit, root, keep_workspaces=args.keep_workspaces)
     results = await runner.run_suite(tasks, repeat=args.repeat)
 
+    # `chiron-loop` 是独立的可插拔循环实验，报告里的 agent 名默认与在线 `chiron` 区分开，
+    # 否则 `compare` 会把两份报告按同名合并、覆盖掉其中一份。
+    agent = args.agent or ("chiron-loop" if args.submit == "chiron-loop" else "chiron")
     report = build_report(
-        suite=args.suite, agent=args.agent, results=results, repeat=args.repeat
+        suite=args.suite, agent=agent, results=results, repeat=args.repeat
     )
     _print_summary(report)
 
@@ -177,9 +193,10 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="跑一个套件")
     run.add_argument("--suite", required=True)
-    run.add_argument("--agent", default="chiron")
+    run.add_argument("--agent", default="", help="报告里的 agent 名（默认按 submit 推断）")
     run.add_argument("--tier", choices=["smoke", "full"], default=None)
-    run.add_argument("--submit", choices=["scripted", "http"], default="scripted")
+    run.add_argument("--submit", choices=["scripted", "http", "chiron-loop"], default="scripted")
+    run.add_argument("--model", default="", help="--submit chiron-loop 必填：传给网关的模型名")
     run.add_argument("--base-url", default="")
     run.add_argument("--api-key", default="")
     run.add_argument("--repeat", type=int, default=1, help="每条任务跑几次（pass@k）")

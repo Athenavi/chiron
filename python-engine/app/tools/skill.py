@@ -68,7 +68,15 @@ def _get_store() -> SkillStore:
     return _shared_store()
 
 
-async def skill_list() -> dict[str, Any]:
+async def skill_list(*, include_source: bool = False) -> dict[str, Any]:
+    """列出已安装技能。
+
+    默认（`include_source=False`）返回给模型的清单**只含元数据**：`exec.source`（SKILL.md
+    正文）与 `attachments`（附件清单）按需走 `/skills/<name>/SKILL.md` 或 read_file 读。
+    内置技能全量带上正文时单次输出可达 13 万字符（`design` 的附件清单、`visualize` 的正文
+    是大头），模型每轮重读会直接放大上下文与 token 消耗。`build_skill_catalog(with_bodies=True)`
+    显式传 `include_source=True` 取正文用于注入选中技能。
+    """
     store = _get_store()
     skills = store.list()
     if not skills:
@@ -85,6 +93,11 @@ async def skill_list() -> dict[str, Any]:
     for s in skills:
         item = s.to_dict()
         item["source"] = s.scope  # user/tenant/shared，标记团队共享技能
+        if not include_source:
+            exec_cfg = item.get("exec")
+            if isinstance(exec_cfg, dict):
+                item["exec"] = {"type": exec_cfg.get("type", "")}
+            item.pop("attachments", None)
         payload.append(item)
     return {
         "output": "\n".join(lines),

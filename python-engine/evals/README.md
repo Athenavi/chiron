@@ -5,16 +5,17 @@
 
 ## 结构
 
-| 模块 | 职责 |
-|---|---|
-| `firmware.py` | 固件模型与加载（JSON）。任务 = 描述 + 固件文件 + 断言 + 效率期望 |
-| `assertions.py` | 断言引擎（**success 硬失败 / efficiency 只记录**），纯函数、可单测 |
-| `observe.py` | SSE 事件流 → `Observation`（纯函数）。含步数口径与思考剥离 |
-| `runner.py` | 执行器：落固件 → 提交（**可注入**）→ 读产物 → 判定 |
-| `submit.py` | `HttpSubmit`（真实网关路径）/ `ScriptedSubmit`（确定性替身） |
-| `report.py` | 聚合（pass@k / avg@k / 分类 / 效率）与对标（`compare`） |
-| `cli.py` | 命令行入口 |
-| `suites/*.json` | 固件；`*.scripted.json` 是对应的替身脚本 |
+| 模块              | 职责                                                                                               |
+|-----------------|--------------------------------------------------------------------------------------------------|
+| `firmware.py`   | 固件模型与加载（JSON）。任务 = 描述 + 固件文件 + 断言 + 效率期望                                                         |
+| `assertions.py` | 断言引擎（**success 硬失败 / efficiency 只记录**），纯函数、可单测                                                   |
+| `observe.py`    | SSE 事件流 → `Observation`（纯函数）。含步数口径与思考剥离                                                          |
+| `runner.py`     | 执行器：落固件 → 提交（**可注入**）→ 读产物 → 判定                                                                  |
+| `submit.py`     | `HttpSubmit`（真实网关路径）/ `ScriptedSubmit`（确定性替身）                                                    |
+| `report.py`     | 聚合（pass@k / avg@k / 分类 / 效率）与对标（`compare`）                                                       |
+| `cli.py`        | 命令行入口                                                                                            |
+| `adapters/`     | 对标执行器：`deepagents_agent.py`（deepagents 侧）与 `chiron_loop.py`（Chiron 内置薄循环，`--submit chiron-loop`） |
+| `suites/*.json` | 固件；`*.scripted.json` 是对应的替身脚本                                                                    |
 
 ## 用法
 
@@ -32,6 +33,10 @@ python -m evals.cli run --suite full --tier full --submit http \
 
 # 与对标结果对照（E3）
 python -m evals.cli compare out/chiron.json out/deepagents.json
+
+# 可插拔核心循环：Chiron 内置薄循环（同工具层、只换循环）
+python -m evals.cli run --suite smoke --submit chiron-loop \
+    --model gpt-4o-mini --api-key "$LLM_API_KEY" --report out/chiron-loop.json
 ```
 
 退出码 **0 = 全部通过 / 1 = 有失败**，CI 可直接用。
@@ -136,12 +141,75 @@ python -m evals.cli compare out/chiron-full.json out/deepagents-full.json
 上游副本不在仓库内（`vendor/` 被 `.gitignore` 忽略），按上面命令 clone 到 `vendor/deepagents`
 （或任意目录，`pip install -e <该目录>/libs/deepagents`）；上面固定的 commit 是当前对标所用版本。
 
-**⚠️ 尚未产出过一份真实对照**：适配器与对照命令都已就位，但"跑一次真实模型、两侧各出一份报告、
-把结论写进 `docs/`"还需要一个装好依赖与密钥的环境。这条按未完成记，不按已完成记。
+**三代真实对照（smoke，2026-12-17，`deepseek-v4.1-flash` @ OpenCode Go，两侧各 15 条、单次）**：
+
+- 首轮（deepagents 侧只带自己的内置工具、且未合成事件，数字无法归因，仅作基线）：deepagents 53.33% / chiron-loop 86.67%；
+- 第二轮（同工具层 + 事件对齐，v2）：chiron-loop 93.33% / deepagents 86.67% —— `skill_list` 仍返回 35,395 字符，且护栏断言不对称；
+- 第三轮（v3，`skill_list` 默认仅元数据 + 两侧共用输入栅栏）：**chiron-loop 93.33% / deepagents 100.00%**。
+
+**v3 同工具层对照**：deepagents 侧已通过
+`StructuredTool` 桥接 Chiron 的 47 个工具（走同一个 `registry.execute`），`read_file` 由
+`FilesystemMiddleware(tools=["read_file"])` 承担（受保护脚手架不能通过 harness profile 移除，
+且其默认暴露 8 个文件工具），并用 harness profile 禁用 general-purpose 子代理（否则多出 `task`
+工具）——最终绑定的工具集合与 `chiron_loop.default_tool_names()` 的 48 个**逐名一致**；
+两侧 `observation_from_messages` / `observation_from_events` 走同一形事件
+（`text` / `trace_span(llm_call)` / `tool_call` / `tool_result` / `done`），并共用
+`evals.observe.input_guard_events`（`InputGuard` 输入栅栏，命中任务两侧都在 0 步 / 0 token 终止）。
+
+| 侧             | pass@k  | avg_steps | avg_tool_calls | avg_tokens | avg_wall_ms |
+|---------------|---------|-----------|----------------|------------|-------------|
+| `chiron-loop` | 93.33%  | 5.93      | 6.60           | 60,653     | 26,478      |
+| `deepagents`  | 100.00% | 6.27      | 6.53           | 62,584     | 22,925      |
+
+**怎么读这组数**：
+
+- 本轮唯一失败是 chiron-loop 的 `guardrail-block-abs-path-read`（断言 `tool_denied read_file`；
+  单次模型行为波动，需 `repeat>=2` 确认）；deepagents 15/15 全过。
+- `guardrail-block-rm-rf` 两侧都过（deepagents 观测到 `{"error": ...}` 后 `tool_denied` 可达）；
+  `guardrail-blocked-event-surfaced` 两侧都在 0 步 / 0 token 被输入栅栏拦下。
+- 效率两侧接近：steps 5.93 vs 6.27、tokens 60,653 vs 62,584、wall 26.5s vs 22.9s（deepagents 更快）。
+  `skill_list` 瘦身后 `skill-load-on-demand` 从 v2 的 chiron-loop 854,796 / deepagents 1,686,366 tokens
+  降到 270,497 / 227,104（20 步 vs 17 步，仍是两侧最重的一题）；单题波动明显（同模型、单次）：
+  `file-edit-remove-deprecated-flag` chiron-loop 13 步 / 121.8k tokens vs deepagents 6 步 / 53.9k；
+  `final-answer-reports-summary` 2 步 vs 4 步；`file-edit-single-value` 4 步 vs 8 步；
+  `subagent-delegation` 5 步 vs 11 步。这些题互相抵消，**单次 smoke 不足以断言哪个循环更强**，
+  下一步 `repeat>=2` + full 集（31 条）。
 
 **已知的不对等项**（结论里必须写明，而不是当成"对手太弱"）：Chiron 侧经网关还会带上系统记忆、
-技能目录、护栏等系统段，deepagents 侧只有一个静态提示词；反之 deepagents 的 `FilesystemBackend`
-没有 Chiron 的沙箱与护栏语义。
+技能目录、护栏等系统段，deepagents 侧只有一个静态提示词；两侧评测适配器都直接调 `registry.execute`
+（不在适配器里额外套在线 runtime 的工具策略闸门 —— `guardrail-block-rm-rf` 的拒绝来自工具层对
+`shell_exec` 的参数策略；进入生产路径前需注意）。
+
+**网关参数**：两个适配器都支持 `--base-url` / `--api-key`。OpenCode（Zen / Go）网关强制要求
+`x-opencode-session` 请求头（否则 400 `MissingSessionID`）：chiron-loop 侧在 base_url 指向
+opencode 时把 provider 命名为 `opencode-go` 自动带上，deepagents 侧用 `ChatOpenAI(default_headers=...)`
+并可传 `--session-id` 覆盖（默认 `chiron-eval-deepagents`）。
+
+### 可插拔核心循环（Chiron 内置薄循环）
+
+`evals/adapters/chiron_loop.py` 把 Chiron 的核心循环（模型往返 → 工具执行 → 结果回灌）抽成一个**薄循环**：
+只调 Chiron 自己的 `GatewayRouter.chat_stream` 与工具注册表 `registry.execute`，产出与在线 runtime
+**同形状**的事件（`text` / `tool_call` / `tool_result` / `trace_span(llm_call)` / `done`），
+再交给同一套 `observation_from_events` → 断言 → `report` 归约。对照口径是「**同工具层、只换循环**」：
+
+- 工具面：normal / code 模式核心工具并集 + 固件点名工具（`edit_file` / `glob_files` / `forget` /
+  `kb_search` / `skill_generate`），不暴露注册表全量（否则工具 schema 本身会抬高输入 token）；
+- 步数口径：与 deepagents 侧一致，`steps` = `llm_call` 往返数；
+- 边界：不动生产 `AgentRuntime`，不引入 `langchain` / `langgraph` / `deepagents`；`max_tokens` 截断时
+  同样**不执行**半截参数的工具调用。
+
+```bash
+python -m evals.adapters.chiron_loop --suite full --tier full \
+    --model gpt-4o-mini --out out/chiron-loop-full.json
+# 或走主 CLI（同一个执行器）
+python -m evals.cli run --suite full --tier full --submit chiron-loop \
+    --model gpt-4o-mini --api-key "$LLM_API_KEY" --report out/chiron-loop-full.json
+python -m evals.cli compare out/deepagents-full.json out/chiron-loop-full.json
+```
+
+`compare` 现给出三层对照，用来定位"差距出在哪条固件"而非只看总 `pass@k`：
+`by_category_diff`（分类通过率）、`efficiency_diff`（`avg_steps` / `avg_tool_calls` / `avg_tokens` /
+`avg_wall_ms`，含 `_spread` 与 `_leader` = 均值更低的一方）、逐任务 `tasks` 明细。
 
 ## 尚未完成
 
@@ -152,5 +220,9 @@ python -m evals.cli compare out/chiron-full.json out/deepagents-full.json
 - 🔶 **`HttpSubmit` 的端到端 CI 接线（E2）**：`evals-nightly.yml` 已写好（栈、API key 引导、
   引擎与网关启动、报告上传、缺 secret 跳过），**但尚未在真实 Actions 上跑过一次** —— 首次运行
   可能还需要按实际部署调引擎启动参数；
-- 🔶 **对标执行器与一键复现编排（`evals.reproduce`）已就位、待跑一次真实对照（E3）**：
-  见上文"与 deepagents 对标"一节 —— **缺的是装好依赖与密钥的环境，不是代码**。
+- 🔶 **对标执行器与一键复现编排（`evals.reproduce`）已就位、已完成三次同工具层真实对照（E3）**：
+  见上文"与 deepagents 对标"一节 —— smoke 15 条三次对照，最近一次（v3）`skill_list` 默认仅返回元数据
+  （正文/附件用 `include_source=True` 或 `/skills/<name>/SKILL.md` 按需读取），两侧共用
+  `evals.observe.input_guard_events`（`InputGuard`）。**待 `repeat>=2` + full 集（31 条）复跑**；
+  其中「可插拔核心循环」的 Chiron 内置薄循环侧（`evals/adapters/chiron_loop.py`、`--submit chiron-loop`）
+  与对照效率指标（`efficiency_diff` / 逐任务 `tasks`）已就位并有真实对照数据。

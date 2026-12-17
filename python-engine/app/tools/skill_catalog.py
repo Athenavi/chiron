@@ -222,7 +222,9 @@ async def build_skill_catalog(
     if tool is None:
         return ""
     try:
-        result = await tool.handler()
+        # 正文只在选中技能注入（with_bodies）时取：模型侧调用 skill_list 默认仅返回元数据，
+        # 避免把全部 SKILL.md 正文（可达 13 万字符）塞进每一轮上下文。
+        result = await tool.handler(include_source=with_bodies)
     except Exception as e:  # noqa: BLE001 — 目录是增强信息，取不到就不注入
         logger.debug("skill catalog build failed: %s", e)
         return ""

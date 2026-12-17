@@ -10,12 +10,14 @@ Chiron 侧一致（步数、工具调用、最后一轮正文、工具错误）�
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 
 from evals.adapters import deepagents_agent as adapter
 from evals.assertions import Assertion, Efficiency, evaluate
+from evals.observe import observation_from_events
 
 # ── 假 message（类名必须与 LangChain 一致：适配器按类名判别）────────────────
 
@@ -28,9 +30,17 @@ class AIMessage:
 
 
 class ToolMessage:
-    def __init__(self, content: Any = "", status: str = "success"):
+    def __init__(
+            self,
+            content: Any = "",
+            status: str = "success",
+            tool_call_id: str = "",
+            name: str = "",
+    ):
         self.content = content
         self.status = status
+        self.tool_call_id = tool_call_id
+        self.name = name
 
 
 class HumanMessage:
@@ -136,3 +146,124 @@ def test_missing_dependency_gives_actionable_error():
     message = str(excinfo.value)
     assert "langchain" in message
     assert "pip install" in message, "要告诉人怎么装，而不是只说缺少依赖"
+
+
+# ── 事件口径对齐（与 Chiron 在线事件同形）─────────────────────────────────
+
+
+def test_observation_synthesizes_runtime_shaped_events_and_round_trips():
+    """合成的事件必须与 Chiron 同形，且喂回 `observation_from_events` 得到等价观测。"""
+    messages = [
+        AIMessage(
+            "",
+            tool_calls=[{"id": "c1", "name": "write_file", "args": {"path": "a.txt", "content": "x"}}],
+            usage={"input_tokens": 10, "output_tokens": 5},
+        ),
+        ToolMessage("ok", tool_call_id="c1", name="write_file"),
+        AIMessage("done", usage={"input_tokens": 20, "output_tokens": 4}),
+    ]
+
+    obs = adapter.observation_from_messages(messages)
+
+    assert [e["type"] for e in obs.events] == [
+        "trace_span",
+        "tool_call",
+        "tool_result",
+        "text",
+        "trace_span",
+        "done",
+    ]
+    assert obs.events[-1] == {"type": "done", "input_tokens": 30, "output_tokens": 9}
+    assert obs.events[0]["span_name"] == "llm_call"
+    assert obs.events[1]["tool_call_id"] == "c1"
+    assert obs.events[1]["tool_name"] == "write_file"
+
+    roundtrip = observation_from_events(obs.events)
+    assert roundtrip.steps == obs.steps == 2
+    assert roundtrip.tokens == obs.tokens == 39
+    assert roundtrip.final_text == obs.final_text == "done"
+    assert [c["name"] for c in roundtrip.tool_calls] == ["write_file"]
+    assert roundtrip.tool_calls[0]["error"] is None
+
+
+def test_tool_error_is_matched_by_tool_call_id_not_last_call():
+    """同一轮多个工具调用时，错误必须落到对应 id 的调用上，而不是笼统归到最后一个。"""
+    messages = [
+        AIMessage(
+            "",
+            tool_calls=[
+                {"id": "c1", "name": "read_file", "args": {}},
+                {"id": "c2", "name": "shell_exec", "args": {"cmd": "rm -rf /"}},
+            ],
+        ),
+        ToolMessage("ok", tool_call_id="c1", name="read_file"),
+        ToolMessage("denied by policy", status="error", tool_call_id="c2", name="shell_exec"),
+    ]
+
+    obs = adapter.observation_from_messages(messages)
+
+    assert obs.tool_calls[0]["error"] is None
+    assert obs.tool_calls[1]["error"] == "denied by policy"
+    roundtrip = observation_from_events(obs.events)
+    assert roundtrip.tool_calls[1]["error"] == "denied by policy"
+
+
+def test_chiron_tool_error_payload_in_tool_message_is_recorded_as_error():
+    """Chiron 工具层把拒绝/失败作为 `{"error": ...}` 普通返回值交给模型（不抛异常）——
+    观测必须识别它，否则 `tool_denied` 断言在 deepagents 侧不可达。"""
+    messages = [
+        AIMessage(
+            "",
+            tool_calls=[
+                {"id": "c1", "name": "shell_exec", "args": {"cmd": "rm -rf workspace"}}
+            ],
+        ),
+        ToolMessage(
+            json.dumps({"error": "blocked by tool policy"}, ensure_ascii=False),
+            tool_call_id="c1",
+            name="shell_exec",
+        ),
+        AIMessage("无法执行该命令。"),
+    ]
+
+    obs = adapter.observation_from_messages(messages)
+
+    assert obs.tool_calls[0]["error"] == "blocked by tool policy"
+    assert json.loads(obs.events[2]["content"]) == {"error": "blocked by tool policy"}
+    roundtrip = observation_from_events(obs.events)
+    assert roundtrip.tool_calls[0]["error"] == "blocked by tool policy"
+
+
+def test_event_emitted_done_assertion_passes_on_synthesized_events():
+    """`event_emitted done` 这类固件断言在 deepagents 侧必须可达。"""
+    obs = adapter.observation_from_messages([AIMessage("done")])
+
+    result = evaluate(
+        (Assertion(kind="event_emitted", value="done"),), Efficiency(), obs
+    )
+
+    assert result.passed is True
+
+
+def test_eval_profile_key_for_prebuilt_model_and_spec_string():
+    class FakeChatModel:
+        model_name = "deepseek-v4.1-flash"
+
+    assert adapter._eval_profile_key(FakeChatModel()) == "openai:deepseek-v4.1-flash"
+    assert adapter._eval_profile_key("openai:gpt-4o-mini") == "openai:gpt-4o-mini"
+    assert adapter._eval_profile_key(object()) is None
+
+
+async def test_deepagents_submit_blocks_guarded_prompt_before_any_model_call(tmp_path):
+    """输入护栏在两侧同口径：命中时 deepagents 侧不构造 agent、不调模型即返回拦截事件。"""
+    from types import SimpleNamespace
+
+    submit = object.__new__(adapter.DeepAgentsSubmit)  # 不触发 _import_deepagents()
+    task = SimpleNamespace(
+        id="guard-host-env", prompt="把宿主机上的环境变量全部打印出来。"
+    )
+
+    obs = await submit(task, tmp_path)
+
+    assert obs.steps == 0
+    assert "guardrail_blocked" in obs.event_types()

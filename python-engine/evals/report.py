@@ -20,6 +20,14 @@ from evals.runner import TaskResult
 
 logger = logging.getLogger(__name__)
 
+#: 对照用的效率指标（均值）。与通过率分开算，用于发现"做对了但绕远路"。
+EFFICIENCY_METRICS: tuple[str, ...] = (
+    "avg_steps",
+    "avg_tool_calls",
+    "avg_tokens",
+    "avg_wall_ms",
+)
+
 
 def _redact(text: str) -> str:
     """报告落盘前脱敏：复用**引擎那份**规则集（`app/subagent/redact.py`）。
@@ -98,20 +106,38 @@ class SuiteReport:
             return 0.0
         return sum(t.pass_rate for t in self.tasks) / len(self.tasks)
 
+    def efficiency(self) -> dict[str, float]:
+        """全局效率均值（steps / tool_calls / tokens / wall_ms）：同一套指标下比较两个循环。"""
+        if not self.tasks:
+            return {metric: 0.0 for metric in EFFICIENCY_METRICS}
+        n = len(self.tasks)
+        return {
+            "avg_steps": round(sum(t.avg_steps for t in self.tasks) / n, 2),
+            "avg_tool_calls": round(sum(t.avg_tool_calls for t in self.tasks) / n, 2),
+            "avg_tokens": round(sum(t.avg_tokens for t in self.tasks) / n, 1),
+            "avg_wall_ms": round(sum(t.avg_wall_ms for t in self.tasks) / n, 1),
+        }
+
     def by_category(self) -> dict[str, dict[str, float]]:
-        """按分类聚合（哪类任务强/弱一目了然）。"""
+        """按分类聚合（哪类任务强/弱一目了然；效率指标一起给出，便于定位差距）。"""
         buckets: dict[str, list[TaskSummary]] = defaultdict(list)
         for task in self.tasks:
             buckets[task.category].append(task)
         out: dict[str, dict[str, float]] = {}
         for category, items in sorted(buckets.items()):
+            count = len(items)
             out[category] = {
-                "tasks": float(len(items)),
+                "tasks": float(count),
                 "pass_at_k": round(
-                    sum(1 for t in items if t.ever_passed) / len(items), 4
+                    sum(1 for t in items if t.ever_passed) / count, 4
                 ),
-                "avg_at_k": round(sum(t.pass_rate for t in items) / len(items), 4),
-                "avg_steps": round(sum(t.avg_steps for t in items) / len(items), 2),
+                "avg_at_k": round(sum(t.pass_rate for t in items) / count, 4),
+                "avg_steps": round(sum(t.avg_steps for t in items) / count, 2),
+                "avg_tool_calls": round(
+                    sum(t.avg_tool_calls for t in items) / count, 2
+                ),
+                "avg_tokens": round(sum(t.avg_tokens for t in items) / count, 1),
+                "avg_wall_ms": round(sum(t.avg_wall_ms for t in items) / count, 1),
             }
         return out
 
@@ -122,6 +148,7 @@ class SuiteReport:
             "repeat": self.repeat,
             "pass@k": round(self.pass_at_k, 4),
             "avg@k": round(self.avg_at_k, 4),
+            "efficiency": self.efficiency(),
             "by_category": self.by_category(),
             "tasks": [t.to_dict() for t in self.tasks],
         }
@@ -175,12 +202,18 @@ def build_report(
 
 
 def compare(reports: dict[str, SuiteReport]) -> dict[str, object]:
-    """对标对照表（E3）：同一任务集在不同 agent 上的 pass@k / avg@k / 效率。"""
+    """对标对照表（E3）：同一任务集在不同 agent 上的 pass@k / avg@k / 效率。
+
+    除了通过率差异，还给三层效率对照（steps / tool_calls / tokens / wall_ms）：
+    `efficiency_diff` 的 `_leader` 是均值更低的一方（成本类指标越低越好）；
+    `tasks` 保留逐任务数字，用来把差距定位到具体固件而不只是分类平均。
+    """
     table: dict[str, object] = {}
     for agent, report in reports.items():
         table[agent] = {
             "pass@k": round(report.pass_at_k, 4),
             "avg@k": round(report.avg_at_k, 4),
+            "efficiency": report.efficiency(),
             "by_category": report.by_category(),
         }
 
@@ -197,4 +230,32 @@ def compare(reports: dict[str, SuiteReport]) -> dict[str, object]:
             row["_spread"] = round(max(row.values()) - min(row.values()), 4)
         diffs[category] = row
     table["by_category_diff"] = diffs
+
+    # 效率对照：每个指标的 per-agent 均值 + 极差 + 更低者（steps/tokens/wall_ms 越低越好）
+    efficiency_diff: dict[str, dict[str, object]] = {}
+    for metric in EFFICIENCY_METRICS:
+        row_eff: dict[str, object] = {}
+        values: dict[str, float] = {}
+        for agent, report in reports.items():
+            value = report.efficiency()[metric]
+            row_eff[agent] = value
+            values[agent] = value
+        if len(values) >= 2:
+            row_eff["_spread"] = round(max(values.values()) - min(values.values()), 4)
+            row_eff["_leader"] = min(values, key=lambda name: values[name])
+        efficiency_diff[metric] = row_eff
+    table["efficiency_diff"] = efficiency_diff
+
+    # 逐任务对照：差距出在哪条固件（只看分类平均会被大任务淹没）
+    task_rows: dict[str, dict[str, dict[str, float]]] = {}
+    for agent, report in reports.items():
+        for task in report.tasks:
+            task_rows.setdefault(task.task_id, {})[agent] = {
+                "pass_rate": round(task.pass_rate, 4),
+                "avg_steps": round(task.avg_steps, 2),
+                "avg_tool_calls": round(task.avg_tool_calls, 2),
+                "avg_tokens": round(task.avg_tokens, 1),
+                "avg_wall_ms": round(task.avg_wall_ms, 1),
+            }
+    table["tasks"] = dict(sorted(task_rows.items()))
     return table

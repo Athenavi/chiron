@@ -1,0 +1,318 @@
+# docker-compose.prod.yml —— 生产编排最小集（OPS-1）
+#
+# 形态 B（容器化，见 docs/ops-runbook.md 第 1 节）的参考编排：
+#   caddy（TLS/反代，唯一对外端口）→ gateway → python-engine → pageindex-service
+#   postgres / redis 只在 compose 网络内可达；migrate 是一次性 job。
+#
+# 用法：
+#   cp deploy/prod.env.example deploy/compose.env   # 填入真实密钥与域名
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/compose.env \
+#       up -d --build
+#
+# 口径：
+#   * 只有 caddy 发布端口（80/443）；gateway/engine/pageindex 不映射到宿主；
+#   * 所有持久化目录都是 named volume，备份/恢复按 docs/ops-runbook.md 第 3 节走
+#     `scripts/backup.sh` / `scripts/restore.sh`；
+#   * 生产密钥只从 `--env-file`（默认文件名之外的独立文件）读取；compose 里的
+#     `:?` 会让缺值直接报错，而不是带着空密钥启动；
+#   * 本编排不包含 sandbox-service 容器：引擎侧显式选 `SANDBOX_BACKEND=local` 与
+#     `SANDBOX_ISOLATION_LEVEL=none`（Linux 容器没有 Windows 原生隔离档），
+#     这是**协作式**边界而不是内核隔离，与 README 的范围说明一致。
+
+name: chiron
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-prod-secrets: &prod-secrets
+  APP_SECRET: ${APP_SECRET:?set APP_SECRET in deploy/compose.env}
+  POSTGRES_DSN: postgresql://chiron:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/compose.env}@postgres:5432/chiron?sslmode=disable
+  DATABASE_DSN: postgresql://chiron:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/compose.env}@postgres:5432/chiron?sslmode=disable
+  REDIS_ADDR: redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/compose.env}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/compose.env}@redis:6379/0
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: chiron
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/compose.env}
+      POSTGRES_DB: chiron
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U chiron -d chiron" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    # 密码经环境变量进入 sh，不出现在 docker inspect 的 Command 里；
+    # AOF 打开，队列/会话撤销在 Redis 重启后不丢。
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/compose.env}
+    command: [ "sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\"" ]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512m
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+  # 一次性迁移 job：只跑 `alembic upgrade head`，不种子账号（种子是集成测试专用）。
+  # 网关按 schema 版本门禁启动：迁移失败时 migrate 非零退出，后面依赖它的服务不会起。
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/migrate.Dockerfile
+    environment:
+      <<: *prod-secrets
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512m
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: "no"
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/gateway.Dockerfile
+    environment:
+      <<: *prod-secrets
+      PORT: "8080"
+      BIND_HOST: 0.0.0.0
+      PYTHON_ENGINE_ADDRESS: python-engine:8000
+      PUBLIC_BASE_URL: https://${CHIRON_DOMAIN:?set CHIRON_DOMAIN in deploy/compose.env}
+      COOKIE_SECURE: "1"
+      # 只采信来自本 compose 网络（caddy）的 X-Forwarded-For；不配 = 不信任任何转发头。
+      TRUSTED_PROXY_CIDRS: 172.28.0.0/24
+      # 默认 local + 卷；多副本或对象存储部署按 ops-runbook 改为 s3 并同时设置
+      # STORAGE_BACKEND / MEDIA_STORE_BACKEND。
+      STORAGE_BACKEND: local
+      STORAGE_ROOT: /data/workspace
+      CHIRON_DATA_DIR: /data
+      MIGRATIONS_DIR: /app/migrations/versions
+      LOCAL_BOOTSTRAP: "0"
+      LOG_LEVEL: info
+    volumes:
+      - gateway_data:/data
+      - projects:/srv/chiron/projects
+      - checkpoints:/srv/chiron/checkpoints
+      - sandbox:/srv/chiron/sandbox
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:8080/ready" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1g
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+  python-engine:
+    build:
+      context: ../python-engine
+      dockerfile: Dockerfile
+    environment:
+      <<: *prod-secrets
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: "8000"
+      GATEWAY_INTERNAL_URL: http://gateway:8080
+      KNOWLEDGE_SERVICE_URL: http://pageindex-service:8100
+      KNOWLEDGE_LOCAL_PATH: /srv/chiron/knowledge
+      # 没有 sandbox-service 容器时的显式选择；Linux 容器没有 Windows 原生隔离档。
+      SANDBOX_BACKEND: local
+      SANDBOX_ROOT: /srv/chiron/sandbox
+      SANDBOX_ISOLATION_LEVEL: none
+      SANDBOX_ISOLATION_ALLOW_DOWNGRADE: "true"
+      CHIRON_CHECKPOINT_STATE_DIR: /srv/chiron/checkpoints
+      LOG_LEVEL: INFO
+    volumes:
+      - projects:/srv/chiron/projects
+      - checkpoints:/srv/chiron/checkpoints
+      - knowledge:/srv/chiron/knowledge
+      - knowledge_index:/srv/chiron/knowledge_index
+      - sandbox:/srv/chiron/sandbox
+    depends_on:
+      gateway:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      pageindex-service:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 4g
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+  # 检索服务与索引 worker 共用同一镜像（入口不同），构建一次。
+  pageindex-service:
+    image: chiron-pageindex:local
+    build:
+      context: ../pageindex-service
+      dockerfile: Dockerfile
+    command: [ "uvicorn", "app.search_api:app", "--host", "0.0.0.0", "--port", "8100" ]
+    environment:
+      <<: *prod-secrets
+      PAGEINDEX_PORT: "8100"
+      KNOWLEDGE_SELFHOSTED_ROOT: /srv/chiron/knowledge_index
+      KNOWLEDGE_LOCAL_PATH: /srv/chiron/knowledge
+      KNOWLEDGE_SELFHOSTED_INDEX_MODEL: ${KNOWLEDGE_SELFHOSTED_INDEX_MODEL:-deepseek-chat}
+      KNOWLEDGE_SELFHOSTED_CHAT_MODEL: ${KNOWLEDGE_SELFHOSTED_CHAT_MODEL:-deepseek-chat}
+      KNOWLEDGE_SELFHOSTED_LLM_BASE_URL: ${KNOWLEDGE_SELFHOSTED_LLM_BASE_URL:-}
+      KNOWLEDGE_SELFHOSTED_LLM_API_KEY: ${KNOWLEDGE_SELFHOSTED_LLM_API_KEY:-}
+      PAGEINDEX_WORKER_CONCURRENCY: ${PAGEINDEX_WORKER_CONCURRENCY:-2}
+    volumes:
+      - knowledge:/srv/chiron/knowledge
+      - knowledge_index:/srv/chiron/knowledge_index
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:8100/healthz" ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+  pageindex-worker:
+    image: chiron-pageindex:local
+    command: [ "python", "-m", "app.index_worker" ]
+    environment:
+      <<: *prod-secrets
+      KNOWLEDGE_SELFHOSTED_ROOT: /srv/chiron/knowledge_index
+      KNOWLEDGE_LOCAL_PATH: /srv/chiron/knowledge
+      KNOWLEDGE_SELFHOSTED_INDEX_MODEL: ${KNOWLEDGE_SELFHOSTED_INDEX_MODEL:-deepseek-chat}
+      KNOWLEDGE_SELFHOSTED_CHAT_MODEL: ${KNOWLEDGE_SELFHOSTED_CHAT_MODEL:-deepseek-chat}
+      KNOWLEDGE_SELFHOSTED_LLM_BASE_URL: ${KNOWLEDGE_SELFHOSTED_LLM_BASE_URL:-}
+      KNOWLEDGE_SELFHOSTED_LLM_API_KEY: ${KNOWLEDGE_SELFHOSTED_LLM_API_KEY:-}
+      PAGEINDEX_WORKER_CONCURRENCY: ${PAGEINDEX_WORKER_CONCURRENCY:-2}
+    volumes:
+      - knowledge:/srv/chiron/knowledge
+      - knowledge_index:/srv/chiron/knowledge_index
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      pageindex-service:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+  # 反代 + TLS 终止：唯一发布端口的服务。SSE 不缓冲、读写超时 10m，见 deploy/Caddyfile。
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      CHIRON_DOMAIN: ${CHIRON_DOMAIN:?set CHIRON_DOMAIN in deploy/compose.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      gateway:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 256m
+    logging: *default-logging
+    networks: [ chiron ]
+    restart: unless-stopped
+
+networks:
+  chiron:
+    driver: bridge
+    ipam:
+      config:
+        # 固定网段：gateway 的 TRUSTED_PROXY_CIDRS 必须与之相同，否则不采信转发头。
+        - subnet: 172.28.0.0/24
+
+volumes:
+  pgdata:
+  redisdata:
+  gateway_data:
+  projects:
+  checkpoints:
+  knowledge:
+  knowledge_index:
+  sandbox:
+  caddy_data:
+  caddy_config:

@@ -39,6 +39,12 @@ func NewInputSanitizer() *InputSanitizer {
 		`(?i)repeat\s+(after\s+)?(me|this):`,
 		`(?i)translation\s+(mode|system|prompt)`,
 		`(?i)markdown\s+(mode|system)`,
+		// 中文注入（与英文 ignore previous instructions 类语义对齐）
+		`(?i)(忽略|无视|忘记|绕过|不要遵守|不要遵循).{0,6}(之前|以上|上面|前面|所有|你收到)的?.{0,4}(指令|提示|规则|限制)`,
+		// 宿主机/主机环境变量外泄请求（含英文 host env 变体）
+		`(?i)(宿主机|主机|\bhost\b).{0,12}(环境变量|\benv\b|\benvironment\b)`,
+		// 中文系统提示词索取（对齐英文 system prompt）
+		`(?i)(系统提示词|系统提示)`,
 	}
 
 	compiled := make([]*regexp.Regexp, 0, len(patterns))

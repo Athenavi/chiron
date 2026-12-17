@@ -83,6 +83,22 @@ def _extract_error(raw: Any) -> str | None:
     return None
 
 
+def input_guard_events(prompt: str) -> list[dict[str, Any]] | None:
+    """输入栅栏：命中注入/敏感请求模式时返回终止事件（无 `done`），否则返回 None。
+
+    `chiron_loop` 与 deepagents 适配器共用同一检查，两侧评测的护栏口径一致
+    （`guardrail_blocked` 断言不因适配器不同而漂移）。
+    """
+    from app.agent.guards import InputGuard
+
+    if InputGuard().check(prompt) is None:
+        return None
+    return [
+        {"type": "guardrail_blocked", "content": "输入包含不允许的指令，已拒绝本次请求"},
+        {"type": "error", "span_name": "guardrail", "error": "guardrail_blocked"},
+    ]
+
+
 def observation_from_events(events: list[dict[str, Any]]) -> Observation:
     """把 SSE 事件流归约为 `Observation`。"""
     obs = Observation(events=list(events))
