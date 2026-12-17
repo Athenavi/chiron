@@ -76,6 +76,7 @@ FAIRNESS_KEYS: tuple[str, ...] = (
     "tool_count",
     "system_prompt",
     "input_guard",
+    "x_opencode_session",
 )
 
 _METRIC_DIGITS: dict[str, int] = {
@@ -182,6 +183,9 @@ class TaskSummary:
     interrupted: int = 0
     errors: int = 0
     stop_reasons: dict[str, int] = field(default_factory=dict)
+    #: 工具错误聚合样本（跨尝试合并计数）与 LLM 请求属性（客户端 / 模型 / 会话头等）。
+    tool_error_samples: list[dict[str, Any]] = field(default_factory=list)
+    llm_request_meta: dict[str, Any] = field(default_factory=dict)
 
     @property
     def pass_rate(self) -> float:
@@ -226,6 +230,8 @@ class TaskSummary:
             "interrupted": self.interrupted,
             "errors": self.errors,
             "stop_reasons": dict(sorted(self.stop_reasons.items())),
+            "tool_error_samples": [dict(s) for s in self.tool_error_samples],
+            "llm_request_meta": dict(self.llm_request_meta),
             "failures": self.failures,
         }
 
@@ -322,6 +328,43 @@ class SuiteReport:
         }
 
 
+def _merge_tool_error_samples(
+        observations: list[Any], limit: int = 10
+) -> list[dict[str, Any]]:
+    """把多次尝试的工具错误按 (工具名, 错误摘要) 合并计数，只保留前 `limit` 项。
+
+    优先使用观测里已聚合的 `tool_error_samples`；旧观测/手写测试缺该字段时，
+    回落到逐次 `tool_samples` 现算，保证报告字段向后兼容。
+    """
+    counts: Counter[tuple[str, str]] = Counter()
+    for obs in observations:
+        samples = list(getattr(obs, "tool_error_samples", None) or [])
+        if not samples:
+            for sample in getattr(obs, "tool_samples", None) or []:
+                error = str(sample.get("error") or "").strip()
+                if error:
+                    samples.append(
+                        {
+                            "name": str(sample.get("name") or ""),
+                            "error": error[:200],
+                            "count": 1,
+                        }
+                    )
+        for sample in samples:
+            if not isinstance(sample, dict):
+                continue
+            error = str(sample.get("error") or "").strip()
+            count = int(sample.get("count") or 0)
+            if not error or count <= 0:
+                continue
+            counts[(str(sample.get("name") or ""), error[:200])] += count
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))
+    return [
+        {"name": name, "error": error, "count": count}
+        for (name, error), count in ordered[:limit]
+    ]
+
+
 def summarize(task_id: str, category: str, results: list[TaskResult]) -> TaskSummary:
     """把同一任务的多次尝试汇总为 `TaskSummary`。"""
     count = len(results)
@@ -353,6 +396,13 @@ def summarize(task_id: str, category: str, results: list[TaskResult]) -> TaskSum
     for o in observations:
         if o.stop_reason:
             stop_reasons[str(o.stop_reason)] += 1
+
+    llm_request_meta: dict[str, Any] = {}
+    for o in observations:
+        meta = getattr(o, "llm_request_meta", None)
+        if isinstance(meta, dict) and meta:
+            llm_request_meta = dict(meta)
+            break
 
     return TaskSummary(
         task_id=task_id,
@@ -390,6 +440,8 @@ def summarize(task_id: str, category: str, results: list[TaskResult]) -> TaskSum
         interrupted=_sum_int(lambda o: 1 if o.interrupted else 0),
         errors=sum(1 for r in results if r.error),
         stop_reasons=dict(stop_reasons),
+        tool_error_samples=_merge_tool_error_samples(observations),
+        llm_request_meta=llm_request_meta,
     )
 
 
@@ -532,7 +584,7 @@ def compare(reports: dict[str, SuiteReport]) -> dict[str, object]:
     }
 
     # 逐任务对照：差距出在哪条固件（只看分类平均会被大任务淹没）
-    task_rows: dict[str, dict[str, dict[str, float]]] = {}
+    task_rows: dict[str, dict[str, dict[str, Any]]] = {}
     for agent, report in reports.items():
         for task in report.tasks:
             task_rows.setdefault(task.task_id, {})[agent] = {
@@ -563,6 +615,8 @@ def compare(reports: dict[str, SuiteReport]) -> dict[str, object]:
                 "interrupted": float(task.interrupted),
                 "errors": float(task.errors),
                 "stop_reasons": dict(task.stop_reasons),
+                "tool_error_samples": [dict(s) for s in task.tool_error_samples],
+                "llm_request_meta": dict(task.llm_request_meta),
             }  # type: ignore[dict-item]
     table["tasks"] = dict(sorted(task_rows.items()))
     return table

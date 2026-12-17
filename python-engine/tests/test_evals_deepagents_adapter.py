@@ -434,3 +434,47 @@ def test_build_agent_for_eval_aligns_fairness_config(monkeypatch):
 
 def test_build_tool_gateway_is_optional_without_api_key():
     assert adapter._build_tool_gateway(api_key="", base_url="") is None
+
+
+def test_effective_session_id_is_shared_and_defaults_only_for_opencode():
+    assert adapter.effective_session_id("https://opencode.ai/zen/go/v1", "") == "chiron-eval"
+    assert adapter.effective_session_id("https://opencode.ai/zen/go/v1", "sess-1") == "sess-1"
+    assert adapter.effective_session_id("https://api.openai.com/v1", "sess-1") == ""
+    assert adapter.effective_session_id("", "sess-1") == ""
+
+
+def test_resolve_model_sets_shared_opencode_session_header(monkeypatch):
+    import sys
+    import types
+
+    captured: dict[str, Any] = {}
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", types.SimpleNamespace(ChatOpenAI=FakeChatOpenAI)
+    )
+
+    adapter._resolve_model(
+        "deepseek-v4.1-flash",
+        base_url="https://opencode.ai/zen/go/v1",
+        api_key="k",
+        session_id="",
+        temperature=0.7,
+    )
+
+    assert captured["kwargs"]["default_headers"] == {"x-opencode-session": "chiron-eval"}
+    assert captured["kwargs"]["streaming"] is True
+    assert captured["kwargs"]["stream_usage"] is True
+
+    adapter._resolve_model(
+        "deepseek-v4.1-flash",
+        base_url="https://opencode.ai/zen/go/v1",
+        api_key="k",
+        session_id="sess-1",
+        temperature=0.7,
+    )
+
+    assert captured["kwargs"]["default_headers"] == {"x-opencode-session": "sess-1"}

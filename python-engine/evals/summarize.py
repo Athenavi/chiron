@@ -213,6 +213,36 @@ def _render_categories(table: dict[str, Any], agents: list[str], lines: list[str
     lines.append("")
 
 
+def _render_request_meta(
+        reports: dict[str, SuiteReport], agents: list[str], lines: list[str]
+) -> None:
+    """展示各侧首个非空的 LLM 请求属性（client/model/streaming/stream_usage/session）。"""
+    metas: dict[str, dict[str, Any]] = {}
+    for agent in agents:
+        report = reports.get(agent)
+        if report is None:
+            continue
+        for task in report.tasks:
+            meta = task.llm_request_meta
+            if isinstance(meta, dict) and meta:
+                metas[agent] = dict(meta)
+                break
+    if not metas:
+        return
+    keys = sorted({key for meta in metas.values() for key in meta})
+    lines.append("## LLM 请求属性")
+    lines.append("")
+    lines.append("| 属性 | " + " | ".join(agents) + " |")
+    lines.append("|---" * (len(agents) + 1) + "|")
+    for key in keys:
+        cells = []
+        for agent in agents:
+            value = (metas.get(agent) or {}).get(key)
+            cells.append(str(value) if value is not None else "—")
+        lines.append(f"| `{key}` | " + " | ".join(cells) + " |")
+    lines.append("")
+
+
 def _render_failures(
         table: dict[str, Any],
         reports: dict[str, SuiteReport],
@@ -220,12 +250,21 @@ def _render_failures(
         lines: list[str],
 ) -> None:
     failures_by_task: dict[str, dict[str, list[str]]] = {}
+    tool_errors_by_task: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    all_errors_by_agent: dict[str, dict[tuple[str, str], int]] = {}
     categories: dict[str, str] = {}
     for agent, report in reports.items():
         for task in report.tasks:
             categories[task.task_id] = task.category
             if task.failures:
                 failures_by_task.setdefault(task.task_id, {})[agent] = list(task.failures)
+            samples = [s for s in (task.tool_error_samples or []) if isinstance(s, dict)]
+            if samples:
+                tool_errors_by_task.setdefault(task.task_id, {})[agent] = samples
+                bucket = all_errors_by_agent.setdefault(agent, {})
+                for sample in samples:
+                    key = (str(sample.get("name") or ""), str(sample.get("error") or ""))
+                    bucket[key] = bucket.get(key, 0) + int(sample.get("count") or 0)
 
     task_rows = table.get("tasks") or {}
     failed_ids = sorted(
@@ -237,37 +276,56 @@ def _render_failures(
     lines.append("")
     if not failed_ids:
         lines.append("两侧均无失败任务。")
-        lines.append("")
-        return
-
-    lines.append("| 任务 | 分类 | " + " | ".join(agents) + " | 归因 |")
-    lines.append("|---" * (len(agents) + 3) + "|")
-    for task_id in failed_ids:
-        row = task_rows.get(task_id) or {}
-        cells = []
-        for agent in agents:
-            m = row.get(agent) or {}
-            cells.append(
-                f"pass={_pct(m.get('pass_rate'))} steps={_num(m.get('avg_steps'))} "
-                f"tokens={_num(m.get('avg_tokens'), 0)}"
+    else:
+        lines.append("| 任务 | 分类 | " + " | ".join(agents) + " | 归因 |")
+        lines.append("|---" * (len(agents) + 3) + "|")
+        for task_id in failed_ids:
+            row = task_rows.get(task_id) or {}
+            cells = []
+            for agent in agents:
+                m = row.get(agent) or {}
+                cells.append(
+                    f"pass={_pct(m.get('pass_rate'))} steps={_num(m.get('avg_steps'))} "
+                    f"tokens={_num(m.get('avg_tokens'), 0)}"
+                )
+            failures_for_task = {
+                agent: failures_by_task.get(task_id, {}).get(agent, []) for agent in agents
+            }
+            metrics_for_task = {
+                agent: row.get(agent) or {} for agent in agents
+            }
+            reason = classify_failure(failures_for_task, metrics_for_task)
+            detail = " ; ".join(
+                f"{agent}: {fs[0]}" for agent, fs in failures_for_task.items() if fs
             )
-        failures_for_task = {
-            agent: failures_by_task.get(task_id, {}).get(agent, []) for agent in agents
-        }
-        metrics_for_task = {
-            agent: row.get(agent) or {} for agent in agents
-        }
-        reason = classify_failure(failures_for_task, metrics_for_task)
-        detail = " ; ".join(
-            f"{agent}: {fs[0]}" for agent, fs in failures_for_task.items() if fs
-        )
-        detail = detail.replace("|", "\\|").replace("\n", " ")
-        lines.append(
-            f"| `{task_id}` | `{categories.get(task_id, '')}` | "
-            + " | ".join(cells)
-            + f" | **{reason}**<br>{detail} |"
-        )
-    lines.append("")
+            tool_detail = " ; ".join(
+                f"{agent}: {sample.get('name')}×{sample.get('count')} "
+                f"({str(sample.get('error', ''))[:80]})"
+                for agent in agents
+                for sample in tool_errors_by_task.get(task_id, {}).get(agent, [])[:2]
+            )
+            if tool_detail:
+                detail = (detail + " ; 工具错误: " + tool_detail) if detail else tool_detail
+            detail = detail.replace("|", "\\|").replace("\n", " ")
+            lines.append(
+                f"| `{task_id}` | `{categories.get(task_id, '')}` | "
+                + " | ".join(cells)
+                + f" | **{reason}**<br>{detail} |"
+            )
+        lines.append("")
+
+    if any(all_errors_by_agent.values()):
+        lines.append("### 工具错误样本（Top）")
+        lines.append("")
+        lines.append("| 侧 | 工具 | 错误摘要 | 次数 |")
+        lines.append("|---|---|---|---|")
+        for agent in agents:
+            bucket = all_errors_by_agent.get(agent) or {}
+            top = sorted(bucket.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))[:5]
+            for (name, error), count in top:
+                err = error.replace("|", "\\|").replace("\n", " ")
+                lines.append(f"| `{agent}` | `{name}` | {err[:120]} | {count} |")
+        lines.append("")
 
 
 def _render_tasks(
@@ -333,6 +391,7 @@ def render_summary(
         "",
     ]
     _render_fairness(table, agents, lines)
+    _render_request_meta(reports, agents, lines)
     _render_overview(table, agents, lines)
     _render_categories(table, agents, lines)
     _render_failures(table, reports, agents, lines)

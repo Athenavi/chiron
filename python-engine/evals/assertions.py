@@ -63,6 +63,10 @@ class Observation:
     llm_samples: list[dict] = field(default_factory=list)
     #: 逐次工具执行样本（`name`/`duration_ms`/`error`/`arg_error`）。
     tool_samples: list[dict] = field(default_factory=list)
+    #: 工具错误聚合（`name`/`error`/`count`，按次数降序取前若干项）；用于定位错误循环。
+    tool_error_samples: list[dict] = field(default_factory=list)
+    #: 本次运行的 LLM 请求属性（client / model / x_opencode_session / stream_usage 等）。
+    llm_request_meta: dict = field(default_factory=dict)
 
     def event_types(self) -> list[str]:
         return [str(e.get("type", "")) for e in self.events]

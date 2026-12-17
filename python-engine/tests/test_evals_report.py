@@ -302,3 +302,136 @@ def test_compare_flags_task_set_mismatch():
     assert fairness["task_set_aligned"] is False
     assert fairness["task_set_diff"]["chiron-loop"] == []
     assert fairness["task_set_diff"]["deepagents"] == ["t2"]
+
+
+def test_summarize_aggregates_tool_error_samples_and_llm_request_meta():
+    ok = Evaluation(passed=True, success_checks=[], efficiency_notes=[])
+    obs1 = Observation(
+        tool_samples=[
+            {"name": "read_file", "duration_ms": 1, "error": "ENOENT a", "arg_error": False},
+            {"name": "read_file", "duration_ms": 1, "error": "ENOENT a", "arg_error": False},
+            {"name": "write_file", "duration_ms": 1, "error": "", "arg_error": False},
+        ],
+        llm_request_meta={
+            "client": "chiron.GatewayRouter",
+            "x_opencode_session": "s1",
+            "stream_usage": True,
+        },
+    )
+    obs2 = Observation(
+        tool_samples=[
+            {"name": "write_file", "duration_ms": 1, "error": "ENOENT a", "arg_error": False},
+        ]
+    )
+    r1 = TaskResult(
+        task_id="t1", category="file_edit", passed=True, evaluation=ok, observation=obs1, attempt=1
+    )
+    r2 = TaskResult(
+        task_id="t1", category="file_edit", passed=True, evaluation=ok, observation=obs2, attempt=2
+    )
+
+    summary = summarize("t1", "file_edit", [r1, r2])
+
+    assert summary.tool_error_samples == [
+        {"name": "read_file", "error": "ENOENT a", "count": 2},
+        {"name": "write_file", "error": "ENOENT a", "count": 1},
+    ]
+    assert summary.llm_request_meta["x_opencode_session"] == "s1"
+    payload = summary.to_dict()
+    assert payload["tool_error_samples"][0]["count"] == 2
+    assert payload["llm_request_meta"]["client"] == "chiron.GatewayRouter"
+
+
+def test_observation_from_events_aggregates_tool_errors_and_reads_request_meta():
+    from evals.observe import observation_from_events
+
+    events = [
+        {"type": "tool_call", "tool_call_id": "c1", "tool_name": "read_file", "tool_arguments": "{}"},
+        {
+            "type": "tool_result",
+            "tool_call_id": "c1",
+            "tool_name": "read_file",
+            "content": json.dumps({"error": "ENOENT x"}),
+            "duration_ms": 3,
+        },
+        {"type": "tool_call", "tool_call_id": "c2", "tool_name": "read_file", "tool_arguments": "{}"},
+        {
+            "type": "tool_result",
+            "tool_call_id": "c2",
+            "tool_name": "read_file",
+            "content": json.dumps({"error": "ENOENT x"}),
+            "duration_ms": 3,
+        },
+        {
+            "type": "done",
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "stop_reason": "stop",
+            "llm_request_meta": {
+                "client": "chiron.GatewayRouter",
+                "model": "m",
+                "x_opencode_session": "s1",
+                "stream_usage": True,
+            },
+        },
+    ]
+
+    obs = observation_from_events(events)
+
+    assert obs.tool_errors == 2
+    assert obs.tool_error_samples == [{"name": "read_file", "error": "ENOENT x", "count": 2}]
+    assert obs.llm_request_meta["x_opencode_session"] == "s1"
+
+
+def test_report_round_trip_preserves_tool_error_samples_and_request_meta():
+    from evals import cli
+
+    report = SuiteReport(
+        "full",
+        "chiron-loop",
+        [
+            TaskSummary(
+                "t1",
+                "file_edit",
+                1,
+                1,
+                1.0,
+                1.0,
+                10.0,
+                100.0,
+                tool_error_samples=[{"name": "read_file", "error": "ENOENT", "count": 2}],
+                llm_request_meta={"x_opencode_session": "s1", "stream_usage": True},
+            )
+        ],
+        1,
+    )
+
+    restored = cli._report_from_dict(json.loads(json.dumps(report.to_dict())))
+
+    assert restored.tasks[0].tool_error_samples == [
+        {"name": "read_file", "error": "ENOENT", "count": 2}
+    ]
+    assert restored.tasks[0].llm_request_meta == {"x_opencode_session": "s1", "stream_usage": True}
+
+
+def test_compare_flags_opencode_session_mismatch():
+    cfg = {
+        "model": "m",
+        "temperature": 0.7,
+        "max_turns": 20,
+        "timeout_s": 600.0,
+        "tool_count": 49,
+        "system_prompt": "shared",
+        "input_guard": "shared",
+        "x_opencode_session": "sess-1",
+    }
+    task = TaskSummary("t1", "file_edit", 1, 1, 1.0, 1.0, 10.0, 100.0)
+    chiron = SuiteReport("full", "chiron-loop", [task], 1, config=dict(cfg))
+    deep = SuiteReport(
+        "full", "deepagents", [task], 1, config={**cfg, "x_opencode_session": "sess-2"}
+    )
+
+    fairness = compare({"chiron-loop": chiron, "deepagents": deep})["fairness"]
+
+    assert fairness["aligned"] is False
+    assert fairness["diff_keys"] == ["x_opencode_session"]

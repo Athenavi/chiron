@@ -74,6 +74,8 @@ class TaskResult:
             "empty_responses": obs.empty_responses,
             "tool_errors": obs.tool_errors,
             "tool_arg_errors": obs.tool_arg_errors,
+            "tool_error_samples": [dict(s) for s in obs.tool_error_samples],
+            "llm_request_meta": dict(obs.llm_request_meta),
             "error": self.error,
         }
 

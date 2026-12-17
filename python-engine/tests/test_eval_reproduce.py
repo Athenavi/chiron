@@ -132,6 +132,20 @@ def test_chiron_cli_args_for_chiron_loop_use_model_gateway_and_loop_flags(tmp_pa
     assert args[args.index("--agent") + 1] == "chiron-loop"
 
 
+def test_chiron_cli_args_forward_session_id_to_chiron_loop(tmp_path):
+    args = _chiron_cli_args(
+        submit="chiron-loop",
+        base_url="https://opencode.ai/zen/go/v1",
+        api_key="k",
+        out=tmp_path / "chiron-loop-full.json",
+        model="m",
+        repeat=1,
+        session_id="sess-1",
+    )
+
+    assert args[args.index("--session-id") + 1] == "sess-1"
+
+
 def test_chiron_cli_args_for_http_use_stack_base_url_and_agent(tmp_path):
     args = _chiron_cli_args(
         submit="http",

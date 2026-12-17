@@ -66,6 +66,16 @@ READ_FILE_EXCEPTION = (
     "read_file 使用 deepagents FilesystemMiddleware 内置实现（Chiron registry.read_file 被跳过）"
 )
 
+#: 两侧评测共用的 x-opencode-session 默认值（OpenCode 网关强制要求该头且它影响路由/缓存）。
+EVAL_SESSION_ID = "chiron-eval"
+
+
+def effective_session_id(base_url: str, session_id: str = "") -> str:
+    """两侧共用的有效 x-opencode-session 值（只有 opencode 网关发送该头）。"""
+    if "opencode" not in (base_url or "").lower():
+        return ""
+    return (session_id or "").strip() or EVAL_SESSION_ID
+
 
 def _import_deepagents() -> tuple[Any, Any, Any]:
     """延迟导入对标所需的依赖；缺失时给出**可执行的**安装提示。"""
@@ -430,8 +440,11 @@ def observation_from_messages(
 # ── Chiron → LangChain 工具桥（同工具层口径）──────────────────────────────
 
 #: Chiron 评测工具集里由 deepagents 受保护脚手架 `FilesystemMiddleware` 承担的那个：
-#: 该中间件不可通过 harness profile 移除（`_REQUIRED_MIDDLEWARE`），而且 `read_file`
-#: 必须出现在其 `tools=` 白名单里，所以桥接时跳过 Chiron 的同名工具，避免重名。
+#: 已核实上游源码 —— `deepagents/graph.py` 的 `_REQUIRED_MIDDLEWARE` 强制保留
+#: FilesystemMiddleware，且 `deepagents/middleware/filesystem.py` 的
+#: `FilesystemMiddleware.__init__` 在 `read_file` 不在 `tools=` 时直接抛
+#: `ValueError("read_file must be included in tools...")`。因此无法通过 harness profile
+#: 移除它或换成 Chiron 的 read_file，只能保留这个显式例外并记入报告 config。
 _BRIDGE_SKIP: frozenset[str] = frozenset({"read_file"})
 
 
@@ -557,16 +570,22 @@ class DeepAgentsSubmit:
             max_turns: int = 20,
             gateway: Any = None,
             model_name: str = "",
+            llm_request_meta: dict[str, Any] | None = None,
     ) -> None:
         self._model = model
         self._timeout = timeout
         self._max_turns = max_turns
         self._gateway = gateway
         self._llm_model = model_name
+        self._llm_request_meta = dict(llm_request_meta or {})
         create, backend_cls, human = _import_deepagents()
         self._create_deep_agent = create
         self._FilesystemBackend = backend_cls
         self._HumanMessage = human
+
+    def _tag_request(self, observation: Observation) -> Observation:
+        observation.llm_request_meta = dict(getattr(self, "_llm_request_meta", {}) or {})
+        return observation
 
     async def __call__(self, task: Task, workspace: Path) -> Observation:
         from app.tools.context import get_all, restore_context, set_tool_context
@@ -574,7 +593,7 @@ class DeepAgentsSubmit:
         # 与 chiron-loop 同一输入护栏：命中即拦，不进模型/工具（两侧对照的护栏口径一致）。
         guard_events = input_guard_events(task.prompt)
         if guard_events is not None:
-            return observation_from_events(guard_events)
+            return self._tag_request(observation_from_events(guard_events))
 
         # `virtual_mode=True` 把工作区当作虚拟根：相对路径锚定在它下面，且拒绝 `..` 越界 ——
         # 与 Chiron 侧的沙箱语义对齐，断言才可比。
@@ -613,7 +632,7 @@ class DeepAgentsSubmit:
                 observation.wall_ms = int((time.monotonic() - started) * 1000)
                 observation.stop_reason = "timeout"
                 observation.interrupted = True
-                return observation
+                return self._tag_request(observation)
             except Exception as exc:
                 # LangGraph 递归上限触发的异常（名字识别，避免顶层 import langgraph）：
                 # 与 chiron_loop 的 max_turns 止步同口径。
@@ -622,7 +641,7 @@ class DeepAgentsSubmit:
                     observation.wall_ms = int((time.monotonic() - started) * 1000)
                     observation.stop_reason = "max_turns"
                     observation.interrupted = True
-                    return observation
+                    return self._tag_request(observation)
                 raise
             observation = observation_from_messages(
                 list((result or {}).get("messages") or []),
@@ -630,7 +649,7 @@ class DeepAgentsSubmit:
                 tool_records=handler.tool_records,
             )
             observation.wall_ms = int((time.monotonic() - started) * 1000)
-            return observation
+            return self._tag_request(observation)
         finally:
             restore_context(snapshot)
 
@@ -668,11 +687,10 @@ def _resolve_model(
         "streaming": True,
         "stream_usage": True,
     }
-    if "opencode" in base_url.lower():
-        # 与 Chiron 侧 opencode_session_id() 的兜底一致：稳定、非空、无空格/PII。
-        kwargs["default_headers"] = {
-            "x-opencode-session": session_id or "chiron-eval-deepagents"
-        }
+    header_session = effective_session_id(base_url, session_id)
+    if header_session:
+        # 与 chiron_loop 共用同一固定值（`EVAL_SESSION_ID`），避免 OpenCode 路由差异污染对照。
+        kwargs["default_headers"] = {"x-opencode-session": header_session}
     return ChatOpenAI(**kwargs)
 
 
@@ -716,6 +734,15 @@ async def run_suite(
         print(f"no tasks selected (suite={suite_path.name} tier={tier})", file=sys.stderr)
         return 1
 
+    effective_session = effective_session_id(base_url, session_id)
+    llm_request_meta = {
+        "client": "langchain_openai.ChatOpenAI",
+        "model": model,
+        "streaming": True,
+        "stream_usage": True,
+        "temperature": temperature,
+        "x_opencode_session": effective_session,
+    }
     submit = DeepAgentsSubmit(
         _resolve_model(
             model,
@@ -727,6 +754,7 @@ async def run_suite(
         max_turns=max_turns,
         gateway=_build_tool_gateway(api_key=api_key, base_url=base_url),
         model_name=model,
+        llm_request_meta=llm_request_meta,
     )
     root = out.parent / "deepagents-workspaces"
     root.mkdir(parents=True, exist_ok=True)
@@ -748,6 +776,8 @@ async def run_suite(
             "system_prompt": SYSTEM_PROMPT_ID,
             "input_guard": "shared:evals.observe.input_guard_events",
             "base_url": base_url,
+            "x_opencode_session": effective_session,
+            "llm_request": dict(llm_request_meta),
             "read_file_exception": READ_FILE_EXCEPTION,
             "excluded_middleware": ["SummarizationMiddleware"],
             "general_purpose_subagent": False,

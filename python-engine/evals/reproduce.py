@@ -144,6 +144,7 @@ def _chiron_cli_args(
         repeat: int,
         max_turns: int = 20,
         temperature: float = 0.7,
+        session_id: str = "",
 ) -> list[str]:
     """构造 `evals.cli run` 的参数（Chiron 腿）。
 
@@ -169,6 +170,8 @@ def _chiron_cli_args(
             "--max-turns", str(max_turns),
             "--temperature", str(temperature),
         ]
+        if session_id:
+            args += ["--session-id", session_id]
     else:
         args += [
             "--agent", "chiron",
@@ -190,6 +193,7 @@ def _run_chiron(
         repeat: int,
         max_turns: int = 20,
         temperature: float = 0.7,
+        session_id: str = "",
 ) -> int:
     from evals import cli
 
@@ -203,6 +207,7 @@ def _run_chiron(
             repeat=repeat,
             max_turns=max_turns,
             temperature=temperature,
+            session_id=session_id,
         )
     )
 
@@ -355,6 +360,7 @@ def main(argv: list[str] | None = None) -> int:
             repeat=args.repeat,
             max_turns=args.max_turns,
             temperature=args.temperature,
+            session_id=args.session_id,
     ) != 0:
         print("Chiron 侧未全部通过 —— 对照会失真，已中止", file=sys.stderr)
         return 1
@@ -385,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
                 "max_turns": args.max_turns,
                 "temperature": args.temperature,
                 "repeat": args.repeat,
+                "session_id": args.session_id,
                 "fixture_sha256": fixture_fingerprint(),
                 "reports": [str(chiron_report), str(deepagents_report)],
             },

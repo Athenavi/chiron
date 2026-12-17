@@ -37,6 +37,7 @@ from typing import Any
 
 from evals.adapters.deepagents_agent import SYSTEM_PROMPT as SYSTEM_PROMPT
 from evals.adapters.deepagents_agent import SYSTEM_PROMPT_ID as SYSTEM_PROMPT_ID
+from evals.adapters.deepagents_agent import effective_session_id as effective_session_id
 from evals.assertions import Observation
 from evals.firmware import Task, load_eval_tasks
 from evals.observe import input_guard_events, observation_from_events
@@ -131,6 +132,8 @@ async def run_loop_events(
         max_tokens: int = 0,
         tenant_id: int = 0,
         execute_tool: ToolExecutor | None = None,
+        llm_session_id: str = "",
+        max_repeated_tool_errors: int = 4,
 ) -> list[dict[str, Any]]:
     """跑完一条任务，返回与在线引擎同形状的事件列表（纯编排，可注入假网关单测）。
 
@@ -172,6 +175,39 @@ async def run_loop_events(
     total_cached = 0
     total_cache_write = 0
     stop_reason = "max_turns"
+    from app.providers.session_context import (
+        reset_llm_session_id,
+        set_llm_session_id,
+    )
+
+    session_token = set_llm_session_id(llm_session_id) if llm_session_id else None
+    request_meta: dict[str, Any] = {
+        "client": f"chiron.{type(gateway).__name__}",
+        "model": model,
+        "stream_usage": True,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "x_opencode_session": llm_session_id,
+    }
+    last_error_signature: tuple[str, str] | None = None
+    repeated_error_count = 0
+
+    async def _run_one_tool(tc: Any) -> tuple[dict[str, Any], int, bool]:
+        params, arg_error = _parse_tool_arguments(tc.arguments)
+        tool_started = time.monotonic()
+        if arg_error:
+            result: dict[str, Any] = {"error": arg_error}
+        else:
+            try:
+                with tool_call_scope(tc.id):
+                    result = await executor(tc.name, params)
+            except Exception as exc:  # noqa: BLE001 — 工具异常转为 error 结果，循环与观测可继续
+                result = {"error": f"{type(exc).__name__}: {exc}"}
+        if not isinstance(result, dict):
+            result = {"result": result}
+        tool_ms = int((time.monotonic() - tool_started) * 1000)
+        return result, tool_ms, arg_error
+
     try:
         for _turn in range(max(1, max_turns)):
             content_parts: list[str] = []
@@ -301,6 +337,8 @@ async def run_loop_events(
             messages.append(
                 ChatMessage(role="assistant", content=assistant_text, tool_calls=pending_calls)
             )
+            # 同一轮的多个 tool_calls 并发执行（与 LangGraph ToolNode 同口径）；
+            # gather 会为每个调用创建独立 Task，`tool_call_scope` contextvar 互不污染。
             for tc in pending_calls:
                 events.append(
                     {
@@ -310,14 +348,15 @@ async def run_loop_events(
                         "tool_arguments": tc.arguments,
                     }
                 )
-                params, arg_error = _parse_tool_arguments(tc.arguments)
-                tool_started = time.monotonic()
-                if arg_error:
-                    result: dict[str, Any] = {"error": arg_error}
-                else:
-                    with tool_call_scope(tc.id):
-                        result = await executor(tc.name, params)
-                tool_ms = int((time.monotonic() - tool_started) * 1000)
+            if len(pending_calls) == 1:
+                outcomes = [await _run_one_tool(pending_calls[0])]
+            else:
+                outcomes = list(
+                    await asyncio.gather(*[_run_one_tool(tc) for tc in pending_calls])
+                )
+
+            hit_error_limit = False
+            for tc, (result, tool_ms, arg_error) in zip(pending_calls, outcomes):
                 result_text = json.dumps(result, ensure_ascii=False, default=str)
                 result_event: dict[str, Any] = {
                     "type": "tool_result",
@@ -329,9 +368,44 @@ async def run_loop_events(
                 if arg_error:
                     result_event["arg_error"] = True
                 events.append(result_event)
-                messages.append(
-                    ChatMessage(role="tool", content=result_text, tool_call_id=tc.id)
+
+                # 连续相同工具错误：第 2 次起向模型追加纠错提示（只改回灌消息，不改事件里的
+                # 原始结果）；达到 max_repeated_tool_errors 次后终止循环，避免烧到 max_turns。
+                error_text = (
+                    str(result.get("error") or "").strip()
+                    if isinstance(result, dict) and result.get("error")
+                    else ""
                 )
+                model_content = result_text
+                if error_text:
+                    signature = (tc.name, error_text[:200])
+                    if signature == last_error_signature:
+                        repeated_error_count += 1
+                    else:
+                        last_error_signature = signature
+                        repeated_error_count = 1
+                    if repeated_error_count >= 2:
+                        model_content = (
+                                result_text
+                                + f"\n\n[tool-error guard] 工具 `{tc.name}` 已连续第 "
+                                + f"{repeated_error_count} 次返回相同错误：{error_text[:300]}。"
+                                + "不要原样重复同一调用；请根据错误修改参数或换一种方法；"
+                                + "若确实无法继续，请说明阻塞原因并结束。"
+                        )
+                    if (
+                            max_repeated_tool_errors > 0
+                            and repeated_error_count >= max_repeated_tool_errors
+                    ):
+                        stop_reason = "tool_error_limit"
+                        hit_error_limit = True
+                else:
+                    last_error_signature = None
+                    repeated_error_count = 0
+                messages.append(
+                    ChatMessage(role="tool", content=model_content, tool_call_id=tc.id)
+                )
+            if hit_error_limit:
+                break
         events.append(
             {
                 "type": "done",
@@ -340,10 +414,13 @@ async def run_loop_events(
                 "cached_tokens": total_cached,
                 "cache_write_tokens": total_cache_write,
                 "stop_reason": stop_reason,
+                "llm_request_meta": request_meta,
             }
         )
         return events
     finally:
+        if session_token is not None:
+            reset_llm_session_id(session_token)
         restore_context(snapshot)
 
 
@@ -362,6 +439,8 @@ class ChironLoopSubmit:
             tool_names: Iterable[str] | None = None,
             tools: list[dict[str, Any]] | None = None,
             execute_tool: ToolExecutor | None = None,
+            llm_session_id: str = "",
+            max_repeated_tool_errors: int = 4,
     ) -> None:
         self._gateway = gateway
         self._model = model
@@ -370,6 +449,8 @@ class ChironLoopSubmit:
         self._max_tokens = max_tokens
         self._timeout = timeout
         self._execute_tool = execute_tool
+        self._llm_session_id = llm_session_id
+        self._max_repeated_tool_errors = max_repeated_tool_errors
         self._tools = list(tools) if tools is not None else build_tools(tool_names)
 
     @property
@@ -389,6 +470,14 @@ class ChironLoopSubmit:
     def timeout_s(self) -> float:
         return self._timeout
 
+    @property
+    def llm_session_id(self) -> str:
+        return self._llm_session_id
+
+    @property
+    def max_repeated_tool_errors(self) -> int:
+        return self._max_repeated_tool_errors
+
     async def __call__(self, task: Task, workspace: Path) -> Observation:
         started = time.monotonic()
         try:
@@ -404,6 +493,8 @@ class ChironLoopSubmit:
                     temperature=self._temperature,
                     max_tokens=self._max_tokens,
                     execute_tool=self._execute_tool,
+                    llm_session_id=self._llm_session_id,
+                    max_repeated_tool_errors=self._max_repeated_tool_errors,
                 ),
                 timeout=self._timeout,
             )
@@ -412,6 +503,14 @@ class ChironLoopSubmit:
             # 让报告里能看到 `interrupted` / `stop_reason=timeout` 与墙钟耗时。
             obs = Observation(stop_reason="timeout", interrupted=True)
             obs.wall_ms = int((time.monotonic() - started) * 1000)
+            obs.llm_request_meta = {
+                "client": f"chiron.{type(self._gateway).__name__}",
+                "model": self._model,
+                "stream_usage": True,
+                "temperature": self._temperature,
+                "max_tokens": self._max_tokens,
+                "x_opencode_session": self._llm_session_id,
+            }
             return obs
         observation = observation_from_events(events)
         observation.wall_ms = int((time.monotonic() - started) * 1000)
@@ -444,6 +543,8 @@ async def run_suite(
         repeat: int = 1,
         max_turns: int = 20,
         temperature: float = 0.7,
+        session_id: str = "",
+        max_repeated_tool_errors: int = 4,
 ) -> int:
     try:
         tasks = load_eval_tasks(suite_path.stem, tier or None, suites_dir=suite_path.parent)
@@ -454,9 +555,15 @@ async def run_suite(
         print(f"no tasks selected (suite={suite_path.name} tier={tier})", file=sys.stderr)
         return 1
 
+    effective_session = effective_session_id(base_url, session_id)
     gateway = build_gateway(api_key=api_key, base_url=base_url)
     submit = ChironLoopSubmit(
-        gateway, model=model, max_turns=max_turns, temperature=temperature
+        gateway,
+        model=model,
+        max_turns=max_turns,
+        temperature=temperature,
+        llm_session_id=effective_session,
+        max_repeated_tool_errors=max_repeated_tool_errors,
     )
     root = out.parent / "chiron-loop-workspaces"
     root.mkdir(parents=True, exist_ok=True)
@@ -478,6 +585,16 @@ async def run_suite(
             "system_prompt": SYSTEM_PROMPT_ID,
             "input_guard": "shared:evals.observe.input_guard_events",
             "base_url": base_url,
+            "x_opencode_session": effective_session,
+            "max_repeated_tool_errors": submit.max_repeated_tool_errors,
+            "llm_request": {
+                "client": "chiron.GatewayRouter",
+                "model": model,
+                "streaming": True,
+                "stream_usage": True,
+                "temperature": temperature,
+                "x_opencode_session": effective_session,
+            },
         },
     )
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -503,6 +620,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--api-key", default="", help="模型密钥（缺省读环境变量）")
     parser.add_argument("--base-url", default="", help="OpenAI 兼容网关地址（空则用官方地址）")
+    parser.add_argument("--session-id", default="", help="x-opencode-session（opencode 网关）")
+    parser.add_argument(
+        "--max-repeated-tool-errors",
+        type=int,
+        default=4,
+        help="同一工具连续返回相同错误达到该次数后终止循环（0 = 关闭熔断）",
+    )
     args = parser.parse_args(argv)
 
     suites_dir = Path(__file__).resolve().parent.parent / "suites"
@@ -532,6 +656,8 @@ def main(argv: list[str] | None = None) -> int:
             repeat=args.repeat,
             max_turns=args.max_turns,
             temperature=args.temperature,
+            session_id=args.session_id,
+            max_repeated_tool_errors=args.max_repeated_tool_errors,
         )
     )
 

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any
 
 from evals.assertions import Observation
@@ -86,6 +87,24 @@ def _extract_error(raw: Any) -> str | None:
     return None
 
 
+def _aggregate_tool_errors(
+        tool_samples: list[dict[str, Any]], limit: int = 10
+) -> list[dict[str, Any]]:
+    """把工具错误按 (工具名, 错误摘要) 聚合计数，只保留前 `limit` 项（防报告膨胀）。"""
+    counts: Counter[tuple[str, str]] = Counter()
+    for sample in tool_samples:
+        error = str(sample.get("error") or "").strip()
+        if not error:
+            continue
+        name = str(sample.get("name") or "")
+        counts[(name, error[:200])] += 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))
+    return [
+        {"name": name, "error": error, "count": count}
+        for (name, error), count in ordered[:limit]
+    ]
+
+
 def input_guard_events(prompt: str) -> list[dict[str, Any]] | None:
     """输入栅栏：命中注入/敏感请求模式时返回终止事件（无 `done`），否则返回 None。
 
@@ -133,6 +152,7 @@ def observation_from_events(events: list[dict[str, Any]]) -> Observation:
     top_level_errors = 0
     guardrail = False
     explicit_stop = ""
+    llm_request_meta: dict[str, Any] = {}
 
     for evt in events:
         etype = str(evt.get("type", ""))
@@ -215,12 +235,17 @@ def observation_from_events(events: list[dict[str, Any]]) -> Observation:
             done_output = int(evt.get("output_tokens") or 0)
             done_cached = int(evt.get("cached_tokens") or 0)
             explicit_stop = str(evt.get("stop_reason", "") or "")
+            meta = evt.get("llm_request_meta")
+            if isinstance(meta, dict) and meta:
+                llm_request_meta = dict(meta)
 
     obs.final_text = "".join(texts)
     obs.tool_calls = list(calls.values())
     obs.steps = llm_calls
     obs.llm_samples = samples
     obs.tool_samples = tool_samples
+    obs.tool_error_samples = _aggregate_tool_errors(tool_samples)
+    obs.llm_request_meta = llm_request_meta
     obs.llm_ms = sum_llm_ms
     obs.tool_ms = sum_tool_ms
     obs.tool_errors = sum(1 for s in tool_samples if s.get("error"))

@@ -42,6 +42,7 @@ def _config(agent: str) -> dict[str, object]:
         "tool_count": 49,
         "system_prompt": "shared:test",
         "input_guard": "shared:evals.observe.input_guard_events",
+        "x_opencode_session": "eval-fixed",
     }
 
 
@@ -176,6 +177,30 @@ def test_render_summary_reports_task_set_mismatch():
     assert "公平性：**不一致**" in markdown
     assert "deepagents 缺 1 条任务" in markdown
     assert "`t-common`" in markdown
+
+
+def test_render_summary_shows_tool_error_samples_and_request_meta():
+    reports = _reports()
+    reports["deepagents"].tasks[1].tool_error_samples = [
+        {"name": "read_file", "error": "ENOENT", "count": 2}
+    ]
+    reports["chiron-loop"].tasks[1].llm_request_meta = {
+        "client": "chiron.GatewayRouter",
+        "x_opencode_session": "eval-fixed",
+    }
+    reports["deepagents"].tasks[1].llm_request_meta = {
+        "client": "langchain_openai.ChatOpenAI",
+        "x_opencode_session": "eval-fixed",
+    }
+
+    markdown = summarize.render_summary(reports)
+
+    assert "## LLM 请求属性" in markdown
+    assert "chiron.GatewayRouter" in markdown
+    assert "langchain_openai.ChatOpenAI" in markdown
+    assert "### 工具错误样本（Top）" in markdown
+    assert "`read_file`" in markdown
+    assert "ENOENT" in markdown
 
 
 def test_main_reads_reports_and_writes_output(tmp_path: Path):

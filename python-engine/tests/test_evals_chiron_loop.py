@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,7 @@ class ScriptedGateway:
         self.calls.append(
             {
                 "roles": [m.role for m in messages],
+                "contents": [getattr(m, "content", "") for m in messages],
                 "model": model,
                 "tool_names": [
                     t["function"]["name"] for t in (kwargs.get("tools") or [])
@@ -487,3 +489,136 @@ async def test_loop_injects_gateway_and_model_into_tool_context(tmp_path):
 
     assert seen["gateway"] is gateway
     assert seen["llm_model"] == "fake-model"
+
+
+async def test_multiple_tool_calls_in_one_turn_execute_concurrently(tmp_path):
+    """同轮多个 tool_calls 并发执行，事件按原始顺序输出，消息全部回灌。"""
+    gateway = ScriptedGateway(
+        [
+            [
+                ChatResponse(
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=[
+                        ToolCall(id="c1", name="read_file", arguments='{"path": "a.txt"}'),
+                        ToolCall(id="c2", name="read_file", arguments='{"path": "b.txt"}'),
+                    ],
+                    input_tokens=10,
+                    output_tokens=5,
+                )
+            ],
+            _stop_turn("done"),
+        ]
+    )
+    active = 0
+    max_active = 0
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        return {"ok": True, "path": params.get("path")}
+
+    events = await _run(gateway, tmp_path, execute_tool=executor)
+
+    assert max_active == 2, "同轮两个 tool_calls 应并发执行"
+    assert [e["tool_call_id"] for e in events if e["type"] == "tool_call"] == ["c1", "c2"]
+    assert [e["tool_call_id"] for e in events if e["type"] == "tool_result"] == ["c1", "c2"]
+    assert gateway.calls[1]["roles"] == ["system", "user", "assistant", "tool", "tool"]
+
+
+async def test_repeated_identical_tool_error_injects_guard_and_stops_at_limit(tmp_path):
+    """同一工具连续返回相同错误：第 2 次起注入纠错提示，达到上限后停止（不烧到 max_turns）。"""
+    gateway = ScriptedGateway(
+        [
+            _tool_call_turn("read_file", '{"path": "missing"}', call_id="c1"),
+            _tool_call_turn("read_file", '{"path": "missing"}', call_id="c2"),
+            _tool_call_turn("read_file", '{"path": "missing"}', call_id="c3"),
+            _stop_turn("never reached"),
+        ]
+    )
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {"error": "ENOENT: missing"}
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    events = await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="do the task",
+        workspace=ws,
+        tools=[],
+        session_id="error-loop",
+        max_turns=20,
+        execute_tool=executor,
+        max_repeated_tool_errors=3,
+    )
+    obs = observation_from_events(events)
+
+    assert len(gateway.calls) == 3
+    assert obs.steps == 3
+    assert obs.stop_reason == "tool_error_limit"
+    assert obs.tool_errors == 3
+    assert obs.tool_error_samples == [
+        {"name": "read_file", "error": "ENOENT: missing", "count": 3}
+    ]
+    assert all("[tool-error guard]" not in c for c in gateway.calls[0]["contents"])
+    assert all("[tool-error guard]" not in c for c in gateway.calls[1]["contents"])
+    assert any("[tool-error guard]" in c for c in gateway.calls[2]["contents"])
+    for event in events:
+        if event["type"] == "tool_result":
+            assert "[tool-error guard]" not in event["content"]
+
+
+async def test_llm_session_id_is_scoped_to_run_and_meta_recorded(tmp_path):
+    """传入 llm_session_id 时在循环期间生效、结束后复位，并写入 done 的请求属性。"""
+    from app.providers.session_context import get_llm_session_id, opencode_session_id
+
+    before = (get_llm_session_id(), opencode_session_id())
+    seen: list[tuple[str, str]] = []
+
+    class SessionGateway:
+        async def chat_stream(self, messages, model, **kwargs):
+            seen.append((get_llm_session_id(), opencode_session_id()))
+            for chunk in _stop_turn("ok"):
+                yield chunk
+
+    gateway = SessionGateway()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    events = await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="hello",
+        workspace=ws,
+        tools=[],
+        session_id="tool-session",
+        llm_session_id="eval-fixed-session",
+    )
+    obs = observation_from_events(events)
+
+    assert seen == [("eval-fixed-session", "eval-fixed-session")]
+    assert obs.llm_request_meta["x_opencode_session"] == "eval-fixed-session"
+    assert obs.llm_request_meta["model"] == "fake-model"
+    assert obs.llm_request_meta["stream_usage"] is True
+    assert obs.llm_request_meta["client"] == "chiron.SessionGateway"
+    assert (get_llm_session_id(), opencode_session_id()) == before
+
+
+async def test_tool_exception_is_converted_to_error_result(tmp_path):
+    gateway = ScriptedGateway(
+        [_tool_call_turn("read_file", '{"path": "a"}'), _stop_turn("ok")]
+    )
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("boom")
+
+    events = await _run(gateway, tmp_path, execute_tool=executor)
+    obs = observation_from_events(events)
+
+    assert obs.tool_errors == 1
+    assert "RuntimeError: boom" in str(obs.tool_calls[0]["error"])
+    assert obs.steps == 2

@@ -79,17 +79,25 @@ def _build_submit(args: argparse.Namespace) -> SubmitFn:
         return HttpSubmit(args.base_url, args.api_key or "")
     if args.submit == "chiron-loop":
         from evals.adapters.chiron_loop import ChironLoopSubmit, build_gateway
+        from evals.adapters.deepagents_agent import effective_session_id
 
         if not args.model:
             raise SystemExit("--model is required with --submit chiron-loop")
         if not args.api_key:
             raise SystemExit("--api-key is required with --submit chiron-loop")
-        gateway = build_gateway(api_key=args.api_key, base_url=args.base_url or "")
+        base_url = args.base_url or ""
+        gateway = build_gateway(api_key=args.api_key, base_url=base_url)
         return ChironLoopSubmit(
             gateway,
             model=args.model,
             max_turns=int(getattr(args, "max_turns", 20)),
             temperature=float(getattr(args, "temperature", 0.7)),
+            llm_session_id=effective_session_id(
+                base_url, getattr(args, "session_id", "") or ""
+            ),
+            max_repeated_tool_errors=int(
+                getattr(args, "max_repeated_tool_errors", 4) or 0
+            ),
         )
     from evals.submit import ScriptedSubmit
 
@@ -136,8 +144,11 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         "tier": args.tier or "",
     }
     if args.submit == "chiron-loop":
-        from evals.adapters.deepagents_agent import SYSTEM_PROMPT_ID
+        from evals.adapters.deepagents_agent import SYSTEM_PROMPT_ID, effective_session_id
 
+        effective_session = effective_session_id(
+            args.base_url or "", getattr(args, "session_id", "") or ""
+        )
         config.update(
             {
                 "temperature": submit.temperature,
@@ -146,6 +157,16 @@ async def _cmd_run(args: argparse.Namespace) -> int:
                 "tool_count": len(getattr(submit, "_tools", []) or []),
                 "system_prompt": SYSTEM_PROMPT_ID,
                 "input_guard": "shared:evals.observe.input_guard_events",
+                "x_opencode_session": effective_session,
+                "max_repeated_tool_errors": getattr(submit, "max_repeated_tool_errors", 0),
+                "llm_request": {
+                    "client": "chiron.GatewayRouter",
+                    "model": args.model or "",
+                    "streaming": True,
+                    "stream_usage": True,
+                    "temperature": submit.temperature,
+                    "x_opencode_session": effective_session,
+                },
             }
         )
     report = build_report(
@@ -228,6 +249,16 @@ def _report_from_dict(payload: dict[str, Any]) -> SuiteReport:
                     if isinstance(raw_stops, dict)
                     else {}
                 ),
+                tool_error_samples=[
+                    dict(s)
+                    for s in (t.get("tool_error_samples") or [])
+                    if isinstance(s, dict)
+                ],
+                llm_request_meta=(
+                    dict(t.get("llm_request_meta") or {})
+                    if isinstance(t.get("llm_request_meta"), dict)
+                    else {}
+                ),
             )
         )
     raw_config = payload.get("config")
@@ -258,6 +289,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     run.add_argument(
         "--temperature", type=float, default=0.7, help="--submit chiron-loop：采样温度"
+    )
+    run.add_argument("--session-id", default="", help="x-opencode-session（opencode 网关）")
+    run.add_argument(
+        "--max-repeated-tool-errors",
+        type=int,
+        default=4,
+        help="--submit chiron-loop：同一工具连续相同错误熔断阈值（0 = 关闭）",
     )
     run.add_argument("--report", default="")
     run.add_argument("--workdir", default="")
