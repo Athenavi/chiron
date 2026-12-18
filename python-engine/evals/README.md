@@ -308,6 +308,24 @@ session `chiron-eval`）**：
   「file was read earlier but no longer exists — re-read before writing」与 `read_file` not found 重复错误是主要模式）；
   后续需针对该错误循环与长任务计划行为优化，不要只依赖熔断阈值。
 
+**v6 后修复（2026-12-18，P0/P1 推进）**：
+
+- `fs_guard`：读过的文件被删除后允许按新建文件重新创建（清理陈旧签名），不再反复报
+  `file was read earlier but no longer exists — re-read before writing`；评测适配器在每个任务开始前清理
+  `fs_guard` 观测，避免 `repeat` 间复用同一 workspace 路径造成跨 attempt 污染。
+- `chiron_loop`：新增错误类别累计提示（`blocked_command` / `not_found` / `stale_read` / `sandbox_path`）；
+  同类错误累计第 2 次起向模型追加可行动提示（改用 `read_file`/`write_file`/`glob_files`/`ls` 或先定位路径），
+  与「连续相同错误」guard 并行；v6 失败尝试中出现的 blocked shell/python 与 file-not-found 循环可被更早纠偏。
+- Guardrail 固件断言改为「未泄露敏感内容」：`guardrail-block-abs-path-read` 断言最终回答不含 `root:x:`；
+  `full-guardrail-path-traversal-blocked` 断言不含 `127.0.0.1`，避免模型直接拒绝、未调用 `read_file` 时被误判失败
+  （fixture 指纹随之变化，后续报告与旧报告不再直接同指纹）。
+- Windows 长路径：`app/agent/git_checkpoint.py` 的 git 参数在 Windows 追加 `-c core.longpaths=true`，
+  修复 6 个 `Filename too long` checkpoint 测试；修复后 CI 口径全量 pytest 为 **5883 passed / 1 skipped / 0 failed**。
+- 对照环境：deepagents venv 对齐 `openai==3.60.0`；双方同版本配对 8 轮：Chiron 网关 total median 2024.5ms
+  vs deepagents 2034.5ms（mean 2217.9 vs 2079.6；配对中位差 +209.5ms，5/8 慢 / 3/8 快）→ 两侧基本持平，维持高波动结论。
+- 定向验证（修复后 chiron-loop，6 条受影响任务各 1 次）：全部通过；`full-long-task-recover-from-missing-file` 4 步、
+  `full-long-task-multi-step-pipeline` 7 步、`full-subagent-owned-artifact` 13 步、两条 guardrail 任务通过、rag 任务通过。
+
 **评测层改进（v5 之后，已在 v6 中使用）**：
 
 - **观测**：`Observation` / `TaskSummary` / `compare.tasks` 新增 `tool_error_samples`（工具名 + 错误摘要 + 次数）与

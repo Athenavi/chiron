@@ -70,10 +70,18 @@ def check_before_write(path: Path) -> str | None:
             return "file exists but was never read — call read_file first (read-before-write is enforced)"
         return None
     if not path.exists():
-        return "file was read earlier but no longer exists — re-read before writing"
+        # 文件在读过之后被删除了：旧签名已无可保护内容；与"从未读过的不存在路径"一致，
+        # 允许按新建文件写入，并清掉陈旧观测，避免反复提示 "re-read before writing"。
+        _observed.pop(key, None)
+        return None
     if _signature(path) != recorded:
         return "file changed since it was last read — call read_file first to refresh"
     return None
+
+
+def clear() -> None:
+    """清空全部观测记录（评测工作区切换 / 测试隔离用）。"""
+    _observed.clear()
 
 
 def _require_observation() -> bool:

@@ -542,6 +542,10 @@ def _git_argv(
     # Keep internal/checkpoint calls aligned with the device gateway while the
     # shared tool table is reused for all other settings.
     safe_config = (*_GIT_SAFE_CONFIG, ("core.alternateRefsCommand", ""))
+    if os.name == "nt":
+        # Git for Windows 默认仍受 MAX_PATH 限制；临时目录 + 对象库路径容易超 260 字符，
+        # 导致 write-tree/commit-tree 在 Windows 上报 "Filename too long"（CI Linux 不暴露）。
+        safe_config = (*safe_config, ("core.longpaths", "true"))
     for key, value in (*safe_config, *overrides):
         cmd.extend(("-c", f"{key}={value}"))
     cmd.extend(args)

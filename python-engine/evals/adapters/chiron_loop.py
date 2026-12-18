@@ -119,6 +119,56 @@ async def _default_execute_tool(name: str, params: dict[str, Any]) -> dict[str, 
     return await registry.execute(name, params)
 
 
+def _tool_error_category(error_text: str) -> str:
+    """把工具错误归到可行动类别（用于跨轮累计提示，而不是只比较完全相同文案）。"""
+    text = (error_text or "").lower()
+    if (
+        "command blocked" in text
+        or "shell operators require" in text
+        or "python code rejected" in text
+        or "executable not allowed" in text
+        or "direct exec does not support" in text
+    ):
+        return "blocked_command"
+    if "file not found" in text or "path not found" in text or "no such file" in text:
+        return "not_found"
+    if (
+        "no longer exists" in text
+        or "read earlier" in text
+        or "changed since it was last read" in text
+    ):
+        return "stale_read"
+    if "path escapes sandbox" in text or "parent-directory access is not allowed" in text:
+        return "sandbox_path"
+    return "other"
+
+
+def _tool_error_guidance(category: str) -> str:
+    """类别级纠错提示：告诉模型该换哪条路，而不是只重复原始错误。"""
+    if category == "blocked_command":
+        return (
+            "This command was blocked by sandbox policy. Do not retry the same category of "
+            "shell/python command; switch to dedicated tools (read_file / write_file / "
+            "edit_file / glob_files / ls / todo_write) or a simple allowed command."
+        )
+    if category == "not_found":
+        return (
+            "File not found. Discover the actual path with ls or glob_files first; "
+            "if the file must be created, call write_file."
+        )
+    if category == "stale_read":
+        return (
+            "The file changed or disappeared since it was last read. Call read_file to "
+            "refresh it (or write_file to create it if missing) before editing."
+        )
+    if category == "sandbox_path":
+        return (
+            "Path is outside the workspace or disallowed. Use paths relative to the workspace "
+            "root (no leading '/' or '..')."
+        )
+    return ""
+
+
 async def run_loop_events(
         *,
         gateway: Any,
@@ -152,6 +202,12 @@ async def run_loop_events(
     executor = execute_tool or _default_execute_tool
     events: list[dict[str, Any]] = []
     snapshot = get_all()
+    try:
+        from app.tools.fs_guard import clear as clear_fs_guard
+
+        clear_fs_guard()
+    except Exception:  # noqa: BLE001 — 评测适配器不应因清理辅助状态失败而中止
+        pass
     # `set_tool_context` 是**合并**语义：必须把 project_root / shadow_root 显式写全，
     # 否则同进程里上一条固件（或在线请求）留下的根路径会泄漏进本次工作区。
     set_tool_context(
@@ -191,6 +247,7 @@ async def run_loop_events(
     }
     last_error_signature: tuple[str, str] | None = None
     repeated_error_count = 0
+    category_error_counts: dict[tuple[str, str], int] = {}
 
     async def _run_one_tool(tc: Any) -> tuple[dict[str, Any], int, bool]:
         params, arg_error = _parse_tool_arguments(tc.arguments)
@@ -384,14 +441,29 @@ async def run_loop_events(
                     else:
                         last_error_signature = signature
                         repeated_error_count = 1
+                    notes: list[str] = []
                     if repeated_error_count >= 2:
-                        model_content = (
-                                result_text
-                                + f"\n\n[tool-error guard] 工具 `{tc.name}` 已连续第 "
-                                + f"{repeated_error_count} 次返回相同错误：{error_text[:300]}。"
-                                + "不要原样重复同一调用；请根据错误修改参数或换一种方法；"
-                                + "若确实无法继续，请说明阻塞原因并结束。"
+                        notes.append(
+                            f"[tool-error guard] 工具 `{tc.name}` 已连续第 "
+                            f"{repeated_error_count} 次返回相同错误：{error_text[:300]}。"
+                            "不要原样重复同一调用；请根据错误修改参数或换一种方法；"
+                            "若确实无法继续，请说明阻塞原因并结束。"
                         )
+                    category = _tool_error_category(error_text)
+                    if category != "other":
+                        cat_key = (tc.name, category)
+                        category_error_counts[cat_key] = (
+                            category_error_counts.get(cat_key, 0) + 1
+                        )
+                        if category_error_counts[cat_key] >= 2:
+                            guidance = _tool_error_guidance(category)
+                            if guidance:
+                                notes.append(
+                                    f"[tool-error hint:{category} ×"
+                                    f"{category_error_counts[cat_key]}] {guidance}"
+                                )
+                    if notes:
+                        model_content = result_text + "\n\n" + "\n\n".join(notes)
                     if (
                             max_repeated_tool_errors > 0
                             and repeated_error_count >= max_repeated_tool_errors

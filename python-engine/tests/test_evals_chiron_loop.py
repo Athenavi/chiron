@@ -622,3 +622,79 @@ async def test_tool_exception_is_converted_to_error_result(tmp_path):
     assert obs.tool_errors == 1
     assert "RuntimeError: boom" in str(obs.tool_calls[0]["error"])
     assert obs.steps == 2
+
+
+async def test_category_tool_errors_inject_actionable_hint(tmp_path):
+    """不同文案但同类（command blocked）的错误累计 2 次后，应给出可行动的换路提示。"""
+    gateway = ScriptedGateway(
+        [
+            _tool_call_turn("shell_exec", '{"command": "echo a && echo b"}', call_id="c1"),
+            _tool_call_turn("shell_exec", '{"command": "ls | grep x"}', call_id="c2"),
+            _stop_turn("ok"),
+        ]
+    )
+    errors = iter(
+        [
+            "command blocked: shell operators require a shell-aware execution entrypoint",
+            "command blocked: python code rejected — call 'open()' is not allowed",
+        ]
+    )
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {"error": next(errors)}
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    events = await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="x",
+        workspace=ws,
+        tools=[],
+        session_id="category-hint",
+        execute_tool=executor,
+    )
+
+    assert len(gateway.calls) == 3
+    assert not any(
+        "[tool-error hint:blocked_command" in c for c in gateway.calls[1]["contents"]
+    )
+    hinted = [c for c in gateway.calls[2]["contents"] if "[tool-error hint:blocked_command" in c]
+    assert hinted, "第 2 次同类错误后下一轮应看到类别提示"
+    assert any("dedicated tools" in m for m in hinted)
+    assert observation_from_events(events).steps == 3
+
+
+async def test_not_found_tool_errors_inject_path_discovery_hint(tmp_path):
+    gateway = ScriptedGateway(
+        [
+            _tool_call_turn("read_file", '{"path": "missing.txt"}', call_id="c1"),
+            _tool_call_turn("read_file", '{"path": "./missing.txt"}', call_id="c2"),
+            _stop_turn("ok"),
+        ]
+    )
+    errors = iter(
+        [
+            "file not found: missing.txt",
+            "file not found: ./missing.txt",
+        ]
+    )
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {"error": next(errors)}
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="x",
+        workspace=ws,
+        tools=[],
+        session_id="not-found-hint",
+        execute_tool=executor,
+    )
+
+    hinted = [c for c in gateway.calls[2]["contents"] if "[tool-error hint:not_found" in c]
+    assert hinted
+    assert any("glob_files" in m for m in hinted)

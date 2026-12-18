@@ -594,6 +594,12 @@ class DeepAgentsSubmit:
         guard_events = input_guard_events(task.prompt)
         if guard_events is not None:
             return self._tag_request(observation_from_events(guard_events))
+        try:
+            from app.tools.fs_guard import clear as clear_fs_guard
+
+            clear_fs_guard()
+        except Exception:  # noqa: BLE001 — 清理辅助观测失败不中止评测
+            pass
 
         # `virtual_mode=True` 把工作区当作虚拟根：相对路径锚定在它下面，且拒绝 `..` 越界 ——
         # 与 Chiron 侧的沙箱语义对齐，断言才可比。
