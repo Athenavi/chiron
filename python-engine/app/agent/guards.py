@@ -264,7 +264,12 @@ class ToolGuard:
         # `shell_exec` 既能 `ls` 也能 `rm -rf`，用名字表达策略必然漏；名字本身也随插件变化。
         # 未声明的工具在那边按 write 处理（fail-closed）；yolo 的"全放行"语义由
         # requires_confirmation 内部保持。
-        from app.agent.tool_policy import READ, requires_confirmation, requires_second_check, tool_level
+        from app.agent.tool_policy import (
+            READ,
+            requires_confirmation_for,
+            requires_second_check_for,
+            tool_level,
+        )
 
         level = tool_level(tool_name, args)
 
@@ -288,15 +293,17 @@ class ToolGuard:
                 ),
                 risk_level="high",
                 level=level,
-                second_check=requires_second_check(level),
+                second_check=requires_second_check_for(tool_name, level),
             )
 
-        if not requires_confirmation(level, mode):
+        if not requires_confirmation_for(tool_name, level, mode):
             # second_check 在 allow 路径上**也要带上**：Broker 授权对所有 delete / external
-            # 生效（与模式无关）。它现在只表达"这个动作不可逆/触达外部，服务端要判一次
-            # allowed 并留审计"，**不再**隐含"必须弹窗"（2026-11：产品默认全自动）。
+            # 以及强制确认工具（git_commit）生效（与模式无关）。
             return ToolVerdict(
-                "allow", risk_level="low", level=level, second_check=requires_second_check(level)
+                "allow",
+                risk_level="low",
+                level=level,
+                second_check=requires_second_check_for(tool_name, level),
             )
 
         return ToolVerdict(
@@ -304,7 +311,7 @@ class ToolGuard:
             reason=f"tool '{tool_name}' requires user approval (mode={mode}, level={level})",
             risk_level="high",
             level=level,
-            second_check=requires_second_check(level),
+            second_check=requires_second_check_for(tool_name, level),
         )
 
 

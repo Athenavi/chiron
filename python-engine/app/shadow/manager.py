@@ -1191,6 +1191,7 @@ async def apply_shadow(
     only_paths: list[str] | None = None,
     force: bool = False,
     skip_checkpoint: bool = False,
+        allow_active_session: str = "",
 ) -> dict[str, Any]:
     real_root = Path(real_root).resolve()
     async with _lock(project_id):
@@ -1199,7 +1200,11 @@ async def apply_shadow(
         if not meta or not worktree.is_dir():
             return {"ok": False, "error": "shadow_not_ready", "state": "missing"}
         if turn_active(project_id):
-            return {"ok": False, "error": "shadow_busy"}
+            # 回合级互斥：只有占用该项目的**本会话**可以继续 —— git_commit 在自身回合
+            # 内需要把影子同步到真实仓库再做提交推送；未声明会话或其他会话仍然 shadow_busy。
+            owner = _turn_owner.get(project_id) or ""
+            if not allow_active_session or owner != allow_active_session:
+                return {"ok": False, "error": "shadow_busy"}
         if _norm_root(str(meta.get("real_root") or "")) != _norm_root(real_root):
             return {"ok": False, "error": "shadow_root_mismatch"}
         # 基线已失效（检查点回滚过 / 基线对象不可达）：直接说原因并给出两个可执行动作，

@@ -133,3 +133,19 @@ def test_args_hash_normalizes_paths_and_ordering():
 def test_canonical_args_tolerates_bad_input():
     assert canonical_args("read_file", None) == {}
     assert canonical_args("read_file", "not-a-dict") == {}  # type: ignore[arg-type]
+
+
+def test_git_commit_always_requires_confirmation():
+    from app.agent.tool_policy import (
+        ALWAYS_CONFIRM_TOOLS,
+        requires_confirmation_for,
+        requires_second_check_for,
+    )
+
+    assert "git_commit" in ALWAYS_CONFIRM_TOOLS
+    for mode in ("ask", "auto", "yolo"):
+        assert requires_confirmation_for("git_commit", WRITE, mode) is True, mode
+    assert requires_second_check_for("git_commit", WRITE) is True
+    # 其他工具保持原矩阵语义
+    assert requires_confirmation_for("write_file", WRITE, "yolo") is False
+    assert requires_second_check_for("write_file", WRITE) is False

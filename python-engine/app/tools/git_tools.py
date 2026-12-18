@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 from app.isolation_policy import (
@@ -498,8 +500,8 @@ async def git_log(limit: int = 10) -> dict[str, Any]:
     return {"exit_code": result["exit_code"], "count": len(commits), "commits": commits}
 
 
-async def git_commit(message: str) -> dict[str, Any]:
-    """Stage all changes and commit with the given message."""
+async def _local_git_commit(message: str) -> dict[str, Any]:
+    """旧的沙箱本地提交（未绑定真实项目时保留；没有远端可推）。"""
     from app.shadow.git_guard import shadow_active
 
     # 影子模式下**排掉密钥路径**：影子的对象库就是真实仓库的 `.git`，
@@ -525,6 +527,312 @@ async def git_commit(message: str) -> dict[str, Any]:
         "message": message,
         "output": (result["stdout"] + result["stderr"]).strip(),
     }
+
+
+async def _gateway_git_json(
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+) -> tuple[Any | None, dict[str, Any] | None]:
+    """调用网关内部 Git 端点（X-Internal-Token）。失败返回结构化错误，**不回退本地 git**。"""
+    from app.config import settings
+
+    base = str(getattr(settings, "gateway_internal_url", "") or "").rstrip("/")
+    token = str(getattr(settings, "internal_token", "") or "")
+    if not base or not token:
+        return None, {
+            "error": "gateway_internal_unavailable",
+            "message": "gateway internal API is not configured",
+        }
+    try:
+        import aiohttp
+
+        async with aiohttp.ClientSession() as session:
+            async with session.request(
+                    method,
+                    f"{base}{path}",
+                    params=params,
+                    json=payload,
+                    headers={"X-Internal-Token": token},
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                text = await resp.text()
+                try:
+                    body: Any = json.loads(text) if text else {}
+                except ValueError:
+                    body = {}
+                if resp.status != 200:
+                    code = ""
+                    message = ""
+                    if isinstance(body, dict):
+                        code = str(body.get("code") or "")
+                        message = str(body.get("error") or body.get("message") or "")
+                    if not message:
+                        message = text.strip()[:500]
+                    return None, {
+                        "error": code or f"git_gateway_http_{resp.status}",
+                        "message": message,
+                        "http_status": resp.status,
+                    }
+                if isinstance(body, dict) and "data" in body:
+                    return body.get("data"), None
+                return body, None
+    except TimeoutError:
+        return None, {"error": "git_gateway_timeout", "message": "gateway request timed out"}
+    except Exception as exc:  # noqa: BLE001 - 内部 API 失败不能回退到本地 git/凭据助手
+        return None, {
+            "error": "git_gateway_unavailable",
+            "message": f"gateway request failed: {exc}",
+        }
+
+
+def _credential_metadata(item: dict[str, Any]) -> dict[str, Any]:
+    """只暴露凭据元数据（绝不包含 secret），用于让模型/审批卡选择凭据。"""
+    keys = ("id", "label", "kind", "host", "username", "status", "ssh_fingerprint")
+    return {k: item.get(k) for k in keys if item.get(k) not in (None, "")}
+
+
+def _normalize_applied_paths(raw: Any) -> list[str]:
+    if isinstance(raw, dict):
+        return [str(k) for k in raw.keys() if str(k)]
+    if isinstance(raw, list):
+        out: list[str] = []
+        for item in raw:
+            if isinstance(item, str) and item:
+                out.append(item)
+            elif isinstance(item, dict):
+                p = item.get("path") or item.get("rel") or item.get("rel_path")
+                if p:
+                    out.append(str(p))
+        return out
+    return []
+
+
+async def git_commit(
+        message: str,
+        credential_id: str = "",
+        remote: str = "origin",
+        paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """提交改动；绑定真实项目的会话里走「确认 → 同步影子 → 已保存凭据提交推送」。
+
+    人工确认由执行层（`ALWAYS_CONFIRM_TOOLS` + Broker 票据）强制，yolo 也不跳过。
+    未绑定项目的裸沙箱仍只提交本地沙箱仓库（没有真实远端可推送）。
+    """
+    from app.tools.context import (
+        get_project,
+        get_project_locator,
+        get_session_id,
+        get_tool_call_id,
+        get_tool_context,
+        get_user_id,
+    )
+
+    message = (message or "").strip()
+    if not message:
+        return {"error": "commit message is required"}
+    if len(message) > 5000:
+        return {"error": "commit message is too long (max 5000 chars)"}
+    remote = (remote or "origin").strip() or "origin"
+
+    locator = get_project_locator() or {}
+    project_id = str(locator.get("id") or get_project() or "").strip()
+    if not project_id:
+        return await _local_git_commit(message)
+
+    user_id = get_user_id()
+    session_id = get_session_id()
+    tenant_id = str(get_tool_context("tenant_id", "default") or "default")
+    workspace_mode = str(get_tool_context("workspace_mode", "") or "").strip().lower()
+    shadow_root_ctx = str(get_tool_context("shadow_root", "") or "").strip()
+    is_shadow = workspace_mode == "shadow" or (not workspace_mode and bool(shadow_root_ctx))
+    real_root = str(get_tool_context("project_root", "") or "").strip()
+    if not real_root:
+        from app.tools.sandbox import project_root
+
+        root_obj = project_root()
+        real_root = str(root_obj) if root_obj else ""
+    if not real_root:
+        return {
+            "error": "git_project_root_unavailable",
+            "hint": "未获取到真实项目根目录，无法提交或推送。",
+        }
+
+    cred_id = (credential_id or "").strip()
+    creds_payload, creds_err = await _gateway_git_json(
+        "GET",
+        f"/v1/internal/projects/{project_id}/git/credentials",
+        params={
+            "user_id": user_id,
+            "tenant_id": tenant_id,
+            "remote": remote,
+            "session_id": session_id,
+        },
+        timeout=15.0,
+    )
+    available: list[dict[str, Any]] = []
+    if creds_err is None and isinstance(creds_payload, dict):
+        raw_creds = creds_payload.get("credentials")
+        if isinstance(raw_creds, list):
+            available = [
+                _credential_metadata(item)
+                for item in raw_creds
+                if isinstance(item, dict) and item.get("id")
+            ]
+
+    if not cred_id:
+        if available:
+            hint = (
+                "必须选用一个已经保存的 Git 凭据：请让用户从 available_credentials 中选定一个，"
+                "并在 credential_id 传入该凭据 id 后重新调用 git_commit"
+                "（不会回退到环境变量、ssh-agent、credential helper 或匿名推送）。"
+            )
+        else:
+            hint = (
+                "当前项目没有可用的已保存 Git 凭据：请让用户先在「设置 → Git 凭据」添加与远端匹配的凭据，"
+                "再重新调用 git_commit（不会回退到环境变量、ssh-agent、credential helper 或匿名推送）。"
+            )
+        return {
+            "error": "git_credential_required",
+            "remote": remote,
+            "available_credentials": available,
+            "hint": hint,
+        }
+    if creds_err is not None:
+        return {"error": "git_preflight_failed", "remote": remote, **creds_err}
+    if cred_id not in {str(item.get("id") or "") for item in available}:
+        return {
+            "error": "git_credential_unavailable",
+            "credential_id": cred_id,
+            "remote": remote,
+            "available_credentials": available,
+            "hint": (
+                "所选 Git 凭据不可用：不存在、不属于当前用户、未绑定本项目、已停用，"
+                "或主机/协议与远端不匹配；影子未同步，真实项目未被修改。"
+            ),
+        }
+
+    synced_paths: list[str] = list(paths) if paths else []
+    shadow_sync: dict[str, Any] = {}
+    if is_shadow:
+        from app.isolation_policy import policy_from_context
+        from app.shadow import manager as shadow_manager
+        from app.shadow import paths as shadow_paths
+
+        scope_root = ""
+        if shadow_root_ctx and Path(shadow_root_ctx).name == "worktree":
+            # 影子布局：<shadow_root>/<project>/worktree，向上两级恢复同一 scope。
+            scope_root = str(Path(shadow_root_ctx).parent.parent)
+        try:
+            with shadow_paths.shadow_root_scope(scope_root or None):
+                preview = await git_status()
+                items = preview.get("files") if isinstance(preview, dict) else []
+                has_deletions = any(
+                    "D" in str(item.get("status", "")).upper()
+                    for item in (items or [])
+                    if isinstance(item, dict)
+                )
+                applied = await shadow_manager.apply_shadow(
+                    Path(real_root),
+                    project_id,
+                    credential_policy=policy_from_context().credentials,
+                    allow_delete=has_deletions,
+                    only_paths=list(paths) if paths else None,
+                    allow_active_session=session_id,
+                )
+        except Exception as exc:  # noqa: BLE001 - 同步异常时必须保证真实仓库未被残余修改
+            return {
+                "error": "shadow_sync_failed",
+                "message": f"shadow sync failed: {exc}",
+                "hint": "影子未同步，真实项目未被修改，也未提交/推送。",
+            }
+        shadow_sync = {
+            key: applied.get(key)
+            for key in (
+                "applied",
+                "skipped_sensitive",
+                "skipped_delete",
+                "conflicts",
+                "errors",
+                "rolled_back",
+                "rollback_backup_dir",
+                "shadow_commits",
+                "patch_dir",
+            )
+            if key in applied
+        }
+        if not applied.get("ok"):
+            return {
+                "error": str(applied.get("error") or "shadow_apply_failed"),
+                "message": "影子工作区未能同步到真实项目；未执行 git commit / push。",
+                "shadow_sync": shadow_sync,
+            }
+        applied_paths = _normalize_applied_paths(applied.get("applied"))
+        if not applied_paths:
+            return {
+                "ok": False,
+                "committed": False,
+                "pushed": False,
+                "error": "nothing_to_commit",
+                "message": "影子里没有可同步到真实项目的改动。",
+                "shadow_sync": shadow_sync,
+            }
+        synced_paths = applied_paths
+
+    payload = {
+        "user_id": user_id,
+        "tenant_id": tenant_id,
+        "session_id": session_id,
+        "approval_id": get_tool_call_id(),
+        "message": message,
+        "credential_id": cred_id,
+        "remote": remote,
+        "paths": synced_paths,
+    }
+    data, err = await _gateway_git_json(
+        "POST",
+        f"/v1/internal/projects/{project_id}/git/commit-push",
+        payload=payload,
+        timeout=300.0,
+    )
+    if err is not None:
+        out = dict(err)
+        if is_shadow:
+            out.update(
+                {
+                    "synced": True,
+                    "committed": False,
+                    "pushed": False,
+                    "shadow_sync": shadow_sync,
+                }
+            )
+            out.setdefault(
+                "hint",
+                "真实项目已同步但未完成提交/推送；不会自动回滚同步结果。",
+            )
+        return out
+
+    result = (
+        dict(data)
+        if isinstance(data, dict)
+        else {"ok": False, "error": "git_gateway_bad_response"}
+    )
+    if is_shadow:
+        result["shadow_sync"] = shadow_sync
+        result["synced"] = True
+    if not result.get("ok", False):
+        if result.get("committed") and not result.get("pushed"):
+            result.setdefault("error", "push_failed")
+            result["hint"] = (
+                "真实仓库已同步并提交，但推送失败；提交不会自动回滚，请修复后重试 push 或告知用户。"
+            )
+        else:
+            result.setdefault("error", "commit_failed")
+            result["hint"] = "真实项目已同步，但未产生新提交；不会自动回滚同步结果。"
+    return result
 
 
 async def git_branch() -> dict[str, Any]:
@@ -597,14 +905,31 @@ registry.register(
 registry.register(
     name="git_commit",
     description=(
-        "Stage all changes in the sandbox workspace and commit them. "
-        "Only the sandbox repository is touched — a workspace nested inside a host repo "
-        "is refused rather than committing to the host."
+        "Commit changes. In a project-bound session: REQUIRES user confirmation, syncs the "
+        "shadow workspace into the real project, then commits and pushes with a previously "
+        "saved Git credential selected by `credential_id` (never falls back to environment "
+        "tokens, ssh-agent, credential helpers or anonymous push). Call without `credential_id` "
+        "to get the list of saved credentials to ask the user. In an unbound sandbox it only "
+        "commits the local sandbox repository."
     ),
     parameters={
         "type": "object",
         "properties": {
             "message": {"type": "string", "description": "Commit message"},
+            "credential_id": {
+                "type": "string",
+                "description": "ID of a saved Git credential (required in a project-bound session)",
+            },
+            "remote": {
+                "type": "string",
+                "description": "Remote name to push to (default: origin)",
+                "default": "origin",
+            },
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional repository-relative paths to sync/commit and push",
+            },
         },
         "required": ["message"],
     },

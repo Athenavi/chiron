@@ -187,26 +187,27 @@ v1 影子只支持 **Git 仓库根且有至少一个提交**。创建时用
 
 ### 强制点（不是文案，都在执行点）
 
-| 约束 | 位置 | 说明 |
-|---|---|---|
-| 项目级回合互斥 | `shadow.manager.claim_turn/release_turn` | 一个项目同一时刻只允许**一个会话**写影子；第二个会话直接拒绝（`shadow_busy`），不是排队 |
-| 真实仓库漂移中止 | `shadow.manager.repo_drift` + `apply_shadow` | 影子基线（`base_head`/`base_branch`）与真实仓库不一致时 apply 中止（`shadow_repo_drift`）；`force=true` 是唯一的放行口 |
-| 文件权限保持 | `shadow.apply._apply_mode` | apply/回滚按 manifest 的 mode 恢复（可执行位、只读位不再被 `mkstemp` 的 0600 带坏） |
-| git 子命令护栏 | `shadow.git_guard` | 影子的 `.git` 是真实仓库的：`worktree`/`gc`/`branch -D`/`tag -d`/`checkout`/`reset`/`stash` 一律拒；`credential=isolated` 下再拒 `show`/`cat-file`/`config`/`reflog` 与 `log -p`/历史 `diff` |
-| 实仓密钥不进对象库 | `tools.git_tools.git_commit` | 影子里的 `git add -A` 排除密钥路径（`apply` 的脱敏管不到历史） |
-| 凭证工具闸门 | `isolation_policy.credential_tool_denial` | `isolated` 下禁用 `browser_*`、`use_capability` 与**未声明只读**的 MCP 工具（只读检索插件仍可用） |
-| 受控开发命令 | `tools.sandbox._DEV_EXECUTABLES` | 绑定项目/影子里允许 npm/pnpm/pip/pytest/cargo/go/make…；`offline` 下只拦"必须联网"的子命令（`install`/`add`/`npx`…），`python -m pip install` 同样受控 |
-| 策略切换保护 | `shadow.manager._reconcile_credentials_locked` | 影子里有密钥文件的未应用改动时，拒绝切换 `credential_policy`（否则会静默覆盖） |
-| 模型知道自己在影子里 | `agent.shadow_context` | system 段独立消息：改动不会自动进真实项目，需要用户点「应用」 |
+| 约束               | 位置                                                                       | 说明                                                                                                                                                                                                                   |
+|------------------|--------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 项目级回合互斥          | `shadow.manager.claim_turn/release_turn`                                 | 一个项目同一时刻只允许**一个会话**写影子；第二个会话直接拒绝（`shadow_busy`），不是排队                                                                                                                                                                 |
+| 真实仓库漂移中止         | `shadow.manager.repo_drift` + `apply_shadow`                             | 影子基线（`base_head`/`base_branch`）与真实仓库不一致时 apply 中止（`shadow_repo_drift`）；`force=true` 是唯一的放行口                                                                                                                          |
+| 文件权限保持           | `shadow.apply._apply_mode`                                               | apply/回滚按 manifest 的 mode 恢复（可执行位、只读位不再被 `mkstemp` 的 0600 带坏）                                                                                                                                                        |
+| git 子命令护栏        | `shadow.git_guard`                                                       | 影子的 `.git` 是真实仓库的：`worktree`/`gc`/`branch -D`/`tag -d`/`checkout`/`reset`/`stash` 一律拒；`credential=isolated` 下再拒 `show`/`cat-file`/`config`/`reflog` 与 `log -p`/历史 `diff`                                             |
+| git_commit 确认与凭据 | `tools.git_tools.git_commit` + `internal/api/project_git_commit_push.go` | 绑定项目的 `git_commit` 必须人工确认（`ALWAYS_CONFIRM_TOOLS` / `alwaysConfirmTools`，yolo 也不跳过）；确认后先 `apply_shadow` 同步到真实项目，再由服务端用已保存的 Git 凭据提交并推送；缺凭据/不可用直接拒绝且真实仓库零副作用；不回退环境变量/ssh-agent/credential helper/匿名；push 失败保留提交并返回部分成功 |
+| 凭证工具闸门           | `isolation_policy.credential_tool_denial`                                | `isolated` 下禁用 `browser_*`、`use_capability` 与**未声明只读**的 MCP 工具（只读检索插件仍可用）                                                                                                                                            |
+| 受控开发命令           | `tools.sandbox._DEV_EXECUTABLES`                                         | 绑定项目/影子里允许 npm/pnpm/pip/pytest/cargo/go/make…；`offline` 下只拦"必须联网"的子命令（`install`/`add`/`npx`…），`python -m pip install` 同样受控                                                                                           |
+| 策略切换保护           | `shadow.manager._reconcile_credentials_locked`                           | 影子里有密钥文件的未应用改动时，拒绝切换 `credential_policy`（否则会静默覆盖）                                                                                                                                                                    |
+| 模型知道自己在影子里       | `agent.shadow_context`                                                   | system 段独立消息：改动不会自动进真实项目，需要用户点「应用」                                                                                                                                                                                   |
 
 ### 边界（必须继续对用户说清）
 
 * 影子共享真实仓库的 `.git`：护栏是**策略级**，能绕过命令白名单的进程仍可直接读对象库；
   彻底做法是 shadow-local clone（未做）。
 * `credential=isolated` 只覆盖项目文件与工具面，**不覆盖** Windows 凭据管理器/DPAPI。
-* 影子只保证"文件不进真实项目"；Agent 在影子里做的 `git commit` 历史不会自动迁移 ——
+* 影子只保证"文件不进真实项目"；未绑定项目的沙箱里 Agent 的本地 `git commit` 历史不会自动迁移 ——
   `apply` 会把它导出成 patch（`journal/patch/<token>/`），"应用并迁移提交"才会把历史
-  搬到当前分支（会移动真实 HEAD，且只能在未 apply 时使用）。
+  搬到当前分支（会移动真实 HEAD，且只能在未 apply 时使用）。项目绑定会话的 `git_commit`
+  则先在用户确认后同步影子，再由服务端在真实仓库提交并推送。
 * 影子只在**本地单引擎进程**下成立：`ENGINE_REPLICA=true` 时引擎直接拒绝创建。
 * 容量：单项目上限 5 GB（`SHADOW_QUOTA_MB`）、全局 20 GB（`SHADOW_GLOBAL_QUOTA_MB`）、
   14 天未使用回收（`SHADOW_TTL_DAYS`）、创建前要求剩余空间 ≥ `2 × 预估 + 2 GB`。

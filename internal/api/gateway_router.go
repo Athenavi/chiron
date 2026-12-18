@@ -414,6 +414,12 @@ func NewGatewayRouter(
 	gitCredHandler.RegisterRoutes(mux, authMW, rlMW)
 	// 受控 push / PR（N8）：凭据只在这里解密使用。
 	NewProjectGitDeliveryHandler(gitCredHandler, pythonClient).RegisterRoutes(mux, authMW, rlMW)
+	// 引擎内部 commit-push：影子同步后由网关在真实仓库提交并用所选凭据推送。
+	internalGitHandler := NewInternalProjectGitHandler(gitCredHandler)
+	mux.Handle("GET /v1/internal/projects/{id}/git/credentials",
+		rlMW(internalTokenMW(cfg, internalGitHandler.ListCredentials)))
+	mux.Handle("POST /v1/internal/projects/{id}/git/commit-push",
+		rlMW(internalTokenMW(cfg, internalGitHandler.CommitPush)))
 	registerProxyRoutes(mux, authMW, rlMW, kbRateMW, pythonClient, userSem)
 	// 桌面端云端片段推理（POST /v1/desktop/infer，用户 JWT + 限流，见 routes_desktop.go）
 	registerDesktopRoutes(mux, authMW, rlMW, pythonClient)

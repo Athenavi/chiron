@@ -174,6 +174,32 @@ func RequiresSecondCheck(level ToolLevel) bool {
 	return level == ToolLevelDelete || level == ToolLevelExternal
 }
 
+// alwaysConfirmTools 无论会话模式（包括 yolo）都必须人工确认的工具。
+//
+// git_commit 在项目绑定会话里会同步影子、提交真实仓库并用凭据推送 —— 影响真实远端
+// 历史与凭据，不能由 yolo 静默跳过确认。与 python-engine/app/agent/tool_policy.py
+// 的 ALWAYS_CONFIRM_TOOLS 同构。
+var alwaysConfirmTools = map[string]bool{
+	"git_commit": true,
+}
+
+// RequiresConfirmationFor 按工具名 + 级别 + 模式决定是否需要人工确认。
+func RequiresConfirmationFor(tool string, level ToolLevel, mode string) bool {
+	if alwaysConfirmTools[tool] {
+		return true
+	}
+	return RequiresConfirmation(level, mode)
+}
+
+// RequiresSecondCheckFor 按工具名 + 级别决定是否需要二次校验。
+// git_commit 强制走服务端 Broker 校验（票据绑定执行前复核），与 yolo 无关。
+func RequiresSecondCheckFor(tool string, level ToolLevel) bool {
+	if alwaysConfirmTools[tool] {
+		return true
+	}
+	return RequiresSecondCheck(level)
+}
+
 // ToolRollbackCapability 返回该副作用能否回滚，供审计与"事前明示"使用。
 //
 //	"auto" —— 文件写入：写入前有快照，可回滚

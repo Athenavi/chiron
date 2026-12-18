@@ -165,3 +165,10 @@ class TestOutputGuard:
         assert g.blocked is False
         # 路径提示一次 run 只发一次，换轮不清。
         assert g.path_notice_sent is True
+
+
+def test_git_commit_is_forced_to_confirm_even_in_yolo():
+    g = ToolGuard()
+    v = g.evaluate("git_commit", {"message": "sync"}, mode="yolo")
+    assert v.action == "confirm"
+    assert v.second_check is True

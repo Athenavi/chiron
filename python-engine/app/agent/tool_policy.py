@@ -257,6 +257,27 @@ def requires_second_check(level: str) -> bool:
     return level in {DELETE, EXTERNAL}
 
 
+#: 无论会话模式（包括 yolo）都必须人工确认的工具。
+#: git_commit 在项目绑定会话里会同步影子到真实仓库、提交并用已保存的 Git 凭据推送——
+#: 影响真实远端历史与凭据，不能由全自动模式静默跳过确认。与
+#: internal/api/tool_policy.go 的 alwaysConfirmTools 同构。
+ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"git_commit"})
+
+
+def requires_confirmation_for(tool_name: str, level: str, mode: str) -> bool:
+    """按工具名 + 级别 + 模式判定是否需要人工确认（保留旧函数语义）。"""
+    if tool_name in ALWAYS_CONFIRM_TOOLS:
+        return True
+    return requires_confirmation(level, mode)
+
+
+def requires_second_check_for(tool_name: str, level: str) -> bool:
+    """按工具名 + 级别判定是否需要服务端二次校验（票据绑定）。"""
+    if tool_name in ALWAYS_CONFIRM_TOOLS:
+        return True
+    return requires_second_check(level)
+
+
 # ── 参数归一化与哈希（票据绑定 + 重复检测共用同一份实现）────────────────────
 
 #: 值是路径的参数键：需要规范化，否则 `./a.txt` 与 `a.txt` 会被当成两次不同的调用

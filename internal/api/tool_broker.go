@@ -144,9 +144,14 @@ func ToolAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	resp := toolAuthorizeResponse{
 		Allowed:              true,
 		Level:                level,
-		RequiresUserApproval: RequiresConfirmation(level, mode),
-		RequiresSecondCheck:  RequiresSecondCheck(level),
+		RequiresUserApproval: RequiresConfirmationFor(body.ToolName, level, mode),
+		RequiresSecondCheck:  RequiresSecondCheckFor(body.ToolName, level),
 		Rollback:             ToolRollbackCapability(body.ToolName),
+	}
+	// 强制确认工具（git_commit）在 yolo/auto 下本来不要求确认，却被工具名规则
+	// 收紧成"必须人工确认"——如实标记 enforced，与 plan 凭据的收紧口径一致。
+	if alwaysConfirmTools[body.ToolName] && !RequiresConfirmation(level, mode) {
+		resp.Enforced = true
 	}
 
 	// **不再收紧 yolo**（2026-11 产品决定）。此前这里对 delete / external 强制

@@ -73,6 +73,24 @@ func TestRequiresSecondCheckOnlyForIrreversible(t *testing.T) {
 	}
 }
 
+func TestAlwaysConfirmToolsIgnoreYolo(t *testing.T) {
+	for _, mode := range []string{"yolo", "auto", "ask"} {
+		if !RequiresConfirmationFor("git_commit", ToolLevelWrite, mode) {
+			t.Errorf("git_commit/%s must always require confirmation", mode)
+		}
+	}
+	if !RequiresSecondCheckFor("git_commit", ToolLevelWrite) {
+		t.Error("git_commit must require the second check")
+	}
+	// 其他工具保持原矩阵语义（回归保护）
+	if RequiresConfirmationFor("write_file", ToolLevelWrite, "yolo") {
+		t.Error("write_file/yolo should keep the existing matrix")
+	}
+	if RequiresSecondCheckFor("write_file", ToolLevelWrite) {
+		t.Error("write_file must not gain a second check")
+	}
+}
+
 func TestRollbackCapability(t *testing.T) {
 	for _, tool := range []string{"write_file", "edit_file"} {
 		if got := ToolRollbackCapability(tool); got != "auto" {

@@ -161,6 +161,22 @@ const USE_CUSTOM_TITLEBAR = process.platform !== 'darwin'
 
 let mainWindow = null
 
+/**
+ * 启动加载窗（splash）。
+ *
+ * 为什么要在 whenReady **最前面**就建它：本地后端的就绪检查、身份确认、网关启动
+ * 可能要十几秒，而主窗口要到 startLocalBackend 成功后才 createWindow。此前这段
+ * 时间屏幕上没有任何窗口，用户看不到 index.html 里那段首帧动画，会以为双击没反应。
+ *
+ * splash 直接复用 index.html 的 .boot-loader（不复制一份 CSS/SVG），但用独立的内存
+ * session 把脚本请求全部挡掉 —— 页面只保留内联主题脚本首帧着色与纯 CSS 动画，
+ * 不会把整套 Vue 应用拉起来。主窗口 / 安装窗口显示时立即关掉它。
+ */
+let splashWindow = null
+let splashRevealTimer = null
+const SPLASH_PARTITION = 'chiron-splash'
+let splashSessionConfigured = false
+
 /** 当前窗口使用的 API 地址；CORS 响应头只补给它，不碰其它站点 */
 let currentApiUrl = ''
 
@@ -1905,6 +1921,96 @@ async function startLocalBackend(options = {}) {
 }
 
 /**
+ * 建启动加载窗。
+ *
+ * 加载页不需要 preload（没有 IPC 能力面），也不需要联网。页面路径优先用构建产物
+ * dist/index.html（打包态必然存在），开发环境未构建时退回源码 index.html ——
+ * 两者都包含 .boot-loader 的首屏 CSS 与内联主题脚本。
+ */
+function openSplashWindow() {
+    if (splashWindow && !splashWindow.isDestroyed()) return splashWindow
+    const startedAt = Date.now()
+    const ses = session.fromPartition(SPLASH_PARTITION)
+    if (!splashSessionConfigured) {
+        splashSessionConfigured = true
+        // 只放行文档/样式等资源，挡掉 <script src>（Vite 入口）与预加载模块：
+        // 这里要的是首帧加载动画，不是主应用。内联主题脚本不产生网络请求，照常执行。
+        ses.webRequest.onBeforeRequest({urls: ['<all_urls>']}, (details, callback) => {
+            callback({cancel: details.resourceType === 'script'})
+        })
+    }
+    const builtPage = path.join(__dirname, '..', 'dist', 'index.html')
+    const page = fs.existsSync(builtPage) ? builtPage : path.join(__dirname, '..', 'index.html')
+
+    let win
+    try {
+        win = new BrowserWindow({
+            width: 420,
+            height: 420,
+            resizable: false,
+            movable: true,
+            minimizable: false,
+            maximizable: false,
+            fullscreenable: false,
+            frame: false,
+            show: false,
+            center: true,
+            skipTaskbar: true,
+            backgroundColor: nativeTheme.shouldUseDarkColors ? WINDOW_BACKGROUND : '#f8f8f8',
+            title: 'Chiron',
+            webPreferences: {
+                partition: SPLASH_PARTITION,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+                devTools: isDev,
+            },
+        })
+    } catch (err) {
+        logMain('warn', `splash window create failed: ${err?.message || err}`)
+        return null
+    }
+    splashWindow = win
+
+    const reveal = () => {
+        if (splashWindow !== win || win.isDestroyed()) return
+        if (splashRevealTimer) {
+            clearTimeout(splashRevealTimer)
+            splashRevealTimer = null
+        }
+        if (!win.isVisible()) {
+            win.show()
+            logMain('info', `splash window shown in ${Date.now() - startedAt}ms`)
+        }
+    }
+    win.once('ready-to-show', reveal)
+    // 兜底：渲染首帧偶发慢时也保证启动期屏幕上不是空的
+    splashRevealTimer = setTimeout(reveal, 800)
+    win.on('closed', () => {
+        if (splashRevealTimer) {
+            clearTimeout(splashRevealTimer)
+            splashRevealTimer = null
+        }
+        if (splashWindow === win) splashWindow = null
+    })
+    win.loadFile(page).catch(err => {
+        logMain('warn', `splash page load failed: ${err?.message || err}`)
+    })
+    return win
+}
+
+/** 主窗口或安装窗口已经能显示时调用：关掉启动加载窗，避免两个窗口叠在一起 */
+function closeSplashWindow() {
+    const win = splashWindow
+    splashWindow = null
+    if (splashRevealTimer) {
+        clearTimeout(splashRevealTimer)
+        splashRevealTimer = null
+    }
+    if (win && !win.isDestroyed()) win.destroy()
+}
+
+/**
  * 建安装进度窗口。
  *
  * 为什么单独建一个 520×620 的窗口而不是复用主窗口：安装发生在 createWindow 之前，
@@ -1933,6 +2039,7 @@ function openInstallWindow() {
     },
   })
   installWindow.once('ready-to-show', () => {
+      closeSplashWindow()
     if (installWindow && !installWindow.isDestroyed()) installWindow.show()
   })
   installWindow.on('closed', () => {
@@ -2778,7 +2885,10 @@ function createWindow() {
   // 只有这里创建的窗口才有特权 IPC；别处 new BrowserWindow 拿不到。
   registerTrustedWebContents(mainWindow.webContents, target === 'app' ? 'main' : target)
 
-  mainWindow.once('ready-to-show', () => mainWindow.show())
+    mainWindow.once('ready-to-show', () => {
+        closeSplashWindow()
+        mainWindow.show()
+    })
 
   if (target === 'app') {
     // 最大化状态不能用构造参数表达（BrowserWindow 不认 `maximized`），必须建完再调。
@@ -3663,6 +3773,10 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     // Windows 通知/任务栏需要显式的 AppUserModelId，且要与打包 appId 一致
     if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
+
+      // 0) 先亮启动加载窗：后面还有模式选择、身份确认与本地后端启动，可能耗时十几秒。
+      //    加载窗不依赖配置/后端状态，只显示首帧动画，必须抢在一切 await 之前建好。
+      openSplashWindow()
 
     // 1) 首启选择运行模式：必须在建窗之前完成 —— 它决定 session 分区、启动分流与注入的地址。
     //    全新安装与老配置迁移都走这里（判据是 needsModeChoice，见 askInitialMode）。
@@ -4784,6 +4898,7 @@ if (!gotLock) {
         app,
         readToken,
         log: logMain,
+          resourcesDir: appResourcesDir(),
         isRootGranted: candidate => (projectRoots ? projectRoots.covers(candidate) : false),
         requestRootApproval: async info => {
           const screened = screenRootCandidate(info.root)
@@ -4847,6 +4962,7 @@ if (!gotLock) {
     // 必须先立标志：紧接着派发的 close 若还看到 isQuitting=false，
     // 就会把它当成"用户关窗"拦下来 —— 系统关机也会被卡住。
     isQuitting = true
+      closeSplashWindow()
     deviceBridge?.stop()
     // Windows 上不销毁托盘图标会在通知区留下一个点不动的幽灵图标，
     // 直到用户把鼠标划过去才消失。这里先摘掉，再走后面的停后端流程。

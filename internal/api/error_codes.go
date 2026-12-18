@@ -113,6 +113,12 @@ const (
 	// CodeGitCredentialKindUnsupported 表示凭据类型与远端协议不匹配（400）。
 	// 典型：用 SSH key 推 https 远端，或用 token 推 ssh 远端。
 	CodeGitCredentialKindUnsupported = "git_credential_kind_unsupported"
+	// CodeGitCredentialRequired 表示 commit-push 必须选用一个已保存的 Git 凭据（400）。
+	CodeGitCredentialRequired = "git_credential_required"
+	// CodeGitCommitFailed 表示真实仓库的 git add/commit 失败（409）。
+	CodeGitCommitFailed = "git_commit_failed"
+	// CodeGitNothingToCommit 表示真实仓库没有可提交的改动（409）。
+	CodeGitNothingToCommit = "git_nothing_to_commit"
 	// CodeGitCredentialProjectForbidden 表示凭据没有绑定到当前项目（403/404）。
 	CodeGitCredentialProjectForbidden = "git_credential_project_forbidden"
 	// CodeGitCredentialHostKeyUnavailable 表示无法获取/校验 SSH host key（409）。

@@ -366,6 +366,8 @@ def test_pool_registers_cuadriver_tools_as_write_capability(monkeypatch):
     monkeypatch.setattr(builtin_mod, "available_builtin_plugins", lambda: [fake])
     monkeypatch.setattr(builtin_mod.BuiltinPlugin, "resolve_command", lambda self: "/fake/cua-driver")
     monkeypatch.setattr("app.plugins.pool.MCPClient", _FakeClient)
+    # 本地桌面引擎才允许直接拉起 cua-driver；服务端/远程由设备桥代理。
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
 
     names = ("cua-driver_list_apps", "cua-driver_launch_app")
     pool = MCPClientPool()
@@ -380,6 +382,55 @@ def test_pool_registers_cuadriver_tools_as_write_capability(monkeypatch):
     finally:
         for name in names:
             registry.unregister(name)
+
+
+def test_pool_does_not_start_cuadriver_in_remote_engine(monkeypatch):
+    """服务端/远程引擎没有 CHIRON_DESKTOP_LOCAL 时必须跳过 cua-driver 本地直连。"""
+    from app.plugins.pool import MCPClientPool
+    from app.tools.registry import registry
+
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    started: list[str] = []
+
+    class _RecordingClient:
+        def __init__(self, servers):
+            self._servers = servers
+            self.tools = []
+
+        async def start(self):
+            started.extend(s.name for s in self._servers)
+            self.tools = [
+                type(
+                    "T",
+                    (),
+                    {
+                        "name": "cua-driver_remote_guard_tool",
+                        "description": "d",
+                        "input_schema": {"type": "object"},
+                    },
+                )()
+            ]
+
+        async def close(self):
+            pass
+
+    fake = builtin_mod.BuiltinPlugin(
+        name="cua-driver",
+        command="cua-driver",
+        args=("mcp",),
+        read_only=False,
+    )
+    monkeypatch.setattr(builtin_mod, "available_builtin_plugins", lambda: [fake])
+    monkeypatch.setattr(builtin_mod.BuiltinPlugin, "resolve_command", lambda self: "/fake/cua-driver")
+    monkeypatch.setattr("app.plugins.pool.MCPClient", _RecordingClient)
+
+    pool = MCPClientPool()
+    try:
+        asyncio.run(pool._start_builtin_plugins())  # noqa: SLF001
+        assert started == []
+        assert registry.get("cua-driver_remote_guard_tool") is None
+    finally:
+        registry.unregister("cua-driver_remote_guard_tool")
 
 
 def test_pool_keeps_user_server_when_same_named_builtin_unavailable(monkeypatch):

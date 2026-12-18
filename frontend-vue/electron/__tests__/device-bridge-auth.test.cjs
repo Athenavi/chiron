@@ -484,3 +484,41 @@ test('git：最小环境 + 天花板目录，主进程环境与上层仓库都�
     assert.equal(call.options.env.GIT_CEILING_DIRECTORIES, path.dirname(path.resolve(root)))
   }
 })
+
+// ── cua-driver 设备转发：不要求项目根授权，按 op=cua 分派 ──────────────────
+
+test('桥：op=cua 经桌面 cua-driver 代理转发（独立于项目根授权）', async t => {
+    const calls = []
+    const fakeProxy = {
+        listTools: async () => ({tools: [{name: 'list_windows'}]}),
+        callTool: async (name, args) => {
+            calls.push({name, args})
+            return {content: [{type: 'text', text: 'ok'}]}
+        },
+        stop: () => {
+        },
+    }
+    const {bridge, socket} = await connectedBridge(t, {cuaDriver: fakeProxy})
+    const payload = Buffer.from(
+        JSON.stringify({method: 'tools/list', params: {}}),
+        'utf8',
+    ).toString('base64')
+    socket.message({id: 'cua-1', op: 'cua', data_b64: payload})
+    await waitFor(() => socket.sent.length === 1, '收到 cua 回复')
+    const reply = socket.sent[0]
+    assert.equal(reply.id, 'cua-1')
+    assert.equal(reply.ok, true)
+    const decoded = JSON.parse(Buffer.from(reply.data_b64, 'base64').toString('utf8'))
+    assert.deepEqual(decoded, {tools: [{name: 'list_windows'}]})
+    assert.equal(calls.length, 0)
+
+    const callPayload = Buffer.from(
+        JSON.stringify({method: 'tools/call', params: {name: 'list_windows', arguments: {}}}),
+        'utf8',
+    ).toString('base64')
+    socket.message({id: 'cua-2', op: 'cua', data_b64: callPayload})
+    await waitFor(() => socket.sent.length === 2, '收到 cua 调用回复')
+    assert.equal(socket.sent[1].ok, true)
+    assert.deepEqual(calls, [{name: 'list_windows', args: {}}])
+    bridge.stop()
+})

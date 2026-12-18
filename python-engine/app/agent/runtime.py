@@ -2534,6 +2534,14 @@ class AgentRuntime:
             set_device_project(project_id, locator.get("provider", ""))
         except Exception:  # noqa: BLE001 — 归属设置失败不该阻断整场 run
             logger.debug("set_device_project failed", exc_info=True)
+        # cua-driver 归属：远程 client 项目经设备桥拉到桌面端工具清单；失败只记日志，
+        # 绝不回落到服务端直连（服务端 pool 已禁掉 cua-driver 本地直连）。
+        try:
+            from app.tools.cua_device import ensure_device_cua_tools
+
+            await ensure_device_cua_tools(locator)
+        except Exception:  # noqa: BLE001 — 设备发现失败不阻断整场 run
+            logger.debug("ensure_device_cua_tools failed", exc_info=True)
         isolation_raw = wb_context.get("isolation")
         isolation_raw = isolation_raw if isinstance(isolation_raw, dict) else {}
         credential_value = str(isolation_raw.get("credentials") or "standard").strip().lower()

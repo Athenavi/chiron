@@ -1164,6 +1164,12 @@ function buildEngineEnv(info, options = {}) {
   // 单机模式：放行沙箱门禁，并让 Redis 从"必需"降为"可选"
   env.DEGRADED_MODE = 'true'
 
+    // 本地桌面引擎：cua-driver 只能由用户自己的桌面直接拉起。远程/云端服务端
+    // 引擎没有这个标记，内置插件启动时会跳过 cua-driver，改由设备桥转发。
+    if ((options.env || {}).CHIRON_DESKTOP_LOCAL === undefined) {
+        env.CHIRON_DESKTOP_LOCAL = '1'
+    }
+
   // 桌面端跑的是 **Windows 原生隔离层**（`python-engine/app/isolation`：Job Object /
   // Low IL / 受限令牌 + 独立桌面），不跑容器。引擎侧 `SANDBOX_BACKEND` 默认 `service`，
   // 而安装包里并没有 `SANDBOX_SERVICE_URL`。不显式声明 `local`，每次启动的日志都会写

@@ -161,9 +161,17 @@ class MCPClientPool:
 
         失败同样不影响引擎：单个内置插件连不上只记日志，用户插件照常工作。
         """
-        from app.plugins.builtin import available_builtin_plugins
+        from app.plugins.builtin import available_builtin_plugins, cua_driver_direct_allowed
 
         for plugin in available_builtin_plugins():
+            # 远程/服务端引擎绝不直接拉起 cua-driver：它驱动的是用户眼前的桌面，
+            # 必须由设备桥在客户端执行（见 app/tools/cua_device.py）。
+            if plugin.name == "cua-driver" and not cua_driver_direct_allowed():
+                logger.info(
+                    "内置插件 cua-driver 跳过本地直连：仅本地桌面引擎可直连，"
+                    "远程模式经设备桥转发"
+                )
+                continue
             command = plugin.resolve_command()
             if not command:
                 continue

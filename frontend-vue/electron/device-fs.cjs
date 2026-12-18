@@ -35,6 +35,7 @@ const crypto = require('node:crypto')
 const { spawn } = require('node:child_process')
 const { killProcessTree, killOptions } = require('./proc-tree.cjs')
 const { handleBrowserOp } = require('./device-browser.cjs')
+const {createCuaDriverProxy, handleCuaMessage} = require('./device-cua-driver.cjs')
 
 const { isWithin, isUncPath, stripWindowsVerbatim } = require('./approved-roots.cjs')
 const {
@@ -885,6 +886,8 @@ function createDeviceFSBridge({
   exchangeTicket = null,
   identity = null,
   fetchFn = null,
+                                  resourcesDir = '',
+                                  cuaDriver = null,
 }) {
   let ws = null
   let stopped = true
@@ -898,6 +901,14 @@ function createDeviceFSBridge({
   let backoff = 0
   let revoked = false
   let cachedIdentity = identity
+    let cuaProxy = cuaDriver
+
+    function ensureCuaProxy() {
+        if (!cuaProxy) {
+            cuaProxy = createCuaDriverProxy({resourcesDir, log})
+        }
+        return cuaProxy
+    }
 
   function stateFile() {
     return path.join(app.getPath('userData'), 'device-id')
@@ -1061,12 +1072,16 @@ function createDeviceFSBridge({
             // 但它受另一套约束：只能操作本进程的内嵌视图、只能访问 http/https。
             // 两者分开是有意的：把浏览器塞进文件操作的分发里，会让
             // “项目根”变成一个与它无关的前置条件。
-            const isBrowser = String((msg && msg.op) || '') === 'browser'
+              const opName = String((msg && msg.op) || '')
+              const isBrowser = opName === 'browser'
+              const isCua = opName === 'cua'
             const result = isBrowser
                 ? await handleBrowserMessage(msg, {
                     getView: () => getActiveBrowserView(),
                     tabs: browserTabHandlers || undefined,
                 })
+                : isCua
+                    ? await handleCuaMessage(msg, {proxy: ensureCuaProxy()})
               : await handleDeviceOp(msg, { isRootGranted, requestRootApproval })
             payload = JSON.stringify({ id: replyId, ok: true, ...result })
           } catch (err) {
@@ -1140,6 +1155,13 @@ function createDeviceFSBridge({
       timer = null
     }
     close()
+      if (cuaProxy && typeof cuaProxy.stop === 'function') {
+          try {
+              cuaProxy.stop()
+          } catch (err) {
+              log('warn', `cua-driver proxy stop failed: ${(err && err.message) || err}`)
+          }
+      }
     currentApiUrl = ''
   }
 

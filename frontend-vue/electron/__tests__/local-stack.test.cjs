@@ -401,6 +401,8 @@ test('buildEngineEnv 用引擎认的变量名，并显式开降级模式', () =>
   assert.equal(env.HTTP_PORT, '9100')
   // **单机必须显式降级**：否则 verify_sandbox_backend 会在缺 SANDBOX_SERVICE_URL 时拒绝启动
   assert.equal(env.DEGRADED_MODE, 'true')
+    // 只有本地桌面引擎可直连 cua-driver；远程/服务端引擎没有这个标记，改走设备桥。
+    assert.equal(env.CHIRON_DESKTOP_LOCAL, '1')
   // 引擎要 URI 形态；引导器给的是 host:port
   assert.equal(env.REDIS_URL, 'redis://127.0.0.1:50404')
 })

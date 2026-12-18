@@ -244,3 +244,14 @@ def builtin_commands() -> frozenset[str]:
 def builtin_names() -> frozenset[str]:
     """全部内置插件名（清单口径；去重请用 :func:`available_builtin_names`）。"""
     return frozenset(p.name for p in builtin_plugins())
+
+
+def cua_driver_direct_allowed() -> bool:
+    """是否允许**本进程**直接拉起 cua-driver。
+
+    只有本地桌面模式（Electron local-stack 注入 ``CHIRON_DESKTOP_LOCAL=1``）
+    才可以直连：远程/服务端引擎里的 cua-driver 必须经设备桥在用户桌面上执行。
+    默认关闭（fail-closed），避免服务端意外直连操作用户看不到的服务器会话。
+    """
+    raw = (os.getenv("CHIRON_DESKTOP_LOCAL") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}

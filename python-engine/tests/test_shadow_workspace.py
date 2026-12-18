@@ -218,6 +218,35 @@ async def test_apply_refuses_while_turn_active(repo: Path) -> None:
     assert result["ok"], result
 
 
+async def test_apply_allows_owning_session_but_not_other_sessions(repo: Path) -> None:
+    shadow = await manager.ensure_shadow(
+        repo, "p4-owner", credential_policy=CredentialPolicy.STANDARD
+    )
+    (shadow / "agent-owned.txt").write_text("from agent\n", encoding="utf-8")
+    assert manager.claim_turn("p4-owner", "sess-a") is None
+    try:
+        other = await manager.apply_shadow(
+            repo,
+            "p4-owner",
+            credential_policy=CredentialPolicy.STANDARD,
+            allow_active_session="sess-b",
+        )
+        assert other["ok"] is False
+        assert other["error"] == "shadow_busy"
+        assert not (repo / "agent-owned.txt").exists()
+
+        mine = await manager.apply_shadow(
+            repo,
+            "p4-owner",
+            credential_policy=CredentialPolicy.STANDARD,
+            allow_active_session="sess-a",
+        )
+        assert mine["ok"], mine
+        assert (repo / "agent-owned.txt").read_text(encoding="utf-8") == "from agent\n"
+    finally:
+        manager.release_turn("p4-owner", "sess-a")
+
+
 async def test_apply_preserves_file_mode(repo: Path) -> None:
     """apply 不能把可执行/只读文件改成 0600（此前 mkstemp 的权限被 os.replace 带了下来）。"""
     if os.name == "nt":
