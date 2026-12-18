@@ -1638,6 +1638,14 @@ async def _shutdown_lifespan(
         await _plugin_pool.stop()
         _plugin_pool = None
 
+    # 关闭 Broker 共享 HTTP 会话（lib 级资源，避免进程退出/重启泄漏连接）
+    from app.tools.broker import aclose_broker_sessions
+
+    try:
+        await aclose_broker_sessions()
+    except Exception as e:
+        logger.warning("Broker session close error: %s", e)
+
     # 关闭 Gateway
     if _gateway:
         try:

@@ -434,7 +434,12 @@ class PersistentTerminal:
             }
 
         # 轮询完成哨兵
+        #
+        # 自适应轮询：前 50ms 每 1ms 检查哨兵，之后按 10→20→40→50ms 退避
+        # （固定 50ms 曾让每条 `echo` 白等一整轮）。`elapsed` 只在 sleep 后累加，
+        # 最后一轮截到剩余时间，避免睡眠越过超时边界。
         elapsed = 0.0
+        poll_interval = 0.01
         while elapsed < timeout:
             if done_file.exists():
                 break
@@ -446,8 +451,14 @@ class PersistentTerminal:
                     "persistent": False,
                     "reset": True,
                 }
-            await asyncio.sleep(0.05)
-            elapsed += 0.05
+            remaining = timeout - elapsed
+            delay = 0.001 if elapsed < 0.05 else poll_interval
+            if delay > remaining:
+                delay = remaining
+            await asyncio.sleep(delay)
+            elapsed += delay
+            if elapsed >= 0.05:
+                poll_interval = min(poll_interval * 2, 0.05)
         else:
             # 超时：关闭不确定的 shell，下次重建
             await self._discard(key)

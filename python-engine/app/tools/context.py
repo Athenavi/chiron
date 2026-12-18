@@ -204,15 +204,20 @@ def tool_call_scope(tool_call_id: str, *, span_id: str = "") -> Iterator[None]:
         merged["tool_call_id"] = tool_call_id
     if span_id:
         merged["tool_span_id"] = span_id
-    _current_context.set(merged)
+    token = _current_context.set(merged)
     try:
         yield
     finally:
-        # 只回滚身份键：工具在作用域内写下的其它键必须留下（见 docstring）。
-        current = dict(_current_context.get() or {})
-        for key, prev in (("tool_call_id", prev_call), ("tool_span_id", prev_span)):
-            if prev is _missing:
-                current.pop(key, None)
-            else:
-                current[key] = prev
-        _current_context.set(current)
+        # 快速路径：作用域内没有再次 set 时，直接 reset 回进入前的同一份映射，免去
+        # 退出时的整表复制；语义与下面的精确恢复完全一致。
+        if _current_context.get() is merged:
+            _current_context.reset(token)
+        else:
+            # 只回滚身份键：工具在作用域内写下的其它键必须留下（见 docstring）。
+            current = dict(_current_context.get() or {})
+            for key, prev in (("tool_call_id", prev_call), ("tool_span_id", prev_span)):
+                if prev is _missing:
+                    current.pop(key, None)
+                else:
+                    current[key] = prev
+            _current_context.set(current)

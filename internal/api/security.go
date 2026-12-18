@@ -13,8 +13,18 @@ import (
 
 // InputSanitizer 输入净化器，防止 Prompt Injection
 type InputSanitizer struct {
-	injectionPatterns []*regexp.Regexp
-	homoglyphPattern  *regexp.Regexp
+	injectionPatterns  []*regexp.Regexp
+	injectionPrefilter *injectionPrefilter
+	homoglyphPattern   *regexp.Regexp
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // NewInputSanitizer 创建输入净化器
@@ -61,8 +71,9 @@ func NewInputSanitizer() *InputSanitizer {
 	homoglyph := regexp.MustCompile("[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]")
 
 	return &InputSanitizer{
-		injectionPatterns: compiled,
-		homoglyphPattern:  homoglyph,
+		injectionPatterns:  compiled,
+		injectionPrefilter: newInjectionPrefilter(patterns),
+		homoglyphPattern:   homoglyph,
 	}
 }
 
@@ -81,6 +92,10 @@ func (s *InputSanitizer) DetectInjection(input string) (bool, string) {
 	if s.homoglyphPattern.MatchString(input) {
 		return true, "unicode homoglyph / zero-width characters detected"
 	}
+	// ASCII 归一化文本先走自动提取的必要条件预筛与按序复核；非 ASCII 保持原逐条匹配。
+	if s.injectionPrefilter != nil && isASCIIString(normalized) {
+		return s.injectionPrefilter.DetectASCII(normalized, s.injectionPatterns)
+	}
 
 	for _, pattern := range s.injectionPatterns {
 		if pattern.MatchString(normalized) {
@@ -93,6 +108,10 @@ func (s *InputSanitizer) DetectInjection(input string) (bool, string) {
 // normalizeInput 归一化用户输入以规避混淆技术
 // 将全角→半角、去除零宽字符、统一空白
 func normalizeInput(input string) string {
+	if isASCIIString(input) {
+		return strings.Join(strings.Fields(strings.ToLower(input)), " ")
+	}
+
 	var b strings.Builder
 	b.Grow(len(input))
 	for _, r := range input {
@@ -111,28 +130,18 @@ func normalizeInput(input string) string {
 	return strings.Join(strings.Fields(lower), " ")
 }
 
+var htmlEscaper = strings.NewReplacer(
+	"<", "&#60;",
+	">", "&#62;",
+	"&", "&#38;",
+	`"`, "&#34;",
+	"'", "&#39;",
+)
+
 // htmlEscape 转义用户输入中的特殊字符，防止 LLM 将
 // 用户输入中的 XML/HTML 标签误解释为指令
 func htmlEscape(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch r {
-		case '<':
-			b.WriteString("&#60;")
-		case '>':
-			b.WriteString("&#62;")
-		case '&':
-			b.WriteString("&#38;")
-		case '"':
-			b.WriteString("&#34;")
-		case '\'':
-			b.WriteString("&#39;")
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return htmlEscaper.Replace(s)
 }
 
 // SanitizeMiddleware 输入净化中间件

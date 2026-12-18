@@ -57,18 +57,154 @@ _INJECTION_RES: list[re.Pattern[str]] = [re.compile(p) for p in INJECTION_PATTER
 _ZERO_WIDTH_RANGES = ((0x200B, 0x200F), (0xFE00, 0xFE0F), (0x2060, 0x2064))
 _HOMOGLYPH_RE = re.compile("[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]")
 
+# 预先构建 translate 表：零宽字符删除、全角 ASCII 映射到半角。
+_NORMALIZE_TRANSLATION: dict[int, str | None] = {}
+for _lo, _hi in _ZERO_WIDTH_RANGES:
+    for _cp in range(_lo, _hi + 1):
+        _NORMALIZE_TRANSLATION[_cp] = None
+for _cp in range(0xFF01, 0xFF5F):
+    _NORMALIZE_TRANSLATION[_cp] = chr(_cp - 0xFEE0)
+del _lo, _hi, _cp
+
+try:  # CPython 3.11+ 的正则解析器；不可用时回退逐条匹配，不影响安全语义。
+    from re import _parser as _re_parser
+except Exception:  # pragma: no cover - 仅在非 CPython 或私有 API 变更时走回退
+    _re_parser = None
+
+# DNF 必要条件：外层 OR，内层 AND；FALSE=[] 表示 ASCII 文本不可能命中，
+# TRUE=[()] 表示没有可用约束。仅用于跳过逐条正则匹配，命中后仍按原顺序复核。
+_PREFILTER_FALSE: tuple[tuple[str, ...], ...] = ()
+_PREFILTER_TRUE: tuple[tuple[str, ...], ...] = ((),)
+
+
+def _is_prefilter_true(cond: tuple[tuple[str, ...], ...]) -> bool:
+    return any(not alt for alt in cond)
+
+
+def _prefilter_literal(lit: str) -> tuple[tuple[str, ...], ...]:
+    if not lit:
+        return _PREFILTER_TRUE
+    if not lit.isascii():
+        return _PREFILTER_FALSE
+    return ((lit.lower(),),)
+
+
+def _prefilter_concat(
+        left: tuple[tuple[str, ...], ...], right: tuple[tuple[str, ...], ...]
+) -> tuple[tuple[str, ...], ...]:
+    if not left or not right:
+        return _PREFILTER_FALSE
+    if _is_prefilter_true(left):
+        return right
+    if _is_prefilter_true(right):
+        return left
+    merged: set[tuple[str, ...]] = set()
+    for l_alt in left:
+        for r_alt in right:
+            candidate = l_alt + r_alt
+            if len(candidate) <= 8:
+                merged.add(candidate)
+            else:
+                return _PREFILTER_TRUE
+    if len(merged) > 32:
+        return _PREFILTER_TRUE
+    return tuple(merged)
+
+
+def _prefilter_alt(
+        conds: list[tuple[tuple[str, ...], ...]],
+) -> tuple[tuple[str, ...], ...]:
+    merged: set[tuple[str, ...]] = set()
+    for cond in conds:
+        if _is_prefilter_true(cond):
+            return _PREFILTER_TRUE
+        merged.update(cond)
+        if len(merged) > 32:
+            return _PREFILTER_TRUE
+    return tuple(merged)
+
+
+def _prefilter_node(node: Any) -> tuple[tuple[str, ...], ...]:
+    op, args = node
+    if _re_parser is not None and op == _re_parser.LITERAL:
+        return _prefilter_literal(chr(args))
+    if _re_parser is not None and op == _re_parser.BRANCH:
+        return _prefilter_alt([_prefilter_seq(alt) for alt in args[1]])
+    if _re_parser is not None and op == _re_parser.SUBPATTERN:
+        return _prefilter_seq(args[3])
+    if _re_parser is not None and op in (
+            _re_parser.MAX_REPEAT,
+            _re_parser.MIN_REPEAT,
+            getattr(_re_parser, "POSSESSIVE_REPEAT", object()),
+    ):
+        minimum, _maximum, item = args
+        if minimum == 0:
+            return _PREFILTER_TRUE
+        return _prefilter_seq(item)
+    if _re_parser is not None and op == _re_parser.FAILURE:
+        return _PREFILTER_FALSE
+    # ANY / IN / AT / ASSERT / CATEGORY / GROUPREF 等不加字面量约束，保守视为 true。
+    return _PREFILTER_TRUE
+
+
+def _prefilter_seq(seq: Any) -> tuple[tuple[str, ...], ...]:
+    cond = _PREFILTER_TRUE
+    literal: list[str] = []
+
+    def flush() -> None:
+        nonlocal cond, literal
+        if literal:
+            cond = _prefilter_concat(cond, _prefilter_literal("".join(literal)))
+            literal = []
+
+    for token in seq:
+        if _re_parser is not None and token[0] == _re_parser.LITERAL:
+            literal.append(chr(token[1]))
+            continue
+        flush()
+        if not cond:
+            return _PREFILTER_FALSE
+        cond = _prefilter_concat(cond, _prefilter_node(token))
+    flush()
+    return cond
+
+
+def _build_injection_prefilter() -> tuple[tuple[tuple[str, ...], ...], ...] | None:
+    if _re_parser is None:
+        return None
+    filters: list[tuple[tuple[str, ...], ...]] = []
+    try:
+        for pattern in INJECTION_PATTERNS:
+            if not pattern.startswith("(?i)"):
+                return None
+            cond = _prefilter_seq(_re_parser.parse(pattern[4:], 0))
+            if _is_prefilter_true(cond):
+                return None
+            if cond:
+                filters.append(cond)
+    except Exception:
+        return None
+    if not filters:
+        return None
+    return tuple(filters)
+
+
+_INJECTION_PREFILTER = _build_injection_prefilter()
+
+
+def _injection_prefilter_matches(normalized: str) -> bool:
+    """ASCII 归一化文本的必要条件；false 时逐条正则不可能命中。"""
+    if _INJECTION_PREFILTER is None:
+        return True
+    for cond in _INJECTION_PREFILTER:
+        for alt in cond:
+            if all(lit in normalized for lit in alt):
+                return True
+    return False
+
 
 def _normalize_input(text: str) -> str:
-    chars: list[str] = []
-    for ch in text:
-        cp = ord(ch)
-        if any(lo <= cp <= hi for lo, hi in _ZERO_WIDTH_RANGES):
-            continue
-        if 0xFF01 <= cp <= 0xFF5E:
-            chars.append(chr(cp - 0xFEE0))
-            continue
-        chars.append(ch)
-    return " ".join("".join(chars).lower().split())
+    return " ".join(text.translate(_NORMALIZE_TRANSLATION).lower().split())
 
 
 class InputGuard:
@@ -80,6 +216,9 @@ class InputGuard:
         if _HOMOGLYPH_RE.search(raw):
             return "unicode homoglyph / zero-width characters detected"
         normalized = _normalize_input(raw)
+        # ASCII 归一化文本只在必要条件成立时才逐条正则；非 ASCII 文本保持逐条匹配。
+        if normalized.isascii() and not _injection_prefilter_matches(normalized):
+            return None
         for pat in _INJECTION_RES:
             m = pat.search(normalized)
             if m:

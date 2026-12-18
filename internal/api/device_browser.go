@@ -143,15 +143,19 @@ func callDeviceBrowser(
 //
 // 只接受 provider=client 的项目：服务端项目没有"用户的设备"，浏览器无处可跑。
 func DeviceBrowserHandler() http.HandlerFunc {
+	return deviceBrowserHandler(deviceProjectByID)
+}
+
+func deviceBrowserHandler(lookup deviceProjectLookup) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/v1/device-browser/")
 		if rest == r.URL.Path || rest == "" {
 			http.NotFound(w, r)
 			return
 		}
-		proj, ok := deviceProjectByID(r.Context(), rest)
+		proj, ok := lookup(r.Context(), rest)
 		if !ok || proj.Provider != smProviderClient || proj.DeviceID == "" {
-			// 不是设备项目 ⇒ 没有可承载浏览器的客户端。引擎据此决定是否回落无头。
+			// 非 client 项目/缺设备 ⇒ 无用户桌面；服务端禁止回落无头浏览器。
 			JSONWithCode(w, http.StatusConflict, "browser_device_unavailable", nil,
 				"project is not backed by a desktop client; browser tools need a client device")
 			return

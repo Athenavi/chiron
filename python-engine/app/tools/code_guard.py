@@ -15,7 +15,9 @@ import ast
 import base64
 import builtins as _b
 import re
+import threading
 import types as _types
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any, NoReturn
 
@@ -258,8 +260,8 @@ def _module_blocked(name: str) -> bool:
     return any(".".join(parts[: i + 1]) in DANGEROUS_MODULES for i in range(len(parts)))
 
 
-def check_static(code: str) -> str | None:
-    """AST 静态检查沙箱代码：命中危险模块导入/危险调用返回原因，否则 None。"""
+def _check_static_uncached(code: str) -> str | None:
+    """AST 静态检查沙箱代码（纯函数实现）：命中危险模块导入/危险调用返回原因，否则 None。"""
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -304,6 +306,38 @@ def check_static(code: str) -> str | None:
     # _safe_builtins stub 兜底;而 __class__/__subclasses__ 等对象属性访问不经
     # __builtins__ 拦截,故在静态层封禁(见上)。两层纵深防御。
     return None
+
+
+# 静态检查是 (源码 -> 拒绝原因) 的纯函数：不读取环境/路径/策略，结果只由源码文本决定。
+# 缓存只用于重复分析同一段代码（工具重试 / 多轮复用），键是完整源码而非哈希，条目有界；
+# 任何淘汰或超大源码都回退到未缓存实现，判定不变。这里绝不缓存授权/策略决策。
+_CHECK_STATIC_CACHE_LIMIT = 256
+_CHECK_STATIC_CACHE_MAX_CHARS = 65536
+_check_static_cache: OrderedDict[str, str | None] = OrderedDict()
+_check_static_cache_lock = threading.Lock()
+
+
+def clear_check_static_cache() -> None:
+    """清空纯静态分析缓存（测试/诊断用；不影响判定）。"""
+    with _check_static_cache_lock:
+        _check_static_cache.clear()
+
+
+def check_static(code: str) -> str | None:
+    """AST 静态检查沙箱代码：命中危险模块导入/危险调用返回原因，否则 None。"""
+    if not isinstance(code, str) or len(code) > _CHECK_STATIC_CACHE_MAX_CHARS:
+        return _check_static_uncached(code)
+    with _check_static_cache_lock:
+        if code in _check_static_cache:
+            _check_static_cache.move_to_end(code)
+            return _check_static_cache[code]
+    result = _check_static_uncached(code)
+    with _check_static_cache_lock:
+        _check_static_cache[code] = result
+        _check_static_cache.move_to_end(code)
+        while len(_check_static_cache) > _CHECK_STATIC_CACHE_LIMIT:
+            _check_static_cache.popitem(last=False)
+    return result
 
 
 # ── 运行时守卫（堵静态守卫绕过，如 __builtins__['ope'+'n'] 动态构造） ──

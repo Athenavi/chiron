@@ -120,13 +120,17 @@ func callDeviceCua(
 
 // DeviceCuaHandler 暴露 `POST /v1/device-cua/{projectID}`，由 internalTokenMW 包裹。
 func DeviceCuaHandler() http.HandlerFunc {
+	return deviceCuaHandler(deviceProjectByID)
+}
+
+func deviceCuaHandler(lookup deviceProjectLookup) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/v1/device-cua/")
 		if rest == r.URL.Path || rest == "" {
 			http.NotFound(w, r)
 			return
 		}
-		proj, ok := deviceProjectByID(r.Context(), rest)
+		proj, ok := lookup(r.Context(), rest)
 		if !ok || proj.Provider != smProviderClient || proj.DeviceID == "" {
 			JSONWithCode(w, http.StatusConflict, "cua_driver_device_unavailable", nil,
 				"project is not backed by a desktop client; cua-driver must run on the user's desktop")

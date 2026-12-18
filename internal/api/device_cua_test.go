@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -77,5 +78,62 @@ func TestCallDeviceCuaRejectsUnsupportedMethodBeforeDispatch(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "device offline") {
 		t.Fatalf("should fail validation before dispatch: %v", err)
+	}
+}
+
+func TestDeviceCuaHandlerRejectsNonClientProject(t *testing.T) {
+	cases := []struct {
+		name    string
+		found   bool
+		project deviceProject
+	}{
+		{name: "missing", found: false},
+		{name: "server project", found: true, project: deviceProject{ID: "p-1", Provider: smProviderServer}},
+		{name: "client without device", found: true, project: deviceProject{ID: "p-1", Provider: smProviderClient}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := deviceCuaHandler(func(_ context.Context, id string) (deviceProject, bool) {
+				if id != "p-1" {
+					t.Fatalf("lookup id = %q, want p-1", id)
+				}
+				return tc.project, tc.found
+			})
+			rec := doDeviceHandlerPost(t, h, "/v1/device-cua/p-1", `{"method":"tools/list"}`)
+			assertDeviceHandlerError(t, rec, http.StatusConflict, "cua_driver_device_unavailable",
+				"cua-driver must run on the user's desktop")
+		})
+	}
+}
+
+func TestDeviceCuaHandlerRejectsInvalidBodyAndMethod(t *testing.T) {
+	h := deviceCuaHandler(clientProjectLookup("p-1", "dev-cua-invalid-request"))
+
+	rec := doDeviceHandlerPost(t, h, "/v1/device-cua/p-1", `{"method":`)
+	assertDeviceHandlerError(t, rec, http.StatusBadRequest, "invalid_body", "invalid JSON body")
+
+	rec = doDeviceHandlerPost(t, h, "/v1/device-cua/p-1", `{"method":"initialize"}`)
+	assertDeviceHandlerError(t, rec, http.StatusBadRequest, "invalid_cua_method",
+		"cua method must be tools/list or tools/call")
+}
+
+func TestDeviceCuaHandlerReturnsBadGatewayWhenDeviceOffline(t *testing.T) {
+	// 不注册设备连接：cua-driver 只能经设备桥在用户桌面执行，设备不可用时必须 502，
+	// 不能回落服务端本机直连。
+	h := deviceCuaHandler(clientProjectLookup("p-1", "dev-cua-handler-offline"))
+	rec := doDeviceHandlerPost(t, h, "/v1/device-cua/p-1", `{"method":"tools/list"}`)
+	assertDeviceHandlerError(t, rec, http.StatusBadGateway, "cua_driver_device_call_failed", "device_offline")
+}
+
+func TestDeviceCuaHandlerNotFoundWithoutProjectID(t *testing.T) {
+	h := deviceCuaHandler(func(context.Context, string) (deviceProject, bool) {
+		t.Fatal("空项目 ID 不应查询项目")
+		return deviceProject{}, false
+	})
+	for _, target := range []string{"/v1/device-cua/", "/v1/device-cua"} {
+		rec := doDeviceHandlerPost(t, h, target, `{"method":"tools/list"}`)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404", target, rec.Code)
+		}
 	}
 }
