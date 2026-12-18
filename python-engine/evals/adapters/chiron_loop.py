@@ -247,6 +247,7 @@ async def run_loop_events(
     }
     last_error_signature: tuple[str, str] | None = None
     repeated_error_count = 0
+    identical_error_counts: dict[tuple[str, str], int] = {}
     category_error_counts: dict[tuple[str, str], int] = {}
 
     async def _run_one_tool(tc: Any) -> tuple[dict[str, Any], int, bool]:
@@ -441,11 +442,18 @@ async def run_loop_events(
                     else:
                         last_error_signature = signature
                         repeated_error_count = 1
+                    # 计数跨过中间的其他工具结果：long_task 的 write_file / read_file
+                    # 循环常被成功的无关调用打断，只按“连续”计数会漏掉并在 max_turns 里空转。
+                    identical_error_counts[signature] = (
+                            identical_error_counts.get(signature, 0) + 1
+                    )
+                    repeated_total = identical_error_counts[signature]
                     notes: list[str] = []
-                    if repeated_error_count >= 2:
+                    if repeated_total >= 2:
                         notes.append(
-                            f"[tool-error guard] 工具 `{tc.name}` 已连续第 "
-                            f"{repeated_error_count} 次返回相同错误：{error_text[:300]}。"
+                            f"[tool-error guard] 工具 `{tc.name}` 已累计第 "
+                            f"{repeated_total} 次返回相同错误（连续 {repeated_error_count} 次）："
+                            f"{error_text[:300]}。"
                             "不要原样重复同一调用；请根据错误修改参数或换一种方法；"
                             "若确实无法继续，请说明阻塞原因并结束。"
                         )
@@ -466,7 +474,7 @@ async def run_loop_events(
                         model_content = result_text + "\n\n" + "\n\n".join(notes)
                     if (
                             max_repeated_tool_errors > 0
-                            and repeated_error_count >= max_repeated_tool_errors
+                            and repeated_total >= max_repeated_tool_errors
                     ):
                         stop_reason = "tool_error_limit"
                         hit_error_limit = True

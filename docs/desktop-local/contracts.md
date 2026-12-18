@@ -220,6 +220,13 @@ v1 影子只支持 **Git 仓库根且有至少一个提交**。创建时用
 * 容量：单项目上限 5 GB（`SHADOW_QUOTA_MB`）、全局 20 GB（`SHADOW_GLOBAL_QUOTA_MB`）、
   14 天未使用回收（`SHADOW_TTL_DAYS`）、创建前要求剩余空间 ≥ `2 × 预估 + 2 GB`。
   回收**不删有待应用改动的影子** —— 那是用户的劳动成果。
+* `network=offline` 的子进程出网边界是**协作式**的，不是强制隔离：引擎在每次 `shell_exec` 的 offline 会话内起 loopback 代理（
+  `127.0.0.1:0`），只向该子进程注入带一次性 token 的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 与
+  `NO_PROXY=localhost,127.0.0.1`；静态列表取 `CHIRON_EGRESS_ALLOW` / `CHIRON_EGRESS_DENY`（支持 `*.example.com`，deny
+  优先），代理解析目标后复用 `ssrf._is_blocked` 拒绝 loopback / 链路本地 / 元数据地址，拒绝回执带 `X-Proxy-Error`。无 token
+  请求返回 407；越界或地址被拒返回 403 且 `X-Proxy-Error: blocked-by-allowlist`
+  。守规矩的客户端（pip/npm/curl/git/httpx）因此走代理并受列表约束；直接 `socket.connect()` 仍能绕过，强制出网边界见 EG-2。
+  `network=default` 不注入代理变量、行为不变；git 子进程通过 `_GIT_ENV_KEYS` 保留这些代理变量。
 
 ### 已废弃：`SANDBOX_ISOLATION_LEVEL`
 

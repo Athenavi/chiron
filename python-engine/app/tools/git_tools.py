@@ -78,6 +78,16 @@ _GIT_ENV_KEYS = frozenset(
         # 出网策略必须一路传到 git 子进程：`sandboxed_env()` 已注入，但这里白名单
         # 过滤会把它丢掉，于是 git 起的 credential helper / ssh 看不到禁网策略。
         NETWORK_ENV_KEY,
+        # EG-1：`network=offline` 的协作式 loopback 代理变量也必须保留，否则
+        # `shell_exec` 里守规矩的 git 客户端会绕过代理直接连外网。
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
     }
 )
 

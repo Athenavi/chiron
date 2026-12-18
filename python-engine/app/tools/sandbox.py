@@ -297,6 +297,11 @@ def sandboxed_env() -> dict[str, str]:
     # 出网策略必须下发：子进程里的 `env_is_offline()` 只读环境变量，
     # 不注入就等于"禁网"只管得住父进程里的工具名（见 `_egress_env_overrides`）。
     env.update(_egress_env_overrides())
+    # EG-1：仅在 `network=offline` 且处于 `run_in_sandbox` 的协作式代理会话中注入
+    # 带一次性 token 的代理变量；default 档、或无会话的直接调用恒为空字典。
+    from app.tools.egress import egress_env_overrides
+
+    env.update(egress_env_overrides())
     env["HOME"] = str(workspace_dir())
     env["USERPROFILE"] = str(workspace_dir())
     # TEMP/TMP 必须落在 **workspace 内部**，不能用 `get_sandbox_dir()`。
@@ -1443,7 +1448,10 @@ async def run_in_sandbox(command: str, timeout: int = 120) -> dict[str, Any]:
     )
 
     started = time.monotonic()
-    result = await _run_in_sandbox_impl(command, timeout)
+    from app.tools.egress import offline_egress_session
+
+    async with offline_egress_session():
+        result = await _run_in_sandbox_impl(command, timeout)
 
     blocked = bool(result.get("reason")) or str(result.get("error", "")).startswith(
         "command blocked"

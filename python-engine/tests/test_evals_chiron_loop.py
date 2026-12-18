@@ -573,6 +573,89 @@ async def test_repeated_identical_tool_error_injects_guard_and_stops_at_limit(tm
             assert "[tool-error guard]" not in event["content"]
 
 
+async def test_interleaved_success_does_not_reset_cumulative_repeated_error_limit(tmp_path):
+    """long_task 中无关工具成功打断连续错误时，同一错误的累计次数仍触发提示与熔断。"""
+    gateway = ScriptedGateway(
+        [
+            _tool_call_turn("read_file", '{"path": "missing"}', call_id="c1"),
+            _tool_call_turn("ls", "{}", call_id="c2"),
+            _tool_call_turn("read_file", '{"path": "missing"}', call_id="c3"),
+            _tool_call_turn("ls", "{}", call_id="c4"),
+            _tool_call_turn("read_file", '{"path": "missing"}', call_id="c5"),
+            _stop_turn("never reached"),
+        ]
+    )
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        if name == "read_file":
+            return {"error": "ENOENT: missing"}
+        return {"ok": True}
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    events = await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="do the task",
+        workspace=ws,
+        tools=[],
+        session_id="interleaved-error-loop",
+        max_turns=20,
+        execute_tool=executor,
+        max_repeated_tool_errors=3,
+    )
+    obs = observation_from_events(events)
+
+    assert len(gateway.calls) == 5
+    assert obs.steps == 5
+    assert obs.stop_reason == "tool_error_limit"
+    assert obs.tool_errors == 3
+    assert not any("[tool-error guard]" in c for c in gateway.calls[2]["contents"])
+    cumulative = [c for c in gateway.calls[3]["contents"] if "[tool-error guard]" in c]
+    assert cumulative
+    assert any("累计第 2 次" in c and "连续 1 次" in c for c in cumulative)
+
+
+async def test_distinct_error_text_is_not_counted_as_identical_repeat(tmp_path):
+    """同类但不同错误文本只触发类别提示，不应按相同错误累计熔断。"""
+    gateway = ScriptedGateway(
+        [
+            _tool_call_turn("read_file", '{"path": "a.txt"}', call_id="c1"),
+            _tool_call_turn("read_file", '{"path": "b.txt"}', call_id="c2"),
+            _stop_turn("ok"),
+        ]
+    )
+    errors = iter(
+        [
+            "file not found: a.txt",
+            "file not found: b.txt",
+        ]
+    )
+
+    async def executor(name: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {"error": next(errors)}
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    events = await adapter.run_loop_events(
+        gateway=gateway,
+        model="fake-model",
+        prompt="x",
+        workspace=ws,
+        tools=[],
+        session_id="distinct-errors",
+        max_repeated_tool_errors=2,
+        execute_tool=executor,
+    )
+    obs = observation_from_events(events)
+
+    assert len(gateway.calls) == 3
+    assert obs.steps == 3
+    assert obs.stop_reason == "stop"
+    assert not any("[tool-error guard]" in c for c in gateway.calls[2]["contents"])
+    assert any("[tool-error hint:not_found" in c for c in gateway.calls[2]["contents"])
+
+
 async def test_llm_session_id_is_scoped_to_run_and_meta_recorded(tmp_path):
     """传入 llm_session_id 时在循环期间生效、结束后复位，并写入 done 的请求属性。"""
     from app.providers.session_context import get_llm_session_id, opencode_session_id

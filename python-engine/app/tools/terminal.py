@@ -165,7 +165,12 @@ class InlineCodeAnalysis:
         )
 
 
-def analyse_inline_code(command: str, dialect: str | None = None) -> InlineCodeAnalysis:
+def analyse_inline_code(
+        command: str,
+        dialect: str | None = None,
+        *,
+        _program: Any | None = None,
+) -> InlineCodeAnalysis:
     """判断一条命令文本是否**通过命令解释器携带内联代码**。
 
     这是 `code_guard` 在 shell 一侧的对位入口：`run_code` / `execute_python` 的代码
@@ -190,15 +195,17 @@ def analyse_inline_code(command: str, dialect: str | None = None) -> InlineCodeA
     if not command or not command.strip():
         return InlineCodeAnalysis(command=command, dialect=resolved)
 
-    try:
-        program = parse_shell_program(command, dialect=resolved)
-    except ValueError as exc:
-        # 解析不了 = 判不了。fail-closed 记成"携带"，让调用方拒绝而不是放行。
-        return InlineCodeAnalysis(
-            command=command,
-            dialect=resolved,
-            error=f"invalid command syntax: {exc}",
-        )
+    program = _program
+    if program is None:
+        try:
+            program = parse_shell_program(command, dialect=resolved)
+        except ValueError as exc:
+            # 解析不了 = 判不了。fail-closed 记成"携带"，让调用方拒绝而不是放行。
+            return InlineCodeAnalysis(
+                command=command,
+                dialect=resolved,
+                error=f"invalid command syntax: {exc}",
+            )
 
     findings: list[InlineCodeFinding] = []
     uninspectable: list[InlineCodeFinding] = []

@@ -332,7 +332,8 @@ session `chiron-eval`）**：
   `llm_request_meta`（client / model / streaming / stream_usage / temperature / x_opencode_session）；`evals.summarize`
   展示 LLM 请求属性与 Top 工具错误样本，报告 `config` 同时记录 `x_opencode_session` 与 `llm_request`。
 - **chiron-loop 循环治理**：同一轮多个 `tool_calls` 用 `asyncio.gather` 并发执行（事件与消息仍按原顺序，`tool_call_scope`
-  contextvar 按任务隔离）；同一工具连续返回相同错误第 2 次起在回灌给模型的 tool 消息追加 `[tool-error guard]` 纠错提示，
+  contextvar 按任务隔离）；同一工具累计返回相同错误第 2 次起在回灌给模型的 tool 消息追加 `[tool-error guard]` 纠错提示
+  （累计计数不因中间无关工具成功而清零，避免 long_task 的 `write_file`/`read_file` 循环漏检），
   达到 `max_repeated_tool_errors`（默认 4，CLI `--max-repeated-tool-errors`，0 = 关闭）后以 `stop_reason=tool_error_limit`
   终止，避免耗尽 `max_turns`；工具抛异常转为 `{"error": "Type: msg"}` 的 tool_result；原始事件/结果不被 guard 文案污染。
 - **会话与请求属性对齐**：`effective_session_id(base_url, session_id)` 让两侧 opencode 请求使用同一固定

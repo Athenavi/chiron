@@ -149,3 +149,50 @@ def test_git_commit_always_requires_confirmation():
     # 其他工具保持原矩阵语义
     assert requires_confirmation_for("write_file", WRITE, "yolo") is False
     assert requires_second_check_for("write_file", WRITE) is False
+
+
+def test_plain_safe_fast_path_is_equivalent_to_full_check():
+    """快速正向路径命中的命令必须被原完整路径同样判为安全且不携带内联代码。"""
+    from app.agent.tool_policy import _is_plain_safe_simple_command
+    from app.tools.terminal import analyse_inline_code
+
+    safe = [
+        "ls -la src",
+        "echo hello world",
+        "pwd",
+        "head -n 5 readme.md",
+        "git status",
+        "git log",
+        "git diff",
+        "git show",
+        "python --version",
+        "go version",
+        "node --version",
+        "npm --version",
+    ]
+    for command in safe:
+        assert _is_plain_safe_simple_command(command), command
+        assert tool_level("shell_exec", {"command": command}) == WRITE, command
+        assert analyse_inline_code(command, "posix").carries is False, command
+        assert tool_level("persistent_shell", {"command": command}) == WRITE, command
+
+    # 非快速路径但原完整路径判为安全（大小写/含大写文件名）仍必须保持 WRITE。
+    for command in ("head -n 5 README.md", "LS -la"):
+        assert not _is_plain_safe_simple_command(command), command
+        assert tool_level("shell_exec", {"command": command}) == WRITE, command
+
+    unsafe = [
+        "ls $(rm -rf x)",
+        "ls `id`",
+        "ls ../x",
+        "cat /etc/passwd",
+        "python -c 'print(1)'",
+        "echo hi\nrm -rf x",
+        "FOO=bar ls",
+        "ls & rm x",
+        "git push --force",
+        "git diff --stat",
+    ]
+    for command in unsafe:
+        assert not _is_plain_safe_simple_command(command), command
+        assert tool_level("shell_exec", {"command": command}) == DELETE, command
