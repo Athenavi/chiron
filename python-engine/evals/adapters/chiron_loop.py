@@ -414,7 +414,7 @@ async def run_loop_events(
                 )
 
             hit_error_limit = False
-            for tc, (result, tool_ms, arg_error) in zip(pending_calls, outcomes):
+            for tc, (result, tool_ms, arg_error) in zip(pending_calls, outcomes, strict=True):
                 result_text = json.dumps(result, ensure_ascii=False, default=str)
                 result_event: dict[str, Any] = {
                     "type": "tool_result",
@@ -578,7 +578,7 @@ class ChironLoopSubmit:
                 ),
                 timeout=self._timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # 超时是稳定性维度的一部分：落成可观测的 Observation（不是空对象），
             # 让报告里能看到 `interrupted` / `stop_reason=timeout` 与墙钟耗时。
             obs = Observation(stop_reason="timeout", interrupted=True)

@@ -19,9 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.report import (
-    EFFICIENCY_METRICS,
     FAIRNESS_KEYS,
-    STABILITY_METRICS,
     SuiteReport,
     compare,
 )

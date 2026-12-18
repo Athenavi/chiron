@@ -177,8 +177,7 @@ def tool_level(name: str, args: dict[str, Any] | None = None) -> str:
 
 def _carries_inline_code(command: str, dialect: str, *, _program: Any | None = None) -> bool:
     """命令是否携带内联代码（判不出来也按携带处理，见 ``InlineCodeVerdict``）。"""
-    from app.tools.terminal import command_carries_inline_code
-    from app.tools.terminal import analyse_inline_code
+    from app.tools.terminal import analyse_inline_code, command_carries_inline_code
 
     if _program is not None:
         return analyse_inline_code(command, dialect=dialect, _program=_program).carries

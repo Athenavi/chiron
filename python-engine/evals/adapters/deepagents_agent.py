@@ -633,7 +633,7 @@ class DeepAgentsSubmit:
                     ),
                     timeout=self._timeout,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 observation = Observation()
                 observation.wall_ms = int((time.monotonic() - started) * 1000)
                 observation.stop_reason = "timeout"

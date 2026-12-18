@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from evals.firmware import Task, load_suite, select_tasks
+from evals.firmware import Task
 from evals.report import SuiteReport, build_report, compare
 from evals.runner import EvalRunner, SubmitFn
 

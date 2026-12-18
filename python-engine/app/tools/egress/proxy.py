@@ -26,9 +26,10 @@ import logging
 import os
 import secrets
 import socket
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Sequence
+from typing import Any
 from urllib.parse import urlsplit
 
 from app.tools import ssrf
@@ -100,7 +101,7 @@ class HostPolicy:
     @classmethod
     def from_lists(
             cls, allow: Sequence[str] | str | None = None, deny: Sequence[str] | str | None = None
-    ) -> "HostPolicy":
+    ) -> HostPolicy:
         return cls(allow=_split_patterns(allow), deny=_split_patterns(deny))
 
     def permits(self, host: str) -> bool:
@@ -464,7 +465,7 @@ class EgressProxy:
             with suppress(Exception):
                 await server.wait_closed()
 
-    async def __aenter__(self) -> "EgressProxy":
+    async def __aenter__(self) -> EgressProxy:
         await self.start()
         return self
 
