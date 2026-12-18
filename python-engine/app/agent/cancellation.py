@@ -159,7 +159,7 @@ async def communicate_or_cancel(proc: Any, *, timeout: float) -> tuple[bytes, by
     避免每个执行点各写一份必然漂移的 kill 逻辑。
     """
     try:
-        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        return cast(tuple[bytes, bytes], await asyncio.wait_for(proc.communicate(), timeout=timeout))
     except (asyncio.CancelledError, TimeoutError):
         await terminate_process(proc)
         raise

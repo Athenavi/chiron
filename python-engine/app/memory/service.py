@@ -22,7 +22,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from app.config import settings
 from app.memory.layers import (
@@ -1106,7 +1106,9 @@ class MemoryService:
                     tenant_id, user_id, query, top_k=top_k
                 )
                 for raw in data["summaries"]:
-                    turn_range = tuple(raw.get("turn_range") or (0, 0))
+                    turn_range = cast(
+                        tuple[int, int], tuple(raw.get("turn_range") or (0, 0))
+                    )
                     if exclude_turn_range and self._is_turn_range_overlap(
                         turn_range, exclude_turn_range
                     ):

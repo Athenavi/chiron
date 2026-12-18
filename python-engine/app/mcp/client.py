@@ -565,7 +565,7 @@ class ServerConnection:
         self._ensure_open()
         self._req_id += 1
         request_id = self._req_id
-        future = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         try:

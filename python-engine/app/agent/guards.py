@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 from dataclasses import dataclass
@@ -67,7 +68,7 @@ for _cp in range(0xFF01, 0xFF5F):
 del _lo, _hi, _cp
 
 try:  # CPython 3.11+ 的正则解析器；不可用时回退逐条匹配，不影响安全语义。
-    from re import _parser as _re_parser
+    _re_parser: Any = importlib.import_module("re._parser")
 except Exception:  # pragma: no cover - 仅在非 CPython 或私有 API 变更时走回退
     _re_parser = None
 
