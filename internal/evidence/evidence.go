@@ -70,22 +70,22 @@ var (
 	}
 	// 明确的只读工具（其余未列出的归 unknown）。
 	readTools = map[string]struct{}{
-		"read_file":         {},
-		"ls":                {},
-		"grep_files":        {},
-		"search_files":      {},
-		"git_status":        {},
-		"skill_list":        {},
-		"recall":            {},
-		"read_tool_result":  {},
-		"subagent_list":     {},
-		"subagent_result":   {},
-		"subagent_rerun":    {},
-		"subagent_resume":   {},
-		"media_create":      {}, // 产出资产，不改工作区
-		"remember":          {}, // 写记忆，不改工作区
-		"skill_run":         {}, // 技能副作用不可知 —— 保守归只读（由工具自身的裁决负责）
-		"use_capability":    {}, // P7：单一能力代理，具体动作在子调用里
+		"read_file":            {},
+		"ls":                   {},
+		"grep_files":           {},
+		"search_files":         {},
+		"git_status":           {},
+		"skill_list":           {},
+		"recall":               {},
+		"read_tool_result":     {},
+		"subagent_list":        {},
+		"subagent_result":      {},
+		"subagent_rerun":       {},
+		"subagent_resume":      {},
+		"media_create":         {}, // 产出资产，不改工作区
+		"remember":             {}, // 写记忆，不改工作区
+		"skill_run":            {}, // 技能副作用不可知 —— 保守归只读（由工具自身的裁决负责）
+		"use_capability":       {}, // P7：单一能力代理，具体动作在子调用里
 		"read_subagent_result": {},
 	}
 )
@@ -161,6 +161,37 @@ func (c *Collector) ObserveToolResult(id, toolName, content string) {
 	}
 	rec.Kind, rec.Target = classify(name, args, success)
 	c.records = append(c.records, rec)
+}
+
+// ObserveHostEffect 记录宿主 broker 亲自完成的一次经授权 workspace 操作（`host_effect` 事件）。
+//
+// 与 ObserveToolResult 的区别：这条证据不按**工具名/参数/模型可见文本**分类 —— 它由宿主
+// broker 在执行点直接报告"确实对某个工作区相对路径做了读/写、成功还是失败"。因此进程外
+// 扩展工具（工具名不在 mutationTools/verifiableTools 表里）也能产生 mutation 证据；反过来，
+// 扩展返回的 JSON、工具名与输入路径都**不能**伪造本方法。
+//
+// 仅接受 host 效应事件实际会带的 kind（read/mutation）：verification 仍只能来自宿主执行
+// 的成功验证命令（ObserveToolResult 的显式命令匹配）。缺 tool_call_id 或空 target 的事件
+// 被忽略 —— 无法与调用关联的效应不能作为回合证据。
+func (c *Collector) ObserveHostEffect(id, kind string, ok bool, target string) {
+	if id == "" || target == "" {
+		return
+	}
+	k := Kind(kind)
+	if k != KindRead && k != KindMutation {
+		return
+	}
+	name := ""
+	if call, found := c.calls[id]; found {
+		name = call.name
+	}
+	c.records = append(c.records, Record{
+		ToolCallID: id,
+		ToolName:   name,
+		Kind:       k,
+		OK:         ok,
+		Target:     target,
+	})
 }
 
 // Records 返回按调用顺序排列的全部证据（副本）。

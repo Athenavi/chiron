@@ -186,3 +186,63 @@ func TestRecordsAreACopy(t *testing.T) {
 		t.Fatalf("Records() must return a copy")
 	}
 }
+
+func TestObserveHostEffectRecordsBrokerMutation(t *testing.T) {
+	c := NewCollector()
+	c.ObserveToolCall("call_1", "deploy_ext_write", `{"path":"out.txt"}`)
+	c.ObserveHostEffect("call_1", "mutation", true, "out.txt")
+	c.ObserveToolResult("call_1", "", `{"ok":true}`)
+
+	if got := c.Records(); len(got) != 2 {
+		t.Fatalf("want host effect + tool result records, got %d", len(got))
+	}
+	recs := c.Mutations()
+	if len(recs) != 1 {
+		t.Fatalf("want 1 mutation from broker, got %+v", recs)
+	}
+	if recs[0].ToolCallID != "call_1" || recs[0].ToolName != "deploy_ext_write" ||
+		!recs[0].OK || recs[0].Target != "out.txt" {
+		t.Fatalf("unexpected mutation record: %+v", recs[0])
+	}
+	if got := c.UnverifiedMutations(); len(got) != 1 {
+		t.Fatalf("mutation without later verification must be unverified, got %+v", got)
+	}
+
+	c.ObserveToolCall("call_2", "shell_exec", `{"command":"go test ./..."}`)
+	c.ObserveToolResult("call_2", "", `{"ok":true}`)
+	if got := c.UnverifiedMutations(); len(got) != 0 {
+		t.Fatalf("successful verification must clear the host mutation, got %+v", got)
+	}
+}
+
+func TestObserveHostEffectRejectsUncorrelatedFakeKinds(t *testing.T) {
+	c := NewCollector()
+	c.ObserveToolCall("1", "deploy_ext", `{}`)
+	// 缺少关联 id / target、或不是 broker 会发的 read/mutation，一律忽略。
+	c.ObserveHostEffect("", "mutation", true, "out.txt")
+	c.ObserveHostEffect("1", "mutation", true, "")
+	c.ObserveHostEffect("1", "verification", true, "go test ./...")
+	c.ObserveHostEffect("1", "unknown", true, "out.txt")
+	c.ObserveToolResult("1", "", `{"ok":true}`)
+
+	if len(c.Mutations()) != 0 || len(c.Verifications()) != 0 {
+		t.Fatalf("fake host effects must not create evidence: %+v", c.Records())
+	}
+	if got := c.Records(); len(got) != 1 || got[0].Kind != KindUnknown {
+		t.Fatalf("extension tool result must stay unknown, got %+v", got)
+	}
+}
+
+func TestObserveHostEffectReadIsRead(t *testing.T) {
+	c := NewCollector()
+	c.ObserveToolCall("1", "deploy_ext_read", `{}`)
+	c.ObserveHostEffect("1", "read", true, "notes.txt")
+	c.ObserveToolResult("1", "", `{"ok":true}`)
+	recs := c.Records()
+	if len(recs) != 2 || recs[0].Kind != KindRead || recs[0].Target != "notes.txt" {
+		t.Fatalf("host read effect should be recorded as read, got %+v", recs)
+	}
+	if len(c.Mutations()) != 0 {
+		t.Fatalf("host read effect must not be a mutation")
+	}
+}

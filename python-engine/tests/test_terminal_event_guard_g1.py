@@ -29,7 +29,7 @@ def test_blocked_terminal_is_an_error_not_a_done() -> None:
 
 
 def test_every_guardrail_branch_emits_a_terminal() -> None:
-    """三处 `guardrail_blocked` 后面必须出现终态（emit 或 `_blocked_terminal`）。"""
+    """每个 `guardrail_blocked` 分支后面必须出现终态（emit 或 `_blocked_terminal`）。"""
     lines = RUNTIME_SRC.splitlines()
     terminals = ('type="done"', 'type="error"', 'type="cancelled"', "_blocked_terminal(")
 
@@ -46,7 +46,8 @@ def test_every_guardrail_branch_emits_a_terminal() -> None:
             f"runtime.py:{index + 1} 的 guardrail_blocked 分支没有终态事件"
         )
         checked += 1
-    assert checked >= 2, f"只检查到 {checked} 处拦截分支，模式可能变了"
+    # 输入护栏已降级为 warn；当前至少仍有 UserPromptSubmit 的拦截分支必须带终态。
+    assert checked >= 1, f"只检查到 {checked} 处拦截分支，模式可能变了"
 
 
 def test_sse_outlet_synthesizes_missing_terminal() -> None:

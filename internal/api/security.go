@@ -134,13 +134,51 @@ func (s *InputSanitizer) Sanitize(input string) string {
 	return bytesToString(out)
 }
 
+// GuardDecision 输入护栏的统一裁决（Go 权威；Python InputGuard.evaluate 为同构镜像）。
+//
+// 静态注入模式只产生 warn 告警，不再阻断请求：这些模式容易误伤正常提问，硬边界由
+// 工具栅栏 / 沙箱 / 凭据隔离继续承担。Action 只有 allow / warn 两态，调用方不能把
+// 告警重新解释为拒绝。
+type GuardDecision struct {
+	Action  string `json:"action"`
+	Reason  string `json:"reason,omitempty"`
+	Pattern string `json:"pattern,omitempty"`
+}
+
+const (
+	GuardActionAllow = "allow"
+	GuardActionWarn  = "warn"
+
+	GuardReasonInjection = "injection_pattern"
+	GuardReasonHomoglyph = "unicode_homoglyph"
+
+	homoglyphDetectNotice = "unicode homoglyph / zero-width characters detected"
+)
+
+// EvaluateInjection 返回输入护栏裁决。DetectInjection 保留为纯检测接口（评测 / 排查），
+// 在线路径只消费本裁决：命中静态模式时降级为 warn，仍继续净化并由下游硬护栏把关。
+func (s *InputSanitizer) EvaluateInjection(input string) GuardDecision {
+	detected, pattern := s.DetectInjection(input)
+	if !detected {
+		return GuardDecision{Action: GuardActionAllow}
+	}
+	if pattern == homoglyphDetectNotice {
+		return GuardDecision{Action: GuardActionWarn, Reason: GuardReasonHomoglyph}
+	}
+	return GuardDecision{
+		Action:  GuardActionWarn,
+		Reason:  GuardReasonInjection,
+		Pattern: pattern,
+	}
+}
+
 // DetectInjection 检测 Prompt Injection 攻击
 // 返回 (是否检测到, 匹配的模式描述)
 func (s *InputSanitizer) DetectInjection(input string) (bool, string) {
 	// 同形异义词仅在存在非 ASCII 字符时可能出现；逐字符判断与
 	// `[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]` 等价，避免在大段 ASCII 上跑正则。
 	if containsHomoglyph(input) {
-		return true, "unicode homoglyph / zero-width characters detected"
+		return true, homoglyphDetectNotice
 	}
 	normalized := normalizeInput(input)
 
@@ -423,16 +461,16 @@ func SanitizeMiddleware(sanitizer *InputSanitizer) func(http.Handler) http.Handl
 
 			// 只对非空 content 字段进行净化
 			if content, ok := body["content"].(string); ok && content != "" {
-				// 检测注入
-				if detected, pattern := sanitizer.DetectInjection(content); detected {
-					slog.Warn("检测到 Prompt Injection 攻击",
-						"pattern", pattern,
+				// 静态注入模式命中只记 warn：请求继续走净化与下游硬护栏，不再 400 拒绝。
+				decision := sanitizer.EvaluateInjection(content)
+				if decision.Action == GuardActionWarn {
+					slog.Warn("输入内容疑似包含 Prompt Injection（仅告警，不拦截）",
+						"reason", decision.Reason,
+						"pattern", decision.Pattern,
 						"content_preview", truncate(content, 100),
 						"path", r.URL.Path,
 						"ip", r.RemoteAddr,
 					)
-					BadRequest(w, "输入内容包含不允许的指令")
-					return
 				}
 				// 净化 content
 				body["content"] = sanitizer.Sanitize(content)

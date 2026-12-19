@@ -168,7 +168,8 @@ func TestPythonEvent_ForwardsFieldsItDeclares(t *testing.T) {
 	frame := `{"type":"todo_updated","content":"[]","revision":7,"duration_ms":1234,` +
 		`"options":["A","B"],"budget":{"tokens":{"used":10,"limit":100}},` +
 		`"context":{"used":5,"limit":50},"cache":{"prefix_changed":["system"]},` +
-		`"input_tokens":11,"output_tokens":22,"cached_tokens":33,"model":"m"}`
+		`"input_tokens":11,"output_tokens":22,"cached_tokens":33,"model":"m",` +
+		`"effect_kind":"mutation","effect_ok":true,"effect_target":"out.txt"}`
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -205,6 +206,7 @@ func TestPythonEvent_ForwardsFieldsItDeclares(t *testing.T) {
 	for _, key := range []string{
 		"revision", "duration_ms", "options", "budget", "context", "cache",
 		"input_tokens", "output_tokens", "cached_tokens", "model",
+		"effect_kind", "effect_ok", "effect_target",
 	} {
 		if _, ok := forwarded[key]; !ok {
 			t.Errorf("field %q disappeared at the gateway (engine sent it, frontend never sees it)", key)
@@ -219,6 +221,15 @@ func TestPythonEvent_ForwardsFieldsItDeclares(t *testing.T) {
 	}
 	if opts, ok := forwarded["options"].([]any); !ok || len(opts) != 2 {
 		t.Errorf("options: got %v, want 2 entries", forwarded["options"])
+	}
+	if got := forwarded["effect_kind"]; got != "mutation" {
+		t.Errorf("effect_kind: got %v, want mutation", got)
+	}
+	if got, ok := forwarded["effect_ok"].(bool); !ok || !got {
+		t.Errorf("effect_ok: got %v, want true", forwarded["effect_ok"])
+	}
+	if got := forwarded["effect_target"]; got != "out.txt" {
+		t.Errorf("effect_target: got %v, want out.txt", got)
 	}
 }
 

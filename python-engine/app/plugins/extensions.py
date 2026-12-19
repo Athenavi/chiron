@@ -55,6 +55,7 @@ from app.plugins.descriptor import SOURCE_DEPLOYMENT as _DESCRIPTOR_SOURCE_DEPLO
 _NO_REGISTRATION_POINT: frozenset[str] = frozenset({"provider", "interceptor", "theme"})
 
 if TYPE_CHECKING:
+    from app.plugins.ipc_extensions import ProcessSpec
     from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,11 @@ class LoadReport:
     #: 与 ``loaded_tools`` / ``loaded_routes`` **同源**的统一描述（每个实际注册成功的
     #: 条目一条）。它由注册结果反推，不读清单的 ``provides`` —— 前者才是事实。
     descriptors: list[ExtensionDescriptor] = field(default_factory=list)
+    #: 清单 ``processes`` 解析出的进程外扩展声明：加载阶段只解析；工具注册成功后由
+    #: ``start_deployment_processes`` 消费并写回实际注册结果。
+    pending_processes: list[ProcessSpec] = field(default_factory=list)
+    #: 部署目录根（供进程外条目作为 spawn cwd）；manifest 不可读时仍保留以便诊断。
+    root: Path | None = None
 
     @property
     def ok(self) -> bool:
@@ -367,6 +373,7 @@ def load_deployment_extensions(
     """
     report = LoadReport()
     root_path = Path(root).resolve()
+    report.root = root_path
     manifest = root_path / manifest_name
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -383,6 +390,11 @@ def load_deployment_extensions(
     _check_manifest_provides(data, manifest)
     _load_tools(_as_list(data.get("tools")), root_path, registry, report)
     _load_backend_routes(_as_list(data.get("backends")), root_path, extensions, report)
+    # 进程外条目只在这里解析，不在这里 spawn：启动由 main 的异步启动段调
+    # `start_deployment_processes` 完成（失败同样记入 report.errors）。
+    from app.plugins.ipc_extensions import parse_process_specs
+
+    report.pending_processes = parse_process_specs(data.get("processes"), report.errors)
     return report
 
 

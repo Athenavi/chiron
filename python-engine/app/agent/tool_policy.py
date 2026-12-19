@@ -171,8 +171,20 @@ def tool_level(name: str, args: dict[str, Any] | None = None) -> str:
                 return DELETE
             if _is_safe_simple_shell_command(command, dialect=dialect, _program=program):
                 return WRITE
+            # 受控工具链 / 工作区脚本：按解析后路径确认全在 workspace 内，且源码 /
+            # 离线 / 内联检查与执行准入共用同一判定后，才降为 write。
+            if _is_controlled_workspace_command(command, dialect, _program=program):
+                return WRITE
         return DELETE
     return base
+
+
+def _is_controlled_workspace_command(
+        command: str, dialect: str, *, _program: Any | None = None
+) -> bool:
+    from app.tools.sandbox import controlled_workspace_command
+
+    return controlled_workspace_command(command, dialect, _program=_program)
 
 
 def _carries_inline_code(command: str, dialect: str, *, _program: Any | None = None) -> bool:

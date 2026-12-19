@@ -899,6 +899,11 @@ func (h *SubmitHandler) submitOnce(ctx context.Context, userID, sessionID, conte
 			}
 			// P1：host 证据（工具结果 —— 成败与退出信息由它判定）。
 			ev.ObserveToolResult(evt.ID, "", evt.Content)
+		case "host_effect":
+			// 宿主 broker 亲自完成的授权工作区操作：走独立入口，不按工具名/参数/模型
+			// 可见文本分类 —— 进程外扩展工具也能以真实 mutation 进入 agentgoal 判定，
+			// 但扩展返回的 JSON 文本永远不能在这里产生 mutation 或 verification 证据。
+			ev.ObserveHostEffect(evt.ID, evt.EffectKind, evt.EffectOK, evt.EffectTarget)
 		case "guardrail_blocked":
 			// SaaS 合规：栅栏拒绝留痕（输入注入/输出泄露/工具 block 审计）。
 			//

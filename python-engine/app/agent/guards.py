@@ -6,7 +6,7 @@
 - OpenAI Agents SDK guardrails（input guardrail / tool guardrail / output guardrail）
 
 设计：
-- InputGuard   输入栅栏：用户消息注入模式检测 → 违规拒绝该轮（guardrail_blocked）
+- InputGuard   输入栅栏：用户消息注入模式检测 → 命中只产生 `warn` 告警（GuardDecision），不终止本轮
 - ToolGuard    工具栅栏：每次工具调用前三态（block 拒绝 / sanitize 替换 / confirm 确认）
 - OutputGuard  输出栅栏：流式 text/thinking 逐 chunk 脱敏（宿主路径/secret 替换）+ 计数阈值
 """
@@ -208,14 +208,49 @@ def _normalize_input(text: str) -> str:
     return " ".join(text.translate(_NORMALIZE_TRANSLATION).lower().split())
 
 
+GUARD_ACTION_ALLOW = "allow"
+GUARD_ACTION_WARN = "warn"
+GUARD_REASON_INJECTION = "injection_pattern"
+GUARD_REASON_HOMOGLYPH = "unicode_homoglyph"
+_HOMOGLYPH_NOTICE = "unicode homoglyph / zero-width characters detected"
+
+
+@dataclass(frozen=True)
+class GuardDecision:
+    """输入护栏的统一裁决（Go ``internal/api.GuardDecision`` 的同构镜像）。
+
+    静态注入模式只产生 ``warn``：这些模式容易误伤正常提问，硬边界由工具栅栏 / 沙箱 /
+    凭据隔离继续承担。Action 只有 allow / warn 两态，调用方不能把告警重新解释为拒绝。
+    """
+
+    action: str
+    reason: str = ""
+    pattern: str = ""
+
+
 class InputGuard:
     """输入栅栏：检测用户消息中的注入模式。"""
+
+    def evaluate(self, text: str) -> GuardDecision:
+        """返回 allow / warn 裁决；命中的静态模式只告警，不阻断本轮。"""
+        pattern = self.check(text)
+        if pattern is None:
+            return GuardDecision(action=GUARD_ACTION_ALLOW)
+        if pattern == _HOMOGLYPH_NOTICE:
+            return GuardDecision(
+                action=GUARD_ACTION_WARN, reason=GUARD_REASON_HOMOGLYPH
+            )
+        return GuardDecision(
+            action=GUARD_ACTION_WARN,
+            reason=GUARD_REASON_INJECTION,
+            pattern=pattern,
+        )
 
     def check(self, text: str) -> str | None:
         """违规返回匹配的模式（或同形字符提示），否则返回 None。"""
         raw = text or ""
         if _HOMOGLYPH_RE.search(raw):
-            return "unicode homoglyph / zero-width characters detected"
+            return _HOMOGLYPH_NOTICE
         normalized = _normalize_input(raw)
         # ASCII 归一化文本只在必要条件成立时才逐条正则；非 ASCII 文本保持逐条匹配。
         if normalized.isascii() and not _injection_prefilter_matches(normalized):
@@ -237,7 +272,8 @@ SECRET_PARAM_PATTERNS: list[str] = [
 ]
 _SECRET_RES: list[re.Pattern[str]] = [re.compile(p) for p in SECRET_PARAM_PATTERNS]
 
-# 工具参数中禁止的宿主逃逸模式（绝对路径/盘符/父目录跳转）
+# 工具 shell 命令参数中禁止的宿主逃逸模式（绝对路径/盘符/父目录跳转）；
+# path/root/cwd 参数改走 sandbox.safe_join 的解析后 containment，不再用本表一刀切。
 TOOL_ARG_ESCAPE_PATTERNS: list[str] = [
     r"[A-Za-z]:[\\/]",  # Windows 盘符绝对路径
     r"(^|[^A-Za-z0-9_.])(\.\.)[\\/]",  # 父目录跳转
@@ -384,17 +420,35 @@ class ToolGuard:
                             risk_level="high",
                         )
 
-        # 2. 命令/路径逃逸 → 直接拒绝（与模式无关）
-        for key in ("command", "path", "root", "cwd"):
+        # 2. shell command 保持严格逃逸拒绝（文本无法安全解析，与模式无关）
+        command = args.get("command")
+        if (
+                isinstance(command, str)
+                and command
+                and _ARG_ESCAPE_RES
+                and any(r.search(command) for r in _ARG_ESCAPE_RES)
+        ):
+            return ToolVerdict(
+                "block",
+                reason="argument 'command' contains an absolute path or parent-directory escape",
+                risk_level="high",
+            )
+
+        # 2.5 path / root / cwd 按解析后的真实路径做工作区包含判定：
+        # 落在工作区内的绝对路径或 `..` 规范化结果可以放行（避免把正常文件操作误拦），
+        # 解析后越出工作区（含符号链接）仍直接拒绝，与执行层沙箱同一口径。
+        from app.tools.sandbox import safe_join
+
+        for key in ("path", "root", "cwd"):
             value = args.get(key)
             if not isinstance(value, str) or not value:
                 continue
-            if _ARG_ESCAPE_RES and any(r.search(value) for r in _ARG_ESCAPE_RES):
-                # 绝对路径/父目录跳转：无法安全替换的 shell 命令 → 拒绝；
-                # path 字段替换为沙箱相对路径由 sandbox.safe_join 兜底 → 直接 block（提示 agent 用相对路径）
+            try:
+                safe_join(value)
+            except (ValueError, OSError) as exc:
                 return ToolVerdict(
                     "block",
-                    reason=f"argument '{key}' contains an absolute path or parent-directory escape",
+                    reason=f"argument '{key}' escapes workspace: {exc}",
                     risk_level="high",
                 )
 

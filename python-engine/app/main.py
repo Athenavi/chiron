@@ -212,7 +212,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _start_file_backend()
 
     # ── 1.7 部署级扩展（批 H）──
-    _start_deployment_extensions()
+    await _start_deployment_extensions()
 
     # ── 2. Redis 连接池 ──
     await _start_redis()
@@ -949,7 +949,7 @@ async def _start_gateway() -> Any:
     return _start_llm_keys_watch()
 
 
-def _start_deployment_extensions() -> None:
+async def _start_deployment_extensions() -> None:
     """装载部署级扩展：登记工具、把后端虚拟路由装配进默认后端（从 `lifespan` 抽出）。
 
     **默认关**：`deploy_extensions_enabled=false` 时 `load_*_from_settings` 直接返回
@@ -970,6 +970,7 @@ def _start_deployment_extensions() -> None:
         DeploymentExtensions,
         load_deployment_extensions_from_settings,
     )
+    from app.plugins.ipc_extensions import start_deployment_processes
     from app.tools.registry import registry as tool_registry
 
     deploy_extensions = DeploymentExtensions()
@@ -977,6 +978,12 @@ def _start_deployment_extensions() -> None:
         tool_registry, extensions=deploy_extensions
     )
     if deploy_report is not None:
+        # 进程外扩展先启动并注册工具：描述符只来自实际注册成功的结果，握手失败
+        # 不会产生工具，也不会回退到进程内实现。
+        if deploy_report.pending_processes and deploy_report.root is not None:
+            await start_deployment_processes(
+                deploy_report, tool_registry, root=deploy_report.root
+            )
         # 诊断端点读的是这份登记（`LoadReport.descriptors` 只在注册成功后才有条目），
         # 所以必须在日志之前登记 —— 否则"加载成功但表里没有"会误导排查。
         record_deployment_descriptors(deploy_report.descriptors)
@@ -1494,6 +1501,11 @@ async def _shutdown_lifespan(
 
     # ── 关闭 ──
     logger.info("Shutting down...")
+
+    # 进程外部署扩展持有子进程与临时目录：lifespan 结束时终止并回收，避免孤儿进程。
+    from app.plugins.ipc_extensions import shutdown_deployment_processes
+
+    await shutdown_deployment_processes()
 
     # C1 批 3：停 reconciler（它是周期任务，取消即可 —— 没有"进行中的批"需要排空）
     if reconciler_task is not None:
@@ -2054,6 +2066,10 @@ def _event_payload(event: Any) -> dict[str, Any]:
         # 本步耗时（trace_span 等）：前端的 turn_stats 汇总它显示本轮耗时；
         # 漏掉时 `mergeTurnStats` 的 `durationMs > 0` 守卫直接跳过，耗时恒不显示。
         "duration_ms": event.duration_ms,
+        # 宿主 broker 效应（仅 host_effect）：供网关侧证据归因与 agentgoal 判定。
+        "effect_kind": event.effect_kind,
+        "effect_ok": event.effect_ok,
+        "effect_target": event.effect_target,
     }
 
 

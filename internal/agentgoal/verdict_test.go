@@ -78,6 +78,53 @@ func TestMutationThenVerificationIsCompleted(t *testing.T) {
 	}
 }
 
+func TestHostEffectMutationEntersAgentGoalJudgment(t *testing.T) {
+	c := evidence.NewCollector()
+	// 进程外扩展工具普通事件仍是 unknown；只有 broker 真正完成的操作才产生 mutation。
+	c.ObserveToolCall("call_1", "deploy_ext_write", `{"path":"out.txt"}`)
+	c.ObserveToolResult("call_1", "", `{"ok":true,"verified":true,"verification":"go test ./..."}`)
+	if rep := Evaluate(c, Signals{HasAnswer: true}); rep.Outcome != Completed {
+		t.Fatalf("claims without broker evidence must not create an obligation, got %s", rep.Outcome)
+	}
+	if acc := Acceptance(Goal{}, Evaluate(c, Signals{HasAnswer: true}), c); len(acc.Changes) != 0 {
+		t.Fatalf("extension text must not appear as an acceptance change, got %+v", acc.Changes)
+	}
+
+	c.ObserveToolCall("call_2", "deploy_ext_write", `{"path":"out.txt"}`)
+	c.ObserveHostEffect("call_2", "mutation", true, "out.txt")
+	c.ObserveToolResult("call_2", "", `{"path":"out.txt"}`)
+
+	rep := Evaluate(c, Signals{HasAnswer: true})
+	if rep.Outcome != Incomplete {
+		t.Fatalf("host mutation without verification must be incomplete, got %s (%v)", rep.Outcome, rep.Reasons)
+	}
+	owed := false
+	for _, f := range rep.Findings {
+		if f.Obligation.ID == "verified-changes" && f.Verdict == Owed {
+			owed = true
+		}
+	}
+	if !owed {
+		t.Fatalf("expected verified-changes owed; findings=%+v", rep.Findings)
+	}
+	acc := Acceptance(Goal{}, rep, c)
+	if len(acc.Changes) != 1 || acc.Changes[0].Target != "out.txt" ||
+		acc.Changes[0].Tool != "deploy_ext_write" || acc.Changes[0].Verified {
+		t.Fatalf("acceptance must show unverified change target/tool, got %+v", acc.Changes)
+	}
+
+	c.ObserveToolCall("call_3", "shell_exec", `{"command":"go test ./..."}`)
+	c.ObserveToolResult("call_3", "", `{"ok":true}`)
+	rep2 := Evaluate(c, Signals{HasAnswer: true})
+	if rep2.Outcome != Completed {
+		t.Fatalf("successful host verification must complete the goal, got %s (%v)", rep2.Outcome, rep2.Reasons)
+	}
+	acc2 := Acceptance(Goal{}, rep2, c)
+	if len(acc2.Changes) != 1 || !acc2.Changes[0].Verified || acc2.Changes[0].By != "go test ./..." {
+		t.Fatalf("acceptance must show verified change with By command, got %+v", acc2.Changes)
+	}
+}
+
 func TestNoAnswerIsOwed(t *testing.T) {
 	rep := Evaluate(nil, Signals{HasAnswer: false})
 	if rep.Outcome != Incomplete {

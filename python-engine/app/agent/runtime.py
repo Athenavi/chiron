@@ -1085,6 +1085,27 @@ def _strip_recent_files(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _host_effect_events(
+        records: list[dict[str, Any]], trace_id: str
+) -> list[AgentEvent]:
+    """把宿主 broker 效应记录转成 `host_effect` 事件（先于本轮 tool_result 下发）。
+
+    记录只来自 `capture_host_effects` 槽中宿主 broker 真正完成/失败的授权工作区操作；
+    扩展返回的 JSON 不经过这个函数，因此不能伪造 mutation/verification 证据。
+    """
+    return [
+        AgentEvent(
+            type="host_effect",
+            tool_call_id=str(effect.get("tool_call_id", "")),
+            effect_kind=str(effect.get("kind", "")),
+            effect_ok=bool(effect.get("ok", False)),
+            effect_target=str(effect.get("target", "")),
+            trace_id=trace_id,
+        )
+        for effect in records
+    ]
+
+
 class AgentRuntime:
     """
     Agent 运行时 — 完整的推理循环
@@ -2731,20 +2752,16 @@ class AgentRuntime:
 
         self._recovery = _recovery_mod.RecoveryState()
 
-        # ── 0. 输入栅栏：注入检测（S 安全修复）────────────────────────────
-        injection = self._input_guard.check(task.content)
-        if injection:
+        # ── 0. 输入栅栏：注入模式只记 warn（Go EvaluateInjection 同构）──────────
+        # 静态模式容易误伤正常提问，命中后继续本轮；硬边界由工具栅栏 / 沙箱继续把守。
+        decision = self._input_guard.evaluate(task.content)
+        if decision.action == "warn":
             logger.warning(
-                "Input guard blocked (task=%s) pattern=%s", task.id, injection
+                "Input guard warning (task=%s) reason=%s pattern=%s",
+                task.id,
+                decision.reason,
+                decision.pattern,
             )
-            yield AgentEvent(
-                type="guardrail_blocked",
-                content="输入包含不允许的指令，已拒绝本次请求",
-                trace_id=trace_id,
-            )
-            # G1：拦截分支也必须有**终态**（否则消费方只能靠连接关闭判断结束）。
-            yield self._blocked_terminal("guardrail_blocked", trace_id)
-            return
 
         # ── 记忆会话上下文（用于 finally 中的 on_session_end）────────────
         memory_started = False
@@ -4026,12 +4043,19 @@ class AgentRuntime:
                     #: 本批里模型请求的压缩（只受理、不即时执行，见下）
                     compact_call_ids: list[str] = []
 
+                    # 宿主效应记录（仅 broker 真正完成的操作）按批保存，事件在串行循环后、
+                    # tool_result 前下发，让 Go 侧在结果归因前看到 host_effect。
+                    host_effect_records: list[dict[str, Any]] = []
+                    from app.plugins.ipc_extensions import capture_host_effects
+
                     if parallel_calls:
                         # 并发组只含"读级 + 无交互语义"的调用，因此**不产生中间事件**
                         # （审批与 ask 都在串行组里）—— 这是能安全 gather 的前提。
-                        batch_results.update(
-                            await self._run_parallel_batch(parallel_calls, task)
-                        )
+                        with capture_host_effects() as parallel_effects:
+                            batch_results.update(
+                                await self._run_parallel_batch(parallel_calls, task)
+                            )
+                        host_effect_records.extend(parallel_effects)
                         executed_ids.update(call["id"] for call in parallel_calls)
 
                     for call in serial_calls:
@@ -4100,14 +4124,18 @@ class AgentRuntime:
                                 tool_result = _loop_guard_result(call_verdict)
                             else:
                                 # 工具栅栏：三态裁决（S 安全修复）——block/confirm/allow
-                                exec_result, approval_evt = await self._guarded_execute_tool(
-                                    call, task
-                                )
-                                if approval_evt is not None:
-                                    # 先转发用户确认事件（前端展示确认卡片，回调 /v1/agent/approval），
-                                    # 再等待用户批准/拒绝——顺序不可颠倒，否则前端收不到事件、任务永久挂起
-                                    yield approval_evt
-                                    exec_result = await self._await_approval(call, task)
+                                # 宿主效应从当前调用作用域捕获：`_await_approval` 批准后
+                                # 也会真正执行工具，故捕获范围必须覆盖审批分支。
+                                with capture_host_effects() as call_effects:
+                                    exec_result, approval_evt = await self._guarded_execute_tool(
+                                        call, task
+                                    )
+                                    if approval_evt is not None:
+                                        # 先转发用户确认事件（前端展示确认卡片，回调 /v1/agent/approval），
+                                        # 再等待用户批准/拒绝——顺序不可颠倒，否则前端收不到事件、任务永久挂起
+                                        yield approval_evt
+                                        exec_result = await self._await_approval(call, task)
+                                host_effect_records.extend(call_effects)
                                 # confirm 分支不执行工具（exec_result 为 None），决策回来后由
                                 # _await_approval 补上真实结果；两条路到此处都已是真实结果。
                                 tool_result = exec_result if exec_result is not None else {}
@@ -4118,6 +4146,11 @@ class AgentRuntime:
                             # M7：这一步在等人 ⇒ 本轮到此为止。后面还没跑的调用不会拿到
                             # 空 `{}`（那在模型眼里是一次没有解释的失败），见下面的补齐。
                             break
+
+                    # 宿主效应事件：仅由 host broker 真正完成的操作写入（见 `ipc_extensions`），
+                    # 先于本轮 tool_result 下发；扩展返回的 JSON 文本不能产生或伪造它。
+                    for effect_event in _host_effect_events(host_effect_records, trace_id):
+                        yield effect_event
 
                     # P1-4：记录本批 read_file 的结果，压缩后回读（有界，后写覆盖先写）。
                     for _call in tool_calls:

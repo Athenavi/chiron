@@ -428,6 +428,12 @@ _DEV_EXECUTABLES: frozenset[str] = frozenset(
     }
 )
 
+#: 受控开发工具链 + Python 解释器：**带路径形态的可执行文件**只有这些名字允许按
+#: 解析后路径（必须落在 workspace 内）放行；普通只读命令的绝对路径仍按逃逸拒绝。
+_WORKSPACE_TOOLCHAIN_EXECUTABLES: frozenset[str] = _DEV_EXECUTABLES | frozenset(
+    {"python", "python3"}
+)
+
 #: 这些子命令**必须联网**（装包/查索引/发布）。`network=offline` 下拒绝，
 #: `default` 下放行 —— 这是"策略级"而不是"防火墙"，文案口径见 isolation_policy。
 _DEV_NETWORK_SUBCOMMANDS: dict[str, frozenset[str]] = {
@@ -545,6 +551,24 @@ def _exe_allowed(exe_name: str, *, builtins: bool = False) -> bool:
     if builtins and exe_name in _SHELL_BUILTINS:
         return True
     return exe_name in _DEV_EXECUTABLES and _dev_commands_enabled()
+
+
+def _controlled_executable(token: str) -> tuple[str, str | None, bool, str | None]:
+    """解析可执行文件名与路径形态（返回 ``(exe_name, resolved, is_path, reason)``）。
+
+    带路径分隔符的可执行文件必须 resolve 到 workspace 内且确实存在；调用方还要用
+    ``_WORKSPACE_TOOLCHAIN_EXECUTABLES`` 限制允许的受控工具链名字。裸名字保持原样，
+    由 PATH 查找（不按 workspace 解析）。失败返回原因，调用方 fail-closed。
+    """
+    if "/" not in token and "\\" not in token:
+        return _normalize_exe(token), None, False, None
+    try:
+        target = safe_join(token)
+    except (ValueError, OSError) as exc:
+        return "", None, True, f"executable escapes workspace: {exc}"
+    if not target.is_file():
+        return "", None, True, f"executable not found in workspace: {token}"
+    return _normalize_exe(target.name), str(target), True, None
 
 
 def offline_dev_reason(exe_name: str, args: list[str]) -> str | None:
@@ -908,9 +932,18 @@ def _parse_command(command: str) -> tuple[list[str], str | None]:
     if parsed.assignments or parsed.redirections or not parsed.argv:
         return [], "direct exec does not support assignments or redirections"
     parts = list(parsed.argv)
-    exe_name = _normalize_exe(parts[0])
-    if "/" in parts[0] or "\\" in parts[0] or not _exe_allowed(exe_name):
+    exe_name, resolved_token, is_path_exe, exe_reason = _controlled_executable(parts[0])
+    if exe_reason:
+        return [], exe_reason
+    if is_path_exe and exe_name not in _WORKSPACE_TOOLCHAIN_EXECUTABLES:
         return [], f"executable not allowed: {exe_name}"
+    if not _exe_allowed(exe_name):
+        return [], f"executable not allowed: {exe_name}"
+    if resolved_token is not None:
+        parts[0] = resolved_token
+    path_reason = _workspace_argv_path_reason(parts)
+    if path_reason:
+        return [], path_reason
     offline_reason = offline_dev_reason(exe_name, parts[1:])
     if offline_reason:
         return [], offline_reason
@@ -1105,8 +1138,10 @@ def _command_text_reason(program: ShellProgram) -> str | None:
                 return f"redirection target rejected: {exc}"
         if not cmd.argv:
             continue
-        exe_name = _normalize_exe(cmd.argv[0])
-        if "/" in cmd.argv[0] or "\\" in cmd.argv[0]:
+        exe_name, _resolved_exe, is_path_exe, exe_reason = _controlled_executable(cmd.argv[0])
+        if exe_reason:
+            return exe_reason
+        if is_path_exe and exe_name not in _WORKSPACE_TOOLCHAIN_EXECUTABLES:
             return f"executable not allowed: {exe_name}"
         if exe_name == "git":
             # 影子模式：`git` 在白名单里，但影子的 .git 是**真实仓库**的 ——
@@ -1123,6 +1158,9 @@ def _command_text_reason(program: ShellProgram) -> str | None:
                 return secret_reason
         if not _exe_allowed(exe_name, builtins=True):
             return f"executable not allowed: {exe_name}"
+        path_reason = _workspace_argv_path_reason(cmd.argv)
+        if path_reason:
+            return path_reason
         offline_reason = offline_dev_reason(exe_name, list(cmd.argv[1:]))
         if offline_reason:
             return offline_reason
@@ -1167,7 +1205,7 @@ def _inline_code_denial(argv: tuple[str, ...]) -> str | None:
 def check_command_text(command: str, dialect: str | None = None) -> str | None:
     """Check every parsed command, nested group, assignment and redirection."""
     escape = _has_escape(command)
-    if escape:
+    if escape and not _workspace_escape_allowed(command, dialect):
         return f"escape pattern blocked: {escape}"
     try:
         program = parse_shell_program(command, dialect=dialect)
@@ -1236,6 +1274,130 @@ def _python_source_reason(argv: tuple[str, ...], assignments: tuple[str, ...]) -
         if blocked:
             return f"python code rejected — {blocked}"
     return None
+
+
+def _strict_simple_command(program: ShellProgram) -> ShellCommand | None:
+    """恰好一条无操作符 / 赋值 / 重定向的简单命令才进入路径放行判定。"""
+    if program.operators or program.grouped or program.asynchronous or len(program.commands) != 1:
+        return None
+    cmd = program.commands[0]
+    if cmd.assignments or cmd.redirections or not cmd.argv:
+        return None
+    return cmd
+
+
+def _looks_like_path_token(token: str) -> bool:
+    return (
+            token in {".", ".."}
+            or "/" in token
+            or "\\" in token
+            or bool(re.match(r"^[A-Za-z]:", token))
+    )
+
+
+def _workspace_argv_path_reason(argv: tuple[str, ...]) -> str | None:
+    """受控调用里每个路径形态参数都必须 resolve 到 workspace 内。
+
+    只用于受控工具链 / 工作区脚本的放行判定（普通命令仍走 `_has_escape` 严格规则）：
+    裸 `..`、盘符相对路径、`~`/`$HOME`、UNC、命令替换与符号链接逃逸一律拒绝。
+    """
+    for token in argv:
+        if (
+                token.startswith("~")
+                or "`" in token
+                or "$(" in token
+                or "$HOME" in token
+                or "${HOME}" in token
+        ):
+            return f"path token not allowed: {token}"
+        candidates: list[str] = []
+        if _looks_like_path_token(token):
+            candidates.append(token)
+        if "=" in token:
+            suffix = token.split("=", 1)[1]
+            if suffix and _looks_like_path_token(suffix):
+                candidates.append(suffix)
+        for candidate in candidates:
+            if (
+                    candidate.startswith(("~", "//", "\\\\"))
+                    or "`" in candidate
+                    or "$" in candidate
+            ):
+                return f"path token not allowed: {candidate}"
+            if re.match(r"^[A-Za-z]:", candidate) and not re.match(
+                    r"^[A-Za-z]:[\\/]", candidate
+            ):
+                return f"path token not allowed: {candidate}"
+            try:
+                safe_join(candidate)
+            except (ValueError, OSError) as exc:
+                return f"path token escapes workspace: {exc}"
+    return None
+
+
+def _workspace_script_like_argv(argv: tuple[str, ...]) -> bool:
+    """argv 是否属于受控形态：Python 工作区脚本/受控模块，或显式路径开发工具链。"""
+    exe_name, _resolved, is_path_exe, exe_reason = _controlled_executable(argv[0])
+    if exe_reason:
+        return False
+    if exe_name in ("python", "python3"):
+        kind, operand = _python_code_operand(list(argv[1:]))
+        if kind == "script":
+            return bool(operand)
+        if kind == "module":
+            return (operand or "").split(".")[0] in _PYTHON_DEV_MODULES
+        return False
+    return bool(is_path_exe and exe_name in _WORKSPACE_TOOLCHAIN_EXECUTABLES)
+
+
+def _workspace_command_uninspectable(command: str) -> bool:
+    return any(marker in command for marker in ("\n", "\r", "`", "$(", "\\\\"))
+
+
+def _workspace_escape_allowed(command: str, dialect: str | None = None) -> bool:
+    """命令含路径逃逸模式，但它是受控调用且这些路径解析后全在 workspace 内。"""
+    if not command or _workspace_command_uninspectable(command):
+        return False
+    try:
+        program = parse_shell_program(command, dialect=dialect)
+    except ValueError:
+        return False
+    cmd = _strict_simple_command(program)
+    if cmd is None or not _workspace_script_like_argv(cmd.argv):
+        return False
+    exe_name, _resolved, is_path_exe, exe_reason = _controlled_executable(cmd.argv[0])
+    if exe_reason:
+        return False
+    if is_path_exe and exe_name not in _WORKSPACE_TOOLCHAIN_EXECUTABLES:
+        return False
+    if not _exe_allowed(exe_name):
+        return False
+    return _workspace_argv_path_reason(cmd.argv) is None
+
+
+def controlled_workspace_command(
+        command: str, dialect: str | None = None, *, _program: Any | None = None
+) -> bool:
+    """是否应按解析后路径把命令降级为 write（受控工具链 / 工作区脚本）。
+
+    分级与执行准入共用本判定：形态（单条简单命令 + 受控可执行名）、所有路径参数
+    resolve 后再 containment、以及 `_command_text_reason`（离线闸门、内联代码、
+    Python 静态检查）必须全部通过；任一失败都留在 delete。
+    """
+    if not command or _workspace_command_uninspectable(command):
+        return False
+    program = _program
+    if program is None:
+        try:
+            program = parse_shell_program(command, dialect=dialect)
+        except ValueError:
+            return False
+    cmd = _strict_simple_command(program)
+    if cmd is None or not _workspace_script_like_argv(cmd.argv):
+        return False
+    if _workspace_argv_path_reason(cmd.argv) is not None:
+        return False
+    return _command_text_reason(program) is None
 
 
 async def check_shell_command(command: str) -> str | None:
@@ -1489,9 +1651,10 @@ async def _run_in_sandbox_impl(command: str, timeout: int = 120) -> dict[str, An
     """
     import asyncio.subprocess
 
-    # 第一层：正则逃逸拦截（绝对路径/父目录/SSRF）
+    # 第一层：正则逃逸拦截（绝对路径/父目录/SSRF）；受控工具链与工作区脚本的
+    # 圈内路径由 `_workspace_escape_allowed` 放行，后续仍逐路径 resolve 复核。
     esc = _has_escape(command)
-    if esc:
+    if esc and not _workspace_escape_allowed(command, "posix"):
         return {
             "error": "command blocked: absolute-path / parent-directory access is not allowed in sandbox",
             "reason": esc,
