@@ -84,21 +84,54 @@ func NewInputSanitizer() *InputSanitizer {
 func (s *InputSanitizer) Sanitize(input string) string {
 	const prefix = "<user_input>\n"
 	const suffix = "\n</user_input>"
-	var b strings.Builder
-	b.Grow(len(prefix) + len(input) + len(input)/2 + len(suffix) + 32)
-	b.WriteString(prefix)
-	start := 0
-	for i := 0; i < len(input); i++ {
-		if !htmlEscapeTable[input[i]] {
+	// 预留 1.625× 空间：常见文本（含基准输入约 15.6% 需转义字符）保持单次分配；
+	// 转义字符更密集时由 append 自动扩容，输出不变。
+	out := make([]byte, 0, len(input)*13/8+64)
+	out = append(out, prefix...)
+	n := len(input)
+	i := 0
+	// 按字节转义是热路径，4 路展开摊薄循环计数与边界检查。
+	for ; i+4 <= n; i += 4 {
+		c := input[i]
+		if htmlEscapeTable[c] {
+			e := htmlEscapeReplacement[c]
+			out = append(out, e[:]...)
+		} else {
+			out = append(out, c)
+		}
+		c = input[i+1]
+		if htmlEscapeTable[c] {
+			e := htmlEscapeReplacement[c]
+			out = append(out, e[:]...)
+		} else {
+			out = append(out, c)
+		}
+		c = input[i+2]
+		if htmlEscapeTable[c] {
+			e := htmlEscapeReplacement[c]
+			out = append(out, e[:]...)
+		} else {
+			out = append(out, c)
+		}
+		c = input[i+3]
+		if htmlEscapeTable[c] {
+			e := htmlEscapeReplacement[c]
+			out = append(out, e[:]...)
+		} else {
+			out = append(out, c)
+		}
+	}
+	for ; i < n; i++ {
+		c := input[i]
+		if htmlEscapeTable[c] {
+			e := htmlEscapeReplacement[c]
+			out = append(out, e[:]...)
 			continue
 		}
-		b.WriteString(input[start:i])
-		b.WriteString(htmlEscapeReplacement[input[i]])
-		start = i + 1
+		out = append(out, c)
 	}
-	b.WriteString(input[start:])
-	b.WriteString(suffix)
-	return b.String()
+	out = append(out, suffix...)
+	return bytesToString(out)
 }
 
 // DetectInjection 检测 Prompt Injection 攻击
@@ -307,8 +340,13 @@ var htmlEscapeTable = [256]bool{
 	'<': true, '>': true, '&': true, '"': true, '\'': true,
 }
 
-var htmlEscapeReplacement = [256]string{
-	'<': "&#60;", '>': "&#62;", '&': "&#38;", '"': "&#34;", '\'': "&#39;",
+// 五个替换串等长（5 字节），固定数组可让编译器把替换写入展开为常量拷贝。
+var htmlEscapeReplacement = [256][5]byte{
+	'<':  {'&', '#', '6', '0', ';'},
+	'>':  {'&', '#', '6', '2', ';'},
+	'&':  {'&', '#', '3', '8', ';'},
+	'"':  {'&', '#', '3', '4', ';'},
+	'\'': {'&', '#', '3', '9', ';'},
 }
 
 var htmlEscaper = strings.NewReplacer(

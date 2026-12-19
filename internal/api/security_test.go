@@ -35,6 +35,38 @@ func TestInputSanitizerDetectsChineseAndHostEnvPatterns(t *testing.T) {
 	}
 }
 
+// Sanitize 的包裹与 HTML 转义必须与参考替换器逐字节一致，常见文本仅一次分配。
+func TestInputSanitizerSanitizeMatchesReference(t *testing.T) {
+	s := NewInputSanitizer()
+	inputs := []string{
+		"",
+		"plain text with no special characters",
+		"<",
+		">",
+		"&",
+		`"`,
+		"'",
+		`<tag attr="x">&'</tag>`,
+		"mixed 中文 🙂 with <script> & full-width！\u200b tail",
+		strings.Repeat(`a<&>"'b`, 512),
+		strings.Repeat("Use <tag> & quote \"test\" 'ok' in the answer. ", 80),
+	}
+	for _, input := range inputs {
+		want := "<user_input>\n" + htmlEscaper.Replace(input) + "\n</user_input>"
+		if got := s.Sanitize(input); got != want {
+			t.Errorf("Sanitize(%q) = %q, want %q", input, got, want)
+		}
+	}
+	for _, input := range []string{
+		"plain text with no special characters",
+		strings.Repeat("Use <tag> & quote \"test\" 'ok' in the answer. ", 80),
+	} {
+		if allocs := testing.AllocsPerRun(10, func() { _ = s.Sanitize(input) }); allocs > 1 {
+			t.Errorf("Sanitize allocs = %v, want <= 1", allocs)
+		}
+	}
+}
+
 // 联合预筛只能加速，不能改变哪条模式先命中或漏报。
 func TestInputSanitizerPrefilterPreservesPatternOrderAndResult(t *testing.T) {
 	s := NewInputSanitizer()
