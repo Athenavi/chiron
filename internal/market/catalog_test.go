@@ -300,7 +300,7 @@ func TestLoadSortsDeterministically(t *testing.T) {
 	svc.SetExternals([]Source{{ID: "team", Type: SourceTypeOperator, Enabled: true}})
 
 	snap := svc.Load(context.Background())
-	rank := map[Kind]int{KindAgent: 0, KindSkill: 1, KindKnowledge: 2, KindMCP: 3}
+	rank := map[Kind]int{KindAgent: 0, KindSkill: 1, KindKnowledge: 2, KindMCP: 3, KindPlugin: 4}
 	for i := 1; i < len(snap.Items); i++ {
 		prev, cur := snap.Items[i-1], snap.Items[i]
 		if rank[prev.Kind] > rank[cur.Kind] {

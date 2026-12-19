@@ -12,17 +12,18 @@ export default {
   title: '资源市场',
   // 导航菜单里的短标签：菜单是单行文字，用 title 会被截断
   nav: '市场',
-  subtitle: '按来源浏览 agents / skills / knowledge / mcp，装到本机工作台',
+  subtitle: '按来源浏览 agents / skills / knowledge / mcp / plugin，装到本机工作台',
   search_placeholder: '搜索名称、描述或 ID',
   tags_all: '全部标签',
 
-  // 四类资源（与后端 market.Kind 一一对应）
+  // 五类资源（与后端 market.Kind 一一对应）
   kind: {
     all: '全部',
     agent: 'Agent',
     skill: '技能',
     knowledge: '文档合集',
     mcp: 'MCP',
+    plugin: '插件包',
   },
 
   // 来源：名字与信任级别分开展示 —— 名字可能重名，类型不会
@@ -67,6 +68,17 @@ export default {
     shell: '会执行本机命令',
     undeclared: '未声明权限（按最严处理）',
     none: '无需额外权限',
+  },
+
+  // 插件包（kind === 'plugin'）：许可证被拦的包照常展示原因，安装入口直接禁用
+  plugin: {
+    blocked_badge: '禁止安装',
+    blocked_reason: '已禁止安装：{reason}',
+    blocked_fallback: '许可证状态不允许安装',
+    user_config: '插件配置',
+    user_config_hint: '只保存在本次会话的内存中，不会写入本地存储或磁盘。',
+    required: '必填',
+    required_missing: '请先填写必填的插件配置：{keys}',
   },
 
   install: '安装',
@@ -131,6 +143,8 @@ export default {
     enable_denied: '还不能启用：外部源可能未开启，或该内容尚未在插件页获得授权',
     enable_conflict: '该类型不支持原地更新，请卸载后重新安装',
     integrity_failed: '内容完整性校验未通过（摘要或签名不匹配），已拒绝安装/启用',
+    plugin_blocked: '插件包被许可证策略拒绝安装：{reason}',
+    plugin_blocked_generic: '插件包被许可证策略拒绝安装',
     request_failed: '市场请求失败，请稍后重试',
   },
 }

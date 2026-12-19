@@ -6,7 +6,7 @@
  *  1) **源是最外层 Tab** —— `(source, id)` 才是条目主键。同名条目在不同源是不同东西，
  *     把多源条目混排会让用户不知道自己装的是哪一个。内置源恒排第一且默认选中：
  *     它随二进制发布、不需要联网，是外部源全挂时页面仍有内容的底线。
- *  2) 四类资源用分段控件（agent / skill / knowledge / mcp），切换只改查询参数，不切路由。
+ *  2) 五类资源用分段控件（agent / skill / knowledge / mcp / plugin），切换只改查询参数，不切路由。
  *  3) 条目卡片必须能一眼看出「从哪来、有没有签名、装没装」—— 这三件事决定了用户接下来
  *     要不要点安装。
  *
@@ -17,8 +17,9 @@
  *  - **装完默认禁用**：外部源条目装成功 ≠ 可用。后端返回 `enabled: false` 时必须明确告诉
  *    用户「去对应页面启用」，否则会被当成装坏了。
  *
- * 凭据只走内存：`requires.env` 的值存在组件内的 `detailEnv`，只随安装请求提交一次，
- * 不进 localStorage、不写任何持久化层。
+ * 凭据只走内存：`requires.env` 与插件包 `userConfig` 的值存在组件内的 `detailEnv`，只随安装请求提交一次，
+ * 不进 localStorage、不写任何持久化层。许可证被拦的插件包（`license_status != ok`）照常展示原因，
+ * 但安装入口直接禁用，点击/绕过都不发请求 —— 失败关闭由后端 422 兜底，前端不假装能装。
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
@@ -43,9 +44,12 @@ import {
   marketWarningKey,
   sortSourcesWithBuiltinFirst,
   uninstallMarketItem,
+  pluginBlockedInfo,
+  pluginConfigFields,
   type MarketInstalledItem,
   type MarketItem,
   type MarketKind,
+  type MarketPluginConfigField,
   type MarketSource,
   type MarketWarning,
 } from '../api/market'
@@ -279,6 +283,58 @@ function installedEnabled(it: { source: string; kind: MarketKind; id: string }):
   return installedMap.value.get(marketItemKey(it))?.enabled === true
 }
 
+// ── 插件包：许可证拦截与 userConfig 表单 ──
+
+const detailConfigFields = computed<MarketPluginConfigField[]>(() => {
+  const it = detailItem.value
+  return it ? pluginConfigFields(it) : []
+})
+
+function isPluginBlocked(it: Pick<MarketItem, 'kind' | 'payload'>): boolean {
+  return pluginBlockedInfo(it).blocked
+}
+
+/** 许可证拦截原因：后端给了原文就照实显示，缺失时用兜底文案（不能当作没被拦）。 */
+function pluginBlockedReasonText(it: Pick<MarketItem, 'kind' | 'payload'>): string {
+  return pluginBlockedInfo(it).reason || tr('market.plugin.blocked_fallback')
+}
+
+function blockedErrorMessage(it: Pick<MarketItem, 'kind' | 'payload'>): string {
+  const info = pluginBlockedInfo(it)
+  return info.reason
+    ? tr('market.error.plugin_blocked', { reason: info.reason })
+    : tr('market.error.plugin_blocked_generic')
+}
+
+/**
+ * 详情抽屉里需要用户填写的键：`requires.env`（声明需求）+ 插件包 `userConfig`（声明表单），
+ * 去重且保持声明顺序。用作「安装是否先开详情」的判据，不再只看 requires.env。
+ */
+function inputEnvKeys(it: MarketItem): string[] {
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const raw of [
+    ...(it.requires?.env ?? []),
+    ...pluginConfigFields(it).map(f => f.key),
+  ]) {
+    const key = raw.trim()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    keys.push(key)
+  }
+  return keys
+}
+
+/** 初始化抽屉凭据输入：env 键先置空，userConfig 字段带默认值；不清掉用户已经输入的键。 */
+function seedDetailEnv(it: MarketItem, reset: boolean) {
+  if (reset) resetDetailEnv()
+  const seed = (key: string, value = '') => {
+    if (reset || detailEnv[key] === undefined) detailEnv[key] = value
+  }
+  for (const key of it.requires?.env ?? []) seed(key)
+  for (const field of pluginConfigFields(it)) seed(field.key, field.default ?? '')
+}
+
 /**
  * 「权限需求」的可读摘要（H75：启用前要让用户看清这条内容要什么）。
  *
@@ -362,8 +418,7 @@ const collectionDocuments = computed<CollectionDocument[]>(() => {
 async function openDetail(it: MarketItem) {
   detailItem.value = it
   detailOpen.value = true
-  resetDetailEnv()
-  for (const key of it.requires?.env ?? []) detailEnv[key] = ''
+  seedDetailEnv(it, true)
 
   // 抽屉里的字段以单条详情为准（列表可能被分页裁剪或来自旧快照）
   detailLoading.value = true
@@ -371,9 +426,7 @@ async function openDetail(it: MarketItem) {
     const detail = await getMarketItem(it.source, it.id)
     detailItem.value = detail.item
     detailOpen.value = true
-    for (const key of detail.item.requires?.env ?? []) {
-      if (detailEnv[key] === undefined) detailEnv[key] = ''
-    }
+    seedDetailEnv(detail.item, false)
     // 详情自带的 warnings 与目录级告警有重叠：不覆盖页面顶部的告警条，
     // 否则打开一次抽屉就把「某个源整体挂了」这条信息从页面上抹掉。
   } catch {
@@ -391,9 +444,14 @@ function closeDetail() {
 
 // ── 安装 / 卸载 ──
 
-/** 需要填凭据的条目：先让用户把值填了，否则装上去一定跑不起来。 */
+/** 需要填凭据/配置的条目：先让用户把值填了，否则装上去一定跑不起来。 */
 function askInstall(it: MarketItem) {
-  if (it.requires?.env?.length) {
+  // 按钮对拦截包已禁用；这里再守一道，防止键盘/脚本绕过发安装请求
+  if (isPluginBlocked(it)) {
+    message.error(blockedErrorMessage(it))
+    return
+  }
+  if (inputEnvKeys(it).length) {
     void openDetail(it)
     return
   }
@@ -456,10 +514,21 @@ async function doUninstall(it: MarketItem) {
   }
 }
 
-/** 抽屉里的安装：把当前表单里的凭据一起提交。 */
+/** 抽屉里的安装：把当前表单里的凭据/配置一起提交。 */
 function installFromDetail() {
   const it = detailItem.value
   if (!it) return
+  if (isPluginBlocked(it)) {
+    message.error(blockedErrorMessage(it))
+    return
+  }
+  const missing = pluginConfigFields(it)
+    .filter(f => f.required && !(detailEnv[f.key] ?? '').trim())
+    .map(f => f.key)
+  if (missing.length) {
+    message.warning(tr('market.plugin.required_missing', { keys: missing.join(', ') }))
+    return
+  }
   confirmInstall(it, { ...detailEnv })
 }
 
@@ -705,6 +774,13 @@ async function doToggle(
             {{ $t('market.unsigned_badge') }}
           </Tag>
           <Tag
+            v-if="isPluginBlocked(it)"
+            color="error"
+            data-testid="market-blocked-badge"
+          >
+            {{ $t('market.plugin.blocked_badge') }}
+          </Tag>
+          <Tag
             v-if="isInstalled(it)"
             :color="installedEnabled(it) ? 'green' : 'default'"
           >
@@ -718,6 +794,15 @@ async function doToggle(
           class="unsigned-hint"
         >
           {{ $t('market.unsigned_hint') }}
+        </p>
+
+        <!-- 许可证策略拦截：原因必须直接可见，安装按钮同步禁用 -->
+        <p
+          v-if="isPluginBlocked(it)"
+          class="blocked-hint"
+          data-testid="market-blocked-reason"
+        >
+          {{ $t('market.plugin.blocked_reason', { reason: pluginBlockedReasonText(it) }) }}
         </p>
 
         <!-- 装完 inert（H75）：外部内容必须由用户显式启用才可注入/执行/连接 -->
@@ -743,6 +828,7 @@ async function doToggle(
             size="small"
             data-testid="market-install"
             :loading="installingKey === marketItemKey(it)"
+            :disabled="isPluginBlocked(it)"
             @click.stop="askInstall(it)"
           >
             {{ $t('market.install') }}
@@ -825,12 +911,26 @@ async function doToggle(
             >
               {{ $t('market.unsigned_badge') }}
             </Tag>
+            <Tag
+              v-if="isPluginBlocked(detailItem)"
+              color="error"
+              data-testid="market-detail-blocked-badge"
+            >
+              {{ $t('market.plugin.blocked_badge') }}
+            </Tag>
           </div>
           <p
             v-if="isUnsigned(detailItem)"
             class="unsigned-hint"
           >
             {{ $t('market.unsigned_hint') }}
+          </p>
+          <p
+            v-if="isPluginBlocked(detailItem)"
+            class="blocked-hint"
+            data-testid="market-detail-blocked-reason"
+          >
+            {{ $t('market.plugin.blocked_reason', { reason: pluginBlockedReasonText(detailItem) }) }}
           </p>
           <p class="detail-desc">
             {{ detailItem.description || $t('market.detail.no_description') }}
@@ -934,6 +1034,50 @@ async function doToggle(
           />
         </div>
 
+        <!-- 插件包 userConfig：字段由包声明，值同样只在本组件内存里，随安装请求提交一次 -->
+        <div
+          v-if="detailConfigFields.length"
+          class="detail-section"
+          data-testid="market-plugin-config"
+        >
+          <span class="detail-label">{{ $t('market.plugin.user_config') }}</span>
+          <div
+            v-for="field in detailConfigFields"
+            :key="field.key"
+            class="env-field"
+          >
+            <label
+              class="env-key"
+              :for="`market-plugin-config-${field.key}`"
+            >
+              {{ field.label || field.key }}
+              <code
+                v-if="field.label"
+                class="plugin-config-key"
+              >{{ field.key }}</code>
+              <span
+                v-if="field.required"
+                class="plugin-config-required"
+              >{{ $t('market.plugin.required') }}</span>
+            </label>
+            <Input
+              :id="`market-plugin-config-${field.key}`"
+              v-model:value="detailEnv[field.key]"
+              :type="field.type === 'secret' ? 'password' : 'text'"
+              :placeholder="field.default || field.key"
+              :data-testid="`market-plugin-config-${field.key}`"
+              autocomplete="off"
+            />
+            <span
+              v-if="field.description"
+              class="env-hint"
+            >{{ field.description }}</span>
+          </div>
+          <p class="env-hint">
+            {{ $t('market.plugin.user_config_hint') }}
+          </p>
+        </div>
+
         <!-- 凭据：值只在本组件内存里，随安装请求提交一次 -->
         <div
           v-if="detailItem.requires?.env?.length"
@@ -984,6 +1128,8 @@ async function doToggle(
           <Button
             v-if="!isInstalled(detailItem)"
             type="primary"
+            data-testid="market-detail-install"
+            :disabled="isPluginBlocked(detailItem)"
             :loading="installingKey === marketItemKey(detailItem)"
             @click="installFromDetail"
           >
@@ -1146,6 +1292,26 @@ async function doToggle(
   font-size: var(--fs-xs);
   color: var(--warning);
   line-height: 1.5;
+}
+
+/* 许可证拦截：比未签名更重，安装入口已禁用，原因是可见错误 */
+.blocked-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--danger, #cf1322);
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+.plugin-config-key {
+  margin-inline-start: 6px;
+  font-family: var(--font-mono, monospace);
+  color: var(--text-tertiary);
+}
+
+.plugin-config-required {
+  margin-inline-start: 6px;
+  color: var(--danger, #cf1322);
 }
 
 /* 装完 inert 的提示：与"未签名"同一视觉层级（提醒，不是错误） */

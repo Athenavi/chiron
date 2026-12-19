@@ -1,0 +1,83 @@
+[
+  {
+    "kind": "plugin",
+    "id": "plugin:starter-kit",
+    "name": "starter-kit",
+    "description": "示例插件包：一个提示词技能、一条斜杠命令、一个 MCP server 和一个 UI 入口，演示整套安装/启停/卸载。",
+    "version": "0.1.0",
+    "author": "chiron",
+    "tags": ["bundle", "starter"],
+    "payload": {
+      "license_status": "ok",
+      "userConfig": [
+        {
+          "key": "STARTER_GREETING",
+          "label": "问候语",
+          "description": "插件声明的用户配置。只声明键名与默认值，实际凭据不写进目录。",
+          "type": "string",
+          "required": false,
+          "default": "Hello"
+        }
+      ],
+      "skills": [
+        {
+          "name": "starter-skill",
+          "description": "按配置的问候语简洁回应的示例技能。",
+          "version": "0.1.0",
+          "auto_inject": false,
+          "exec": {
+            "type": "prompt",
+            "source": "当用户打招呼时，用 STARTER_GREETING 指定的问候语简洁回应。"
+          }
+        }
+      ],
+      "mcp": [
+        {
+          "name": "starter-files",
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+          "description": "Starter Kit filesystem MCP server",
+          "version": "0.1.0",
+          "read_only": false
+        }
+      ],
+      "commands": [
+        {
+          "name": "starter-check",
+          "description": "说明插件包里包含哪些组件。",
+          "template": "请说明当前插件包包含哪些技能、命令、MCP 和 UI 入口。"
+        }
+      ],
+      "ui": {
+        "entry": "index.html",
+        "surfaces": [
+          {
+            "title": "Starter Kit",
+            "entry": "index.html"
+          }
+        ]
+      }
+    },
+    "requires": {
+      "env": ["STARTER_GREETING"],
+      "approval": true
+    }
+  },
+  {
+    "kind": "plugin",
+    "id": "plugin:pdf",
+    "name": "pdf",
+    "description": "PDF 编辑插件包（上游许可证受限，当前禁止安装）。",
+    "version": "0.2.11",
+    "author": "Z.ai",
+    "tags": ["office", "blocked"],
+    "payload": {
+      "license_status": "blocked",
+      "blocked_reason": "upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification",
+      "skills": []
+    },
+    "requires": {
+      "approval": true
+    }
+  }
+]

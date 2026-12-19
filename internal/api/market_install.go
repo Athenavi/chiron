@@ -97,6 +97,7 @@ func NewMarketInstallHandler(
 		market.KindMCP:       mcpMarketInstaller{plugins: plugins},
 		market.KindSkill:     skillMarketInstaller{py: py},
 		market.KindKnowledge: knowledgeMarketInstaller{py: py},
+		market.KindPlugin:    pluginMarketInstaller{plugins: plugins, py: py},
 	}
 	opts := market.InstallOptions{}
 	if cfg != nil {
@@ -128,16 +129,27 @@ func newPluginEnableCheck(plugins *PluginHandler, cfg *config.Config) market.Ena
 		return nil
 	}
 	return func(ctx context.Context, item market.Item, ref map[string]any) error {
-		if item.Kind != market.KindMCP {
+		if item.Kind != market.KindMCP && item.Kind != market.KindPlugin {
 			return nil
 		}
 		claims := auth.GetClaims(ctx)
 		if claims == nil || claims.UserID == "" {
 			return fmt.Errorf("%w: missing identity", market.ErrBadRequest)
 		}
-		name := firstNonEmpty(refStringOf(ref, "name"), item.Name)
-		if name == "" {
-			return fmt.Errorf("%w: install record has no plugin name", market.ErrEnableDenied)
+		var names []string
+		if item.Kind == market.KindMCP {
+			name := firstNonEmpty(refStringOf(ref, "name"), item.Name)
+			if name == "" {
+				return fmt.Errorf("%w: install record has no plugin name", market.ErrEnableDenied)
+			}
+			names = []string{name}
+		} else {
+			names = pluginBundleMCPNames(ref)
+			// 插件包可以只包含技能/命令/UI：没有 MCP 就没有插件授权闸；
+			// 技能自身的完整性在启用前已由 EnableCheck 复验。
+			if len(names) == 0 {
+				return nil
+			}
 		}
 
 		plugins.mu.Lock()
@@ -145,28 +157,37 @@ func newPluginEnableCheck(plugins *PluginHandler, cfg *config.Config) market.Ena
 		pf, err := plugins.readPluginsFile(claims.UserID)
 		if err != nil {
 			if os.IsNotExist(err) {
-				return fmt.Errorf("%w: plugin %q is not configured", market.ErrEnableDenied, name)
+				return fmt.Errorf("%w: plugin %q is not configured", market.ErrEnableDenied, names[0])
 			}
 			return fmt.Errorf("%w: read plugins.json: %v", errInstallUpstream, err)
 		}
-		for _, p := range pf.MCPServers {
-			if p.Name != name {
-				continue
+		for _, name := range names {
+			if name == "" {
+				return fmt.Errorf("%w: install record has no plugin name", market.ErrEnableDenied)
 			}
-			if !p.Approved {
-				return fmt.Errorf("%w: plugin %q must be approved on the plugins page first",
-					market.ErrEnableDenied, name)
+			found := false
+			for _, p := range pf.MCPServers {
+				if p.Name != name {
+					continue
+				}
+				found = true
+				if !p.Approved {
+					return fmt.Errorf("%w: plugin %q must be approved on the plugins page first",
+						market.ErrEnableDenied, name)
+				}
+				if !pf.CommandsEnabled {
+					return fmt.Errorf("%w: plugin commands are disabled for this user (commands_enabled=false)",
+						market.ErrEnableDenied)
+				}
+				if err := checkOperatorAllowlist(p.Command, cfg); err != nil {
+					return fmt.Errorf("%w: %v", market.ErrEnableDenied, err)
+				}
 			}
-			if !pf.CommandsEnabled {
-				return fmt.Errorf("%w: plugin commands are disabled for this user (commands_enabled=false)",
-					market.ErrEnableDenied)
+			if !found {
+				return fmt.Errorf("%w: plugin %q is not configured", market.ErrEnableDenied, name)
 			}
-			if err := checkOperatorAllowlist(p.Command, cfg); err != nil {
-				return fmt.Errorf("%w: %v", market.ErrEnableDenied, err)
-			}
-			return nil
 		}
-		return fmt.Errorf("%w: plugin %q is not configured", market.ErrEnableDenied, name)
+		return nil
 	}
 }
 
@@ -429,6 +450,9 @@ func writeInstallError(w http.ResponseWriter, err error) {
 		NotFound(w, err.Error())
 	case errors.Is(err, market.ErrUpdateUnavailable):
 		JSON(w, http.StatusConflict, APIResponse{Success: false, Error: err.Error()})
+	case errors.Is(err, market.ErrPluginBlocked):
+		// 422：插件包被许可证策略拦下。原因必须原样可见，用户才知道找发布方还是换包。
+		JSON(w, http.StatusUnprocessableEntity, APIResponse{Success: false, Error: err.Error()})
 	case errors.Is(err, market.ErrManifestFetchFailed):
 		// 抓不下来 → 上游故障（可重试），不是"内容不可信"。
 		JSON(w, http.StatusBadGateway, APIResponse{Success: false, Error: "market install failed: " + err.Error()})
