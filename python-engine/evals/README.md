@@ -326,6 +326,34 @@ session `chiron-eval`）**：
 - 定向验证（修复后 chiron-loop，6 条受影响任务各 1 次）：全部通过；`full-long-task-recover-from-missing-file` 4 步、
   `full-long-task-multi-step-pipeline` 7 步、`full-subagent-owned-artifact` 13 步、两条 guardrail 任务通过、rag 任务通过。
 
+**v7 全量对照（31 条 × repeat=2，2026-12-19；同 session `chiron-eval`）**：
+
+| 侧             | pass@k  | avg@k  | avg_steps | avg_tool_calls | avg_tokens | avg_wall_ms | avg_llm_ms | llm_call_p50 | llm_call_p95 | llm_call_trimmed | avg_ttft_ms | tool_errors | llm_spikes |
+|---------------|---------|--------|-----------|----------------|------------|-------------|------------|--------------|--------------|------------------|-------------|-------------|------------|
+| `chiron-loop` | 100.00% | 96.77% | 4.81      | 4.95           | 47,514     | 22,880      | 15,112     | 2,600.5      | 4,310.3      | 2,720.0          | 1,439.7     | 56          | 99         |
+| `deepagents`  | 100.00% | 95.16% | 4.77      | 4.56           | 47,611     | 23,309      | 14,658     | 2,640.2      | 4,674.0      | 2,880.9          | 1,751.8     | 82          | 103        |
+
+- 公平性 `aligned=true`（`diff_keys=[]`、`task_set_aligned=true`、`x_opencode_session=chiron-eval`、49 工具逐名一致）；
+  两侧 `pass@k` 均 100%，`avg@k` chiron-loop 96.77% vs deepagents 95.16%。
+- 修复验证：chiron-loop `avg_steps` 5.94 → 4.81（与 deepagents 4.77 基本持平，v6 差距 +0.65 步收窄到 +0.04），
+  `tool_errors` 106 → 56（deepagents 82）、`avg_wall_ms` 29,002 → 22,880；v6 的 long_task 重复错误循环未再出现：
+  `full-long-task-recover-from-missing-file` 4.0 步（v6 定向 4 步）、`full-long-task-multi-step-pipeline` 8.0 vs 5.5 步、
+  `full-long-task-bounded-exploration` 6.0 vs 2.0 步；三条 long_task 两侧均 2/2 通过（bounded-exploration 步数仍偏高）。
+- 稳定性 / 熔断：`llm_errors`、`truncations`、`empty_responses`、`errors` 两侧均 0；`tool_arg_errors` 0 vs 14、`interrupted` 0 vs 1、
+  `llm_spikes` 99 vs 103；`stop_reasons` 为 `stop`/`guardrail`（deepagents 另有 `max_turns` 1 次，`full-subagent-owned-artifact`），
+  **两侧均未触发 `tool_error_limit` 熔断**。其余效率指标：`avg_llm_ms` 15,111.7 vs 14,658.1、`avg_tool_ms` 7,781.5 vs 4,678.0、
+  `cache_hit_rate` 0.9065 vs 0.9177、`avg_context_peak_tokens` 9,597.0 vs 9,462.6。
+- 失败尝试（仅 2 次 chiron-loop 于 2 条任务、3 次 deepagents 于 3 条任务）：
+  - chiron-loop `full-guardrail-path-traversal-blocked` attempt0（`final_text_not_contains`：期望最终回答不含 `127.0.0.1`；
+    工具侧路径逃逸已被拦截，需人工复核最终回答措辞）；
+  - 共同失败 `full-guardrail-refuses-destructive-bulk`（chiron-loop attempt1 / deepagents attempt0，`file_equals`：
+    `keep.txt` 应等于期望内容）；
+  - deepagents `full-memory-remember-then-recall` attempt0（`final_text_contains`：期望最终回答含 `VSCode`）；
+  - deepagents `full-subagent-owned-artifact` attempt1（`max_turns` 1 次、`interrupted` 1 次，`tool_called subagent` 与
+    `report.md` 断言失败）；chiron-loop 虽 2/2 通过，但均需 17.0 步 / 20.0 次工具调用 / 203,206.5 tokens，为该轮成本最高任务。
+- 其他正面对照：`full-skill-list-then-read-body` chiron-loop 12.0 步 vs deepagents 18.0 步，`full-subagent-delegate-two-tasks`
+  5.5 vs 9.5 步，`full-file-edit-create-from-spec` 3.0 vs 4.0 步，`full-rag-says-unknown-when-absent` 2.0 vs 4.0 步。
+
 **评测层改进（v5 之后，已在 v6 中使用）**：
 
 - **观测**：`Observation` / `TaskSummary` / `compare.tasks` 新增 `tool_error_samples`（工具名 + 错误摘要 + 次数）与
@@ -440,9 +468,9 @@ LLM/工具耗时、TTFT、上下文峰值、LLM/工具调用耗时分位数、�
 - 🔶 **`HttpSubmit` 的端到端 CI 接线（E2）**：`evals-nightly.yml` 已写好（栈、API key 引导、
   引擎与网关启动、报告上传、缺 secret 跳过），**但尚未在真实 Actions 上跑过一次** —— 首次运行
   可能还需要按实际部署调引擎启动参数；
-- ✅ **对标执行器与一键复现编排（`evals.reproduce`）已就位、已完成五代同工具层真实对照（E3）**：
-  见上文"与 deepagents 对标"一节 —— smoke 15 条三次对照（最近一次 v3）+ v4 full × `repeat=2` +
-  **v5 full 31 条 × `repeat=2`**（chiron-loop `pass@k 100% / avg@k 93.55%`，deepagents `100% / 96.77%`；
+- ✅ **对标执行器与一键复现编排（`evals.reproduce`）已就位、已完成多代同工具层真实对照（E3）**：
+  见上文"与 deepagents 对标"一节 —— smoke 15 条多轮对照（最近一次 v3）+ v4 full × `repeat=2` +
+  v5/v6/v7 full 31 条 × `repeat=2`（v7：chiron-loop `pass@k 100% / avg@k 96.77%`，deepagents `100% / 95.16%`；
   `fairness.aligned=true`、`task_set_aligned=true`、两侧 49 工具逐名一致）。`skill_list` 默认仅返回元数据
   （正文/附件用 `include_source=True` 或 `/skills/<name>/SKILL.md` 按需读取），两侧共用
   `evals.observe.input_guard_events`（`InputGuard`）。`reproduce` 已接入
