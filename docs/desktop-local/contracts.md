@@ -41,7 +41,9 @@ Electron（file:// 上的 dist/ 界面）
 1. **建窗分流**：`mode=cloud` 时不探测、不拉起本地后端；地址缺失、刚切过来未确认、或用户显式点「打开连接设置」时进配置页（`setup.html`），否则直接进主界面（`shared.cjs::resolveStartupWindow`）。
 2. **请求去向**：渲染层拿 preload 注入的 `apiUrl` 作为 axios `baseURL`，会话、知识库、模型调用、上传文件全部落在远端；本机不启动 PG/Redis/引擎。
 3. **身份**：本地模式的"OS 账户免口令会话"只属于回环，远程必须用账号密码或 API Key 登录。桌面页面是 `file://`，跨站拿不到 `SameSite=Lax` cookie，因此登录后的 token 由主进程用 safeStorage 加密持久化，请求走 `Authorization: Bearer`。
-4. **本机路径**：项目根目录、`@文件` 引用等**本机绝对路径**在远程模式下由服务端校验与读取；连到另一台主机时它们通常不存在，应改用服务端可访问的位置或上传为附件。
+4. **本机路径**：`@文件` 引用等**本机绝对路径**按会话项目的 provider 分流：`server` 项目由服务端校验与读取；桌面端在远程模式下选择文件夹创建的是
+   `provider=client` 项目，根目录属于当前设备，由设备桥在桌面上校验与读取（见 §1.2）。连到另一台主机时，server
+   项目看不到桌面路径，应改用服务端可访问的位置或上传为附件。
 5. **切换**：保存服务地址即从本地切到远程（`desktop:set-api-url` → `switchMode('cloud')`），流程是「停本地后端 → 清离开模式的分区存储与 token → 写盘 → 重启」，与切回本地对称。配置页里始终保留「改用本地模式」的出口。
 6. **失败边界**：远端不可达时，登录页负责提示并允许改地址；主界面各数据块独立降级，不能因为远端 401/断网把设置页也打挂。远程模式下只对当前 `apiUrl` 补 CORS 响应头（`main.cjs::configureSession`）。
 7. **设备桥边界**：远程模式下 `browser_*` 与 `cua-driver_*` 仍必须在用户桌面上执行。引擎经内部令牌保护的
@@ -65,8 +67,30 @@ Electron（file:// 上的 dist/ 界面）
 
 1. **项目根目录属于"执行端"还是"设备端"由 provider 决定**。`server` 项目根在服务端校验；`client` 项目的根是**桌面设备上的路径**，以 `ProjectLocator{project_id, provider, device_id, root_key}` 为身份，跨机器不再要求服务端能看到该路径。
 2. **client 项目的本地文件经设备桥读写**：浏览/搜索/读取与 git 视图（vcs/changes/init）都回到设备执行；回合内按镜像读写，回写默认关闭（项目级写租约），未授权时本轮修改不保存。非 client 路径上的"本地文件"仍等同于服务端文件。
+3. **设备桥只在远程模式启动**：本地模式桌面壳不连接 `/ws/device-fs`（本机引擎 + 本机工具即执行端，项目默认
+   `provider=server`）；`provider=client` 始终属于某台桌面设备，设备不可用时 `browser_*` / `cua-driver_*` 明确失败（非
+   client 409 / 设备不可用 502），不回落本机。
 
 > 历史注释里「云端模式已废除」的说法只对**旧的 SaaS 云端**成立；连接自托管/团队服务的远程形态仍然受支持，入口就是「运行模式 → 打开连接设置」。
+
+### §1.3 工作台上下文注入（SSE 与统一链路共用）
+
+两条引擎链路（SSE `POST /submit` → `HandleSubmit`、统一链路 `POST /v1/chat/submit` 与
+`POST /v1/quick-execute` → `InjectSessionRuntime`）以及 `POST /v1/agents/dispatch`
+（`injectDispatchWorkbenchContext`）共用 `internal/api/turn_context.go::buildTurnWorkbenchContext`，
+保证字段与降级口径一致。客户端自报的身份与上下文一律不采信：
+
+- **身份**：引擎无鉴权，Go 网关必须用 JWT claims 覆盖透传的 `tenant_id` / `user_id`。
+- **项目归属**：`root_path` / `project` / `project_locator` 只按服务端会话归属解析写入；
+  客户端自报的同名字段一律覆盖，不满足条件时删除。未归组会话显式清掉 `project` ⇒ 全局范围。
+- **server 项目**：服务端路径，经隔离校验后直接下发。
+- **client 项目**：按需镜像到服务端临时目录，`root_path` 指向镜像（工具可用），
+  `project_locator` 仍保留设备身份。镜像失败必须**明确拒绝本轮**（`503
+  project_mirror_unavailable`），不能静默退回沙箱或服务端本地工具执行。
+- **人格**：客户端只传 `persona_id`，文案与范围由服务端按租户解析。
+- **隔离策略**：`workspace_mode` / `isolation` **每轮必下发**，即使请求没有 `session_id`
+  也先注入；否则引擎 `policy_from_context()` 回落默认策略（`network=default` ⇒ 允许联网），
+  用户在设置里选的「禁止外网」会被绕过。
 
 ## §2 preload 契约
 
@@ -102,10 +126,11 @@ Electron（file:// 上的 dist/ 界面）
 
 - `CHIRON_*` —— **契约名**，跨端共享的正式名称
 - `CHIRON_LOCAL_*` —— 当前实现使用的具体名
-- `CHIRON_DESKTOP_LOCAL` —— 由 Electron `local-stack` 启动本机引擎时注入 `1`，表示引擎与用户桌面同机，允许内置
-  `cua-driver` 直连（`frontend-vue/electron/local-stack.cjs`、
-  `python-engine/app/plugins/builtin.py::cua_driver_direct_allowed`）；远程模式与服务端不设置，缺失或非真值时
-  fail-closed，桌面控制只走 `/v1/device-cua/<projectID>` 设备桥
+- `CHIRON_DESKTOP_LOCAL` —— 由 Electron `local-stack` 启动本机引擎时注入 `1`，表示引擎与用户桌面同机：允许内置
+  `cua-driver` 直连，也允许没有 `client` 项目归属时使用服务端本地 Playwright（`frontend-vue/electron/local-stack.cjs`、
+  `python-engine/app/tools/device_context.py::desktop_local_allowed`）；远程模式与服务端不设置，缺失或非真值时
+  fail-closed，`cua-driver` 只走 `/v1/device-cua/<projectID>` 设备桥，非 `client` 项目的 `browser_*` 直接拒绝
+  （`BrowserUnavailableError`），不回落服务端无头浏览器
 
 共享常量集中在 `frontend-vue/electron/shared.cjs`，两侧都从那里读，读不到才用同一个兜底字面量。这样把常量搬家时两边同时生效，不会单边漂移。
 

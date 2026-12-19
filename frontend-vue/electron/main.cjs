@@ -4888,6 +4888,8 @@ if (!gotLock) {
     })
 
     // 设备文件桥：只在 cloud 模式启动（local 模式本机即执行端，不需要隧道）。
+      // readToken 是 token-store.readToken(expectedOrigin)：device-fs.cjs 连接时会把
+      // 当前 API 地址作为期望 origin 传入，否则 H79 校验返回空 token、桥一直 not signed in。
     //
     // H46：桥不再"服务端说哪个 root 就是哪个"。注入的是主进程持有的**用户批准名单**，
     // 未授权 root 在 op 执行前就会被拒；`requestRootApproval` 让用户在原生的

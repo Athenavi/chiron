@@ -252,6 +252,8 @@ def cua_driver_direct_allowed() -> bool:
     只有本地桌面模式（Electron local-stack 注入 ``CHIRON_DESKTOP_LOCAL=1``）
     才可以直连：远程/服务端引擎里的 cua-driver 必须经设备桥在用户桌面上执行。
     默认关闭（fail-closed），避免服务端意外直连操作用户看不到的服务器会话。
+    与浏览器本地后端的开关共用同一个判定（``device_context.desktop_local_allowed``）。
     """
-    raw = (os.getenv("CHIRON_DESKTOP_LOCAL") or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from app.tools.device_context import desktop_local_allowed
+
+    return desktop_local_allowed()

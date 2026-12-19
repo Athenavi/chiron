@@ -137,3 +137,59 @@ func TestDeviceCuaHandlerNotFoundWithoutProjectID(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceCuaHandlerExecutesOnOnlineDevice(t *testing.T) {
+	const device = "dev-cua-online-roundtrip"
+	raw, err := json.Marshal(map[string]any{
+		"tools": []any{map[string]any{"name": "cua-driver_list_windows"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal device reply: %v", err)
+	}
+	got := startOnlineDevice(t, device, func(deviceOpRequest) deviceOpResponse {
+		return deviceOpResponse{OK: true, DataB64: base64.StdEncoding.EncodeToString(raw)}
+	})
+
+	h := deviceCuaHandler(clientProjectLookup("p-cua", device))
+	rec := doDeviceHandlerPost(t, h, "/v1/device-cua/p-cua", `{"method":"tools/list"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case req := <-got:
+		if req.Op != "cua" {
+			t.Fatalf("device op = %q, want cua", req.Op)
+		}
+		if req.TimeoutMS != int(deviceCuaListTimeout/time.Millisecond) {
+			t.Fatalf("timeout_ms = %d, want %d", req.TimeoutMS, int(deviceCuaListTimeout/time.Millisecond))
+		}
+		payload, err := base64.StdEncoding.DecodeString(req.DataB64)
+		if err != nil {
+			t.Fatalf("decode device payload: %v", err)
+		}
+		var op deviceCuaRequest
+		if err := json.Unmarshal(payload, &op); err != nil {
+			t.Fatalf("unmarshal device payload: %v", err)
+		}
+		if op.Method != "tools/list" {
+			t.Fatalf("device payload = %+v", op)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("设备未收到 cua 操作")
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Tools []map[string]any `json:"tools"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, rec.Body.String())
+	}
+	if !resp.Success || len(resp.Data.Tools) != 1 ||
+		resp.Data.Tools[0]["name"] != "cua-driver_list_windows" {
+		t.Fatalf("unexpected response: %s", rec.Body.String())
+	}
+}

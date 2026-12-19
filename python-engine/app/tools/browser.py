@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import json
 import logging
 import os
@@ -36,7 +37,8 @@ from app.isolation_policy import (
     policy_from_context,
     request_url_denial,
 )
-from app.tools.context import get_tenant_id_int, get_user_id
+from app.tools.context import get_project_locator, get_tenant_id_int, get_user_id
+from app.tools.device_context import desktop_local_allowed
 from app.tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -817,56 +819,89 @@ class BrowserBackend(Protocol):
 
 _manager: BrowserManager | None = None
 
-
-#: 本进程当前的项目归属（由 agent 循环按会话写入，见 set_device_project）。
+#: 本次运行的项目归属（由 agent 循环 / 统一链路按会话写入，见 set_device_project）。
 #:
-#: 为什么用模块级变量而不是每次工具调用重新查库：浏览器工具是热路径，每个 click 都
-#: 查一次数据库会把它变成 IO 型操作。归属在一次 run 内是稳定的，随上下文设置一次即可。
-_device_project: str = ""
+#: 为什么用 ContextVar 而不是模块级全局：工具是热路径，归属在一次 run 内稳定，不需要
+#: 每次 click 查库；但入口不止一个（SSE 主循环、统一链路 SubAgent、TaskRouter），
+#: 并发 run 的归属各不相同。模块级全局下，一个 server/无项目回合会顺手把另一个
+#: client 回合的归属清空 —— 那个回合的 browser_* 就悄悄落到服务端 Playwright 上。
+#: ContextVar 随 asyncio 任务/子代理复制；读取时优先看工具上下文里的
+#: ``project_locator``（子代理、restore_context 都会带着它），其次才是这里设置的值。
+_device_project: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "chiron_browser_device_project", default=""
+)
 
 
 def set_device_project(project_id: str, provider: str = "") -> None:
     """告诉浏览器工具：本次 run 的项目归属。
 
-    空串 = 没有项目（纯聊天会话）。此时浏览器走服务端本地实现。
+    空串 = 没有项目（纯聊天会话）。此时只有本机桌面模式
+    （``CHIRON_DESKTOP_LOCAL=1``）才允许本地 Playwright；远程/服务端引擎直接拒绝，
+    不回落服务端无头浏览器。
     ``provider`` 非空时只接受 ``client``：网关的 ``/v1/device-browser/`` 只认
     provider=client 的项目，服务端/团队项目把 id 传进来只会在网关 409。
     """
-    global _device_project
     pid = str(project_id or "").strip()
     prov = str(provider or "").strip().lower()
     if prov and prov != "client":
         pid = ""
-    _device_project = pid
+    _device_project.set(pid)
+
+
+def _current_device_project() -> str:
+    """当前这次工具调用所属的桌面 client 项目；非 client 返回空串。
+
+    工具上下文里的 ``project_locator`` 是权威来源（每次调用都重新读，不依赖
+    入口是否调用过 set_device_project）；没有 locator 时回退到本任务的绑定值
+    （兼容单测与未携带 locator 的调用）。
+    """
+    locator = get_project_locator()
+    if locator:
+        provider = str(locator.get("provider") or "").strip().lower()
+        project_id = str(locator.get("id") or "").strip()
+        return project_id if provider == "client" and project_id else ""
+    return _device_project.get("")
 
 
 def _mgr() -> BrowserBackend:
     """选择浏览器后端。
 
-    两条路径的边界很清楚：
+    三条路径的边界很清楚：
 
-    * **桌面客户端项目**（有 `_device_project`）——交给用户自己的
+    * **桌面客户端项目**（当前归属是 provider=client 的项目）——交给用户自己的
       `WebContentsView` 执行。服务端不起 Chromium，省下 100–300MB/会话，
       而且 agent 操作的就是用户眼前那一块。
-    * **其余**（团队 Web、未归属项目、单机开发）——服务端本地 Playwright。
+    * **本机桌面模式**（`CHIRON_DESKTOP_LOCAL=1`，Electron local-stack 起的引擎）
+      且没有 client 归属（团队 Web、未归属项目、单机开发）——服务端本地 Playwright。
+    * **其余**（远程/服务端引擎里的 server 项目、纯聊天）——**拒绝执行**：浏览器必须
+      在用户桌面上跑，不能回落到服务端无头浏览器（`contracts.md` §1.1 第 7 条）。
 
-    客户端不可用时**不静默回落**本地：那会让“省内存”在某些情况下
-    惄惄失效，而用户以为浏览器跑在自己机器上。错误会从工具层
+    客户端不可用时**不静默回落**本地：那会让"省内存"在某些情况下
+    悄悄失效，而用户以为浏览器跑在自己机器上。错误会从工具层
     原样返回，由上层提示用户打开桌面端。
     """
     global _manager
-    if _device_project:
+    project_id = _current_device_project()
+    if project_id:
         from app.config import settings
         from app.tools.browser_device import DeviceBrowserBackend
 
         base = str(getattr(settings, "gateway_internal_url", "") or "")
         token = str(getattr(settings, "internal_token", "") or "")
         if base and token:
-            return DeviceBrowserBackend(base, token, _device_project)
+            return DeviceBrowserBackend(base, token, project_id)
         # 配置缺失不能静默降级：那会让“浏览器已下放”成为一个假象。
         raise BrowserUnavailableError(
             "device browser backend is not configured: gateway_internal_url / "
             "internal_token must be set for client-owned projects"
+        )
+    if not desktop_local_allowed():
+        # 远程/服务端引擎没有用户桌面可跑浏览器：必须拒绝，而不是在这里启动
+        # 一个服务端无头 Chromium（用户会以为操作发生在自己桌面上）。
+        raise BrowserUnavailableError(
+            "browser tools need a desktop (client) project: this engine is not running "
+            "in local desktop mode (CHIRON_DESKTOP_LOCAL is not set) and cannot start "
+            "a server-side browser; select a desktop project or use the desktop app"
         )
     if _manager is None:
         _manager = BrowserManager()

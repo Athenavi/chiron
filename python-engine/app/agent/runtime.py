@@ -523,21 +523,12 @@ def _project_root_of(workbench_context: dict[Any, Any] | None) -> str:
 def _project_locator_of(workbench_context: dict[Any, Any] | None) -> dict[str, str]:
     """读本次对话的项目身份快照（Go 网关注入的 ``context.project_locator``）。
 
-    S0 只登记不消费：工具仍按 ``root_path`` 工作，避免行为变化；后续切片把
-    ``workspace_dir()`` 换成按 locator 解析的 ProjectFs 时，这里就是唯一入口。
     只收非空字符串，形状不对时返回空 dict（而不是把半截结构传给工具层）。
+    解析逻辑与统一链路共用 ``app.tools.device_context.project_locator_of``。
     """
-    if not isinstance(workbench_context, dict):
-        return {}
-    raw = workbench_context.get("project_locator")
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for key in ("id", "provider", "device_id", "root", "root_key"):
-        value = raw.get(key)
-        if isinstance(value, str) and value.strip():
-            out[key] = value.strip()
-    return out
+    from app.tools.device_context import project_locator_of
+
+    return project_locator_of(workbench_context)
 
 
 def _plugin_names_of(workbench_context: dict[Any, Any] | None) -> list[str]:
@@ -2524,24 +2515,14 @@ class AgentRuntime:
         real_project_root = _project_root_of(task.workbench_context)
         locator = _project_locator_of(task.workbench_context)
         project_id = locator.get("id", "")
-        # 浏览器归属：只有 provider=client 的项目属于用户的桌面客户端；
-        # 服务端项目/团队项目即使带了 project id 也不能把 browser_* 路由到设备，
-        # 否则设备通道会以 browser_device_unavailable 失败而不是在服务端执行。
+        # 浏览器占用 / cua-driver 设备工具归属：只有 provider=client 的项目属于用户的
+        # 桌面客户端；服务端项目/团队项目即使带了 project id 也不能把 browser_* 路由
+        # 到设备，否则设备通道会以 browser_device_unavailable 失败而不是在服务端执行。
         # 写在 run 开头而不是每次工具调用：归属在一场 run 内是稳定的，而工具是热路径。
-        try:
-            from app.tools.browser import set_device_project
+        # 绑定逻辑放在 device_context，与统一链路（submit_task / TaskRouter）共用一份。
+        from app.tools.device_context import apply_device_binding
 
-            set_device_project(project_id, locator.get("provider", ""))
-        except Exception:  # noqa: BLE001 — 归属设置失败不该阻断整场 run
-            logger.debug("set_device_project failed", exc_info=True)
-        # cua-driver 归属：远程 client 项目经设备桥拉到桌面端工具清单；失败只记日志，
-        # 绝不回落到服务端直连（服务端 pool 已禁掉 cua-driver 本地直连）。
-        try:
-            from app.tools.cua_device import ensure_device_cua_tools
-
-            await ensure_device_cua_tools(locator)
-        except Exception:  # noqa: BLE001 — 设备发现失败不阻断整场 run
-            logger.debug("ensure_device_cua_tools failed", exc_info=True)
+        await apply_device_binding(locator)
         isolation_raw = wb_context.get("isolation")
         isolation_raw = isolation_raw if isinstance(isolation_raw, dict) else {}
         credential_value = str(isolation_raw.get("credentials") or "standard").strip().lower()
@@ -2862,8 +2843,8 @@ class AgentRuntime:
                 ),
                 # C3：工作台选中的项目 → 工具侧（记住 / 召回 / 遗忘）按它隔离记忆
                 project=(task.workbench_context or {}).get("project") or "",
-                # S0：项目身份快照（id/provider/device_id/root/root_key）。当前只登记，
-                # 工具仍按 project_root 工作；后续切 ProjectFs 时从这里取。
+                # 项目身份快照（id/provider/device_id/root/root_key）。浏览器与
+                # cua-driver 按它识别 client 项目并路由到设备；文件工具仍按 project_root 工作。
                 project_locator=_project_locator_of(task.workbench_context),
                 # 本次对话选中的插件（MCP server）。MCP 工具是**隐藏来源**，不进可见
                 # 工具清单，所以上面那句 `_restrict_tools_to_plugins` 筛不到它们 ——

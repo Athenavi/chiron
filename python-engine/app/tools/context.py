@@ -83,7 +83,7 @@ def get_project() -> str:
 
 
 def get_project_locator() -> dict[str, str]:
-    """当前项目的身份快照（S0：id/provider/device_id/root/root_key）。
+    """当前项目的身份快照（id/provider/device_id/root/root_key）。
 
     与 `get_project()` 的区别：`project` 是**记忆隔离键**（字符串 workspace id），
     这里描述的是**文件身份**（哪个 provider、哪台设备、规范化路径键）。远程/多设备

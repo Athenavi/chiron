@@ -80,14 +80,37 @@ def _selected_plugins() -> list[str]:
         return []
 
 
+def _is_device_cua_tool(name: str) -> bool:
+    """cua-driver 是设备桥 / 桌面控制自动注册的通道，不随“选中插件”收窄。
+
+    设备代理工具的名称固定为 ``cua-driver_*``（SOURCE_MCP，隐藏来源），但它不是
+    用户勾选的某个插件，而是当前 client 项目在用户桌面执行桌面控制所必需的通道。
+    若在这里按插件前缀过滤，用户只勾了别的插件时桌面控制会彻底不可达。
+    """
+    if not name.startswith("cua-driver_"):
+        return False
+    tool = registry.get(name)
+    if tool is not None and getattr(tool.handler, "_device_cua_proxy", False):
+        return True
+    try:
+        from app.tools.context import get_project_locator
+
+        return str(get_project_locator().get("provider") or "").strip() == "client"
+    except Exception:  # noqa: BLE001 — 上下文不可用时按未命中处理
+        return False
+
+
 def _allowed(name: str, selected: list[str]) -> bool:
     """能力是否在当前对话的插件选择范围内。
 
     `selected` 为空 ⇒ 不限制（用户没挑 = 全都要）。非空时按 `{server}_{tool}`
     的命名前缀归属判定 —— 与 `_restrict_tools_to_plugins` 同一口径，避免两处
-    对"这个工具属于哪个插件"给出不同答案。
+    对"这个工具属于哪个插件"给出不同答案。设备桥注册的 cua-driver 工具是例外：
+    它不属于任何用户勾选的插件，却是 client 项目桌面控制的唯一通道。
     """
     if not selected:
+        return True
+    if _is_device_cua_tool(name):
         return True
     return any(name.startswith(f"{plugin}_") for plugin in selected)
 

@@ -28,7 +28,9 @@
  */
 
 const HIGHLIGHT_TTL_MS = 1600
-const DEFAULT_TIMEOUT_MS = 15000
+// 单条浏览器操作在设备端的上限。链条：设备端 40s < Go 网关 45s < Python HTTP 50s；
+// 设备端先超时才能给出可读错误（"timed out"），而不是等上层连接先断开。
+const DEFAULT_TIMEOUT_MS = 40000
 
 /** 把 Playwright 风格 selector 的前缀语法分类（纯函数，便于单测）。 */
 function normalizeSelector(raw) {
@@ -144,14 +146,33 @@ function buildPaintSource(label, seq) {
   })()`
 }
 
+/** 给一次操作套上超时：先到的一方生效，settle 后清掉定时器。 */
+function withTimeout(promise, timeoutMs, label) {
+    const ms = Number(timeoutMs)
+    if (!(ms > 0)) return promise
+    let timer = null
+    const timerPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    })
+    return Promise.race([promise, timerPromise]).finally(() => {
+        if (timer) clearTimeout(timer)
+    })
+}
+
 /**
  * 执行一条浏览器操作。
  *
  * @param {{op: string, params?: object, session_id?: string}} request
- * @param {{getView: (sessionId?: string) => any, now?: () => number}} deps
+ * @param {{getView: (sessionId?: string) => any, tabs?: object, now?: () => number, timeoutMs?: number}} deps
  * @returns {Promise<{result: object, events: object[]}>}
  */
 async function handleBrowserOp(request, deps = {}) {
+    const op = String((request && request.op) || '').trim()
+    const timeoutMs = Number(deps.timeoutMs) > 0 ? Number(deps.timeoutMs) : DEFAULT_TIMEOUT_MS
+    return withTimeout(performBrowserOp(request, deps), timeoutMs, `browser ${op || 'op'}`)
+}
+
+async function performBrowserOp(request, deps = {}) {
   const op = String((request && request.op) || '').trim()
   const params = (request && request.params) || {}
   const sessionId = String((request && request.session_id) || '')
@@ -208,6 +229,18 @@ async function handleBrowserOp(request, deps = {}) {
             push('error', {detail: String((err && err.message) || err).slice(0, 200)})
             throw err
         }
+    }
+    // 非 tab 类操作指定了 tab_id：先切换主进程的活动标签，再基于活动视图执行。
+    // 设备通道一次只解析一个视图（getView 按当前活动标签），不切换就会操作错标签。
+    const requestedTab = params.tab_id ?? params.tabId
+    if (requestedTab !== undefined && requestedTab !== null && requestedTab !== '') {
+        const tabs = deps.tabs
+        if (!tabs || typeof tabs.switchTab !== 'function') {
+            throw new Error(
+                `browser ${op} cannot target tab ${requestedTab}: no tab manager is wired up`,
+            )
+        }
+        await tabs.switchTab(requestedTab)
     }
   const view = deps.getView ? deps.getView(sessionId) : null
   if (!view) {
@@ -401,5 +434,6 @@ module.exports = {
   normalizeSelector,
   buildResolverSource,
   buildPaintSource,
+    withTimeout,
   DEFAULT_TIMEOUT_MS,
 }

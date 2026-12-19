@@ -598,7 +598,7 @@ func readClientRefContent(ctx context.Context, claims *auth.Claims, loc projectL
 	return formatRefBytes(statResp.Stat.Size, data, truncated), nil
 }
 
-// projectLocator 是会话所属项目的身份快照（S0：仍只有 server provider）。
+// projectLocator 是会话所属项目的身份快照（provider 为 server 或 client）。
 //
 // RootPath 是执行端路径，RootKey 是判重键。引擎未来只应依赖 ID/RootKey，
 // 不再把 RootPath 当成跨设备通用的身份。

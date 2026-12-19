@@ -481,16 +481,33 @@ func NewGatewayRouter(
 			BadRequest(w, "invalid request")
 			return
 		}
-		// 身份注入（P1）：引擎无鉴权，必须用 JWT claims 覆盖透传的租户/用户身份，
-		// 防止客户端伪造 tenant_id/user_id 冒充他人。
+		// 身份与工作台上下文：JWT claims 覆盖透传身份，按服务端会话归属注入
+		// project_locator / root_path 等（客户端自报字段不采信）；client 项目镜像
+		// 失败明确拒绝（503），不静默退回服务端本地工具。见 contracts.md §1.3。
+		sessionID, _ := body["session_id"].(string)
+		if sessionID == "" {
+			sessionID, _ = body["sessionId"].(string)
+		}
 		if claims := auth.GetClaims(r.Context()); claims != nil {
 			body["tenant_id"] = claims.TenantID
 			body["user_id"] = claims.UserID
+			if err := injectDispatchWorkbenchContext(r.Context(), claims, body); err != nil {
+				JSONWithCode(w, http.StatusServiceUnavailable, "project_mirror_unavailable", nil, err.Error())
+				return
+			}
+		} else {
+			// authMW 已保证 claims 存在；防御性清掉客户端自报的项目身份与隔离策略。
+			body["context"] = map[string]interface{}{}
 		}
 		var resp map[string]interface{}
 		if err := pythonClient.PostJSON(r.Context(), "/v1/agents/dispatch", body, &resp); err != nil {
 			InternalError(w, "python agent dispatch failed")
 			return
+		}
+		// client 项目在服务端临时镜像里执行的回合结束后回写差异（与统一链路同口径；
+		// 非 client / 未授权写回时 syncProjectMirrorForSession 自行跳过）。
+		if sessionID != "" {
+			syncProjectMirrorForSession(r.Context(), sessionID)
 		}
 		OK(w, resp)
 	})))))

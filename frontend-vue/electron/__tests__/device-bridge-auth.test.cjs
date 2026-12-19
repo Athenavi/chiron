@@ -18,6 +18,7 @@ const path = require('node:path')
 
 const {
   createDeviceFSBridge,
+    handleBrowserMessage,
   handleDeviceOp,
   requestDeviceTicket,
   runDeviceGit,
@@ -292,6 +293,37 @@ test('票据：token 只出现在 Authorization 头，不出现在 URL 或请求
   assert.ok(body.signature, '必须带设备签名')
 })
 
+test('票据：网关 {success,data} 包裹响应也能解析（真实 /v1/device-fs/ticket 形状）', async t => {
+    const dir = tempDir(t, 'chiron-h46-identity-')
+    const identity = identityModule.ensureDeviceIdentity({dir})
+    const result = await requestDeviceTicket({
+        apiUrl: 'https://chiron.example.com',
+        token: 'secret-token',
+        deviceId: 'device-1',
+        identity,
+        fetchFn: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({success: true, data: {ticket: 'ticket-wrapped', expires_in: 30}}),
+        }),
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.ticket, 'ticket-wrapped')
+    assert.equal(result.expiresIn, 30)
+})
+
+test('设备通道：browser 回包走 data_b64，服务端 decodeBrowserResult 才读得到', async () => {
+    const payload = Buffer.from(JSON.stringify({op: 'tab_list'}), 'utf8').toString('base64')
+    const out = await handleBrowserMessage(
+        {data_b64: payload},
+        {tabs: {listTabs: async () => [{id: 1}]}},
+    )
+    assert.equal(typeof out.data_b64, 'string')
+    const decoded = JSON.parse(Buffer.from(out.data_b64, 'base64').toString('utf8'))
+    assert.deepEqual(decoded.result.tabs, [{id: 1}])
+    assert.ok(Array.isArray(decoded.events) && decoded.events.length > 0)
+})
+
 test('票据：服务端拒绝（401/403）时标记 revoked —— 与 HTTP 同语义', async t => {
   const dir = tempDir(t, 'chiron-h46-identity-')
   const identity = identityModule.ensureDeviceIdentity({ dir })
@@ -380,6 +412,26 @@ test('桥：拿不到票据就不连接（fail-closed，不退回 query token）
   assert.equal(instances.length, 0, '没有票据就不该建立任何连接')
   assert.match(bridge.status().lastError, /ticket endpoint returned 500/)
   bridge.stop()
+})
+
+test('桥：读取 token 时带上当前 API 地址（H79 origin 校验）', async t => {
+    const instances = installFakeWebSocket(t)
+    const seenOrigins = []
+    const bridge = createDeviceFSBridge({
+        app: fakeApp(t),
+        readToken: async origin => {
+            seenOrigins.push(origin)
+            return origin === 'https://chiron.example.com' ? 'token-abc' : ''
+        },
+        log: () => {
+        },
+        reconnectMs: 10000,
+        exchangeTicket: async () => ({ok: true, ticket: 'ticket-1'}),
+    })
+    await bridge.start('https://chiron.example.com')
+    assert.deepEqual(seenOrigins, ['https://chiron.example.com'])
+    assert.equal(instances.length, 1, '带上正确 origin 后应当建立连接')
+    bridge.stop()
 })
 
 test('桥：票据被撤销（401）后进入 revoked 且不再重连', async t => {

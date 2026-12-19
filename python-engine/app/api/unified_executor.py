@@ -460,6 +460,35 @@ class UnifiedChatHandler:
         )
 
         try:
+            # 桌面设备归属：统一链路（/v1/chat/submit、/v1/quick-execute）此前完全不设
+            # 浏览器归属 / cua-driver 设备工具 —— client 项目在这里的 browser_* 会落到
+            # 服务端自己的 Playwright 上，cua-driver_* 也没有桌面代理工具可用。与 SSE
+            # 主循环（AgentRuntime.run）共用同一个绑定函数。
+            from app.tools.context import set_tool_context
+            from app.tools.device_context import apply_device_binding, project_locator_of
+
+            locator = project_locator_of(context)
+            raw_root = context.get("root_path")
+            raw_plugin_names = context.get("plugin_names")
+            set_tool_context(
+                session_id=session_id,
+                user_id=owner_user_id,
+                tenant_id=tenant_id,
+                project_locator=locator,
+                project_root=raw_root.strip() if isinstance(raw_root, str) else "",
+                project=(
+                    str(context.get("project") or "")
+                    if isinstance(context.get("project"), str)
+                    else ""
+                ),
+                plugin_names=(
+                    [str(n) for n in raw_plugin_names if str(n).strip()]
+                    if isinstance(raw_plugin_names, (list, tuple))
+                    else []
+                ),
+            )
+            await apply_device_binding(locator)
+
             # 会话上下文注入: context.kb_id / kb_ids → 执行前 RAG 检索,片段拼接到 user_input 前
             kb_hits = 0
             kb_citations: list[dict[str, Any]] = []
@@ -495,6 +524,9 @@ class UnifiedChatHandler:
                         trace_id,
                         agent_config=ctx_agent,
                         attachments=attachments,
+                        session_id=session_id,
+                        user_id=owner_user_id,
+                        llm_config=llm_config,
                     )
                 finally:
                     reset_llm_session_id(session_token)
@@ -722,13 +754,19 @@ class UnifiedChatHandler:
         trace_id: str,
         agent_config: dict[str, Any] | None = None,
         attachments: list[Any] | None = None,
+            session_id: str = "",
+            user_id: str = "",
+            llm_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """通过 Agent 工作台执行
 
         agent_config (来自 context.agent) 可覆盖 SubAgent 的
         name / system_prompt / model / max_turns,缺省时保持现有默认值。
         """
+        from app.agent.guards import resolve_tools_mode
         from app.agent.multi_agent import SubAgent
+        from app.agent.runtime import AgentRuntime
+        from app.agent.subagent_execution import make_guarded_subagent_executor
         from app.main import get_gateway
 
         try:
@@ -769,6 +807,17 @@ class UnifiedChatHandler:
         agent_tools = agent_config.get("tools")
         tools = [t for t in agent_tools if isinstance(t, dict)] if isinstance(agent_tools, list) else None
 
+        # 子 Agent 的工具执行走主 Agent 同一条 guard 链（ToolGuard / 授权 / 审批 /
+        # 副作用账本），不能直连注册表。会话身份显式带入；缺席时执行器从工具上下文兜底。
+        runtime = AgentRuntime(gateway=gateway)
+        runtime._current_mode = resolve_tools_mode((llm_config or {}).get("tools_mode"))
+        tool_executor = make_guarded_subagent_executor(
+            runtime,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        )
+
         agent = SubAgent(
             name=agent_name,
             description="通用助手 Agent",
@@ -777,6 +826,7 @@ class UnifiedChatHandler:
             gateway=gateway,
             model=model,
             max_turns=max_turns,
+            tool_executor=tool_executor,
         )
 
         # 附件 → 模型可见内容：与 SSE 链路**同一个判定**（app/media/attachments.py）。
@@ -873,16 +923,30 @@ class UnifiedChatHandler:
         ordered = [k for k in dict.fromkeys(kb_ids or []) if k][:MAX_CONTEXT_KBS]
         if not ordered:
             return "", 0, []
+        from app.tools.context import (
+            get_all,
+            get_tool_context,
+            restore_context,
+            set_tool_context,
+        )
+
+        prev_tool_ctx = get_all()
         try:
-            from app.tools.context import set_tool_context
             from app.tools.kb import kb_search
 
-            # kb_search 依赖工具上下文做归属校验 (与 TaskRouter._execute_single_task 同口径)
-            set_tool_context(
-                session_id=f"task_{trace_id}" if trace_id else "chat_context_rag",
-                user_id=user_id or "",
-                tenant_id=tenant_id,
-            )
+            # kb_search 依赖工具上下文做归属校验。这里是在已有会话上下文里检索：
+            # 只补缺失身份，不覆盖调用方已经写入的 session_id / user_id / tenant_id ——
+            # 统一链路已用真实会话身份初始化工具上下文，改写成 task_<trace> / 空
+            # user_id 会让检索归属校验对不上（或在并发请求间串会话）。
+            kb_ctx: dict[str, Any] = {}
+            if not str(get_tool_context("session_id", "") or "").strip():
+                kb_ctx["session_id"] = f"task_{trace_id}" if trace_id else "chat_context_rag"
+            if user_id and not str(get_tool_context("user_id", "") or "").strip():
+                kb_ctx["user_id"] = user_id
+            if tenant_id and not get_tool_context("tenant_id", None):
+                kb_ctx["tenant_id"] = tenant_id
+            if kb_ctx:
+                set_tool_context(**kb_ctx)
 
             kb_names = await self._kb_display_names(ordered)
             # 每个库一组（组内保序），元素是"待注入的一行"; merge_by_quota 只认列表，
@@ -998,6 +1062,8 @@ class UnifiedChatHandler:
         except Exception as e:  # noqa: BLE001 — 检索失败不阻断主任务
             logger.warning("KB context retrieval failed (kb_ids=%s): %s", kb_ids, e)
             return "", 0, []
+        finally:
+            restore_context(prev_tool_ctx)
 
     async def _kb_display_names(self, kb_ids: list[str]) -> dict[str, str]:
         """批量取库名（注入块与引用标签用）。

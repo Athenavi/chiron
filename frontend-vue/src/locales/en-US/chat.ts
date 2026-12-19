@@ -194,7 +194,7 @@ export default {
   projects_load_failed: "Failed to load projects",
   projects_sessions_load_failed: "Failed to load project sessions",
   projects_desktop_only: "Picking a folder requires the desktop app",
-  projects_remote_path_hint: "Remote mode: you are picking a path on this machine, and the server must be able to see the same path. Across machines, upload the files as attachments instead.",
+    projects_remote_path_hint: "Remote mode: you are picking a path on this device. The project is created as a device project, so file access, browser and desktop actions all run on this device through the device bridge; the server does not need to see this path.",
   projects_device_not_ready: "The device file bridge is not ready: make sure you are signed in and the local agent is connected.",
   projects_write_readonly: "Read-only",
   projects_write_writable: "Writable",

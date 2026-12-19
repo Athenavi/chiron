@@ -626,6 +626,17 @@ def _make_tool_handler(client: MCPClient, tool_name: str) -> Any:
     """构造 MCP 工具 handler（绑定共享连接，带超时保护，R7 修复）。"""
 
     async def handler(**kwargs: Any) -> dict[str, Any]:
+        # 本地直连模式（CHIRON_DESKTOP_LOCAL）装载的 cua-driver 工具：如果当前调用
+        # 属于 client 项目，仍必须转给该项目的桌面设备 —— 远程客户端连到一台
+        # 本机引擎时，cua-driver 驱动的应是客户端那台桌面，而不是这台引擎所在机器。
+        if tool_name.startswith("cua-driver_"):
+            from app.tools.cua_device import (
+                _current_client_locator,
+                call_device_cua_tool,
+            )
+
+            if _current_client_locator()[0]:
+                return await call_device_cua_tool(tool_name, tool_name, kwargs)
         # 30s 超时保护，防止 MCP 服务器挂死阻塞 Agent 循环
         try:
             return await asyncio.wait_for(

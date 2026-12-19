@@ -25,13 +25,16 @@ ToolExecutor = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 class _SubAgentTask:
-    """`guarded_execute_tool` 只需要从 task 上读 tenant/user 两个字段。"""
+    """`guarded_execute_tool` 只从 task 上读 tenant/user/session 三个字段。"""
 
-    __slots__ = ("tenant_id", "user_id")
+    __slots__ = ("tenant_id", "user_id", "session_id")
 
-    def __init__(self, tenant_id: int = 0, user_id: str = "") -> None:
+    def __init__(
+            self, tenant_id: int = 0, user_id: str = "", session_id: str = ""
+    ) -> None:
         self.tenant_id = int(tenant_id or 0)
         self.user_id = str(user_id or "")
+        self.session_id = str(session_id or "")
 
 
 def make_guarded_subagent_executor(
@@ -39,6 +42,7 @@ def make_guarded_subagent_executor(
     *,
     tenant_id: int = 0,
     user_id: str = "",
+        session_id: str = "",
 ) -> ToolExecutor:
     """构造"走 guard 链"的子 Agent 执行器。
 
@@ -49,14 +53,19 @@ def make_guarded_subagent_executor(
 
     async def execute(tool_call: dict[str, Any]) -> dict[str, Any]:
         from app.agent.tool_execution import guarded_execute_tool
+        from app.tools.context import get_tenant_id_int, get_tool_context, get_user_id
 
         name = str(tool_call.get("name", "") or "")
+        # 调用点没显式给身份时从工具上下文继承（主 Agent 链路已写入 session/user）。
+        task_session = session_id or str(get_tool_context("session_id", "") or "")
+        task_user = user_id or get_user_id()
+        task_tenant = tenant_id or get_tenant_id_int()
         result, approval = await guarded_execute_tool(
             runtime,
             {"name": name, "arguments": tool_call.get("arguments", "{}")},
-            # `guarded_execute_tool` 只从 task 上读 tenant_id/user_id；这里用轻量
-            # 替身而不是造一个完整 AgentTask（其余字段对 guard 链没有意义）。
-            cast(Any, _SubAgentTask(tenant_id, user_id)),
+            # `guarded_execute_tool` 只从 task 上读 tenant_id/user_id/session_id；这里用
+            # 轻量替身而不是造一个完整 AgentTask（其余字段对 guard 链没有意义）。
+            cast(Any, _SubAgentTask(task_tenant, task_user, task_session)),
             allow_approval=False,
         )
         if approval is not None:

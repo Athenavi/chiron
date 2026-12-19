@@ -36,6 +36,12 @@ from app.tools.registry import registry
 
 pytestmark = pytest.mark.network
 
+
+@pytest.fixture(autouse=True)
+def _local_desktop_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这些用例启动本机 Playwright，属于本机桌面模式，显式打开开关。"""
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BUNDLED_BROWSERS = (
         _REPO_ROOT / "frontend-vue" / "assets" / "playwright-browsers" / "win32-x64"

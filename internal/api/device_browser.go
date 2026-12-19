@@ -35,6 +35,29 @@ import (
 // 表现为一条明确的错误而不是会话永久挂起。
 const deviceBrowserTimeout = 45 * time.Second
 
+// deviceBrowserAllowedOps 是设备端支持的 browser op 白名单。
+//
+// 参数继续透传（语义归引擎），但 op 是有限枚举：未知 op 在 Go 侧就拒绝，
+// 不用把请求发到用户桌面再等 device-browser.cjs 报 unsupported。
+var deviceBrowserAllowedOps = map[string]struct{}{
+	"navigate":   {},
+	"click":      {},
+	"type":       {},
+	"read":       {},
+	"screenshot": {},
+	"scroll":     {},
+	"get_state":  {},
+	"tab_list":   {},
+	"tab_create": {},
+	"tab_switch": {},
+	"tab_close":  {},
+}
+
+func isDeviceBrowserOpAllowed(op string) bool {
+	_, ok := deviceBrowserAllowedOps[strings.TrimSpace(op)]
+	return ok
+}
+
 // browserOpRequest 是发给设备端的一条浏览器操作。
 //
 // Params 用 map 而不是逐字段展开：browser_* 有 11 个工具、参数各不相同（selector /
@@ -88,13 +111,24 @@ func encodeBrowserOp(req browserOpRequest) (deviceOpRequest, error) {
 	if err != nil {
 		return deviceOpRequest{}, fmt.Errorf("encode browser op: %w", err)
 	}
-	return deviceOpRequest{Op: "browser", DataB64: base64.StdEncoding.EncodeToString(raw)}, nil
+	return deviceOpRequest{
+		Op:      "browser",
+		DataB64: base64.StdEncoding.EncodeToString(raw),
+		// 不设 TimeoutMS 时 deviceHub 会用缺省 15s，比这里的 45s 先到，慢页面会被
+		// 误报成超时。与 cua 一致：请求里带上本操作的上限，让外层 45s 成为实际截止。
+		TimeoutMS: int(deviceBrowserTimeout / time.Millisecond),
+	}, nil
 }
 
 // decodeBrowserResult 解析设备端回包。
 func decodeBrowserResult(resp deviceOpResponse) (deviceBrowserResult, error) {
-	if !resp.OK && resp.Error != "" {
-		return deviceBrowserResult{}, errors.New(resp.Error)
+	if !resp.OK {
+		if resp.Error != "" {
+			return deviceBrowserResult{}, errors.New(resp.Error)
+		}
+		// 设备明确回了失败却没给原因：按失败处理，不能把零值当成功交给模型去
+		// 编造"操作已完成"（与 decodeCuaResult 同一 fail-closed 口径）。
+		return deviceBrowserResult{}, errors.New("device browser call failed")
 	}
 	raw, err := base64.StdEncoding.DecodeString(resp.DataB64)
 	if err != nil {
@@ -111,9 +145,14 @@ func decodeBrowserResult(resp deviceOpResponse) (deviceBrowserResult, error) {
 func callDeviceBrowser(
 	ctx context.Context, tenant, user, device string, req browserOpRequest,
 ) (deviceBrowserResult, error) {
-	if strings.TrimSpace(req.Op) == "" {
+	op := strings.TrimSpace(req.Op)
+	if op == "" {
 		return deviceBrowserResult{}, errors.New("browser op is required")
 	}
+	if !isDeviceBrowserOpAllowed(op) {
+		return deviceBrowserResult{}, fmt.Errorf("unsupported browser op: %s", op)
+	}
+	req.Op = op
 	opReq, err := encodeBrowserOp(req)
 	if err != nil {
 		return deviceBrowserResult{}, err
@@ -170,9 +209,19 @@ func deviceBrowserHandler(lookup deviceProjectLookup) http.HandlerFunc {
 			JSONWithCode(w, http.StatusBadRequest, "invalid_body", nil, "invalid JSON body")
 			return
 		}
+		op := strings.TrimSpace(body.Op)
+		if op == "" {
+			JSONWithCode(w, http.StatusBadRequest, "invalid_browser_op", nil, "browser op is required")
+			return
+		}
+		if !isDeviceBrowserOpAllowed(op) {
+			JSONWithCode(w, http.StatusBadRequest, "invalid_browser_op", nil,
+				fmt.Sprintf("unsupported browser op: %s", op))
+			return
+		}
 
 		result, err := callDeviceBrowser(r.Context(), proj.Tenant, proj.User, proj.DeviceID,
-			browserOpRequest{Op: body.Op, Params: body.Params, SessionID: body.SessionID})
+			browserOpRequest{Op: op, Params: body.Params, SessionID: body.SessionID})
 		if err != nil {
 			JSONWithCode(w, http.StatusBadGateway, "browser_device_call_failed", nil, err.Error())
 			return

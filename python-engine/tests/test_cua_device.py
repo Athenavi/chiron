@@ -163,22 +163,104 @@ def test_client_project_registers_hidden_proxy_tools_and_routes_calls(monkeypatc
     asyncio.run(scenario())
 
 
-def test_local_desktop_does_not_use_device_proxy(monkeypatch):
+def test_local_desktop_client_project_still_uses_device_proxy(monkeypatch):
+    """CHIRON_DESKTOP_LOCAL 只代表本机直连可用，不代表 client 项目可以在本机执行。
+
+    远程客户端连到一台本地桌面引擎时，client 项目仍属于客户端那台设备：必须经
+    设备桥转发，不能因为服务端自己的 cua-driver 可用就落到服务端。
+    """
     monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
+    calls: list[tuple] = []
 
-    class MustNotConstruct:
-        def __init__(self, *args, **kwargs):
-            raise AssertionError("local desktop mode must not call device cua endpoint")
+    class FakeBackend:
+        def __init__(self, base_url, internal_token, project_id):
+            calls.append(("init", project_id))
 
-    monkeypatch.setattr(cua_device, "DeviceCuaBackend", MustNotConstruct)
-    assert (
-            asyncio.run(
-                cua_device.ensure_device_cua_tools(
-                    {"id": "proj-1", "provider": "client", "device_id": "dev-1"}
-                )
-            )
-            is False
-    )
+        async def list_tools(self):
+            return [
+                {
+                    "name": "cua-driver_list_windows",
+                    "description": "observe",
+                    "inputSchema": {"type": "object"},
+                }
+            ]
+
+        async def call_tool(self, local_name, arguments):
+            calls.append(("call", local_name, arguments))
+            return {"content": []}
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", FakeBackend)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    locator = {"id": "proj-1", "provider": "client", "device_id": "dev-1"}
+    set_tool_context(project_locator=locator)
+
+    async def scenario():
+        assert await cua_device.ensure_device_cua_tools(locator) is True
+        tool = registry.get("cua-driver_list_windows")
+        assert tool is not None
+        assert await tool.handler(limit=3) == {"content": []}
+        assert calls[0] == ("init", "proj-1")
+        assert calls[-1] == ("call", "cua-driver_list_windows", {"limit": 3})
+
+    asyncio.run(scenario())
+
+
+def test_local_direct_cua_tool_reroutes_to_device_for_client_project(monkeypatch):
+    """本地直连已装载的同名 cua-driver 工具，在 client 会话里也要改走设备桥。"""
+    from app.plugins.pool import _make_tool_handler
+
+    direct_calls: list[tuple] = []
+
+    class FakeLocalClient:
+        async def call_tool(self, name, kwargs):
+            direct_calls.append((name, kwargs))
+            return {"local": True}
+
+    device_calls: list[tuple] = []
+
+    async def fake_device_call(full_name, local_name, kwargs):
+        device_calls.append((full_name, local_name, kwargs))
+        return {"device": True}
+
+    monkeypatch.setattr(cua_device, "call_device_cua_tool", fake_device_call)
+    handler = _make_tool_handler(FakeLocalClient(), "cua-driver_click")
+
+    async def scenario():
+        set_tool_context(project_locator={"id": "srv-1", "provider": "server"})
+        assert await handler(x=1) == {"local": True}
+        set_tool_context(project_locator={"id": "proj-1", "provider": "client"})
+        assert await handler(x=2) == {"device": True}
+        assert device_calls == [("cua-driver_click", "cua-driver_click", {"x": 2})]
+        assert direct_calls == [("cua-driver_click", {"x": 1})]
+
+    asyncio.run(scenario())
+
+
+def test_synced_scope_resyncs_for_a_different_device(monkeypatch):
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    inits: list[str] = []
+
+    class FakeBackend:
+        def __init__(self, base_url, internal_token, project_id):
+            inits.append(project_id)
+
+        async def list_tools(self):
+            return [{"name": "list_windows", "description": "d", "inputSchema": {"type": "object"}}]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", FakeBackend)
+
+    async def scenario():
+        a = {"id": "proj-a", "provider": "client", "device_id": "dev-a"}
+        b = {"id": "proj-a", "provider": "client", "device_id": "dev-b"}
+        assert await cua_device.ensure_device_cua_tools(a) is True
+        assert await cua_device.ensure_device_cua_tools(a) is True
+        assert inits == ["proj-a"]
+        # 换设备必须重新拉取清单，不能沿用上一个设备的同步标记
+        assert await cua_device.ensure_device_cua_tools(b) is True
+        assert inits == ["proj-a", "proj-a"]
+
+    asyncio.run(scenario())
 
 
 def test_discovery_failure_does_not_register_local_fallback(monkeypatch):
@@ -217,3 +299,261 @@ def test_registered_proxy_handler_fails_closed_without_gateway_config(monkeypatc
     result = asyncio.run(tool.handler())
     assert result["denied"] is True
     assert "fall back to local execution" in result["error"]
+
+
+def test_reset_device_cua_state_unregisters_proxy_tools(monkeypatch):
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    set_tool_context(project_locator={"id": "proj-1", "provider": "client", "device_id": "d"})
+    count = cua_device._register_proxy_tools(
+        [{"name": "list_windows", "description": "observe", "inputSchema": {"type": "object"}}]
+    )
+    assert count == 1
+    assert registry.get("cua-driver_list_windows") is not None
+    cua_device.reset_device_cua_state()
+    assert registry.get("cua-driver_list_windows") is None
+
+
+def test_reset_does_not_unregister_local_direct_tools():
+    async def local_handler(**kwargs):
+        return {"local": True}
+
+    registry.register(
+        name="cua-driver_list_windows",
+        description="local direct",
+        parameters={"type": "object", "properties": {}},
+        handler=local_handler,
+        source=SOURCE_MCP,
+        read_only=False,
+    )
+    cua_device.reset_device_cua_state()
+    assert registry.get("cua-driver_list_windows") is not None
+
+
+def test_non_client_locator_unregisters_previous_device_proxy_tools(monkeypatch):
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+
+    class FakeBackend:
+        def __init__(self, base_url, internal_token, project_id):
+            pass
+
+        async def list_tools(self):
+            return [{"name": "list_windows", "description": "d", "inputSchema": {"type": "object"}}]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", FakeBackend)
+    client = {"id": "proj-a", "provider": "client", "device_id": "dev-a"}
+    assert asyncio.run(cua_device.ensure_device_cua_tools(client)) is True
+    assert registry.get("cua-driver_list_windows") is not None
+
+    # 换回 server 项目 / 纯聊天：全局 registry 里不能留着上一台设备的代理工具
+    server = {"id": "srv-1", "provider": "server"}
+    assert asyncio.run(cua_device.ensure_device_cua_tools(server)) is False
+    assert registry.get("cua-driver_list_windows") is None
+    assert asyncio.run(cua_device.ensure_device_cua_tools({})) is False
+    assert registry.get("cua-driver_list_windows") is None
+
+
+def test_device_id_drift_unregisters_old_tools_when_new_device_offline(monkeypatch):
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    attempts = 0
+
+    class FakeBackend:
+        def __init__(self, base_url, internal_token, project_id):
+            pass
+
+        async def list_tools(self):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return [
+                    {"name": "list_windows", "description": "d", "inputSchema": {"type": "object"}}
+                ]
+            raise cua_device.DeviceCuaUnavailableError("device offline")
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", FakeBackend)
+    a = {"id": "proj-a", "provider": "client", "device_id": "dev-a"}
+    b = {"id": "proj-a", "provider": "client", "device_id": "dev-b"}
+    assert asyncio.run(cua_device.ensure_device_cua_tools(a)) is True
+    assert registry.get("cua-driver_list_windows") is not None
+
+    # 项目换绑到另一台离线设备：不能沿用旧设备的工具清单
+    assert asyncio.run(cua_device.ensure_device_cua_tools(b)) is False
+    assert registry.get("cua-driver_list_windows") is None
+
+
+def test_discovery_times_out_without_registering_proxy_tools(monkeypatch):
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    monkeypatch.setattr(cua_device, "_LIST_TIMEOUT", 0.05)
+
+    class SlowBackend:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def list_tools(self):
+            await asyncio.sleep(5)
+            return [{"name": "list_windows"}]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", SlowBackend)
+    locator = {"id": "proj-slow", "provider": "client", "device_id": "dev-1"}
+    assert asyncio.run(cua_device.ensure_device_cua_tools(locator)) is False
+    assert registry.get("cua-driver_list_windows") is None
+
+
+def test_resync_drops_tools_removed_from_the_new_device(monkeypatch):
+    """换设备重新发现时，旧设备独有、新清单里没有的工具必须被卸载。"""
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+
+    sw = {"calls": 0}
+
+    class FakeBackend:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def list_tools(self):
+            sw["calls"] += 1
+            if sw["calls"] == 1:
+                return [
+                    {"name": "list_windows", "description": "d", "inputSchema": {"type": "object"}}
+                ]
+            return [{"name": "click", "description": "d", "inputSchema": {"type": "object"}}]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", FakeBackend)
+    a = {"id": "proj-a", "provider": "client", "device_id": "dev-a"}
+    b = {"id": "proj-a", "provider": "client", "device_id": "dev-b"}
+
+    async def scenario():
+        assert await cua_device.ensure_device_cua_tools(a) is True
+        assert registry.get("cua-driver_list_windows") is not None
+        assert await cua_device.ensure_device_cua_tools(b) is True
+        assert registry.get("cua-driver_list_windows") is None
+        assert registry.get("cua-driver_click") is not None
+
+    asyncio.run(scenario())
+
+
+def test_local_direct_tool_is_preserved_while_device_proxy_is_registered(monkeypatch):
+    """本地直连同名工具不被设备代理覆盖，reset 也不能把它卸载。"""
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+
+    async def local_handler(**kwargs):
+        return {"local": True}
+
+    registry.register(
+        name="cua-driver_click",
+        description="local direct",
+        parameters={"type": "object", "properties": {}},
+        handler=local_handler,
+        source=SOURCE_MCP,
+        read_only=False,
+    )
+
+    class FakeBackend:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def list_tools(self):
+            return [
+                {"name": "click", "description": "d", "inputSchema": {"type": "object"}},
+                {"name": "list_windows", "description": "d", "inputSchema": {"type": "object"}},
+            ]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", FakeBackend)
+    locator = {"id": "proj-1", "provider": "client", "device_id": "dev-1"}
+
+    async def scenario():
+        assert await cua_device.ensure_device_cua_tools(locator) is True
+        click = registry.get("cua-driver_click")
+        assert click is not None and click.handler is local_handler
+        windows = registry.get("cua-driver_list_windows")
+        assert windows is not None
+        assert getattr(windows.handler, "_device_cua_proxy", False) is True
+        cua_device.reset_device_cua_state()
+        assert registry.get("cua-driver_list_windows") is None
+        click_after = registry.get("cua-driver_click")
+        assert click_after is not None and click_after.handler is local_handler
+
+    asyncio.run(scenario())
+
+
+def test_discovery_returning_after_scope_change_is_discarded(monkeypatch):
+    """发现请求在锁外等待期间项目切回 server：旧结果回来必须丢弃。"""
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    gate_holder: dict = {}
+
+    class SlowBackend:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def list_tools(self):
+            await gate_holder["gate"].wait()
+            return [
+                {"name": "list_windows", "description": "d", "inputSchema": {"type": "object"}}
+            ]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", SlowBackend)
+    client = {"id": "proj-a", "provider": "client", "device_id": "dev-a"}
+
+    async def scenario():
+        gate_holder["gate"] = asyncio.Event()
+        task = asyncio.create_task(cua_device.ensure_device_cua_tools(client))
+        await asyncio.sleep(0)
+        # 此时尚未注册任何状态，但 server 调用仍须作废飞行中的发现。
+        assert (
+                await cua_device.ensure_device_cua_tools({"id": "srv-1", "provider": "server"})
+                is False
+        )
+        gate_holder["gate"].set()
+        assert await task is False
+        assert registry.get("cua-driver_list_windows") is None
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_ensure_for_different_projects_keeps_single_scope(monkeypatch):
+    """两个项目并发发现时不能把双方的代理工具同时留在全局 registry 里。"""
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(cua_device, "_backend_config", lambda: ("http://gw", "tok"))
+    state: dict = {"opened": 0, "release": None}
+
+    class GateBackend:
+        def __init__(self, base_url, internal_token, project_id):
+            self.project_id = project_id
+
+        async def list_tools(self):
+            state["opened"] += 1
+            if state["opened"] >= 2:
+                state["release"].set()
+            await asyncio.wait_for(state["release"].wait(), timeout=1)
+            return [
+                {
+                    "name": f"tool_{self.project_id}",
+                    "description": "d",
+                    "inputSchema": {"type": "object"},
+                }
+            ]
+
+    monkeypatch.setattr(cua_device, "DeviceCuaBackend", GateBackend)
+    a = {"id": "proj-a", "provider": "client", "device_id": "dev-a"}
+    b = {"id": "proj-b", "provider": "client", "device_id": "dev-b"}
+
+    async def scenario():
+        state["release"] = asyncio.Event()
+        results = await asyncio.gather(
+            cua_device.ensure_device_cua_tools(a),
+            cua_device.ensure_device_cua_tools(b),
+        )
+        assert results == [True, True]
+        proxy_tools = [
+            name for name in registry.list_names() if name.startswith("cua-driver_")
+        ]
+        assert len(proxy_tools) == 1
+        assert proxy_tools[0] in {"cua-driver_tool_proj-a", "cua-driver_tool_proj-b"}
+        assert len(cua_device._REGISTERED_TOOLS) == 1
+
+    asyncio.run(scenario())

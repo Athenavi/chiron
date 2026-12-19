@@ -498,39 +498,18 @@ func InjectSessionRuntime(w http.ResponseWriter, r *http.Request, body map[strin
 	if sessionID == "" {
 		sessionID, _ = body["sessionId"].(string) // 兼容驼峰写法
 	}
-	if sessionID == "" {
-		return true // 无会话上下文：交给引擎按默认处理，不阻断
+	// 工作台上下文：与 SSE 链路共用 buildTurnWorkbenchContext；client 项目镜像
+	// 失败明确拒绝本轮（503）。即使没有 session_id 也必须注入 isolation /
+	// workspace_mode，否则引擎回落默认策略（允许联网）。见 contracts.md §1.3。
+	ctxMap, _ := body["context"].(map[string]interface{})
+	wb, _, ctxErr := buildTurnWorkbenchContext(r.Context(), claims, sessionID, ctxMap)
+	if ctxErr != nil {
+		JSONWithCode(w, http.StatusServiceUnavailable, "project_mirror_unavailable", nil, ctxErr.Error())
+		return false
 	}
-	// 项目上下文：统一链路与 SSE 链路必须同一口径。
-	//   - server 项目：服务端路径，经隔离校验后直接下发；
-	//   - client 项目：按需镜像到服务端临时目录，root_path 指向镜像（工具可用），
-	//     project_locator 仍保留设备身份。镜像失败要**明确拒绝**本轮，不能让工具
-	//     静默退回沙箱后"改了个假项目"。
-	if loc, ok := projectLocatorForSession(r.Context(), sessionID); ok {
-		root, hasRoot := projectRootFromLocator(claims, loc, ok)
-		if hasRoot {
-			if loc.Provider == smProviderClient {
-				mirror, err := ensureProjectMirror(r.Context(), smTenant(claims), claims.UserID, loc)
-				if err != nil {
-					JSONWithCode(w, http.StatusServiceUnavailable, "project_mirror_unavailable", nil, err.Error())
-					return false
-				}
-				root = mirror
-			}
-			ctxMap, _ := body["context"].(map[string]interface{})
-			if ctxMap == nil {
-				ctxMap = map[string]interface{}{}
-			}
-			ctxMap["root_path"] = root
-			ctxMap["project_locator"] = map[string]interface{}{
-				"id":        loc.ID,
-				"provider":  loc.Provider,
-				"device_id": loc.DeviceID,
-				"root":      root,
-				"root_key":  loc.RootKey,
-			}
-			body["context"] = ctxMap
-		}
+	body["context"] = wb
+	if sessionID == "" {
+		return true // 无会话上下文：运行时字段交给引擎按默认处理，不阻断
 	}
 	tenant := claims.TenantID
 	if tenant == 0 {

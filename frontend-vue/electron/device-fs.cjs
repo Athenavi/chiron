@@ -377,7 +377,10 @@ async function handleBrowserMessage(msg, deps = {}) {
   } catch (err) {
     throw new Error(`invalid browser payload: ${String((err && err.message) || err)}`)
   }
-  return handleBrowserOp(request, deps)
+    const out = await handleBrowserOp(request, deps)
+    // 回包必须走 data_b64：Go 的 deviceOpResponse 只读 DataB64，服务端 decodeBrowserResult
+    // 再从 base64 里解出 {result, events}。把 result/events 内联在顶层会被读成空。
+    return {data_b64: Buffer.from(JSON.stringify(out || {}), 'utf8').toString('base64')}
 }
 
 /**
@@ -843,9 +846,12 @@ async function requestDeviceTicket({
   } catch {
     payload = null
   }
-  const ticket = String((payload && payload.ticket) || '').trim()
+    // 网关统一用 `{success, data}` 包裹业务载荷（OK()）；同时兼容裸对象响应。
+    const ticketBody =
+        payload && payload.data && typeof payload.data === 'object' ? payload.data : payload
+    const ticket = String((ticketBody && ticketBody.ticket) || '').trim()
   if (!ticket) return { ok: false, message: 'ticket endpoint returned no ticket' }
-  return { ok: true, ticket, expiresIn: Number((payload && payload.expires_in) || 0) || 0 }
+    return {ok: true, ticket, expiresIn: Number((ticketBody && ticketBody.expires_in) || 0) || 0}
 }
 
 /**
@@ -866,7 +872,8 @@ async function requestDeviceTicket({
  *
  * @param {object} options
  * @param {import('electron').App} options.app
- * @param {() => Promise<string>} options.readToken  读取登录 token（safeStorage）
+ * @param {(apiUrl?: string) => Promise<string>} options.readToken
+ *   读取登录 token（safeStorage）；传入当前 API 地址，供 H79 origin 校验
  * @param {(level:string,msg:string)=>void} [options.log]
  * @param {number} [options.reconnectMs]  初始重连间隔（测试可调小）
  * @param {number} [options.maxReconnectMs] 重连间隔上限
@@ -982,7 +989,7 @@ function createDeviceFSBridge({
     try {
       let token = ''
       try {
-        token = String((await readToken()) || '').trim()
+          token = String((await readToken(currentApiUrl)) || '').trim()
       } catch {
         token = ''
       }
@@ -1196,6 +1203,7 @@ module.exports = {
     setActiveBrowserViewProvider,
     getActiveBrowserView,
     setBrowserTabHandlers,
+    handleBrowserMessage,
   createDeviceFSBridge,
   handleDeviceOp,
   runDeviceGit,

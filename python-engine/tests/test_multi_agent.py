@@ -148,6 +148,96 @@ class TestSubAgent:
         result = await agent.run("Read main.py")
         assert result.success is True
 
+    @pytest.mark.asyncio
+    async def test_run_with_tools_preserves_parent_tool_context(self):
+        """工具调用只补缺不覆盖：父会话 / 用户 / 项目绑定必须留给子代理的工具。"""
+        from app.gateway.provider import ToolCall
+        from app.tools.context import (
+            get_all,
+            get_plugin_names,
+            get_project_locator,
+            get_tenant_id_int,
+            get_tool_context,
+            restore_context,
+            set_tool_context,
+        )
+
+        previous = get_all()
+        locator = {"id": "proj-1", "provider": "client", "device_id": "dev-1"}
+        set_tool_context(
+            session_id="parent-session",
+            user_id="parent-user",
+            tenant_id=9,
+            project_locator=locator,
+            project_root="/mirror/proj-1",
+            project="proj-1",
+            plugin_names=["p1"],
+        )
+        gateway = MagicMock()
+        turns = iter(
+            [
+                ChatResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="call_1",
+                            name="read_file",
+                            arguments='{"path": "main.py"}',
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                ),
+                ChatResponse(content="done", finish_reason="stop"),
+            ]
+        )
+
+        async def fake_stream(*_a, **_kw):
+            yield next(turns)
+
+        gateway.chat_stream = fake_stream
+        seen: dict = {}
+
+        async def executor(tool_call):
+            seen["session_id"] = get_tool_context("session_id", "")
+            seen["user_id"] = get_tool_context("user_id", "")
+            seen["tenant_int"] = get_tenant_id_int()
+            seen["locator"] = get_project_locator()
+            seen["plugin_names"] = list(get_plugin_names())
+            return {"ok": True, "tool": tool_call["name"]}
+
+        agent = SubAgent(
+            name="code",
+            description="Test agent",
+            system_prompt="test",
+            tools=[
+                {
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ],
+            gateway=gateway,
+            tool_executor=executor,
+        )
+        try:
+            result = await agent.run(
+                "Read main.py",
+                context={"file": "main.py", "session_id": "", "user_id": ""},
+                tenant_id="",
+            )
+        finally:
+            restore_context(previous)
+
+        assert result.success is True
+        assert result.output == "done"
+        assert seen == {
+            "session_id": "parent-session",
+            "user_id": "parent-user",
+            "tenant_int": 9,
+            "locator": locator,
+            "plugin_names": ["p1"],
+        }
+
 
 # ── AgentDispatcher Tests ─────────────────────────────────
 
