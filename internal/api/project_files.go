@@ -783,7 +783,7 @@ func (h *SessionMapHandler) requireProject(w http.ResponseWriter, r *http.Reques
 		BadRequest(w, "project id is required")
 		return projectLocator{}, false
 	}
-	if !smOwnsWorkspace(r, wsID, claims) {
+	if !smCanAccessWorkspace(r, wsID, claims, false) {
 		JSONWithCode(w, http.StatusNotFound, CodeNotFound, nil, "project not found")
 		return projectLocator{}, false
 	}
@@ -808,10 +808,10 @@ func projectLocatorOf(r *http.Request, wsID string, claims *auth.Claims) (projec
 	row, err := db.GlobalDBManager.FetchOne(r.Context(),
 		`SELECT id, COALESCE(root_path,'') AS root_path,
 		        COALESCE(provider,'server') AS provider, COALESCE(device_id,'') AS device_id,
-		        COALESCE(root_key,'') AS root_key
+		        COALESCE(root_key,'') AS root_key, COALESCE(user_id,'') AS owner_id
 		   FROM session_map_workspaces
-		  WHERE id = $1 AND tenant_id = $2 AND user_id = $3`,
-		wsID, smTenantID(claims), claims.UserID)
+		  WHERE id = $1 AND tenant_id = $2`,
+		wsID, smTenantID(claims))
 	if err != nil || row == nil {
 		return projectLocator{}, errors.New("project not found")
 	}
@@ -821,6 +821,7 @@ func projectLocatorOf(r *http.Request, wsID string, claims *auth.Claims) (projec
 		DeviceID: stringOf(row["device_id"]),
 		RootPath: stringOf(row["root_path"]),
 		RootKey:  stringOf(row["root_key"]),
+		OwnerID:  stringOf(row["owner_id"]),
 	}
 	if loc.Provider == "" {
 		loc.Provider = smProviderServer
@@ -831,9 +832,13 @@ func projectLocatorOf(r *http.Request, wsID string, claims *auth.Claims) (projec
 	if loc.Provider == smProviderClient {
 		return loc, nil // 设备侧可用性由设备桥在每次操作时判定
 	}
-	// 团队模式：绑定目录必须落在该用户自己的项目根内。旧数据（升级前绑到别处）
-	// 在这里显式拒绝，而不是继续读。
-	if !projectRootAllowed(smTenant(claims), claims.UserID, claims.Role, loc.RootPath) {
+	// 团队模式：绑定目录必须落在该工作区 owner 自己的项目根内。旧数据（升级前
+	// 绑到别处）在这里显式拒绝，而不是继续读；协作者按 owner 的根校验。
+	rootOwner := loc.OwnerID
+	if rootOwner == "" {
+		rootOwner = claims.UserID
+	}
+	if !projectRootAllowed(smTenant(claims), rootOwner, claims.Role, loc.RootPath) {
 		return projectLocator{}, errors.New("project root is outside your isolated project directory")
 	}
 	info, statErr := os.Stat(loc.RootPath)

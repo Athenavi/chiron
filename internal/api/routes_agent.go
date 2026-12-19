@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/Athenavi/chiron/internal/broadcast"
 	"github.com/Athenavi/chiron/internal/engine"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // routes_agent.go —— Agent 提交/取消/事件的路由注册。
@@ -45,7 +45,13 @@ func registerAgentRoutes(
 	submitTimeout time.Duration,
 	// pythonClient 用于"纯透传"端点（输出控制 / 提示精炼）——网关不存储、不改写。
 	pythonClient *engine.PythonClient,
+	// stores 读取全局协作开关（可选：测试里不传即只允许 owner 本人提交）。
+	stores ...*settings.Store,
 ) {
+	var settingsStore *settings.Store
+	if len(stores) > 0 {
+		settingsStore = stores[0]
+	}
 	mux.Handle("POST /v1/agent/approval", authMW(rlMW(http.HandlerFunc(submitHandler.SubmitApproval))))
 	// 结构化提问的回答：与审批同源（引擎 ask_user 阻塞等待用户输入），此前漏注册导致 404
 	mux.Handle("POST /v1/agent/answer", authMW(rlMW(http.HandlerFunc(submitHandler.SubmitAnswer))))
@@ -81,7 +87,7 @@ func registerAgentRoutes(
 		// 与 approval/answer 同源的是"认证 + 会话归属 + 身份只来自 claims"；与它们不同的是
 		// 这里**不唤醒续跑** —— 答复只把票写成 answered，接着跑由下一轮提交在引擎侧接手
 		// （见 interactions.go 顶部说明）。
-		interactionH := NewInteractionHandler(pythonClient, sessionMgr)
+		interactionH := NewInteractionHandler(pythonClient, sessionMgr, settingsStore)
 		mux.Handle("GET /v1/agent/sessions/{session_id}/interactions",
 			authMW(rlMW(http.HandlerFunc(interactionH.List))))
 		mux.Handle("POST /v1/agent/interactions/{interaction_id}/resolve",
@@ -95,7 +101,7 @@ func registerAgentRoutes(
 
 		// 后台作业管理：列表/详情/终止。作业生命周期在引擎的 Redis 里，
 		// 即使发起它的 turn 已结束或前端刷新过，仍可查询与终止。
-		jobsH := NewJobsHandler(pythonClient, sessionMgr)
+		jobsH := NewJobsHandler(pythonClient, sessionMgr, settingsStore)
 		mux.Handle("GET /v1/jobs", authMW(rlMW(http.HandlerFunc(jobsH.List))))
 		mux.Handle("GET /v1/jobs/{job_id}", authMW(rlMW(http.HandlerFunc(jobsH.Get))))
 		mux.Handle("POST /v1/jobs/{job_id}/kill", authMW(rlMW(http.HandlerFunc(jobsH.Kill))))
@@ -151,13 +157,13 @@ func registerAgentRoutes(
 		// 再提交、以及首条消息创建会话的路径），已存在的会话必须是本人的。
 		// user_id 全局唯一，因此它同时覆盖租户维度。
 		if sessionMgr != nil && body.SessionID != "" {
-			sess, sessErr := sessionMgr.GetSession(r.Context(), body.SessionID)
-			if sessErr != nil {
-				if !errors.Is(sessErr, session.ErrSessionNotFound) {
-					InternalError(w, "session check failed")
-					return
-				}
-			} else if sess == nil || sess.UserID != userID {
+			collab, accessErr := resolveCollabSession(r.Context(), sessionMgr, settingsStore, body.SessionID, claims)
+			if accessErr != nil {
+				InternalError(w, "session check failed")
+				return
+			}
+			// Found=false：尚未创建的新会话放行，首次提交时由 SaveUserMessage 建行。
+			if collab.Found && (collab.Role == "" || !collab.Caps().Submit) {
 				Forbidden(w, "session does not belong to the current user")
 				return
 			}
@@ -282,8 +288,9 @@ func registerAgentRoutes(
 	mux.Handle("POST /v1/agent/submit", submitMW)
 
 	// cancelHandlerFunc 提取为命名函数，用于 legacy 和 v1 双路由注册
+	// 会话协作需要复用同一套角色/全局开关判定，settingsStore 与其它处理器一致注入。
 	cancelHandlerFunc := func(w http.ResponseWriter, r *http.Request) {
-		handleCancel(w, r, sessionMgr)
+		handleCancel(w, r, sessionMgr, settingsStore)
 	}
 	cancelMW := authMW(rlMW(http.HandlerFunc(cancelHandlerFunc)))
 	mux.Handle("POST /cancel", cancelMW)
@@ -291,7 +298,7 @@ func registerAgentRoutes(
 
 	// 实时通道统一为 SSE（events.go：Redis Stream + Pub/Sub 跨实例、Last-Event-ID 断线重放）。
 	// 批 B-3′：下线 /ws/{sessionId} 与 WebSocketHub（前端仅 EventSource）。
-	sseHandler := SSEHandler(eventHub, sessionMgr)
+	sseHandler := SSEHandler(eventHub, sessionMgr, settingsStore)
 	mux.Handle("GET /events", authMW(rlMW(sseHandler)))
 	mux.Handle("GET /v1/events", authMW(rlMW(sseHandler)))
 	// 设备文件桥（S1，只读）：桌面端主动外连，供远程模式读写本机项目文件。

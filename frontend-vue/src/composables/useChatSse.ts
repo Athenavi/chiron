@@ -104,6 +104,8 @@ export interface ChatSsePorts {
   // ── 后台作业 ──
   /** `job.started` / `job.settled`：只更新状态，命令/输出由列表接口补齐。 */
   pushJobEvent?: (sid: string, event: Record<string, unknown>) => void
+    /** 协作成员/角色/会话开关变化：重新拉取协作状态，保持面板和只读态即时。 */
+    onCollabChanged?: (sid: string) => void
   // ── 子 Agent ──
   pushSubagentEvent: (event: SubagentEvent, frameId: string) => void
   // ── UI ──
@@ -290,6 +292,8 @@ export function createSseDispatcher(ports: ChatSsePorts) {
           rawText ? ports.actionableStreamError(rawText) : ports.t('errors.request_failed_2'),
         )
       }
+    } else if (type === 'collab_changed') {
+        ports.onCollabChanged?.(sid)
     } else if (type === 'job.started' || type === 'job.settled') {
       // 作业事件是旁路（没有 tool_call 卡片）：单独进后台任务状态。
       ports.pushJobEvent?.(sid, { ...d, type })

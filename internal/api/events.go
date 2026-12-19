@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -12,6 +11,7 @@ import (
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/broadcast"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // sseWriteTimeout 是单帧 SSE 写入的期限。
@@ -185,7 +185,11 @@ func handleSSE(w http.ResponseWriter, r *http.Request, hub *broadcast.Hub, subID
 // SSEHandler returns an http.HandlerFunc for SSE connections.
 // Requires authentication (authMW) — session_id is checked for ownership
 // against the authenticated user (S1: prevent subscribing to other users' streams).
-func SSEHandler(hub *broadcast.Hub, sessionMgr *session.Manager) http.HandlerFunc {
+func SSEHandler(hub *broadcast.Hub, sessionMgr *session.Manager, stores ...*settings.Store) http.HandlerFunc {
+	var store *settings.Store
+	if len(stores) > 0 {
+		store = stores[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		subID := r.URL.Query().Get("client_id")
 		if subID == "" {
@@ -209,16 +213,14 @@ func SSEHandler(hub *broadcast.Hub, sessionMgr *session.Manager) http.HandlerFun
 		// 这里强制加上调用者维度前缀，使不同用户的订阅键不可能相同。
 		subID = claims.UserID + ":" + subID
 		if sessionMgr != nil {
-			s, err := sessionMgr.GetSession(r.Context(), sessionID)
+			collab, err := resolveCollabSession(r.Context(), sessionMgr, store, sessionID, claims)
 			if err != nil {
-				// 新会话：前端先建立 SSE 连接，/submit 才会创建 session。
-				// 此时会话尚不存在、无历史事件可泄露，放行连接等待创建；
-				// 其他错误（DB 故障等）拒绝。
-				if !errors.Is(err, session.ErrSessionNotFound) {
-					InternalError(w, "session check failed")
-					return
-				}
-			} else if s == nil || s.UserID != claims.UserID {
+				// 无法确认权限时拒绝（fail-closed），不能把 DB 故障当成"新会话放行"。
+				InternalError(w, "session check failed")
+				return
+			}
+			// Found=false：新会话尚不存在（前端先建 SSE，/submit 才创建行），放行等待创建。
+			if collab.Found && (collab.Role == "" || !collab.Caps().Read) {
 				Forbidden(w, "session does not belong to the current user")
 				return
 			}

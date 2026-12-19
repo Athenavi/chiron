@@ -285,4 +285,13 @@ describe('createSseDispatcher：事件 → 生命周期', () => {
     onSSE({ type: 'compaction', data: { content: '{}' } }, 's1')
     expect(items.value).toHaveLength(1)
   })
+
+    it('collab_changed 按事件所属会话刷新协作状态，不落入消息流', () => {
+        const {ports, items} = makePorts()
+        const onCollabChanged = vi.fn()
+        const onSSE = createSseDispatcher({...ports, onCollabChanged})
+        onSSE({type: 'collab_changed', data: {session_id: 's2', reason: 'members'}}, 's2')
+        expect(onCollabChanged).toHaveBeenCalledWith('s2')
+        expect(items.value).toHaveLength(0)
+    })
 })

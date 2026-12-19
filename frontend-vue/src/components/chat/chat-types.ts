@@ -89,6 +89,8 @@ export interface TextItem extends ChatItemBase {
    * 渲染成系统提示而不是用户气泡（见 internal/api/agent_followup.go）。
    */
   source?: string
+    /** 实际发送这条用户消息的操作者（协作会话里区分 owner 与协作者） */
+    authorUserId?: string
   /**
    * 所属**回合**的发起来源（后端 turns.origin）：'superagent_takeover' = 接管巡检。
    * 与 `source` 的区别：source 标的是某条被注入的消息，origin 标的是整轮 ——
@@ -285,6 +287,8 @@ export interface HistoryMessage {
   error?: unknown
   /** 来源（'subagent_followup' = 子 Agent 自动轮注入），缺了它徽标不渲染 */
   source?: string
+    /** 实际发送用户消息的操作者（协作会话） */
+    author_user_id?: string
   /** 所属回合的发起来源（turns.origin，'superagent_takeover' = 接管巡检） */
   origin?: string
 }

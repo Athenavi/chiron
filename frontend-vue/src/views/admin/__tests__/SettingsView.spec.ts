@@ -135,10 +135,12 @@ describe('SettingsView Tab 壳', () => {
   it('默认只挂载通用面板并只请求限流分类', async () => {
     const { wrapper } = await mountView()
 
-    expect(wrapper.findAll('.ant-tabs-tab')).toHaveLength(5)
+      // 通用设置之外新增了会话协作 Tab（面板自行拉取系统设置，不在本页默认请求）。
+      expect(wrapper.findAll('.ant-tabs-tab')).toHaveLength(6)
     expect(wrapper.find('[data-test="rate-limit-config"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="agent-config"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="mail-config"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="collab-settings"]').exists()).toBe(false)
     expect(apiMocks.getSettings).toHaveBeenCalledTimes(1)
     expect(apiMocks.getSettings).toHaveBeenCalledWith('rate_limit')
     expect(apiMocks.getAgentSettings).not.toHaveBeenCalled()

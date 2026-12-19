@@ -38,6 +38,7 @@ import (
 	"github.com/Athenavi/chiron/internal/db"
 	"github.com/Athenavi/chiron/internal/model"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 const (
@@ -63,12 +64,17 @@ var validAgentModes = map[string]bool{"normal": true, "code": true}
 
 // SessionRuntimeHandler 提供运行时状态的读写与会话遥测聚合。
 type SessionRuntimeHandler struct {
-	rdb        db.RedisClient
-	sessionMgr *session.Manager
+	rdb           db.RedisClient
+	sessionMgr    *session.Manager
+	settingsStore *settings.Store
 }
 
-func NewSessionRuntimeHandler(rdb db.RedisClient, sessionMgr *session.Manager) *SessionRuntimeHandler {
-	return &SessionRuntimeHandler{rdb: rdb, sessionMgr: sessionMgr}
+func NewSessionRuntimeHandler(rdb db.RedisClient, sessionMgr *session.Manager, stores ...*settings.Store) *SessionRuntimeHandler {
+	h := &SessionRuntimeHandler{rdb: rdb, sessionMgr: sessionMgr}
+	if len(stores) > 0 {
+		h.settingsStore = stores[0]
+	}
+	return h
 }
 
 // resolvedValue 是解析结果 + 来源（前端可展示"当前生效值 + 来自哪里"，排障也用得上）。
@@ -141,7 +147,7 @@ func (h *SessionRuntimeHandler) GetRuntime(w http.ResponseWriter, r *http.Reques
 // ── 写（PATCH：只改传入字段；显式 null 清除该项以回落默认链）──
 
 func (h *SessionRuntimeHandler) PutRuntime(w http.ResponseWriter, r *http.Request) {
-	claims, tenant, sessionID, ok := h.authorize(w, r)
+	claims, tenant, sessionID, ok := h.authorizeCap(w, r, true)
 	if !ok {
 		return
 	}
@@ -216,8 +222,15 @@ func (h *SessionRuntimeHandler) GetMetrics(w http.ResponseWriter, r *http.Reques
 
 // ── 内部实现 ──
 
-// authorize 校验登录 + 会话归属，返回 claims/tenant/sessionID。
+// authorize 校验读权限（查看运行时/指标对协作成员只读开放）。
 func (h *SessionRuntimeHandler) authorize(w http.ResponseWriter, r *http.Request) (*auth.Claims, string, string, bool) {
+	return h.authorizeCap(w, r, false)
+}
+
+// authorizeCap 按读/写分别校验协作角色：读要求 owner/editor/viewer，写要求 owner/editor。
+// 新会话（尚未创建）允许读写热状态：首次提交时才会建会话。
+// 已存在会话走 resolveCollabSession，无法确认权限时 fail-closed 返回 503。
+func (h *SessionRuntimeHandler) authorizeCap(w http.ResponseWriter, r *http.Request, write bool) (*auth.Claims, string, string, bool) {
 	claims := auth.GetClaims(r.Context())
 	if claims == nil {
 		Unauthorized(w, ErrAuthRequired)
@@ -228,26 +241,21 @@ func (h *SessionRuntimeHandler) authorize(w http.ResponseWriter, r *http.Request
 		BadRequest(w, "session_id is required")
 		return nil, "", "", false
 	}
-	// 新会话（尚未创建）允许读写热状态：首次提交时才会建会话。
-	//
-	// 三种结果必须分开处理，否则"查不到"会把"不存在"和"数据库坏了"混为一谈：
-	//   - 查到且不是本人 → 403（越权，与 SSE/写入路径同一口径）
-	//   - 确实不存在（ErrSessionNotFound）→ 放行，首帧请求就可能在这里
-	//   - 其它错误（连接池耗尽、超时、语句失败）→ **503 而非放行**
-	//
-	// 修前这里只判 `err == nil && s != nil`，于是 DB 抖动时归属校验被静默跳过：
-	// 任何登录用户都能借 session_id 读写别人会话的运行时状态（model/provider/
-	// 上下文激活项），而这条降级路径只在日志里留下一个 err。宁可直接失败也不能
-	// 在"无法确认归属"时假装确认过。
 	if h.sessionMgr != nil {
-		s, err := h.sessionMgr.GetSession(r.Context(), sessionID)
-		if status, msg := sessionOwnershipVerdict(s, err, claims.UserID); status != 0 {
-			if status == http.StatusServiceUnavailable {
-				slog.Error("session ownership check failed; refusing to serve runtime state",
-					"session_id", sessionID, "user_id", claims.UserID, "error", err)
-			}
-			JSON(w, status, APIResponse{Success: false, Error: msg})
+		collab, err := resolveCollabSession(r.Context(), h.sessionMgr, h.settingsStore, sessionID, claims)
+		if err != nil {
+			slog.Error("session ownership check failed; refusing to serve runtime state",
+				"session_id", sessionID, "user_id", claims.UserID, "error", err)
+			JSON(w, http.StatusServiceUnavailable, APIResponse{Success: false, Error: "session ownership cannot be verified, please retry"})
 			return nil, "", "", false
+		}
+		if collab.Found {
+			caps := collab.Caps()
+			allowed := collab.Role != "" && caps.Read && (!write || caps.Submit)
+			if !allowed {
+				Forbidden(w, "session does not belong to the current user")
+				return nil, "", "", false
+			}
 		}
 	}
 	tenant := claims.TenantID

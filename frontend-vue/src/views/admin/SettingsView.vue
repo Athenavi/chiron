@@ -23,6 +23,7 @@ import ModelQuotaPanel from '@/components/settings/admin/ModelQuotaPanel.vue'
 import RuntimePanel from '@/components/settings/admin/RuntimePanel.vue'
 import MailPanel from '@/components/settings/admin/MailPanel.vue'
 import DataPanel from '@/components/settings/admin/DataPanel.vue'
+import CollabSettingsPanel from '@/components/settings/admin/CollabSettingsPanel.vue'
 import type {
   ApiKeyConfig,
   CacheConfig,
@@ -36,7 +37,7 @@ import type {
 const { t } = useI18n()
 const isDesktop = Boolean(desktopHost()?.isDesktop)
 
-const TAB_KEYS: readonly SettingsTabKey[] = ['general', 'models', 'runtime', 'mail', 'data']
+const TAB_KEYS: readonly SettingsTabKey[] = ['general', 'models', 'runtime', 'mail', 'data', 'collab']
 const { activeTab, visited, select } = useTabbedQuery({
   routePath: '/admin/settings',
   defaultTab: 'general',
@@ -49,6 +50,7 @@ const tabs = computed<Array<{ key: SettingsTabKey; label: string }>>(() => [
   { key: 'runtime', label: t('admin.agent_runtime_config') },
   { key: 'mail', label: t('admin.mail_config') },
   { key: 'data', label: t('common.data_storage') },
+  {key: 'collab', label: t('settings.collab_admin_title')},
 ])
 
 const createRateLimit = (): RateLimitConfig => ({ global: 1000, tenant: 500, user: 100 })
@@ -136,6 +138,7 @@ const tabLoading = reactive<Record<SettingsTabKey, boolean>>({
   runtime: false,
   mail: false,
   data: false,
+  collab: false,
 })
 const tabError = reactive<Record<SettingsTabKey, string>>({
   general: '',
@@ -143,6 +146,7 @@ const tabError = reactive<Record<SettingsTabKey, string>>({
   runtime: '',
   mail: '',
   data: '',
+  collab: '',
 })
 
 function clone<T>(value: T): T {
@@ -240,6 +244,9 @@ async function loadTab(tab: SettingsTabKey, retry = false): Promise<void> {
       case 'data':
         await loadData()
         break
+      case 'collab':
+        // 面板自行拉取系统设置，这里只负责标记该 Tab 已访问。
+        break
     }
     loadedTabs.value = new Set([...loadedTabs.value, tab])
   } catch (err) {
@@ -277,6 +284,8 @@ function tabDirty(tab: SettingsTabKey): boolean {
       return sectionDirty.value.mail
     case 'data':
       return sectionDirty.value.cache
+    case 'collab':
+      return false
   }
 }
 
@@ -547,6 +556,9 @@ function discard(section: keyof typeof sectionDirty.value): void {
               @save-cache="saveCache"
               @discard-cache="discard('cache')"
               @export-data="downloadExport"
+            />
+            <CollabSettingsPanel
+                v-else-if="tab.key === 'collab'"
             />
           </Spin>
         </div>

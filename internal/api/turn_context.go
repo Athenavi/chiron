@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/Athenavi/chiron/internal/auth"
 )
@@ -73,7 +74,7 @@ func buildTurnWorkbenchContext(
 	// 三者复用 `file_refs.go` 的同一条关联链（会话 → 项目），不各写一份。
 	var info turnContextInfo
 	loc, hasLocatorRow := projectLocatorForSession(ctx, sessionID)
-	root, hasRoot := projectRootFromLocator(claims, loc, hasLocatorRow)
+	root, hasRoot := projectRootFromLocatorForSession(ctx, claims, sessionID, loc, hasLocatorRow)
 	if hasLocatorRow && loc.ID != "" {
 		info.ProjectID, info.HasProject = loc.ID, true
 	}
@@ -81,7 +82,11 @@ func buildTurnWorkbenchContext(
 	info.IsClient = info.HasLocator && loc.Provider == smProviderClient
 	// client 项目：引擎工具只认本地路径，回合前把设备项目镜像到服务端临时目录，
 	// root_path 指向镜像；回合结束回写差异（expected_hash=设备基线，冲突不覆盖）。
+	// 共享会话的 client 项目涉及设备身份，默认不对非 owner 开放。
 	if info.IsClient && claims != nil {
+		if loc.OwnerID != "" && loc.OwnerID != claims.UserID {
+			return nil, info, fmt.Errorf("shared client project is not available")
+		}
 		mirror, err := ensureProjectMirror(ctx, smTenant(claims), claims.UserID, loc)
 		if err != nil {
 			return nil, info, err

@@ -63,6 +63,8 @@ import MessageList from '../components/chat/MessageList.vue'
 import MessageItem from '../components/chat/MessageItem.vue'
 import ChatEmptyHero from '../components/chat/ChatEmptyHero.vue'
 import ChatInput from '../components/chat/ChatInput.vue'
+import CollabPanel from '../components/chat/CollabPanel.vue'
+import {useSessionCollaboration} from '../composables/useSessionCollaboration'
 import WorkbenchPanel from '../components/workbench/WorkbenchPanel.vue'
 import { revealInWorkbench, setWorkbenchOpen, toggleWorkbench, workbenchOpen } from '../components/workbench/useWorkbench'
 import { collectAgentWrittenPaths, normalizeForCompare, writePathOfToolCall } from '../components/workbench/agentTouched'
@@ -520,6 +522,17 @@ const {
   activeSession,
 } = storeToRefs(chatSessionStore)
 const refreshActiveProject = chatSessionStore.refreshActiveProject
+
+// 会话协作：只读态以服务端角色为准；SSE collab_changed 到达时刷新当前会话。
+const {
+  state: collabState,
+  config: collabConfig,
+  caps: collabCaps,
+  loading: collabLoading,
+  error: collabError,
+  refresh: refreshCollab,
+} = useSessionCollaboration(() => activeSessionId.value)
+const canCollabSubmit = computed(() => !activeSessionId.value || collabCaps.value.submit)
 
 // 输入区的装配胶水（引用投递 / 附件通道 / `@` 提及 / 失败暂存队列）
 // 实现见 `composables/useComposerBridge.ts`。`chatInputRef` 仍是模板 `ref=` 绑定的那个
@@ -3440,6 +3453,9 @@ const onSSEMessage = createSseDispatcher({
   cacheSnapshot,
   verificationSnapshot,
   pushJobEvent: (sid, event) => backgroundJobs.applyEvent(sid, event),
+  onCollabChanged: (sid) => {
+    if (sid === activeSessionId.value) void refreshCollab()
+  },
   pushSubagentEvent,
   notify,
   offerSetupTour,
@@ -4172,6 +4188,15 @@ function continueGeneration() {
             role="toolbar"
             :aria-label="$t('chat.session_actions')"
           >
+            <CollabPanel
+                :caps="collabCaps"
+                :config="collabConfig"
+                :error="collabError"
+                :loading="collabLoading"
+                :session-id="activeSessionId"
+                :state="collabState"
+                @changed="refreshCollab"
+            />
             <!-- M21：跨会话待办角标 —— 任何页面都能看到"我还欠哪些答复"，点一下跳过去。
                  M7 的收件箱只在打开那个会话时可见，这条补的正是"不知道哪个会话欠答复"。 -->
             <InteractionBadge
@@ -4536,8 +4561,17 @@ function continueGeneration() {
         @toggle="todoPanel.toggleCollapsed()"
       />
 
+      <Alert
+          v-if="activeSessionId && !canCollabSubmit"
+          :message="$t('settings.collab_readonly')"
+          class="collab-readonly-alert"
+          show-icon
+          type="info"
+      />
+
       <ChatInput
         ref="chatInputRef"
+        :disabled="!canCollabSubmit"
         :loading="loading"
         :elapsed-seconds="turnElapsed"
         :mode="mode"

@@ -488,6 +488,9 @@ var settingsCategories = []string{
 	// quota：日费用熔断上限（tenant_daily_cost_cents / user_daily_cost_cents）。
 	// 由 submit 与 OpenAI 兼容入口在启动昂贵链路前读取（见 cost_guard.go）。
 	"quota",
+	// collab：会话协作全局总开关（仅 enabled bool，默认关闭）。
+	// API 每次读 DB 判定，保存后跨副本广播失效通知；缺省/读取失败一律按关闭。
+	"collab",
 }
 
 func validSettingsCategory(c string) bool {
@@ -575,6 +578,17 @@ func (h *AdminHandler) SaveSettings(w http.ResponseWriter, r *http.Request) {
 		retentionReason = strFromValue(body.Config["reason"])
 	}
 
+	if body.Category == "collab" {
+		// enabled 缺失/null 表示删除并回到默认关闭；一旦出现就必须是布尔值，
+		// 避免字符串 "true" 被存进库后前后端对开关状态理解不一致。
+		if v, ok := body.Config["enabled"]; ok && v != nil {
+			if _, isBool := v.(bool); !isBool {
+				BadRequest(w, "collab.enabled must be a boolean")
+				return
+			}
+		}
+	}
+
 	if err := s.SaveConfig(ctx, body.Category, body.Config, userID); err != nil {
 		slog.Error("save settings failed", "category", body.Category, "error", err)
 		if err == settings.ErrEncryptedKeyNotFound {
@@ -623,6 +637,17 @@ func (h *AdminHandler) SaveSettings(w http.ResponseWriter, r *http.Request) {
 			ip = r.RemoteAddr
 		}
 		auditRetentionChange(ctx, nil, retentionOld, retentionNew, retentionReason, ip)
+	}
+	if body.Category == "collab" {
+		ip := r.Header.Get("X-Forwarded-For")
+		if ip == "" {
+			ip = r.RemoteAddr
+		}
+		enabled := settings.CollabEnabledFromConfig(body.Config)
+		db.AuditLog(ctx, userID, smTenantID(auth.GetClaims(ctx)),
+			"admin.collab_settings_update", "system_settings/collab",
+			"session collaboration global switch updated", ip,
+			map[string]interface{}{"enabled": enabled})
 	}
 
 	slog.Info("settings saved", "category", body.Category, "keys", len(body.Config))

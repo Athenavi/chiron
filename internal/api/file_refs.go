@@ -608,6 +608,8 @@ type projectLocator struct {
 	DeviceID string
 	RootPath string
 	RootKey  string
+	// OwnerID 是项目工作区的归属者（会话 owner），用于区分 owner 本人与协作者。
+	OwnerID string
 }
 
 // projectLocatorForSession 查这个会话所属项目的 locator。
@@ -627,12 +629,14 @@ func projectLocatorForSession(ctx context.Context, sessionID string) (projectLoc
 		        COALESCE(w.provider,'server') AS provider,
 		        COALESCE(w.device_id,'') AS device_id,
 		        COALESCE(w.root_path,'') AS root_path,
-		        COALESCE(w.root_key,'') AS root_key
-		   FROM session_map_nodes n
+		        COALESCE(w.root_key,'') AS root_key,
+		        COALESCE(w.user_id,'') AS owner_id
+		   FROM sessions s
+		   JOIN session_map_nodes n ON n.session_id = s.id AND n.edge_kind = 'project'
 		   JOIN session_map_workspaces w ON w.id = n.workspace_id
-		  WHERE n.session_id = $1 AND n.edge_kind = 'project'
-		    AND w.tenant_id = $2 AND w.user_id = $3
-		  LIMIT 1`, sessionID, smTenantID(claims), claims.UserID)
+		  WHERE s.id = $1 AND w.tenant_id = $2
+		    AND w.user_id = s.user_id AND s.user_id <> ''
+		  LIMIT 1`, sessionID, smTenantID(claims))
 	if err != nil || row == nil {
 		return projectLocator{}, false
 	}
@@ -642,8 +646,46 @@ func projectLocatorForSession(ctx context.Context, sessionID string) (projectLoc
 		DeviceID: stringOf(row["device_id"]),
 		RootPath: stringOf(row["root_path"]),
 		RootKey:  stringOf(row["root_key"]),
+		OwnerID:  stringOf(row["owner_id"]),
 	}
 	return loc, loc.ID != ""
+}
+
+// sharedProjectRootAllowed 判断协作者是否能使用会话 owner 绑定的项目根。
+//
+// 仅在同一租户、全局协作开关打开、会话开启协作、操作者是有效成员，
+// 且项目工作区归该会话 owner 所有时成立；任一项无法确认都 fail-closed。
+func sharedProjectRootAllowed(ctx context.Context, claims *auth.Claims, sessionID string, loc projectLocator) bool {
+	if db.GlobalDBManager == nil || claims == nil || sessionID == "" || loc.ID == "" || loc.OwnerID == "" {
+		return false
+	}
+	if loc.OwnerID == claims.UserID {
+		return false
+	}
+	row, err := db.GlobalDBManager.FetchOne(ctx,
+		`SELECT 1 AS ok
+		   FROM sessions s
+		   JOIN session_map_nodes n ON n.session_id = s.id AND n.edge_kind = 'project' AND n.workspace_id = $2
+		   JOIN session_map_workspaces w ON w.id = n.workspace_id
+		  WHERE s.id = $1
+		    AND s.collab_enabled = true
+		    AND s.user_id = $3
+		    AND s.tenant_id = $4
+		    AND w.id = $2
+		    AND w.user_id = $3
+		    AND w.tenant_id = $4
+		    AND COALESCE(w.root_path,'') = $5
+		    AND EXISTS (
+		      SELECT 1 FROM session_members sm
+		       WHERE sm.session_id = s.id AND sm.user_id = $6 AND sm.role IN ('editor','viewer')
+		    )
+		    AND EXISTS (
+		      SELECT 1 FROM system_settings ss
+		       WHERE ss.category = 'collab' AND ss.key = 'enabled' AND ss.value = 'true'::jsonb
+		    )
+		  LIMIT 1`,
+		sessionID, loc.ID, loc.OwnerID, smTenantID(claims), loc.RootPath, claims.UserID)
+	return err == nil && row != nil
 }
 
 // projectIDForSession 查这个会话所属的 session-map 项目 id。
@@ -669,8 +711,11 @@ func projectRootFromLocator(claims *auth.Claims, loc projectLocator, ok bool) (s
 		return "", false
 	}
 	// client 项目：路径在用户设备上，PROJECTS_ROOT 是服务端目录策略，不适用。
-	// 边界由设备授权与设备侧包含校验负责（见 device_fs.go）。
+	// 非 owner 的协作者默认拒绝 client 项目（需要设备授权，不能随会话共享放宽）。
 	if loc.Provider == smProviderClient {
+		if loc.OwnerID != "" && loc.OwnerID != claims.UserID {
+			return "", false
+		}
 		return loc.RootPath, true
 	}
 	// 团队模式：项目根被改到用户隔离目录之外时，@ 引用一律不展开。
@@ -683,6 +728,29 @@ func projectRootFromLocator(claims *auth.Claims, loc projectLocator, ok bool) (s
 	return loc.RootPath, true
 }
 
+// projectRootFromLocatorForSession 在 owner 判定之外，为有效协作成员放行
+// 会话 owner 绑定的服务端项目根；client 项目与越界路径仍 fail-closed。
+func projectRootFromLocatorForSession(ctx context.Context, claims *auth.Claims, sessionID string, loc projectLocator, ok bool) (string, bool) {
+	if !ok || claims == nil || strings.TrimSpace(loc.RootPath) == "" {
+		return "", false
+	}
+	if loc.Provider == smProviderClient {
+		if loc.OwnerID != "" && loc.OwnerID != claims.UserID {
+			return "", false
+		}
+		return loc.RootPath, true
+	}
+	if projectRootAllowed(smTenant(claims), claims.UserID, claims.Role, loc.RootPath) {
+		return loc.RootPath, true
+	}
+	if sharedProjectRootAllowed(ctx, claims, sessionID, loc) {
+		return loc.RootPath, true
+	}
+	slog.Warn("project root outside user isolation; refs skipped",
+		"user_id", claims.UserID, "session_id", sessionID, "root_path", loc.RootPath)
+	return "", false
+}
+
 // projectRootForSession 查这个会话所属项目的根目录。
 func projectRootForSession(ctx context.Context, sessionID string) (string, bool) {
 	claims := auth.GetClaims(ctx)
@@ -690,7 +758,7 @@ func projectRootForSession(ctx context.Context, sessionID string) (string, bool)
 		return "", false
 	}
 	loc, ok := projectLocatorForSession(ctx, sessionID)
-	return projectRootFromLocator(claims, loc, ok)
+	return projectRootFromLocatorForSession(ctx, claims, sessionID, loc, ok)
 }
 
 // expandFileRefs 把正文里的 `@路径` 展开成一串注入块，追加在原文之后。
@@ -717,7 +785,7 @@ func expandFileRefs(ctx context.Context, sessionID, text string) string {
 	if !hasLoc {
 		return text
 	}
-	root, hasRoot := projectRootFromLocator(claims, loc, hasLoc)
+	root, hasRoot := projectRootFromLocatorForSession(ctx, claims, sessionID, loc, hasLoc)
 	if !hasRoot {
 		return text
 	}

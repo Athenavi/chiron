@@ -293,8 +293,14 @@ func NewGatewayRouter(
 		StartDeviceFSRouting(lifecycleCtx, atomicRedis)
 	}
 
+	// 设置仓库放在所有需要读全局协作开关的处理器之前构造；无 DB 时为 nil（开关回退关闭）。
+	var settingsStore *settings.Store
+	if db.Pool != nil {
+		settingsStore = settings.New(db.Pool, cfg.AppSecret)
+	}
+
 	// Submit handler (proxies to Python)
-	submitHandler := NewSubmitHandler(pythonClient, sessionMgr, eventHub, cfg)
+	submitHandler := NewSubmitHandler(pythonClient, sessionMgr, eventHub, cfg, settingsStore)
 
 	// Plugins (MCP server config management)
 	pluginHandler := NewPluginHandler(cfg, authenticator, pythonClient)
@@ -305,10 +311,10 @@ func NewGatewayRouter(
 	searchHandler := NewSearchHandler()
 
 	// Conversation
-	conversationHandler := NewConversationHandler(authenticator, sessionMgr, pythonClient)
+	conversationHandler := NewConversationHandler(authenticator, sessionMgr, pythonClient, settingsStore)
 	shareHandler := NewShareHandler(authenticator, sessionMgr, cfg)
 	// 计划审批（P3）：状态存 Redis，与 goal 同构（见 plan_store.go 的文件头）。
-	planHandler := NewPlanHandler(db.Redis, sessionMgr)
+	planHandler := NewPlanHandler(db.Redis, sessionMgr, settingsStore)
 
 	// Tool (proxies to Python)
 	toolHandler := NewToolHandler(pythonClient, authenticator)
@@ -335,11 +341,7 @@ func NewGatewayRouter(
 	apiKeyHandler := NewAPIKeyHandler()
 
 	// 后台「支付配置」保存在 system_settings.payment 的凭据叠加到 env 之上，
-	// 使页面里配置的渠道在重启后依然生效（DB 值优先、env 兜底）。
-	var settingsStore *settings.Store
-	if db.Pool != nil {
-		settingsStore = settings.New(db.Pool, cfg.AppSecret)
-	}
+	// 使页面里配置的渠道在重启后依然生效（settingsStore 已在处理器构造前初始化）。
 	// 后台已保存的存储配置在启动时应用一次（env 初始化之后、订阅之前）：
 	// 「后台改过存储后端」的环境重启后应沿用该配置，而非回退 env。
 	applyStorageFromSettings(context.Background(), settingsStore, fileStore)
@@ -383,17 +385,17 @@ func NewGatewayRouter(
 	// ── Route registration by functional domain ──
 
 	registerPublicEndpoints(mux, authMW, rlMW, publicMW, searchHandler, shareHandler, systemHandler, mediaHandler, cfg, fileStore)
-	registerAgentRoutes(mux, authMW, rlMW, publicMW, sanitizeMW, submitHandler, agentSem, userSem, eventHub, sessionMgr, authenticator, cfg.AgentSubmitTimeout, pythonClient)
+	registerAgentRoutes(mux, authMW, rlMW, publicMW, sanitizeMW, submitHandler, agentSem, userSem, eventHub, sessionMgr, authenticator, cfg.AgentSubmitTimeout, pythonClient, settingsStore)
 
 	// 会话分叉：地图"按真实分支连线"的前提（见 session_fork.go）。
 	// 放这里而不是 registerAgentRoutes：那个函数的作用域里没有 sessionMgr。
-	mux.Handle("POST /v1/conversations/{id}/fork", authMW(rlMW(ForkConversationHandler(sessionMgr))))
+	mux.Handle("POST /v1/conversations/{id}/fork", authMW(rlMW(ForkConversationHandler(sessionMgr, settingsStore))))
 	// 会话分支（裁剪 + 压缩）：前端用它创建"带核心上下文的分支"（见 session_branch.go
 	// 与 internal/session/manager_branch.go）。与 /fork 共用 BranchSession，只差 mode。
-	mux.Handle("POST /v1/conversations/{id}/branch", authMW(rlMW(BranchConversationHandler(sessionMgr, pythonClient))))
+	mux.Handle("POST /v1/conversations/{id}/branch", authMW(rlMW(BranchConversationHandler(sessionMgr, pythonClient, settingsStore))))
 	// 重试压缩：压缩是异步的，失败/网关重启会把 branch_state 停在 failed/pending，
 	// 没有这个入口那两个状态就是死胡同（见 session_branch.go::BranchRetryHandler）。
-	mux.Handle("POST /v1/conversations/{id}/branch/retry", authMW(rlMW(BranchRetryHandler(sessionMgr, pythonClient))))
+	mux.Handle("POST /v1/conversations/{id}/branch/retry", authMW(rlMW(BranchRetryHandler(sessionMgr, pythonClient, settingsStore))))
 	registerAuthRoutes(mux, authHandler, authMW, rlMW)
 
 	registerSystemRoutes(mux, authMW, rlMW, sanitizeMW, toolHandler, systemHandler, traceHandler, pythonClient)
@@ -402,6 +404,7 @@ func NewGatewayRouter(
 	// 通知中心：只读 + 标已读（写入来自网关内部事件，见 notifications.go）
 	NewNotificationHandler().RegisterRoutes(mux, authMW, rlMW)
 	registerConversationRoutes(mux, conversationHandler, shareHandler, planHandler, authMW, rlMW)
+	NewCollabHandler(sessionMgr, settingsStore, eventHub).RegisterRoutes(mux, authMW, rlMW)
 	registerMediaRoutes(mux, mediaHandler, authMW, rlMW, cfg.StorageRoot)
 	registerPluginRoutes(mux, pluginHandler, authMW, rlMW)
 	zcodePluginsHandler.RegisterRoutes(mux, authMW, rlMW)
@@ -451,7 +454,7 @@ func NewGatewayRouter(
 	superagentHandler.RegisterRoutes(mux, authMW, rlMW)
 
 	// 会话运行时状态与遥测（P1 单一事实源；见 internal/api/session_runtime.go）
-	sessionRuntimeHandler := NewSessionRuntimeHandler(db.Redis, sessionMgr)
+	sessionRuntimeHandler := NewSessionRuntimeHandler(db.Redis, sessionMgr, settingsStore)
 	mux.Handle("GET /v1/sessions/{session_id}/runtime", authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.GetRuntime))))
 	mux.Handle("PUT /v1/sessions/{session_id}/runtime", authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.PutRuntime))))
 	mux.Handle("GET /v1/sessions/{session_id}/metrics", authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.GetMetrics))))

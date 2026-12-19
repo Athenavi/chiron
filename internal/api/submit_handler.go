@@ -20,6 +20,7 @@ import (
 	"github.com/Athenavi/chiron/internal/evidence"
 	"github.com/Athenavi/chiron/internal/id"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -102,15 +103,21 @@ type SubmitHandler struct {
 	// `AgentDefaultMaxTurns`（默认提交回合数）与 `AgentMaxOutputTokens`（单次调用上限）。
 	// 允许为 nil（测试里就是这样）：此时回落到包内的 DefaultMaxTurns / DefaultMaxOutputTokens。
 	agentCfg *config.Config
+	// settingsStore 读取全局协作开关；nil 时协作者一律拒绝。
+	settingsStore *settings.Store
 }
 
-func NewSubmitHandler(python *engine.PythonClient, sessionMgr *session.Manager, eventHub *broadcast.Hub, agentCfg *config.Config) *SubmitHandler {
-	return &SubmitHandler{
+func NewSubmitHandler(python *engine.PythonClient, sessionMgr *session.Manager, eventHub *broadcast.Hub, agentCfg *config.Config, stores ...*settings.Store) *SubmitHandler {
+	h := &SubmitHandler{
 		python:     python,
 		sessionMgr: sessionMgr,
 		eventHub:   eventHub,
 		agentCfg:   agentCfg,
 	}
+	if len(stores) > 0 {
+		h.settingsStore = stores[0]
+	}
+	return h
 }
 
 // SubmitApproval proxies the user's tool-approval decision to the Python engine

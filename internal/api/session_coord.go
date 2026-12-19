@@ -202,10 +202,19 @@ func StartSessionRunLockHeartbeat(ctx context.Context, sessionID, runToken strin
 // CancelSessionBroadcast 把取消请求广播给所有网关实例（本实例未命中时调用）。
 // payload: sessionID|userID，接收端校验归属后执行取消。
 func CancelSessionBroadcast(ctx context.Context, sessionID, userID string) error {
+	return cancelSessionBroadcast(ctx, sessionID, userID, false)
+}
+
+// cancelSessionBroadcast 发送跨实例取消；shared=true 时 payload 追加 "|shared"，
+// 表示调用方已校验过协作权限，接收端允许取消该会话当前活跃任务（仍按 sessionID 隔离）。
+func cancelSessionBroadcast(ctx context.Context, sessionID, userID string, shared bool) error {
 	if db.Redis == nil {
 		return errRedisUnavailable
 	}
 	payload := sessionID + "|" + userID
+	if shared {
+		payload += "|shared"
+	}
 	if err := db.Redis.Publish(ctx, agentCancelChannel, payload).Err(); err != nil {
 		return err
 	}
@@ -240,14 +249,15 @@ func StartAgentCancelSubscriber(ctx context.Context) {
 					slog.Warn("agent cancel subscriber channel closed")
 					return
 				}
-				parts := strings.SplitN(msg.Payload, "|", 2)
-				if len(parts) != 2 {
+				parts := strings.Split(msg.Payload, "|")
+				if len(parts) < 2 {
 					continue
 				}
 				sessionID, userID := parts[0], parts[1]
+				shared := len(parts) > 2 && parts[2] == "shared"
 				if v, loaded := sessionCancels.Load(sessionID); loaded {
 					sc := v.(*sessionCancel)
-					if sc.userID != userID {
+					if sc.userID != userID && !shared {
 						continue // 不是本用户的 session：不删、也不放回（避免误删新条目）
 					}
 					// 原子认领：并发下若条目已被替换/删除，就不要再取消（可能已是新 run）

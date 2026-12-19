@@ -68,7 +68,11 @@ func (h *SubmitHandler) maybeGenerateTitle(parent context.Context, sessionID, us
 	if title == "" || title == current.Title {
 		return
 	}
-	updated, err := h.sessionMgr.CompareAndSetTitle(ctx, sessionID, userID, current.Title, title)
+	ownerID := userID
+	if acc, resolveErr := h.sessionMgr.ResolveAccess(ctx, sessionID, userID); resolveErr == nil && acc.Found && acc.OwnerID != "" {
+		ownerID = acc.OwnerID
+	}
+	updated, err := h.sessionMgr.CompareAndSetTitle(ctx, sessionID, ownerID, current.Title, title)
 	if err != nil || !updated {
 		return
 	}

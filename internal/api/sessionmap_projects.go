@@ -887,7 +887,7 @@ func (h *SessionMapHandler) ListProjectSessions(w http.ResponseWriter, r *http.R
 		BadRequest(w, "project id is required")
 		return
 	}
-	if !smOwnsWorkspace(r, wsID, claims) {
+	if !smCanAccessWorkspace(r, wsID, claims, false) {
 		JSON(w, http.StatusNotFound, APIResponse{Success: false, Error: "project not found"})
 		return
 	}

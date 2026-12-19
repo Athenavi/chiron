@@ -124,13 +124,53 @@ func (m *Manager) ensureSessionOwnedWithTitle(ctx context.Context, sessionID, us
 	return err
 }
 
+// ensureSessionWritableWithTitle 允许会话 owner 或具备 editor 成员资格且全局/会话
+// 协作均开启的用户写入用户消息。协作者不改写会话归属，只在默认标题上补首条标题；
+// 未命中上述任一条件时仍 fail-closed。
+func (m *Manager) ensureSessionWritableWithTitle(ctx context.Context, sessionID, actorID, title string) error {
+	err := m.ensureSessionOwnedWithTitle(ctx, sessionID, actorID, title)
+	if err == nil || !errors.Is(err, ErrSessionForbidden) || m.pool == nil {
+		return err
+	}
+	if m.sessionDeleted(ctx, sessionID) {
+		return err
+	}
+	tag, execErr := m.pool.Exec(ctx,
+		`UPDATE sessions s SET
+		     updated_at = NOW(),
+		     title = CASE
+		         WHEN s.title IS NULL OR s.title = ''
+		              OR s.title IN ('新对话', 'New Chat', 'New conversation', 'New chat')
+		             THEN LEFT($3, 255)
+		         ELSE s.title
+		     END
+		  WHERE s.id = $1 AND s.user_id <> $2 AND s.tenant_id = $4
+		    AND s.collab_enabled = true
+		    AND EXISTS (
+		        SELECT 1 FROM session_members sm
+		         WHERE sm.session_id = s.id AND sm.user_id = $2 AND sm.role = 'editor'
+		    )
+		    AND EXISTS (
+		        SELECT 1 FROM system_settings ss
+		         WHERE ss.category = 'collab' AND ss.key = 'enabled' AND ss.value = 'true'::jsonb
+		    )`,
+		sessionID, actorID, title, tenantIDFromContext(ctx))
+	if execErr != nil {
+		return execErr
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: %s", ErrSessionForbidden, sessionID)
+	}
+	return nil
+}
+
 func (m *Manager) SaveUserMessage(ctx context.Context, sessionID, userID, userContent, turnID, source string) {
 	if m.pool == nil || userContent == "" {
 		return
 	}
 	// 归属校验内聚在 ensureSessionOwned（fail-closed）：归属不符时不写任何消息。
 	// 标题也在这一次 upsert 里补上（P1：省掉下方原本独立的 UPDATE sessions）。
-	if err := m.ensureSessionOwnedWithTitle(ctx, sessionID, userID, truncateTitle(userContent)); err != nil {
+	if err := m.ensureSessionWritableWithTitle(ctx, sessionID, userID, truncateTitle(userContent)); err != nil {
 		slog.Warn("save user message refused", "session", sessionID, "error", err)
 		return
 	}
@@ -140,16 +180,30 @@ func (m *Manager) SaveUserMessage(ctx context.Context, sessionID, userID, userCo
 		return
 	}
 	_, err = m.pool.Exec(ctx,
-		`INSERT INTO messages (id, session_id, role, content, turn_id, source, created_at)
-		 VALUES ($1, $2, 'user', $3, NULLIF($4, ''), $5, NOW())`,
-		msgID, sessionID, userContent, turnID, source)
-	if isMissingColumn(err, "source") {
-		// 迁移尚未执行（messages.source 不存在）时退化为旧写入：用户消息绝不能因为
-		// 一个来源标记而丢失（丢一条就等于刷新后对话缺头）。
-		_, err = m.pool.Exec(ctx,
-			`INSERT INTO messages (id, session_id, role, content, turn_id, created_at)
-			 VALUES ($1, $2, 'user', $3, NULLIF($4, ''), NOW())`,
-			msgID, sessionID, userContent, turnID)
+		`INSERT INTO messages (id, session_id, role, content, turn_id, source, author_user_id, created_at)
+		 VALUES ($1, $2, 'user', $3, NULLIF($4, ''), $5, $6, NOW())`,
+		msgID, sessionID, userContent, turnID, source, userID)
+	if err != nil {
+		// 迁移尚未执行时逐列退化（先保留 source，再保底丢作者列）：用户消息绝不能
+		// 因为一个新增标记而丢失（丢一条就等于刷新后对话缺头）。author_user_id 为空
+		// 是旧语义——前端只把它当成"未知作者"，不冒充 owner。
+		switch {
+		case isMissingColumn(err, "source") && isMissingColumn(err, "author_user_id"):
+			_, err = m.pool.Exec(ctx,
+				`INSERT INTO messages (id, session_id, role, content, turn_id, created_at)
+				 VALUES ($1, $2, 'user', $3, NULLIF($4, ''), NOW())`,
+				msgID, sessionID, userContent, turnID)
+		case isMissingColumn(err, "source"):
+			_, err = m.pool.Exec(ctx,
+				`INSERT INTO messages (id, session_id, role, content, turn_id, author_user_id, created_at)
+				 VALUES ($1, $2, 'user', $3, NULLIF($4, ''), $5, NOW())`,
+				msgID, sessionID, userContent, turnID, userID)
+		case isMissingColumn(err, "author_user_id"):
+			_, err = m.pool.Exec(ctx,
+				`INSERT INTO messages (id, session_id, role, content, turn_id, source, created_at)
+				 VALUES ($1, $2, 'user', $3, NULLIF($4, ''), $5, NOW())`,
+				msgID, sessionID, userContent, turnID, source)
+		}
 	}
 	if err != nil {
 		// 失败不再静默（000.md 第 14 条）：用户消息丢失会导致刷新后对话缺头

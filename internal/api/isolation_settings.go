@@ -206,13 +206,33 @@ func loadSessionIsolation(ctx context.Context, tenantID int16, userID, sessionID
 	return out
 }
 
+// sessionIsolationIdentity 返回隔离策略的归属身份：会话存在时用 owner 与其租户，
+// 使协作者继承 owner 项目/会话的隔离策略，而不是回落到自己的默认策略。
+func sessionIsolationIdentity(ctx context.Context, claims *auth.Claims, sessionID string) (int16, string) {
+	tenantID, userID := smTenantID(claims), claims.UserID
+	if db.GlobalDBManager == nil || sessionID == "" {
+		return tenantID, userID
+	}
+	row, err := db.GlobalDBManager.FetchOne(ctx,
+		`SELECT COALESCE(user_id,'') AS user_id FROM sessions WHERE id = $1 LIMIT 1`, sessionID)
+	if err != nil || row == nil {
+		return tenantID, userID
+	}
+	if owner := strings.TrimSpace(stringOf(row["user_id"])); owner != "" {
+		return tenantID, owner
+	}
+	return tenantID, userID
+}
+
 // effectiveIsolation 解析 session > project > global，并在 isolated 缺少影子时降级。
+// 会话存在时 project/session 行归 owner 所有：共享会话沿用 owner 上的更严格策略。
 func effectiveIsolation(ctx context.Context, claims *auth.Claims, projectID, sessionID string) isolationConfig {
 	cfg := loadGlobalIsolation(ctx)
 	if claims == nil {
 		return cfg
 	}
-	project := loadProjectIsolation(ctx, smTenantID(claims), claims.UserID, projectID)
+	tenantID, ownerID := sessionIsolationIdentity(ctx, claims, sessionID)
+	project := loadProjectIsolation(ctx, tenantID, ownerID, projectID)
 	if project.network != "" && project.network != IsolationInherit {
 		if validNetworkPolicy(project.network) {
 			cfg.NetworkPolicy = project.network
@@ -231,7 +251,7 @@ func effectiveIsolation(ctx context.Context, claims *auth.Claims, projectID, ses
 			cfg.SourceGitNetwork = "project"
 		}
 	}
-	session := loadSessionIsolation(ctx, smTenantID(claims), claims.UserID, sessionID)
+	session := loadSessionIsolation(ctx, tenantID, ownerID, sessionID)
 	if validNetworkPolicy(session.network) {
 		cfg.NetworkPolicy = session.network
 		cfg.SourceNetwork = "session"
@@ -581,7 +601,7 @@ func (h *IsolationHandler) GetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wsID := strings.TrimSpace(r.PathValue("id"))
-	if wsID == "" || !smOwnsWorkspace(r, wsID, claims) {
+	if wsID == "" || !smCanAccessWorkspace(r, wsID, claims, false) {
 		JSONWithCode(w, http.StatusNotFound, CodeNotFound, nil, "project not found")
 		return
 	}
@@ -590,8 +610,15 @@ func (h *IsolationHandler) GetProject(w http.ResponseWriter, r *http.Request) {
 		JSONWithCode(w, http.StatusNotFound, CodeNotFound, nil, why.Error())
 		return
 	}
-	project := loadProjectIsolation(r.Context(), smTenantID(claims), claims.UserID, loc.ID)
-	effective := effectiveIsolation(r.Context(), claims, loc.ID, "")
+	// 隔离配置属于 owner 的工作区，协作者读到的生效策略也按 owner 解析。
+	ownerID := loc.OwnerID
+	if ownerID == "" {
+		ownerID = claims.UserID
+	}
+	ownerClaims := *claims
+	ownerClaims.UserID = ownerID
+	project := loadProjectIsolation(r.Context(), smTenantID(claims), ownerID, loc.ID)
+	effective := effectiveIsolation(r.Context(), &ownerClaims, loc.ID, "")
 	OK(w, map[string]interface{}{
 		"project_id":        loc.ID,
 		"network_policy":    project.network,

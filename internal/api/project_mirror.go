@@ -212,6 +212,9 @@ func checkpointRootForLocator(ctx context.Context, claims *auth.Claims, loc proj
 		return "", errors.New("workspace has no usable root path")
 	}
 	if loc.Provider == smProviderClient {
+		if loc.OwnerID != "" && claims != nil && loc.OwnerID != claims.UserID {
+			return "", errors.New("shared client project is not available")
+		}
 		mirror, err := ensureProjectMirror(ctx, smTenant(claims), claims.UserID, loc)
 		if err != nil {
 			return "", fmt.Errorf("project mirror unavailable: %w", err)

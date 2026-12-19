@@ -96,21 +96,21 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 	req.UpToMessageID = strings.TrimSpace(req.UpToMessageID)
 	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
 
-	sess, err := h.sessionMgr.GetSession(r.Context(), id)
-	if err != nil {
-		NotFound(w, "conversation not found")
+	collab, _, ok := h.authorizeEditor(w, r, id)
+	if !ok {
 		return
 	}
-	// 与 Get/Delete 一致：不属于当前用户的会话一律 403。
-	if sess.UserID != claims.UserID {
-		Forbidden(w, "access denied")
-		return
+	// 检查点、回退锚点属于会话 owner 的工作区；editor 的写权限已由 authorizeEditor 校验。
+	ownerClaims := *claims
+	ownerClaims.UserID = collab.OwnerID
+	if collab.SessionTenant != 0 {
+		ownerClaims.TenantID = collab.SessionTenant
 	}
 
 	// 落点换算：前端传来的是真实消息 id，这里换成 1 基 keep。
 	// 放在归属校验之后：换算要读库，不该为一个越权请求做额外查询。
 	if req.UpToMessageID != "" {
-		keep, err := h.sessionMgr.ResolveRewindKeep(r.Context(), id, claims.UserID, req.UpToMessageID)
+		keep, err := h.sessionMgr.ResolveRewindKeep(r.Context(), id, ownerClaims.UserID, req.UpToMessageID)
 		if err != nil {
 			respondRewindError(w, err)
 			return
@@ -121,7 +121,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 
 	// 预检：先算清楚"会删什么"。这既是幂等判断的依据（没有可删的就别去停 run、
 	// 更别去动用户的磁盘），也是"回滚到哪个检查点"的唯一线索。
-	preview, err := h.sessionMgr.PreviewRewind(r.Context(), id, claims.UserID, req.Keep)
+	preview, err := h.sessionMgr.PreviewRewind(r.Context(), id, ownerClaims.UserID, req.Keep)
 	if err != nil {
 		respondRewindError(w, err)
 		return
@@ -145,7 +145,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 	// 各自独立兜底：任一步失败都不该让用户的回退动作直接失败。
 	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer stopCancel()
-	if status, err := cancelSessionRun(stopCtx, h.sessionMgr, id, claims.UserID); err != nil {
+	if status, err := cancelSessionRunFor(stopCtx, h.sessionMgr, id, ownerClaims.UserID, true); err != nil {
 		slog.Warn("rewind: cancel run failed", "session_id", id, "error", err)
 	} else {
 		slog.Info("rewind: run cancelled", "session_id", id, "status", status)
@@ -153,7 +153,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 	if err := BroadcastSubagentSessionCancel(stopCtx, id, "session"); err != nil {
 		slog.Warn("rewind: subagent cancel broadcast failed", "session_id", id, "error", err)
 	}
-	if err := h.interruptEngineSession(stopCtx, id, claims.UserID, "session rewound"); err != nil {
+	if err := h.interruptEngineSession(stopCtx, id, ownerClaims.UserID, "session rewound"); err != nil {
 		slog.Warn("rewind: engine interrupt failed", "session_id", id, "error", err)
 	}
 
@@ -162,7 +162,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 	if req.RollbackCheckpoint {
 		cid := req.CheckpointID
 		if cid == "" {
-			picked, err := pickRewindCheckpoint(r.Context(), claims, id, preview.DoomedTurns, preview.TailTurn)
+			picked, err := pickRewindCheckpoint(r.Context(), &ownerClaims, id, preview.DoomedTurns, preview.TailTurn)
 			if err != nil {
 				respondRewindError(w, err)
 				return
@@ -180,7 +180,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 			// 显式传入的 cid 也必须属于**这个会话**：restore 只校验"是你的"，
 			// 不校验"是不是这个会话的"。缺这一层，回退会话 A 的对话会顺手把工作区
 			// 回滚到会话 B 的某一步 —— 两个动作各看一半，合起来就是错的。
-			projectID, owned, err := checkpointProject(r.Context(), claims, id, cid)
+			projectID, owned, err := checkpointProject(r.Context(), &ownerClaims, id, cid)
 			if err != nil {
 				respondRewindError(w, err)
 				return
@@ -193,7 +193,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 			// 刚被取消的 run 未必已经写终态；不等一下，restore 会撞上我们自己
 			// 的取消动作并返回 409。
 			waitProjectIdle(r.Context(), projectID)
-			applied, err := restoreCheckpointForRewind(r, w, h.pythonClient, claims, cid, req)
+			applied, err := restoreCheckpointForRewind(r, w, h.pythonClient, &ownerClaims, cid, req)
 			if err != nil {
 				// 回滚失败：什么都不改。响应已由回滚路径写好（保留它的 409 语义）。
 				slog.Warn("rewind: checkpoint restore failed, conversation left intact",
@@ -205,7 +205,7 @@ func (h *ConversationHandler) Rewind(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ③ 截断对话。
-	result, err := h.sessionMgr.RewindSession(r.Context(), id, claims.UserID, req.Keep)
+	result, err := h.sessionMgr.RewindSession(r.Context(), id, ownerClaims.UserID, req.Keep)
 	if err != nil {
 		respondRewindError(w, err)
 		return
@@ -305,9 +305,10 @@ func restoreCheckpointForRewind(r *http.Request, w http.ResponseWriter,
 		JSON(w, http.StatusInternalServerError, APIResponse{Success: false, Error: "encode restore request"})
 		return false, errRewindRestoreFailed
 	}
-	// r.Clone 保留原请求的 context —— 被调用的 handler 从里面取出的 claims
-	// 与本次请求是同一个身份，无法借这条路径冒充别人。
-	sub := r.Clone(r.Context())
+	// 子请求必须沿用已按会话 owner 解析出的 claims，而不是原请求里协作者的
+	// claims：检查点归属、项目隔离与设备写入都按 owner 校验；协作者权限已在
+	// Rewind 入口通过 authorizeEditor 确认。r.Clone 保留原请求其余字段。
+	sub := r.Clone(auth.WithClaims(r.Context(), claims))
 	sub.SetPathValue("cid", cid)
 	sub.Body = io.NopCloser(bytes.NewReader(payload))
 	sub.ContentLength = int64(len(payload))

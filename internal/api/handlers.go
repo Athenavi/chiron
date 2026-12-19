@@ -10,6 +10,7 @@ import (
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/db"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -100,9 +101,16 @@ func markUserStop(ctx context.Context, sessionID string) {
 // 取消是"从外部作用于正在运行的 agent 循环"，归属判断错一次就是跨用户 DoS。
 // 返回值是给前端的状态词，HTTP 码由调用方决定。
 func cancelSessionRun(ctx context.Context, sessionMgr *session.Manager, sessionID, userID string) (string, error) {
+	return cancelSessionRunFor(ctx, sessionMgr, sessionID, userID, false)
+}
+
+// cancelSessionRunFor 的 allowShared 表示调用方已完成协作鉴权（owner/editor 或
+// 被允许取消的会话运行），因此本实例任务即使由会话里的另一位协作者发起，也可取消。
+// 广播载荷带共享标记，远端副本同样只取消该会话当前活跃的任务，不跨会话生效。
+func cancelSessionRunFor(ctx context.Context, sessionMgr *session.Manager, sessionID, userID string, allowShared bool) (string, error) {
 	if v, ok := sessionCancels.Load(sessionID); ok {
 		sc := v.(*sessionCancel)
-		if sc.userID != userID {
+		if sc.userID != userID && !allowShared {
 			return "", errNotSessionOwner
 		}
 		// 原子认领：期间若条目已被替换/删除（run 已结束或被新 run 接管），就不取消。
@@ -135,17 +143,17 @@ func cancelSessionRun(ctx context.Context, sessionMgr *session.Manager, sessionI
 			// 会话不存在 ⇒ 没有可取消的任务，也不广播（否则所有副本都去找一个不存在的会话）
 			return "no_active_task", nil
 		}
-		if sess == nil || sess.UserID != userID {
+		if !allowShared && (sess == nil || sess.UserID != userID) {
 			return "", errNotSessionOwner
 		}
 	}
-	if err := CancelSessionBroadcast(ctx, sessionID, userID); err == nil {
+	if err := cancelSessionBroadcast(ctx, sessionID, userID, allowShared); err == nil {
 		return "cancel_requested", nil
 	}
 	return "no_active_task", nil
 }
 
-func handleCancel(w http.ResponseWriter, r *http.Request, sessionMgr *session.Manager) {
+func handleCancel(w http.ResponseWriter, r *http.Request, sessionMgr *session.Manager, stores ...*settings.Store) {
 	sessionID := r.URL.Query().Get("session_id")
 	if sessionID == "" {
 		BadRequest(w, "session_id is required")
@@ -156,7 +164,26 @@ func handleCancel(w http.ResponseWriter, r *http.Request, sessionMgr *session.Ma
 		Unauthorized(w, ErrAuthRequired)
 		return
 	}
-	status, err := cancelSessionRun(r.Context(), sessionMgr, sessionID, claims.UserID)
+	var store *settings.Store
+	if len(stores) > 0 {
+		store = stores[0]
+	}
+	allowShared := false
+	if sessionMgr != nil {
+		collab, err := resolveCollabSession(r.Context(), sessionMgr, store, sessionID, claims)
+		if err != nil {
+			InternalError(w, "session check failed")
+			return
+		}
+		if collab.Found {
+			if collab.Role == "" || !collab.Caps().Cancel {
+				Forbidden(w, "session does not belong to the current user")
+				return
+			}
+			allowShared = true
+		}
+	}
+	status, err := cancelSessionRunFor(r.Context(), sessionMgr, sessionID, claims.UserID, allowShared)
 	switch {
 	case errors.Is(err, errNotSessionOwner):
 		Forbidden(w, "session does not belong to the current user")

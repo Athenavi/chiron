@@ -69,10 +69,10 @@ func TestBranchHandlerParameterValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("合法参数会走到存储层（此处无 DB，于是报 database unavailable）", func(t *testing.T) {
+	t.Run("参数合法但数据库不可用时会 fail-closed 返回 503", func(t *testing.T) {
 		rec := postBranch(claims, "s1", `{"from_index":12,"keep_tail":4,"mode":"condense"}`)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "database unavailable") {
-			t.Errorf("code = %d body = %s（说明参数校验放行了，但没走到存储层）", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "collaboration") {
+			t.Errorf("code = %d body = %s（应先在协作鉴权处 fail-closed）", rec.Code, rec.Body.String())
 		}
 	})
 }
