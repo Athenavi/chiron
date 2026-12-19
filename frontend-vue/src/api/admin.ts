@@ -507,6 +507,7 @@ export interface RetentionConfig {
   usage_days: number
   share_days: number
   checkpoint_days: number
+    job_days: number
 }
 
 export interface RetentionTaskStats {
@@ -612,7 +613,7 @@ export async function saveLlmProviderBaseURL(id: string, baseUrl: string): Promi
 
 /** H82：保留期变更的逐项差异（旧值/新值/是否收紧）。 */
 export interface RetentionChange {
-  field: 'usage_days' | 'share_days' | 'checkpoint_days'
+    field: 'usage_days' | 'share_days' | 'checkpoint_days' | 'job_days'
   old: number
   new: number
   tightened: boolean

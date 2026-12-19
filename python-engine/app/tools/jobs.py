@@ -62,6 +62,29 @@ async def _index_job(redis: Any, job_id: str, session_id: str, command: str) -> 
         logger.warning("tool_job index/meta write failed: %s", exc)
 
 
+async def _persist_created(job_id: str, command: str, session_id: str) -> None:
+    """作业创建时先落一条历史（best-effort）；写失败不改变作业启动结果。"""
+    from app.tools import job_store
+    from app.tools.context import get_tenant_id, get_user_id
+
+    try:
+        user_id = get_user_id() or ""
+    except Exception:  # noqa: BLE001
+        user_id = ""
+    try:
+        tenant_id = get_tenant_id() or 0
+    except Exception:  # noqa: BLE001
+        tenant_id = 0
+    await job_store.safe_upsert(
+        job_id=job_id,
+        status="running",
+        command=command,
+        session_id=session_id,
+        user_id=user_id,
+        tenant_id=tenant_id,
+    )
+
+
 async def _get_redis() -> Any:
     from app.redis_client import get_redis
 
@@ -157,7 +180,10 @@ async def run_in_background(command: str) -> dict[str, Any]:
             )
         }
     job_id = _job_id()
-    shell_key = get_session_id() or "default"
+    raw_session_id = get_session_id() or ""
+    shell_key = raw_session_id or "default"
+    # PostgreSQL 长期历史从这里开始；Redis 仍负责热缓存与实时索引。
+    await _persist_created(job_id, command, raw_session_id)
 
     ok = await _enqueue_tool_job(job_id, command, shell_key)
     if not ok:
@@ -199,7 +225,31 @@ async def job_output(job_id: str) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             logger.warning("job_output redis query failed: %s", exc)
 
-    # 2) 本地降级任务
+    # 2) PostgreSQL 历史（Redis 已过期/重启或缓存未命中）
+    from app.tools import job_store
+
+    persisted = await job_store.safe_fetch(job_id)
+    if persisted:
+        if persisted.get("status") == "running" and persisted.get("exit_code") is None:
+            return {
+                "job_id": job_id,
+                "status": "running",
+                "command": persisted.get("command", ""),
+            }
+        out = {
+            "job_id": job_id,
+            "status": persisted.get("status", "running"),
+            "output": persisted.get("output", ""),
+            "exit_code": persisted.get("exit_code") if persisted.get("exit_code") is not None else 0,
+            "command": persisted.get("command", ""),
+            "created_at": persisted.get("created_at", ""),
+            "updated_at": persisted.get("updated_at", ""),
+        }
+        if persisted.get("error"):
+            out["error"] = persisted["error"]
+        return out
+
+    # 3) 本地降级任务
     task = _jobs.get(job_id)
     if task is None:
         return {"error": f"unknown job: {job_id}"}
@@ -265,6 +315,14 @@ async def job_kill(job_id: str) -> dict[str, Any]:
             logger.warning("job_kill flag write failed: %s", exc)
             return {"error": f"kill failed: {exc}"}
 
+    # 3) Redis 不可用/元数据已过期：回查 PostgreSQL 区分“已完成”与“已不在当前 worker”。
+    from app.tools import job_store
+
+    persisted = await job_store.safe_find(job_id)
+    if persisted:
+        if persisted.get("status") in job_store.TERMINAL_STATUSES:
+            return {"error": f"job already finished: {job_id}"}
+        return {"error": f"kill failed: job is not active: {job_id}"}
     return {"error": f"unknown job: {job_id}"}
 
 
@@ -282,15 +340,20 @@ async def job_session_id(job_id: str) -> str:
     try:
         redis = await _get_redis()
     except Exception:  # noqa: BLE001
-        return ""
-    if redis is None:
-        return ""
-    try:
-        from app.tools.job_runner import meta_key
+        redis = None
+    if redis is not None:
+        try:
+            from app.tools.job_runner import meta_key
 
-        return _decode(await redis.hget(meta_key(job_id), "session_id"))
-    except Exception:  # noqa: BLE001
-        return ""
+            sid = _decode(await redis.hget(meta_key(job_id), "session_id"))
+            if sid:
+                return sid
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("job_session_id redis query failed: %s", exc)
+    from app.tools import job_store
+
+    persisted = await job_store.safe_find(job_id)
+    return str(persisted.get("session_id") or "") if persisted else ""
 
 
 async def _list_jobs(session_id: str, limit: int = 20) -> dict[str, Any]:
@@ -301,7 +364,7 @@ async def _list_jobs(session_id: str, limit: int = 20) -> dict[str, Any]:
     """
     limit = max(1, min(int(limit or 20), 100))
     sid = session_id or "default"
-    jobs: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
 
     redis = None
     try:
@@ -329,7 +392,7 @@ async def _list_jobs(session_id: str, limit: int = 20) -> dict[str, Any]:
                         result = {}
                 output = str(result.get("output") or "")
                 status = str(result.get("status") or meta.get("status") or "running")
-                jobs.append({
+                by_id[job_id] = {
                     "job_id": job_id,
                     "command": meta.get("command", ""),
                     "status": status,
@@ -338,15 +401,13 @@ async def _list_jobs(session_id: str, limit: int = 20) -> dict[str, Any]:
                     "updated_at": meta.get("updated_at", meta.get("created_at", "")),
                     "output": output[:4096],
                     "output_truncated": len(output) > 4096,
-                })
-            if jobs:
-                return {"jobs": jobs, "count": len(jobs), "session_id": sid}
+                }
         except Exception as exc:  # noqa: BLE001
             logger.warning("job_list redis query failed: %s", exc)
 
-    # 本地降级
+    # 本地降级任务（Redis 不可用时仅本进程可见，仍保留 24h 内存窗口）
     for job_id, task in list(_jobs.items()):
-        if _job_sessions.get(job_id) != sid:
+        if _job_sessions.get(job_id) != sid or job_id in by_id:
             continue
         status = "running"
         output = ""
@@ -362,7 +423,7 @@ async def _list_jobs(session_id: str, limit: int = 20) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001
                 status = "failed"
                 output = str(exc)
-        jobs.append({
+        by_id[job_id] = {
             "job_id": job_id,
             "command": _job_commands.get(job_id, ""),
             "status": status,
@@ -371,9 +432,24 @@ async def _list_jobs(session_id: str, limit: int = 20) -> dict[str, Any]:
             "updated_at": "",
             "output": output[:4096],
             "output_truncated": len(output) > 4096,
-        })
-        if len(jobs) >= limit:
-            break
+        }
+
+    # PostgreSQL 长期历史：补齐 Redis 热缓存/本地降级里没有的条目；同一作业仍以热缓存为准。
+    from app.tools import job_store
+
+    persisted = await job_store.safe_list(sid, limit)
+    for item in persisted:
+        job_id = str(item.get("job_id") or "")
+        if job_id and job_id not in by_id:
+            by_id[job_id] = item
+
+    def _sort_key(item: dict[str, Any]) -> float:
+        try:
+            return float(item.get("created_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    jobs = sorted(by_id.values(), key=_sort_key, reverse=True)[:limit]
     return {"jobs": jobs, "count": len(jobs), "session_id": sid}
 
 

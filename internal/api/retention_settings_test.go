@@ -20,7 +20,10 @@ import (
 // 全部为纯函数测试，不依赖 PG/Redis。
 
 func cfg(usage, share, checkpoint int) retentionConfig {
-	return retentionConfig{UsageDays: usage, ShareDays: share, CheckpointDays: checkpoint}
+	return retentionConfig{
+		UsageDays: usage, ShareDays: share, CheckpointDays: checkpoint,
+		JobDays: retentionJobDaysDefault,
+	}
 }
 
 func TestRetentionTightenRequiresConfirmOnlyWhenShrinking(t *testing.T) {
@@ -36,6 +39,7 @@ func TestRetentionTightenRequiresConfirmOnlyWhenShrinking(t *testing.T) {
 		{"任一字段变小即收紧", cfg(7, 90, 90), true},
 		{"share 变小也算收紧", cfg(180, 30, 90), true},
 		{"checkpoint 变小也算收紧", cfg(180, 90, 7), true},
+		{"job 变小也算收紧", retentionConfig{UsageDays: 180, ShareDays: 90, CheckpointDays: 90, JobDays: 7}, true},
 		{"一放一收紧仍算收紧", cfg(365, 30, 90), true},
 	}
 	for _, c := range cases {
@@ -53,8 +57,12 @@ func TestRetentionConfigFromBodyIsStrict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法值不该报错: %v", err)
 	}
-	if got != cfg(30, 15, 7) {
+	if got != cfg(30, 15, 7) || got.JobDays != retentionJobDaysDefault {
 		t.Fatalf("解析结果不对: %+v", got)
+	}
+	withJobs, err := retentionConfigFromBody(map[string]interface{}{"job_days": float64(5)})
+	if err != nil || withJobs.JobDays != 5 {
+		t.Fatalf("job_days 解析不对: %+v err=%v", withJobs, err)
 	}
 
 	// 未提供的字段沿用默认（部分保存）

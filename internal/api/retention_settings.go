@@ -31,7 +31,8 @@ import (
 func retentionTightenConfirmRequired(oldCfg, newCfg retentionConfig) bool {
 	return newCfg.UsageDays < oldCfg.UsageDays ||
 		newCfg.ShareDays < oldCfg.ShareDays ||
-		newCfg.CheckpointDays < oldCfg.CheckpointDays
+		newCfg.CheckpointDays < oldCfg.CheckpointDays ||
+		newCfg.JobDays < oldCfg.JobDays
 }
 
 // retentionChange 是一条"旧 → 新"的变化（供预览与错误信息复用）。
@@ -51,6 +52,8 @@ func retentionChanges(oldCfg, newCfg retentionConfig) []retentionChange {
 			Tightened: newCfg.ShareDays < oldCfg.ShareDays},
 		{Field: "checkpoint_days", Old: oldCfg.CheckpointDays, New: newCfg.CheckpointDays,
 			Tightened: newCfg.CheckpointDays < oldCfg.CheckpointDays},
+		{Field: "job_days", Old: oldCfg.JobDays, New: newCfg.JobDays,
+			Tightened: newCfg.JobDays < oldCfg.JobDays},
 	}
 	out := make([]retentionChange, 0, len(changes))
 	for _, c := range changes {
@@ -76,6 +79,7 @@ func retentionConfigFromBody(body map[string]interface{}) (retentionConfig, erro
 		{"usage_days", &out.UsageDays},
 		{"share_days", &out.ShareDays},
 		{"checkpoint_days", &out.CheckpointDays},
+		{"job_days", &out.JobDays},
 	} {
 		raw, ok := body[field.key]
 		if !ok {
@@ -96,7 +100,10 @@ func retentionConfigFromBody(body map[string]interface{}) (retentionConfig, erro
 
 // retentionImpact 统计"按新配置下一轮会删掉多少行"。**只读**：只 COUNT，不 DELETE。
 func retentionImpact(ctx context.Context, cfg retentionConfig, nowTime func() int64) map[string]int64 {
-	out := map[string]int64{"usage_events": -1, "conversation_shares": -1, "checkpoints": -1}
+	out := map[string]int64{
+		"usage_events": -1, "conversation_shares": -1, "checkpoints": -1,
+		"background_jobs": -1,
+	}
 	if db.GlobalDBManager == nil {
 		return out
 	}
@@ -119,6 +126,14 @@ func retentionImpact(ctx context.Context, cfg retentionConfig, nowTime func() in
 	)
 	// checkpoints 在引擎侧（Python），这里不猜：-1 表示"由引擎统计"。
 	out["checkpoints"] = -1
+	// background_jobs 与清理任务同口径：按 COALESCE(finished_at, created_at) 截止。
+	jobCutoff := now - int64(cfg.JobDays)*day
+	jobRow, jobErr := db.GlobalDBManager.FetchOne(ctx,
+		`SELECT COUNT(*) AS n FROM background_jobs
+		  WHERE COALESCE(finished_at, created_at) < to_timestamp($1)`, jobCutoff)
+	if jobErr == nil && jobRow != nil {
+		out["background_jobs"] = int64(intOf(jobRow["n"]))
+	}
 	return out
 }
 
@@ -214,11 +229,13 @@ func auditRetentionChange(ctx context.Context, claims interface{ GetID() string 
 				"usage_days":      oldCfg.UsageDays,
 				"share_days":      oldCfg.ShareDays,
 				"checkpoint_days": oldCfg.CheckpointDays,
+				"job_days":        oldCfg.JobDays,
 			},
 			"new": map[string]int{
 				"usage_days":      newCfg.UsageDays,
 				"share_days":      newCfg.ShareDays,
 				"checkpoint_days": newCfg.CheckpointDays,
+				"job_days":        newCfg.JobDays,
 			},
 			"reason": reason,
 		})

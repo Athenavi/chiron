@@ -93,12 +93,15 @@ func TestMonitorMigrationChainSingleHead(t *testing.T) {
 	//       → 0021_checkpoint_repo_identity → 0022_checkpoint_lanes
 	//       → 0023_checkpoint_git_config → 0024_workspace_isolation
 	//       → 0025_git_network_policy → 0026_sessions_list_indexes
-	//       → 0027_session_collaboration。
+	//       → 0027_session_collaboration → 0028_background_jobs。
 	//
 	// 这里断言的是**链尾**（head）与关键环节的父子关系。新增迁移时只改这一处 head 断言，
 	// 不要退化成"有且仅有一个 head"就收工 —— 那样链在某处被接错时仍然会绿。
-	if heads[0] != "0027_session_collaboration" {
-		t.Fatalf("链头应为 0027_session_collaboration，实际 %q", heads[0])
+	if heads[0] != "0028_background_jobs" {
+		t.Fatalf("链头应为 0028_background_jobs，实际 %q", heads[0])
+	}
+	if migs["0028_background_jobs"].down != "0027_session_collaboration" {
+		t.Fatalf("0028 必须接在 0027_session_collaboration 之后，实际 %q", migs["0028_background_jobs"].down)
 	}
 	if migs["0027_session_collaboration"].down != "0026_sessions_list_indexes" {
 		t.Fatalf("0027 必须接在 0026_sessions_list_indexes 之后，实际 %q", migs["0027_session_collaboration"].down)

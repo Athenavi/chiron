@@ -112,48 +112,71 @@ async def _kill_watcher(redis: Any, job_id: str, proc: asyncio.subprocess.Proces
             return
 
 
+async def _persist_job(**fields: Any) -> None:
+    """把作业状态/结果同步到 PostgreSQL（best-effort，不阻塞 Redis 路径）。"""
+    try:
+        from app.tools.context import get_session_id, get_tenant_id, get_user_id
+
+        if not fields.get("session_id"):
+            fields["session_id"] = get_session_id() or ""
+        if not fields.get("user_id"):
+            fields["user_id"] = get_user_id() or ""
+        if not fields.get("tenant_id"):
+            fields["tenant_id"] = get_tenant_id() or 0
+    except Exception:  # noqa: BLE001
+        pass
+    from app.tools import job_store
+
+    await job_store.safe_upsert(**fields)
+
+
 async def _write_meta(
     redis: Any, job_id: str, status: str, command: str = "", session_id: str = ""
 ) -> None:
-    if redis is None:
-        return
-    try:
-        mapping: dict[str, str] = {
-            "status": status,
-            "updated_at": str(time.time()),
-        }
-        if command:
-            mapping["command"] = command
-        if session_id:
-            mapping["session_id"] = session_id
-        await redis.hset(meta_key(job_id), mapping=mapping)
-        # created_at 只在第一次写入，避免后续状态更新把它改成"刚创建"。
-        await redis.hsetnx(meta_key(job_id), "created_at", str(time.time()))
-        await redis.expire(meta_key(job_id), JOB_RESULT_TTL)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("tool_job meta write failed: %s", exc)
+    if redis is not None:
+        try:
+            mapping: dict[str, str] = {
+                "status": status,
+                "updated_at": str(time.time()),
+            }
+            if command:
+                mapping["command"] = command
+            if session_id:
+                mapping["session_id"] = session_id
+            await redis.hset(meta_key(job_id), mapping=mapping)
+            # created_at 只在第一次写入，避免后续状态更新把它改成"刚创建"。
+            await redis.hsetnx(meta_key(job_id), "created_at", str(time.time()))
+            await redis.expire(meta_key(job_id), JOB_RESULT_TTL)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tool_job meta write failed: %s", exc)
+    await _persist_job(
+        job_id=job_id, status=status, command=command, session_id=session_id
+    )
 
 
 async def _write_result(redis: Any, job_id: str, status: str, output: str = "", exit_code: int = 0) -> None:
-    if redis is None:
-        return
-    try:
-        await redis.set(
-            result_key(job_id),
-            json.dumps({"job_id": job_id, "status": status, "output": output, "exit_code": exit_code}, ensure_ascii=False),
-            ex=JOB_RESULT_TTL,
-        )
-        await redis.hset(
-            meta_key(job_id),
-            mapping={
-                "status": status,
-                "exit_code": str(exit_code),
-                "updated_at": str(time.time()),
-            },
-        )
-        await redis.delete(kill_key(job_id))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("tool_job result write failed: %s", exc)
+    if redis is not None:
+        try:
+            await redis.set(
+                result_key(job_id),
+                json.dumps({"job_id": job_id, "status": status, "output": output, "exit_code": exit_code},
+                           ensure_ascii=False),
+                ex=JOB_RESULT_TTL,
+            )
+            await redis.hset(
+                meta_key(job_id),
+                mapping={
+                    "status": status,
+                    "exit_code": str(exit_code),
+                    "updated_at": str(time.time()),
+                },
+            )
+            await redis.delete(kill_key(job_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tool_job result write failed: %s", exc)
+    await _persist_job(
+        job_id=job_id, status=status, output=output, exit_code=exit_code
+    )
 
 
 def restore_job_context(payload: dict[str, Any]) -> None:

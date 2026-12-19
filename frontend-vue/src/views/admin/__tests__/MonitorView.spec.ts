@@ -213,8 +213,8 @@ function historyFixture(): MonitorHistory {
 /** 保留期回收量：最近一轮删了 usage_events 1200 行 + 分享 40 行 + 检查点 3 个分片。 */
 function retentionFixture() {
   return {
-    config: { usage_days: 180, share_days: 90, checkpoint_days: 30 },
-    defaults: { usage_days: 180, share_days: 90, checkpoint_days: 30 },
+      config: {usage_days: 180, share_days: 90, checkpoint_days: 30, job_days: 30},
+      defaults: {usage_days: 180, share_days: 90, checkpoint_days: 30, job_days: 30},
     settings_category: 'retention',
     interval_minutes: 60,
     batch_limit: 5000,
@@ -223,7 +223,7 @@ function retentionFixture() {
       run_at: '2026-11-20T09:00:00Z',
       duration_ms: 42,
       dry_run: false,
-      config: { usage_days: 180, share_days: 90, checkpoint_days: 30 },
+        config: {usage_days: 180, share_days: 90, checkpoint_days: 30, job_days: 30},
       tasks: [
         { table: 'usage_events', cutoff: '2026-05-24T00:00:00Z', deleted: 1200, batches: 1, dry_run: false },
         { table: 'conversation_shares', cutoff: '2026-08-22T00:00:00Z', deleted: 40, batches: 1, dry_run: false },

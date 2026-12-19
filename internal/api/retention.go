@@ -64,6 +64,8 @@ const (
 	retentionUsageDaysDefault      = 180
 	retentionShareDaysDefault      = 90
 	retentionCheckpointDaysDefault = 90
+	// background_jobs 含命令输出，默认只保留 30 天；可经 retention 配置调到 3650 天。
+	retentionJobDaysDefault = 30
 
 	// retentionBatchLimit 是单批删除行数。5000 行在常见 PG 上是毫秒级，
 	// 又足以让十万行数据在 20 轮内清完。
@@ -79,6 +81,7 @@ type retentionConfig struct {
 	UsageDays      int `json:"usage_days"`
 	ShareDays      int `json:"share_days"`
 	CheckpointDays int `json:"checkpoint_days"`
+	JobDays        int `json:"job_days"`
 }
 
 func defaultRetentionConfig() retentionConfig {
@@ -86,6 +89,7 @@ func defaultRetentionConfig() retentionConfig {
 		UsageDays:      retentionUsageDaysDefault,
 		ShareDays:      retentionShareDaysDefault,
 		CheckpointDays: retentionCheckpointDaysDefault,
+		JobDays:        retentionJobDaysDefault,
 	}
 }
 
@@ -105,6 +109,7 @@ func (c retentionConfig) normalize() retentionConfig {
 		UsageDays:      clamp(c.UsageDays, d.UsageDays),
 		ShareDays:      clamp(c.ShareDays, d.ShareDays),
 		CheckpointDays: clamp(c.CheckpointDays, d.CheckpointDays),
+		JobDays:        clamp(c.JobDays, d.JobDays),
 	}
 }
 
@@ -142,6 +147,8 @@ func loadRetentionConfig(ctx context.Context) retentionConfig {
 			cfg.ShareDays = n
 		case "checkpoint_days":
 			cfg.CheckpointDays = n
+		case "job_days":
+			cfg.JobDays = n
 		}
 	}
 	return cfg.normalize()
@@ -219,6 +226,23 @@ func conversationSharesRetentionTable() *sqlRetentionTable {
 		deleteSQL: `DELETE FROM conversation_shares WHERE id IN (` +
 			`SELECT id FROM conversation_shares WHERE ` + predicate +
 			` ORDER BY COALESCE(revoked_at, expires_at) LIMIT $2)`,
+	}
+}
+
+// backgroundJobsRetentionTable：只按 COALESCE(finished_at, created_at) 删除；
+// running 且早已超过保留期的行是崩溃后的孤儿，同样允许清理。谓词里不按 status 过滤，
+// 让 index ix_background_jobs_retention（同一表达式）可直接命中。
+func backgroundJobsRetentionTable() *sqlRetentionTable {
+	const predicate = `COALESCE(finished_at, created_at) < $1`
+	return &sqlRetentionTable{
+		name:     "background_jobs",
+		countSQL: `SELECT COUNT(*) FROM background_jobs WHERE ` + predicate,
+		deleteSQL: `DELETE FROM background_jobs
+		             WHERE job_id IN (
+		                   SELECT job_id FROM background_jobs
+		                    WHERE ` + predicate + `
+		                    ORDER BY COALESCE(finished_at, created_at)
+		                    LIMIT $2)`,
 	}
 }
 
@@ -383,7 +407,7 @@ func runRetentionCycle(ctx context.Context, cfg retentionConfig, dryRun bool) re
 		RunAt:  now,
 		DryRun: dryRun,
 		Config: cfg,
-		Tasks:  make([]retentionTaskStats, 0, 3),
+		Tasks:  make([]retentionTaskStats, 0, 4),
 	}
 
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retentionTimeout)
@@ -391,11 +415,14 @@ func runRetentionCycle(ctx context.Context, cfg retentionConfig, dryRun bool) re
 
 	usageCutoff := now.AddDate(0, 0, -cfg.UsageDays)
 	shareCutoff := now.AddDate(0, 0, -cfg.ShareDays)
+	jobCutoff := now.AddDate(0, 0, -cfg.JobDays)
 
 	usage := runRetentionPurge(cctx, usageEventsRetentionTable(), "usage_events",
 		usageCutoff, retentionBatchLimit, dryRun)
 	shares := runRetentionPurge(cctx, conversationSharesRetentionTable(), "conversation_shares",
 		shareCutoff, retentionBatchLimit, dryRun)
+	jobsStats := runRetentionPurge(cctx, backgroundJobsRetentionTable(), "background_jobs",
+		jobCutoff, retentionBatchLimit, dryRun)
 
 	python := retentionPythonClient.Load()
 	// 检查点回收的口径必须与"是不是演练"一致：dry_run=false 才真的删，
@@ -407,7 +434,7 @@ func runRetentionCycle(ctx context.Context, cfg retentionConfig, dryRun bool) re
 		cpStats = runCheckpointRetention(cctx, python, cfg.CheckpointDays)
 	}
 
-	out.Tasks = append(out.Tasks, usage, shares)
+	out.Tasks = append(out.Tasks, usage, shares, jobsStats)
 	for _, t := range out.Tasks {
 		out.TotalDeleted += t.Deleted
 	}
@@ -419,9 +446,10 @@ func runRetentionCycle(ctx context.Context, cfg retentionConfig, dryRun bool) re
 	slog.Info("retention cycle done",
 		"dry_run", dryRun,
 		"usage_days", cfg.UsageDays, "share_days", cfg.ShareDays,
-		"checkpoint_days", cfg.CheckpointDays,
+		"checkpoint_days", cfg.CheckpointDays, "job_days", cfg.JobDays,
 		"usage_deleted", usage.Deleted, "usage_matched", usage.Matched,
 		"shares_deleted", shares.Deleted, "shares_matched", shares.Matched,
+		"jobs_deleted", jobsStats.Deleted, "jobs_matched", jobsStats.Matched,
 		"checkpoint_deleted", cpStats.Deleted, "checkpoint_freed_bytes", cpStats.FreedBytes,
 		"total_deleted", out.TotalDeleted, "duration_ms", out.DurationMs)
 	return out
@@ -506,7 +534,7 @@ func StartRetentionCleaner(ctx context.Context, python *engine.PythonClient) {
 		defer ticker.Stop()
 		slog.Info("retention cleaner started",
 			"interval_minutes", int(interval.Minutes()),
-			"tables", "turns, usage_events, conversation_shares, checkpoints")
+			"tables", "turns, usage_events, conversation_shares, background_jobs, checkpoints")
 		for {
 			select {
 			case <-ctx.Done():

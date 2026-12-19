@@ -14,9 +14,27 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestBackgroundJobsRetentionTableUsesTimeOnlyPredicate(t *testing.T) {
+	table := backgroundJobsRetentionTable()
+	if table.name != "background_jobs" {
+		t.Fatalf("table name = %q", table.name)
+	}
+	if !strings.Contains(table.countSQL, "COALESCE(finished_at, created_at) < $1") {
+		t.Fatalf("count 应按 finished_at/created_at 截止: %s", table.countSQL)
+	}
+	if !strings.Contains(table.deleteSQL, "COALESCE(finished_at, created_at) < $1") ||
+		!strings.Contains(table.deleteSQL, "LIMIT $2") {
+		t.Fatalf("delete 应分批且按时间截止: %s", table.deleteSQL)
+	}
+	if strings.Contains(table.deleteSQL, "status") {
+		t.Fatalf("清理谓词不能按 status 过滤: %s", table.deleteSQL)
+	}
+}
 
 // fakeRetentionTable 是内存版 retentionExecutor，按时间边界模拟真实表。
 type fakeRetentionTable struct {

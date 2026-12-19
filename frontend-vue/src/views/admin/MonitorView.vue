@@ -69,6 +69,7 @@ const retentionForm = ref<RetentionConfig>({
   usage_days: 180,
   share_days: 90,
   checkpoint_days: 30,
+  job_days: 30,
 })
 
 const historySeries = computed(() => seriesOf((history.value?.points ?? []).map(p => p.count)))
@@ -125,6 +126,8 @@ function retentionImpactEntries(): Array<{ key: string, label: string, value: nu
       case 'usage_events': return t('admin.retention_impact_usage')
       case 'conversation_shares': return t('admin.retention_impact_shares')
       case 'checkpoints': return t('admin.retention_impact_checkpoints')
+      case 'background_jobs':
+        return t('admin.retention_impact_jobs')
       default: return key
     }
   }
@@ -470,6 +473,16 @@ function rangeLabel(r: MonitorWindow): string {
             :max="3650"
             size="small"
             data-test="retention-checkpoint-days"
+          />
+        </label>
+        <label class="retention-field">
+          <span>{{ t('admin.retention_job_days') }}</span>
+          <InputNumber
+              v-model:value="retentionForm.job_days"
+              :max="3650"
+              :min="1"
+              data-test="retention-job-days"
+              size="small"
           />
         </label>
         <Button
