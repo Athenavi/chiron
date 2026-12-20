@@ -201,15 +201,18 @@ func newPluginEnableCheck(plugins *PluginHandler, cfg *config.Config) market.Ena
 // 而不是一个运维随手可以改的开关。
 func newMarketTrustVerifier(svc *market.Service, py *engine.PythonClient, cfg *config.Config) market.Verifier {
 	policy := market.TrustPolicy{RequireSignature: true}
+	var configured map[string]string
 	if svc != nil {
 		mc := svc.Config()
 		policy.ExternalEnabled = mc.RemoteEnabled
-		policy.TrustedKeys = market.ParseTrustedKeys(mc.TrustedKeys)
+		configured = mc.TrustedKeys
 	}
-	if cfg != nil && len(policy.TrustedKeys) == 0 {
+	if len(configured) == 0 && cfg != nil {
 		// 兜底：Service 未配置时仍可用 env 里的公钥（例如只注入 cfg 的构造路径）。
-		policy.TrustedKeys = market.ParseTrustedKeys(cfg.MarketTrustedKeys)
+		configured = cfg.MarketTrustedKeys
 	}
+	// 内置发布者信任根始终生效；配置里的同名 key_id 覆盖内置值（吊销/替换）。
+	policy.TrustedKeys = market.ParseTrustedKeys(market.TrustedKeysWithDefaults(configured))
 	var docs market.DocumentFetcher
 	if py != nil {
 		docs = engineDocumentFetcher{py: py}

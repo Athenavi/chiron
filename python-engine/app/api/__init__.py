@@ -26,6 +26,7 @@ from app.api.memory import router as memory_router
 from app.api.openai_compat import router as openai_compat_router
 from app.api.output_controls import router as output_controls_router
 from app.api.plugins import router as plugins_router
+from app.api.schedules import router as schedules_router
 from app.api.shadow import router as shadow_router
 from app.api.skills import router as skills_router
 from app.api.superagent import router as superagent_router
@@ -38,6 +39,8 @@ api_router.include_router(tools_router)
 api_router.include_router(agents_router)
 api_router.include_router(internal_subagent_router)
 api_router.include_router(jobs_router)
+# 周期后台任务调度（BG-3，内部 token 鉴权，见 app/api/schedules.py）
+api_router.include_router(schedules_router)
 api_router.include_router(internal_market_router)
 api_router.include_router(internal_knowledge_router)
 # 后台「自诊断」：必需表存在性（只读 information_schema，清单与启动自检同源）

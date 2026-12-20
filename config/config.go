@@ -237,11 +237,11 @@ type Config struct {
 	MarketMaxSources   int           // MARKET_MAX_SOURCES：源总数上限，默认 20，>20 会被截到 20
 	MarketCatalogTTL   time.Duration // MARKET_CATALOG_TTL：目录缓存时长，默认 5m
 	MarketFetchTimeout time.Duration // MARKET_FETCH_TIMEOUT：单次抓取超时，默认 8s
-	// MarketTrustedKeys 是 key_id → base64 Ed25519 公钥（MARKET_TRUSTED_KEYS）。
+	// MarketTrustedKeys 是 key_id → base64 raw Ed25519 公钥（MARKET_TRUSTED_KEYS）。
 	//
-	// **签名不强制**：为空时外部条目一律标"未签名"并给出提醒，但仍可安装。
-	// 配置了才具备验证能力 —— 把"签名"做成必填只会让发布方绕过它（自签自验），
-	// 不如让用户看见"这条有没有来源背书"。
+	// 与 internal/market 内置的发布者信任根（DefaultTrustedKeys）合并：同名 key_id
+	// 覆盖内置值（吊销/替换），其余追加为额外信任根；空 map 表示只信内置信任根。
+	// 默认信任根让市场包在离线状态下也能验证发布者身份（H51）。
 	MarketTrustedKeys map[string]string
 
 	// DataDir is the runtime data directory (backups, skills, media, etc.)

@@ -290,7 +290,13 @@ func TestPluginInstaller_StarterKitLifecycle(t *testing.T) {
 func TestPluginInstaller_BlockedRejectedWithReason(t *testing.T) {
 	inst, plugins, fake := newPluginTestEnv(t)
 	ctx := pluginClaimsCtx()
-	blocked := builtinPluginItem(t, "plugin:pdf")
+	blocked := market.Item{
+		Kind: market.KindPlugin, ID: "plugin:blocked-legacy", Name: "blocked-legacy",
+		Source: market.SourceBuiltin,
+		Payload: []byte(`{"license_status":"blocked",` +
+			`"blocked_reason":"upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification",` +
+			`"skills":[]}`),
+	}
 
 	_, err := inst.Install(ctx, blocked, nil)
 	if !errors.Is(err, market.ErrPluginBlocked) {

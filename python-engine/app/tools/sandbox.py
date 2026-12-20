@@ -1163,7 +1163,7 @@ def _command_text_reason(program: ShellProgram) -> str | None:
                 return secret_reason
         if not _exe_allowed(exe_name, builtins=True):
             return f"executable not allowed: {exe_name}"
-        path_argv = cmd.argv
+        path_argv: tuple[str, ...] = tuple(cmd.argv)
         if sys.platform == "win32" and exe_name in _SHELL_BUILTINS:
             path_argv = (cmd.argv[0],) + tuple(
                 token

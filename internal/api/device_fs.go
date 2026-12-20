@@ -82,11 +82,41 @@ type deviceStat struct {
 
 // deviceMeta 是设备侧文件元数据（可选字段，旧设备代理不会返回）。
 //
-// 只用 mtime/mode：ACL 与硬链接要设备代理配合读安全描述符/建链接，跨机器语义
-// 也不成立，留待 S3 的逐操作 ProjectFS。缺省为零值表示"设备没提供"。
+// 只带 mtime/mode：它们能随 stat/list 顺带返回，用于镜像增量比较。ACL、ADS 与
+// 硬链接不走热路径（读安全描述符代价高，也不属于每个目录项都需要的元数据），
+// 由 CP-3 的显式 op（acl_get / ads_* / hardlink）按需读取；缺省为零值表示"设备没提供"。
 type deviceMeta struct {
 	MtimeNS int64 `json:"mtime_ns,omitempty"`
 	Mode    int   `json:"mode,omitempty"`
+}
+
+// deviceACLEntry 是安全描述符里的一条 ACE（尽量归一，原始语义仍以 SDDL/raw 为准）。
+type deviceACLEntry struct {
+	Principal string `json:"principal,omitempty"` // Windows SID / POSIX uid|用户名
+	Type      string `json:"type,omitempty"`      // allow | deny
+	Rights    string `json:"rights,omitempty"`    // Windows 权限串 / POSIX rwx
+	Inherited bool   `json:"inherited,omitempty"`
+}
+
+// deviceACL 是设备端回传的访问控制信息（CP-3）。
+//
+// Platform=windows 时以 SDDL 为准（原始安全描述符，跨机器可解析）；posix 以
+// owner/group/mode 为准。服务端不解释 SID/uid 在本机的含义——设备只负责读，
+// 语义由调用方按目标机器判断。
+type deviceACL struct {
+	Platform string           `json:"platform,omitempty"`
+	Owner    string           `json:"owner,omitempty"`
+	Group    string           `json:"group,omitempty"`
+	Mode     string           `json:"mode,omitempty"`
+	SDDL     string           `json:"sddl,omitempty"`
+	Entries  []deviceACLEntry `json:"entries,omitempty"`
+	Raw      string           `json:"raw,omitempty"`
+}
+
+// deviceStream 是 NTFS 备用数据流（ADS）的一项描述（CP-3，仅 Windows/NTFS）。
+type deviceStream struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
 }
 
 type deviceEntry struct {
@@ -97,11 +127,13 @@ type deviceEntry struct {
 }
 
 type deviceOpRequest struct {
-	ID           string `json:"id"`
-	Op           string `json:"op"` // canonicalize | stat | list | read | walk | hash | write | mkdir | remove | rename | setmeta | git
-	Root         string `json:"root,omitempty"`
-	Path         string `json:"path,omitempty"`
-	To           string `json:"to,omitempty"`
+	ID   string `json:"id"`
+	Op   string `json:"op"` // canonicalize | stat | list | read | walk | hash | write | mkdir | remove | rename | setmeta | git | acl_get | ads_list | ads_read | ads_write | ads_delete | hardlink
+	Root string `json:"root,omitempty"`
+	Path string `json:"path,omitempty"`
+	To   string `json:"to,omitempty"` // rename 的目标路径；hardlink 的新链接路径
+	// Stream 是 ads_read/ads_write/ads_delete 的命名流名（不含 ':'）；其余 op 忽略。
+	Stream       string `json:"stream,omitempty"`
 	MaxBytes     int64  `json:"max_bytes,omitempty"`
 	Offset       int64  `json:"offset,omitempty"`
 	DataB64      string `json:"data_b64,omitempty"`
@@ -129,6 +161,10 @@ type deviceOpResponse struct {
 	Truncated bool          `json:"truncated,omitempty"`
 	Entries   []deviceEntry `json:"entries,omitempty"`
 	Hash      string        `json:"hash,omitempty"`
+	// CP-3：acl_get 返回 Acl；ads_list 返回 Streams。旧设备代理不认识这些 op 会回
+	// OK=false（与 setmeta 同口径），调用方按"设备不支持"处理。
+	Acl     *deviceACL     `json:"acl,omitempty"`
+	Streams []deviceStream `json:"streams,omitempty"`
 	// git op 的结果：非零 Code 不是传输错误（"不是仓库"等语义由调用方解释）。
 	Code   int    `json:"code,omitempty"`
 	Stdout string `json:"stdout,omitempty"`

@@ -471,3 +471,74 @@ func TestDeviceFSTimingsDefaults(t *testing.T) {
 		t.Fatalf("零值 hub 未回落到默认时间参数: %+v", h)
 	}
 }
+
+// ── CP-3：ACL / ADS / 硬链接协议字段回环 ──
+
+func TestDeviceFSACP3RoundTrip(t *testing.T) {
+	env := newDeviceFSTestEnv(t, deviceFSTimings{})
+	env.dial(t, "dev-cp3", func(req deviceOpRequest) *deviceOpResponse {
+		switch req.Op {
+		case "acl_get":
+			return &deviceOpResponse{
+				ID: req.ID, OK: true,
+				Acl: &deviceACL{Platform: "windows", SDDL: "O:S-1-5-32-544D:AI(A;OICI;FA;;;BA)"},
+			}
+		case "ads_list":
+			return &deviceOpResponse{
+				ID: req.ID, OK: true,
+				Streams: []deviceStream{{Name: "Zone.Identifier", Size: 26}},
+			}
+		case "ads_read":
+			if req.Stream != "meta" || req.MaxBytes != 16 {
+				return &deviceOpResponse{ID: req.ID, OK: false, Error: "unexpected ads_read args"}
+			}
+			return &deviceOpResponse{ID: req.ID, OK: true, DataB64: "aGk="}
+		case "ads_write", "ads_delete":
+			if req.Stream != "meta" {
+				return &deviceOpResponse{ID: req.ID, OK: false, Error: "unexpected stream"}
+			}
+			return &deviceOpResponse{ID: req.ID, OK: true}
+		case "hardlink":
+			if req.To == "" {
+				return &deviceOpResponse{ID: req.ID, OK: false, Error: "missing to"}
+			}
+			return &deviceOpResponse{ID: req.ID, OK: true}
+		default:
+			return &deviceOpResponse{ID: req.ID, OK: false, Error: "unsupported op: " + req.Op}
+		}
+	})
+	env.connFor(t, "dev-cp3")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	call := func(req deviceOpRequest) deviceOpResponse {
+		t.Helper()
+		resp, err := env.hub.Call(ctx, env.tenant, "u", "dev-cp3", req)
+		if err != nil {
+			t.Fatalf("%s: %v", req.Op, err)
+		}
+		if !resp.OK {
+			t.Fatalf("%s: device returned error: %s", req.Op, resp.Error)
+		}
+		return resp
+	}
+
+	acl := call(deviceOpRequest{Op: "acl_get", Root: `C:\proj`, Path: `C:\proj\a.txt`})
+	if acl.Acl == nil || acl.Acl.Platform != "windows" || !strings.HasPrefix(acl.Acl.SDDL, "O:") {
+		t.Fatalf("acl_get 回包未透传: %+v", acl.Acl)
+	}
+
+	streams := call(deviceOpRequest{Op: "ads_list", Root: `C:\proj`, Path: `C:\proj\a.txt`})
+	if len(streams.Streams) != 1 || streams.Streams[0].Name != "Zone.Identifier" || streams.Streams[0].Size != 26 {
+		t.Fatalf("ads_list 回包未透传: %+v", streams.Streams)
+	}
+
+	ads := call(deviceOpRequest{Op: "ads_read", Root: `C:\proj`, Path: `C:\proj\a.txt`, Stream: "meta", MaxBytes: 16})
+	if ads.DataB64 != "aGk=" {
+		t.Fatalf("ads_read 数据未透传: %+v", ads)
+	}
+
+	call(deviceOpRequest{Op: "ads_write", Root: `C:\proj`, Path: `C:\proj\a.txt`, Stream: "meta", DataB64: "aGk="})
+	call(deviceOpRequest{Op: "ads_delete", Root: `C:\proj`, Path: `C:\proj\a.txt`, Stream: "meta"})
+	call(deviceOpRequest{Op: "hardlink", Root: `C:\proj`, Path: `C:\proj\a.txt`, To: `C:\proj\b.txt`})
+}

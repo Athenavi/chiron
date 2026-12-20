@@ -179,9 +179,8 @@ def _parse_package(raw: Any, root: Path, *, verify: bool) -> ZcodePackage | None
                 load_error = f"sha256 mismatch: expected {expected_hash}, got {actual}"
         else:
             # 有内容目录却缺摘要 = 这个包的字节完全没校验过，装了什么都防不住。
-            # **只告警不拒绝**是刻意选择（EXT-2 已决策）：唯一缺摘要的四个条目
-            # （pdf/documents/presentations/spreadsheets）都是 `license_status: blocked`
-            # 且没有 `path`，走不到这里；真走到这里说明有人新加了一个有内容但忘了
+            # **只告警不拒绝**是刻意选择（EXT-2 已决策）：缺摘要的条目没有
+            # `path`，走不到这里；真走到这里说明有人新加了一个有内容但忘了
             # 算摘要的包，拒绝加载会让它从插件列表里消失、UI 连"为什么没启用"都
             # 没法展示。降级成告警 + 日志可见，比静默可用或静默消失都好。
             logger.warning(

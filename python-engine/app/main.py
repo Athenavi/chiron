@@ -74,6 +74,8 @@ _queue_worker = None  # asyncio.Task（后台协程句柄）
 # QueueWorker 实例：关机时必须先调它的 stop() 优雅排空（停 PEL reclaim、等待进行中任务），
 # 再取消上面的 Task。只 cancel Task 会跳过 stop()——start() 内部捕获取消后正常返回。
 _queue_worker_instance = None
+# BG-3：周期后台任务调度常驻协程（cron/错过补偿/并发策略，见 app/tools/scheduled_jobs.py）。
+_scheduler_task = None
 _mcp_client = None  # MCPClient
 # MCPClientPool 实例。必须在这里声明：模块级函数 `touch_user()` 会读它，而赋值发生在
 # lifespan 内部（那里用 global）—— 缺这个声明时，任何**早于** lifespan 完成的调用
@@ -240,6 +242,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _start_subagent_governance()
     # ── 7. 启动 Queue Worker ──
     await _start_queue_worker()
+    # ── 7.1 启动周期后台任务调度（BG-3）──
+    _start_scheduler()
 
     # ── 6.2 幂等表保留策略（A7/C1）──
     _retention_task = _start_retention_cleaner()
@@ -546,6 +550,22 @@ async def _start_queue_worker() -> None:
     else:
         logger.info("Queue worker skipped (Redis not available)")
 
+
+def _start_scheduler() -> None:
+    """启动周期后台任务调度（BG-3）：cron 定时 + 错过补偿 + 并发策略。
+
+    不依赖 Redis 可用性：无 Redis 时 Scheduler 自动退化为进程内存存储（单实例语义）；
+    多实例时靠 Redis SET NX 租约保证同一 tick 只有一个实例投递。句柄保存在模块全局，
+    由 `_shutdown_lifespan` 取消。
+    """
+    global _scheduler_task
+
+    if _scheduler_task is not None and not _scheduler_task.done():
+        return
+    from app.tools.scheduled_jobs import run_forever
+
+    _scheduler_task = asyncio.create_task(run_forever())
+    logger.info("Background scheduler started (interval=30s)")
 
 
 async def _start_memory_service() -> None:
@@ -1497,7 +1517,7 @@ async def _shutdown_lifespan(
     函数就会**静默跳过**清理（任务不取消、实例不注销，还不报错）。判据与实测见
     启动段的句柄必须显式传递。
     """
-    global _plugin_pool  # 关闭后置空，避免关闭完成后仍被读成"可用"
+    global _plugin_pool, _scheduler_task  # 关闭后置空，避免关闭完成后仍被读成"可用"
 
     # ── 关闭 ──
     logger.info("Shutting down...")
@@ -1604,6 +1624,15 @@ async def _shutdown_lifespan(
             await _queue_worker
         except asyncio.CancelledError:
             pass
+
+    # ── BG-3 周期调度：取消常驻循环（tick 本身无"进行中的批"需要排空）──
+    if _scheduler_task is not None:
+        _scheduler_task.cancel()
+        try:
+            await _scheduler_task
+        except asyncio.CancelledError:
+            pass
+        _scheduler_task = None
 
     # 停止进程指标收集器
     if metrics_task is not None:

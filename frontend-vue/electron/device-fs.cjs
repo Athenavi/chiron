@@ -32,7 +32,7 @@ const fsp = fs.promises
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { spawn } = require('node:child_process')
+const { spawn, execFile } = require('node:child_process')
 const { killProcessTree, killOptions } = require('./proc-tree.cjs')
 const { handleBrowserOp } = require('./device-browser.cjs')
 const {createCuaDriverProxy, handleCuaMessage} = require('./device-cua-driver.cjs')
@@ -68,6 +68,8 @@ const NOISE_DIRS = new Set([
  */
 const DEVICE_OPS = new Set([
   'canonicalize', 'stat', 'list', 'read', 'mkdir', 'remove', 'rename', 'git', 'hash', 'walk', 'write',
+  // CP-3：ACL / NTFS 备用数据流 / 硬链接（显式 op，不随 stat/list 下发）。
+  'acl_get', 'ads_list', 'ads_read', 'ads_write', 'ads_delete', 'hardlink',
 ])
 
 const GIT_NULL = process.platform === 'win32' ? 'NUL' : os.devNull
@@ -601,7 +603,134 @@ async function handleDeviceOp(msg, deps = {}) {
     return { hash: await sha256File(abs) }
   }
 
+  // ── CP-3：ACL / ADS / 硬链接 ──
+  // 读安全描述符要起外部进程、代价高，不能塞进 stat/list 的热路径；只由显式 op 触发。
+
+  if (op === 'acl_get') {
+    if (process.platform === 'win32') {
+      const out = await runPowerShell(`(Get-Acl -LiteralPath ${psQuote(abs)}).Sddl`)
+      const sddl = out.trim()
+      if (!sddl) throw new Error('acl_get returned empty sddl')
+      return { acl: { platform: 'windows', sddl } }
+    }
+    const st = await fsp.stat(abs)
+    return {
+      acl: {
+        platform: 'posix',
+        owner: String(st.uid),
+        group: String(st.gid),
+        mode: (st.mode & 0o7777).toString(8),
+      },
+    }
+  }
+
+  if (op === 'ads_list') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    await fsp.stat(abs) // 基文件必须存在（ADS 依附于 NTFS 文件）
+    const script =
+      `Get-Item -LiteralPath ${psQuote(abs)} -Stream * | ` +
+      'ForEach-Object { $_.Stream + [char]9 + $_.Length }'
+    const out = await runPowerShell(script)
+    const streams = []
+    for (const line of out.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const tab = line.indexOf('\t')
+      const rawName = tab >= 0 ? line.slice(0, tab) : line
+      const size = tab >= 0 ? Number(line.slice(tab + 1)) : 0
+      // 默认流（:$DATA / $DATA）不是 ADS；命名流名去掉前导冒号。
+      const name = String(rawName || '').replace(/^:+/, '')
+      if (!name || name === '$DATA') continue
+      streams.push({ name, size: Number.isFinite(size) ? size : 0 })
+    }
+    return { streams }
+  }
+
+  if (op === 'ads_read') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    const stream = validateStreamName(msg.stream)
+    const max = Math.max(1, Math.min(Number(msg.max_bytes) || 65536, MAX_READ_BYTES))
+    const offset = Math.max(0, Number(msg.offset) || 0)
+    const fh = await fsp.open(`${abs}:${stream}`, 'r')
+    try {
+      const buf = Buffer.alloc(max + 1)
+      const { bytesRead } = await fh.read(buf, 0, max + 1, offset)
+      const truncated = bytesRead > max
+      const data = buf.subarray(0, Math.min(bytesRead, max))
+      return { data_b64: data.toString('base64'), truncated }
+    } finally {
+      await fh.close()
+    }
+  }
+
+  if (op === 'ads_write') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    const stream = validateStreamName(msg.stream)
+    await fsp.stat(abs) // 基文件必须存在：ADS 不能凭空造出文件
+    const data = Buffer.from(String(msg.data_b64 || ''), 'base64')
+    await fsp.writeFile(`${abs}:${stream}`, data)
+    return {}
+  }
+
+  if (op === 'ads_delete') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    const stream = validateStreamName(msg.stream)
+    await runPowerShell(
+      `Remove-Item -LiteralPath ${psQuote(abs)} -Stream ${psQuote(stream)} -ErrorAction Stop`,
+    )
+    return {}
+  }
+
+  if (op === 'hardlink') {
+    const to = ensureInside(root, String(msg.to || ''))
+    if (!to) throw new Error('path outside project root')
+    if (to === abs) throw new Error('hardlink target equals source')
+    await fsp.mkdir(path.dirname(to), { recursive: true })
+    // 交给 OS 建硬链接：跨卷(FAT/网络盘)会直接报错，不在应用层伪造。
+    await fsp.link(abs, to)
+    return {}
+  }
+
   throw new Error(`unsupported op: ${op}`)
+}
+
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
+function execFileText(file, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = String(stderr || '').trim() || err.message || String(err)
+          reject(new Error(detail))
+          return
+        }
+        resolve(String(stdout || ''))
+      },
+    )
+  })
+}
+
+async function runPowerShell(script, timeoutMs = 10000) {
+  const wrapped = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' + script
+  return await execFileText(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', wrapped],
+    timeoutMs,
+  )
+}
+
+function validateStreamName(raw) {
+  const name = String(raw || '').trim()
+  if (!name) throw new Error('stream name is required')
+  if (/[:\\/\0]/.test(name) || name === '.' || name === '..') {
+    throw new Error('invalid stream name')
+  }
+  return name
 }
 
 async function sha256FileOrEmpty(abs) {

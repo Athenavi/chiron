@@ -444,3 +444,77 @@ test('桥：断开连接上的 send 抛错被吞掉，不产生未处理 rejecti
     bridge.stop()
   }
 })
+
+// ── CP-3：ACL / NTFS ADS / 硬链接 ──
+
+test('hardlink：建硬链接共享同一 inode，越界目标被拒绝', async t => {
+  const root = tempProject(t)
+  const src = path.join(root, 'hello.txt')
+  const link = path.join(root, 'sub', 'hello-link.txt')
+  const res = await handleDeviceOp({ op: 'hardlink', root, path: src, to: link })
+  assert.deepEqual(res, {})
+  // 写链接 = 写原文件（同一 inode），而不是复制内容。
+  fs.writeFileSync(link, 'via link', 'utf8')
+  assert.equal(fs.readFileSync(src, 'utf8'), 'via link')
+
+  await assert.rejects(
+    () => handleDeviceOp({ op: 'hardlink', root, path: src, to: path.join(root, '..', 'evil.txt') }),
+    /outside project root/,
+  )
+  await assert.rejects(
+    () => handleDeviceOp({ op: 'hardlink', root, path: src, to: src }),
+    /hardlink target equals source/,
+  )
+})
+
+test('acl_get：Windows 回 SDDL，POSIX 回 owner/group/mode', async t => {
+  const root = tempProject(t)
+  const target = path.join(root, 'hello.txt')
+  const res = await handleDeviceOp({ op: 'acl_get', root, path: target })
+  if (process.platform === 'win32') {
+    assert.equal(res.acl.platform, 'windows')
+    assert.match(res.acl.sddl, /^(O:|D:|S:)/)
+  } else {
+    assert.equal(res.acl.platform, 'posix')
+    const st = fs.statSync(target)
+    assert.equal(res.acl.owner, String(st.uid))
+    assert.equal(res.acl.group, String(st.gid))
+    assert.match(res.acl.mode, /^[0-7]+$/)
+  }
+})
+
+test('ADS：仅 Windows 支持读写列删命名流', async t => {
+  const root = tempProject(t)
+  const target = path.join(root, 'hello.txt')
+  if (process.platform !== 'win32') {
+    await assert.rejects(
+      () => handleDeviceOp({ op: 'ads_list', root, path: target }),
+      /ads unsupported/,
+    )
+    return
+  }
+  await handleDeviceOp({
+    op: 'ads_write', root, path: target, stream: 'chiron_meta',
+    data_b64: Buffer.from('hi', 'utf8').toString('base64'),
+  })
+  const listed = await handleDeviceOp({ op: 'ads_list', root, path: target })
+  const entry = listed.streams.find(s => s.name === 'chiron_meta')
+  assert.ok(entry, 'ads_list 应包含新写入的命名流')
+  assert.equal(entry.size, 2)
+
+  const read = await handleDeviceOp({ op: 'ads_read', root, path: target, stream: 'chiron_meta' })
+  assert.equal(Buffer.from(read.data_b64, 'base64').toString('utf8'), 'hi')
+
+  await assert.rejects(
+    () => handleDeviceOp({ op: 'ads_read', root, path: target, stream: 'bad:name' }),
+    /invalid stream name/,
+  )
+  await assert.rejects(
+    () => handleDeviceOp({ op: 'ads_write', root, path: path.join(root, 'missing.txt'), stream: 'x', data_b64: '' }),
+    /ENOENT|no such file/i,
+  )
+
+  await handleDeviceOp({ op: 'ads_delete', root, path: target, stream: 'chiron_meta' })
+  const after = await handleDeviceOp({ op: 'ads_list', root, path: target })
+  assert.equal(after.streams.some(s => s.name === 'chiron_meta'), false)
+})

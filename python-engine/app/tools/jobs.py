@@ -62,19 +62,33 @@ async def _index_job(redis: Any, job_id: str, session_id: str, command: str) -> 
         logger.warning("tool_job index/meta write failed: %s", exc)
 
 
-async def _persist_created(job_id: str, command: str, session_id: str) -> None:
-    """作业创建时先落一条历史（best-effort）；写失败不改变作业启动结果。"""
-    from app.tools import job_store
-    from app.tools.context import get_tenant_id, get_user_id
+async def _persist_created(
+    job_id: str,
+    command: str,
+    session_id: str,
+    *,
+    user_id: str | None = None,
+    tenant_id: int | None = None,
+) -> None:
+    """作业创建时先落一条历史（best-effort）；写失败不改变作业启动结果。
 
-    try:
-        user_id = get_user_id() or ""
-    except Exception:  # noqa: BLE001
-        user_id = ""
-    try:
-        tenant_id = get_tenant_id() or 0
-    except Exception:  # noqa: BLE001
-        tenant_id = 0
+    `user_id`/`tenant_id` 由调度器显式传入（请求上下文之外没有 contextvar）。
+    """
+    from app.tools import job_store
+
+    if user_id is None or tenant_id is None:
+        from app.tools.context import get_tenant_id, get_user_id
+
+        if user_id is None:
+            try:
+                user_id = get_user_id() or ""
+            except Exception:  # noqa: BLE001
+                user_id = ""
+        if tenant_id is None:
+            try:
+                tenant_id = int(get_tenant_id() or 0)
+            except Exception:  # noqa: BLE001
+                tenant_id = 0
     await job_store.safe_upsert(
         job_id=job_id,
         status="running",
@@ -97,17 +111,25 @@ def _job_id() -> str:
     return f"job_{uuid.uuid4().hex[:10]}"
 
 
-async def _enqueue_tool_job(job_id: str, command: str, shell_key: str) -> bool:
+async def _enqueue_tool_job(
+    job_id: str,
+    command: str,
+    shell_key: str,
+    *,
+    identity: dict[str, Any] | None = None,
+) -> bool:
     """投递 tool_job 到 engine:tasks；Redis 不可用/失败返回 False（调用方降级本地执行）。"""
     # 身份随载荷一起投递：队列 worker 在**另一个任务**里执行，contextvars 不会跟过去 ——
     # 不带上就永远答不出"谁发起的这条后台命令"，而那正是 exec_audit 存在的理由。
-    from app.tools.context import get_session_id, get_tenant_id, get_user_id
+    # 调度器（周期任务）不在请求上下文里，显式传入 identity。
+    if identity is None:
+        from app.tools.context import get_session_id, get_tenant_id, get_user_id
 
-    identity = {
-        "tenant_id": get_tenant_id() or "",
-        "user_id": get_user_id() or "",
-        "session_id": get_session_id() or "",
-    }
+        identity = {
+            "tenant_id": get_tenant_id() or "",
+            "user_id": get_user_id() or "",
+            "session_id": get_session_id() or "",
+        }
     try:
         redis = await _get_redis()
     except Exception as exc:  # noqa: BLE001
@@ -179,22 +201,45 @@ async def run_in_background(command: str) -> dict[str, Any]:
                 "Run the command in the foreground instead."
             )
         }
-    job_id = _job_id()
-    raw_session_id = get_session_id() or ""
-    shell_key = raw_session_id or "default"
-    # PostgreSQL 长期历史从这里开始；Redis 仍负责热缓存与实时索引。
-    await _persist_created(job_id, command, raw_session_id)
-
-    ok = await _enqueue_tool_job(job_id, command, shell_key)
-    if not ok:
-        # 队列/Redis 不可达：本进程执行（与旧版一致；job_output/job_kill 走本地表）
-        await _local_run(job_id, command, shell_key)
+    from app.tools.context import get_tenant_id, get_user_id
 
     return {
-        "job_id": job_id,
+        "job_id": await submit_background_job(
+            command,
+            session_id=get_session_id() or "",
+            user_id=get_user_id() or "",
+            tenant_id=int(get_tenant_id() or 0),
+        ),
         "status": "started",
         "note": "check with job_output(job_id)",
     }
+
+
+async def submit_background_job(
+    command: str,
+    *,
+    session_id: str = "",
+    user_id: str = "",
+    tenant_id: int = 0,
+) -> str:
+    """以显式身份投递后台任务并返回 job_id（调度器等无请求上下文的调用方使用）。"""
+    job_id = _job_id()
+    raw_session_id = session_id or ""
+    shell_key = raw_session_id or "default"
+    # PostgreSQL 长期历史从这里开始；Redis 仍负责热缓存与实时索引。
+    await _persist_created(
+        job_id, command, raw_session_id, user_id=user_id, tenant_id=tenant_id
+    )
+    identity = {
+        "tenant_id": str(tenant_id or ""),
+        "user_id": user_id or "",
+        "session_id": raw_session_id,
+    }
+    ok = await _enqueue_tool_job(job_id, command, shell_key, identity=identity)
+    if not ok:
+        # 队列/Redis 不可达：本进程执行（与旧版一致；job_output/job_kill 走本地表）
+        await _local_run(job_id, command, shell_key)
+    return job_id
 
 
 async def job_output(job_id: str) -> dict[str, Any]:

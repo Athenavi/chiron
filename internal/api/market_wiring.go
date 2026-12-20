@@ -121,14 +121,17 @@ func loadMarketSettings(store *settings.Store) map[string]interface{} {
 //   - 其余键：DB 有值即覆盖 env。页面上的开关/源列表/上限是运维当场改的意图，
 //     比 env 里可能过期的初值更可信。
 func buildMarketConfig(cfg *config.Config, dbCfg map[string]interface{}) market.Config {
-	out := market.Config{}
+	out := market.Config{
+		// 内置发布者信任根随产品分发；配置项与它合并（同名覆盖、其余追加）。
+		TrustedKeys: market.TrustedKeysWithDefaults(nil),
+	}
 	if cfg != nil {
 		out.RemoteEnabled = cfg.MarketRemoteEnabled
 		out.OperatorSources = cfg.MarketCatalogSources
 		out.AllowUserSources = cfg.MarketAllowUserSources
 		out.AllowRemoteMCP = cfg.MarketAllowRemoteMCP
 		out.MaxSources = cfg.MarketMaxSources
-		out.TrustedKeys = cfg.MarketTrustedKeys
+		out.TrustedKeys = market.TrustedKeysWithDefaults(cfg.MarketTrustedKeys)
 	}
 
 	if v, ok := dbBool(dbCfg[settingMarketRemoteEnabled]); ok {

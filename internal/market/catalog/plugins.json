@@ -62,22 +62,5 @@
       "env": ["STARTER_GREETING"],
       "approval": true
     }
-  },
-  {
-    "kind": "plugin",
-    "id": "plugin:pdf",
-    "name": "pdf",
-    "description": "PDF 编辑插件包（上游许可证受限，当前禁止安装）。",
-    "version": "0.2.11",
-    "author": "Z.ai",
-    "tags": ["office", "blocked"],
-    "payload": {
-      "license_status": "blocked",
-      "blocked_reason": "upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification",
-      "skills": []
-    },
-    "requires": {
-      "approval": true
-    }
   }
 ]

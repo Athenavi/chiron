@@ -95,7 +95,8 @@ type flightCall struct {
 type RemoteOptions struct {
 	TTL     time.Duration
 	Timeout time.Duration
-	// TrustedKeys 是 key_id → base64 公钥。为空表示不校验（全体标未签名）。
+	// TrustedKeys 是 key_id → base64 raw Ed25519 公钥。为空表示不校验（全体标未签名）。
+	// 服务装配层会先与内置发布者信任根合并（见 TrustedKeysWithDefaults）。
 	TrustedKeys map[string]string
 }
 

@@ -266,3 +266,29 @@ node --test frontend-vue/electron/__tests__/update-signing.test.cjs
 密钥轮换：换 `update-pubkey.cjs` 公钥 + 换 secret。旧客户端只认旧公钥，无法验证新密钥签出的包
 —— 必须先发一版带新公钥、但用旧私钥签名的版本，让用户升级后再轮换私钥；
 已经安装的旧版（没有内嵌公钥）只能手动安装一次带此功能的新版本。
+
+## 10 市场信任根（H51）
+
+市场外部源 manifest 的签名验证使用**内置发布者信任根**：`internal/market/trust_root.go`
+的 `DefaultTrustedKeys`（key_id → raw Ed25519 公钥 base64），默认 key_id 为
+`chiron-publisher-2026`。它与第 9 节的桌面更新公钥是同一把发布者公钥
+（`frontend-vue/electron/update-pubkey.cjs` 的 SPKI DER 去掉 12 字节前缀后的 raw 32 字节），
+有单测钉住两者一致；因此市场包默认带可离线验证的发布者身份，而不是无信任根的 fail-closed 状态。
+
+`MARKET_TRUSTED_KEYS`（`key_id=base64,key_id2=base64`）与内置表合并：
+
+- 同名 `key_id` 覆盖内置值 —— 用于吊销（填一个非法公钥值，解析时会跳过该 key，签名条目随即被拒）；
+- 新 `key_id` 追加为额外信任根（可预先下发下一把轮换公钥）。
+
+签名覆盖 `sha256(manifest 字节)`（`internal/market/trust.go` 的 `VerifyManifestBytes`），
+manifest 条目用 `signature: {key_id, value}` 指明 key。未知 `key_id` 一律拒绝（fail-closed）。
+
+### 轮换流程
+
+1. 生成新的 Ed25519 密钥对（离线），保留旧私钥用于过渡期签名；
+2. 发一版客户端：`DefaultTrustedKeys` **同时**包含旧、新 `key_id → 公钥`，发布端仍用旧 key 签名；
+   （旧客户端只认旧 key，不能直接切新 key 签名 —— 那会让旧客户端全部拒绝新 manifest）
+3. 旧客户端淘汰后，发布端切换为新 key_id 签名；新客户端同时认新旧两把 key；
+4. 确认不再有旧客户端请求后，从 `DefaultTrustedKeys` 删除旧 key_id 并销毁旧私钥；
+5. 泄露/紧急吊销：不等发版，在 `MARKET_TRUSTED_KEYS` 里用同名 `key_id` 覆盖为非法值（如
+   `chiron-publisher-2026=revoked`），解析时跳过该 key，所有使用该 key 签名的条目立刻被拒。
