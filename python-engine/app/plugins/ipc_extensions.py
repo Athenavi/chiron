@@ -30,9 +30,9 @@ from typing import Any
 
 from app.isolation_policy import is_secret_path, policy_from_context
 from app.plugins.audit import record_plugin
-from app.plugins.descriptor import ExtensionDescriptor
 from app.plugins.descriptor import PROVIDE_TOOL as _PROVIDE_TOOL
 from app.plugins.descriptor import SOURCE_DEPLOYMENT as _SOURCE_DEPLOYMENT
+from app.plugins.descriptor import ExtensionDescriptor
 from app.tools.context import get_tool_call_id
 from app.tools.sandbox import active_workspace_root
 
@@ -225,7 +225,7 @@ class _RemoteError(Exception):
     """扩展在 JSON-RPC 响应里返回的 error（工具级错误，不等于协议故障）。"""
 
 
-class _PathDenied(Exception):
+class _PathDeniedError(Exception):
     """工作区相对路径不合法或越界。"""
 
 
@@ -286,24 +286,24 @@ def _resolve_workspace_rel(
     返回值第二项是规范化相对路径（证据 target 用它，不含宿主绝对路径）。
     """
     if not isinstance(raw, str):
-        raise _PathDenied("path must be a string")
+        raise _PathDeniedError("path must be a string")
     if "\x00" in raw:
-        raise _PathDenied("path contains NUL")
+        raise _PathDeniedError("path contains NUL")
     normalized = raw.replace("\\", "/")
     if normalized.startswith("/") or _DRIVE_RE.match(normalized):
-        raise _PathDenied("absolute paths are not allowed")
+        raise _PathDeniedError("absolute paths are not allowed")
     parts: list[str] = []
     for part in normalized.split("/"):
         if part in ("", "."):
             continue
         if part == "..":
-            raise _PathDenied("parent traversal is not allowed")
+            raise _PathDeniedError("parent traversal is not allowed")
         if ":" in part:
-            raise _PathDenied("drive or alternate stream names are not allowed")
+            raise _PathDeniedError("drive or alternate stream names are not allowed")
         parts.append(part)
     if not parts:
         if not allow_root:
-            raise _PathDenied("path must name a workspace entry")
+            raise _PathDeniedError("path must name a workspace entry")
         rel = "."
         candidate = root
     else:
@@ -312,11 +312,11 @@ def _resolve_workspace_rel(
     try:
         resolved = candidate.resolve()
     except OSError:
-        raise _PathDenied("path cannot be resolved") from None
+        raise _PathDeniedError("path cannot be resolved") from None
     if resolved != root and not resolved.is_relative_to(root):
-        raise _PathDenied("path escapes the workspace")
+        raise _PathDeniedError("path escapes the workspace")
     if resolved == root and not allow_root:
-        raise _PathDenied("path must name a workspace entry")
+        raise _PathDeniedError("path must name a workspace entry")
     return resolved, rel
 
 
@@ -439,7 +439,7 @@ class IpcExtensionProcess:
                 {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
             )
             return await asyncio.wait_for(fut, timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             reason = f"extension {method} timed out after {timeout:g}s"
             await self._abort(reason)
             raise RuntimeError(reason) from None
@@ -611,7 +611,7 @@ class IpcExtensionProcess:
             target, rel = _resolve_workspace_rel(
                 active.root, raw_path, allow_root=(method == "workspace.list")
             )
-        except _PathDenied as exc:
+        except _PathDeniedError as exc:
             raise _BrokerError(f"workspace_path_denied: {exc}", -32003) from None
         resolved_rel = _resolved_rel(active.root, target)
         if active.isolated_credentials and (
@@ -822,7 +822,7 @@ class IpcExtensionProcess:
                 pass
             try:
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
-            except (asyncio.TimeoutError, Exception):
+            except Exception:
                 pass
         current = asyncio.current_task()
         waiter = self._reader_task

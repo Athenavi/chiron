@@ -106,6 +106,8 @@ export interface ChatSsePorts {
   pushJobEvent?: (sid: string, event: Record<string, unknown>) => void
     /** 协作成员/角色/会话开关变化：重新拉取协作状态，保持面板和只读态即时。 */
     onCollabChanged?: (sid: string) => void
+    /** 服务端明确告知本连接已无权读取该会话：立即切到只读，不落消息流。 */
+    onCollabRevoked?: (sid: string) => void
   // ── 子 Agent ──
   pushSubagentEvent: (event: SubagentEvent, frameId: string) => void
   // ── UI ──
@@ -294,6 +296,8 @@ export function createSseDispatcher(ports: ChatSsePorts) {
       }
     } else if (type === 'collab_changed') {
         ports.onCollabChanged?.(sid)
+    } else if (type === 'collab_revoked') {
+        ports.onCollabRevoked?.(sid)
     } else if (type === 'job.started' || type === 'job.settled') {
       // 作业事件是旁路（没有 tool_call 卡片）：单独进后台任务状态。
       ports.pushJobEvent?.(sid, { ...d, type })

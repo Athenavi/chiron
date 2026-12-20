@@ -13,6 +13,7 @@ import {
   type CollabCapabilities,
   type CollabConfig,
   type CollabMember,
+  type CollabPresenceEntry,
   type CollabState,
 } from '@/api/collaboration'
 
@@ -21,6 +22,7 @@ const props = defineProps<{
   state: CollabState | null
   config: CollabConfig
   caps: CollabCapabilities
+  presence?: CollabPresenceEntry[]
   loading: boolean
   error: string
 }>()
@@ -46,6 +48,15 @@ const inviteRoleOptions = roleOptions
 
 const canManage = computed(() => Boolean(props.caps.manage && props.state?.role === 'owner'))
 const members = computed<CollabMember[]>(() => props.state?.members ?? [])
+const presenceByUser = computed<Record<string, CollabPresenceEntry>>(() => {
+  const out: Record<string, CollabPresenceEntry> = {}
+  for (const entry of props.presence ?? []) out[entry.user_id] = entry
+  return out
+})
+
+function presenceState(userId: string): string {
+  return presenceByUser.value[userId]?.state ?? ''
+}
 
 watch(open, (value) => {
   if (value) {
@@ -220,6 +231,19 @@ function shortId(id: string): string {
                 class="collab-member"
             >
               <span class="collab-member-name">{{ memberLabel(member) }}</span>
+              <Tag
+                  v-if="presenceState(member.user_id) === 'active'"
+                  class="collab-presence-tag"
+                  color="green"
+              >
+                {{ $t('settings.collab_presence_active') }}
+              </Tag>
+              <Tag
+                  v-else-if="presenceState(member.user_id) === 'idle'"
+                  class="collab-presence-tag"
+              >
+                {{ $t('settings.collab_presence_idle') }}
+              </Tag>
               <span
                   v-if="member.email && member.name"
                   class="collab-member-email"

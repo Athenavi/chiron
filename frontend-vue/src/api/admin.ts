@@ -508,6 +508,10 @@ export interface RetentionConfig {
   share_days: number
   checkpoint_days: number
     job_days: number
+    media_days: number
+    knowledge_days: number
+    log_days: number
+    audit_days: number
 }
 
 export interface RetentionTaskStats {
@@ -533,6 +537,30 @@ export interface CheckpointGcStats {
   error?: string
 }
 
+/** 引擎侧知识库文档+blob 清理结果（POST /v1/internal/retention/gc 的 knowledge 段）。 */
+export interface KnowledgeRetentionStats {
+    retention_days: number
+    dry_run: boolean
+    matched: number
+    deleted: number
+    blobs_deleted: number
+    batches: number
+    truncated?: boolean
+    error?: string
+}
+
+/** 引擎侧日志清理结果（POST /v1/internal/retention/gc 的 logs 段）。 */
+export interface LogsRetentionStats {
+    retention_days: number
+    dry_run: boolean
+    files_matched: number
+    files_deleted: number
+    lines_matched: number
+    lines_removed: number
+    freed_bytes: number
+    error?: string
+}
+
 export interface RetentionRunStats {
   run_at: string
   duration_ms: number
@@ -540,6 +568,8 @@ export interface RetentionRunStats {
   config: RetentionConfig
   tasks: RetentionTaskStats[]
   checkpoint?: CheckpointGcStats | null
+    knowledge?: KnowledgeRetentionStats | null
+    logs?: LogsRetentionStats | null
   total_deleted: number
 }
 
@@ -613,7 +643,15 @@ export async function saveLlmProviderBaseURL(id: string, baseUrl: string): Promi
 
 /** H82：保留期变更的逐项差异（旧值/新值/是否收紧）。 */
 export interface RetentionChange {
-    field: 'usage_days' | 'share_days' | 'checkpoint_days' | 'job_days'
+    field:
+        | 'usage_days'
+        | 'share_days'
+        | 'checkpoint_days'
+        | 'job_days'
+        | 'media_days'
+        | 'knowledge_days'
+        | 'log_days'
+        | 'audit_days'
   old: number
   new: number
   tightened: boolean

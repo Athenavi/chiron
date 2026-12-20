@@ -294,4 +294,13 @@ describe('createSseDispatcher：事件 → 生命周期', () => {
         expect(onCollabChanged).toHaveBeenCalledWith('s2')
         expect(items.value).toHaveLength(0)
     })
+
+    it('collab_revoked 通知视图立即收窄权限，不落入消息流', () => {
+        const {ports, items} = makePorts()
+        const onCollabRevoked = vi.fn()
+        const onSSE = createSseDispatcher({...ports, onCollabRevoked})
+        onSSE({type: 'collab_revoked', data: {session_id: 's2', reason: 'collaboration access revoked'}}, 's2')
+        expect(onCollabRevoked).toHaveBeenCalledWith('s2')
+        expect(items.value).toHaveLength(0)
+    })
 })

@@ -669,6 +669,8 @@ export default {
     collab_remove: 'Remove',
     collab_leave: 'Leave collaboration',
     collab_readonly: 'You are a read-only collaborator in this session and cannot send messages or modify the project',
+    collab_presence_active: 'Online',
+    collab_presence_idle: 'Idle',
     collab_empty: 'No collaboration state yet',
     collab_author: 'Collaborator {id}',
     collab_global_off: 'The administrator has disabled global collaboration, so it cannot be enabled right now',

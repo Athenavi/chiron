@@ -36,7 +36,8 @@ export interface CollabState {
 export interface CollabPresenceEntry {
     user_id: string
     state: string
-    updated_at?: string
+    /** 后端 collabPresenceView 字段（毫秒时间戳），不是 updated_at */
+    last_seen_ms: number
 }
 
 export interface CollabCapabilities {

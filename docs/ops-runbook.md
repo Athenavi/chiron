@@ -59,7 +59,10 @@ POSTGRES_DSN='postgresql://…' CHIRON_DATA_DIR=/data \
 - **不包含**：`APP_SECRET`、`KMS_KEK_KEYS`。它们单独托管（Vault/KMS/密封信封），恢复时先对齐。
 - 卷里排除 `local/pgdata`、`local/redis`：嵌入式 PG 用 `db.dump` 恢复，不直接拷数据目录。
 - 演练判据：空环境恢复 → 启动（迁移门禁通过）→ `team_smoke --sse` 登录/会话/文件/分享逐项 PASS。
-- 备份包含用户内容与密文，权限 0600 并加密离机保存；保留期与 `usage/shares/checkpoints/turns` 的 retention 分开管理。
+- 备份包含用户内容与密文，权限 0600 并加密离机保存；保留期与自动 retention 分开管理（retention 覆盖 `usage_events` /
+  `conversation_shares` / `background_jobs` / `media_assets`+对象 / `audit_logs` / 检查点 / `knowledge_documents`+blob /
+  引擎审计与 crash 日志；后台「监控 → 保留期回收量」可配置 8 项天数，`POST /v1/admin/retention/run` 默认 dry-run
+  只统计，真实删除每轮写一条 `system.retention_purge` 审计）。
 
 ## 4. 升级与回滚
 
@@ -96,18 +99,18 @@ DLQ 增长、限流降级、内存异常）。先接这组，再按事故复盘�
 
 ## 6. 故障处置速查
 
-| 现象 | 先看 | 处置 |
-|---|---|---|
-| 全员 401/被登出 | Redis 是否抖动 | 已改为"存储不可用 → 503"；若仍是 401，查 `session_revocation` 日志与前端版本 |
-| 接口大量 503 | Redis 可用性 | Redis 是硬依赖；恢复 Redis 后自动恢复，不要重启网关来"修复" |
-| 模型全部失败 | provider 熔断 / key | 后台看熔断与 key 状态；`llm_circuit_state`、`no_usable_key` 日志 |
-| 长任务"卡住" | SSE 连接与 `running` | 刷新后会自动重挂；若仍无增量，看 `chiron_sse_publish_*` 与引擎队列 |
-| 任务消失/重复 | DLQ、`claim_count`、幂等键 | `queue_dlq_total`、worker 日志；重投走 DLQ 接口，不要手工 XADD |
-| 上传失败 | 反代 `client_max_body_size`、读超时 | 反代与网关 `READ_TIMEOUT` 都要放宽；分片上传受每片限制 |
-| 磁盘涨 | 检查点/媒体/知识库/日志 | 后台 retention 只覆盖 usage/shares/checkpoints/turns；其余按第 8 节手工治理 |
-| 知识库索引失败（`summary generation failed` / `MissingSessionID`） | 索引模型端点 / 摘要并发 / provider 头 | OpenCode 系 provider 必须带 `x-opencode-session`（适配器已自动注入）；默认摘要并发 4，可把 `KNOWLEDGE_SUMMARY_CONCURRENCY` 降到 1–2 后重建；仍失败则查模型上下文窗口 |
-| 工作台 Git 写入返回 `git_busy` | 项目写锁 / 活跃 run | 写操作与 Agent 回合互斥：等本轮 run 结束再试；锁带 TTL，不要手工删锁 |
-| 工作台 Git 写入返回 `git_dirty` / `git_not_repo` / `git_client_unsupported` | 工作区状态 / 项目类型 | 切分支要求工作区干净（先提交或丢弃）；client 项目与团队普通成员当前不开放写操作 |
+| 现象                                                                   | 先看                            | 处置                                                                                                                                                                        |
+|----------------------------------------------------------------------|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 全员 401/被登出                                                           | Redis 是否抖动                    | 已改为"存储不可用 → 503"；若仍是 401，查 `session_revocation` 日志与前端版本                                                                                                                   |
+| 接口大量 503                                                             | Redis 可用性                     | Redis 是硬依赖；恢复 Redis 后自动恢复，不要重启网关来"修复"                                                                                                                                     |
+| 模型全部失败                                                               | provider 熔断 / key             | 后台看熔断与 key 状态；`llm_circuit_state`、`no_usable_key` 日志                                                                                                                      |
+| 长任务"卡住"                                                              | SSE 连接与 `running`             | 刷新后会自动重挂；若仍无增量，看 `chiron_sse_publish_*` 与引擎队列                                                                                                                             |
+| 任务消失/重复                                                              | DLQ、`claim_count`、幂等键         | `queue_dlq_total`、worker 日志；重投走 DLQ 接口，不要手工 XADD                                                                                                                          |
+| 上传失败                                                                 | 反代 `client_max_body_size`、读超时 | 反代与网关 `READ_TIMEOUT` 都要放宽；分片上传受每片限制                                                                                                                                       |
+| 磁盘涨                                                                  | 检查点/媒体/知识库/日志                 | 后台「监控 → 保留期回收量」可配置并覆盖 `media_assets`（行+对象）、`audit_logs`、`knowledge_documents`（行+blob）与引擎日志；dry-run 先看命中量，真实清理每轮写 `system.retention_purge` 审计；仍不够时再手工清理（先备份，且别动保留期仍在其内的内容） |
+| 知识库索引失败（`summary generation failed` / `MissingSessionID`）            | 索引模型端点 / 摘要并发 / provider 头    | OpenCode 系 provider 必须带 `x-opencode-session`（适配器已自动注入）；默认摘要并发 4，可把 `KNOWLEDGE_SUMMARY_CONCURRENCY` 降到 1–2 后重建；仍失败则查模型上下文窗口                                                |
+| 工作台 Git 写入返回 `git_busy`                                              | 项目写锁 / 活跃 run                 | 写操作与 Agent 回合互斥：等本轮 run 结束再试；锁带 TTL，不要手工删锁                                                                                                                                |
+| 工作台 Git 写入返回 `git_dirty` / `git_not_repo` / `git_client_unsupported` | 工作区状态 / 项目类型                  | 切分支要求工作区干净（先提交或丢弃）；client 项目与团队普通成员当前不开放写操作                                                                                                                               |
 
 **Git 写操作（N5）补充**：全部由用户触发，审计事件为
 `project.git.stage/unstage/commit/discard/branch`（只记项目与文件数，不记改动内容）；

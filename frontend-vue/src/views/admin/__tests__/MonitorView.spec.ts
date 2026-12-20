@@ -213,8 +213,26 @@ function historyFixture(): MonitorHistory {
 /** 保留期回收量：最近一轮删了 usage_events 1200 行 + 分享 40 行 + 检查点 3 个分片。 */
 function retentionFixture() {
   return {
-      config: {usage_days: 180, share_days: 90, checkpoint_days: 30, job_days: 30},
-      defaults: {usage_days: 180, share_days: 90, checkpoint_days: 30, job_days: 30},
+      config: {
+          usage_days: 180,
+          share_days: 90,
+          checkpoint_days: 90,
+          job_days: 90,
+          media_days: 180,
+          knowledge_days: 365,
+          log_days: 30,
+          audit_days: 180
+      },
+      defaults: {
+          usage_days: 180,
+          share_days: 90,
+          checkpoint_days: 90,
+          job_days: 90,
+          media_days: 180,
+          knowledge_days: 365,
+          log_days: 30,
+          audit_days: 180
+      },
     settings_category: 'retention',
     interval_minutes: 60,
     batch_limit: 5000,
@@ -223,7 +241,16 @@ function retentionFixture() {
       run_at: '2026-11-20T09:00:00Z',
       duration_ms: 42,
       dry_run: false,
-        config: {usage_days: 180, share_days: 90, checkpoint_days: 30, job_days: 30},
+        config: {
+            usage_days: 180,
+            share_days: 90,
+            checkpoint_days: 90,
+            job_days: 90,
+            media_days: 180,
+            knowledge_days: 365,
+            log_days: 30,
+            audit_days: 180
+        },
       tasks: [
         { table: 'usage_events', cutoff: '2026-05-24T00:00:00Z', deleted: 1200, batches: 1, dry_run: false },
         { table: 'conversation_shares', cutoff: '2026-08-22T00:00:00Z', deleted: 40, batches: 1, dry_run: false },
@@ -238,7 +265,24 @@ function retentionFixture() {
         orphan: 0,
         kept_young: 7,
       },
-      total_deleted: 1243,
+        knowledge: {
+            retention_days: 365,
+            dry_run: false,
+            matched: 2,
+            deleted: 2,
+            blobs_deleted: 2,
+            batches: 1,
+        },
+        logs: {
+            retention_days: 30,
+            dry_run: false,
+            files_matched: 1,
+            files_deleted: 1,
+            lines_matched: 5,
+            lines_removed: 5,
+            freed_bytes: 1024,
+        },
+        total_deleted: 1251,
     },
     note: '只按时间删除',
   }
@@ -426,10 +470,17 @@ describe('MonitorView 的运行时监控仪表盘', () => {
     // 保留期回收量：总量与逐表回收量都要出现（usage_events 1200）。
     const retentionCard = wrapper.find('[data-test="retention-card"]')
     expect(retentionCard.exists()).toBe(true)
-    expect(wrapper.find('[data-test="retention-total"]').text()).toBe('1,243')
+      expect(wrapper.find('[data-test="retention-total"]').text()).toBe('1,251')
     expect(wrapper.find('[data-test="retention-deleted-usage_events"]').text()).toBe('1,200')
     expect(wrapper.find('[data-test="retention-deleted-conversation_shares"]').text()).toBe('40')
     expect(wrapper.find('[data-test="retention-deleted-checkpoints"]').text()).toBe('3')
+      expect(wrapper.find('[data-test="retention-deleted-knowledge_documents"]').text()).toBe('2')
+      expect(wrapper.find('[data-test="retention-deleted-logs"]').text()).toBe('6')
+      // OPS-2 新增的四个保留期字段都在表单里（媒体 / 知识库 / 日志 / 审计）
+      expect(wrapper.find('[data-test="retention-media-days"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="retention-knowledge-days"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="retention-log-days"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="retention-audit-days"]').exists()).toBe(true)
 
     wrapper.unmount()
   })

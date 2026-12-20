@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -30,6 +31,16 @@ const sseWriteTimeout = 30 * time.Second
 //
 // 两者都为空时不转发任何事件（调用方本不该构造这种连接）。
 func handleSSE(w http.ResponseWriter, r *http.Request, hub *broadcast.Hub, subID string, sessionID string, userID string) {
+	handleSSEWithGuard(w, r, hub, subID, sessionID, userID, nil)
+}
+
+// handleSSEWithGuard 是 handleSSE 的实现，额外接受 recheck：一条长连接的"此刻
+// 是否仍可读取会话"重校验。SSE 只在握手时鉴权一次，但协作权限（会话协作开关、
+// 成员移除/降级、管理员全局开关）可以在连接存活期间被收回 —— 长连接不能凭进门
+// 时的身份一直读到被收回为止。
+//
+// recheck 为 nil（用户通道 / 无会话管理器）表示没有可回收的会话访问权。
+func handleSSEWithGuard(w http.ResponseWriter, r *http.Request, hub *broadcast.Hub, subID string, sessionID string, userID string, recheck func(context.Context) bool) {
 	if _, ok := w.(http.Flusher); !ok {
 		InternalError(w, "streaming not supported")
 		return
@@ -71,6 +82,17 @@ func handleSSE(w http.ResponseWriter, r *http.Request, hub *broadcast.Hub, subID
 
 	ch := hub.Subscribe(subID)
 	defer hub.Unsubscribe(subID)
+
+	// sendRevoked 明确告知客户端"会话访问权已被收回"并结束流。用默认 message 帧
+	// （无 `event:` 行）而不是命名事件：前端 openEventStream 只把 `event: message`
+	// 的帧交给业务分发器，命名事件会被静默丢弃，界面就不会切到只读态。
+	sendRevoked := func() {
+		writeFrame(broadcast.FormatSSE(broadcast.Event{
+			Type:      "collab_revoked",
+			SessionID: sessionID,
+			Data:      map[string]string{"reason": "collaboration access revoked"},
+		}))
+	}
 
 	// 断线重连补发：浏览器对同一 EventSource 自动重连时携带 Last-Event-ID；
 	// 前端亦可显式传 last_event_id 参数。从 per-session 缓冲流补发缺口后再进入实时转发。
@@ -152,6 +174,14 @@ func handleSSE(w http.ResponseWriter, r *http.Request, hub *broadcast.Hub, subID
 			if !sseEventMatches(event, sessionID, userID) {
 				continue
 			}
+			// 协作权限撤销即时生效：关闭会话协作 / 移除或降级成员会发出
+			// `collab_changed`。收到时立刻重查当前读取权限，已失效就通知客户端
+			// 并结束流（客户端重连会在握手时拿到 403，不会再被放进来）。
+			// 先于去重判断：撤销信号即使与已发事件重复也必须重查。
+			if sessionID != "" && event.Type == "collab_changed" && recheck != nil && !recheck(r.Context()) {
+				sendRevoked()
+				return
+			}
 			// 去重：补发与实时在订阅切换窗口可能重叠，丢弃已发送过的旧事件
 			// （按流 ID **数值**比较；字符串比较会在 seq 变宽时判错，见 broadcast.IsNewerStreamID）
 			if event.ID != "" && !broadcast.IsNewerStreamID(event.ID, lastSentID) {
@@ -172,6 +202,12 @@ func handleSSE(w http.ResponseWriter, r *http.Request, hub *broadcast.Hub, subID
 			}
 			pingTimer.Reset(15 * time.Second)
 		case <-pingTimer.C:
+			// 保活探针同时兜底「没被事件通知到的权限撤销」：管理员关闭全局协作
+			// 开关不进会话事件流，已连的协作者连接靠这里每 15s 重查一次收尾。
+			if sessionID != "" && recheck != nil && !recheck(r.Context()) {
+				sendRevoked()
+				return
+			}
 			// Keep-alive ping：也是唯一能发现"半开连接"的探针 ——
 			// 客户端已消失但 TCP 未发 FIN 时，只有这次写会报错。
 			if !writeFrame(": ping\n\n") {
@@ -225,7 +261,25 @@ func SSEHandler(hub *broadcast.Hub, sessionMgr *session.Manager, stores ...*sett
 				return
 			}
 		}
-		handleSSE(w, r, hub, subID, sessionID, "")
+		// 长连接存活期间的权限重校验：与握手用同一判据（resolveCollabSession +
+		// Read 能力）。owner 永远通过；协作者在会话协作关闭/被移除/降级后不再通过。
+		var recheck func(context.Context) bool
+		if sessionMgr != nil {
+			recheck = func(ctx context.Context) bool {
+				cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				collab, err := resolveCollabSession(cctx, sessionMgr, store, sessionID, claims)
+				if err != nil {
+					// 重查失败不当作撤销：瞬时 DB 故障不该把 owner/协作连接当越权踢掉；
+					// 下一次握手与业务请求仍是 fail-closed 校验。
+					slog.Warn("sse: collaboration recheck failed, keeping stream",
+						"session", sessionID, "error", err)
+					return true
+				}
+				return !collab.Found || (collab.Role != "" && collab.Caps().Read)
+			}
+		}
+		handleSSEWithGuard(w, r, hub, subID, sessionID, "", recheck)
 	}
 }
 

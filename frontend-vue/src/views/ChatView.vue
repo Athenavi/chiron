@@ -530,7 +530,9 @@ const {
   caps: collabCaps,
   loading: collabLoading,
   error: collabError,
+  presence: collabPresence,
   refresh: refreshCollab,
+  markRevoked: markCollabRevoked,
 } = useSessionCollaboration(() => activeSessionId.value)
 const canCollabSubmit = computed(() => !activeSessionId.value || collabCaps.value.submit)
 
@@ -1182,6 +1184,13 @@ function attachSessionStream(
         options.sinceEventId || sseLastIdBySession.get(sessionId) || '',
       autoReconnect: true,
       heartbeatTimeoutMs: SSE_SILENT_TIMEOUT_MS,
+      onNamedEvent: (event) => {
+        // 服务端排空发出的 `event: server_shutdown`（internal/api/events.go）：已由
+        // openEventStream 重置重连退避按首连速度重连；只提示正看此会话的用户这回是
+        // 服务重启而不是连接故障。
+        if (event !== 'server_shutdown') return
+        if (activeSessionId.value === sessionId) notify.info(t('common.server_restarting'))
+      },
       onLastEventId: (id) => sseLastIdBySession.set(sessionId, id),
     },
   )
@@ -3456,6 +3465,9 @@ const onSSEMessage = createSseDispatcher({
   onCollabChanged: (sid) => {
     if (sid === activeSessionId.value) void refreshCollab()
   },
+  onCollabRevoked: (sid) => {
+    if (sid === activeSessionId.value) markCollabRevoked()
+  },
   pushSubagentEvent,
   notify,
   offerSetupTour,
@@ -4193,6 +4205,7 @@ function continueGeneration() {
                 :config="collabConfig"
                 :error="collabError"
                 :loading="collabLoading"
+                :presence="collabPresence"
                 :session-id="activeSessionId"
                 :state="collabState"
                 @changed="refreshCollab"

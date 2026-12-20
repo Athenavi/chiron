@@ -16,6 +16,7 @@ from app.api.internal_git import router as internal_git_router
 from app.api.internal_knowledge import router as internal_knowledge_router
 from app.api.internal_market import router as internal_market_router
 from app.api.internal_mcp_oauth import router as internal_mcp_oauth_router
+from app.api.internal_retention import router as internal_retention_router
 from app.api.internal_session import router as internal_session_router
 from app.api.internal_subagent import router as internal_subagent_router
 from app.api.jobs import router as jobs_router
@@ -47,6 +48,8 @@ api_router.include_router(internal_git_router)
 api_router.include_router(internal_session_router)
 # 检查点维护：回滚差异预览（只读）与未跟踪 CAS 回收（P1-3，内部 token 鉴权）
 api_router.include_router(internal_checkpoints_router)
+# 保留期清理：知识库文档+blob、日志文件（OPS-2，内部 token 鉴权，见 app/api/internal_retention.py）
+api_router.include_router(internal_retention_router)
 # MCP OAuth 授权：begin / complete（浏览器回调）/ status / revoke（见 app/api/internal_mcp_oauth.py）
 api_router.include_router(internal_mcp_oauth_router)
 api_router.include_router(interactions_router)

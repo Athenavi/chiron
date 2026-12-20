@@ -32,7 +32,11 @@ func retentionTightenConfirmRequired(oldCfg, newCfg retentionConfig) bool {
 	return newCfg.UsageDays < oldCfg.UsageDays ||
 		newCfg.ShareDays < oldCfg.ShareDays ||
 		newCfg.CheckpointDays < oldCfg.CheckpointDays ||
-		newCfg.JobDays < oldCfg.JobDays
+		newCfg.JobDays < oldCfg.JobDays ||
+		newCfg.MediaDays < oldCfg.MediaDays ||
+		newCfg.KnowledgeDays < oldCfg.KnowledgeDays ||
+		newCfg.LogDays < oldCfg.LogDays ||
+		newCfg.AuditDays < oldCfg.AuditDays
 }
 
 // retentionChange 是一条"旧 → 新"的变化（供预览与错误信息复用）。
@@ -54,6 +58,14 @@ func retentionChanges(oldCfg, newCfg retentionConfig) []retentionChange {
 			Tightened: newCfg.CheckpointDays < oldCfg.CheckpointDays},
 		{Field: "job_days", Old: oldCfg.JobDays, New: newCfg.JobDays,
 			Tightened: newCfg.JobDays < oldCfg.JobDays},
+		{Field: "media_days", Old: oldCfg.MediaDays, New: newCfg.MediaDays,
+			Tightened: newCfg.MediaDays < oldCfg.MediaDays},
+		{Field: "knowledge_days", Old: oldCfg.KnowledgeDays, New: newCfg.KnowledgeDays,
+			Tightened: newCfg.KnowledgeDays < oldCfg.KnowledgeDays},
+		{Field: "log_days", Old: oldCfg.LogDays, New: newCfg.LogDays,
+			Tightened: newCfg.LogDays < oldCfg.LogDays},
+		{Field: "audit_days", Old: oldCfg.AuditDays, New: newCfg.AuditDays,
+			Tightened: newCfg.AuditDays < oldCfg.AuditDays},
 	}
 	out := make([]retentionChange, 0, len(changes))
 	for _, c := range changes {
@@ -80,6 +92,10 @@ func retentionConfigFromBody(body map[string]interface{}) (retentionConfig, erro
 		{"share_days", &out.ShareDays},
 		{"checkpoint_days", &out.CheckpointDays},
 		{"job_days", &out.JobDays},
+		{"media_days", &out.MediaDays},
+		{"knowledge_days", &out.KnowledgeDays},
+		{"log_days", &out.LogDays},
+		{"audit_days", &out.AuditDays},
 	} {
 		raw, ok := body[field.key]
 		if !ok {
@@ -102,7 +118,8 @@ func retentionConfigFromBody(body map[string]interface{}) (retentionConfig, erro
 func retentionImpact(ctx context.Context, cfg retentionConfig, nowTime func() int64) map[string]int64 {
 	out := map[string]int64{
 		"usage_events": -1, "conversation_shares": -1, "checkpoints": -1,
-		"background_jobs": -1,
+		"background_jobs": -1, "media_assets": -1, "knowledge_documents": -1,
+		"logs": -1, "audit_logs": -1,
 	}
 	if db.GlobalDBManager == nil {
 		return out
@@ -134,6 +151,12 @@ func retentionImpact(ctx context.Context, cfg retentionConfig, nowTime func() in
 	if jobErr == nil && jobRow != nil {
 		out["background_jobs"] = int64(intOf(jobRow["n"]))
 	}
+	// 媒体与审计表：与清理任务同口径（created_at 早于 cutoff）。
+	out["media_assets"] = countBefore("media_assets", cfg.MediaDays, "")
+	out["audit_logs"] = countBefore("audit_logs", cfg.AuditDays, "")
+	// 知识库文档的过期行数（blob 随行删除）；日志文件在引擎侧（log_dir），这里不猜。
+	out["knowledge_documents"] = countBefore("knowledge_documents", cfg.KnowledgeDays, "")
+	out["logs"] = -1
 	return out
 }
 
@@ -230,12 +253,20 @@ func auditRetentionChange(ctx context.Context, claims interface{ GetID() string 
 				"share_days":      oldCfg.ShareDays,
 				"checkpoint_days": oldCfg.CheckpointDays,
 				"job_days":        oldCfg.JobDays,
+				"media_days":      oldCfg.MediaDays,
+				"knowledge_days":  oldCfg.KnowledgeDays,
+				"log_days":        oldCfg.LogDays,
+				"audit_days":      oldCfg.AuditDays,
 			},
 			"new": map[string]int{
 				"usage_days":      newCfg.UsageDays,
 				"share_days":      newCfg.ShareDays,
 				"checkpoint_days": newCfg.CheckpointDays,
 				"job_days":        newCfg.JobDays,
+				"media_days":      newCfg.MediaDays,
+				"knowledge_days":  newCfg.KnowledgeDays,
+				"log_days":        newCfg.LogDays,
+				"audit_days":      newCfg.AuditDays,
 			},
 			"reason": reason,
 		})

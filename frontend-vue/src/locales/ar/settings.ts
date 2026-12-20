@@ -671,6 +671,8 @@ export default {
     collab_remove: 'إزالة',
     collab_leave: 'مغادرة التعاون',
     collab_readonly: 'أنت متعاون للقراءة فقط في هذه الجلسة ولا يمكنك إرسال الرسائل أو تعديل المشروع',
+    collab_presence_active: 'متصل',
+    collab_presence_idle: 'خامل',
     collab_empty: 'لا توجد حالة تعاون بعد',
     collab_author: 'المتعاون {id}',
     collab_global_off: 'عطّل المسؤول التعاون العام، لذلك لا يمكن تفعيله حالياً',

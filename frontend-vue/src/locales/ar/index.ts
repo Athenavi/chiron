@@ -327,6 +327,7 @@ export default {
     used_in_the_last_n_days: "استُخدم في آخر {n} يوم",
     this_is_a_text_to_speech_preview: "هذا معاينة لتحويل النص إلى كلام.",
     connection_lost: "انقطع الاتصال",
+      server_restarting: "الخادم يعيد التشغيل، سيتم إعادة الاتصال قريبًا",
     retire_name_retirement_is_terminal_and_cannot_return_to_published: "إحالة «{name}» للتقاعد؟ التقاعد حالة نهائية ولا يمكن العودة إلى published.",
     resend: "إعادة الإرسال",
     dingtalk: "DingTalk",

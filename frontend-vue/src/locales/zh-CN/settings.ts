@@ -668,6 +668,8 @@ export default {
     collab_remove: '移除',
     collab_leave: '退出协作',
     collab_readonly: '你在该会话中是只读协作者，无法发送消息或操作项目',
+    collab_presence_active: '在线',
+    collab_presence_idle: '空闲',
     collab_empty: '暂无协作状态',
     collab_author: '协作者 {id}',
     collab_global_off: '管理员已关闭全局协作开关，当前不能开启协作',

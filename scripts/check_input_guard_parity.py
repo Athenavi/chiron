@@ -175,7 +175,7 @@ def main() -> int:
         errors.append(
             f"注入模式数量不一致：Go={len(go_patterns)} Python={len(py_patterns)}"
         )
-    for index, (go_pat, py_pat) in enumerate(zip(go_patterns, py_patterns)):
+    for index, (go_pat, py_pat) in enumerate(zip(go_patterns, py_patterns, strict=False)):
         if go_pat != py_pat:
             errors.append(
                 f"注入模式第 {index} 条漂移：\n  Go    : {go_pat!r}\n  Python: {py_pat!r}"

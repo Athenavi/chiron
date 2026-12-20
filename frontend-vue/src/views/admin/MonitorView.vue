@@ -68,8 +68,12 @@ const retentionSaved = ref(false)
 const retentionForm = ref<RetentionConfig>({
   usage_days: 180,
   share_days: 90,
-  checkpoint_days: 30,
-  job_days: 30,
+  checkpoint_days: 90,
+  job_days: 90,
+  media_days: 180,
+  knowledge_days: 365,
+  log_days: 30,
+  audit_days: 180,
 })
 
 const historySeries = computed(() => seriesOf((history.value?.points ?? []).map(p => p.count)))
@@ -128,6 +132,14 @@ function retentionImpactEntries(): Array<{ key: string, label: string, value: nu
       case 'checkpoints': return t('admin.retention_impact_checkpoints')
       case 'background_jobs':
         return t('admin.retention_impact_jobs')
+      case 'media_assets':
+        return t('admin.retention_impact_media')
+      case 'knowledge_documents':
+        return t('admin.retention_impact_knowledge')
+      case 'logs':
+        return t('admin.retention_impact_logs')
+      case 'audit_logs':
+        return t('admin.retention_impact_audit')
       default: return key
     }
   }
@@ -442,6 +454,42 @@ function rangeLabel(r: MonitorWindow): string {
             {{ lastRun.checkpoint.error || t('admin.retention_retention_days', { days: lastRun.checkpoint.retention_days }) }}
           </div>
         </div>
+        <div
+            v-if="lastRun?.knowledge"
+            class="retention-stat"
+        >
+          <div class="retention-stat__label">
+            knowledge_documents
+          </div>
+          <div
+              class="retention-stat__value"
+              data-test="retention-deleted-knowledge_documents"
+          >
+            {{ fmtNum(lastRun.knowledge.deleted) }}
+          </div>
+          <div class="retention-stat__hint">
+            {{
+              lastRun.knowledge.error || t('admin.retention_retention_days', {days: lastRun.knowledge.retention_days})
+            }}
+          </div>
+        </div>
+        <div
+            v-if="lastRun?.logs"
+            class="retention-stat"
+        >
+          <div class="retention-stat__label">
+            logs
+          </div>
+          <div
+              class="retention-stat__value"
+              data-test="retention-deleted-logs"
+          >
+            {{ fmtNum(lastRun.logs.lines_removed + lastRun.logs.files_deleted) }}
+          </div>
+          <div class="retention-stat__hint">
+            {{ lastRun.logs.error || t('admin.retention_retention_days', {days: lastRun.logs.retention_days}) }}
+          </div>
+        </div>
       </div>
 
       <div class="retention-form">
@@ -482,6 +530,46 @@ function rangeLabel(r: MonitorWindow): string {
               :max="3650"
               :min="1"
               data-test="retention-job-days"
+              size="small"
+          />
+        </label>
+        <label class="retention-field">
+          <span>{{ t('admin.retention_media_days') }}</span>
+          <InputNumber
+              v-model:value="retentionForm.media_days"
+              :max="3650"
+              :min="1"
+              data-test="retention-media-days"
+              size="small"
+          />
+        </label>
+        <label class="retention-field">
+          <span>{{ t('admin.retention_knowledge_days') }}</span>
+          <InputNumber
+              v-model:value="retentionForm.knowledge_days"
+              :max="3650"
+              :min="1"
+              data-test="retention-knowledge-days"
+              size="small"
+          />
+        </label>
+        <label class="retention-field">
+          <span>{{ t('admin.retention_log_days') }}</span>
+          <InputNumber
+              v-model:value="retentionForm.log_days"
+              :max="3650"
+              :min="1"
+              data-test="retention-log-days"
+              size="small"
+          />
+        </label>
+        <label class="retention-field">
+          <span>{{ t('admin.retention_audit_days') }}</span>
+          <InputNumber
+              v-model:value="retentionForm.audit_days"
+              :max="3650"
+              :min="1"
+              data-test="retention-audit-days"
               size="small"
           />
         </label>

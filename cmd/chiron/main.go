@@ -291,8 +291,10 @@ func main() {
 
 	// ── Background Maintenance ──
 	api.StartBlacklistCleaner(lifecycleCtx)
-	// A7/C1 + P0-4: 保留策略清理（turns / usage_events / 分享 / 检查点 CAS；
-	// 每小时一轮，RETENTION_INTERVAL_HOURS 可调）。检查点回收委托引擎 GC。
+	// A7/C1 + P0-4 + OPS-2: 保留策略清理（turns / usage_events / 分享 / 后台作业 /
+	// 媒体行+对象 / 审计表 / 检查点 CAS / 知识库文档+blob / 日志；每小时一轮，
+	// RETENTION_INTERVAL_HOURS 可调）。检查点与知识库/日志回收委托引擎。
+	api.SetRetentionMediaStore(atomicStore)
 	api.StartRetentionCleaner(lifecycleCtx, pythonClient)
 	// P2: 运行时监控分钟级落库（metrics_rollup_minute；PG advisory lock 保证单写者）。
 	api.StartMonitorRollup(lifecycleCtx)

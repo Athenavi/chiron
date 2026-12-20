@@ -209,3 +209,49 @@ func TestRetentionErrorStopsAndReports(t *testing.T) {
 		t.Fatalf("失败的那一批不应计入批次数，实际 %d", stats.Batches)
 	}
 }
+
+func TestRetentionDefaultsForExtendedTargets(t *testing.T) {
+	cfg := defaultRetentionConfig()
+	if cfg.MediaDays != 180 || cfg.KnowledgeDays != 365 || cfg.LogDays != 30 || cfg.AuditDays != 180 {
+		t.Fatalf("媒体/知识库/日志/审计默认保留期必须是 180/365/30/180，实际 %#v", cfg)
+	}
+}
+
+func TestAuditLogsRetentionTableUsesTimeOnlyPredicate(t *testing.T) {
+	table := auditLogsRetentionTable()
+	if table.name != "audit_logs" {
+		t.Fatalf("table name = %q", table.name)
+	}
+	if !strings.Contains(table.countSQL, "created_at < ($1::timestamptz)") {
+		t.Fatalf("count 应按 created_at 截止: %s", table.countSQL)
+	}
+	if !strings.Contains(table.deleteSQL, "created_at < ($1::timestamptz)") ||
+		!strings.Contains(table.deleteSQL, "LIMIT $2") {
+		t.Fatalf("delete 应分批且按时间截止: %s", table.deleteSQL)
+	}
+	if strings.Contains(table.deleteSQL, "action") || strings.Contains(table.deleteSQL, "resource_type") {
+		t.Fatalf("清理谓词不能按业务字段过滤: %s", table.deleteSQL)
+	}
+}
+
+func TestMediaAssetObjectKeyPrefersFilePathThenLegacy(t *testing.T) {
+	if got := mediaAssetObjectKey("abcdef123456", "a.png", "media/1/abcdef123456/a.png", "u1"); got != "media/1/abcdef123456/a.png" {
+		t.Fatalf("应优先使用 file_path，实际 %q", got)
+	}
+	if got := mediaAssetObjectKey("abcdef123456", "a.png", "", "u1"); got != "media/u_u1/abcdef12_a.png" {
+		t.Fatalf("历史行应回落旧布局，实际 %q", got)
+	}
+	if got := mediaAssetObjectKey("abcdef123456", "a.png", "", ""); got != "media/anonymous/abcdef12_a.png" {
+		t.Fatalf("无归属历史行应回落 anonymous 布局，实际 %q", got)
+	}
+}
+
+func TestRunEngineRetentionNilPythonReportsError(t *testing.T) {
+	k, l := runEngineRetention(context.Background(), nil, 365, 30, true)
+	if k.Error == "" || l.Error == "" {
+		t.Fatalf("未配置引擎时两边都要报错: %+v %+v", k, l)
+	}
+	if k.RetentionDays != 365 || l.RetentionDays != 30 || !k.DryRun || !l.DryRun {
+		t.Fatalf("统计元信息应如实回显: %+v %+v", k, l)
+	}
+}
