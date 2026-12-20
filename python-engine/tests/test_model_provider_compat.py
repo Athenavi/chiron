@@ -236,6 +236,20 @@ class TestModelCompatibility:
     def test_plan_models_are_accepted(self, model):
         assert provider_supports_model("opencode-go", {}, model) is True
 
+    @pytest.mark.parametrize(
+        "model",
+        ["deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v5-flash"],
+    )
+    def test_versioned_deepseek_models_are_accepted_by_opencode_go(self, model):
+        assert provider_supports_model("opencode-go", {}, model) is True
+        assert provider_supports_model("opencode-go-anthropic", {}, model) is True
+
+    @pytest.mark.parametrize("model", ["deepseek-chat", "deepseek-reasoner"])
+    def test_deepseek_direct_models_are_rejected_by_opencode_go(self, model):
+        """`deepseek-chat` / `deepseek-reasoner` 是 DeepSeek 直连模型，OpenCode Go 会 400。"""
+        assert provider_supports_model("opencode-go", {}, model) is False
+        assert provider_supports_model("opencode-go-anthropic", {}, model) is False
+
     def test_direct_providers_are_unrestricted(self):
         assert provider_supports_model("anthropic", {}, CLAUDE) is True
         assert provider_supports_model("openai", {}, "gpt-5") is True
@@ -276,6 +290,38 @@ class TestRoutingDecision:
         # 只有订阅网关（没有直连 provider 抢路由）时，套餐内模型照常路由过去
         router = _router({"opencode-go": FakeProvider("opencode-go")})
         assert [p.name for p in router._find_candidates("glm-5")] == ["opencode-go"]
+
+    def test_deepseek_chat_never_routed_to_opencode_go(self):
+        """回归：`deepseek-chat` 不在 OpenCode Go 套餐里，不能路由过去换 400。"""
+        router = _router(
+            {"opencode-go": FakeProvider("opencode-go"),
+             "opencode-go-anthropic": FakeProvider("opencode-go-anthropic")}
+        )
+        assert router._find_candidates("deepseek-chat") == []
+
+    def test_deepseek_chat_routes_to_deepseek_when_configured(self):
+        router = _router(
+            {"deepseek": FakeProvider("deepseek"),
+             "opencode-go": FakeProvider("opencode-go")}
+        )
+        assert [p.name for p in router._find_candidates("deepseek-chat")] == ["deepseek"]
+
+    @pytest.mark.asyncio
+    async def test_deepseek_chat_without_direct_provider_fails_fast(self):
+        """只配了 OpenCode Go 时：fail-fast 且点名需要 provider=deepseek，不打上游。"""
+        go = FakeProvider("opencode-go-anthropic")
+        router = _router({"opencode-go-anthropic": go})
+        chunks = [
+            c
+            async for c in router.chat_stream(
+                [], "deepseek-chat", provider_hint="opencode-go-anthropic"
+            )
+        ]
+        last = chunks[-1]
+        assert last.finish_reason == "error"
+        assert "deepseek" in (last.message or "")
+        assert last.provider == "none"
+        assert go.calls == 0
 
     @pytest.mark.asyncio
     async def test_hint_to_incompatible_provider_is_ignored(self):
