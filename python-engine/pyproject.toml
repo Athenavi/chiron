@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chiron-python-engine"
-version = "1.261219.1"
+version = "1.261220.1"
 description = "Chiron Python AI Engine - LLM Gateway / Agent推理 / RAG / 记忆管理"
 requires-python = ">=3.11"
 license = {text = "MIT"}
