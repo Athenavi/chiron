@@ -69,7 +69,18 @@ async def _kill_proc(proc: asyncio.subprocess.Process, job: Any = None) -> None:
                 "taskkill", "/PID", str(proc.pid), "/T", "/F",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
+            try:
+                from app.isolation import COMMAND_LIMITS, attach_job
+
+                _killer_job = attach_job(killer, COMMAND_LIMITS, label="job_runner:taskkill")
+            except Exception:  # noqa: BLE001
+                _killer_job = None
             await asyncio.wait_for(killer.wait(), timeout=5)
+            if _killer_job is not None:
+                try:
+                    _killer_job.close()
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception:  # noqa: BLE001
             pass
     if proc.returncode is None:

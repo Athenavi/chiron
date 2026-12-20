@@ -507,7 +507,7 @@ class IpcExtensionProcess:
                 if isinstance(msg_id, bool) or not isinstance(msg_id, (int, str)):
                     await self._abort("malformed JSON-RPC response id")
                     return
-                fut = self._pending.get(msg_id)
+                fut = self._pending.get(msg_id) if isinstance(msg_id, int) else None
                 if fut is None or fut.done():
                     continue
                 if "error" in msg:

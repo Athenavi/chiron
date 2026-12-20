@@ -81,6 +81,7 @@ def test_payload_keys_match_the_gateway_struct():
         "input_tokens", "output_tokens", "cached_tokens", "model", "message",
         "budget", "context", "cache", "revision", "duration_ms", "verification",
         "run_id", "parent_run_id", "depth", "profile", "status", "truncated", "usage",
+        "effect_kind", "effect_ok", "effect_target",
     }
 
     keys = set(_event_payload(AgentEvent(type="text")))

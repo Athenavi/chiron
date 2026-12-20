@@ -652,6 +652,11 @@ _SHELL_BUILTINS: frozenset[str] = frozenset(
     }
 )
 
+#: Windows cmd 内建命令的 `/x` 开关：会被路径检查误判成盘根逃逸（`exit /b 7` 的
+#: `/b` 经 safe_join 变成 `\b`），而在 cmd 里它们是开关不是路径。只认这几个已知
+#: 开关 —— `cd /c` 这类实为盘根的 token 仍按路径拒绝。
+_WIN_BUILTIN_SWITCHES: frozenset[str] = frozenset({"/b", "/d", "/a", "/p"})
+
 #: 命令**文本**准入用的白名单（`check_command_text` 专用）= 可执行白名单 ∪ shell 内建。
 #: 保留它只为兼容既有引用；实际判定已收敛到 :func:`_exe_allowed`（多一层"受控开发命令"）。
 _TEXT_ALLOWED: frozenset[str] = frozenset(_ALLOWED_EXECUTABLES) | _SHELL_BUILTINS
@@ -941,7 +946,7 @@ def _parse_command(command: str) -> tuple[list[str], str | None]:
         return [], f"executable not allowed: {exe_name}"
     if resolved_token is not None:
         parts[0] = resolved_token
-    path_reason = _workspace_argv_path_reason(parts)
+    path_reason = _workspace_argv_path_reason(tuple(parts))
     if path_reason:
         return [], path_reason
     offline_reason = offline_dev_reason(exe_name, parts[1:])
@@ -1158,7 +1163,14 @@ def _command_text_reason(program: ShellProgram) -> str | None:
                 return secret_reason
         if not _exe_allowed(exe_name, builtins=True):
             return f"executable not allowed: {exe_name}"
-        path_reason = _workspace_argv_path_reason(cmd.argv)
+        path_argv = cmd.argv
+        if sys.platform == "win32" and exe_name in _SHELL_BUILTINS:
+            path_argv = (cmd.argv[0],) + tuple(
+                token
+                for token in cmd.argv[1:]
+                if token.lower() not in _WIN_BUILTIN_SWITCHES
+            )
+        path_reason = _workspace_argv_path_reason(path_argv)
         if path_reason:
             return path_reason
         offline_reason = offline_dev_reason(exe_name, list(cmd.argv[1:]))

@@ -43,6 +43,11 @@ AUDITED = {
     "tools/job_runner.py": ("tool_job（后台命令）：每个终态都写 exec_audit（含取消分支）", "record_execution"),
     "tools/git_tools.py": ("git 工具：写 exec_audit（含超时路径）", "record_execution"),
     "api/plugins.py": ("插件安装/测试：调用 record_plugin 写 plugin_audit.jsonl", "record_plugin"),
+    "plugins/ipc_extensions.py": (
+        "部署级进程外扩展运行时：宿主按部署清单拉起受信扩展进程（非模型输入），"
+        "扩展的 workspace.write 经 broker 记录 plugin audit（record_plugin）",
+        "record_plugin",
+    ),
     "mcp/client.py": (
         "运行时拉起 MCP 插件进程：写 plugin audit（spawn 成功与失败各一条）",
         "record_plugin",
