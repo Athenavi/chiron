@@ -105,7 +105,7 @@ func (h *IMHandler) FeishuRegisterStart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if body.Config.ToolsMode == "" {
-		body.Config.ToolsMode = "ask"
+		body.Config.ToolsMode = ModeYOLO
 	}
 
 	key, err := id.UUID()

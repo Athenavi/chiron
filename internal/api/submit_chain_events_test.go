@@ -88,3 +88,77 @@ drain:
 		t.Fatalf("turn_done 必须是**链级**唯一一次，实际 %d 次；段级发布会让前端在第一段就关流", turnDone)
 	}
 }
+
+// TestBeforeTurnDoneHookRunsBeforeTurnDone 固定住路由层依赖的时序契约：
+// routes_agent.go 把会话运行锁的释放挂在 handleSubmit 的 beforeTurnDone 上；
+// 它必须在链级 turn_done 广播之前完成，否则客户端（尤其是 IM 机器人）收到
+// turn_done 立刻提交下一条消息，会撞上尚未释放的会话锁（400 session_busy，
+// 表现为"发送失败：this session already has a turn in progress"）。
+func TestBeforeTurnDoneHookRunsBeforeTurnDone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, `data: {"type":"todo_updated","content":"[{\"content\":\"x\",\"status\":\"completed\"}]"}`+"\n\n")
+		_, _ = fmt.Fprint(w, `data: {"type":"text","content":"ok"}`+"\n\n")
+		_, _ = fmt.Fprint(w, `data: {"type":"done"}`+"\n\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	hub := broadcast.NewHub(nil) // localOnly：不连 Redis
+	sub := hub.Subscribe("hook-observer")
+	t.Cleanup(func() { hub.Unsubscribe("hook-observer"); hub.Close() })
+	h := NewSubmitHandler(
+		engine.NewPythonClient(srv.URL),
+		session.NewManager(nil, nil),
+		hub,
+		nil,
+	)
+
+	hookEntered := make(chan struct{})
+	releaseHook := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		h.handleSubmit(context.Background(), "u1", "hook-session", "hi",
+			map[string]interface{}{}, nil, nil, func() {
+				close(hookEntered)
+				<-releaseHook
+			})
+	}()
+
+	select {
+	case <-hookEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("beforeTurnDone hook was not called")
+	}
+	// 钩子阻塞期间可以有普通事件，但 turn_done 不得已发布。
+	wait := time.After(200 * time.Millisecond)
+checking:
+	for {
+		select {
+		case ev := <-sub:
+			if ev.Type == "turn_done" {
+				t.Fatal("turn_done published before beforeTurnDone finished")
+			}
+		case <-wait:
+			break checking
+		}
+	}
+	close(releaseHook)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-sub:
+			if ev.Type == "turn_done" {
+				select {
+				case <-finished:
+				case <-time.After(5 * time.Second):
+					t.Fatal("handleSubmit did not return after publishing turn_done")
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("turn_done was not published after beforeTurnDone returned")
+		}
+	}
+}

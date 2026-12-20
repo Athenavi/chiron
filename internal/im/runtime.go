@@ -583,16 +583,26 @@ func (r *Runtime) runTurn(ctx context.Context, st *connState, state *chatState, 
 
 	render := newRenderer(r, st, state, msg)
 	llm, wbCtx := profile.RequestPayload(st.conn.PlatformLabel(), msg.MessageID)
-	if err := st.api.Submit(runCtx, sessionID, text, llm, wbCtx, attachments); err != nil {
+	retried, err := r.submitTurn(runCtx, st, sessionID, text, llm, wbCtx, attachments)
+	if err != nil {
 		_ = r.sendText(ctx, st, msg, "发送失败："+err.Error())
 		return
 	}
+	// 重试过说明上一轮刚刚收尾：Hub 对同会话保序，它迟到的链级 turn_done 一定
+	// 排在本轮事件之前，读到就丢弃，别误当成本轮的终态。
+	ignoreStaleTurnDone := retried
 	for {
 		select {
 		case <-runCtx.Done():
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 				_ = st.api.Interrupt(context.Background(), sessionID)
 				_ = r.sendText(ctx, st, msg, "本轮已超过机器人配置的超时时间，已请求停止。")
+				render.flush(ctx)
+				// 继续等旧轮真正收尾（turn_done）再放行下一条：否则下一条提交会
+				// 撞上尚未释放的会话运行锁（session_busy），而且旧轮迟到的
+				// turn_done 会被下一轮的订阅误当成自己的终态。
+				r.waitTurnDone(ctx, ch, sessionID, render)
+				return
 			}
 			render.flush(ctx)
 			return
@@ -604,8 +614,91 @@ func (r *Runtime) runTurn(ctx context.Context, st *connState, state *chatState, 
 			if ev.SessionID != "" && ev.SessionID != sessionID {
 				continue
 			}
+			if ignoreStaleTurnDone {
+				// 重试前（订阅早已建立）上一轮可能还有尾部事件没读完：
+				// 全部丢弃，直到它的链级 turn_done 为止（Hub 对同会话保序）。
+				if ev.Type == "turn_done" {
+					ignoreStaleTurnDone = false
+				}
+				continue
+			}
 			done := render.handle(ctx, ev)
 			if done {
+				return
+			}
+		}
+	}
+}
+
+const (
+	// submitBusyRetryWindow 是收到 session_busy 后等待上一轮收尾的总时长。
+	// 正常情况下服务端在释放会话运行锁之后才广播 turn_done；这里兜住超时中断后
+	// 立刻来新消息、跨实例交接等短暂重叠窗口。
+	submitBusyRetryWindow = 10 * time.Second
+	// submitBusyRetryFirst / submitBusyRetryMax 是退避的起点与上限。
+	submitBusyRetryFirst = 150 * time.Millisecond
+	submitBusyRetryMax   = time.Second
+	// oldTurnDoneGrace 是超时中断后等待服务端回传 turn_done 的宽限时间。
+	oldTurnDoneGrace = 15 * time.Second
+	// codeSessionBusy 与 internal/api 的 CodeSessionBusy 对齐（这里不直接 import
+	// internal/api：api 包依赖 im 包，反向 import 会成环）。
+	codeSessionBusy = "session_busy"
+)
+
+// submitTurn 提交本轮；若服务端以 session_busy 拒绝（上一轮仍在收尾），在
+// submitBusyRetryWindow 内指数退避重试。retried 表示发生过重试 —— 调用方据此
+// 丢弃旧轮迟到的 turn_done。
+func (r *Runtime) submitTurn(ctx context.Context, st *connState, sessionID, text string, llm, wbCtx map[string]any, attachments []map[string]any) (retried bool, err error) {
+	deadline := time.Now().Add(submitBusyRetryWindow)
+	backoff := submitBusyRetryFirst
+	for {
+		err = st.api.Submit(ctx, sessionID, text, llm, wbCtx, attachments)
+		if err == nil {
+			return retried, nil
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != codeSessionBusy {
+			return retried, err
+		}
+		retried = true
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return retried, err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return retried, err
+		case <-timer.C:
+		}
+		if backoff < submitBusyRetryMax {
+			backoff *= 2
+			if backoff > submitBusyRetryMax {
+				backoff = submitBusyRetryMax
+			}
+		}
+	}
+}
+
+// waitTurnDone 在发出 Interrupt 后继续消费事件，直到旧轮的链级 turn_done 到达、
+// 事件流关闭、连接取消或宽限期满。
+func (r *Runtime) waitTurnDone(ctx context.Context, ch <-chan broadcast.Event, sessionID string, render *renderer) {
+	timer := time.NewTimer(oldTurnDoneGrace)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if ev.SessionID != "" && ev.SessionID != sessionID {
+				continue
+			}
+			if render.handle(ctx, ev) {
 				return
 			}
 		}

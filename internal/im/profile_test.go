@@ -41,6 +41,16 @@ func TestProfileRequestPayloadCarriesChatSettingsAndLocks(t *testing.T) {
 	}
 }
 
+func TestProfileRequestPayloadDefaultsToolsModeToYolo(t *testing.T) {
+	// 产品默认全自动（与 internal/api/mode.go 的 DefaultToolsMode 一致）：
+	// tools_mode 空白时请求 payload 不能被当成「每次询问」。
+	p := &Profile{AgentID: "a1", Name: "Bot", Mode: "normal"}
+	llm, _ := p.RequestPayload("qq", "")
+	if llm["tools_mode"] != "yolo" {
+		t.Fatalf("tools_mode default = %v, want yolo", llm["tools_mode"])
+	}
+}
+
 func TestProfileRequestPayloadOmitsUnrestrictedCapabilities(t *testing.T) {
 	p := &Profile{AgentID: "a1", Name: "Bot", Mode: "normal", ToolsMode: "ask",
 		Tools: json.RawMessage(`[{"name":"read_file"}]`), Skills: []string{"x"}, Plugins: []string{"y"}}

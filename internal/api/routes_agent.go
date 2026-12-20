@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Athenavi/chiron/internal/auth"
@@ -260,22 +261,36 @@ func registerAgentRoutes(
 		runDone := InFlight().Track()
 		go func() {
 			defer runDone()
-			defer releaseUser()
-			if releaseRun != nil {
-				defer releaseRun()
+			// cleanup 必须在广播链级 turn_done **之前**完成（handleSubmit 的
+			// beforeTurnDone 会在发布 turn_done 前调用它）：客户端收到 turn_done
+			// 会立刻提交下一条消息，若此时会话运行锁还没释放，下一条就会被
+			// 400 session_busy 拒绝（IM 机器人表现为"发送失败：..."）。
+			// 用 sync.Once 保证只执行一次；外层 defer 兜住 panic / 提前返回。
+			// 顺序要求：先从 sessionCancels 摘掉本轮条目，再释放运行锁——
+			// 反过来的话，下一轮可能在旧 run 摘除前就抢到锁并登记自己的
+			// cancel 条目，随后被旧 run 的 Delete 误删。
+			var cleanupOnce sync.Once
+			cleanup := func() {
+				cleanupOnce.Do(func() {
+					sessionCancels.Delete(body.SessionID)
+					cancel()
+					if stopHeartbeat != nil {
+						stopHeartbeat()
+					}
+					if releaseRun != nil {
+						releaseRun()
+					}
+					releaseSem()
+					releaseUser()
+				})
 			}
-			if stopHeartbeat != nil {
-				defer stopHeartbeat()
-			}
-			defer releaseSem()
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Error("submit handler panic", "panic", r)
 				}
+				cleanup()
 			}()
-			defer cancel()
-			defer sessionCancels.Delete(body.SessionID)
-			submitHandler.HandleSubmit(ctx, userID, body.SessionID, body.Content, body.LLMConfig, body.Context, body.Attachments)
+			submitHandler.handleSubmit(ctx, userID, body.SessionID, body.Content, body.LLMConfig, body.Context, body.Attachments, cleanup)
 		}()
 	}
 	// 限流：submit 会触发一次完整 agent run（昂贵链路），此前只有 authMW —— 缺少按用户/

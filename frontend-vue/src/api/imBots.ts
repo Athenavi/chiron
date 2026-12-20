@@ -240,7 +240,7 @@ function normalizeProfile(raw: Record<string, unknown>): IMBotProfile {
     language: String(raw.language ?? 'auto'),
     reasoning_language: String(raw.reasoning_language ?? 'auto'),
     effort: String(raw.effort ?? ''),
-    tools_mode: String(raw.tools_mode ?? 'ask'),
+      tools_mode: String(raw.tools_mode ?? 'yolo'),
     persona_id: String(raw.persona_id ?? ''),
     max_turns: Number(raw.max_turns ?? 40) || 40,
     timeout_seconds: Number(raw.timeout_seconds ?? 120) || 120,

@@ -383,16 +383,30 @@ const goalTTL = 24 * time.Hour
 // 推进规则见 internal/agentgoal/goal.go 的 Advance（纯函数）：
 // 完成即终止；未完成则续跑到回合上限后判 **blocked（不是 completed）**；硬失败直接 blocked。
 func (h *SubmitHandler) HandleSubmit(ctx context.Context, userID, sessionID, content string, llmConfig, workbenchCtx map[string]interface{}, attachments []map[string]interface{}) {
+	h.handleSubmit(ctx, userID, sessionID, content, llmConfig, workbenchCtx, attachments, nil)
+}
+
+// handleSubmit 与 HandleSubmit 相同，额外接受 beforeTurnDone：它在广播链级
+// `turn_done` **之前**执行。routes_agent.go 用它把会话运行锁的释放提前到
+// `turn_done` 之前 —— 否则客户端（尤其是 IM 机器人）收到 `turn_done` 后
+// 立刻提交下一条消息，会撞上尚未释放的会话锁，被误报成 `session_busy`
+// 发送失败（`retryable=true` 的瞬时状态）。
+func (h *SubmitHandler) handleSubmit(ctx context.Context, userID, sessionID, content string, llmConfig, workbenchCtx map[string]interface{}, attachments []map[string]interface{}, beforeTurnDone func()) {
 	// 链级收尾信号：`turn_done` 表示**整条续跑链**结束（Goal FSM 所有轮次都跑完，
 	// 或引擎不可达 / 用户停止）。它必须在这里 defer 发一次，而不是在 `submitOnce`
 	// 里每段发一次 —— 后者会让前端在第一段结束时就把 SSE 关掉，续跑段的
 	// text/tool_call 全部送进无人订阅的流里：表现就是"长任务跑到一半就停"，
 	// 而刷新后结果又都在（因为都已落库）。`done` 是**段**级终态，链级收尾只看这条。
-	defer h.eventHub.Publish(broadcast.Event{
-		Type:      "turn_done",
-		SessionID: sessionID,
-		Data:      map[string]string{"session_id": sessionID},
-	})
+	defer func() {
+		if beforeTurnDone != nil {
+			beforeTurnDone()
+		}
+		h.eventHub.Publish(broadcast.Event{
+			Type:      "turn_done",
+			SessionID: sessionID,
+			Data:      map[string]string{"session_id": sessionID},
+		})
+	}()
 
 	goal := h.loadGoal(ctx, sessionID)
 	if goal == nil || goal.Terminal() {

@@ -72,13 +72,14 @@ func (s *Store) EnsureProfile(ctx context.Context, conn Connection) (*Profile, e
 	if err != nil {
 		return nil, err
 	}
+	// tools_mode 缺省按产品默认全自动（与 internal/api/mode.go 的 DefaultToolsMode 一致）。
 	llm := map[string]any{
 		"mode":               "normal",
 		"output_style":       "default",
 		"language":           "auto",
 		"reasoning_language": "auto",
 		"effort":             "",
-		"tools_mode":         firstNonEmpty(conn.Config.ToolsMode, "ask"),
+		"tools_mode":         firstNonEmpty(conn.Config.ToolsMode, "yolo"),
 		"temperature":        0.6,
 		"kb_ids":             []string{},
 		"capabilities": map[string]any{
@@ -162,7 +163,8 @@ func (s *Store) loadProfileByID(ctx context.Context, agentID string, tenantID in
 	p.Language = firstNonEmpty(mapString(cfg, "language"), "auto")
 	p.ReasoningLanguage = firstNonEmpty(mapString(cfg, "reasoning_language"), "auto")
 	p.Effort = mapString(cfg, "effort")
-	p.ToolsMode = firstNonEmpty(mapString(cfg, "tools_mode"), "ask")
+	// 缺省按产品默认全自动（与 internal/api/mode.go 的 DefaultToolsMode 一致）。
+	p.ToolsMode = firstNonEmpty(mapString(cfg, "tools_mode"), "yolo")
 	p.PersonaID = mapString(cfg, "persona_id")
 	if ids := mapStrings(cfg, "kb_ids"); len(ids) > 0 {
 		p.KBIDs = ids

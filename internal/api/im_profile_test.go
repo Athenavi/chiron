@@ -22,7 +22,7 @@ func TestNormalizeProfileFillsDefaults(t *testing.T) {
 	if p.Name != "fallback" || p.Mode != "normal" || p.OutputStyle != "default" {
 		t.Fatalf("normalized = %+v", p)
 	}
-	if p.Language != "auto" || p.ReasoningLanguage != "auto" || p.ToolsMode != "ask" {
+	if p.Language != "auto" || p.ReasoningLanguage != "auto" || p.ToolsMode != ModeYOLO {
 		t.Fatalf("normalized = %+v", p)
 	}
 	if p.MaxTurns != 40 || p.TimeoutSeconds != 900 || string(p.Tools) != "[]" {
