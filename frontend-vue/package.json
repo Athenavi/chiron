@@ -90,7 +90,7 @@
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "eslint": "^9.18.0",
-    "eslint-plugin-vue": "^9.32.0",
+    "eslint-plugin-vue": "^10.13.0",
     "jsdom": "^30.0.1",
     "rollup-plugin-visualizer": "^7.3.0",
     "typescript": "~6.0.2",
