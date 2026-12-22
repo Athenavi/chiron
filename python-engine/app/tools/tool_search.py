@@ -117,12 +117,27 @@ async def tool_search(query: str = "", limit: int = 8) -> dict[str, Any]:
             留空则列出**全部**可用工具，便于模型了解还有什么。
         limit: 最多激活多少个（默认 8，上限 20）。
     """
-    from app.tools.context import activate_tools, get_activated_tools
+    from app.tools.context import (
+        PLATFORM_TOOL_NAMES,
+        activate_tools,
+        get_activated_tools,
+        get_tool_ceiling,
+    )
 
     limit = max(1, min(int(limit or 8), 20))
     terms = _expand_terms((query or "").strip())
 
     visible = registry.to_openai_tools()  # 已按当前用户过滤
+    ceiling = get_tool_ceiling()
+    if ceiling is not None:
+        # K4：组合工具面是硬上限 —— 只在上限（+ 平台固定工具）内发现/激活，
+        # 不向模型暴露组合之外的工具。
+        searchable = ceiling | (PLATFORM_TOOL_NAMES - {TOOL_SEARCH_NAME})
+        visible = [
+            t
+            for t in visible
+            if (((t.get("function") or {}).get("name")) or "") in searchable
+        ]
     already = set(get_activated_tools())
 
     scored: list[tuple[int, str, str]] = []

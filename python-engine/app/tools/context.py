@@ -118,6 +118,25 @@ def get_gateway() -> Any:
     return get_tool_context("gateway", None)
 
 
+#: 平台固定附加到工具面的交互/发现工具：不依赖组合白名单，也不受组合上限裁掉。
+PLATFORM_TOOL_NAMES: frozenset[str] = frozenset({"tool_search", "ask_user"})
+
+
+def get_tool_ceiling() -> frozenset[str] | None:
+    """当前组合的工具面硬上限；没有组合生效时返回 ``None``。
+
+    ``None`` 与空集语义不同：``None`` = 不设上限（历史路径，行为不变）；
+    空集 = 组合一个工具都不允许（只剩平台固定工具）。由 ``AgentRuntime.run``
+    在组合准入通过后写入，``tool_search`` 与 ``_get_core_tools`` 读取。
+    """
+    raw = (_current_context.get() or {}).get("composition_tool_ceiling")
+    if raw is None:
+        return None
+    if isinstance(raw, (set, frozenset, list, tuple)):
+        return frozenset(str(name) for name in raw if name)
+    return None
+
+
 def get_activated_tools() -> set[str]:
     """本会话**按需激活**的工具名集合（Token Economy 的实现点）。
 

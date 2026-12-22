@@ -11,9 +11,9 @@
    runtime 产出终态 ``error`` 事件，而不是静默降级到更宽的旧模式。
 
 工具面以组合解析结果为准（``include_tools = composition.tools``，``extra_tools`` 清空）。
-运行时 ``_get_core_tools`` 仍会附加按需激活/交互工具（``tool_search``/``ask_user``），
-这是 S1 的已知等价行为（内置 standard/code 与旧 mode 输出一致）；把「组合作为硬上限」
-收紧到激活集合属于后续步级快照工作。
+``_get_core_tools`` 在该基础上固定附加平台交互工具（``tool_search`` / ``ask_user``），并把
+组合工具面作为硬上限写入工具上下文（``composition_tool_ceiling``）：``tool_search`` 只在上限
+内发现，按需激活集合在过滤时再与上限取交集（内置 standard/code 仍与旧 mode 等价）。
 """
 
 from __future__ import annotations

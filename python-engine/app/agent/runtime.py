@@ -2870,6 +2870,13 @@ class AgentRuntime:
                 subagent_depth=task.subagent_depth,
                 experts=experts,
                 activated_tools=acts,
+                # K4：组合工具面是硬上限。非组合路径写 None（清掉上一轮残留），
+                # 组合路径写入解析出的工具名集合，供 tool_search 与 _get_core_tools 收口。
+                composition_tool_ceiling=(
+                    frozenset(admission.composition.tools)
+                    if admission.composition is not None
+                    else None
+                ),
                 # H4：会话显式下发的嵌套授权（workbench_context.run_code_grants）。
                 # 没有该字段时保持 None（= 不放行任何 delete/external 嵌套调用）。
                 run_code_grants=(
@@ -5092,7 +5099,11 @@ class AgentRuntime:
 
         if mode_cfg is None:
             mode_cfg = get_mode_config(None)
-        from app.tools.context import get_activated_tools
+        from app.tools.context import (
+            PLATFORM_TOOL_NAMES,
+            get_activated_tools,
+            get_tool_ceiling,
+        )
 
         all_tools = local_tool_registry.to_openai_tools()
         allowed = mode_cfg.include_tools | mode_cfg.extra_tools
@@ -5105,7 +5116,16 @@ class AgentRuntime:
         # 表现是"agent 从不主动要用户做选择"。
         # 这与 `todo_write`、`media_create` 是同一个坑：注册 ≠ 可见。
         # 它零常驻成本（只在模型主动调用时才消耗一次往返），没有理由按模式裁剪。
-        allowed = allowed | get_activated_tools() | {"tool_search", "ask_user"}
+        ceiling = get_tool_ceiling()
+        if ceiling is None:
+            allowed = allowed | get_activated_tools() | PLATFORM_TOOL_NAMES
+        else:
+            # K4：组合解析出的工具面是硬上限。按需激活只在上限内生效；平台交互工具
+            # （tool_search / ask_user）固定附加，不算越界（内置组合与旧 mode 等价）。
+            activated = get_activated_tools() & ceiling
+            allowed = (allowed | activated | PLATFORM_TOOL_NAMES) & (
+                    ceiling | PLATFORM_TOOL_NAMES
+            )
 
         # 批 B 片 6：后端能力协商 —— 后端不支持执行时，执行类工具**不该出现在工具面里**。
         # 否则模型会反复调用一个必然失败的工具（每次一次往返 + 一条失败结果进上下文）。
