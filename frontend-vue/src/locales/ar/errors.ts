@@ -18,6 +18,8 @@ export default {
   // الطلب
   invalid_request: 'تم رفض الطلب. يرجى المراجعة والمحاولة مرة أخرى.',
   session_busy: 'لا يزال الرد السابق قيد التنفيذ. انتظر انتهاءه أو أصلح الجلسة ثم أعد المحاولة.',
+    composition_locked: 'الجلسة قيد التشغيل. بدّل التكوين بعد انتهاء الدور الحالي.',
+    composition_invalid: 'التكوين المحدد غير صالح. تحقق من إعداداته ثم أعد المحاولة.',
   session_busy_repair: 'إصلاح الجلسة',
   session_busy_auto_recover: 'يُستعاد تلقائيًا خلال ~{n} دقيقة',
   session_busy_auto_recover_in: 'يُستعاد تلقائيًا بعد {time}',

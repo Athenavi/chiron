@@ -1,0 +1,152 @@
+"""组合（Composition）运行准入 —— 把会话选择的组合映射为运行时 ``ModeConfig``（S1）。
+
+为什么不让 runtime 直接读库：``AgentRuntime.run`` 只认 ``AgentTask``（工作台上下文由
+入口组装），DB / 租户分层的读取留在入口与端点；这里只做纯函数式的三步准入：
+
+1. 开关关闭（``composition_switch_enabled=False``）或会话未选组合 → 原样返回旧
+   ``ModeConfig``（零行为变化，旧会话继续走 ``llm_config.mode`` 兼容路径）；
+2. 用服务端分层声明重新解析 ``composition_id``，并重算 fingerprint / revision / kernel，
+   与调用方带来的会话快照逐项比对（约束 K2：不信任快照里的展示字段）；
+3. 任何诊断（未知 id、冲突、内核不可用、快照不一致）→ 拒绝本轮（fail-closed），由
+   runtime 产出终态 ``error`` 事件，而不是静默降级到更宽的旧模式。
+
+工具面以组合解析结果为准（``include_tools = composition.tools``，``extra_tools`` 清空）。
+运行时 ``_get_core_tools`` 仍会附加按需激活/交互工具（``tool_search``/``ask_user``），
+这是 S1 的已知等价行为（内置 standard/code 与旧 mode 输出一致）；把「组合作为硬上限」
+收紧到激活集合属于后续步级快照工作。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from app.agent.modes import AgentMode, ModeConfig, get_mode_config
+from app.composition.resolver import DEFAULT_AVAILABLE_KERNELS, Diagnostic, resolve_composition
+from app.composition.schema import CompositionSpec, ResolvedComposition
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+#: 工作台上下文中携带会话组合快照的键（网关解析后注入；客户端同名伪造字段由网关删除）。
+WORKBENCH_KEY = "composition"
+
+
+@dataclass(frozen=True)
+class Admission:
+    """准入结果。``mode_cfg`` 为 None 表示拒绝本轮（诊断非空）。"""
+
+    mode_cfg: ModeConfig | None
+    composition: ResolvedComposition | None = None
+    diagnostics: tuple[Diagnostic, ...] = ()
+    fingerprint: str = ""
+
+    @property
+    def ok(self) -> bool:
+        """True 表示本轮可继续执行（含开关关闭/未选组合的直通）。"""
+        return self.mode_cfg is not None and not self.diagnostics
+
+
+def _reject(diagnostics: tuple[Diagnostic, ...]) -> Admission:
+    return Admission(mode_cfg=None, composition=None, diagnostics=diagnostics)
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def apply_to_mode_cfg(mode_cfg: ModeConfig, composition: ResolvedComposition) -> ModeConfig:
+    """把已解析组合投影成管线上既有的 ``ModeConfig``（persona / 上下文 / 工具 / 压缩）。
+
+    ``mode`` 枚举只用于事件、日志与旧字段兼容：只有内置 ``code`` 组合映射到
+    ``AgentMode.CODE``，其余（含未来的自定义组合）映射到 ``NORMAL``；真正生效的是
+    组合的工具面、persona 与开关。``compaction`` 策略沿用原 ``mode_cfg``（组合 schema
+    尚未表达该字段）。
+    """
+    return replace(
+        mode_cfg,
+        mode=AgentMode.CODE if composition.id == "code" else AgentMode.NORMAL,
+        persona=composition.persona,
+        include_context=composition.include_context,
+        include_tools=frozenset(composition.tools),
+        extra_tools=frozenset(),
+        enable_compaction=composition.enable_compaction,
+    )
+
+
+def admit_selection(
+        mode_cfg: ModeConfig,
+        selection: Any,
+        *,
+        deployment: Sequence[CompositionSpec] = (),
+        tenant: Sequence[CompositionSpec] = (),
+        user: Sequence[CompositionSpec] = (),
+        available_kernels: frozenset[str] = DEFAULT_AVAILABLE_KERNELS,
+) -> Admission:
+    """按分层声明解析 ``selection["id"]`` 并重算摘要；任何不一致都拒绝本轮。"""
+    if not isinstance(selection, Mapping):
+        return _reject((Diagnostic("unknown_composition", "会话组合快照不是对象", ref="composition"),))
+    raw_id = selection.get("id")
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        return _reject((Diagnostic("unknown_composition", "会话组合快照缺少 id", ref="composition"),))
+    cid = raw_id.strip()
+    resolution = resolve_composition(
+        cid,
+        deployment=deployment,
+        tenant=tenant,
+        user=user,
+        available_kernels=available_kernels,
+    )
+    comp = resolution.composition
+    if comp is None or not resolution.ok:
+        diags = resolution.diagnostics or (
+            Diagnostic("unknown_composition", "组合无法解析", ref=cid),
+        )
+        return _reject(tuple(diags))
+    problems: list[Diagnostic] = []
+    revision = _int_or_none(selection.get("composition_revision"))
+    if revision is not None and revision != comp.revision:
+        problems.append(
+            Diagnostic("conflict", "快照 revision 与服务端解析不一致", ref="composition_revision")
+        )
+    kernel = selection.get("kernel")
+    if isinstance(kernel, str) and kernel and kernel != comp.kernel:
+        problems.append(Diagnostic("conflict", "快照 kernel 与服务端解析不一致", ref="kernel"))
+    expected_fp = selection.get("fingerprint")
+    if isinstance(expected_fp, str) and expected_fp and expected_fp != comp.fingerprint:
+        problems.append(
+            Diagnostic("conflict", "快照 fingerprint 与服务端重算结果不一致", ref="fingerprint")
+        )
+    if problems:
+        return _reject(tuple(problems))
+    return Admission(
+        mode_cfg=apply_to_mode_cfg(mode_cfg, comp),
+        composition=comp,
+        fingerprint=comp.fingerprint,
+    )
+
+
+def admit_task_mode_cfg(task: Any, mode_cfg: ModeConfig | None = None) -> Admission:
+    """``AgentRuntime.run`` 的入口：读工作台上下文里的会话组合快照并准入。
+
+    返回 ``mode_cfg=None`` 时调用方必须产出终态拒绝事件并结束本轮（fail-closed）。
+    """
+    if mode_cfg is None:
+        mode_cfg = get_mode_config((getattr(task, "llm_config", None) or {}).get("mode"))
+    if not settings.composition_switch_enabled:
+        return Admission(mode_cfg=mode_cfg)
+    wb = getattr(task, "workbench_context", None)
+    if not isinstance(wb, Mapping):
+        return Admission(mode_cfg=mode_cfg)
+    selection = wb.get(WORKBENCH_KEY)
+    if selection is None:
+        # 旧会话没有组合选择：继续走 mode 兼容路径（K8 / K15）。
+        return Admission(mode_cfg=mode_cfg)
+    return admit_selection(mode_cfg, selection)

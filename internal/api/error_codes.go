@@ -34,6 +34,13 @@ const (
 	// 客户端渲染成"请求内容不被接受，请检查后重试"—— 把用户引向完全错误的方向
 	// （该改的是"等一下或修好卡住的会话"，不是改请求内容）。
 	CodeSessionBusy = "session_busy"
+	// CodeCompositionLocked 表示会话有一轮正在执行，暂时不能切换组合（409）。
+	// 与 session_busy 同类（可重试的时序冲突），但下一步动作不同：等本轮结束
+	// 再切，而不是重新提交这一轮。
+	CodeCompositionLocked = "composition_locked"
+	// CodeCompositionInvalid 表示提交的组合声明无法解析（未知引用/越界/策略放宽等，422）。
+	// 细节在同响应的 diagnostics 里；属于用户可修正的声明问题，不是服务故障。
+	CodeCompositionInvalid = "composition_invalid"
 	// CodeExportTooManyRows 表示导出范围内记录数超过单次上限。
 	//
 	// 单独成码而不是复用 invalid_request：这是一个**用户可自行解决**的情况

@@ -6,6 +6,7 @@ from app.api.agents import router as agents_router
 from app.api.audio import router as audio_router
 from app.api.capabilities import router as capabilities_router
 from app.api.checkpoints import router as checkpoints_router
+from app.api.compositions import router as compositions_router
 from app.api.context import router as context_router
 from app.api.deps import router as deps_router
 from app.api.desktop_infer import router as desktop_infer_router
@@ -62,6 +63,8 @@ api_router.include_router(knowledge_router)
 api_router.include_router(knowledge_public_router)
 api_router.include_router(plugins_router)
 api_router.include_router(chat_router)
+# 组合（Composition）目录与会话选择（预览，S1；开关默认关，见 app/api/compositions.py）
+api_router.include_router(compositions_router)
 api_router.include_router(capabilities_router)
 api_router.include_router(context_router)
 api_router.include_router(desktop_infer_router)

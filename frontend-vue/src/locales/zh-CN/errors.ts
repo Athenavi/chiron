@@ -23,6 +23,8 @@ export default {
   // 请求
   invalid_request: '请求内容不被接受，请检查后重试',
   session_busy: '上一条回复仍在进行中。可以等它结束，或修复会话后重试',
+    composition_locked: '当前会话正在运行，请在本轮结束后再切换组合',
+    composition_invalid: '所选组合不可用，请检查配置后重试',
   session_busy_repair: '修复会话',
   session_busy_auto_recover: '约 {n} 分钟后自动恢复',
   session_busy_auto_recover_in: '约 {time} 后自动恢复',

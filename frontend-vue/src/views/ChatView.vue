@@ -16,6 +16,7 @@ import {
 import type { LlmModel, SSEHandle } from '../api'
 import { requestTurnStop, type TurnRef, type TurnStopState } from '../composables/useTurnStop'
 import { getSessionMetrics, getSessionRuntime, putSessionRuntime, type SessionRuntime } from '../api/sessionRuntime'
+import {listCompositions, putSessionComposition, type CompositionEntry} from '../api/compositions'
 import { getProjectVcs, initProjectVcs } from '../api/projectVcs'
 import { listPersonas, type Persona } from '../api/personas'
 import FloatingPanel from '../components/common/FloatingPanel.vue'
@@ -1743,17 +1744,53 @@ const MODE_PRESETS = computed<Record<string, { temperature: number; note?: strin
 }))
 
 /**
+ * 组合目录（S1 预览）。开关关闭时 `/v1/compositions` 返回 404 → 空数组 → 回落下面的静态选项，
+ * 行为与现状逐字节一致。目录到达后，可选项以服务端解析结果为准（`ok === true`）。
+ */
+const compositionCatalog = ref<CompositionEntry[]>([])
+listCompositions().then(list => {
+  compositionCatalog.value = list
+}).catch(() => {
+  compositionCatalog.value = []
+})
+const compositionSwitchEnabled = computed(() => compositionCatalog.value.length > 0)
+
+/** 旧 `mode` 值 ↔ 组合 id（内置 standard ↔ normal；code ↔ code）。 */
+function compositionIdForMode(m: string): string {
+  return m === 'code' ? 'code' : 'standard'
+}
+
+function modeForCompositionId(id: string): string {
+  return id === 'code' ? 'code' : 'normal'
+}
+
+/**
  * 模式下拉项。`desc` 随选项带出去，由 ChatInput 常驻显示为"本次生效"——
  * 只给一个值、不给差异说明，正是"切了看不出区别"的一半原因。
  *
  * 定义在 MODE_PRESETS 之后：desc 的唯一来源是那张表，不另写一份（会漂移）。
+ * 组合开关开启时以服务端目录为准（内置项仍用本地化标签/说明，避免语言切换后文案不随 locale）。
  */
-const modeOptions = computed(() =>
-  [
+const modeOptions = computed(() => {
+  const builtin = [
     { label: t('common.normal'), value: 'normal' },
     { label: t('common.code_mode'), value: 'code' },
-  ].map(o => ({ ...o, desc: MODE_PRESETS.value[o.value]?.desc || '' })),
-)
+  ]
+  const catalog = compositionCatalog.value.filter(e => e.ok)
+  if (!catalog.length) {
+    return builtin.map(o => ({...o, desc: MODE_PRESETS.value[o.value]?.desc || ''}))
+  }
+  return catalog.map(entry => {
+    const value = modeForCompositionId(entry.id)
+    const known = MODE_PRESETS.value[value]
+    const label = value === 'normal' ? t('common.normal') : value === 'code' ? t('common.code_mode') : (entry.name || entry.id)
+    return {
+      label,
+      value,
+      desc: known?.desc || entry.description || '',
+    }
+  }).filter((o, i, arr) => arr.findIndex(x => x.value === o.value) === i)
+})
 
 /** 构建 llm_config：mode + 对应预设 temperature/max_tokens + 模型路由 model（base 已显式携带的字段优先保留） */
 /**
@@ -1958,10 +1995,11 @@ function onModelChange(m: string) {
  * 模式是请求级参数，随下一条消息经 llm_config.mode 下发，"仅影响后续消息"因此是天然
  * 语义；刷新页面则回落默认 normal（不缓存）。
  */
-function onModeChange(raw: string) {
+async function onModeChange(raw: string) {
   // 兼容旧值：minimal 已移除，任何残留的 UI/缓存都不该把会话切到一个不存在的模式。
   const m = raw === 'minimal' ? 'normal' : raw
   if (m === mode.value) return
+  const prev = mode.value
   mode.value = m
   persistChatSettings()
   const opt = modeOptions.value.find(o => o.value === m)
@@ -1971,6 +2009,18 @@ function onModeChange(raw: string) {
       ? t('chat.switched_to_mode_mode_desc_affects_subsequent_messages_only', { mode: opt?.label || m, desc: preset.desc })
       : t('chat.switched_to_mode_mode_affects_subsequent_messages_only', { mode: opt?.label || m }),
   )
+  // S1：组合开关开启时把选择落到会话（仅空闲会话可切换；忙碌时服务端 409 `composition_locked`）。
+  // 还没有会话（首条消息尚未创建）时只改请求级默认，首轮走旧 mode 兼容路径（内置组合等价）。
+  const sid = unifiedMode.value ? unifiedSessionId.value : activeSessionId.value
+  if (!compositionSwitchEnabled.value || !sid) return
+  try {
+    await putSessionComposition(sid, compositionIdForMode(m))
+  } catch (e) {
+    // 切换失败则回滚本地选择，避免「界面显示已切换、服务端仍是旧组合」。
+    mode.value = prev
+    persistChatSettings()
+    notify.error(describeApiError(e))
+  }
 }
 
 /** 归一化后的 metadata（可能为 JSON 字符串或对象） */

@@ -43,6 +43,8 @@ from app.observability.tool_spans import finish_tool_span, start_tool_span
 from app.tools.arg_validation import format_errors, prepare_params
 from app.tools.context import get_session_id, get_tenant_id_int
 from app.tools.file_queue import serialized
+from app.tools.groups import GROUPS as TOOL_GROUPS
+from app.tools.groups import group_for
 from app.tools.sandbox_slot import (
     SANDBOX_TOOL_NAMES,
     acquire_sandbox_slot,
@@ -145,6 +147,18 @@ class ToolDef:
     #: 只读声明：``credential=isolated`` 下的工具闸门只放行**明确声明只读**的外部工具
     #: （MCP 服务器 / 插件）。默认 False ⇒ 没声明就当作持有凭据、可能写外部状态。
     read_only: bool = False
+    #: 工具分组（见 ``app/tools/groups.py``）。**仅可见性/组织元数据**（约束 K5）：
+    #: 不参与 ``tool_policy``、审批、并发或隔离判定。内置工具按静态分组表自动推导，
+    #: 动态工具（MCP/插件）可为空串或由注册方显式给出。
+    group: str = ""
+
+
+def _resolve_group(name: str, explicit: str, previous: str) -> str:
+    """确定注册时的分组：显式声明 > 既有分组 > 静态分组表；显式未知组直接拒绝。"""
+    group = explicit or previous or group_for(name)
+    if group and group not in TOOL_GROUPS:
+        raise ValueError(f"未知工具组 {group!r}（工具 {name!r}）")
+    return group
 
 
 class ToolRegistry:
@@ -162,6 +176,7 @@ class ToolRegistry:
         concurrency_safe: bool = False,
         destructive: bool = False,
         read_only: bool = False,
+            group: str = "",
     ) -> None:
         """注册工具。owner 非空时该工具仅对 owner（user_id）可见/可调用；
         同名重复注册幂等覆盖；已存在且带 owner 时合并归属用户集合
@@ -175,8 +190,12 @@ class ToolRegistry:
 
         ``read_only`` 是给 ``credential=isolated`` 的工具闸门用的：只有明确声明只读的
         外部工具（MCP 只读服务器 / 内置检索插件）在凭证隔离下继续可用，其余一律挡。
+
+        ``group`` 是工具分组的组织元数据（见 ``app/tools/groups.py``）；显式传入未知组
+        即拒绝。省略时内置工具按静态分组表推导，动态工具保持空串/既有值。
         """
         existing = self._tools.get(name)
+        resolved_group = _resolve_group(name, group, existing.group if existing is not None else "")
         if existing is not None:
             owners: set[str] = set(existing.owners)
             if owner:
@@ -189,6 +208,7 @@ class ToolRegistry:
             existing.concurrency_safe = concurrency_safe
             existing.destructive = destructive
             existing.read_only = read_only
+            existing.group = resolved_group
             return
         owners = set()
         if owner:
@@ -203,6 +223,7 @@ class ToolRegistry:
             concurrency_safe=concurrency_safe,
             destructive=destructive,
             read_only=read_only,
+            group=resolved_group,
         )
 
     def is_parallel_safe(self, name: str) -> bool:

@@ -18,6 +18,8 @@ export default {
   // Request
   invalid_request: 'The request was rejected. Please review and try again.',
   session_busy: 'The previous turn is still in progress. Wait for it to finish, or repair the session and retry.',
+    composition_locked: 'The session is running. Switch composition after the current turn finishes.',
+    composition_invalid: 'The selected composition is not valid. Check its configuration and try again.',
   session_busy_repair: 'Repair session',
   session_busy_auto_recover: 'auto-recovers in ~{n} min',
   session_busy_auto_recover_in: 'auto-recovers in {time}',

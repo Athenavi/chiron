@@ -149,6 +149,16 @@ func buildTurnWorkbenchContext(
 	} else {
 		delete(wb, "shadow_root")
 	}
+
+	// 会话已选组合的服务端快照（S1）：客户端自报的 `composition` 一律不采信。
+	// 快照只含 id / composition_revision / kernel；引擎侧重新解析并核对（K2）。
+	// 读不到或未选择时删除该键，使引擎走历史 mode 兼容路径。
+	delete(wb, "composition")
+	if claims != nil && sessionID != "" {
+		if snap := sessionCompositionSnapshot(ctx, tenantID, claims.UserID, sessionID); snap != nil {
+			wb["composition"] = snap
+		}
+	}
 	return wb, info, nil
 }
 

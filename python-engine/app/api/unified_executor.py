@@ -527,6 +527,7 @@ class UnifiedChatHandler:
                         session_id=session_id,
                         user_id=owner_user_id,
                         llm_config=llm_config,
+                        workbench_context=context,
                     )
                 finally:
                     reset_llm_session_id(session_token)
@@ -757,17 +758,56 @@ class UnifiedChatHandler:
             session_id: str = "",
             user_id: str = "",
             llm_config: dict[str, Any] | None = None,
+            workbench_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """通过 Agent 工作台执行
 
         agent_config (来自 context.agent) 可覆盖 SubAgent 的
         name / system_prompt / model / max_turns,缺省时保持现有默认值。
         """
+        from types import SimpleNamespace
+
         from app.agent.guards import resolve_tools_mode
         from app.agent.multi_agent import SubAgent
         from app.agent.runtime import AgentRuntime
         from app.agent.subagent_execution import make_guarded_subagent_executor
+        from app.composition.admission import admit_task_mode_cfg
         from app.main import get_gateway
+
+        # 组合准入（S1）：与 /v1/agent/submit 共用同一套服务端裁决（admission.py）。
+        # 开关关闭或未选组合时原样放行；选中但解析失败时 fail-closed，绝不降级到旧 mode。
+        admission = admit_task_mode_cfg(
+            SimpleNamespace(
+                llm_config=llm_config or {},
+                workbench_context=workbench_context or {},
+            )
+        )
+        if admission.mode_cfg is None:
+            logger.warning(
+                "Composition admission rejected (unified chat, session=%s): %s",
+                session_id,
+                "; ".join(f"{d.code}:{d.ref}" for d in admission.diagnostics),
+            )
+            return {
+                "status": "error",
+                "output": {
+                    "error": "composition_rejected",
+                    "diagnostics": [
+                        {"code": d.code, "message": d.message, "ref": d.ref}
+                        for d in admission.diagnostics
+                    ],
+                },
+            }
+        mode_cfg = admission.mode_cfg
+        composition = admission.composition
+        if composition is not None:
+            logger.info(
+                "Unified chat composition: id=%s revision=%s kernel=%s fingerprint=%s",
+                composition.id,
+                composition.revision,
+                composition.kernel,
+                composition.fingerprint[:12],
+            )
 
         try:
             gateway = await get_gateway()
@@ -790,7 +830,11 @@ class UnifiedChatHandler:
 4. 知识库检索和信息查询
 
 如果用户需要执行具体操作(如运行 Python 代码),请使用相应的工具。"""
-        system_prompt = str(agent_config.get("system_prompt") or default_prompt)
+        system_prompt = str(
+            agent_config.get("system_prompt")
+            or (mode_cfg.persona if composition is not None and mode_cfg.persona else "")
+            or default_prompt
+        )
 
         # model 覆盖 (缺省保持现有默认 gpt-4o-mini)
         model = str(agent_config.get("model") or "gpt-4o-mini")
@@ -805,7 +849,37 @@ class UnifiedChatHandler:
 
         # Agent 自带的工具集：与 main.py 的 submit 路径同一语义 —— 非空就只放这些工具
         agent_tools = agent_config.get("tools")
-        tools = [t for t in agent_tools if isinstance(t, dict)] if isinstance(agent_tools, list) else None
+        tools = (
+            [t for t in agent_tools if isinstance(t, dict)]
+            if isinstance(agent_tools, list)
+            else None
+        )
+        if composition is not None:
+            # 组合工具面是上限（K3/K4）：Agent 自带工具只能收窄；未带工具时按组合
+            # 给出与 SSE 链路同口径的工具面（交互入口与执行能力协商）。
+            from app.agent.runtime import EXECUTION_TOOL_NAMES
+            from app.backends.context import get_backend
+            from app.tools.registry import registry as local_tool_registry
+
+            allowed_tools = (
+                    set(mode_cfg.include_tools)
+                    | set(mode_cfg.extra_tools)
+                    | {"tool_search", "ask_user"}
+            )
+            if not get_backend().supports_execution():
+                allowed_tools -= EXECUTION_TOOL_NAMES
+            if tools is None:
+                tools = [
+                    {
+                        "name": fn.get("name", ""),
+                        "description": fn.get("description", ""),
+                        "parameters": fn.get("parameters", {}),
+                    }
+                    for item in local_tool_registry.to_openai_tools()
+                    if (fn := item.get("function") or {}).get("name") in allowed_tools
+                ]
+            else:
+                tools = [t for t in tools if str(t.get("name") or "") in allowed_tools]
 
         # 子 Agent 的工具执行走主 Agent 同一条 guard 链（ToolGuard / 授权 / 审批 /
         # 副作用账本），不能直连注册表。会话身份显式带入；缺席时执行器从工具上下文兜底。

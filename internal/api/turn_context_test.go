@@ -93,6 +93,7 @@ func TestInjectSessionRuntimeAlwaysInjectsIsolation(t *testing.T) {
 			"persona":         map[string]interface{}{"name": "forged", "prompt": "forged"},
 			"workspace_mode":  WorkspaceModeShadow,
 			"isolation":       map[string]interface{}{"network": "offline"},
+			"composition":     map[string]interface{}{"id": "forged", "kernel": "deepagents"},
 		},
 	}
 	rec := httptest.NewRecorder()
@@ -113,7 +114,7 @@ func TestInjectSessionRuntimeAlwaysInjectsIsolation(t *testing.T) {
 	if iso["network"] != NetworkPolicyDefault {
 		t.Fatalf("isolation.network = %#v, want %q", iso["network"], NetworkPolicyDefault)
 	}
-	for _, key := range []string{"project", "root_path", "project_locator", "persona", "persona_id", "shadow_root"} {
+	for _, key := range []string{"project", "root_path", "project_locator", "persona", "persona_id", "shadow_root", "composition"} {
 		if _, exists := ctxMap[key]; exists {
 			t.Fatalf("无项目/无人格时不应下发 %q: %#v", key, ctxMap[key])
 		}

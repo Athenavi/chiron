@@ -226,6 +226,14 @@ class Settings(BaseSettings):
     #: 必须落在该目录内，越界一律拒绝。
     deploy_extensions_dir: str = ""
 
+    # ── 组合（Composition，「万物皆插件」预览）──
+    #: 机制总开关。**默认关** —— 关闭时行为与现状逐字节一致（与 hooks / 部署级扩展同一约定）。
+    #: S0 只落声明层与解析器（纯函数，不接线）；S1 起开启后会话可从 /v1/compositions
+    #: 选择并切换组合，关闭时仍走历史 mode 路径。
+    composition_switch_enabled: bool = False
+    #: 影子解析：只计算组合解析结果与诊断并记录，不改变请求实际使用的 mode/工具面。
+    composition_shadow: bool = False
+
     # ── run 恢复（C1 批 3）──
     #: 僵尸 run 巡检（reconciler）。默认**开**：它只修正"旧主已死"的 run 状态
     #: （`running` → `checkpointed`；快照超冷窗口 → `abandoned`），**不触发续跑**、

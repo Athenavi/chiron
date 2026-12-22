@@ -2799,7 +2799,29 @@ class AgentRuntime:
                 return
 
             # ── 0. 解析运行模式（persona/工具集/上下文/压缩策略） ──
-            mode_cfg: ModeConfig = get_mode_config((task.llm_config or {}).get("mode"))
+            # 组合（Composition）准入：开关开启且会话选了组合时，以服务端解析结果为准
+            # （重算 fingerprint/revision/kernel）；拒绝即终态 error，不降级到更宽的旧模式。
+            from app.composition.admission import admit_task_mode_cfg
+
+            admission = admit_task_mode_cfg(task)
+            if admission.mode_cfg is None:
+                logger.warning(
+                    "Composition admission rejected (task=%s): %s",
+                    task.id,
+                    [(d.code, d.ref) for d in admission.diagnostics],
+                )
+                yield self._blocked_terminal("composition_rejected", trace_id)
+                return
+            mode_cfg: ModeConfig = admission.mode_cfg
+            if admission.composition is not None:
+                logger.info(
+                    "Composition admitted (task=%s id=%s revision=%d kernel=%s fp=%s)",
+                    task.id,
+                    admission.composition.id,
+                    admission.composition.revision,
+                    admission.composition.kernel,
+                    admission.fingerprint[:12],
+                )
             if mode_cfg.persona:
                 # 模式声明了完整 persona（当前是 code）：覆盖外部传入的 system_prompt。
                 # normal 的 persona 为 None，继续沿用调用方/默认提示词。
