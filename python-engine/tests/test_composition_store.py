@@ -176,7 +176,11 @@ class TestBuildCatalog:
                 ),
             )
         }
-        entry = next(e for e in build_catalog(layers) if e["id"] == "da")
+        entry = next(
+            e
+            for e in build_catalog(layers, available_kernels=frozenset({"native"}))
+            if e["id"] == "da"
+        )
         assert entry["ok"] is False
         assert [d["code"] for d in entry["diagnostics"]] == ["capability_unsupported"]
 
@@ -340,12 +344,35 @@ class TestCompositionApi:
 
     def test_catalog_lists_builtins(self, client: TestClient, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(comp_api, "get_pool", lambda: _FakePool())
+        monkeypatch.setattr(
+            comp_api.kernels, "available_kernels", lambda: frozenset({"native"})
+        )
         r = client.get("/v1/compositions", params=_owner_params(), headers=_headers())
         assert r.status_code == 200
         body = r.json()
         assert [c["id"] for c in body["compositions"]] == ["standard", "code"]
         assert body["available_kernels"] == ["native"]
         assert all(c["ok"] for c in body["compositions"])
+
+    def test_catalog_reflects_kernel_registry(
+            self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        pool = _FakePool(
+            comp_rows=[_row("da", spec={"kernel": "deepagents", "tool_groups": ["web"]})]
+        )
+        monkeypatch.setattr(comp_api, "get_pool", lambda: pool)
+        monkeypatch.setattr(
+            comp_api.kernels,
+            "available_kernels",
+            lambda: frozenset({"native", "deepagents"}),
+        )
+        r = client.get("/v1/compositions", params=_owner_params(), headers=_headers())
+        assert r.status_code == 200
+        body = r.json()
+        assert body["available_kernels"] == ["deepagents", "native"]
+        da = next(c for c in body["compositions"] if c["id"] == "da")
+        assert da["ok"] is True
+        assert da["kernel"] == "deepagents"
 
     def test_put_requires_owner(self, client: TestClient, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(comp_api, "get_pool", lambda: _FakePool())
@@ -402,6 +429,9 @@ class TestCompositionApi:
             update_row={"id": "s1"},
         )
         monkeypatch.setattr(comp_api, "get_pool", lambda: pool)
+        monkeypatch.setattr(
+            comp_api.kernels, "available_kernels", lambda: frozenset({"native"})
+        )
         r = client.put(
             "/v1/sessions/s1/composition",
             params=_owner_params(),
@@ -410,6 +440,29 @@ class TestCompositionApi:
         )
         assert r.status_code == 422
         assert r.json()["detail"]["diagnostics"][0]["code"] == "capability_unsupported"
+
+    def test_put_deepagents_composition_when_registry_available(
+            self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        pool = _FakePool(
+            comp_rows=[_row("da", spec={"kernel": "deepagents", "tool_groups": ["web"]})],
+            session_row=dict(_EMPTY_SESSION),
+            update_row={"id": "s1"},
+        )
+        monkeypatch.setattr(comp_api, "get_pool", lambda: pool)
+        monkeypatch.setattr(
+            comp_api.kernels,
+            "available_kernels",
+            lambda: frozenset({"native", "deepagents"}),
+        )
+        r = client.put(
+            "/v1/sessions/s1/composition",
+            params=_owner_params(),
+            headers=_headers(),
+            json={"composition_id": "da"},
+        )
+        assert r.status_code == 200
+        assert r.json()["kernel"] == "deepagents"
 
     def test_put_foreign_session_returns_404(
             self, client: TestClient, monkeypatch: pytest.MonkeyPatch

@@ -19,8 +19,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.internal_auth import verify_gateway_key
-from app.composition import store
-from app.composition.resolver import DEFAULT_AVAILABLE_KERNELS, Diagnostic, Resolution, resolve_composition
+from app.composition import kernels, store
+from app.composition.resolver import Diagnostic, Resolution, resolve_composition
 from app.composition.schema import ResolvedComposition
 from app.config import settings
 from app.db import get_pool
@@ -110,10 +110,14 @@ async def list_compositions(request: Request) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 — 读库失败不静默降级为「只有内置」
         logger.warning("composition catalog load failed: %s", exc)
         raise HTTPException(status_code=503, detail="composition catalog unavailable") from exc
-    entries = store.build_catalog(layers, known_tools=_known_tools())
+    entries = store.build_catalog(
+        layers,
+        known_tools=_known_tools(),
+        available_kernels=kernels.available_kernels(),
+    )
     return {
         "compositions": entries,
-        "available_kernels": sorted(DEFAULT_AVAILABLE_KERNELS),
+        "available_kernels": sorted(kernels.available_kernels()),
     }
 
 
@@ -146,7 +150,7 @@ async def set_session_composition(
         deployment=layers[store.SCOPE_DEPLOYMENT],
         tenant=layers[store.SCOPE_TENANT],
         user=layers[store.SCOPE_USER],
-        available_kernels=DEFAULT_AVAILABLE_KERNELS,
+        available_kernels=kernels.available_kernels(),
         known_tools=_known_tools(),
     )
     comp: ResolvedComposition | None = resolution.composition

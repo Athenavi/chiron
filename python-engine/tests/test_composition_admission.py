@@ -138,7 +138,12 @@ class TestRejections:
 
     def test_unavailable_kernel_is_rejected(self):
         spec = parse_composition({"id": "da", "kernel": "deepagents", "tool_groups": ["web"]})
-        res = admit_selection(get_mode_config("normal"), {"id": "da"}, deployment=(spec,))
+        res = admit_selection(
+            get_mode_config("normal"),
+            {"id": "da"},
+            deployment=(spec,),
+            available_kernels=frozenset({"native"}),
+        )
         assert res.mode_cfg is None
         assert [d.code for d in res.diagnostics] == ["capability_unsupported"]
 

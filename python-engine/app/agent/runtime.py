@@ -2909,6 +2909,30 @@ class AgentRuntime:
                 span_id=run_span_id,
             )
 
+            # ── 内核分派（S2）：native 内核继续本方法内的原生循环（等价于
+            # NativeKernel 包装）；其它内核必须已在 app.kernel.native 注册实现，
+            # 否则 fail-closed，不静默降级到 native。
+            kernel_id = (
+                admission.composition.kernel
+                if admission.composition is not None
+                else "native"
+            )
+            if kernel_id != "native":
+                from app.kernel.native import KernelUnavailableError, run_kernel
+
+                try:
+                    async for event in run_kernel(kernel_id, self, task, mode_cfg=mode_cfg):
+                        yield event
+                except KernelUnavailableError:
+                    logger.warning(
+                        "Composition kernel rejected at runtime (task=%s kernel=%s): "
+                        "no adapter registered",
+                        task.id,
+                        kernel_id,
+                    )
+                    yield self._blocked_terminal("composition_rejected", trace_id)
+                return
+
             # ── 0.55 斜杠命令拦截（在进入 LLM 循环前）────────────────────────
             # 命令注册表（app/commands/）此前**没有接入任何执行路径**：13 条命令（含 /undo）
             # 实现齐全却无人调用。这里识别"整条消息就是一个命令"：命中就执行、把结果作为一条

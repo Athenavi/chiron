@@ -26,8 +26,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from app.composition import kernels
 from app.composition.builtin import BUILTIN_IDS
-from app.composition.resolver import DEFAULT_AVAILABLE_KERNELS, resolve_composition
+from app.composition.resolver import resolve_composition
 from app.composition.schema import (
     MAX_REVISION,
     CompositionError,
@@ -150,9 +151,11 @@ def build_catalog(
         layers: Mapping[str, Sequence[CompositionSpec]],
         *,
         known_tools: frozenset[str] | None = None,
-        available_kernels: frozenset[str] = DEFAULT_AVAILABLE_KERNELS,
+        available_kernels: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """把分层声明解析成目录条目（内置在前，存储声明按 id 插入）。"""
+    if available_kernels is None:
+        available_kernels = kernels.available_kernels()
     deployment = tuple(layers.get(SCOPE_DEPLOYMENT, ()))
     tenant = tuple(layers.get(SCOPE_TENANT, ()))
     user = tuple(layers.get(SCOPE_USER, ()))

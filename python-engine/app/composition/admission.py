@@ -26,7 +26,8 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from app.agent.modes import AgentMode, ModeConfig, get_mode_config
-from app.composition.resolver import DEFAULT_AVAILABLE_KERNELS, Diagnostic, resolve_composition
+from app.composition import kernels
+from app.composition.resolver import Diagnostic, resolve_composition
 from app.composition.schema import CompositionSpec, ResolvedComposition
 from app.config import settings
 
@@ -90,9 +91,11 @@ def admit_selection(
         deployment: Sequence[CompositionSpec] = (),
         tenant: Sequence[CompositionSpec] = (),
         user: Sequence[CompositionSpec] = (),
-        available_kernels: frozenset[str] = DEFAULT_AVAILABLE_KERNELS,
+        available_kernels: frozenset[str] | None = None,
 ) -> Admission:
     """按分层声明解析 ``selection["id"]`` 并重算摘要；任何不一致都拒绝本轮。"""
+    if available_kernels is None:
+        available_kernels = kernels.available_kernels()
     if not isinstance(selection, Mapping):
         return _reject((Diagnostic("unknown_composition", "会话组合快照不是对象", ref="composition"),))
     raw_id = selection.get("id")
