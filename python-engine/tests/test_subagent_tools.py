@@ -20,13 +20,19 @@ async def _echo_tool(text: str = "") -> dict:
     }
 
 
-# 注册测试工具（进程级唯一）
-registry.register(
-    name="subagent_echo",
-    description="test echo tool",
-    parameters={"type": "object", "properties": {}},
-    handler=_echo_tool,
-)
+@pytest.fixture(scope="module", autouse=True)
+def _echo_tool_registered():
+    """仅在本模块测试期间注册 ``subagent_echo``，避免污染共享 registry。"""
+    registry.register(
+        name="subagent_echo",
+        description="test echo tool",
+        parameters={"type": "object", "properties": {}},
+        handler=_echo_tool,
+    )
+    try:
+        yield
+    finally:
+        registry.unregister("subagent_echo")
 
 
 class _ToolGateway:

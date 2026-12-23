@@ -213,7 +213,7 @@ def test_probe_model_prefers_catalog_then_builtin_table():
     router = _router({"moonshot": StubProvider("moonshot"), "custom": StubProvider("custom")}, catalog)
     assert router._probe_model("moonshot") == "moonshot-v1-8k"
     # 目录未给探活模型时回落到内建表
-    assert router._probe_model("deepseek") == "deepseek-chat"
+    assert router._probe_model("deepseek") == "deepseek-v4.1-flash"
     # 两处都没有 → 不探活（返回空）
     assert router._probe_model("custom") == ""
 
