@@ -87,6 +87,8 @@ def _diagnostics(diagnostics: tuple[Diagnostic, ...]) -> list[dict[str, str]]:
     return [{"code": d.code, "message": d.message, "ref": d.ref} for d in diagnostics]
 
 
+# 422 detail 固定为 {code, diagnostics}：code 是前端 errors.ts 的本地化键，
+# 诊断只给机器可读细节，不附 message；网关透传时以 code 兜底 error 文本。
 def _invalid_composition(resolution: Resolution) -> HTTPException:
     return HTTPException(
         status_code=422,

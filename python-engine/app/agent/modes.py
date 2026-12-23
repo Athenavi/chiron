@@ -33,142 +33,23 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
 
+from app.tools.groups import (
+    CODE_TOOL_NAMES,
+)
+from app.tools.groups import (
+    STANDARD_TOOL_NAMES as CORE_TOOL_NAMES,
+)
+
 logger = logging.getLogger(__name__)
 
-# ── 核心工具列表（Token Economy：只暴露这些给 LLM，其余按需激活） ──
-#
-# `media_create` 的加入理由：它是 agent 产出**用户能打开/下载的文件**的唯一正道
-# （媒体库 = 对象存储 + media_assets，与用户直传同一条落库路径）。此前它不在核心集里，
-# 模型默认看不见它，于是遇到"帮我建个 word/CSV/报告文件"就去用 `execute_python` /
-# `write_file` 写宿主路径 —— 前者被沙箱拒绝，后者写出的文件用户根本拿不到。
-# "工具注册了但默认不可见"在这里的代价是**模型必然走错路**，不是偶发。
-CORE_TOOL_NAMES = frozenset(
-    {
-        "recall",  # 检索记忆（用户偏好/事实）
-        "remember",  # 保存新事实
-        "skill_list",  # 列出可用技能
-        "skill_run",  # 执行技能
-        # 联网：搜索与抓取是"获取外部信息"的唯一正道。
-        #
-        # 这里曾把它俩拿掉，注解说 "web_fetch 从未注册，等于白列" —— **那句话是错的**：
-        # `app/tools/web.py` 用 `registry.register` 注册了同名工具，`app/tools/__init__.py`
-        # 也 import 了该模块。移除的直接后果是模型完全看不见联网能力，用户即便把网络
-        # 策略调成 default 也无法上网（工具不在声明表里，模型不会调用一个不存在的工具）。
-        # 教训与 `todo_write` / `media_create` 同源：**注册 ≠ 可见**，判断"有没有"要看
-        # registry，不是看注释。
-        "web_search",  # 联网搜索（返回标题/摘要/来源）
-        "web_fetch",  # 抓取指定 URL 的正文（HTML → markdown）
-        # 本地文件检索。它和上面两个不是替代关系：一个查磁盘，一个查网络。
-        "search_files",  # 按文件名/内容在项目里检索
-        "shell_exec",  # 执行命令
-        "execute_python",  # 执行 Python
-        "git_status",  # 查看项目状态
-        "read_file",  # 读取文件
-        # 文件骨架：先 outline 再按行 read，比整文件读取省往返。它也是 tree-sitter
-        # 后端（app/tools/treesitter.py）的唯一消费方 —— 此前它只出现在
-        # `nested_scope.RUN_CODE_CAPABILITIES` 里，顶层模型看不见 ⇒ 注册了却从未被
-        # 调用（"注册 ≠ 可见"的同一类坑）。
-        "outline_file",
-        "ls",  # 列目录（非递归）
-        "write_file",  # 写入/保存文件
-        "replace_in_files",  # 跨文件查找替换（多处/多文件的同一处改动）
-        "delete_file",  # 删除文件（delete 级：需人工确认 + 二次校验）
-        "grep_files",  # 搜索文件
-        "media_create",  # 产出可下载的资产（媒体库；含二进制——见 app/tools/media.py）
-        "subagent",  # 子 agent 委派（多 agent 协作核心）
-        # 委派闭环：subagent 默认 run_in_background=true，只立即返回 run_id。
-        # 没有读取/列表工具，模型无法取回结果，也就不愿派发 —— 此前它们注册却不在
-        # 任何模式可见清单里（同 "注册 ≠ 可见"）。
-        "list_subagent_runs",
-        "read_subagent_result",
-        "run_in_background",  # 长命令后台执行（构建/测试/服务），立即拿 job_id
-        "job_output",  # 轮询后台作业状态/结果
-        "job_kill",  # 终止后台作业（delete 级，需人工确认）
-        "job_list",  # 恢复本会话的后台作业清单（job_id 丢失时）
-        "use_capability",  # P7：外部能力（MCP / 插件）的单一代理入口
-        # 浏览器（Playwright 后端）。旧实现藏在 use_capability 后面，模型要先
-        # “发现再代理”才能用；browser-use skill 直接调用这些名字，必须默认可见。
-        "browser_navigate",
-        "browser_click",
-        "browser_type",
-        "browser_read",
-        "browser_screenshot",
-        "browser_scroll",
-        "browser_get_state",
-        "browser_tab_list",
-        "browser_tab_create",
-        "browser_tab_switch",
-        "browser_tab_close",
-        "best_of_n",  # 差距D：多条路并排比较后选优（重构/修 bug/设计取舍）
-        # 模型自主整理上下文。注册了却不可见 = 这条能力等于不存在（`media_create` 踩过
-        # 同一个坑）。它只在模型主动调用时才占上下文，平时零成本。
-        "compact_conversation",
-        # 任务清单：长线任务唯一的"可观测计划"载体。
-        #
-        # **注册 ≠ 可见**：它早已在 `app/tools/todo.py` 注册，但不在任何模式的白名单里，
-        # 于是 `_get_core_tools` 把它过滤掉了 —— 模型根本看不到这个工具，"先写计划"
-        # 的提示词因此全是空话。这正是"不能规划长线任务"的真正原因。
-        "todo_write",
-    }
-)
 
-# 编码模式：改代码 + 跑验证的闭环，外加检索、委派与版本控制。
+# ── 核心/编码工具清单（单一来源：app/tools/groups.py） ─────────────────────────
 #
-# 与 normal 的差别不是"工具更多"，而是**能形成闭环**：定位（grep/glob/ls）→ 读
-# （read_file）→ 改（edit_file/write_file）→ 跑（shell_exec/persistent_shell）→
-# 看差异（git_diff/git_status）。同时保留 `use_capability`（Xerj/MCP 检索入口）、
-# `subagent`（委派规则按工具存在性渲染）与技能执行，避免"编码 agent 反而不能
-# 用项目里的技能/检索"这种能力倒挂。
-#
-# 刻意**不含** `delete_file`：删除不可逆，编码模式里模型最容易在"清理"的
-# 名义下误删；需要删除时用户切到 normal 并走人工确认。
-# `run_code` 保留 —— 批量改动（重命名、跨文件替换）用它一次跑完，比逐个
-# edit_file 省往返，且它在受限沙箱里执行。
-CODE_TOOL_NAMES = frozenset(
-    {
-        "read_file",  # 读文件
-        # 先看骨架再按行 read：编码任务最常见的往返是"为了找一个函数把整文件读进来"；
-        # 它也是 tree-sitter 后端的入口（此前不在本清单 → 编码模式从不触发语法树）。
-        "outline_file",
-        "write_file",  # 新建/整体覆盖
-        "edit_file",  # 精确替换（改代码主力）
-        "replace_in_files",  # 跨文件批量替换（重命名符号/改签名——edit_file 的唯一性在这里是障碍）
-        "ls",  # 列目录
-        "grep_files",  # 按内容定位
-        "glob_files",  # 按文件名定位
-        "shell_exec",  # 一次性命令（编译、测试）
-        "persistent_shell",  # 长驻 shell（cwd/环境跨调用保持）
-        "run_in_background",  # 长构建/长测试放后台，避免阻塞回合
-        "job_output",  # 后台作业状态/结果
-        "job_kill",  # 终止后台作业（delete 级，需人工确认）
-        "job_list",  # 恢复本会话的后台作业清单
-        "run_code",  # 程序化批量操作（沙箱内执行）
-        "git_status",  # 看工作区状态
-        "git_diff",  # 看改动内容
-        # Xerj/MCP 是 hidden source：只有经 `use_capability` 代理才可见。
-        # 编码模式缺了它，Xerj 即使连着也永远调不到（这是"预置了却从未工作"的硬原因）。
-        "use_capability",
-        # 委派：planning_guidance 按"工具是否存在"渲染委派规则；缺了它，
-        # 编码模式的长任务只能单线程做，且提示词里的委派规范不会出现。
-        "subagent",
-        # 委派闭环：后台子代理返回 run_id，模型必须能查运行列表并读回结果。
-        "list_subagent_runs",
-        "read_subagent_result",
-        # 技能：项目里的 TDD/debug/迁移技能是编码闭环的一部分，不能只在 normal 可见。
-        "skill_list",
-        "skill_run",
-        # 编码任务最容易撑爆上下文（读一堆文件 → 改 → 跑测试）。允许模型在"定位结束、
-        # 准备动手"这个自然的阶段边界主动整理，比等阈值触发被动裁剪更可控。
-        "compact_conversation",
-        # 编码任务是**典型的多步骤长线任务**（定位 → 改 → 跑 → 修）。清单在这里的价值
-        # 最高：没有它，跑到第三四轮就容易忘记最初要改哪几处。
-        "todo_write",
-        # 查文档/查报错/查 API 是编码闭环的常规一环。缺了它们，模型遇到不熟悉的库只能
-        # 靠猜（或去跑必然被沙箱拦下的 urllib/requests），而这正是"能上网却不用"的来源。
-        "web_search",
-        "web_fetch",
-    }
-)
+# CORE_TOOL_NAMES / CODE_TOOL_NAMES 由 groups.py 的 STANDARD_TOOL_NAMES /
+# CODE_TOOL_NAMES 派生（见顶部 import）；组划分与工具级 exclude 只在
+# groups.py 维护，避免 modes.py 与 groups.py 两份清单漂移。
+# 历史上逐项说明的取舍（media_create / todo_write / web_search 等“注册 ≠ 可见”
+# 的坑）随分组定义迁入 groups.py。
 
 
 class AgentMode(StrEnum):

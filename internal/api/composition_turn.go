@@ -109,8 +109,10 @@ func guardCompositionSwitch(w http.ResponseWriter, r *http.Request, _ map[string
 // passThroughClientError 把 Python 端点给出的 4xx 结论原样透传为网关错误响应。
 //
 // 引擎用 FastAPI 的 detail 形态：字符串（404 会话不可见）或对象
-// `{code, diagnostics}`（422 组合不可解析）。返回 true 表示已写出响应，代理中止；
-// 其它错误返回 false 交回默认的 500 处理。5xx 不在此处透传（引擎故障按网关口径）。
+// `{code, diagnostics[, message]}`（422 组合不可解析）。对象里 message 可省略时
+// 以 code 兜底为 error 文本（前端按 errors.ts 映射 code 本地化）；diagnostics 原样
+// 放进 params。返回 true 表示已写出响应，代理中止；其它错误返回 false 交回默认的
+// 500 处理。5xx 不在此处透传（引擎故障按网关口径）。
 func passThroughClientError(w http.ResponseWriter, err error) bool {
 	var up *engine.UpstreamError
 	if !errors.As(err, &up) || up.Status < 400 || up.Status >= 500 {

@@ -82,6 +82,26 @@ func TestPassThroughClientErrorPreservesDiagnostics(t *testing.T) {
 	}
 }
 
+func TestPassThroughClientErrorDefaultsMessageToCode(t *testing.T) {
+	rec := httptest.NewRecorder()
+	err := &engine.UpstreamError{
+		Method: http.MethodPut,
+		Path:   "/v1/sessions/s1/composition",
+		Status: http.StatusUnprocessableEntity,
+		Body:   `{"detail":{"code":"composition_invalid","diagnostics":[]}}`,
+	}
+	if !passThroughClientError(rec, err) {
+		t.Fatal("422 组合不可解析应被透传")
+	}
+	var body map[string]interface{}
+	if jsonErr := json.Unmarshal(rec.Body.Bytes(), &body); jsonErr != nil {
+		t.Fatalf("响应不是 JSON: %v", jsonErr)
+	}
+	if body["error"] != "composition_invalid" {
+		t.Fatalf("error = %#v, want composition_invalid", body["error"])
+	}
+}
+
 func TestPassThroughClientErrorMapsNotFound(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := &engine.UpstreamError{

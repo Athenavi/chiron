@@ -16,6 +16,7 @@ from app.composition.admission import (
     admit_selection,
     admit_task_mode_cfg,
     apply_to_mode_cfg,
+    hydrate_task_composition,
 )
 from app.config import settings
 
@@ -203,3 +204,136 @@ class TestUnifiedChatAdmission:
         assert result["status"] == "error"
         # 开关关闭时不走组合拒绝，而是按旧路径继续（此处因未初始化 gateway 而止）。
         assert result["output"]["error"] == "LLM gateway not initialized"
+
+
+def _hydrate_task(**overrides: Any) -> Any:
+    base: dict[str, Any] = {
+        "id": "t-hydrate",
+        "llm_config": {"mode": "normal"},
+        "workbench_context": {},
+        "session_id": "s1",
+        "user_id": "u1",
+        "tenant_id": 1,
+        "subagent_depth": 0,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def _selected(**overrides: Any) -> Any:
+    resolved = resolve_composition("code").composition
+    base: dict[str, Any] = {
+        "composition_id": "code",
+        "composition_revision": resolved.revision if resolved is not None else None,
+        "kernel": "native",
+        "mode": None,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+class TestHydrateTaskComposition:
+    """无 Go 快照的入口（直连 / 续跑 / 接管 / 统一链路）由会话三列合成快照。"""
+
+    def test_disabled_switch_never_reads_db(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "composition_switch_enabled", False)
+        import app.composition.store as store_mod
+
+        async def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("switch=off must not read session composition")
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _boom)
+        task = _hydrate_task()
+        assert asyncio.run(hydrate_task_composition(task, pool=object())) is False
+        assert task.workbench_context == {}
+
+    def test_synthesizes_snapshot_with_owner_scope(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "composition_switch_enabled", True)
+        import app.composition.store as store_mod
+
+        seen: dict[str, Any] = {}
+
+        async def _load(pool: Any, **kwargs: Any) -> Any:
+            seen["pool"] = pool
+            seen.update(kwargs)
+            return _selected()
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _load)
+        pool = object()
+        task = _hydrate_task(workbench_context={"kb_ids": ["k1"]})
+        assert asyncio.run(hydrate_task_composition(task, pool=pool)) is True
+        assert seen == {"pool": pool, "session_id": "s1", "tenant_id": 1, "user_id": "u1"}
+        # 既有工作台上下文字段保留，只新增 composition；形状与 Go 网关快照一致。
+        assert task.workbench_context == {
+            "kb_ids": ["k1"],
+            WORKBENCH_KEY: {"id": "code", "composition_revision": 1, "kernel": "native"},
+        }
+        # 合成后的快照能通过服务端重算与准入（兼容路径也拿到 code 的 persona/工具面）。
+        admitted = admit_task_mode_cfg(task)
+        assert admitted.ok and admitted.composition is not None
+        assert admitted.composition.id == "code"
+
+    def test_existing_gateway_snapshot_is_kept(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "composition_switch_enabled", True)
+        import app.composition.store as store_mod
+
+        async def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("gateway snapshot must not be overwritten")
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _boom)
+        task = _hydrate_task(workbench_context={WORKBENCH_KEY: {"id": "standard"}})
+        assert asyncio.run(hydrate_task_composition(task, pool=object())) is False
+        assert task.workbench_context == {WORKBENCH_KEY: {"id": "standard"}}
+
+    def test_subagent_skips_db_read(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "composition_switch_enabled", True)
+        import app.composition.store as store_mod
+
+        async def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("subagent inherits parent snapshot; no DB read")
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _boom)
+        task = _hydrate_task(subagent_depth=1)
+        assert asyncio.run(hydrate_task_composition(task, pool=object())) is False
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("session_id", ""), ("user_id", ""), ("tenant_id", 0), ("tenant_id", "bad")],
+    )
+    def test_missing_owner_scope_skips_read(
+            self, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+    ):
+        monkeypatch.setattr(settings, "composition_switch_enabled", True)
+        import app.composition.store as store_mod
+
+        async def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("must not read DB without full owner scope")
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _boom)
+        task = _hydrate_task(**{field: value})
+        assert asyncio.run(hydrate_task_composition(task, pool=object())) is False
+        assert task.workbench_context == {}
+
+    def test_unselected_session_keeps_legacy_mode(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "composition_switch_enabled", True)
+        import app.composition.store as store_mod
+
+        async def _load(*a: Any, **k: Any) -> Any:
+            return _selected(composition_id=None)
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _load)
+        task = _hydrate_task()
+        assert asyncio.run(hydrate_task_composition(task, pool=object())) is False
+        assert task.workbench_context == {}
+
+    def test_db_failure_falls_back_to_legacy_mode(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "composition_switch_enabled", True)
+        import app.composition.store as store_mod
+
+        async def _fail(*a: Any, **k: Any) -> Any:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(store_mod, "load_session_composition", _fail)
+        task = _hydrate_task()
+        assert asyncio.run(hydrate_task_composition(task, pool=object())) is False
+        assert task.workbench_context == {}

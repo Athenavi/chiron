@@ -88,6 +88,11 @@ class ChatSession:
     created_at: float = field(default_factory=time.time)
     updated_at: float = 0
 
+    # 会话级组合选择（S1，由 PUT /v1/sessions/{id}/composition 写入；可空 = 未选）。
+    composition_id: str | None = None
+    composition_revision: int | None = None
+    kernel: str | None = None
+
     # 共享上下文 (跨工作台状态)
     shared_context: dict[str, Any] = field(default_factory=dict)
 
@@ -147,6 +152,7 @@ class UnifiedChatHandler:
         pool = get_pool()
         row = await pool.fetchrow(
             "SELECT id, tenant_id, user_id, title, mode, shared_context, "
+            "composition_id, composition_revision, kernel, "
             "created_at, updated_at FROM unified_sessions "
             "WHERE id = $1 AND tenant_id = $2 AND user_id = $3",
             session_id,
@@ -374,6 +380,9 @@ class UnifiedChatHandler:
                     mode=db_row["mode"] or mode,
                     created_at=_dt_to_ts(db_row.get("created_at")),
                     updated_at=_dt_to_ts(db_row.get("updated_at")),
+                    composition_id=db_row.get("composition_id"),
+                    composition_revision=db_row.get("composition_revision"),
+                    kernel=db_row.get("kernel"),
                     shared_context=dict(db_row.get("shared_context") or {}),
                 )
                 restored_from_db = True

@@ -16,6 +16,7 @@ from app.gateway.provider import (
     LLMProvider,
     ToolCall,
     cached_tokens_from_usage,
+    normalize_tool_arguments,
 )
 from app.providers.sdk_compat import drop_unsupported_params
 
@@ -51,6 +52,48 @@ def _blames_stream_options(exc: BaseException) -> bool:
     """这个 4xx 是不是在抱怨 `stream_options` / `include_usage`。"""
     text = str(exc).lower()
     return "stream_options" in text or "include_usage" in text
+
+
+def _serialize_message(m: Any) -> Any:
+    """一条 ChatMessage / 裸 dict → 发往上游的 OpenAI 消息 dict。
+
+    **只改不该改的**：历史 ``assistant.tool_calls[].function.arguments`` 不是合法
+    JSON 字符串时归一化（见 `normalize_tool_arguments`）——opencode-go 等网关会
+    解析历史里每条 arguments，半截 JSON 直接 400 整轮请求，且历史每轮重发。
+    其余字段、消息顺序、正常 arguments 的字节全部不动。
+    不改原 dict（裸 dict 消息可能在调用方被复用）。
+    """
+    d = m.to_dict() if hasattr(m, "to_dict") else m
+    if not isinstance(d, dict):
+        return d
+    calls = d.get("tool_calls")
+    if not isinstance(calls, list) or not calls:
+        return d
+    fixed_calls: list[Any] = []
+    changed = False
+    for tc in calls:
+        if not isinstance(tc, dict):
+            fixed_calls.append(tc)
+            continue
+        call_id = str(tc.get("id") or "")
+        fn = tc.get("function")
+        if isinstance(fn, dict):
+            raw = fn.get("arguments")
+            safe = normalize_tool_arguments(raw, call_id=call_id)
+            if safe != raw:
+                tc = {**tc, "function": {**fn, "arguments": safe}}
+                changed = True
+        elif "arguments" in tc:
+            # 中立格式残留（未经 to_dict 转换的裸 dict）
+            raw = tc.get("arguments")
+            safe = normalize_tool_arguments(raw, call_id=call_id)
+            if safe != raw:
+                tc = {**tc, "arguments": safe}
+                changed = True
+        fixed_calls.append(tc)
+    if not changed:
+        return d
+    return {**d, "tool_calls": fixed_calls}
 
 
 class OpenAIProvider(LLMProvider):
@@ -344,7 +387,7 @@ class OpenAIProvider(LLMProvider):
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": model,
-            "messages": [m.to_dict() if hasattr(m, "to_dict") else m for m in messages],
+            "messages": [_serialize_message(m) for m in messages],
             "temperature": temperature,
         }
         # `max_tokens <= 0` 表示**不限制**：这个键干脆不发，由 provider 用自身默认

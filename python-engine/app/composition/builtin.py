@@ -15,6 +15,12 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from app.composition.schema import CompositionSpec
+from app.tools.groups import (
+    CODE_TOOL_EXCLUDES,
+    CODE_TOOL_GROUPS,
+    STANDARD_TOOL_EXCLUDES,
+    STANDARD_TOOL_GROUPS,
+)
 
 #: 编码组合的 persona —— 与 app/agent/modes.py 的 CODE persona 文本逐字节一致。
 CODE_PERSONA = (
@@ -29,105 +35,8 @@ CODE_PERSONA = (
     "the root cause rather than the symptom."
 )
 
-# ── standard（历史 normal / minimal）──────────────────────────────────────────
-# 工具组按领域整组启用，再用工具级 exclude 精确对齐历史 CORE_TOOL_NAMES。
-# 为什么不用更细的组来表达差异：组是给用户看的可开关单位，粒度应保持领域语义；
-# 历史上「normal 有、code 没有」的个别工具（如 delete_file / execute_python）用
-# exclude 表达更直观，也避免把一个领域拆成十几个只有单个工具的组。
-_STANDARD_GROUPS: tuple[str, ...] = (
-    "memory",
-    "skills",
-    "web",
-    "fs_read",
-    "fs_write",
-    "shell",
-    "jobs",
-    "git",
-    "delegation",
-    "browser",
-    "media",
-    "planning",
-    "capability",
-    "utilities",
-)
-_STANDARD_EXCLUDES: tuple[str, ...] = (
-    # fs_read：normal 只保留 read_file / outline_file / ls / grep_files / search_files
-    "glob_files",
-    "read_image",
-    "read_archive",
-    # fs_write：normal 没有精确编辑用的 edit_file
-    "edit_file",
-    # shell：normal 没有常驻 shell
-    "persistent_shell",
-    # git：normal 只看状态
-    "git_diff",
-    "git_log",
-    "git_commit",
-    "git_branch",
-    # delegation：normal 不主动重跑/恢复历史子代理
-    "rerun_subagent",
-    "resume_subagent",
-    # media：normal 只保留产物生成 media_create
-    "image_generate",
-    "vision_analyze",
-    "video_analyze",
-    "speech_to_text",
-    "text_to_speech",
-    "file_analyzer",
-    # skills：normal 只列与运行已装技能
-    "skill_install",
-    "skill_generate",
-    "skill_discover",
-    # memory：normal 只召回与记住
-    "forget",
-    "memory_search",
-    # capability：tool_search / ask_user 由运行时平台固定附加，不属于静态组合面
-    "tool_search",
-    # utilities：normal 保留 best_of_n；ask_user 同样由运行时固定附加
-    "ask_user",
-    "read_tool_result",
-)
-
-# ── code ─────────────────────────────────────────────────────────────────────
-# 与 standard 的差别不是「工具更多」，而是编码闭环：定位 → 读 → 改 → 跑 → 看差异。
-# 刻意不含 delete_file（删除不可逆，需要切回 standard 走人工确认）。
-_CODE_GROUPS: tuple[str, ...] = (
-    "skills",
-    "web",
-    "fs_read",
-    "fs_write",
-    "shell",
-    "jobs",
-    "code_exec",
-    "git",
-    "delegation",
-    "planning",
-    "capability",
-)
-_CODE_EXCLUDES: tuple[str, ...] = (
-    # fs_read：code 用 glob_files 定位，但没有 search_files / read_image / read_archive
-    "search_files",
-    "read_image",
-    "read_archive",
-    # fs_write：编码模式刻意不含 delete_file
-    "delete_file",
-    # shell：code 用 persistent_shell 而不是一次性的 execute_python
-    "execute_python",
-    # git：code 看状态与差异，不做 commit/branch/日志
-    "git_log",
-    "git_commit",
-    "git_branch",
-    # delegation：不主动重跑/恢复历史子代理
-    "rerun_subagent",
-    "resume_subagent",
-    # skills：只列与运行
-    "skill_install",
-    "skill_generate",
-    "skill_discover",
-    # capability：tool_search 由运行时固定附加
-    "tool_search",
-)
-
+# 组开关与工具级 exclude 的声明见 app/tools/groups.py（单一来源）；此处只组装
+# CompositionSpec，modes.py 用同一份声明派生 CORE/CODE_TOOL_NAMES。
 BUILTIN_IDS: tuple[str, ...] = ("standard", "code")
 
 #: 内置组合声明（revision 固定为 1）。解析请走 ``app.composition.resolver``。
@@ -140,9 +49,9 @@ BUILTIN_COMPOSITIONS: Mapping[str, CompositionSpec] = MappingProxyType(
             kernel="native",
             include_context=True,
             enable_compaction=True,
-            tool_groups=_STANDARD_GROUPS,
+            tool_groups=STANDARD_TOOL_GROUPS,
             tool_include=(),
-            tool_exclude=_STANDARD_EXCLUDES,
+            tool_exclude=STANDARD_TOOL_EXCLUDES,
         ),
         "code": CompositionSpec(
             id="code",
@@ -152,9 +61,9 @@ BUILTIN_COMPOSITIONS: Mapping[str, CompositionSpec] = MappingProxyType(
             persona=CODE_PERSONA,
             include_context=True,
             enable_compaction=True,
-            tool_groups=_CODE_GROUPS,
+            tool_groups=CODE_TOOL_GROUPS,
             tool_include=(),
-            tool_exclude=_CODE_EXCLUDES,
+            tool_exclude=CODE_TOOL_EXCLUDES,
         ),
     }
 )

@@ -356,11 +356,10 @@ func registerProxyRoutes(
 	// quick-execute 为 chat/submit 的语义别名（前端快捷执行入口）
 	mux.Handle("POST /v1/quick-execute", authMW(rlMW(userConcurrencyMW(userSem, chatP(pathFn("/v1/chat/submit"))))))
 
-	// Composition (S1)：组合目录与会话切换（代理 Python 端点）。
-	//
-	// 切换只在会话空闲时允许（K10）：guardCompositionSwitch 检查运行锁，忙碌回
-	// 409 composition_locked；引擎侧开关关闭时两个端点一律 404（不暴露新面）。
-	// errorMapper 透传引擎的 404（会话不可见）与 422（组合不可解析 + diagnostics）。
+	// Composition (S1)：组合目录与会话切换（代理 Python 端点）。切换只在空闲时允许
+	// （K10：guardCompositionSwitch 检查运行锁，忙碌回 409 composition_locked）；引擎
+	// 开关关闭时端点 404；errorMapper 透传 404/422 + diagnostics；不设 forwardQuery
+	// （身份参数由 newProxy 固定追加，两个端点不读额外 query）。
 	compListP := newProxy("/v1/compositions", proxyOpt{
 		logTag:      "compositions",
 		errorMapper: passThroughClientError,

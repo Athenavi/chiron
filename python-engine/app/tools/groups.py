@@ -237,3 +237,110 @@ def tools_in_groups(group_ids_wanted: Iterable[str]) -> frozenset[str]:
             raise KeyError(group_id)
         names.update(group.tools)
     return frozenset(names)
+
+
+# ── 内置组合（standard / code）的工具面声明 ───────────────────────────────────
+# 组按领域整组启用，再用工具级 exclude 精确对齐历史 CORE_TOOL_NAMES / CODE_TOOL_NAMES。
+# 这里是 standard / code 工具面的单一来源：app/agent/modes.py 与
+# app/composition/builtin.py 均从本模块派生，避免两处清单漂移。
+STANDARD_TOOL_GROUPS: tuple[str, ...] = (
+    "memory",
+    "skills",
+    "web",
+    "fs_read",
+    "fs_write",
+    "shell",
+    "jobs",
+    "git",
+    "delegation",
+    "browser",
+    "media",
+    "planning",
+    "capability",
+    "utilities",
+)
+STANDARD_TOOL_EXCLUDES: tuple[str, ...] = (
+    # fs_read：standard 只保留 read_file / outline_file / ls / grep_files / search_files
+    "glob_files",
+    "read_image",
+    "read_archive",
+    # fs_write：standard 没有精确编辑用的 edit_file
+    "edit_file",
+    # shell：standard 没有常驻 shell
+    "persistent_shell",
+    # git：standard 只看状态
+    "git_diff",
+    "git_log",
+    "git_commit",
+    "git_branch",
+    # delegation：不主动重跑/恢复历史子代理
+    "rerun_subagent",
+    "resume_subagent",
+    # media：只保留产物生成 media_create
+    "image_generate",
+    "vision_analyze",
+    "video_analyze",
+    "speech_to_text",
+    "text_to_speech",
+    "file_analyzer",
+    # skills：只列与运行已装技能
+    "skill_install",
+    "skill_generate",
+    "skill_discover",
+    # memory：只召回与记住
+    "forget",
+    "memory_search",
+    # capability/utilities：tool_search / ask_user 由运行时平台固定附加，不属于静态组合面
+    "tool_search",
+    "ask_user",
+    "read_tool_result",
+)
+CODE_TOOL_GROUPS: tuple[str, ...] = (
+    "skills",
+    "web",
+    "fs_read",
+    "fs_write",
+    "shell",
+    "jobs",
+    "code_exec",
+    "git",
+    "delegation",
+    "planning",
+    "capability",
+)
+CODE_TOOL_EXCLUDES: tuple[str, ...] = (
+    # fs_read：code 用 glob_files 定位，但没有 search_files / read_image / read_archive
+    "search_files",
+    "read_image",
+    "read_archive",
+    # fs_write：编码模式刻意不含 delete_file（删除不可逆，需要人工确认）
+    "delete_file",
+    # shell：code 用 persistent_shell 而不是一次性的 execute_python
+    "execute_python",
+    # git：code 看状态与差异，不做 commit/branch/日志
+    "git_log",
+    "git_commit",
+    "git_branch",
+    # delegation：不主动重跑/恢复历史子代理
+    "rerun_subagent",
+    "resume_subagent",
+    # skills：只列与运行
+    "skill_install",
+    "skill_generate",
+    "skill_discover",
+    # capability：tool_search 由运行时固定附加
+    "tool_search",
+)
+
+
+def _builtin_tool_names(groups: tuple[str, ...], excludes: tuple[str, ...]) -> frozenset[str]:
+    unknown = frozenset(excludes) - tools_covered()
+    if unknown:
+        raise ValueError(f"组合 exclude 引用了未分组的工具: {sorted(unknown)}")
+    return tools_in_groups(groups) - frozenset(excludes)
+
+
+STANDARD_TOOL_NAMES: frozenset[str] = _builtin_tool_names(
+    STANDARD_TOOL_GROUPS, STANDARD_TOOL_EXCLUDES
+)
+CODE_TOOL_NAMES: frozenset[str] = _builtin_tool_names(CODE_TOOL_GROUPS, CODE_TOOL_EXCLUDES)

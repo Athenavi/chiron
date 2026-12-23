@@ -147,6 +147,7 @@ from app.agent.tool_execution import (
 from app.agent.verification import VerificationTracker, load_verify_config, revision_nudge
 from app.config import settings
 from app.gateway.errors import is_context_overflow
+from app.gateway.provider import normalize_tool_arguments
 from app.gateway.router import GatewayRouter
 from app.tools.context import to_tenant_int
 from app.tools.registry import SOURCE_BUILTIN, SOURCE_MCP
@@ -2801,8 +2802,11 @@ class AgentRuntime:
             # ── 0. 解析运行模式（persona/工具集/上下文/压缩策略） ──
             # 组合（Composition）准入：开关开启且会话选了组合时，以服务端解析结果为准
             # （重算 fingerprint/revision/kernel）；拒绝即终态 error，不降级到更宽的旧模式。
-            from app.composition.admission import admit_task_mode_cfg
+            from app.composition.admission import admit_task_mode_cfg, hydrate_task_composition
 
+            # 无 Go 快照的入口（直连引擎 / 自动续跑 / 接管 / 统一链路）：用会话已存的
+            # 三列合成 workbench_context["composition"]；网关已注入或未选组合时无操作。
+            await hydrate_task_composition(task)
             admission = admit_task_mode_cfg(task)
             if admission.mode_cfg is None:
                 logger.warning(
@@ -3975,7 +3979,13 @@ class AgentRuntime:
                                     "id": call["id"],
                                     "function": {
                                         "name": call["name"],
-                                        "arguments": call["arguments"],
+                                        # 截断的半截 arguments 不能原样落进历史：
+                                        # 历史每轮重发给 OpenAI 兼容网关会被解析校验，
+                                        # 非法 JSON 直接 400 整轮请求（见
+                                        # `normalize_tool_arguments`）。
+                                        "arguments": normalize_tool_arguments(
+                                            call["arguments"], call_id=call["id"]
+                                        ),
                                     },
                                 }
                                 for call in tool_calls
@@ -4024,7 +4034,11 @@ class AgentRuntime:
                             "id": call["id"],
                             "function": {
                                 "name": call["name"],
-                                "arguments": call["arguments"],
+                                # 模型偶尔自己输出非法 JSON（解析失败会被拒执行）；
+                                # 落历史前同样归一化，避免污染后续每轮重发的请求。
+                                "arguments": normalize_tool_arguments(
+                                    call["arguments"], call_id=call["id"]
+                                ),
                             },
                         }
                         for call in tool_calls

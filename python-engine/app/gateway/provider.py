@@ -1,10 +1,14 @@
 # Gateway Provider 接口定义
 from __future__ import annotations
 
+import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -49,6 +53,87 @@ class ToolCall:
             "type": "function",
             "function": {"name": self.name, "arguments": self.arguments},
         }
+
+
+#: 历史里坏 `arguments` 包成占位对象时保留的原文头部长度（与 Anthropic 侧同口径）。
+_TRUNCATED_ARGS_PREVIEW = 2000
+
+#: 已经告警过的 tool_call id —— 历史每轮重发，同一个坏参数不该重复刷屏。
+#: **有界**：call id 每个请求都不同，无界集合会在长会话里一直长（进程常驻）。
+_WARNED_BAD_ARGS_LIMIT = 256
+_warned_bad_args: set[str] = set()
+
+_BAD_ARGS_NOTE = (
+    "arguments were not a valid JSON object (truncated by max_tokens or repaired); "
+    "this call was not executed"
+)
+
+
+def _warn_bad_args_once(call_id: str) -> bool:
+    """这个 call id 是否**首次**见到（是 ⇒ 调用方应当告警）。"""
+    if not call_id:
+        return True
+    if call_id in _warned_bad_args:
+        return False
+    if len(_warned_bad_args) >= _WARNED_BAD_ARGS_LIMIT:
+        _warned_bad_args.clear()
+    _warned_bad_args.add(call_id)
+    return True
+
+
+def normalize_tool_arguments(raw: Any, *, call_id: str = "") -> str:
+    """历史 tool_call 的 ``arguments`` → 上游要求的**合法 JSON 字符串**（绝不抛）。
+
+    ## 为什么必须有
+
+    用户侧实测：
+
+        provider opencode-go stream failed: BadRequestError: 400 -
+        the function.arguments of an assistant tool call is not valid JSON.
+
+    OpenAI 兼容网关会解析历史里**每一条** ``assistant.tool_calls[].function.arguments``。
+    半截 JSON（``finish_reason=length`` 截断、压缩链残留）或空串（历史回填缺参数）
+    会被直接 400；而历史**每轮重发** ⇒ 同一会话此后每一轮都失败，用户只能新开会话。
+    Anthropic 侧已有 ``_tool_arguments_to_input`` 同口径兜底；这里是 OpenAI 兼容族
+    （chat/completions 与 Responses）的对应实现：
+
+    * 合法 JSON object 字符串 → **原样**返回（不动字节，避免重排键破坏前缀缓存）；
+    * 空串 / None → ``"{}"``（无参调用的合法形态）；
+    * dict → ``json.dumps``；
+    * 坏 JSON / 合法但非 object → 序列化为 ``{"_raw": <头部>, "_note": <标注>}``
+      占位 object —— 仍然合法、配对不断，且模型能认出"这是上次被截断的调用"。
+    """
+    if isinstance(raw, dict):
+        return json.dumps(raw, ensure_ascii=False)
+    if raw is None:
+        return "{}"
+    if isinstance(raw, str):
+        text = raw
+    else:
+        return json.dumps(raw, ensure_ascii=False, default=str)
+    if not text.strip():
+        return "{}"
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        if _warn_bad_args_once(call_id):
+            logger.warning(
+                "OpenAI-compatible history has non-JSON tool arguments "
+                "(call=%s, %d chars); replaying as placeholder instead of "
+                "letting upstream reject the whole request",
+                call_id or "<unknown>",
+                len(text),
+            )
+        return json.dumps(
+            {"_raw": text[:_TRUNCATED_ARGS_PREVIEW], "_note": _BAD_ARGS_NOTE},
+            ensure_ascii=False,
+        )
+    if isinstance(parsed, dict):
+        return text
+    return json.dumps(
+        {"_raw": text[:_TRUNCATED_ARGS_PREVIEW], "_note": _BAD_ARGS_NOTE},
+        ensure_ascii=False,
+    )
 
 
 @dataclass

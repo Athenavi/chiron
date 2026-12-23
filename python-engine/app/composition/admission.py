@@ -1,7 +1,9 @@
 """组合（Composition）运行准入 —— 把会话选择的组合映射为运行时 ``ModeConfig``（S1）。
 
-为什么不让 runtime 直接读库：``AgentRuntime.run`` 只认 ``AgentTask``（工作台上下文由
-入口组装），DB / 租户分层的读取留在入口与端点；这里只做纯函数式的三步准入：
+准入本身是纯函数（不触碰 DB，便于单测与复用）；会话已持久化三列的读取收敛在
+``hydrate_task_composition`` 里，由 ``AgentRuntime.run`` 在准入前调用：网关路径已有
+快照时直接沿用，其它入口（直连引擎、自动续跑、接管等）按会话归属作用域补合成同一
+形状的快照。准入仍是三步：
 
 1. 开关关闭（``composition_switch_enabled=False``）或会话未选组合 → 原样返回旧
    ``ModeConfig``（零行为变化，旧会话继续走 ``llm_config.mode`` 兼容路径）；
@@ -150,3 +152,58 @@ def admit_task_mode_cfg(task: Any, mode_cfg: ModeConfig | None = None) -> Admiss
         # 旧会话没有组合选择：继续走 mode 兼容路径（K8 / K15）。
         return Admission(mode_cfg=mode_cfg)
     return admit_selection(mode_cfg, selection)
+
+
+async def hydrate_task_composition(task: Any, *, pool: Any | None = None) -> bool:
+    """无 Go 快照的入口：按会话已持久化的三列合成 ``workbench_context['composition']``。
+
+    返回 True 表示注入了快照（任务工作台上下文已被替换为带快照的新 dict）。以下情况
+    一律不改动：开关关闭、子代理（``subagent_depth > 0``，继承父级快照）、已有快照
+    （网关路径，客户端伪造字段已在网关侧删除）、缺会话归属、未选组合、会话不存在、
+    读库失败。读取按完整归属作用域（tenant + user + session）过滤，跨租户读不到。
+    """
+    if not settings.composition_switch_enabled:
+        return False
+    depth = getattr(task, "subagent_depth", 0)
+    if isinstance(depth, int) and depth > 0:
+        return False
+    wb = getattr(task, "workbench_context", None)
+    if not isinstance(wb, Mapping) or WORKBENCH_KEY in wb:
+        return False
+    session_id = str(getattr(task, "session_id", "") or "")
+    user_id = str(getattr(task, "user_id", "") or "")
+    raw_tenant = getattr(task, "tenant_id", 0)
+    if isinstance(raw_tenant, bool):
+        return False
+    try:
+        tenant_id = int(raw_tenant or 0)
+    except (TypeError, ValueError):
+        return False
+    if not session_id or not user_id or tenant_id <= 0:
+        return False
+    try:
+        if pool is None:
+            from app.db import get_pool
+
+            pool = get_pool()
+        if pool is None:
+            return False
+        from app.composition.store import load_session_composition
+
+        selected = await load_session_composition(
+            pool, session_id=session_id, tenant_id=tenant_id, user_id=user_id
+        )
+    except Exception as exc:  # noqa: BLE001 — 读库失败与网关口径一致：按未选择处理
+        logger.warning("Composition hydrate skipped (session=%s): %s", session_id, exc)
+        return False
+    if selected is None or not selected.composition_id:
+        return False
+    selection: dict[str, Any] = {"id": selected.composition_id}
+    if selected.composition_revision:
+        selection["composition_revision"] = selected.composition_revision
+    if selected.kernel:
+        selection["kernel"] = selected.kernel
+    hydrated = dict(wb)
+    hydrated[WORKBENCH_KEY] = selection
+    task.workbench_context = hydrated
+    return True
