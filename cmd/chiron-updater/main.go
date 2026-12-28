@@ -34,6 +34,8 @@ const (
 	baselineName   = "installed-files.json"
 	maxPlanBytes   = 64 << 20
 	defaultWaitMs  = 60000
+	// postExitSettle 是旧进程退出后给子进程/杀软释放句柄的短宽限（见 run）。
+	postExitSettle = 300 * time.Millisecond
 )
 
 type fileEntry struct {
@@ -49,6 +51,7 @@ type applyPlan struct {
 	PID         int         `json:"pid"`
 	InstallRoot string      `json:"installRoot"`
 	LaunchExe   string      `json:"launchExe"`
+	LaunchArgs  []string    `json:"launchArgs,omitempty"`
 	Files       []fileEntry `json:"files"`
 	Delete      []string    `json:"delete"`
 	AllFiles    []string    `json:"allFiles"`
@@ -67,8 +70,12 @@ type updateResult struct {
 }
 
 type baselineDoc struct {
-	Schema    int      `json:"schema"`
-	Version   string   `json:"version"`
+	Schema      int      `json:"schema"`
+	Version     string   `json:"version"`
+	InstallRoot string   `json:"installRoot"`
+	// Owned=true 表示 Files 来自已验签发布清单的 allFiles（可作删除依据）；
+	// 客户端扫描得到的基线永远是 Owned=false。
+	Owned     bool     `json:"owned"`
 	Files     []string `json:"files"`
 	UpdatedAt string   `json:"updatedAt"`
 }
@@ -76,6 +83,8 @@ type baselineDoc struct {
 type runOptions struct {
 	waitTimeout time.Duration
 	relaunch    bool
+	// settleDelay 是主进程退出后的额外宽限，测试默认 0，生产由 main() 传入 postExitSettle。
+	settleDelay time.Duration
 }
 
 func main() {
@@ -91,7 +100,7 @@ func main() {
 	if wait < 0 {
 		wait = 0
 	}
-	os.Exit(run(*planPath, runOptions{waitTimeout: wait, relaunch: !*noRelaunch}))
+	os.Exit(run(*planPath, runOptions{waitTimeout: wait, relaunch: !*noRelaunch, settleDelay: postExitSettle}))
 }
 
 func run(planPath string, opts runOptions) int {
@@ -133,6 +142,11 @@ func run(planPath string, opts runOptions) int {
 			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("wait for process %d: %v", plan.PID, err)})
 		}
 	}
+	if opts.settleDelay > 0 {
+		// 主进程退出后，渲染/实用子进程及杀软扫描可能仍短暂持有安装目录文件句柄：
+		// 先给一个短宽限，后续落盘再配合占用类重试，避免第一轮就撞上遗留锁。
+		time.Sleep(opts.settleDelay)
+	}
 	logf("old process is gone")
 
 	stagingDir := filepath.Join(versionDir, "staging")
@@ -157,7 +171,7 @@ func run(planPath string, opts runOptions) int {
 
 	// 2) 准备备份目录
 	for _, dir := range []string{workDir, backupDir} {
-		if err := os.RemoveAll(dir); err != nil {
+		if err := retryTransient(func() error { return os.RemoveAll(dir) }); err != nil {
 			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("clean %s: %v", dir, err)})
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -197,12 +211,16 @@ func run(planPath string, opts runOptions) int {
 			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: not a regular file", rel)})
 		}
 		backupPath := filepath.Join(backupDir, filepath.FromSlash(rel))
+		srcSha, err := fileSHA256(target)
+		if err != nil {
+			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: hash: %v", rel, err)})
+		}
 		if err := copyFile(target, backupPath); err != nil {
 			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: %v", rel, err)})
 		}
-		bst, err := os.Stat(backupPath)
-		if err != nil || bst.Size() != st.Size() {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: copy verification failed", rel)})
+		// 回滚依赖备份内容可用：备份后按源文件 sha256/size 复验，而不是只比大小。
+		if err := verifyFile(backupPath, st.Size(), srcSha); err != nil {
+			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: verification failed: %v", rel, err)})
 		}
 		existed[rel] = true
 	}
@@ -247,7 +265,7 @@ func run(planPath string, opts runOptions) int {
 		if !st.Mode().IsRegular() {
 			return abort(fmt.Errorf("delete %s: not a regular file", rel))
 		}
-		if err := os.Remove(target); err != nil {
+		if err := retryTransient(func() error { return os.Remove(target) }); err != nil {
 			return abort(fmt.Errorf("delete %s: %w", rel, err))
 		}
 		deleted = append(deleted, rel)
@@ -260,7 +278,14 @@ func run(planPath string, opts runOptions) int {
 	// 5) 更新安装基线（失败不回滚：下次启动检测到版本不匹配会自动重建并记录日志）
 	now := time.Now().UTC().Format(time.RFC3339)
 	var baselineErr string
-	doc := baselineDoc{Schema: 1, Version: plan.Version, Files: plan.AllFiles, UpdatedAt: now}
+	doc := baselineDoc{
+		Schema:      1,
+		Version:     plan.Version,
+		InstallRoot: plan.InstallRoot,
+		Owned:       true,
+		Files:       plan.AllFiles,
+		UpdatedAt:   now,
+	}
 	if err := writeJSONAtomic(baselinePath, doc); err != nil {
 		baselineErr = err.Error()
 		logf("WARN baseline write failed: %v", err)
@@ -275,7 +300,7 @@ func run(planPath string, opts runOptions) int {
 	if opts.relaunch && plan.LaunchExe != "" {
 		if st, err := os.Stat(plan.LaunchExe); err != nil || !st.Mode().IsRegular() {
 			relaunchErr = "launcher missing"
-		} else if err := startDetached(plan.LaunchExe, plan.InstallRoot); err != nil {
+		} else if err := startDetached(plan.LaunchExe, plan.InstallRoot, plan.LaunchArgs); err != nil {
 			relaunchErr = err.Error()
 		}
 		logf("relaunch %s err=%q", plan.LaunchExe, relaunchErr)
@@ -352,6 +377,17 @@ func readPlan(planPath string) (*applyPlan, error) {
 	if p.PID < 0 {
 		p.PID = 0
 	}
+	if len(p.LaunchArgs) > 64 {
+		return nil, errors.New("too many launchArgs")
+	}
+	cleanArgs := make([]string, 0, len(p.LaunchArgs))
+	for _, arg := range p.LaunchArgs {
+		if len(arg) > 4096 || strings.ContainsRune(arg, '\x00') {
+			return nil, errors.New("invalid launchArgs")
+		}
+		cleanArgs = append(cleanArgs, arg)
+	}
+	p.LaunchArgs = cleanArgs
 
 	seenFiles := make(map[string]bool, len(p.Files))
 	cleanFiles := make([]fileEntry, 0, len(p.Files))
@@ -423,7 +459,7 @@ func replaceFile(stagePath, target string, f fileEntry) error {
 	if err := verifyFile(tmp, f.Size, f.SHA256); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := retryTransient(func() error { return os.Rename(tmp, target) }); err != nil {
 		return err
 	}
 	keepTmp = true
@@ -439,7 +475,7 @@ func rollback(installRoot, backupDir string, applied, deleted []string, existed 
 			return
 		}
 		backupPath := filepath.Join(backupDir, filepath.FromSlash(rel))
-		if err := copyFile(backupPath, target); err != nil {
+		if err := restoreFile(backupPath, target); err != nil {
 			errs = append(errs, fmt.Sprintf("restore %s: %v", rel, err))
 			return
 		}
@@ -461,7 +497,7 @@ func rollback(installRoot, backupDir string, applied, deleted []string, existed 
 			errs = append(errs, err.Error())
 			continue
 		}
-		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := retryTransient(func() error { return os.Remove(target) }); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Sprintf("remove %s: %v", rel, err))
 		}
 		pruneEmptyParents(installRoot, filepath.Dir(target))
@@ -470,6 +506,53 @@ func rollback(installRoot, backupDir string, applied, deleted []string, existed 
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// restoreFile 把备份原子还原到目标：先写同目录临时文件并校验 sha256/size，再 rename 覆盖。
+// 回滚路径同样按占用类错误退避重试，且不会把目标写成半截文件。
+func restoreFile(backupPath, target string) error {
+	st, err := os.Stat(backupPath)
+	if err != nil {
+		return err
+	}
+	wantSha, err := fileSHA256(backupPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.chiron-rb-%d-%d", target, os.Getpid(), time.Now().UnixNano())
+	done := false
+	defer func() {
+		if !done {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := copyFile(backupPath, tmp); err != nil {
+		return err
+	}
+	if err := verifyFile(tmp, st.Size(), wantSha); err != nil {
+		return err
+	}
+	if err := retryTransient(func() error { return os.Rename(tmp, target) }); err != nil {
+		return err
+	}
+	done = true
+	return nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func verifyFile(path string, size int64, sha string) error {
@@ -545,15 +628,15 @@ func writeJSONAtomic(dst string, v any) error {
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := retryTransient(func() error { return os.Rename(tmp, dst) }); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
 }
 
-func startDetached(exe, dir string) error {
-	cmd := exec.Command(exe)
+func startDetached(exe, dir string, args []string) error {
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	cmd.Stdout = nil

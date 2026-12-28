@@ -249,6 +249,7 @@ test('scanInstallFiles 与 computeIncrementalPlan：相同跳过、70% 阈值边
         })
         assert.equal(noBaseline.mode, 'full')
         assert.equal(noBaseline.fallbackReason, 'no-baseline')
+        assert.deepEqual(noBaseline.deleteList, [], '没有可信基线时不得产生任何删除项')
 
         const compressedLarger = inc.computeIncrementalPlan({
             manifest,
@@ -422,6 +423,149 @@ test('extractZipEntry：store/deflate/空文件可用，sha256 不符或越界�
     }
 })
 
+test('renameWithRetry：占用类错误（EPERM/EBUSY/EACCES）退避重试，其他错误立即抛出', async () => {
+    const tmp = makeTemp('chiron-inc-rename-')
+    const origRename = fsp.rename
+    try {
+        const from = path.join(tmp, 'a.part')
+        const to = path.join(tmp, 'a.bin')
+        let calls = 0
+        fs.writeFileSync(from, 'x')
+        fsp.rename = async (src, dst) => {
+            calls += 1
+            if (calls <= 2) throw Object.assign(new Error('operation not permitted'), {code: 'EPERM'})
+            return origRename(src, dst)
+        }
+        await inc.renameWithRetry(from, to, {retryDelaysMs: [0, 0, 0]})
+        assert.equal(calls, 3)
+        assert.equal(fs.existsSync(from), false)
+        assert.equal(fs.readFileSync(to, 'utf8'), 'x')
+
+        // 非占用类错误不重试
+        fs.writeFileSync(from, 'y')
+        calls = 0
+        fsp.rename = async () => {
+            calls += 1
+            throw Object.assign(new Error('no such file'), {code: 'ENOENT'})
+        }
+        await assert.rejects(inc.renameWithRetry(from, to, {retryDelaysMs: [0, 0]}), /no such file/)
+        assert.equal(calls, 1)
+
+        // 重试次数耗尽后把最后一次错误抛给调用方
+        calls = 0
+        fsp.rename = async () => {
+            calls += 1
+            throw Object.assign(new Error('resource busy'), {code: 'EBUSY'})
+        }
+        await assert.rejects(inc.renameWithRetry(from, to, {retryDelaysMs: [0, 0]}), /resource busy/)
+        assert.equal(calls, 3)
+    } finally {
+        fsp.rename = origRename
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('Range 缓存内容指纹：无指纹的旧缓存/被改写/被截断都判无效，写指纹后可复用', async () => {
+    const tmp = makeTemp('chiron-inc-range-meta-')
+    try {
+        const rangePath = path.join(tmp, 'ranges', 'Chiron.zip.0-9.bin')
+        fs.mkdirSync(path.dirname(rangePath), {recursive: true})
+        fs.writeFileSync(rangePath, Buffer.from('0123456789'))
+
+        // 旧缓存只有大小、没有指纹 → 不可信
+        assert.equal(await inc.isRangeCacheValid(rangePath, 10), false)
+
+        const meta = await inc.writeRangeCacheMeta(rangePath, 10)
+        assert.deepEqual(Object.keys(meta).sort(), ['length', 'schema', 'sha256'])
+        assert.equal(meta.schema, 1)
+        assert.equal(meta.length, 10)
+        assert.match(meta.sha256, /^[0-9a-f]{64}$/)
+        assert.equal(inc.rangeCacheMetaPath(rangePath), `${rangePath}.meta.json`)
+        assert.equal(await inc.isRangeCacheValid(rangePath, 10), true)
+
+        // 同长度但字节被改写 → 指纹不符
+        fs.writeFileSync(rangePath, Buffer.from('012345678X'))
+        assert.equal(await inc.isRangeCacheValid(rangePath, 10), false)
+
+        // 长度不符 → 无效
+        fs.writeFileSync(rangePath, Buffer.from('0123456789X'))
+        assert.equal(await inc.isRangeCacheValid(rangePath, 10), false)
+
+        // 指纹文件损坏 → 无效
+        fs.writeFileSync(rangePath, Buffer.from('0123456789'))
+        fs.writeFileSync(inc.rangeCacheMetaPath(rangePath), '{broken')
+        assert.equal(await inc.isRangeCacheValid(rangePath, 10), false)
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('extractZipEntry：zlib 解压失败归类为 decompress-failed 且不留临时文件', async () => {
+    const tmp = makeTemp('chiron-inc-extract-zlib-')
+    try {
+        const payload = Buffer.from('this payload will be truncated '.repeat(50))
+        const deflated = require('node:zlib').deflateRawSync(payload)
+        const truncated = deflated.subarray(0, Math.max(4, Math.floor(deflated.length / 3)))
+        const source = path.join(tmp, 'range.bin')
+        fs.writeFileSync(source, truncated)
+        const dest = path.join(tmp, 'staging', 'resources', 'broken.txt')
+        await assert.rejects(
+            inc.extractZipEntry({
+                sourceFile: source,
+                sourceOffset: 0,
+                csize: truncated.length,
+                method: inc.ZIP_METHOD_DEFLATE,
+                expectedSize: payload.length,
+                expectedSha256: 'a'.repeat(64),
+                destPath: dest,
+            }),
+            (err) => /decompress-failed/.test(String(err && err.message)),
+        )
+        assert.equal(fs.existsSync(`${dest}.part`), false)
+        assert.equal(fs.existsSync(dest), false)
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('extractZipEntry：rename 遇到一次 EPERM 时重试成功并覆盖已有目标', async () => {
+    const tmp = makeTemp('chiron-inc-extract-busy-')
+    const origRename = fsp.rename
+    try {
+        const payload = Buffer.from('overwrite me '.repeat(100))
+        const deflated = require('node:zlib').deflateRawSync(payload)
+        const source = path.join(tmp, 'range.bin')
+        fs.writeFileSync(source, deflated)
+        const dest = path.join(tmp, 'staging', 'resources', 'app.asar')
+        fs.mkdirSync(path.dirname(dest), {recursive: true})
+        fs.writeFileSync(dest, 'stale')
+
+        let calls = 0
+        fsp.rename = async (src, dst) => {
+            calls += 1
+            if (calls === 1) throw Object.assign(new Error('operation not permitted'), {code: 'EPERM'})
+            return origRename(src, dst)
+        }
+        const res = await inc.extractZipEntry({
+            sourceFile: source,
+            sourceOffset: 0,
+            csize: deflated.length,
+            method: inc.ZIP_METHOD_DEFLATE,
+            expectedSize: payload.length,
+            expectedSha256: crypto.createHash('sha256').update(payload).digest('hex'),
+            destPath: dest,
+            retryDelaysMs: [0],
+        })
+        assert.equal(calls, 2)
+        assert.equal(res.bytes, payload.length)
+        assert.deepEqual(fs.readFileSync(dest), payload)
+        assert.equal(fs.existsSync(`${dest}.part`), false)
+    } finally {
+        fsp.rename = origRename
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
 test('staging 过滤/校验：已完成的文件跳过重复下载，损坏或缺文件后拒绝应用', async () => {
     const tmp = makeTemp('chiron-inc-staging-')
     try {
@@ -452,7 +596,7 @@ test('staging 过滤/校验：已完成的文件跳过重复下载，损坏或�
     }
 })
 
-test('安装基线：首次扫描排除卸载器/更新配置、版本相同复用、版本变化重建', async () => {
+test('安装基线：首次扫描排除卸载器/更新配置、版本相同且安装目录一致才复用、变化则重建', async () => {
     const tmp = makeTemp('chiron-inc-baseline-')
     try {
         const installRoot = path.join(tmp, 'install')
@@ -467,13 +611,17 @@ test('安装基线：首次扫描排除卸载器/更新配置、版本相同复�
         const baselinePath = inc.installedFilesPath(path.join(tmp, 'updates'))
         const first = await inc.ensureInstalledFilesBaseline({installRoot, baselinePath, version: '1.0.0'})
         assert.equal(first.written, true)
+        assert.equal(first.owned, false, '目录扫描产物必须标记 owned=false，不能作为删除依据')
         assert.deepEqual(first.files, ['Chiron.exe', 'resources/app.asar', 'resources/sub/image.png'])
         assert.equal(inc.installedFilesPath(path.join(tmp, 'updates')).endsWith('installed-files.json'), true)
 
         const second = await inc.ensureInstalledFilesBaseline({installRoot, baselinePath, version: '1.0.0'})
         assert.equal(second.written, false)
+        assert.equal(second.owned, false)
         const loaded = await inc.readInstalledBaseline(baselinePath)
         assert.equal(loaded.version, '1.0.0')
+        assert.equal(loaded.installRoot, path.resolve(installRoot))
+        assert.equal(loaded.owned, false)
         assert.deepEqual(loaded.files, first.files)
 
         // 完整安装包升级后：版本变了 → 重新扫描（新加的文件也进入基线）
@@ -483,11 +631,54 @@ test('安装基线：首次扫描排除卸载器/更新配置、版本相同复�
         assert.ok(third.files.includes('resources/new.txt'))
         assert.equal((await inc.readInstalledBaseline(baselinePath)).version, '1.1.0')
 
+        // updater 按已验签清单写入的 owned 基线：版本、安装目录一致时复用并保留 owned=true
+        const ownedDoc = {
+            schema: 1,
+            version: '1.1.0',
+            installRoot: path.resolve(installRoot),
+            owned: true,
+            files: ['Chiron.exe', 'resources/app.asar', 'resources/sub/image.png'],
+            updatedAt: new Date().toISOString(),
+        }
+        fs.writeFileSync(baselinePath, JSON.stringify(ownedDoc), 'utf8')
+        const reusedOwned = await inc.ensureInstalledFilesBaseline({installRoot, baselinePath, version: '1.1.0'})
+        assert.equal(reusedOwned.written, false)
+        assert.equal(reusedOwned.owned, true)
+        assert.deepEqual(reusedOwned.files, ownedDoc.files)
+
+        // 同一份 userData 被另一处安装目录使用：根目录不匹配 → 重建为当前目录的扫描基线（owned=false）
+        const otherRoot = path.join(tmp, 'other-install')
+        writeTree(otherRoot, {'Chiron.exe': 'exe', 'resources/app.asar': 'asar'})
+        const movedRoot = await inc.ensureInstalledFilesBaseline({
+            installRoot: otherRoot,
+            baselinePath,
+            version: '1.1.0',
+        })
+        assert.equal(movedRoot.written, true)
+        assert.equal(movedRoot.owned, false)
+        const movedLoaded = await inc.readInstalledBaseline(baselinePath)
+        assert.equal(movedLoaded.installRoot, path.resolve(otherRoot))
+        assert.deepEqual(movedLoaded.files, ['Chiron.exe', 'resources/app.asar'])
+
+        // 旧格式基线（缺 owned/installRoot）：视为不可信扫描结果，且因根目录未知而重建
+        fs.writeFileSync(baselinePath, JSON.stringify({schema: 1, version: '1.1.0', files: ['Chiron.exe']}))
+        const legacy = await inc.readInstalledBaseline(baselinePath)
+        assert.equal(legacy.owned, false)
+        assert.equal(legacy.installRoot, '')
+        const upgraded = await inc.ensureInstalledFilesBaseline({
+            installRoot: otherRoot,
+            baselinePath,
+            version: '1.1.0'
+        })
+        assert.equal(upgraded.written, true)
+        assert.equal(upgraded.owned, false)
+
         // 损坏的基线文件 → null，并触发重建
         fs.writeFileSync(baselinePath, '{"version":"1.0.0","files":["../evil"]}')
         assert.equal(await inc.readInstalledBaseline(baselinePath), null)
         const rebuilt = await inc.ensureInstalledFilesBaseline({installRoot, baselinePath, version: '1.1.0'})
         assert.equal(rebuilt.written, true)
+        assert.equal(rebuilt.owned, false)
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true})
     }
@@ -505,12 +696,14 @@ test('buildApplyPlan：归一化字段、过滤重复/非法路径、原子写�
             installRoot,
             updateRootDir: updateRoot,
             launchExe: path.join(installRoot, 'Chiron.exe'),
+            launchArgs: ['--dev', 7, '', '--mode=local', 'bad\u0000arg'],
             files: [{path: 'resources/a.txt', size: 3, sha256: sha.toUpperCase()}],
             deleteList: ['resources/old.txt', 'resources/old.txt', 'resources/a.txt'],
             allFiles: ['resources/a.txt', 'resources/fixed.txt', 'resources/a.txt'],
         })
         assert.equal(plan.files[0].sha256, sha)
         assert.deepEqual(plan.delete, ['resources/old.txt'])
+        assert.deepEqual(plan.launchArgs, ['--dev', '--mode=local'])
         assert.ok(plan.stagingDir.endsWith(path.join('1.2.3', 'staging')))
         assert.ok(plan.backupDir.endsWith(path.join('1.2.3', 'backup')))
         assert.ok(plan.resultPath.endsWith(path.join('1.2.3', 'result.json')))
@@ -563,6 +756,16 @@ test('buildApplyPlan：归一化字段、过滤重复/非法路径、原子写�
         assert.equal(parsed.version, '1.2.3')
         assert.equal(parsed.files[0].path, 'resources/a.txt')
         assert.equal(parsed.pid, 4242)
+        assert.deepEqual(parsed.launchArgs, ['--dev', '--mode=local'])
+        const defaults = inc.buildApplyPlan({
+            version: '1.2.3',
+            installRoot,
+            updateRootDir: updateRoot,
+            files: [],
+            deleteList: [],
+            allFiles: [],
+        })
+        assert.deepEqual(defaults.launchArgs, [])
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true})
     }
@@ -596,12 +799,26 @@ test('端到端小往返：旧安装目录 → 扫描 → 计划 → 按 Range �
         assert.equal(validated.ok, true, JSON.stringify(validated.errors))
         const newManifest = validated.manifest
 
-        const baseline = await inc.ensureInstalledFilesBaseline({
+        const scanBaseline = await inc.ensureInstalledFilesBaseline({
             installRoot: oldRoot,
             baselinePath: inc.installedFilesPath(updateRoot),
             version: '1.2.2',
         })
-        assert.ok(!baseline.files.includes('Uninstall Chiron.exe'))
+        assert.ok(!scanBaseline.files.includes('Uninstall Chiron.exe'))
+        assert.equal(scanBaseline.owned, false, '目录扫描基线不得作为删除依据')
+
+        // 上一版本已验签清单写下的 owned 基线（chiron-updater 成功应用后写入的就是这种）
+        const ownedDoc = {
+            schema: 1,
+            version: '1.2.2',
+            installRoot: path.resolve(oldRoot),
+            owned: true,
+            files: ['Chiron.exe', 'resources/stable.bin', 'resources/changed.txt', 'resources/removed.txt'],
+            updatedAt: new Date().toISOString(),
+        }
+        fs.writeFileSync(inc.installedFilesPath(updateRoot), JSON.stringify(ownedDoc), 'utf8')
+        const baseline = await inc.readInstalledBaseline(inc.installedFilesPath(updateRoot))
+        assert.equal(baseline.owned, true)
 
         const scan = await inc.scanInstallFiles({installRoot: oldRoot, manifest: newManifest})
         assert.equal(scan.status.get('resources/stable.bin').same, true)
@@ -674,6 +891,114 @@ test('端到端小往返：旧安装目录 → 扫描 → 计划 → 按 Range �
         // staging 目录里不应残留 .part 文件
         const stageFiles = iterFiles(path.join(updateRoot, '1.2.3'))
         assert.ok(stageFiles.every((f) => !f.endsWith('.part')), 'staging 不应残留 .part')
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('readUpdaterOutcome：result.json 优先，缺失/损坏时用 updater.log 兜底，均无则返回 null', async () => {
+    const tmp = makeTemp('chiron-updater-outcome-')
+    try {
+        assert.equal(await inc.readUpdaterOutcome(tmp), null)
+        assert.equal(await inc.readUpdaterOutcome(''), null)
+
+        // result.json 失败结果：字段完整映射，ok 必须是严格 true
+        const dir = path.join(tmp, '1.261228.2')
+        fs.mkdirSync(dir, {recursive: true})
+        await fsp.writeFile(
+            path.join(dir, 'result.json'),
+            JSON.stringify({
+                ok: false,
+                version: '1.261228.2',
+                error: 'replace app.exe: access denied',
+                rolledBack: true,
+                baselineError: 'disk full',
+                relaunchError: '',
+            }),
+        )
+        const failed = await inc.readUpdaterOutcome(dir)
+        assert.equal(failed.source, 'result.json')
+        assert.equal(failed.ok, false)
+        assert.equal(failed.error, 'replace app.exe: access denied')
+        assert.equal(failed.rolledBack, true)
+        assert.equal(failed.baselineError, 'disk full')
+
+        // 成功的 ok 只认布尔 true（字符串 "true" 不算成功）
+        await fsp.writeFile(path.join(dir, 'result.json'), JSON.stringify({ok: 'true', version: '1.261228.2'}))
+        const notOk = await inc.readUpdaterOutcome(dir)
+        assert.equal(notOk.ok, false)
+
+        // result.json 损坏时回退 updater.log 的 FAILED 行，并解析 rolledBack/error
+        await fsp.writeFile(path.join(dir, 'result.json'), '{not json')
+        await fsp.writeFile(
+            path.join(dir, 'updater.log'),
+            [
+                '2026/12/28 10:00:00 start version=1.261228.2 pid=123',
+                '2026/12/28 10:00:01 WARN baseline write failed: disk full',
+                '2026/12/28 10:00:02 FAILED version=1.261228.2 error=delete resources/x.asar: sharing violation rolledBack=true',
+            ].join('\n'),
+        )
+        const fromLog = await inc.readUpdaterOutcome(dir)
+        assert.equal(fromLog.source, 'updater.log')
+        assert.equal(fromLog.ok, false)
+        assert.equal(fromLog.rolledBack, true)
+        assert.match(fromLog.error, /sharing violation/)
+
+        // updater.log 只有 OK 行（result.json 还没落盘）
+        await fsp.rm(path.join(dir, 'result.json'))
+        await fsp.writeFile(
+            path.join(dir, 'updater.log'),
+            '2026/12/28 10:00:00 start version=1.261228.2\n2026/12/28 10:00:05 OK version=1.261228.2 applied=12 deleted=3\n',
+        )
+        const okLog = await inc.readUpdaterOutcome(dir)
+        assert.equal(okLog.source, 'updater.log')
+        assert.equal(okLog.ok, true)
+        assert.equal(okLog.version, '1.261228.2')
+
+        // 日志里既无终态行（例如刚启动就崩）：返回 null，不猜测
+        await fsp.writeFile(path.join(dir, 'updater.log'), '2026/12/28 10:00:00 start version=1.261228.2\n')
+        assert.equal(await inc.readUpdaterOutcome(dir), null)
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('writeFileAtomic：并发写同一目标不争抢临时文件且无残留临时文件', async () => {
+    const tmp = makeTemp('chiron-atomic-')
+    try {
+        const target = path.join(tmp, 'state.json')
+        await Promise.all(
+            Array.from({length: 24}, (_, i) => inc.writeFileAtomic(target, JSON.stringify({i}))),
+        )
+        const parsed = JSON.parse(fs.readFileSync(target, 'utf8'))
+        assert.ok(Number.isInteger(parsed.i))
+        const leftovers = fs.readdirSync(tmp).filter((name) => name.includes('.tmp-'))
+        assert.deepEqual(leftovers, [])
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('pruneStaleUpdateDirs：只清理旧版本目录，保留活动版本、非法目录名与顶层文件', async () => {
+    const tmp = makeTemp('chiron-prune-')
+    try {
+        const updates = path.join(tmp, 'updates')
+        for (const version of ['1.261228.2', '1.261227.1', '0.1.261001.01']) {
+            fs.mkdirSync(path.join(updates, version, 'staging'), {recursive: true})
+            fs.writeFileSync(path.join(updates, version, 'staging', 'x'), 'x')
+        }
+        fs.mkdirSync(path.join(updates, 'not-a-version'), {recursive: true})
+        fs.writeFileSync(path.join(updates, 'state.json'), '{}')
+        fs.writeFileSync(path.join(updates, 'installed-files.json'), '{}')
+
+        const removed = await inc.pruneStaleUpdateDirs(updates, ['1.261228.2'])
+        assert.deepEqual(removed.sort(), ['0.1.261001.01', '1.261227.1'])
+        assert.equal(fs.existsSync(path.join(updates, '1.261228.2')), true)
+        assert.equal(fs.existsSync(path.join(updates, '1.261227.1')), false)
+        assert.equal(fs.existsSync(path.join(updates, 'not-a-version')), true)
+        assert.equal(fs.existsSync(path.join(updates, 'state.json')), true)
+        assert.equal(fs.existsSync(path.join(updates, 'installed-files.json')), true)
+        assert.deepEqual(await inc.pruneStaleUpdateDirs(path.join(tmp, 'missing')), [])
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true})
     }

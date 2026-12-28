@@ -432,6 +432,73 @@ function planRangeDownloads({
     return {ranges, totalBytes}
 }
 
+// Windows 上 rename 覆盖已存在文件（尤其 app.asar、安装包这类大文件）时，Defender 实时扫描、
+// 搜索索引或尚未释放的旧句柄会短暂拦住操作，表现为 EPERM/EBUSY/EACCES。这类锁通常在一两秒内
+// 释放，按退避序列重试即可，不应把整次更新直接判失败。
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const DEFAULT_RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1000, 1000]
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function isTransientFsError(err) {
+    return RETRYABLE_RENAME_CODES.has(err && err.code)
+}
+
+/**
+ * 原子替换文件：占用类错误（EPERM/EBUSY/EACCES）按退避序列重试。
+ * `retryDelaysMs` 可覆盖等待序列（测试用；空数组表示不重试）。
+ */
+async function renameWithRetry(from, to, options = {}) {
+    const delays = Array.isArray(options.retryDelaysMs)
+        ? options.retryDelaysMs
+        : DEFAULT_RENAME_RETRY_DELAYS_MS
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            await fsp.rename(from, to)
+            return
+        } catch (err) {
+            if (!isTransientFsError(err) || attempt >= delays.length) throw err
+            await sleep(Math.max(0, Number(delays[attempt]) || 0))
+        }
+    }
+}
+
+/** Range 缓存的内容指纹文件：与 `.bin` 同目录，完整区间写完后原子落盘。 */
+function rangeCacheMetaPath(rangePath) {
+    return `${rangePath}.meta.json`
+}
+
+/** 为写满的 Range 缓存写一份 `{schema,length,sha256}` 指纹（tmp + rename）。 */
+async function writeRangeCacheMeta(rangePath, length) {
+    if (!Number.isInteger(length) || length < 0) throw new Error('range-invalid')
+    const sha256 = await sha256File(rangePath)
+    const meta = {schema: 1, length, sha256}
+    const metaPath = rangeCacheMetaPath(rangePath)
+    await fsp.mkdir(path.dirname(metaPath), {recursive: true})
+    const tmpPath = `${metaPath}.tmp-${process.pid}-${Date.now()}`
+    await fsp.writeFile(tmpPath, JSON.stringify(meta), 'utf8')
+    await renameWithRetry(tmpPath, metaPath)
+    return meta
+}
+
+/**
+ * 已写满的 Range 缓存是否可信：大小一致 + 指纹文件合法 + 重新计算的 sha256 与指纹一致。
+ * 缺指纹的旧缓存、被截断或内容被改写的缓存一律返回 false，由调用方丢弃重下。
+ */
+async function isRangeCacheValid(rangePath, length) {
+    try {
+        const st = await fsp.stat(rangePath)
+        if (!st.isFile() || st.size !== length) return false
+        const meta = JSON.parse(await fsp.readFile(rangeCacheMetaPath(rangePath), 'utf8'))
+        if (!meta || meta.schema !== 1 || meta.length !== length || !isSha256Hex(meta.sha256)) return false
+        return (await sha256File(rangePath)) === String(meta.sha256).toLowerCase()
+    } catch {
+        return false
+    }
+}
+
 /**
  * 从已落盘的归档区间文件里解出单个条目并落 staging：
  * 读 `[sourceOffset, sourceOffset+csize)` →（deflate 时 inflateRaw）→ 计 sha256/字节数 →
@@ -447,6 +514,7 @@ async function extractZipEntry(input = {}) {
         expectedSha256,
         destPath,
         tmpPath,
+        retryDelaysMs,
     } = input
     if (typeof sourceFile !== 'string' || typeof destPath !== 'string') throw new Error('bad-extract-input')
     if (!Number.isInteger(sourceOffset) || sourceOffset < 0) throw new Error('bad-source-offset')
@@ -492,11 +560,20 @@ async function extractZipEntry(input = {}) {
         const actual = await sha256File(workTmp)
         if (bytes !== expectedSize && csize !== 0) throw new Error('size-mismatch')
         if (actual !== expectedHash) throw new Error('sha256-mismatch')
-        await fsp.rename(workTmp, destPath)
+        await renameWithRetry(workTmp, destPath, {retryDelaysMs})
         return {bytes, sha256: actual}
     } catch (err) {
         await fsp.rm(workTmp, {force: true}).catch(() => {
         })
+        // zlib 解压错误（截断/头损坏/非法块）统一归类，调用方据此清理坏缓存并提示重试。
+        const message = String((err && err.message) || err || '')
+        const zlibCode = String((err && err.code) || '')
+        if (
+            /^Z_/.test(zlibCode) ||
+            /unexpected end of file|incorrect header check|invalid stored block|invalid distance|invalid code|too many length or distance symbols|invalid block type|incorrect data check/.test(message)
+        ) {
+            throw new Error(`decompress-failed: ${message}`)
+        }
         throw err
     }
 }
@@ -572,7 +649,19 @@ async function listInstallFiles(installRoot) {
     return out
 }
 
-/** 读取 userData/updates/installed-files.json；缺失或非法都返回 null。 */
+/** 安装根目录归一化（Windows 下大小写不敏感），只用于比较，不用于拼接路径。 */
+function normalizeInstallRoot(installRoot) {
+    const resolved = path.resolve(String(installRoot || ''))
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/**
+ * 读取 userData/updates/installed-files.json；缺失或非法都返回 null。
+ *
+ * `owned` 为 true 只表示这份文件清单是由 `chiron-updater` 按**已验签的发布清单**
+ * （apply.json 的 allFiles）写入的，可以作为下一轮增量更新的删除依据。
+ * 旧文档缺 `owned` / `installRoot` 字段 → 一律按不可信的扫描结果处理（owned=false）。
+ */
 async function readInstalledBaseline(baselinePath) {
     try {
         const raw = await fsp.readFile(baselinePath, 'utf8')
@@ -581,37 +670,61 @@ async function readInstalledBaseline(baselinePath) {
         if (typeof parsed.version !== 'string' || !isSafeVersionSegment(parsed.version)) return null
         if (!Array.isArray(parsed.files)) return null
         if (!parsed.files.every(isSafeRelativePath)) return null
-        return {version: parsed.version, files: [...new Set(parsed.files)].sort()}
+        if (parsed.installRoot !== undefined && typeof parsed.installRoot !== 'string') return null
+        return {
+            version: parsed.version,
+            installRoot: typeof parsed.installRoot === 'string' ? parsed.installRoot : '',
+            owned: parsed.owned === true,
+            files: [...new Set(parsed.files)].sort(),
+        }
     } catch {
         return null
     }
 }
 
 /**
- * 保证"当前安装版本的文件基线"存在且与运行版本一致：
- *   - 文件存在、版本号匹配且结构合法 → 原样复用；
- *   - 否则（首次运行 / 刚用完整安装包升级过）重新扫描安装目录并原子写入。
+ * 保证"当前安装版本的文件基线"存在且与运行版本、安装目录一致：
+ *   - 文件存在、版本号与安装根目录都匹配且结构合法 → 原样复用（保留其 owned 标记）；
+ *   - 否则（首次运行 / 刚用完整安装包升级过 / 安装目录变了）重新扫描安装目录并原子写入，
+ *     扫描产物显式标成 `owned: false`。
+ *
+ * 只有 Go 更新器按签名清单写入的基线才是 `owned: true`；扫描结果只是"本机实际有什么"，
+ * 绝不能拿来反推"旧版本不再需要的文件"（会删掉用户文件与运行期产物）。
  * 基线仅在 userData 里，不会污染安装目录。
  */
 async function ensureInstalledFilesBaseline({installRoot, baselinePath, version} = {}) {
     if (typeof baselinePath !== 'string' || !baselinePath) throw new Error('baselinePath-required')
     if (!isSafeVersionSegment(version)) throw new Error('version-invalid')
+    if (!installRoot || !path.isAbsolute(String(installRoot))) throw new Error('installRoot-invalid')
+    const rootAbs = path.resolve(String(installRoot))
     const existing = await readInstalledBaseline(baselinePath)
-    if (existing && existing.version === version) {
-        return {written: false, count: existing.files.length, files: existing.files}
+    if (
+        existing &&
+        existing.version === version &&
+        existing.installRoot &&
+        normalizeInstallRoot(existing.installRoot) === normalizeInstallRoot(rootAbs)
+    ) {
+        return {
+            written: false,
+            count: existing.files.length,
+            files: existing.files,
+            owned: existing.owned === true,
+        }
     }
-    const files = await listInstallFiles(installRoot)
+    const files = await listInstallFiles(rootAbs)
     const payload = {
         schema: BASELINE_SCHEMA,
         version,
+        installRoot: rootAbs,
+        owned: false,
         files,
         updatedAt: new Date().toISOString(),
     }
     await fsp.mkdir(path.dirname(baselinePath), {recursive: true})
     const tmpPath = `${baselinePath}.tmp-${process.pid}-${Date.now()}`
     await fsp.writeFile(tmpPath, JSON.stringify(payload), 'utf8')
-    await fsp.rename(tmpPath, baselinePath)
-    return {written: true, count: files.length, files}
+    await renameWithRetry(tmpPath, baselinePath)
+    return {written: true, count: files.length, files, owned: false}
 }
 
 /**
@@ -625,6 +738,7 @@ function buildApplyPlan(input = {}) {
         installRoot,
         updateRootDir,
         launchExe,
+        launchArgs,
         files,
         deleteList,
         allFiles,
@@ -660,6 +774,16 @@ function buildApplyPlan(input = {}) {
         allSeen.add(rel)
         cleanAll.push(rel)
     }
+    // 重启参数：保留旧进程的启动参数（如 --dev / 模式开关），过滤非法项并限制数量与长度。
+    const cleanArgs = []
+    if (Array.isArray(launchArgs)) {
+        for (const arg of launchArgs) {
+            if (typeof arg !== 'string' || arg.length === 0 || arg.length > 4096) continue
+            if (arg.includes('\0')) continue
+            if (cleanArgs.length >= 64) break
+            cleanArgs.push(arg)
+        }
+    }
     const versionDir = path.join(String(updateRootDir), version)
     const rootAbs = path.resolve(String(installRoot))
     return {
@@ -674,24 +798,136 @@ function buildApplyPlan(input = {}) {
         logPath: path.join(versionDir, 'updater.log'),
         applyPath: path.join(versionDir, 'apply.json'),
         launchExe: path.resolve(String(launchExe || path.join(rootAbs, 'Chiron.exe'))),
+        launchArgs: cleanArgs,
         files: cleanFiles,
         delete: cleanDelete,
         allFiles: cleanAll,
     }
 }
 
+/**
+ * 原子写文件：写到同目录唯一临时文件再 rename 覆盖（renameWithRetry 处理 Windows 占用）。
+ * 多个并发写同一目标时临时文件名互不相同，不会互相截断或争抢 rename。
+ */
+async function writeFileAtomic(destPath, data) {
+    if (typeof destPath !== 'string' || !destPath) throw new Error('dest-required')
+    await fsp.mkdir(path.dirname(destPath), {recursive: true})
+    const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    try {
+        await fsp.writeFile(tmpPath, data)
+        await renameWithRetry(tmpPath, destPath)
+    } catch (err) {
+        await fsp.rm(tmpPath, {force: true}).catch(() => {
+        })
+        throw err
+    }
+    return destPath
+}
+
 async function writeApplyPlan(plan) {
     if (!plan || typeof plan.applyPath !== 'string') throw new Error('plan-invalid')
-    await fsp.mkdir(path.dirname(plan.applyPath), {recursive: true})
-    const tmpPath = `${plan.applyPath}.tmp-${process.pid}-${Date.now()}`
-    await fsp.writeFile(tmpPath, JSON.stringify(plan), 'utf8')
-    await fsp.rename(tmpPath, plan.applyPath)
+    await writeFileAtomic(plan.applyPath, JSON.stringify(plan))
     return plan.applyPath
+}
+
+/**
+ * 清扫更新根目录下不属于 `keepVersions` 的旧版本目录（updates/<version>/...）。
+ * 只删名字同时满足 isSafeVersionSegment + isValidVersionString 的**子目录**；
+ * 顶层文件（state.json / installed-files.json / hash-cache.json）与未知目录一律不动。
+ * 删除失败的目录（仍被占用）忽略，等下次启动再清。
+ */
+async function pruneStaleUpdateDirs(updateRootDir, keepVersions = []) {
+    if (typeof updateRootDir !== 'string' || !updateRootDir) return []
+    const keep = new Set(
+        (Array.isArray(keepVersions) ? keepVersions : []).filter(
+            (v) => isSafeVersionSegment(v) && isValidVersionString(v),
+        ),
+    )
+    let entries
+    try {
+        entries = await fsp.readdir(updateRootDir, {withFileTypes: true})
+    } catch {
+        return []
+    }
+    const removed = []
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        if (!isSafeVersionSegment(entry.name) || !isValidVersionString(entry.name)) continue
+        if (keep.has(entry.name)) continue
+        try {
+            await fsp.rm(path.join(updateRootDir, entry.name), {recursive: true, force: true})
+            removed.push(entry.name)
+        } catch {
+            // 占用/权限：本次跳过，下次启动再试
+        }
+    }
+    return removed
 }
 
 function versionDirFor(updateRootDir, version) {
     if (!isSafeVersionSegment(version)) throw new Error('version-invalid')
     return path.join(String(updateRootDir), version)
+}
+
+/**
+ * 读取 updater 留下的终态结果：优先 result.json；缺失或损坏时用 updater.log 末尾的
+ * OK/FAILED 行兜底（updater 在写结果前被杀）。返回 null 表示没有任何终态记录。
+ */
+async function readUpdaterOutcome(versionDir) {
+    if (typeof versionDir !== 'string' || !versionDir) return null
+    try {
+        const parsed = JSON.parse(await fsp.readFile(path.join(versionDir, 'result.json'), 'utf8'))
+        if (parsed && typeof parsed === 'object') {
+            return {
+                source: 'result.json',
+                ok: parsed.ok === true,
+                version: typeof parsed.version === 'string' ? parsed.version : '',
+                error: typeof parsed.error === 'string' ? parsed.error : '',
+                rolledBack: parsed.rolledBack === true,
+                baselineError: typeof parsed.baselineError === 'string' ? parsed.baselineError : '',
+                relaunchError: typeof parsed.relaunchError === 'string' ? parsed.relaunchError : '',
+                updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+            }
+        }
+    } catch {
+        // result.json 不存在或损坏，继续尝试日志
+    }
+    try {
+        const log = await fsp.readFile(path.join(versionDir, 'updater.log'), 'utf8')
+        const lines = log.split(/\r?\n/).filter((line) => line.trim())
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+            const line = lines[i]
+            if (/\bFAILED\b/.test(line) && !/\bWARN\b/.test(line)) {
+                const errMatch = /\berror=(.*)$/.exec(line)
+                return {
+                    source: 'updater.log',
+                    ok: false,
+                    version: '',
+                    error: errMatch ? errMatch[1] : line,
+                    rolledBack: /rolledBack=true/.test(line),
+                    baselineError: '',
+                    relaunchError: '',
+                    updatedAt: '',
+                }
+            }
+            if (/\bOK version=/.test(line)) {
+                const versionMatch = /\bOK version=(\S+)/.exec(line)
+                return {
+                    source: 'updater.log',
+                    ok: true,
+                    version: versionMatch ? versionMatch[1] : '',
+                    error: '',
+                    rolledBack: false,
+                    baselineError: '',
+                    relaunchError: '',
+                    updatedAt: '',
+                }
+            }
+        }
+    } catch {
+        // 没有日志
+    }
+    return null
 }
 
 module.exports = {
@@ -718,6 +954,11 @@ module.exports = {
     normalizeMaxRatio,
     computeIncrementalPlan,
     planRangeDownloads,
+    renameWithRetry,
+    isTransientFsError,
+    rangeCacheMetaPath,
+    writeRangeCacheMeta,
+    isRangeCacheValid,
     extractZipEntry,
     filterStagedFiles,
     verifyStagedFiles,
@@ -728,5 +969,8 @@ module.exports = {
     ensureInstalledFilesBaseline,
     buildApplyPlan,
     writeApplyPlan,
+    writeFileAtomic,
+    pruneStaleUpdateDirs,
     versionDirFor,
+    readUpdaterOutcome,
 }

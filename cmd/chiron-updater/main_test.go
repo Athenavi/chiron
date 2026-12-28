@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -158,6 +160,11 @@ func TestReadPlanRejectsUnsafeInputs(t *testing.T) {
 		{"duplicate file", func(p *applyPlan) {
 			p.Files = []fileEntry{{Path: "a.txt", Size: 1, SHA256: validSha}, {Path: "a.txt", Size: 1, SHA256: validSha}}
 		}, "duplicate file path"},
+		{"too many launch args", func(p *applyPlan) {
+			p.LaunchArgs = make([]string, 65)
+		}, "too many launchArgs"},
+		{"nul in launch arg", func(p *applyPlan) { p.LaunchArgs = []string{"a\x00b"} }, "invalid launchArgs"},
+		{"oversized launch arg", func(p *applyPlan) { p.LaunchArgs = []string{strings.Repeat("a", 4097)} }, "invalid launchArgs"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,6 +186,7 @@ func TestReadPlanNormalizes(t *testing.T) {
 		Version:     "1.2.3",
 		InstallRoot: installRoot,
 		LaunchExe:   filepath.Join(installRoot, "Chiron.exe"),
+		LaunchArgs:  []string{"--dev", "--mode=local"},
 		Files:       []fileEntry{{Path: "a.txt", Size: 1, SHA256: sha}},
 		Delete:      []string{"a.txt", "old.txt", "old.txt", "sub/old2.txt"},
 		AllFiles:    []string{"b.txt", "a.txt", "a.txt"},
@@ -196,6 +204,38 @@ func TestReadPlanNormalizes(t *testing.T) {
 	}
 	if len(got.AllFiles) != 2 || got.AllFiles[0] != "a.txt" || got.AllFiles[1] != "b.txt" {
 		t.Errorf("allFiles 应去重并排序，got %v", got.AllFiles)
+	}
+	if len(got.LaunchArgs) != 2 || got.LaunchArgs[0] != "--dev" || got.LaunchArgs[1] != "--mode=local" {
+		t.Errorf("launchArgs 应原样保留，got %v", got.LaunchArgs)
+	}
+}
+
+func TestStartDetachedPassesLaunchArgs(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only: 参数传递通过 cmd.exe 重定向验证")
+	}
+	dir := t.TempDir()
+	cmdPath := os.Getenv("COMSPEC")
+	if cmdPath == "" {
+		cmdPath = "cmd.exe"
+	}
+	marker := filepath.Join(dir, "argv.txt")
+	if err := startDetached(cmdPath, dir, []string{"/c", "echo", "alpha", "beta", ">", "argv.txt"}); err != nil {
+		t.Fatalf("startDetached: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(marker)
+		if err == nil {
+			if !strings.Contains(string(data), "alpha beta") {
+				t.Fatalf("launchArgs 未传递给子进程：%q", string(data))
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("子进程未写出 argv.txt: %v", err)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -261,6 +301,12 @@ func TestRunAppliesUpdateAndWritesBaseline(t *testing.T) {
 	}
 	if doc.Schema != 1 || doc.Version != "1.2.3" || len(doc.Files) != len(allFiles) {
 		t.Errorf("baseline 不符: %+v", doc)
+	}
+	if !doc.Owned {
+		t.Errorf("updater 按已验签清单写入的基线必须标记 owned=true: %+v", doc)
+	}
+	if doc.InstallRoot != installRoot {
+		t.Errorf("baseline.installRoot = %q, want %q", doc.InstallRoot, installRoot)
 	}
 	for i := range allFiles {
 		if doc.Files[i] != allFiles[i] {
@@ -446,6 +492,65 @@ func TestRollbackRestoresDeletedAndReplacedFiles(t *testing.T) {
 	err := rollback(installRoot, backupDir, []string{"missing.txt"}, nil, map[string]bool{"missing.txt": true}, noop)
 	if err == nil || !strings.Contains(err.Error(), "restore missing.txt") {
 		t.Fatalf("缺失备份应报错，got %v", err)
+	}
+}
+
+func TestRetryTransientRetriesBusyErrorsOnly(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("占用类错误只在 Windows 上模拟（Windows 平台文件提供 isTransientFSError）")
+	}
+	orig := fsRetryDelays
+	fsRetryDelays = []time.Duration{0, 0, 0}
+	defer func() { fsRetryDelays = orig }()
+
+	calls := 0
+	err := retryTransient(func() error {
+		calls++
+		if calls <= 2 {
+			return &os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.Errno(32)}
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("占用类错误应重试后成功: calls=%d err=%v", calls, err)
+	}
+
+	calls = 0
+	err = retryTransient(func() error {
+		calls++
+		return &os.LinkError{Op: "remove", Old: "a", Err: syscall.Errno(33)}
+	})
+	if err == nil || calls != len(fsRetryDelays)+1 {
+		t.Fatalf("重试耗尽应返回最后错误: calls=%d err=%v", calls, err)
+	}
+
+	calls = 0
+	notFound := &os.LinkError{Op: "rename", Old: "a", New: "b", Err: os.ErrNotExist}
+	err = retryTransient(func() error {
+		calls++
+		return notFound
+	})
+	if !errors.Is(err, os.ErrNotExist) || calls != 1 {
+		t.Fatalf("非占用类错误不应重试: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestRollbackRestoresAfterParentPruned(t *testing.T) {
+	installRoot := filepath.Join(t.TempDir(), "install")
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	// 目标父目录已被 pruneEmptyParents 清掉，回滚必须重建目录并原子还原。
+	writeFile(t, filepath.Join(backupDir, "deep", "dir", "a.txt"), "old-a")
+	existed := map[string]bool{"deep/dir/a.txt": true}
+	if err := rollback(installRoot, backupDir, nil, []string{"deep/dir/a.txt"}, existed, func(string, ...any) {}); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "deep", "dir", "a.txt")); got != "old-a" {
+		t.Errorf("父目录被清掉后回滚未恢复内容: %q", got)
+	}
+	for _, name := range listNames(t, installRoot) {
+		if strings.Contains(name, "chiron-rb-") {
+			t.Errorf("回滚临时文件残留: %s", name)
+		}
 	}
 }
 

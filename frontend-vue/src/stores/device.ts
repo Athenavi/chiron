@@ -295,6 +295,7 @@ export type UpdateJobState =
   | 'verifying'
   | 'launching'
   | 'ready'
+    | 'applied'
   | 'error'
 
 export interface UpdateJobStatus {

@@ -124,6 +124,7 @@ const { createMountDeps } = require('./mount-deps.cjs')
 const {
   parseLatestYml,
   compareVersions,
+    selectReleaseCandidates,
   pickLatestRelease,
   parseReleasesAtom,
   manifestUrlForTag,
@@ -143,6 +144,11 @@ const {
     scanInstallFiles,
     computeIncrementalPlan,
     planRangeDownloads,
+    renameWithRetry,
+    isTransientFsError,
+    rangeCacheMetaPath,
+    writeRangeCacheMeta,
+    isRangeCacheValid,
     extractZipEntry,
     filterStagedFiles,
     verifyStagedFiles,
@@ -150,9 +156,12 @@ const {
     installedFilesPath,
     buildApplyPlan,
     writeApplyPlan,
+    writeFileAtomic,
+    pruneStaleUpdateDirs,
     normalizeMaxRatio,
     isSafeVersionSegment,
     versionDirFor,
+    readUpdaterOutcome,
 } = require('./update-incremental.cjs')
 const {UPDATE_PUBKEY} = require('./update-pubkey.cjs')
 const { normalizeUnread, trayTooltip, showWindowLabel } = require('./tray-badge.cjs')
@@ -3335,6 +3344,28 @@ async function httpsGetBuffer(url, _redirects = 5, timeoutMs = UPDATE_HTTP_TIMEO
   }
 }
 
+/** 探测完整安装包大小（用于 compressed-larger 回退判断）；失败返回 0（跳过该判断）。 */
+async function probeInstallerSize(url) {
+    if (!/^https:\/\/github\.com\//i.test(String(url || ''))) return 0
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), INCREMENTAL_PROBE_TIMEOUT_MS)
+    try {
+        const res = await net.fetch(url, {
+            method: 'HEAD',
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {'User-Agent': `Chiron/${app.getVersion()}`},
+        })
+        if (!res.ok) return 0
+        const size = Number(res.headers.get('content-length') || 0)
+        return Number.isFinite(size) && size > 0 ? Math.floor(size) : 0
+    } catch {
+        return 0
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 /** 把清单转成对渲染层的检查结果；下载地址用的 tag 随结果一起存进 lastUpdate。 */
 function buildUpdateCheckResult(current, manifest, release) {
   if (!manifest.version || !manifest.file?.url) {
@@ -3397,59 +3428,117 @@ function incrementalTagMatchesVersion(tag, version) {
     return tag === version || tag === `v${version}` || tag === `V${version}`
 }
 
+// 增量清单探测的短超时、失败负缓存（404 的老 release 不反复探测）与内存表。
+const INCREMENTAL_PROBE_TIMEOUT_MS = 6000
+const INCREMENTAL_MISS_TTL_MS = 10 * 60 * 1000
+const incrementalManifestMisses = new Map()
+
+function incrementalMissKey(version, tag) {
+    return `${UPDATE_REPO}:${version}:${String(tag).toLowerCase()}`
+}
+
+function isIncrementalMissFresh(version, tag) {
+    const key = incrementalMissKey(version, tag)
+    const at = incrementalManifestMisses.get(key)
+    if (at === undefined) return false
+    if (Date.now() - at > INCREMENTAL_MISS_TTL_MS) {
+        incrementalManifestMisses.delete(key)
+        return false
+    }
+    return true
+}
+
+function rememberIncrementalMiss(version, tag) {
+    incrementalManifestMisses.set(incrementalMissKey(version, tag), Date.now())
+}
+
+function forgetIncrementalMiss(version, tag) {
+    incrementalManifestMisses.delete(incrementalMissKey(version, tag))
+}
+
 /**
  * 机会性获取增量清单 `files.json` + `files.json.sig`。
  *
- * 只有验签 + schema 校验都通过才缓存；候选 tag（发布 tag / `v<version>` / `<version>`）
- * 任一命中即可。任何失败都返回 null，绝不阻塞检查更新或完整安装包下载。
+ * 只有验签 + schema 校验都通过才缓存。已知发布 tag 时只探测该 tag；否则（latest.yml
+ * 路径没有 tag）并发探测 `v<version>` / `V<version>` / `<version>`，全部请求共用
+ * 短超时；404/缺失的候选进入内存负缓存，避免每次检查更新都重复请求。
+ * 任何失败都返回 null，绝不阻塞检查更新或完整安装包下载。
  */
 async function fetchIncrementalManifest(version) {
     if (!incrementalEnabled()) return null
     if (!lastUpdate || lastUpdate.version !== version) return null
     const candidates = []
-    if (lastUpdate.tag) candidates.push(String(lastUpdate.tag))
-    // 本仓 tag 常态是大写 V（如 V0.1.261229.01）：小写 v 与裸版本之外还要补大写 V。
-    candidates.push(`v${version}`, `V${version}`, String(version))
+    if (lastUpdate.tag) {
+        // 已知发布 tag：只探测这个 tag —— 同一 release 的资产都在该 tag 下。
+        candidates.push(String(lastUpdate.tag))
+    } else {
+        // 本仓 tag 常态是大写 V（如 V0.1.261229.01）：小写 v 与裸版本之外还要补大写 V。
+        candidates.push(`v${version}`, `V${version}`, String(version))
+    }
     const seen = new Set()
+    const probes = []
     for (const tag of candidates) {
         if (!tag || seen.has(tag)) continue
         seen.add(tag)
+        if (isIncrementalMissFresh(version, tag)) continue
         const url = filesManifestUrlForTag(UPDATE_REPO, tag)
         if (!url) continue
-        try {
-            const raw = await httpsGetBuffer(url)
-            const sigText = (await httpsGetBuffer(`${url}.sig`)).toString('utf8')
-            if (!decodeSignatureBase64(sigText)) continue
-            const verified = verifySignature(raw, sigText, updatePublicKey())
-            if (!verified.ok) {
-                logMain('warn', `增量清单签名未通过（${verified.reason}），本次不提供增量更新`)
-                continue
-            }
-            let parsed
+        probes.push({tag, url})
+    }
+    if (!probes.length) return null
+    // 并发发起所有候选请求（共用短超时）；拿到响应再按候选顺序验签选择。
+    const fetched = await Promise.all(
+        probes.map(async ({tag, url}) => {
             try {
-                parsed = JSON.parse(raw.toString('utf8'))
-            } catch {
-                continue
+                const [raw, sigBuf] = await Promise.all([
+                    httpsGetBuffer(url, 5, INCREMENTAL_PROBE_TIMEOUT_MS),
+                    httpsGetBuffer(`${url}.sig`, 5, INCREMENTAL_PROBE_TIMEOUT_MS),
+                ])
+                return {tag, raw, sigText: sigBuf.toString('utf8')}
+            } catch (error) {
+                return {tag, error}
             }
-            const validated = validateFilesManifest(parsed, {platform: 'win32', arch: 'x64', version})
-            if (!validated.ok) {
-                logMain('warn', `增量清单不合法（${validated.errors.slice(0, 5).join(', ')}），本次不提供增量更新`)
-                continue
+        }),
+    )
+    for (const item of fetched) {
+        const {tag, raw, sigText, error} = item
+        if (error) {
+            const code = Number(error?.status) || 0
+            if (code === 404 || /HTTP 404/.test(String(error?.message || ''))) {
+                rememberIncrementalMiss(version, tag)
             }
-            const dir = incrementalManifestDir(version)
-            await fs.promises.mkdir(dir, {recursive: true})
-            await fs.promises.writeFile(path.join(dir, INCREMENTAL_MANIFEST_FILE), raw)
-            await fs.promises.writeFile(path.join(dir, INCREMENTAL_SIGNATURE_FILE), sigText)
-            await fs.promises.writeFile(
-                path.join(dir, INCREMENTAL_META_FILE),
-                JSON.stringify({tag}),
-                'utf8',
-            )
-            logMain('info', `增量清单可用：version=${version} tag=${tag} files=${validated.manifest.fileCount}`)
-            return {tag, manifest: validated.manifest}
-        } catch {
-            // 该 tag 下没有 files.json/.sig：尝试下一个候选 tag。
+            continue
         }
+        if (!decodeSignatureBase64(sigText)) continue
+        const verified = verifySignature(raw, sigText, updatePublicKey())
+        if (!verified.ok) {
+            logMain('warn', `增量清单签名未通过（${verified.reason}），本次不提供增量更新`)
+            continue
+        }
+        let parsed
+        try {
+            parsed = JSON.parse(raw.toString('utf8'))
+        } catch {
+            continue
+        }
+        const validated = validateFilesManifest(parsed, {platform: 'win32', arch: 'x64', version})
+        if (!validated.ok) {
+            logMain('warn', `增量清单不合法（${validated.errors.slice(0, 5).join(', ')}），本次不提供增量更新`)
+            continue
+        }
+        const dir = incrementalManifestDir(version)
+        try {
+            // 先写签名再写清单/元数据，每个文件各自原子替换，读端不会读到截断内容。
+            await writeFileAtomic(path.join(dir, INCREMENTAL_SIGNATURE_FILE), sigText)
+            await writeFileAtomic(path.join(dir, INCREMENTAL_MANIFEST_FILE), raw)
+            await writeFileAtomic(path.join(dir, INCREMENTAL_META_FILE), JSON.stringify({tag}))
+        } catch (err) {
+            logMain('warn', `增量清单落盘失败：${err?.message || err}`)
+            continue
+        }
+        forgetIncrementalMiss(version, tag)
+        logMain('info', `增量清单可用：version=${version} tag=${tag} files=${validated.manifest.fileCount}`)
+        return {tag, manifest: validated.manifest}
     }
     return null
 }
@@ -3572,13 +3661,13 @@ async function checkUpdateViaReleaseList(current) {
       }
     }
   }
-  let release = null
+    let candidates = []
   try {
     // H57：把渠道/撤回/钉版策略显式传给选择器。
     //
     // 三者的取值都来自**主进程自己的配置**（环境变量），不接受渲染层输入 ——
     // 否则页面一句 \channel: stable\ 就能绕过运维的撤回决定。
-    release = pickLatestRelease(releases, {
+      candidates = selectReleaseCandidates(releases, {
       current,
       channel: String(process.env.CHIRON_UPDATE_CHANNEL || '').trim() || undefined,
       withdrawn: String(process.env.CHIRON_UPDATE_WITHDRAWN || '')
@@ -3595,7 +3684,7 @@ async function checkUpdateViaReleaseList(current) {
       current,
     }
   }
-  if (!release) {
+    if (!candidates.length) {
     return {
       ok: false,
       reason: 'not-published',
@@ -3603,30 +3692,38 @@ async function checkUpdateViaReleaseList(current) {
       current,
     }
   }
-  let manifest
-  try {
-    const text = (await httpsGetBuffer(manifestUrlForTag(UPDATE_REPO, release.tag))).toString('utf8')
-    // H45：清单必须过严格 schema —— 缺 sha512 / 大小非正 / 域名不在白名单，
-    // 一律视为"不可用"，而不是"少校验一项照样装"。
-    const validated = validateLatestManifest(parseLatestYml(text))
-    if (!validated.ok) {
-      return {
-        ok: false,
-        reason: 'manifest-invalid',
-        message: `更新清单不合法（${validated.errors.join(', ')}）。请到发布页手动下载：https://github.com/${UPDATE_REPO}/releases`,
-        current,
-      }
+    // 最新 tag 可能漏传 latest.yml / 清单尚未传完 / 清单不合法：按版本号从高到低逐个
+    // 尝试，直到拿到一份通过严格校验的清单；只有全部候选都失败才报错。
+    let lastError = null
+    for (const release of candidates) {
+        try {
+            const text = (await httpsGetBuffer(manifestUrlForTag(UPDATE_REPO, release.tag))).toString('utf8')
+            // H45：清单必须过严格 schema —— 缺 sha512 / 大小非正 / 域名不在白名单，
+            // 一律视为"不可用"，而不是"少校验一项照样装"。
+            const validated = validateLatestManifest(parseLatestYml(text))
+            if (!validated.ok) {
+                lastError = {
+                    reason: 'manifest-invalid',
+                    message: `更新清单不合法（${validated.errors.join(', ')}）。请到发布页手动下载：https://github.com/${UPDATE_REPO}/releases`,
+                }
+                continue
+            }
+            const manifest = {...validated.manifest, notes: validated.manifest.notes || ''}
+            return attachIncrementalInfo(buildUpdateCheckResult(current, manifest, release))
+        } catch (err) {
+            lastError = {
+                reason: 'not-published',
+                message: `公开版本 ${release.tag} 的更新清单不可用（${err?.message || String(err)}）。请到发布页手动下载：${release.htmlUrl || `https://github.com/${UPDATE_REPO}/releases`}`,
+            }
+            continue
+        }
     }
-    manifest = { ...validated.manifest, notes: validated.manifest.notes || '' }
-  } catch (err) {
     return {
-      ok: false,
-      reason: 'not-published',
-      message: `公开版本 ${release.tag} 的更新清单不可用（${err?.message || String(err)}）。请到发布页手动下载：${release.htmlUrl || `https://github.com/${UPDATE_REPO}/releases`}`,
-      current,
+        ok: false,
+        reason: lastError?.reason || 'not-published',
+        message: lastError?.message || `没有找到可用的更新清单。请到发布页手动下载：https://github.com/${UPDATE_REPO}/releases`,
+        current,
     }
-  }
-    return attachIncrementalInfo(buildUpdateCheckResult(current, manifest, release))
 }
 
 async function checkAppUpdate() {
@@ -3680,38 +3777,114 @@ function updateJobSnapshot() {
   return { ...updateJob }
 }
 
+let updateJobPersistQueue = Promise.resolve()
+
 /** 持久化任务进度（约 1s 一次，避免每个 chunk 都写盘）。 */
 async function persistUpdateJob(force = false) {
   if (!updateJob) return
   const now = Date.now()
   if (!force && now - updateJobSavedAt < 1000) return
   updateJobSavedAt = now
-  try {
-    await fs.promises.mkdir(updateRootDir(), { recursive: true })
-    const tmp = `${updateStatePath()}.tmp`
-    await fs.promises.writeFile(tmp, JSON.stringify(updateJob), 'utf8')
-    await fs.promises.rename(tmp, updateStatePath())
-  } catch (err) {
-    logMain('warn', `update state persist failed: ${err?.message || err}`)
-  }
+    // 快照后串行写盘：每次写到唯一临时文件再原子 rename，并发调用不会争抢同一个 `.tmp`，
+    // 也不会用旧快照覆盖新快照。
+    const snapshot = JSON.stringify(updateJob)
+    const task = updateJobPersistQueue.then(async () => {
+        try {
+            await writeFileAtomic(updateStatePath(), snapshot)
+        } catch (err) {
+            logMain('warn', `update state persist failed: ${err?.message || err}`)
+        }
+    })
+    updateJobPersistQueue = task.catch(() => {
+    })
+    return task
 }
 
-async function loadUpdateJob() {
-  if (updateJob) return
+async function loadUpdateJobFromDisk() {
   try {
     const raw = await fs.promises.readFile(updateStatePath(), 'utf8')
     const parsed = JSON.parse(raw)
     if (!validUpdateJob(parsed)) return
+      if (parsed.version === app.getVersion()) {
+          // 目标版本已是当前运行版本：上次升级已完成，清掉残留 state.json，
+          // 避免旧任务继续展示进度条或被再次"安装"。
+          await fs.promises.rm(updateStatePath(), {force: true}).catch(() => {
+          })
+          return
+      }
+      const wasLaunching = parsed.state === 'launching'
     // 上次退出时还在下载：恢复到"已暂停"，由用户点击继续（或重新安装按钮）续传。
     if (parsed.state === 'downloading' || parsed.state === 'verifying' || parsed.state === 'launching') {
       parsed.state = 'paused'
     }
       // 旧 state.json 没有 mode 字段：按完整包任务处理。
       if (!parsed.mode) parsed.mode = 'full'
+      // 旧版本用 mode=incremental + state=ready 表示"本地已一致"：迁移为 applied 终态。
+      if (parsed.mode === 'incremental' && parsed.state === 'ready') {
+          parsed.state = 'applied'
+      }
+      if (wasLaunching && isSafeVersionSegment(parsed.version)) {
+          // 上次任务已交给 updater：app 重启后消费它的终态结果（result.json / updater.log），
+          // 不能只把 launching 改成 paused —— 用户必须看到失败原因以及是否已回滚。
+          const outcome = await readUpdaterOutcome(versionDirFor(updateRootDir(), parsed.version))
+          if (outcome && !outcome.ok) {
+              parsed.state = 'error'
+              parsed.reason = 'updater'
+              parsed.message = outcome.rolledBack
+                  ? `更新器应用失败（已回滚到旧版本）：${outcome.error || '未知错误'}`
+                  : `更新器应用失败（回滚未完成，请重新安装或手动恢复）：${outcome.error || '未知错误'}`
+          } else if (outcome && outcome.ok && (outcome.version === app.getVersion() || parsed.version === app.getVersion())) {
+              // 已成功升级到目标版本：清掉残留任务，不展示旧进度。
+              await fs.promises.rm(updateStatePath(), {force: true}).catch(() => {
+              })
+              return
+          } else if (outcome && outcome.ok) {
+              parsed.state = 'error'
+              parsed.reason = 'relaunch'
+              parsed.message = `更新已应用，但未能自动重启到 ${parsed.version}：${outcome.relaunchError || '请手动重启应用'}`
+          }
+      }
     updateJob = parsed
   } catch {
     /* 没有历史任务 */
   }
+}
+
+let updateJobLoadPromise = null
+let updateDirsCleanupStarted = false
+
+/**
+ * 启动后台清理旧更新目录：保留当前活动任务的版本目录，
+ * 其余 `updates/<version>/`（staging/ranges/旧安装包/旧日志）整目录删除。
+ * 只在第一次调用时执行；失败不影响更新功能。
+ */
+function scheduleUpdateDirsCleanup() {
+    if (updateDirsCleanupStarted) return
+    updateDirsCleanupStarted = true
+    void (async () => {
+        try {
+            if (!updateJob) await loadUpdateJob()
+            const keep = []
+            if (updateJob && isSafeVersionSegment(updateJob.version)) keep.push(updateJob.version)
+            const removed = await pruneStaleUpdateDirs(updateRootDir(), keep)
+            if (removed.length) logMain('info', `已清理旧更新目录：${removed.join(', ')}`)
+        } catch (err) {
+            logMain('warn', `清理旧更新目录失败：${err?.message || err}`)
+        }
+    })()
+}
+
+async function loadUpdateJob() {
+    if (updateJob) {
+        scheduleUpdateDirsCleanup()
+        return
+    }
+    if (updateJobLoadPromise) return updateJobLoadPromise
+    updateJobLoadPromise = loadUpdateJobFromDisk().finally(() => {
+        updateJobLoadPromise = null
+        scheduleUpdateDirsCleanup()
+    })
+    return updateJobLoadPromise
 }
 
 /** 只接受本仓库 release 下的安装包，防 state.json 被改写成本地任意程序。 */
@@ -3719,7 +3892,11 @@ function validUpdateJob(job) {
   if (!job || typeof job !== 'object') return false
   if (!job.version || !job.asset || !job.url) return false
   if (!/\.(exe|msi)$/i.test(job.asset)) return false
-  if (!String(job.url).startsWith(`https://github.com/${UPDATE_REPO}/releases/download/`)) return false
+    // 固定 tag 的下载地址，以及走 /releases/latest/download 的稳定版清单路径
+    // （latest.yml 从 /releases/latest 取到时 lastUpdate.tag 为空，下载地址就是后者）。
+    const releasePrefix = `https://github.com/${UPDATE_REPO}/releases/download/`
+    const latestPrefix = `https://github.com/${UPDATE_REPO}/releases/latest/download/`
+    if (!String(job.url).startsWith(releasePrefix) && !String(job.url).startsWith(latestPrefix)) return false
     if (job.mode !== undefined && !['', 'full', 'incremental'].includes(job.mode)) return false
     if (job.fallbackReason !== undefined && typeof job.fallbackReason !== 'string') return false
   return true
@@ -3734,6 +3911,8 @@ function newUpdateJobFromLatest() {
     asset: path.basename(file.url),
     sha512: file.sha512 || '',
       signature: '',
+      // 完整安装包大小（可能为 0）：持久化到任务里，跨重启仍能用于 compressed-larger 回退判断。
+      installerSize: Number(file.size) || 0,
     total: 0,
     downloaded: 0,
     message: '',
@@ -3801,7 +3980,11 @@ function incrementalFallbackError(reason, message) {
 
 function isIncrementalChecksumError(err) {
     const msg = String((err && err.message) || err || '')
-    return /sha256-mismatch|size-mismatch|staged-|range-out-of-bounds/.test(msg)
+    // sha256/size 不符、staging 校验失败、Range 越界/参数非法、空条目非法、zlib 解压失败
+    // 都说明本地缓存或归档字节已不可信：必须清掉 ranges/staging 后再重试，否则会反复复用坏缓存。
+    return /sha256-mismatch|size-mismatch|staged-|range-out-of-bounds|range-invalid|empty-entry-invalid|decompress-failed/.test(
+        msg,
+    )
 }
 
 async function clearIncrementalArtifacts(version) {
@@ -3824,15 +4007,33 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
     const length = end - start + 1
     if (!Number.isInteger(length) || length <= 0) throw new Error('range-invalid')
     let have = 0
+    let staleBytes = 0
     try {
         const st = await fs.promises.stat(rangePath)
         if (st.isFile()) {
-            if (st.size === length) return rangePath
-            if (st.size > 0 && st.size < length) have = st.size
+            if (st.size === length) {
+                // 大小对上不代表内容可信：必须有内容指纹且重新计算的 sha256 一致才复用。
+                // 旧版本留下的无指纹缓存、或内容被改写的缓存，一律丢弃重下。
+                if (await isRangeCacheValid(rangePath, length)) return rangePath
+                staleBytes = st.size
+                await fs.promises.rm(rangePath, {force: true}).catch(() => {
+                })
+                await fs.promises.rm(rangeCacheMetaPath(rangePath), {force: true}).catch(() => {
+                })
+            } else if (st.size > 0 && st.size < length) {
+                have = st.size
+                // 未写完的缓存没有指纹；续传完成后会重新生成。
+                await fs.promises.rm(rangeCacheMetaPath(rangePath), {force: true}).catch(() => {
+                })
+            } else if (st.size > length) {
+                await fs.promises.rm(rangeCacheMetaPath(rangePath), {force: true}).catch(() => {
+                })
+            }
         }
     } catch {
         // 没有缓存
     }
+    if (staleBytes > 0) onBytes?.(-staleBytes)
     await fs.promises.mkdir(path.dirname(rangePath), {recursive: true})
     const from = start + have
     const res = await net.fetch(url, {
@@ -3867,10 +4068,10 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
         throw incrementalFallbackError('range-unsupported', '下载源不支持 Range 按需读取')
     }
     const handle = await fs.promises.open(rangePath, have > 0 ? 'a' : 'w')
+    let written = have
     try {
         const reader = res.body?.getReader()
         if (!reader) throw new Error('download stream unavailable')
-        let written = have
         for (; ;) {
             const {done, value} = await reader.read()
             if (done) break
@@ -3883,11 +4084,13 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
                 onBytes?.(value.byteLength)
             }
         }
-        if (written !== length) throw new Error(`下载不完整（${written}/${length}）`)
     } finally {
         await handle.close().catch(() => {
         })
     }
+    if (written !== length) throw new Error(`下载不完整（${written}/${length}）`)
+    // 完整区间写完后落内容指纹；复用前会重新计算 sha256 比对。
+    await writeRangeCacheMeta(rangePath, length)
     return rangePath
 }
 
@@ -3946,6 +4149,13 @@ async function tryIncrementalUpdate(job) {
         logMain('warn', `建立安装基线失败：${err?.message || err}`)
         return fallback('baseline-failed')
     }
+    // 只有 updater 按上一版本已验签清单写下的 `owned: true` 基线，才能用来推断
+    // "新版本不再包含的旧文件"。目录扫描产物（全量升级后的首次运行、旧格式基线）
+    // 会把用户文件、运行期缓存也算进去，据此生成删除列表会误删数据 —— 直接回退完整包。
+    if (!baseline || baseline.owned !== true) {
+        logMain('info', `没有可信的上一版本文件清单（owned=${Boolean(baseline?.owned)}），回退完整安装包`)
+        return fallback('no-baseline')
+    }
 
     let scan
     try {
@@ -3957,14 +4167,21 @@ async function tryIncrementalUpdate(job) {
         return fallback('scan-failed')
     }
 
+    // 完整安装包大小用于 compressed-larger 保护：优先用任务里持久化的值（跨重启有效），
+    // 未知时 HEAD 探测真实安装包（GitHub 重定向到对象存储，仍带 Content-Length）并写回任务。
+    let installerSize = Number(job.installerSize) || Number(lastUpdate?.file?.size) || 0
+    if (!(installerSize > 0)) {
+        installerSize = await probeInstallerSize(job.url)
+        if (installerSize > 0) job.installerSize = installerSize
+    }
     let plan
     try {
         plan = computeIncrementalPlan({
             manifest,
             status: scan.status,
-            baselinePaths: baseline.files,
+            baselinePaths: baseline.owned === true ? baseline.files : null,
             maxRatio: incrementalMaxRatio(),
-            installerSize: Number(lastUpdate?.file?.size) || 0,
+            installerSize,
         })
     } catch (err) {
         logMain('warn', `增量下载计划失败：${err?.message || err}`)
@@ -3989,8 +4206,10 @@ async function tryIncrementalUpdate(job) {
             totalFiles: manifest.files.length,
             ratio: 0,
         }
-        job.state = 'ready'
-        job.message = '本地文件已与目标版本一致'
+        // 本地已一致是终态（applied），不能复用 ready：ready 表示"安装器已拉起"，
+        // 否则 startUpdateInstall 的 ready 分支会跳过增量、转去下载完整安装包。
+        job.state = 'applied'
+        job.message = '本地文件已与目标版本一致，重启应用后生效'
         await persistUpdateJob(true)
         return 'done'
     }
@@ -4050,12 +4269,7 @@ async function tryIncrementalUpdate(job) {
     const timer = setTimeout(() => controller.abort(), UPDATE_DOWNLOAD_TIMEOUT_MS)
     try {
         for (const group of rangePlan.ranges) {
-            try {
-                const st = await fs.promises.stat(group.path)
-                if (st.isFile() && st.size === group.length) continue
-            } catch {
-                // 需要下载
-            }
+            // 是否复用缓存由 downloadArchiveRange 内部按内容指纹决定（写满的文件也要校验）。
             await downloadArchiveRange({
                 url: incrementalReleaseUrl(tag, group.archive),
                 rangePath: group.path,
@@ -4070,11 +4284,20 @@ async function tryIncrementalUpdate(job) {
             })
         }
 
-        // 空文件在归档里没有压缩数据：直接在 staging 建空文件。
+        // 空文件在归档里没有压缩数据：直接在 staging 建空文件（同样先落 .part 再原子替换，
+        // 避免覆盖残留同名文件时被占用）。
         for (const entry of emptyEntries) {
             const dest = resolveUnder(stagingDir, entry.path)
             await fs.promises.mkdir(path.dirname(dest), {recursive: true})
-            await fs.promises.writeFile(dest, Buffer.alloc(0))
+            const tmp = `${dest}.part-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            try {
+                await fs.promises.writeFile(tmp, Buffer.alloc(0))
+                await renameWithRetry(tmp, dest)
+            } catch (err) {
+                await fs.promises.rm(tmp, {force: true}).catch(() => {
+                })
+                throw err
+            }
         }
 
         job.state = 'verifying'
@@ -4116,6 +4339,12 @@ async function tryIncrementalUpdate(job) {
             job.state = 'error'
             job.reason = 'checksum'
             job.message = `增量文件校验失败（${err?.message || err}），已清理缓存，请重试`
+        } else if (isTransientFsError(err)) {
+            // 退避重试后 staging 仍被其他进程占用：增量绕不开这个锁，改走完整安装包
+            // （完整包落到 updates/<version>/<installer>，与 staging 不共享文件）。
+            logMain('warn', `增量更新落盘被占用（${err.code}）：${err.message}，回退完整安装包`)
+            await clearIncrementalArtifacts(job.version)
+            return fallback('fs-busy')
         } else {
             job.state = 'error'
             job.reason = 'download'
@@ -4130,6 +4359,20 @@ async function tryIncrementalUpdate(job) {
     // 校验通过：写 apply.json、把 updater 复制到版本目录（运行中的 exe 不能被覆盖）、
     // 拉起它后退出应用；替换/回滚/重启由 chiron-updater 独立完成。
     const updaterDst = path.join(incrementalManifestDir(job.version), UPDATER_EXE_NAME)
+    // 目标版本自带的新 chiron-updater.exe 若已在本次计划里（并已通过 verifyStagedFiles 校验），
+    // 优先用新版 updater 执行本次替换/回滚/重启；清单里没有它时才用当前版本自带的兜底。
+    let updaterSource = updaterSrc
+    const stagedUpdaterEntry = plan.download.find(
+        (f) => f.path === `resources/${UPDATER_EXE_NAME}` || f.path === UPDATER_EXE_NAME,
+    )
+    if (stagedUpdaterEntry) {
+        const stagedUpdater = resolveUnder(stagingDir, stagedUpdaterEntry.path)
+        try {
+            if ((await fs.promises.stat(stagedUpdater)).isFile()) updaterSource = stagedUpdater
+        } catch {
+            updaterSource = updaterSrc
+        }
+    }
     let applyPlan
     try {
         applyPlan = buildApplyPlan({
@@ -4138,12 +4381,14 @@ async function tryIncrementalUpdate(job) {
             installRoot,
             updateRootDir: updateRootDir(),
             launchExe: launcher,
+            // 重启时保留原进程的启动参数（如 --dev / 模式开关），避免升级后丢失。
+            launchArgs: process.argv.slice(1),
             files: plan.download,
             deleteList: plan.deleteList,
             allFiles: manifest.files.map((f) => f.path),
         })
         await writeApplyPlan(applyPlan)
-        await fs.promises.copyFile(updaterSrc, updaterDst)
+        await fs.promises.copyFile(updaterSource, updaterDst)
     } catch (err) {
         job.state = 'error'
         job.reason = 'apply-plan'
@@ -4311,6 +4556,7 @@ async function runFullUpdateJob(job) {
       const rangeTotal = Number((range.match(/\/(\d+)$/) || [])[1] || 0)
       const len = Number(res.headers.get('content-length') || 0)
       job.total = rangeTotal || (len > 0 ? start + len : 0)
+        if (job.total > 0) job.installerSize = job.total
       handle = await fs.promises.open(part, append ? 'a' : 'w')
       const reader = res.body?.getReader()
       if (!reader) throw new Error('download stream unavailable')
@@ -4343,7 +4589,7 @@ async function runFullUpdateJob(job) {
         })
       }
     }
-    await fs.promises.rename(part, final)
+      await renameWithRetry(part, final)
     job.state = 'launching'
     await persistUpdateJob(true)
     await openInstaller()
@@ -4368,6 +4614,15 @@ async function startUpdateInstall() {
   if (!updateJob || !validUpdateJob(updateJob)) {
     return { ok: false, reason: 'no-update', message: '请先检查更新' }
   }
+    if (updateJob.state === 'applied') {
+        // 增量计划判定本地文件已与目标版本一致：不再触发下载，尤其不能落入完整包下载。
+        return {
+            ok: true,
+            started: false,
+            status: updateJobSnapshot(),
+            message: updateJob.message || '本地文件已与目标版本一致，无需重新下载',
+        }
+    }
   if (updateJob.state === 'ready') {
     // 已下载并校验过：直接再次拉起安装器，不重复下载。
     updateTask = runUpdateJob().finally(() => {
@@ -4482,6 +4737,10 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     // Windows 通知/任务栏需要显式的 AppUserModelId，且要与打包 appId 一致
     if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
+
+      // 启动即恢复上次更新任务，并在后台清扫旧 updates/<version> 目录（保留未完成任务）。
+      void loadUpdateJob().catch(() => {
+      })
 
       // 0) 先亮启动加载窗：后面还有模式选择、身份确认与本地后端启动，可能耗时十几秒。
       //    加载窗不依赖配置/后端状态，只显示首帧动画，必须抢在一切 await 之前建好。

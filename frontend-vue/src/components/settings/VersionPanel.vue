@@ -34,6 +34,7 @@ const jobActive = computed(() =>
   job.value ? ['downloading', 'verifying', 'launching'].includes(job.value.state) : false,
 )
 const jobPaused = computed(() => job.value?.state === 'paused')
+const jobApplied = computed(() => job.value?.state === 'applied')
 const percent = computed(() => {
   const total = job.value?.total || 0
   const done = job.value?.downloaded || 0
@@ -49,16 +50,23 @@ const progressText = computed(() => {
     total: formatMB(total),
   })
 })
-// 这些回退原因意味着"本来可以增量，但差异/兼容性不划算"，需要在界面上明说已切回完整包。
+// 这些回退原因意味着本次切回了完整更新包，需要在界面上明说（并区分"差异过大"与其他不可用原因）。
+const INCREMENTAL_FALLBACK_TOO_LARGE = new Set(['ratio', 'compressed-larger'])
 const INCREMENTAL_FALLBACK_SHOWN = new Set([
-  'ratio',
-  'compressed-larger',
+  ...INCREMENTAL_FALLBACK_TOO_LARGE,
   'no-baseline',
   'range-plan-failed',
   'range-header',
   'range-unsupported',
   'range-overflow',
   'archive-missing',
+  'fs-busy',
+  'no-manifest',
+  'baseline-failed',
+  'scan-failed',
+  'plan-failed',
+  'updater-missing',
+  'launcher-missing',
 ])
 const incrementalHint = computed(() => {
   const j = job.value
@@ -69,9 +77,10 @@ const incrementalHint = computed(() => {
 })
 const incrementalFallback = computed(() => {
   const j = job.value
-  return Boolean(
-      j && j.mode === 'full' && j.fallbackReason && INCREMENTAL_FALLBACK_SHOWN.has(j.fallbackReason),
-  )
+  if (!(j && j.mode === 'full' && j.fallbackReason && INCREMENTAL_FALLBACK_SHOWN.has(j.fallbackReason))) {
+    return ''
+  }
+  return INCREMENTAL_FALLBACK_TOO_LARGE.has(j.fallbackReason) ? 'too-large' : 'unavailable'
 })
 
 function formatMB(bytes: number) {
@@ -142,6 +151,10 @@ async function install() {
     const res = await device.installUpdate()
     if (res.ok) {
       if (res.status) job.value = res.status
+      if (res.started === false) {
+        if (res.message) message.info(res.message)
+        return
+      }
       message.info(t('settings.version_install_started'))
       startPolling()
     } else {
@@ -192,7 +205,7 @@ async function install() {
           {{ $t('settings.version_check') }}
         </Button>
         <Button
-          v-if="(result?.ok && result.hasUpdate) || (job && job.state !== 'idle')"
+            v-if="((result?.ok && result.hasUpdate) || (job && job.state !== 'idle')) && !jobApplied"
           type="default"
           :loading="installing || jobActive"
           :disabled="jobActive"
@@ -218,11 +231,18 @@ async function install() {
           <Tag v-else-if="job.state === 'error'" color="red">
             {{ $t('settings.version_install_failed') }}
           </Tag>
+          <Tag v-else-if="job.state === 'applied'" color="green">
+            {{ $t('settings.version_update_applied') }}
+          </Tag>
           <Tag v-if="job.mode === 'incremental'" color="blue">
             {{ $t('settings.version_incremental_available') }}
           </Tag>
           <Tag v-if="incrementalFallback" color="orange">
-            {{ $t('settings.version_incremental_fallback') }}
+            {{
+              incrementalFallback === 'too-large'
+                  ? $t('settings.version_incremental_fallback')
+                  : $t('settings.version_incremental_fallback_generic')
+            }}
           </Tag>
           <span v-if="incrementalHint">{{ incrementalHint }}</span>
           <span v-if="progressText">{{ progressText }}</span>

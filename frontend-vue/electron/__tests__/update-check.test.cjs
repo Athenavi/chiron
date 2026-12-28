@@ -15,6 +15,7 @@ const path = require('node:path')
 const {
   parseLatestYml,
   compareVersions,
+    selectReleaseCandidates,
   pickLatestRelease,
   parseReleasesAtom,
   manifestUrlForTag,
@@ -175,4 +176,57 @@ test('main.cjs：发布列表优先读 releases.atom（免 API 配额），REST 
   assert.ok(atomFetchAt > 0, '必须请求 releases.atom')
   assert.ok(apiFetchAt > atomFetchAt, 'releases.atom 优先于 GitHub REST API')
   assert.match(body, /parseReleasesAtom\(xml\)/)
+    assert.match(body, /selectReleaseCandidates\(releases, \{/)
+    assert.match(body, /for \(const release of candidates\)/)
+    assert.ok(body.includes('manifestUrlForTag(UPDATE_REPO, release.tag)'))
+})
+
+test('channel=beta 等命名渠道仍接受预发布；只有 stable 才过滤', () => {
+    const releases = [release({tag_name: '2.0.0'}), release({tag_name: '2.1.0-beta.1'})]
+    assert.equal(
+        pickLatestRelease(releases, {current: '1.0.0', channel: 'beta'}).tag,
+        '2.1.0-beta.1',
+        '未知渠道名不能被当成 stable',
+    )
+    assert.equal(
+        pickLatestRelease(releases, {current: '1.0.0', channel: 'prerelease'}).tag,
+        '2.1.0-beta.1',
+    )
+    assert.equal(
+        pickLatestRelease(releases, {current: '1.0.0', channel: 'stable'}).tag,
+        '2.0.0',
+    )
+})
+
+test('pin 不能把已更新的客户端降级到旧 pin', () => {
+    const releases = [release({tag_name: '2.0.0'}), release({tag_name: '2.3.0'})]
+    assert.equal(pickLatestRelease(releases, {current: '1.0.0', pin: '2.0.0'}).tag, '2.0.0')
+    assert.equal(pickLatestRelease(releases, {current: '2.0.0', pin: '2.0.0'}).tag, '2.0.0')
+    assert.equal(
+        pickLatestRelease(releases, {current: '3.0.0', pin: '2.0.0'}),
+        null,
+        '当前版本比 pin 新时不得返回旧 pin',
+    )
+})
+
+test('候选列表：Atom 高版本缺清单资产不被过滤，按版本降序可回退到下一版本', () => {
+    const releases = parseReleasesAtom(ATOM_FEED)
+    assert.equal(releases[0].assetsKnown, false)
+    const candidates = selectReleaseCandidates(releases, {current: '1.261214.1'})
+    assert.deepEqual(
+        candidates.map(c => c.tag),
+        ['V1.261216.2', 'V1.261215.1'],
+    )
+    assert.equal(pickLatestRelease(releases, {current: '1.261214.1'}).tag, 'V1.261216.2')
+})
+
+test('main.cjs：validUpdateJob 接受 /releases/latest/download 的稳定版安装包地址', () => {
+    const source = fs
+        .readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8')
+        .replace(/\r\n/g, '\n')
+    const start = source.indexOf('function validUpdateJob(job)')
+    assert.ok(start > 0)
+    const body = source.slice(start, source.indexOf('\n}\n', start))
+    assert.ok(body.includes('releases/download/'))
+    assert.ok(body.includes('releases/latest/download/'))
 })
