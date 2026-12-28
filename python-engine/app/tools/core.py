@@ -682,7 +682,7 @@ async def grep_files(
     eof = next_offset >= total
     over_cap = total > page_size
 
-    result: dict[str, Any] = {
+    result = {
         "count": len(page),
         "matches": page,
         "offset": start,
@@ -698,7 +698,7 @@ async def grep_files(
         if reasons:
             result["fallback_reason"] = ";".join(dict.fromkeys(reasons))
 
-    clauses: list[str] = []
+    clauses = []
     if over_cap:
         ref = await _store_full_hits(ordered, session_id=get_session_id())
         result["over_cap"] = {

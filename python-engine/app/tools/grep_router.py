@@ -202,7 +202,8 @@ def map_hits(payload: dict[str, Any]) -> tuple[list[tuple[str, int, str]], int]:
     for hit in hits_block.get("hits") or []:
         if not isinstance(hit, dict):
             continue
-        src = hit.get("_source") if isinstance(hit.get("_source"), dict) else {}
+        raw_src = hit.get("_source")
+        src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
         path = str(src.get("path") or src.get("ax_path") or "").strip()
         if not path:
             continue

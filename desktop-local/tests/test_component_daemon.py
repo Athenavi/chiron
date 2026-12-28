@@ -7,7 +7,6 @@ import json
 from typing import Any
 
 import pytest
-
 from app.components import (
     ComponentError,
     ComponentManager,

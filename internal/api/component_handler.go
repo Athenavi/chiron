@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -189,7 +188,7 @@ func (h *ComponentHandler) proxy(
 			"组件控制通道不可达："+err.Error(), true)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, componentMaxResponseBytes+1))
 	if err != nil {
@@ -343,10 +342,4 @@ func (h *ComponentHandler) Logs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.proxy(w, r, http.MethodGet, "/components/"+url.PathEscape(id)+"/logs", r.URL.RawQuery, nil, componentReadTimeout)
-}
-
-// isComponentControlError 供测试/调用方判断错误是否为控制通道不可用。
-func isComponentControlError(err error) bool {
-	var target *url.Error
-	return errors.As(err, &target)
 }

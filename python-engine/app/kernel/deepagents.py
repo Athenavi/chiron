@@ -114,6 +114,7 @@ def _safe_args(raw: str) -> dict[str, Any]:
 
 
 def _make_host_chat_model(host: KernelHost) -> Any:
+    from langchain_core.language_models.base import LangSmithParams
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
@@ -128,7 +129,9 @@ def _make_host_chat_model(host: KernelHost) -> Any:
         def _llm_type(self) -> str:
             return "chiron-kernel-host"
 
-        def _get_ls_params(self, stop: Any = None, run_manager: Any = None, **kwargs: Any):
+        def _get_ls_params(
+                self, stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any
+        ) -> LangSmithParams:
             return {
                 "ls_provider": "chiron",
                 "ls_model_name": "kernel-host",
@@ -144,7 +147,7 @@ def _make_host_chat_model(host: KernelHost) -> Any:
                     logger.warning("deepagents: cannot convert tool %r: %s", tool, exc)
             return self.model_copy(update={"gateway_tools": converted})
 
-        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any):
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
             return asyncio.run(
                 self._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
             )
@@ -234,14 +237,15 @@ def _make_host_tools(host: KernelHost) -> list[Any]:
                 )
             if not results:
                 return json.dumps({"error": "tool_not_executed"}, ensure_ascii=False)
-            return results[0].content
+            return str(results[0].content)
 
     tools: list[Any] = []
     seen: set[str] = set()
     for raw in host.tool_definitions():
         if not isinstance(raw, dict):
             continue
-        fn = raw.get("function") if isinstance(raw.get("function"), dict) else raw
+        raw_fn = raw.get("function")
+        fn: dict[str, Any] = raw_fn if isinstance(raw_fn, dict) else raw
         name = str(fn.get("name") or "").strip()
         if not name or name in seen:
             continue
@@ -296,7 +300,8 @@ def _initial_lc_messages(task: Any) -> list[Any]:
                     args = raw_args
                 else:
                     args = {}
-                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                raw_fn = tc.get("function")
+                fn: dict[str, Any] = raw_fn if isinstance(raw_fn, dict) else {}
                 calls.append(
                     {
                         "name": str(tc.get("name") or fn.get("name") or ""),

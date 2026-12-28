@@ -35,10 +35,12 @@ from typing import Any, cast
 
 from app.tools.groups import (
     CODE_TOOL_NAMES,
+    STANDARD_TOOL_NAMES,
 )
-from app.tools.groups import (
-    STANDARD_TOOL_NAMES as CORE_TOOL_NAMES,
-)
+
+# CORE_TOOL_NAMES 在 modes 模块内显式定义（而非只用 as 别名转发），
+# 这样 `from app.agent.modes import CORE_TOOL_NAMES` 是公开导出（mypy no_implicit_reexport）。
+CORE_TOOL_NAMES = STANDARD_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 

@@ -174,8 +174,16 @@ warn_unused_configs = true
 # 若日后要更严的检查，可分别评估 types-psutil / asyncpg-stubs。
 # jsonschema 同理（S4 用它做完整 JSON Schema 校验）：发行版不保证带 py.typed。
 [[tool.mypy.overrides]]
-module = ["asyncpg", "boto3.*", "botocore.*", "docx", "jsonschema", "langchain.*", "markitdown", "openpyxl", "opentelemetry.*", "pdfplumber", "psutil", "pymilvus", "sentence_transformers", "uiautomation", "unstructured.*", "uvicorn"]
+module = ["asyncpg", "boto3.*", "botocore.*", "deepagents", "docx", "jsonschema", "langchain.*", "langchain_core.*", "markitdown", "openpyxl", "opentelemetry.*", "pdfplumber", "psutil", "pymilvus", "sentence_transformers", "uiautomation", "unstructured.*", "uvicorn"]
 ignore_missing_imports = true
+
+# deepagents / langchain_core 是可选依赖（requirements.txt 刻意不装，CI 也没有），
+# 缺失时其基类解析为 Any；strict 的 disallow_subclassing_any 会在 Kernel 适配
+# （继承 BaseChatModel / BaseTool / AgentMiddleware）上报 misc。本地装了依赖时
+# 它们有真实类型，不受这条影响 —— 仅为让缺失依赖的环境与本地检查同口径。
+[[tool.mypy.overrides]]
+module = ["app.kernel.deepagents"]
+disallow_subclassing_any = false
 
 # jsonschema 已在上面的 ignore_missing_imports 里，但发行版不带 py.typed：
 # 子模块（jsonschema.exceptions）按 import 检查时仍会报 import-untyped。
