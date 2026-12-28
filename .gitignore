@@ -165,6 +165,10 @@ Thumbs.db
 # `electron-builder.yml` 把它映射成 `resources/chiron(.exe)`。仓库根另有开发态的
 # `chiron(.exe)`（`run.py` 自动重建），两侧刻意分开以免互相覆盖。
 /frontend-vue/assets/gateway/
+# 随安装包发布的独立更新应用器（`frontend-vue/scripts/build-updater.mjs` 就位，
+# 约 2.7MB，见 cmd/chiron-updater）。构建产物，不入库；`electron-builder.yml` 的
+# extraResources 把它映射成 `resources/chiron-updater.exe`。
+/frontend-vue/assets/updater/
 # 随安装包内置的 Playwright Chromium（`prepare_browsers.py` 就位，约 150–200MB/平台）。
 # 构建产物，不入库；`electron-builder.yml` 映射成 `resources/playwright-browsers/`。
 /frontend-vue/assets/playwright-browsers/

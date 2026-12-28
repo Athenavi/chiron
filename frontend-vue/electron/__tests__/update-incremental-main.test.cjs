@@ -60,7 +60,7 @@ test('main.cjs 引入增量模块与 verifySignature，IPC 通道保持不变', 
         assert.ok(block.includes(fn), `missing require: ${fn}`)
     }
     assert.match(mainSource, /verifySignature,\s*\n\}\s*=\s*require\('\.\/update-manifest\.cjs'\)/)
-    assert.match(mainSource, /const \{ execFile, spawn \} = require\('node:child_process'\)/)
+    assert.match(mainSource, /const \{\s*execFile,\s*spawn\s*\} = require\('node:child_process'\)/)
     for (const channel of ['desktop:check-update', 'desktop:install-update', 'desktop:update-status']) {
         assert.ok(mainSource.includes(`'${channel}'`), `missing IPC channel: ${channel}`)
     }
@@ -75,7 +75,10 @@ test('检查更新：两条路径都机会性挂增量信息，验签/schema 不
     assert.ok(fetchBlock.includes('decodeSignatureBase64(sigText)'))
     assert.ok(fetchBlock.includes('verifySignature(raw, sigText, updatePublicKey())'))
     assert.match(fetchBlock, /if \(!verified\.ok\)[\s\S]*?continue/)
-    assert.ok(fetchBlock.includes("validateFilesManifest(parsed, { platform: 'win32', arch: 'x64', version })"))
+    assert.match(
+        fetchBlock,
+        /validateFilesManifest\(parsed,\s*\{\s*platform: 'win32',\s*arch: 'x64',\s*version\s*\}\)/,
+    )
     assert.match(fetchBlock, /if \(!validated\.ok\)[\s\S]*?continue/)
 
     const attachBlock = sliceBetween(mainSource, 'async function attachIncrementalInfo', 'async function loadIncrementalSource')
@@ -86,13 +89,13 @@ test('增量流程顺序：基线→扫描→计划→Range→校验→apply.jso
     const block = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
     assertOrder(block, [
         'ensureInstalledFilesBaseline({',
-        'scanInstallFiles({ installRoot, manifest, hashCache })',
+        'scanInstallFiles({installRoot, manifest, hashCache})',
         'computeIncrementalPlan({',
-        'planRangeDownloads({ manifest, files: rangedEntries })',
+        'planRangeDownloads({manifest, files: rangedEntries})',
         'downloadArchiveRange({',
         'resolveUnder(stagingDir, entry.path)',
         'extractZipEntry({',
-        'verifyStagedFiles({ stagingDir, files: plan.download })',
+        'verifyStagedFiles({stagingDir, files: plan.download})',
         'buildApplyPlan({',
         'writeApplyPlan(applyPlan)',
         'fs.promises.copyFile(updaterSrc, updaterDst)',

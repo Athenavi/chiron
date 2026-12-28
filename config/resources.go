@@ -90,9 +90,10 @@ func ResourcePath(rel string) string {
 
 // WebRoot 返回前端构建产物目录（含 index.html）；找不到返回空串（网关不托管 SPA）。
 //
-// 两种布局：
-//   - 打包态：`<资源根>/web`（electron-builder.yml 的 extraResources 把 dist 复制到这里，
-//     因为 Go 进程打不开 asar）；
+// 三种布局（按优先级）：
+//   - 打包态（asarUnpack）：`<资源根>/app.asar.unpacked/dist`（electron-builder.yml
+//     的 `asarUnpack: dist/**` 把 dist 解包成真实文件 —— Go 进程打不开 asar）；
+//   - 旧打包态/独立部署：`<资源根>/web`（兼容保留）；
 //   - 开发态：`<仓库根>/frontend-vue/dist`。
 func WebRoot() string {
 	return webRootIn(ResourceRoots())
@@ -101,7 +102,11 @@ func WebRoot() string {
 // webRootIn 是 WebRoot 的可测试内核。
 func webRootIn(roots []string) string {
 	for _, root := range roots {
-		for _, rel := range []string{"web", filepath.Join("frontend-vue", "dist")} {
+		for _, rel := range []string{
+			filepath.Join("app.asar.unpacked", "dist"),
+			"web",
+			filepath.Join("frontend-vue", "dist"),
+		} {
 			dir := filepath.Join(root, rel)
 			if isFile(filepath.Join(dir, "index.html")) {
 				return dir

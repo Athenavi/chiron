@@ -212,6 +212,16 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
 
+      # 独立更新应用器 `chiron-updater.exe`：增量更新时由主进程在退出前拉起，
+      # 负责备份、逐文件替换、失败回滚与重启。同样在 electron-builder 之前建，
+      # `electron-builder.yml` 的 extraResources 把它映射成 `resources/chiron-updater.exe`。
+      - name: Build bundled Go updater
+        working-directory: frontend-vue
+        run: pnpm run build:updater
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+
       # 运行期资产（uv/CPython/Chromium/xerj/ripgrep/cua-driver）都不进 git。
       # 版本由 prepare_*.py 内常量、uv_manifest.json 与 python-engine/requirements.txt 固定，
       # 所以用这些文件的哈希做缓存键：发布时命中缓存即可跳过 ~1GB 的下载与解压。
@@ -305,6 +315,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # 文件级增量更新清单 `files.json` + 完整文件归档 `*.files.zip`：
+      # 扫描 `release/win-unpacked/` 的每个文件登记 path/size/sha256 与归档偏移；
+      # 客户端只对变化文件发 HTTP Range 拉取。必须在签名之前生成（下一步会一并
+      # 为 `files.json` 产出 `files.json.sig`）。workflow_dispatch 时没有 tag 版本，
+      # 脚本回退读 `release/latest.yml` 的 version。
+      - name: Build incremental update manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          args=(--dir frontend-vue/release)
+          if [[ -n "$VERSION" ]]; then
+            args+=(--version "$VERSION")
+          fi
+          node scripts/build-file-manifest.mjs "${args[@]}"
+
       # 自动更新签名资产：为最终安装包生成同名 `.sig`（Ed25519，安装包字节签名）。
       # 与 Authenticode 代码签名是两回事：这里签的是自动更新门的发布者身份。
       # 缺 secret 时脚本非零退出 —— 拒绝产出客户端无法验证的发布包。
@@ -370,6 +397,44 @@ jobs:
             fail=1
           else
             echo "ok  ${gateway#"$root/"}  $(wc -c < "$gateway") bytes"
+          fi
+
+          # 独立更新应用器：主进程退出后由它替换安装目录文件（增量安装必需）。
+          updater="$root/chiron-updater.exe"
+          if [[ ! -s "$updater" ]]; then
+            echo "::error::缺少 $updater（或它是空文件）—— 增量更新缺少应用器"
+            fail=1
+          else
+            echo "ok  ${updater#"$root/"}  $(wc -c < "$updater") bytes"
+          fi
+
+          # 前端真实文件：`asarUnpack: dist/**` 解包到 app.asar.unpacked/dist，
+          # 供独立 Go 网关托管 SPA（分享链接的宿主）。旧的 resources/web 副本已移除。
+          web_unpacked="$root/app.asar.unpacked/dist/index.html"
+          if [[ ! -s "$web_unpacked" ]]; then
+            echo "::error::缺少 $web_unpacked —— 网关托管的 SPA 宿主缺失（分享链接会 404）"
+            fail=1
+          elif [[ -e "$root/web" ]]; then
+            echo "::error::仍存在 $root/web —— 重复的前端副本，应只走 app.asar.unpacked/dist"
+            fail=1
+          else
+            echo "ok  app.asar.unpacked/dist/index.html"
+          fi
+
+          # 增量更新资产：files.json 与签名、至少一个文件归档分片必须真实存在。
+          for f in "$out/files.json" "$out/files.json.sig"; do
+            if [[ ! -s "$f" ]]; then
+              echo "::error::缺少 $f —— 检查更新会退化为只能下载完整安装包"
+              fail=1
+            else
+              echo "ok  ${f#"$out/"}  $(wc -c < "$f") bytes"
+            fi
+          done
+          if compgen -G "$out/*.files*.zip" > /dev/null; then
+            echo "ok  files 归档 $(ls "$out"/*.files*.zip | wc -l) 个"
+          else
+            echo "::error::缺少 $out/*.files*.zip —— 增量清单没有可拉取的归档"
+            fail=1
           fi
 
           # redis 仍然随包（本地模式内置 PG/Redis 的离线起点），必须存在。
@@ -499,6 +564,9 @@ jobs:
             frontend-vue/release/*-win-x64.exe
             frontend-vue/release/*-win-x64.exe.sig
             frontend-vue/release/latest.yml
+            frontend-vue/release/files.json
+            frontend-vue/release/files.json.sig
+            frontend-vue/release/*.files*.zip
 
   # ── 前端门禁（与 Windows 打包并行）──────────────────────────────────────
   # 这些检查原本串在 build job 最前面：在 Windows runner 上跑完整 vitest 与 vue-tsc

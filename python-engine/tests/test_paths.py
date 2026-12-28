@@ -26,13 +26,14 @@ def _mk_migrations(root: Path) -> Path:
 
 @pytest.fixture()
 def packaged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """模拟安装包布局：``<install>/resources/{python-engine,migrations,web}``。"""
+    """模拟安装包布局：``<install>/resources/{python-engine,migrations,app.asar.unpacked/dist}``。"""
     resources = tmp_path / "install" / "resources"
     engine = resources / "python-engine"
     (engine / "app").mkdir(parents=True)
     _mk_migrations(resources)
-    (resources / "web").mkdir(parents=True)
-    (resources / "web" / "index.html").write_text("<html></html>", encoding="utf-8")
+    unpacked_dist = resources / "app.asar.unpacked" / "dist"
+    unpacked_dist.mkdir(parents=True)
+    (unpacked_dist / "index.html").write_text("<html></html>", encoding="utf-8")
 
     monkeypatch.delenv(paths.RESOURCES_DIR_ENV, raising=False)
     monkeypatch.delenv(paths.MIGRATIONS_DIR_ENV, raising=False)
@@ -52,7 +53,17 @@ def test_packaged_layout_resolves_absolute_migrations(packaged: Path) -> None:
 
 
 def test_packaged_layout_resolves_web_root(packaged: Path) -> None:
-    assert paths.web_root() == (packaged / "web").resolve()
+    assert paths.web_root() == (packaged / "app.asar.unpacked" / "dist").resolve()
+
+
+def test_legacy_web_layout_still_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧打包布局 ``<资源根>/web`` 仍兼容（独立部署或旧安装包）。"""
+    resources = tmp_path / "legacy" / "resources"
+    (resources / "web").mkdir(parents=True)
+    (resources / "web" / "index.html").write_text("<html></html>", encoding="utf-8")
+    monkeypatch.delenv(paths.RESOURCES_DIR_ENV, raising=False)
+    monkeypatch.setattr(paths, "candidate_roots", lambda: [resources.resolve()])
+    assert paths.web_root() == (resources / "web").resolve()
 
 
 def test_env_override_wins_over_packaged(

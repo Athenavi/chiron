@@ -120,9 +120,17 @@ def migrations_dir() -> Path | None:
 
 
 def web_root() -> Path | None:
-    """前端产物目录（含 index.html）：打包态 ``<资源根>/web``，开发态 ``frontend-vue/dist``。"""
+    """前端产物目录（含 index.html）。
+
+    优先级：打包态 ``<资源根>/app.asar.unpacked/dist``（``asarUnpack: dist/**``，
+    Go/Python 都能读真实文件）→ 旧布局 ``<资源根>/web`` → 开发态 ``frontend-vue/dist``。
+    """
     for root in candidate_roots():
-        for rel in (Path("web"), Path("frontend-vue") / "dist"):
+        for rel in (
+                Path("app.asar.unpacked") / "dist",
+                Path("web"),
+                Path("frontend-vue") / "dist",
+        ):
             directory = root / rel
             if (directory / "index.html").is_file():
                 return directory

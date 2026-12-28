@@ -50,6 +50,11 @@ def main() -> int:
                 f"警告：{exe} 缺少签名资产 {exe}.sig —— 客户端自动更新会报 "
                 "missing-signature，无法直接安装。"
             )
+    if "files.json" in assets and "files.json.sig" not in assets:
+        print(
+            "警告：该 Release 有 files.json 但缺少 files.json.sig —— 客户端无法"
+            "校验增量清单，只能回退完整安装包。"
+        )
     if data.get("isPrerelease"):
         # GitHub 的 /releases/latest 只认稳定版：预发布版本会让所有客户端
         # （包括还不会回退到发布列表的旧版本）读 latest.yml 时 404。
