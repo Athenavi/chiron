@@ -672,10 +672,20 @@ test('守护进程客户端：JSON 行协议、错误透传、超时与关闭', 
         err => err instanceof ControlError && err.code === 'source_unconfigured' && err.status === 409 && err.retryable === false,
     )
 
-    await assert.rejects(
-        () => client.request('list', {}, {timeoutMs: 20}),
-        err => err.code === 'component_daemon_timeout' && err.status === 504,
-    )
+    // createDaemonClient 的超时 timer 是 unref 的（生产上不应阻止进程退出）。测试里没有
+    // 真实子进程，事件循环会因此提前变空；Node 22 会把仍在等待超时的 Promise 判成
+    // "resolution is still pending but the event loop has already resolved" 并取消
+    // 同文件后续测试（CI Linux 实测）。用 ref'd timer 撑住到 20ms 超时触发。
+    const keepAlive = setTimeout(() => {
+    }, 1000)
+    try {
+        await assert.rejects(
+            () => client.request('list', {}, {timeoutMs: 20}),
+            err => err.code === 'component_daemon_timeout' && err.status === 504,
+        )
+    } finally {
+        clearTimeout(keepAlive)
+    }
 
     // 守护进程退出：未决请求失败，下一次请求会重新拉起。
     const hung = client.request('list', {})

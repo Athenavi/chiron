@@ -183,11 +183,18 @@ type deviceConn struct {
 	pending map[string]chan deviceOpResponse
 	closed  chan struct{}
 	once    sync.Once
+	// onClose 在 close() 里最先执行（先于唤醒 pending）：注册后指向 hub 的摘表逻辑。
+	onClose func()
 }
 
 func (c *deviceConn) close() {
 	c.once.Do(func() {
 		close(c.closed)
+		// 先把连接从 hub 表摘掉，再唤醒 pending：心跳失败等“读循环之外”的关闭路径
+		// 也要保证调用方拿到 device_offline 时 Online() 已经是 false。
+		if c.onClose != nil {
+			c.onClose()
+		}
 		_ = c.ws.Close()
 		c.pendMu.Lock()
 		for id, ch := range c.pending {
@@ -397,6 +404,8 @@ func deviceKey(tenant, user, device string) string {
 
 func (h *deviceHub) register(conn *deviceConn) {
 	key := deviceKey(conn.tenant, conn.user, conn.device)
+	// close() 可能由心跳 goroutine 等读循环之外的路径触发；摘表必须随之发生。
+	conn.onClose = func() { h.remove(conn) }
 	h.mu.Lock()
 	old := h.conns[key]
 	h.conns[key] = conn
@@ -410,7 +419,9 @@ func (h *deviceHub) register(conn *deviceConn) {
 	go h.refreshOwner(conn)
 }
 
-func (h *deviceHub) unregister(conn *deviceConn) {
+// remove 把 conn 从连接表摘除，并在它仍是当前连接时释放 owner 键。
+// 幂等：unregister 与 conn.close 的 onClose 都会调用它。
+func (h *deviceHub) remove(conn *deviceConn) {
 	key := deviceKey(conn.tenant, conn.user, conn.device)
 	h.mu.Lock()
 	current := h.conns[key] == conn
@@ -418,12 +429,16 @@ func (h *deviceHub) unregister(conn *deviceConn) {
 		delete(h.conns, key)
 	}
 	h.mu.Unlock()
-	conn.close()
 	// 只释放自己拥有的 owner 键：重连时新连接可能已经抢先写入，
 	// 老连接的收尾不能把新归属删掉。
 	if current {
 		h.releaseOwner(conn)
 	}
+}
+
+func (h *deviceHub) unregister(conn *deviceConn) {
+	h.remove(conn)
+	conn.close()
 }
 
 func (h *deviceHub) lookup(tenant, user, device string) (*deviceConn, bool) {

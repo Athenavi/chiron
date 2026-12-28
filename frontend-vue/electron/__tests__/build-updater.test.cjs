@@ -15,6 +15,10 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
+// 平台无关的绝对根路径：不要用 `X:` 盘符构造——POSIX 上 path.resolve('X:/repo')
+// 会被当成相对路径拼到进程 cwd 下（CI 的 Linux runner 实测：输出路径多出前缀）。
+const PLAN_ROOT = path.resolve(os.tmpdir(), 'chiron-updater-plan-root')
+
 async function loadScript() {
     return await import('../../scripts/build-updater.mjs')
 }
@@ -32,7 +36,7 @@ test('产物名与落点：assets/updater/chiron-updater.exe，cwd 仍是仓库�
     assert.equal(UPDATER_OUTPUT_DIR, 'assets/updater')
     assert.equal(UPDATER_ARTIFACT, 'chiron-updater.exe')
 
-    const root = path.join('X:', 'repo')
+    const root = PLAN_ROOT
     const plan = planUpdaterBuild({root})
     assert.equal(plan.output, path.join(root, 'frontend-vue', 'assets', 'updater', 'chiron-updater.exe'))
     assert.equal(plan.dir, path.dirname(plan.output))
@@ -48,7 +52,7 @@ test('产物名与落点：assets/updater/chiron-updater.exe，cwd 仍是仓库�
 
 test('构建参数：固定 windows/amd64、CGO 关闭、-mod=mod、-ldflags -s -w、-o 成对', async () => {
     const {planUpdaterBuild, UPDATER_PACKAGE} = await loadScript()
-    const plan = planUpdaterBuild({root: path.join('X:', 'repo')})
+    const plan = planUpdaterBuild({root: PLAN_ROOT})
     assert.deepEqual(plan.args.slice(0, 4), ['build', '-mod=mod', '-ldflags', '-s -w'])
     assert.equal(plan.args.at(-1), UPDATER_PACKAGE)
     assert.equal(plan.args[plan.args.indexOf('-o') + 1], plan.output)
@@ -57,7 +61,7 @@ test('构建参数：固定 windows/amd64、CGO 关闭、-mod=mod、-ldflags -s 
     assert.equal(plan.env.GOARCH, 'amd64')
     // 默认值即为发布目标；显式覆盖仍然生效
     const custom = planUpdaterBuild({
-        root: path.join('X:', 'repo'),
+        root: PLAN_ROOT,
         goos: 'linux',
         goarch: 'arm64',
         goBin: 'C:/go/bin/go.exe'

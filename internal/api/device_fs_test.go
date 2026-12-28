@@ -230,14 +230,17 @@ func TestDeviceFSReconnectReplacesOldConn(t *testing.T) {
 // ── 3) 忙碌期间持续有回包：不会被误判离线（心跳故意拉到远超读超时）──
 
 func TestDeviceFSBusyTrafficNotMarkedOffline(t *testing.T) {
+	// 读超时给慢 CI 留足余量：这是"忙碌时不断线"的语义测试，不是延迟基准测试；
+	// 单次 handler 150ms × 8 = 1.2s，仍超过 1s 读超时（靠入站回包续期），且大 read
+	// 1MiB（base64 约 1.4MB）在慢机器上也不会因一次读就撞上 deadline。
 	env := newDeviceFSTestEnv(t, deviceFSTimings{
-		readDeadline: 200 * time.Millisecond,
+		readDeadline: time.Second,
 		heartbeat:    10 * time.Second, // 关掉心跳：只能靠入站回包续期
 		writeTimeout: time.Second,
 	})
 	bigRead := strings.Repeat("x", 1<<20) // 1MiB：模拟大 read
 	env.dial(t, "dev-busy", func(req deviceOpRequest) *deviceOpResponse {
-		time.Sleep(40 * time.Millisecond) // 模拟大目录 walk 的单次耗时
+		time.Sleep(150 * time.Millisecond) // 模拟大目录 walk 的单次耗时
 		if req.Op == "read" {
 			return &deviceOpResponse{ID: req.ID, OK: true, DataB64: bigRead, Truncated: false}
 		}
@@ -247,7 +250,7 @@ func TestDeviceFSBusyTrafficNotMarkedOffline(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	// 连续 8 次 op，总时长（~320ms）已超过读超时的 2 倍。
+	// 连续 8 次 op，总时长（~1.2s）超过读超时；每次回包都会续期，所以不应掉线。
 	for i := 0; i < 8; i++ {
 		if _, err := env.hub.Call(ctx, conn.tenant, conn.user, conn.device,
 			deviceOpRequest{Op: "walk", Path: "/"}); err != nil {
