@@ -74,6 +74,7 @@ function createFakeStack(initial = {}) {
         },
         async startManagedComponent(id, opts) {
             state.calls.push({fn: 'start', id, opts})
+            if (state.failStartFor && state.failStartFor[id]) return {ok: false, ...state.failStartFor[id]}
             if (state.failStart) return {ok: false, ...state.failStart}
             const current = state.snapshots[id] || {id, port: 0}
             state.snapshots[id] = {...current, running: true, pid: 1234}
@@ -565,14 +566,30 @@ test('控制通道 env 注入边界：网关有控制 token，引擎只有 MCP B
     const dataDir = tempDir({after: fn => fn()})
     const info = {pgDsn: 'postgresql://u@127.0.0.1:5432/c', redisAddr: '127.0.0.1:6379'}
     const control = {url: 'http://127.0.0.1:54321', token: 'secret-token'}
-    const gatewayEnv = stack.buildGatewayEnv(info, {
-        appSecret: VALID_SECRET,
-        port: 9000,
-        dataDir,
-        componentControl: control,
-    })
-    assert.equal(gatewayEnv.CHIRON_COMPONENT_CONTROL_URL, control.url)
-    assert.equal(gatewayEnv.CHIRON_COMPONENT_CONTROL_TOKEN, control.token)
+    // 桌面本地网关默认允许依赖降级：Redis 不可用时继续运行；PostgreSQL 不可用时进入最小降级服务。
+    const previousDegraded = process.env.DEGRADED_MODE
+    delete process.env.DEGRADED_MODE
+    try {
+        const gatewayEnv = stack.buildGatewayEnv(info, {
+            appSecret: VALID_SECRET,
+            port: 9000,
+            dataDir,
+            componentControl: control,
+        })
+        assert.equal(gatewayEnv.CHIRON_COMPONENT_CONTROL_URL, control.url)
+        assert.equal(gatewayEnv.CHIRON_COMPONENT_CONTROL_TOKEN, control.token)
+        assert.equal(gatewayEnv.DEGRADED_MODE, 'true', '桌面本地网关默认允许依赖降级启动')
+        const gatewayOverride = stack.buildGatewayEnv(info, {
+            appSecret: VALID_SECRET,
+            port: 9000,
+            dataDir,
+            env: {DEGRADED_MODE: 'false'},
+        })
+        assert.equal(gatewayOverride.DEGRADED_MODE, 'false', '显式 env 可覆盖默认降级开关')
+    } finally {
+        if (previousDegraded === undefined) delete process.env.DEGRADED_MODE
+        else process.env.DEGRADED_MODE = previousDegraded
+    }
     const gatewayNoControl = stack.buildGatewayEnv(info, {appSecret: VALID_SECRET, port: 9000, dataDir})
     assert.equal(gatewayNoControl.CHIRON_COMPONENT_CONTROL_URL, undefined)
     assert.equal(gatewayNoControl.CHIRON_COMPONENT_CONTROL_TOKEN, undefined)
@@ -707,4 +724,122 @@ test('main.cjs 与 local-stack.cjs 接线静态契约', () => {
     ]) {
         assert.ok(stackSource.includes(needle), `local-stack.cjs missing ${needle}`)
     }
+})
+
+test('package 配置：logLevel schema 持久化并随 start 传给 daemon', async t => {
+    const dataDir = tempDir(t)
+    const fakeStack = createFakeStack()
+    const daemon = createFakeDaemon()
+    daemon.packages.set('pageindex', {
+        name: 'pageindex',
+        version: '0.1.0',
+        installed: true,
+        running: false,
+        baseUrl: '',
+        pid: null,
+        restarts: 0,
+        supervisionGaveUp: '',
+    })
+    const control = createComponentControl({stack: fakeStack, dataDir, daemon})
+    t.after(() => control.close())
+
+    const initial = control.getConfig('pageindex')
+    assert.equal(initial.config.logLevel, 'info')
+    assert.equal(initial.schema[0].env, 'LOG_LEVEL')
+    const saved = control.setConfig('pageindex', {logLevel: 'debug'})
+    assert.equal(saved.restartNeeded, true)
+
+    await control.act('pageindex', 'start', {})
+    const startCall = daemon.calls.filter(call => call.method === 'start').at(-1)
+    assert.deepEqual(startCall.params.env, {LOG_LEVEL: 'debug'})
+    await control.act('pageindex', 'restart', {})
+    const restartedStart = daemon.calls.filter(call => call.method === 'start').at(-1)
+    assert.deepEqual(restartedStart.params.env, {LOG_LEVEL: 'debug'})
+    assert.equal(control.getConfig('pageindex').restartNeeded, false)
+})
+
+test('knowledge 自愈事件回传：self-heal-gave-up 记录原因，恢复事件清错', async t => {
+    const dataDir = tempDir(t)
+    const fakeStack = createFakeStack({
+        'knowledge-service': {
+            id: 'knowledge-service',
+            running: false,
+            installed: true,
+            port: 8100,
+            pid: null,
+            baseUrl: '',
+            lastError: null,
+        },
+    })
+    const control = createComponentControl({stack: fakeStack, dataDir})
+    t.after(() => control.close())
+    assert.equal(typeof fakeStack.state.exitHandler, 'function')
+
+    fakeStack.state.exitHandler('knowledge-service', {
+        event: 'self-heal-gave-up',
+        message: '连续重启 3 次仍未恢复：boom'
+    })
+    assert.ok(await waitFor(() => control.events(0).some(e => e.type === 'self-heal-gave-up' && e.componentId === 'knowledge-service')))
+    let kb = (await control.list()).components.find(c => c.id === 'knowledge-service')
+    assert.equal(kb.state, 'gave_up')
+    assert.equal(kb.selfHeal.gaveUp, true)
+    assert.ok(String(kb.selfHeal.reason).includes('连续重启'))
+    assert.equal(kb.lastError.code, 'gave_up')
+
+    fakeStack.state.snapshots['knowledge-service'] = {
+        ...fakeStack.state.snapshots['knowledge-service'], running: true, pid: 777,
+    }
+    fakeStack.state.exitHandler('knowledge-service', {event: 'self-heal-restarted', attempt: 2})
+    assert.ok(await waitFor(() => control.events(0).some(e => e.type === 'self-heal-restarted' && e.componentId === 'knowledge-service')))
+    kb = (await control.list()).components.find(c => c.id === 'knowledge-service')
+    assert.equal(kb.state, 'running')
+    assert.equal(kb.selfHeal.gaveUp, false)
+    assert.equal(kb.lastError, null)
+})
+
+test('初始启动失败的后台有限重试：成功清零，耗尽进入 gave_up', async t => {
+    const dataDir = tempDir(t)
+    const fakeStack = createFakeStack({
+        xerj: {
+            id: 'xerj',
+            running: false,
+            installed: true,
+            port: 9200,
+            pid: null,
+            baseUrl: '',
+            lastError: {code: 'start_timeout', message: 'xerj 未就绪'}
+        },
+        'knowledge-service': {
+            id: 'knowledge-service',
+            running: false,
+            installed: true,
+            port: 8100,
+            pid: null,
+            baseUrl: '',
+            lastError: {code: 'start_timeout', message: 'knowledge 未就绪'}
+        },
+    })
+    fakeStack.state.failStartFor = {xerj: {reason: 'spawn-failed', message: 'still broken'}}
+    const control = createComponentControl({stack: fakeStack, dataDir, initialRetryDelaysMs: [1, 1]})
+    t.after(() => control.close())
+
+    control.scheduleReconcile()
+    const done = await waitFor(() => {
+        const events = control.events(0)
+        return (
+            events.some(e => e.type === 'self-heal-restarted' && e.componentId === 'knowledge-service') &&
+            events.some(e => e.type === 'self-heal-gave-up' && e.componentId === 'xerj')
+        )
+    }, 1500)
+    assert.ok(done, `等待重试完成超时；events=${JSON.stringify(control.events(0).map(e => `${e.componentId}:${e.type}`))}`)
+    const list = await control.list()
+    const xerj = list.components.find(c => c.id === 'xerj')
+    const kb = list.components.find(c => c.id === 'knowledge-service')
+    assert.equal(xerj.state, 'gave_up')
+    assert.equal(xerj.selfHeal.gaveUp, true)
+    assert.equal(xerj.lastError.code, 'gave_up')
+    assert.equal(kb.state, 'running')
+    assert.equal(kb.lastError, null)
+    assert.equal(kb.selfHeal.gaveUp, false)
+    assert.equal(control.events(0).filter(e => e.type === 'self-heal-retrying' && e.componentId === 'xerj').length, 2)
 })

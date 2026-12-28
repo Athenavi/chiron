@@ -37,7 +37,8 @@ function isValidVersion(version) {
   const text = String(version || '').trim().replace(/^v/i, '')
   if (!text) return false
   if (text.includes('/') || text.includes('\\') || text.includes('..')) return false
-  return /^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(text)
+    // 本仓版本可为三段（1.261215.1）或四段（0.1.261025.01）：{0,3} 允许最多四段数字。
+    return /^\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(text)
 }
 
 /**

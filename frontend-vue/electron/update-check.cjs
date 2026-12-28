@@ -65,7 +65,8 @@ function parseLatestYml(text) {
  */
 function parseSemver(input) {
   const text = String(input || '').trim().replace(/^v/i, '')
-  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(text)
+    // 本仓版本可以是三段（1.261215.1）或四段（0.1.261025.01）：第四段是修订号。
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(text)
   if (!m) {
     // 容错：允许只有两位的版本（`1.2` → `1.2.0`），这是历史清单里真实存在的写法。
     const loose = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(text)
@@ -76,6 +77,7 @@ function parseSemver(input) {
       major: Number(loose[1] || 0),
       minor: Number(loose[2] || 0),
       patch: Number(loose[3] || 0),
+        revision: 0,
       prerelease: loose[4] ? loose[4].split('.') : [],
       build: loose[5] || '',
     }
@@ -86,8 +88,9 @@ function parseSemver(input) {
     major: Number(m[1]),
     minor: Number(m[2]),
     patch: Number(m[3]),
-    prerelease: m[4] ? m[4].split('.') : [],
-    build: m[5] || '',
+      revision: Number(m[4] || 0),
+      prerelease: m[5] ? m[5].split('.') : [],
+      build: m[6] || '',
   }
 }
 
@@ -114,6 +117,26 @@ function comparePrereleaseIdentifier(a, b) {
  *   - 都带 prerelease → 逐标识符比较，前缀相同则更长者更高。
  * `+build` 不参与优先级（只做标识）。
  */
+/**
+ * 本仓版本号把构建日期 YYMMDD 编进数字段：三段 `X.<YYMMDD>.<N>`，四段
+ * `0.1.<YYMMDD>.<NN>`（见 scripts/set-version.mjs）。两种命名并存时必须按
+ * `(日期, 当日序号)` 排序：否则 `0.1.261229.01` 会因 major 0 < 1 被标准 semver
+ * 判成比 `1.261228.1` 旧，三段时代的客户端永远收不到四段时代的更新。
+ * 普通 semver（日期位置不是 6 位数字段）返回 null，仍按标准 semver 比较。
+ */
+function buildOrderKey(parsed) {
+    const numeric = String(parsed.raw || '')
+        .split(/[-+]/)[0]
+        .split('.')
+        .map(Number)
+    const dateIdx = numeric.findIndex(
+        (n, i) => (i === 1 || i === 2) && Number.isInteger(n) && n >= 100000 && n <= 999999,
+    )
+    if (dateIdx < 0) return null
+    const seq = dateIdx + 1 < numeric.length ? numeric[dateIdx + 1] : 0
+    return {date: numeric[dateIdx], seq: Number.isFinite(seq) ? seq : 0}
+}
+
 function compareVersions(a, b) {
   const x = parseSemver(a)
   const y = parseSemver(b)
@@ -122,7 +145,13 @@ function compareVersions(a, b) {
     // 调用方 pickLatestRelease 会因此保留它已经选中的那个，而不是随机降级。
     return 0
   }
-  for (const key of ['major', 'minor', 'patch']) {
+    const xBuild = buildOrderKey(x)
+    const yBuild = buildOrderKey(y)
+    if (xBuild && yBuild) {
+        if (xBuild.date !== yBuild.date) return xBuild.date > yBuild.date ? 1 : -1
+        if (xBuild.seq !== yBuild.seq) return xBuild.seq > yBuild.seq ? 1 : -1
+    }
+    for (const key of ['major', 'minor', 'patch', 'revision']) {
     const d = x[key] - y[key]
     if (d !== 0) return d > 0 ? 1 : -1
   }

@@ -39,6 +39,16 @@ test('合格清单通过校验', () => {
   assert.equal(r.manifest.version, '1.2.3')
 })
 
+test('四段版本号（0.1.261025.01）的清单通过校验', () => {
+    const base = manifest({file: {url: 'Chiron-0.1.261025.01-win-x64.exe'}})
+    const r = gate.validateLatestManifest(
+        {...base, version: '0.1.261025.01'},
+        {platform: 'win32', arch: 'x64'},
+    )
+    assert.equal(r.ok, true, JSON.stringify(r.errors))
+    assert.equal(r.manifest.version, '0.1.261025.01')
+})
+
 test('electron-builder 的相对文件名清单也通过（URL 由可信 repo 拼接）', () => {
   const r = gate.validateLatestManifest(
     manifest({ file: { url: 'Chiron-1.2.3-win-x64.exe' } }),

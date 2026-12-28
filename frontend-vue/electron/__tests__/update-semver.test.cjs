@@ -51,6 +51,18 @@ test('compareVersions 对不可解析输入不声称谁更高', () => {
   assert.equal(update.compareVersions('', '1.0.0'), 0)
 })
 
+test('四段版本（0.1.<YYMMDD>.<NN>）可解析，并与三段日期版本按构建序比较', () => {
+    const parsed = update.parseSemver('V0.1.261229.01')
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.revision, 1)
+    assert.equal(update.compareVersions('V0.1.261229.02', 'V0.1.261229.01'), 1)
+    assert.equal(update.compareVersions('V0.1.261229.01', 'V0.1.261228.01'), 1)
+    // 三段 → 四段跨格式：按日期段排序，新命名不会被标准 semver 的 major 比较判旧
+    assert.equal(update.compareVersions('V0.1.261229.01', 'V1.261228.1'), 1)
+    assert.equal(update.compareVersions('V0.1.261025.01', 'V1.261228.1'), -1)
+    assert.equal(update.compareVersions('V0.1.261229.01', '0.1.261229.1'), 0)
+})
+
 test('parseSemver 拆出三段与预发布/build', () => {
   assert.deepEqual(update.parseSemver('v3.4.5-rc.1+sha.abc'), {
     ok: true,
@@ -58,6 +70,7 @@ test('parseSemver 拆出三段与预发布/build', () => {
     major: 3,
     minor: 4,
     patch: 5,
+      revision: 0,
     prerelease: ['rc', '1'],
     build: 'sha.abc',
   })

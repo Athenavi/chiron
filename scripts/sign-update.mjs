@@ -19,6 +19,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import crypto from 'node:crypto'
+import {createRequire} from 'node:module'
+import {fileURLToPath} from 'node:url'
 
 function usage() {
     return [
@@ -84,6 +86,37 @@ function main() {
     }
     const publicKey = crypto.createPublicKey(privateKey)
     const publicKeyBase64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
+
+    // 发布包必须能被客户端内置公钥验证：只做自验（同一私钥派生公钥）发现不了
+    // “Secret 与仓库 update-pubkey.cjs 不配对”——那种包发出去后所有客户端都会验签失败，
+    // 增量和完整安装都会被门禁拒绝。CHIRON_UPDATE_PUBKEY 与客户端同语义，可覆盖内置公钥
+    // （测试/轮换用），默认读取仓库内嵌公钥。
+    const scriptDir = path.dirname(fileURLToPath(import.meta.url))
+    let expectedPubkey = String(process.env.CHIRON_UPDATE_PUBKEY || '').trim()
+    if (!expectedPubkey) {
+        try {
+            const require = createRequire(import.meta.url)
+            const pubkeyModule = require(
+                path.resolve(scriptDir, '..', 'frontend-vue', 'electron', 'update-pubkey.cjs'),
+            )
+            expectedPubkey = String(pubkeyModule.UPDATE_PUBKEY || '').trim()
+        } catch (err) {
+            console.error(`无法读取客户端内置更新公钥：${err.message}`)
+            return 1
+        }
+    }
+    if (!expectedPubkey) {
+        console.error('客户端内置更新公钥为空：拒绝产出无法被客户端验证的签名。')
+        return 1
+    }
+    if (publicKeyBase64 !== expectedPubkey) {
+        console.error(
+            'CHIRON_UPDATE_SIGNING_KEY 与客户端内置更新公钥不匹配：' +
+            `signing=${publicKeyBase64} expected=${expectedPubkey}。` +
+            '请更新 frontend-vue/electron/update-pubkey.cjs 或 GitHub Secret（测试可用 CHIRON_UPDATE_PUBKEY 覆盖）。',
+        )
+        return 1
+    }
 
     const candidates = [...options.files]
     if (options.dir) {

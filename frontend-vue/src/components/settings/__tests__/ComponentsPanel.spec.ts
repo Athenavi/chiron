@@ -215,7 +215,10 @@ describe('ComponentsPanel', () => {
 
     it('操作失败时展示后端错误原因并提示错误', async () => {
         apiMock.componentAction.mockRejectedValueOnce({
-            response: {status: 409, data: {error: '端口 9200 已被占用', code: 'port_occupied'}},
+            response: {
+                status: 409,
+                data: {error: '端口 9200 已被占用', code: 'port_occupied', hint: '先释放占用进程再重试'},
+            },
         })
         const wrapper = mountPanel()
         await flushPromises()
@@ -228,6 +231,8 @@ describe('ComponentsPanel', () => {
         await flushPromises()
         expect(messageMock.error).toHaveBeenCalledWith(expect.stringContaining('端口 9200 已被占用'))
         expect(wrapper.text()).toContain('port_occupied')
+        // Go 控制面透传的 hint 也要出现在操作失败提示里
+        expect(wrapper.text()).toContain('先释放占用进程再重试')
     })
 
     it('保存配置调用 PUT；需要重启时展示并提示「需要重启生效」', async () => {

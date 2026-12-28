@@ -127,6 +127,21 @@ func syncProviderKeyset(ctx context.Context, provider string) error {
 	return nil
 }
 
+// broadcastLLMProviderConfigChanged 通知引擎「provider 配置（base_url 覆盖 / provider 目录）变了」。
+//
+// 复用 llm:keys:changed 频道：引擎对该频道的处理是强制刷新 provider 注册表，且刷新前会
+// 重新拉取 /v1/internal/engine-config 的 provider_overrides（见 python-engine/app/main.py）。
+// 管理端保存 provider 端点覆盖（PUT /v1/admin/llm-providers/{id}）与随 key 保存 base_url 时
+// 调用；Redis 不可用时静默跳过（引擎退化为 env 种子，重启后再加载）。
+func broadcastLLMProviderConfigChanged(ctx context.Context, provider string) {
+	if db.Redis == nil {
+		return
+	}
+	if err := db.Redis.Publish(ctx, llmKeysChangedChannel, provider).Err(); err != nil {
+		slog.Warn("broadcast provider config change failed", "provider", provider, "error", err)
+	}
+}
+
 // llmProviderKeysTableMissing 判定「这张表还不存在」（SQLSTATE 42P01 undefined_table）。
 //
 // 全新库、迁移还没跑的时候就是这个状态。回填器把它当成"没有 key 可镜像"而不是启动失败，
@@ -330,6 +345,8 @@ func (h *AdminHandler) AddLLMKey(w http.ResponseWriter, r *http.Request) {
 	if err := syncProviderKeyset(r.Context(), body.Provider); err != nil {
 		slog.Warn("sync keyset after add", "provider", body.Provider, "error", err)
 	}
+	// 新 key 可能解锁了该 provider 的模型发现：清掉节流标记，下一次 /v1/models 立刻重拉。
+	forgetModelsSynced(body.Provider)
 	// 端点覆盖随 key 一并保存（可选）：写入后引擎侧 base_url 优先取 DB 覆盖。
 	if body.BaseURL != "" {
 		if store := h.ensureSettingsStore(); store != nil {
@@ -341,6 +358,9 @@ func (h *AdminHandler) AddLLMKey(w http.ResponseWriter, r *http.Request) {
 				map[string]interface{}{llmProviderBaseURLKey(body.Provider): strings.TrimRight(body.BaseURL, "/")},
 				userID); err != nil {
 				slog.Warn("save provider base url failed", "provider", body.Provider, "error", err)
+			} else {
+				// base_url 覆盖已落库：通知引擎立刻重拉 engine-config 并按新端点重建 provider。
+				broadcastLLMProviderConfigChanged(r.Context(), body.Provider)
 			}
 		} else {
 			slog.Warn("settings store unavailable, provider base url not saved", "provider", body.Provider)
@@ -387,6 +407,7 @@ func (h *AdminHandler) UpdateLLMKeyStatus(w http.ResponseWriter, r *http.Request
 		`SELECT provider FROM llm_provider_keys WHERE left(key_hash, 12) = $1`, digest).Scan(&provider)
 	if provider != "" {
 		_ = syncProviderKeyset(r.Context(), provider)
+		forgetModelsSynced(provider)
 	}
 	OK(w, map[string]interface{}{"status": "updated", "id": digest, "key_status": body.Status})
 }
@@ -469,6 +490,7 @@ func (h *AdminHandler) DeleteLLMKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider != "" {
 		_ = syncProviderKeyset(r.Context(), provider)
+		forgetModelsSynced(provider)
 	}
 	OK(w, map[string]interface{}{"status": "deleted", "id": digest})
 }

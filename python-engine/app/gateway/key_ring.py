@@ -251,6 +251,14 @@ class KeyRing:
         self._env_cw: dict[str, int] = {}
         self._lock = asyncio.Lock()
 
+    def set_env_seeds(self, env_seeds: dict[str, list[str]]) -> None:
+        """运行期更新 env 种子（新配置的 ``{provider}_api_key`` 覆盖落库后立即生效）。
+
+        只替换种子表；``_env_used``/``_env_cool`` 里按键指纹记的冷却状态保留，
+        不会因为配置刷新把刚失败的 key 立刻复活。
+        """
+        self._env = {str(k): [str(v) for v in values] for k, values in env_seeds.items() if values}
+
     @staticmethod
     def _sources(provider: str) -> list[str]:
         """同产品协议变体共享一把上游 key：`X-anthropic` 取不到时回退读 `X`。

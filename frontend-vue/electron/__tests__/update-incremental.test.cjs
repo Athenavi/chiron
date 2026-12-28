@@ -68,6 +68,20 @@ test('路径安全：拒绝 ..、绝对路径、反斜杠、保留名与尾随�
     assert.equal(inc.decodeSignatureBase64(Buffer.alloc(64, 1).toString('base64')).length, 64)
 })
 
+test('validateFilesManifest：四段版本号（0.1.261220.01）的清单通过', async () => {
+    const tmp = makeTemp('chiron-inc-v4-')
+    try {
+        const root = path.join(tmp, 'new')
+        writeTree(root, {'Chiron.exe': Buffer.from('launcher')})
+        const {manifest} = await buildManifestFromTree(tmp, root, '0.1.261220.01')
+        const ok = inc.validateFilesManifest(manifest, {version: '0.1.261220.01'})
+        assert.equal(ok.ok, true, JSON.stringify(ok.errors))
+        assert.equal(ok.manifest.version, '0.1.261220.01')
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
 test('validateFilesManifest：接受真实构建器产物，篡改任一字段即拒绝', async () => {
     const tmp = makeTemp('chiron-inc-validate-')
     try {

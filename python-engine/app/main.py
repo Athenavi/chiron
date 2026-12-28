@@ -679,6 +679,7 @@ async def _start_gateway() -> Any:
     from app.gateway.budget import TokenBudget
     from app.gateway.cache import SemanticCache
     from app.gateway.provider import LLMProvider
+    from app.gateway.provider_refresh import reconcile_providers
     from app.gateway.ratelimit import TenantRateLimiter
     from app.gateway.router import GatewayRouter
 
@@ -732,6 +733,9 @@ async def _start_gateway() -> Any:
     # 这个顺序是 M52 的关键：打包桌面态里桌面壳**先起引擎、再起网关**，网关把 PG 里的
     # key 回填进 Redis keyset 时，引擎的 lifespan 早就跑完了 —— 注册必须能在运行期发生。
     router: GatewayRouter | None = None
+    # 已注册 provider 的配置签名（kind / base_url / 种子 key）：运行期配置变了就重建实例，
+    # 不能沿用启动时构造的旧客户端（旧 base_url）。见 app/gateway/provider_refresh.py。
+    provider_signatures: dict[str, tuple[str, str, str]] = {}
 
     def _custom_preset(provider_id: str) -> dict[str, Any]:
         """目录外 provider 的合成目录项（管理端给任意名字配了 key）。
@@ -842,24 +846,26 @@ async def _start_gateway() -> Any:
         )
 
     async def _register_missing_providers() -> int:
-        """目录 + keyset 各扫一遍，把"够格但还没注册"的 provider 补进路由表。"""
-        _added = 0
-        for _preset in list(_catalog):
-            _pid = str(_preset.get("id") or "")
-            if not _pid or _pid in providers:
-                continue
-            _provider = await _build_provider(_preset)
-            if _provider is None:
-                continue
-            _register(_pid, _provider, _preset)
-            _added += 1
+        """重拉网关配置 → 补注册 / 重建 provider（管理端改 key / base_url 后立即生效）。"""
+        # 1) 运行期重拉 engine-config：新保存的 {provider}_base_url / {provider}_api_key
+        #    只存在于网关 DB；不重拉则 provider_base_url()/provider_api_key() 仍是启动快照。
+        try:
+            from app.config import refresh_engine_config_from_gateway
 
+            await asyncio.to_thread(refresh_engine_config_from_gateway)
+        except Exception as exc:  # noqa: BLE001 - 刷新失败保留现有配置
+            logger.debug("provider config refresh failed: %s", exc)
+
+        # 2) 目录跟随网关最新下发（原地替换：router 构造时拿的是这个列表）。
+        _catalog[:] = provider_catalog()
+        seen = {str(p.get("id") or "") for p in _catalog if p.get("id")}
+
+        # 3) 目录外的自定义 provider：keyset 里有 key 且配了 base_url 才纳入。
         for _pid in await _keyset_provider_ids():
-            if not _pid or _pid in providers:
+            if not _pid or _pid in seen:
                 continue
             _preset = _custom_preset(_pid)
-            _base_url = provider_base_url(_preset)
-            if not _base_url:
+            if not provider_base_url(_preset):
                 logger.warning(
                     "custom provider %s skipped: no base_url (set it in 管理端「服务提供商」或 %s_BASE_URL)",
                     _pid,
@@ -867,13 +873,28 @@ async def _start_gateway() -> Any:
                 )
                 continue
             _catalog.append(_preset)
-            _provider = await _build_provider(_preset)
-            if _provider is None:
-                continue
-            _register(_pid, _provider, _preset)
-            logger.info("custom LLM provider registered: %s (base_url=%s)", _pid, _base_url)
-            _added += 1
-        return _added
+            seen.add(_pid)
+
+        # 4) env 种子随 provider_overrides 刷新（新配置的 {provider}_api_key 不在启动快照里）。
+        try:
+            _key_ring.set_env_seeds(
+                {
+                    str(preset["id"]): [seed]
+                    for preset in _catalog
+                    if (seed := provider_api_key(preset))
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("key ring env seed refresh failed: %s", exc)
+
+        # 5) 补注册 + 对「已有但端点/协议/种子变了」的 provider 重建实例。
+        return await reconcile_providers(
+            providers=providers,
+            presets=list(_catalog),
+            signatures=provider_signatures,
+            build=_build_provider,
+            register=_register,
+        )
 
     # 创建 embedding 函数（用于语义缓存）
     async def _embed_for_cache(text: str) -> list[float]:

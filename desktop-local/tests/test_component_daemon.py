@@ -43,6 +43,11 @@ class FakeManager:
             raise self.fail
         return {"name": name, "version": "0.1.0"}
 
+    def set_component_env(self, name: str, env: dict[str, str]) -> dict[str, str]:
+        self.calls.append(("set_component_env", name))
+        self.last_env = dict(env)
+        return dict(env)
+
     def start(self, name: str) -> dict[str, Any]:
         self.calls.append(("start", name))
         if self.fail is not None:
@@ -174,3 +179,50 @@ def test_real_manager_lists_components_and_reports_unconfigured_source(tmp_path,
     assert install["ok"] is False
     assert install["error"]["code"] == "source_unconfigured"
     assert "CHIRON_COMPONENT_BASE_URL" in install["error"]["message"]
+
+
+def test_start_passes_env_to_manager():
+    manager = FakeManager()
+    resp = daemon_mod.handle_request(
+        manager,
+        {"id": 9, "method": "start", "params": {"name": "pageindex", "env": {"LOG_LEVEL": "debug"}}},
+    )
+    assert resp["ok"] is True
+    assert ("set_component_env", "pageindex") in manager.calls
+    assert manager.last_env == {"LOG_LEVEL": "debug"}
+
+
+def test_start_rejects_non_object_env():
+    manager = FakeManager()
+    resp = daemon_mod.handle_request(
+        manager,
+        {"id": 10, "method": "start", "params": {"name": "pageindex", "env": ["LOG_LEVEL"]}},
+    )
+    assert resp["ok"] is False
+    assert resp["error"]["code"] == "invalid_config"
+
+
+def test_manager_component_env_validation_and_child_env(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", pg_enabled=False, redis_enabled=False)
+    manager = ComponentManager(settings)
+    spec = manager.specs()[0]
+    assert spec.name == "pageindex"
+    manager.set_component_env(spec.name, {"LOG_LEVEL": "debug"})
+    env = manager._child_env(spec, "0.1.0", 9123)
+    assert env["LOG_LEVEL"] == "debug"
+    assert env["CHIRON_DATA_DIR"] == str(settings.data_dir)
+
+    bad_envs: list[dict[str, object]] = [
+        {"CHIRON_DATA_DIR": "x"},
+        {"PATH": "/evil"},
+        {"NOT-A-NAME": "x"},
+        {"LOG_LEVEL": {"nested": 1}},
+        {"LOG_LEVEL": "x" * 5000},
+        {f"K{i}": "v" for i in range(65)},
+    ]
+    for bad in bad_envs:
+        with pytest.raises(ComponentError):
+            manager.set_component_env(spec.name, bad)  # type: ignore[arg-type]
+
+    manager.set_component_env(spec.name, {})
+    assert "LOG_LEVEL" not in manager._child_env(spec, "0.1.0", 9123)

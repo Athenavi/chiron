@@ -47,7 +47,12 @@ test('sign-update.mjs：生成的 .sig 可通过 verifySignature；缺失私钥�
     const script = path.resolve(__dirname, '../../..', 'scripts', 'sign-update.mjs')
     try {
         execFileSync(process.execPath, [script, installer], {
-            env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64},
+            env: {
+                ...process.env,
+                CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64,
+                // 测试用临时密钥对：客户端内置公钥的校验用同名环境变量覆盖（与客户端同语义）。
+                CHIRON_UPDATE_PUBKEY: publicKeyBase64,
+            },
             stdio: 'pipe',
         })
         const signature = fs.readFileSync(`${installer}.sig`, 'utf8').trim()
@@ -60,6 +65,26 @@ test('sign-update.mjs：生成的 .sig 可通过 verifySignature；缺失私钥�
                 stdio: 'pipe',
             }),
         )
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('sign-update.mjs：私钥派生的公钥与客户端内置公钥不匹配时拒绝签名', () => {
+    const {privateKey} = crypto.generateKeyPairSync('ed25519')
+    const privateKeyBase64 = privateKey.export({format: 'der', type: 'pkcs8'}).toString('base64')
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-update-sign-mismatch-'))
+    const installer = path.join(tmp, 'Chiron-9.9.9-win-x64.exe')
+    fs.writeFileSync(installer, Buffer.from('fake installer bytes'))
+    const script = path.resolve(__dirname, '../../..', 'scripts', 'sign-update.mjs')
+    try {
+        assert.throws(() =>
+            execFileSync(process.execPath, [script, installer], {
+                env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64, CHIRON_UPDATE_PUBKEY: ''},
+                stdio: 'pipe',
+            }),
+        )
+        assert.equal(fs.existsSync(`${installer}.sig`), false)
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true})
     }

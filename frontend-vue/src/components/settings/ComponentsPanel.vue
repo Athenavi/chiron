@@ -28,9 +28,11 @@ import {
   type ManagedComponentEvent,
 } from '../../api/components'
 
+const props = withDefaults(defineProps<{ forceManage?: boolean }>(), {forceManage: false})
 const {t} = useI18n()
 const authStore = useAuthStore()
-const canManage = computed(() => Boolean(authStore.isAdmin))
+// forceManage：启动中心（降级模式）没有可用的登录态，由父级显式放开组件管理视图。
+const canManage = computed(() => props.forceManage || Boolean(authStore.isAdmin))
 
 const activeTab = ref('overview')
 const components = ref<ManagedComponent[]>([])
@@ -133,6 +135,12 @@ function configFieldLabel(componentId: string, key: string): string {
   if (componentId === 'mcp-broker' && key === 'maxClients') {
     return t('settings.components_cfg_mcp_broker_max_clients')
   }
+  if (componentId === 'pageindex' && key === 'logLevel') {
+    return t('settings.components_cfg_pageindex_log_level')
+  }
+  if (componentId === 'langextract' && key === 'logLevel') {
+    return t('settings.components_cfg_langextract_log_level')
+  }
   return key
 }
 
@@ -174,7 +182,11 @@ function formattedTime(iso?: string): string {
 function describeError(err: unknown, fallback: string): string {
   const base = serverErrorMessage(err, fallback)
   const code = errorCode(err)
-  return code && !base.includes(code) ? `${base} (${code})` : base
+  const data = (err as { response?: { data?: { hint?: unknown } } })?.response?.data
+  const hint = typeof data?.hint === 'string' ? data.hint.trim() : ''
+  let text = code && !base.includes(code) ? `${base} (${code})` : base
+  if (hint && !text.includes(hint)) text = `${text} — ${hint}`
+  return text
 }
 
 function ensureConfigSlot(id: string): void {

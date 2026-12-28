@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import { authGuard } from './guard'
 import { setupRouteProgress } from './progress'
 import { setupSchemaMismatchWatch } from './schemaMismatch'
+import {setupDegradedWatch} from './degraded'
 
 import { t } from '../i18n'
 const routes = [
@@ -328,6 +329,14 @@ const routes = [
     component: () => import('../views/SchemaMismatchView.vue'),
     meta: { public: true },
   },
+    // 降级启动中心：网关以最小降级服务运行（/healthz status=degraded）时，业务接口全 503；
+    // 跳转由 setupDegradedWatch 非阻塞触发。`public`：此刻没有可用的登录/鉴权接口。
+    {
+        path: '/startup',
+        name: 'StartupCenter',
+        component: () => import('../views/StartupCenterView.vue'),
+        meta: {public: true},
+    },
   // 404 兜底：避免未知地址白屏
   {
     path: '/:pathMatch(.*)*',
@@ -359,6 +368,9 @@ setupRouteProgress(router)
 // schema 漂移跳转（非阻塞）：启动探一次 + 每次导航后节流探测，只在
 // status=schema_mismatch 时把人送到 /schema-mismatch（见 src/router/schemaMismatch.ts）
 setupSchemaMismatchWatch(router)
+
+// 降级模式跳转（非阻塞）：网关 /healthz 返回 status=degraded 时把人送到 /startup
+setupDegradedWatch(router)
 
 // 路由预加载：页面空闲时预加载常用路由
 // 使用 RequestIdleCallback 避免阻塞主线程

@@ -34,7 +34,10 @@ const DEFAULT_WHOLE_ARCHIVE_RATIO = 0.7
 const INSTALLED_FILES_NAME = 'installed-files.json'
 const BASELINE_SCHEMA = 1
 
-const VERSION_RE = /^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
+// 本仓版本可为三段（1.261215.1）或四段（0.1.261025.01，见 scripts/set-version.mjs）。
+// 只允许 {0,2} 时四段版本的 files.json 会被 validateFilesManifest 以 `version` 拒绝，
+// 客户端于是永远拿不到增量更新（只能回退完整安装包）。
+const VERSION_RE = /^\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 

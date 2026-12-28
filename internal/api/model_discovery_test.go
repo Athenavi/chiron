@@ -2,6 +2,7 @@ package api
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Athenavi/chiron/config"
 	"github.com/Athenavi/chiron/internal/settings"
@@ -201,4 +202,25 @@ func TestDecryptKeysetProviderKey(t *testing.T) {
 	if got := decryptKeysetProviderKey(cfg, "openai", "v2:not-a-valid-envelope"); got != "" {
 		t.Fatalf("非法密文应返回空串，实得 %q", got)
 	}
+}
+
+// 管理端变更 provider 配置（base_url / key）后必须清掉发现节流，让下一次 /v1/models
+// 立刻重新发现，而不是继续用最多 5 分钟前的缓存跳过。
+func TestForgetModelsSynced(t *testing.T) {
+	modelSyncMu.Lock()
+	modelSyncLast["unit-provider"] = time.Now()
+	modelSyncMu.Unlock()
+	t.Cleanup(func() {
+		modelSyncMu.Lock()
+		delete(modelSyncLast, "unit-provider")
+		modelSyncMu.Unlock()
+	})
+	if !modelsRecentlySynced("unit-provider") {
+		t.Fatal("预置的同步标记应当命中节流")
+	}
+	forgetModelsSynced("unit-provider")
+	if modelsRecentlySynced("unit-provider") {
+		t.Fatal("清除后必须立刻重新发现，不能被节流窗口挡住")
+	}
+	forgetModelsSynced("missing-provider") // 幂等：未知 provider 不 panic
 }

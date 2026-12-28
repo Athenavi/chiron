@@ -80,7 +80,15 @@ const COMPONENT_SPECS = Object.freeze([
         portPolicy: 'dynamic',
         installMode: 'package-source',
         actions: Object.freeze(['install', 'start', 'stop', 'restart', 'uninstall', 'self-heal-reset']),
-        configSchema: Object.freeze([]),
+        configSchema: Object.freeze([
+            Object.freeze({
+                key: 'logLevel',
+                env: 'LOG_LEVEL',
+                type: 'string',
+                default: 'info',
+                requiresRestart: true,
+            }),
+        ]),
     }),
     Object.freeze({
         id: 'langextract',
@@ -89,7 +97,15 @@ const COMPONENT_SPECS = Object.freeze([
         portPolicy: 'dynamic',
         installMode: 'package-source',
         actions: Object.freeze(['install', 'start', 'stop', 'restart', 'uninstall', 'self-heal-reset']),
-        configSchema: Object.freeze([]),
+        configSchema: Object.freeze([
+            Object.freeze({
+                key: 'logLevel',
+                env: 'LOG_LEVEL',
+                type: 'string',
+                default: 'info',
+                requiresRestart: true,
+            }),
+        ]),
     }),
 ])
 
@@ -482,6 +498,30 @@ function createComponentControl(options = {}) {
         if (!spec || spec.kind !== 'service') return
         const desiredState = desiredById[spec.id] || 'running'
         if (desiredState !== 'running') return
+        // local-stack 内部的 knowledge 重启循环用事件回传自愈结果（它有自己的预算，不重复接管）。
+        const event = String((info && info.event) || '')
+        if (event === 'self-heal-gave-up') {
+            const message = String((info && info.message) || '连续重启失败，已停止自动自愈')
+            gaveUp[spec.id] = message
+            lastError[spec.id] = {
+                code: 'gave_up',
+                message,
+                hint: hintFor('gave_up'),
+                retryable: false,
+                at: new Date(now()).toISOString(),
+            }
+            appendEvent(spec.id, 'self-heal-gave-up', message, {reason: 'budget-exhausted'})
+            appendLog(spec.id, `self-heal gave up: ${message}`)
+            return
+        }
+        if (event === 'self-heal-restarted') {
+            delete lastError[spec.id]
+            delete gaveUp[spec.id]
+            const attempt = Number(info && info.attempt) || 1
+            appendEvent(spec.id, 'self-heal-restarted', `已自动重启（第 ${attempt} 次）`, {attempt})
+            appendLog(spec.id, `self-heal restarted (attempt ${attempt})`)
+            return
+        }
         const exitCode = info && info.exitCode !== undefined ? info.exitCode : null
         const tail = String((info && info.stderrTail) || '').slice(-600)
         const message = `进程非预期退出（${exitCode === null ? '退出码未知' : `退出码 ${exitCode}`}）${tail ? `：${tail}` : ''}`
@@ -748,7 +788,7 @@ function createComponentControl(options = {}) {
                 desiredById[spec.id] = 'stopped'
                 persistDesired()
             } else if (action === 'start') {
-                await daemonCall('start', {name: spec.id}, {timeoutMs: 60000})
+                await daemonCall('start', {name: spec.id, env: configEnvFor(spec.id)}, {timeoutMs: 60000})
                 desiredById[spec.id] = 'running'
                 persistDesired()
             } else if (action === 'stop') {
@@ -757,7 +797,7 @@ function createComponentControl(options = {}) {
                 persistDesired()
             } else if (action === 'restart') {
                 await daemonCall('stop', {name: spec.id}, {timeoutMs: 60000})
-                await daemonCall('start', {name: spec.id}, {timeoutMs: 60000})
+                await daemonCall('start', {name: spec.id, env: configEnvFor(spec.id)}, {timeoutMs: 60000})
                 desiredById[spec.id] = 'running'
                 persistDesired()
             } else if (action === 'uninstall') {
@@ -768,7 +808,7 @@ function createComponentControl(options = {}) {
                 delete gaveUp[spec.id]
                 delete lastError[spec.id]
                 if ((desiredById[spec.id] || 'stopped') === 'running') {
-                    await daemonCall('start', {name: spec.id}, {timeoutMs: 60000})
+                    await daemonCall('start', {name: spec.id, env: configEnvFor(spec.id)}, {timeoutMs: 60000})
                 }
             }
             delete lastError[spec.id]
@@ -804,6 +844,8 @@ function createComponentControl(options = {}) {
         if (!spec.actions.includes(name)) {
             throw new ControlError('action_not_supported', `组件 ${id} 不支持动作：${name}`, {status: 400})
         }
+        // 手动操作接管该组件：取消仍在排队的“初始启动失败”后台重试，避免两路并发启动抢端口。
+        cancelInitialRetry(spec.id)
         const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
 
         if (spec.kind === 'package') {
@@ -873,7 +915,126 @@ function createComponentControl(options = {}) {
         return events.filter(event => Number(event.seq) > min)
     }
 
+    // ── 初始启动失败的有限后台重试 ──────────────────────────────────────────
+    // 可选组件在 startLocalStack 里首次启动失败时只记录原因、不阻断栈；这里在栈就绪后
+    // 按有限次数重试（默认 2s、5s 各一次），成功清错，耗尽转入 gave_up 并给出原因。
+    const retryTimers = new Map()
+    let closed = false
+
+    function cancelInitialRetry(id) {
+        const state = retryTimers.get(id)
+        if (!state) return
+        if (state.timer) clearTimeout(state.timer)
+        retryTimers.delete(id)
+    }
+
+    function scheduleInitialRetry(id) {
+        if (closed || retryTimers.has(id)) return
+        const configured = Array.isArray(options.initialRetryDelaysMs)
+            ? options.initialRetryDelaysMs.map(value => Math.max(0, Number(value) || 0))
+            : []
+        const delays = configured.length ? configured : [2000, 5000]
+        const state = {timer: null}
+        retryTimers.set(id, state)
+        let attempt = 0
+        const finish = () => {
+            if (state.timer) {
+                clearTimeout(state.timer)
+                state.timer = null
+            }
+            if (retryTimers.get(id) === state) retryTimers.delete(id)
+        }
+        const next = () => {
+            if (closed) {
+                finish()
+                return
+            }
+            if (attempt >= delays.length) {
+                if (!gaveUp[id]) {
+                    const detail = lastError[id] && lastError[id].message ? `：${lastError[id].message}` : ''
+                    const message = `${id} 初始启动失败，已后台重试 ${attempt} 次仍未恢复${detail}`
+                    gaveUp[id] = message
+                    lastError[id] = {
+                        code: 'gave_up',
+                        message,
+                        hint: hintFor('gave_up'),
+                        retryable: false,
+                        at: new Date(now()).toISOString(),
+                    }
+                    appendEvent(id, 'self-heal-gave-up', message, {reason: 'initial-retry-exhausted'})
+                    appendLog(id, `initial retry gave up: ${message}`)
+                }
+                finish()
+                return
+            }
+            const delay = delays[attempt]
+            state.timer = setTimeout(async () => {
+                state.timer = null
+                if (closed) {
+                    finish()
+                    return
+                }
+                if ((desiredById[id] || 'running') !== 'running') {
+                    finish()
+                    return
+                }
+                attempt += 1
+                appendEvent(id, 'self-heal-retrying', `${id} 初始启动失败后进行第 ${attempt} 次后台重试`, {attempt})
+                appendLog(id, `initial retry attempt ${attempt}`)
+                try {
+                    const result = await stack.startManagedComponent(id, {env: configEnvFor(id)})
+                    if (result && result.ok) {
+                        delete lastError[id]
+                        delete gaveUp[id]
+                        if (supervisor && typeof supervisor.markAlive === 'function') supervisor.markAlive(id)
+                        appendEvent(id, 'self-heal-restarted', `${id} 已自动重启（第 ${attempt} 次）`, {attempt})
+                        appendLog(id, `initial retry ok (attempt ${attempt})`)
+                        finish()
+                        return
+                    }
+                    const failure = stackFailure(result, `${id} 后台重试失败`)
+                    lastError[id] = {
+                        code: failure.code,
+                        message: failure.message,
+                        hint: failure.hint,
+                        retryable: failure.retryable,
+                        at: new Date(now()).toISOString(),
+                    }
+                    appendLog(id, `initial retry failed (attempt ${attempt}): ${failure.code} ${failure.message}`)
+                } catch (err) {
+                    lastError[id] = {
+                        code: 'retry_failed',
+                        message: (err && err.message) || String(err),
+                        retryable: true,
+                        at: new Date(now()).toISOString(),
+                    }
+                }
+                next()
+            }, delay)
+            if (typeof state.timer.unref === 'function') state.timer.unref()
+        }
+        next()
+    }
+
+    /** 栈就绪后调用：只对“期望运行但初始启动失败（state=error）”的服务组件安排有限重试。 */
+    function scheduleReconcile() {
+        if (closed) return
+        for (const spec of COMPONENT_SPECS) {
+            if (spec.kind !== 'service') continue
+            if ((desiredById[spec.id] || 'running') !== 'running') continue
+            const snapshot = serviceSnapshot(spec)
+            if (snapshot.running) continue
+            if (snapshot.state !== 'error') continue
+            scheduleInitialRetry(spec.id)
+        }
+    }
+
     function close() {
+        closed = true
+        for (const state of retryTimers.values()) {
+            if (state.timer) clearTimeout(state.timer)
+        }
+        retryTimers.clear()
         if (supervisor && typeof supervisor.stop === 'function') {
             try {
                 supervisor.stop()
@@ -907,6 +1068,7 @@ function createComponentControl(options = {}) {
         componentDesired,
         componentEnvMap,
         envFor: configEnvFor,
+        scheduleReconcile,
         close,
     }
 }

@@ -221,7 +221,7 @@ func (h *ComponentHandler) proxy(
 		if status < 400 || status > 599 {
 			status = http.StatusBadGateway
 		}
-		JSONWithRetryable(w, status, envelope.Error.Code, nil, envelope.Error.Message, envelope.Error.Retryable)
+		JSONWithRetryableHint(w, status, envelope.Error.Code, nil, envelope.Error.Message, envelope.Error.Hint, envelope.Error.Retryable)
 		return
 	}
 	// 上游错误没有结构化体（例如反向代理页）：不把原文 HTML 透给前端。

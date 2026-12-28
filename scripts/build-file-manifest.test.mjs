@@ -204,6 +204,7 @@ test('listFiles 与 planShards 纯函数行为', async () => {
 test('sign-update.mjs：--dir 同时签安装包与 files.json；缺 files.json 时拒绝', () => {
     const {publicKey, privateKey} = crypto.generateKeyPairSync('ed25519')
     const privateKeyBase64 = privateKey.export({format: 'der', type: 'pkcs8'}).toString('base64')
+    const publicKeyBase64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
     const script = path.join(here, 'sign-update.mjs')
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-sign-dir-'))
     try {
@@ -215,7 +216,7 @@ test('sign-update.mjs：--dir 同时签安装包与 files.json；缺 files.json 
         fs.writeFileSync(manifest, JSON.stringify({schema: 1, version: '1.2.3', files: []}))
 
         execFileSync(process.execPath, [script, '--dir', releaseDir], {
-            env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64},
+            env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64, CHIRON_UPDATE_PUBKEY: publicKeyBase64},
             stdio: 'pipe',
         })
         for (const [file, sigFile] of [
@@ -233,7 +234,11 @@ test('sign-update.mjs：--dir 同时签安装包与 files.json；缺 files.json 
         fs.writeFileSync(path.join(bareDir, 'Chiron-1.2.4-win-x64.exe'), 'x')
         assert.throws(() =>
             execFileSync(process.execPath, [script, '--dir', bareDir], {
-                env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64},
+                env: {
+                    ...process.env,
+                    CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64,
+                    CHIRON_UPDATE_PUBKEY: publicKeyBase64
+                },
                 stdio: 'pipe',
             }),
         )

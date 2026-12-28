@@ -101,6 +101,14 @@ def handle_request(manager: ComponentManager, request: Any) -> dict[str, Any]:
         elif method == "install":
             result = manager.install(name)
         elif method == "start":
+            raw_env = params.get("env")
+            if raw_env is not None:
+                if not isinstance(raw_env, dict):
+                    return _error_response(req_id, "invalid_config", "params.env 必须是对象")
+                try:
+                    manager.set_component_env(name, raw_env)
+                except ComponentError as exc:
+                    return _error_response(req_id, "invalid_config", str(exc))
             result = manager.start(name)
         elif method == "stop":
             result = manager.stop(name)

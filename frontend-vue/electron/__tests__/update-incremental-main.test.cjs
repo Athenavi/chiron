@@ -72,6 +72,9 @@ test('检查更新：两条路径都机会性挂增量信息，验签/schema 不
 
     const fetchBlock = sliceBetween(mainSource, 'async function fetchIncrementalManifest', 'async function attachIncrementalInfo')
     assert.ok(fetchBlock.includes('filesManifestUrlForTag(UPDATE_REPO, tag)'))
+    // 候选 tag 必须同时覆盖发布 tag、小写 v、大写 V 与裸版本（本仓 tag 常态是 V0.1.xxx）。
+    assert.ok(fetchBlock.includes('V${version}'))
+    assert.ok(fetchBlock.includes('v${version}'))
     assert.ok(fetchBlock.includes('decodeSignatureBase64(sigText)'))
     assert.ok(fetchBlock.includes('verifySignature(raw, sigText, updatePublicKey())'))
     assert.match(fetchBlock, /if \(!verified\.ok\)[\s\S]*?continue/)

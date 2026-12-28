@@ -623,3 +623,14 @@ func markModelsSynced(provider string) {
 	modelSyncLast[provider] = time.Now()
 	modelSyncMu.Unlock()
 }
+
+// forgetModelsSynced 清掉某 provider 的模型发现节流标记。
+//
+// 管理端改了 provider 的 base_url 或密钥（新增/启停/删除）后，下一次 /v1/models 必须
+// 立刻按新配置重新拉取模型清单；不清标记就会被 5 分钟内存 TTL 挡住，表现为
+// 「新配置的提供商已经保存，但模型列表要等几分钟才出现」。未知 provider 为幂等空操作。
+func forgetModelsSynced(provider string) {
+	modelSyncMu.Lock()
+	delete(modelSyncLast, provider)
+	modelSyncMu.Unlock()
+}

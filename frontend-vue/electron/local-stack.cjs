@@ -331,6 +331,8 @@ const state = {
   supervisor: null,
   /** 重建进程所需的现场：重启必须在**同一端口**上重建，见 `restartProcess`。 */
   restartCtx: null,
+    /** 降级运行现场（数据栈起不来时最小网关服务）：`{reason, message, port, baseUrl}` 或 null。 */
+    degraded: null,
 }
 
 function runtime() {
@@ -371,6 +373,7 @@ function _resetState() {
   state.ownedDataDir = ''
   state.supervisor = null
   state.restartCtx = null
+    state.degraded = null
 }
 
 /** 按行切分流式输出（与 components.cjs 同一套做法，那个未导出故自备一份） */
@@ -438,9 +441,11 @@ function parseLauncherLine(line) {
  * （见 `applyLocalModeSecrets`）—— 少写一侧就重现"网关与引擎各信各的 token"的事故。
  */
 function buildGatewayEnv(info, options = {}) {
-  if (!info || typeof info !== 'object') throw new Error('缺少引导器连接信息，无法启动网关')
-  const pgDsn = String(info.pgDsn || '').trim()
-  if (!pgDsn) {
+    const degraded = options.degraded === true
+    const source = info && typeof info === 'object' ? info : {}
+    const pgDsn = String(source.pgDsn || '').trim()
+    if (!pgDsn && !degraded) {
+        if (!info || typeof info !== 'object') throw new Error('缺少引导器连接信息，无法启动网关')
     // 网关没有 DSN 会在自己的日志里报 FATAL 然后退出，报错点离这里很远；
     // 在交接处直接拦住，错误信息才指向真正的原因。
     throw new Error('引导器未提供 PostgreSQL DSN，网关无法启动')
@@ -459,7 +464,19 @@ function buildGatewayEnv(info, options = {}) {
   }
 
   const env = { ...process.env, ...(options.env || {}) }
-  env.POSTGRES_DSN = pgDsn
+    if (degraded) {
+        // 强制网关进入最小降级服务：不尝试连 PG/Redis（否则可能等满连接超时），
+        // 只提供健康/就绪原因、loopback 诊断与组件管理、静态前端托管。
+        delete env.POSTGRES_DSN
+        delete env.DATABASE_DSN
+        delete env.REDIS_ADDR
+        env.DEGRADED_MODE = 'true'
+        env.CHIRON_FORCE_DEGRADED = '1'
+        env.CHIRON_DEGRADED_REASON =
+            String(options.degradedReason || '').trim() || 'local stack failed to start (degraded startup)'
+    } else {
+        env.POSTGRES_DSN = pgDsn
+    }
   env.PORT = String(port)
   env.APP_SECRET = appSecret
   // 桌面模式默认只监听回环。网关自身的历史默认是空 BIND_HOST = 全部网卡，
@@ -468,6 +485,10 @@ function buildGatewayEnv(info, options = {}) {
   if ((options.env || {}).BIND_HOST === undefined) {
     env.BIND_HOST = '127.0.0.1'
   }
+    // 桌面本地模式默认允许依赖降级：Redis 不可用时网关继续以内存限流运行；PostgreSQL 不可用时
+    // 网关进入最小降级服务（健康/诊断/组件管理仍可访问，其它接口 503 带原因），不再直接把
+    // 整个界面挡在错误页上。调用方显式设置 DEGRADED_MODE 时尊重调用方。
+    if ((options.env || {}).DEGRADED_MODE === undefined) env.DEGRADED_MODE = 'true'
   applyLocalModeSecrets(env, appSecret)
 
   // 网关的数据根：`CHIRON_DATA_DIR` 是它自己认的名字（`config/config.go:282`），
@@ -913,6 +934,22 @@ async function spawnGatewayOnce(info, options = {}) {
         stderrTail: record.stderrTail,
       }
     }
+      // 降级模式：`/healthz` 的 status=degraded 表示网关活着但核心依赖不可用。它和
+      // schema 漂移一样必须优先识别 —— 此时 `/ready` 是 503，继续等只会等到超时。
+      const degradedInfo = await probeDegradedInfo(record.baseUrl)
+      if (degradedInfo) {
+          log(`网关以降级模式运行（${degradedInfo.summary}）`)
+          return {
+              child,
+              record,
+              baseUrl: record.baseUrl,
+              port,
+              ready: {postgres: degradedInfo.postgres, redis: degradedInfo.redis, degraded: true},
+              degraded: true,
+              degradedInfo,
+              stderrTail: record.stderrTail,
+      }
+    }
     if (await probeHttp(record.baseUrl, GATEWAY_HEALTH_PATH)) {
       // `/health` 只证明进程活着（不查依赖）；`/ready` 才证明 PG/Redis 都通了。
       // 本地模式的"可用"必须以 `/ready` 为准，否则会把"启动了但连不上库"报成成功。
@@ -962,6 +999,36 @@ async function probeSchemaMismatchInfo(baseUrl) {
     // 还没开始监听 / 非 JSON：都只是"没漂移"，不能据此下结论
     return null
   }
+}
+
+/**
+ * 问一次 `/healthz`：网关是否处在降级模式（status=degraded）。
+ *
+ * 正常网关的 `/healthz` 是 404；schema 漂移是 status=schema_mismatch（由上面的探针处理）。
+ * 这里只认 status==='degraded'，其它一律返回 null。
+ */
+async function probeDegradedInfo(baseUrl) {
+    try {
+        const res = await fetch(`${baseUrl}${GATEWAY_SCHEMA_PATH}`, {method: 'GET'})
+        if (!res.ok) return null
+        const body = await res.json()
+        if (!body || body.status !== 'degraded') return null
+        const rawReasons = body.reasons && typeof body.reasons === 'object' ? body.reasons : {}
+        const reasons = {}
+        for (const [key, value] of Object.entries(rawReasons)) {
+            reasons[String(key)] = String(value)
+        }
+        const postgres = String(body.postgres || 'unknown')
+        const redis = String(body.redis || 'unknown')
+        return {
+            postgres,
+            redis,
+            reasons,
+            summary: String(reasons.postgres || reasons.redis || 'dependencies unavailable'),
+        }
+    } catch {
+        return null
+    }
 }
 
 async function probeHttp(baseUrl, pathname) {
@@ -1671,14 +1738,34 @@ ${tail}` : ''}`)
 const KNOWLEDGE_SERVICE_MAX_RESTARTS = 3
 
 async function restartKnowledgeService(info, options, attempt) {
-  if (attempt > KNOWLEDGE_SERVICE_MAX_RESTARTS) return
+    if (attempt > KNOWLEDGE_SERVICE_MAX_RESTARTS) {
+        const previous = (state.componentErrors && state.componentErrors['knowledge-service']) || null
+        const detail = previous && previous.message ? `：${previous.message}` : ''
+        const message = `知识库检索服务连续重启 ${KNOWLEDGE_SERVICE_MAX_RESTARTS} 次仍未恢复${detail}`
+        recordComponentError('knowledge-service', {code: 'gave_up', message, at: new Date().toISOString()})
+        notifyComponentExit('knowledge-service', {
+            event: 'self-heal-gave-up',
+            message,
+            at: new Date().toISOString(),
+        })
+        return
+    }
   await stopKnowledgeService()
   // 退避可注入：单测要覆盖"崩溃 → 复用/失败"的判定，不该为此真等 3 秒。
   await sleep(Number(options.knowledgeRestartDelayMs) >= 0 ? Number(options.knowledgeRestartDelayMs) : 3000)
   // 引擎的 KNOWLEDGE_SERVICE_URL 已在启动时按这个端口写死。运行中重启若再换号，
   // 健康检查可能通过，但业务仍会访问旧端口；因此冲突必须如实失败，不能偷偷迁移。
   const result = await startKnowledgeService(info, { ...options, retryPortConflict: false })
-  if (result.ok) return
+    if (result.ok) {
+        recordComponentError('knowledge-service', null)
+        notifyComponentExit('knowledge-service', {
+            event: 'self-heal-restarted',
+            attempt,
+            at: new Date().toISOString(),
+        })
+        return
+    }
+    recordComponentError('knowledge-service', componentErrorFromResult(result, '知识库检索服务重启失败'))
   const tail = String(result.stderrTail || '').trim().slice(-400)
   console.warn(
     `[knowledge] 重启失败（${attempt}/${KNOWLEDGE_SERVICE_MAX_RESTARTS}）：` +
@@ -1687,7 +1774,16 @@ ${tail}` : ''}`,
   )
   // 端口被无关进程占着：重试只会重复探测同一个结果，还会把"端口被占"淹没在
   // 三次同样的告警里。如实留一条，等用户处理完再手动重启。
-  if (result.reason === 'port-occupied') return
+    if (result.reason === 'port-occupied') {
+        const message = `知识库检索服务无法重启（端口被占用）：${result.message || 'port occupied'}`
+        recordComponentError('knowledge-service', {code: 'port_occupied', message, at: new Date().toISOString()})
+        notifyComponentExit('knowledge-service', {
+            event: 'self-heal-gave-up',
+            message,
+            at: new Date().toISOString(),
+        })
+        return
+    }
   await restartKnowledgeService(info, options, attempt + 1)
 }
 
@@ -2298,6 +2394,55 @@ async function stopEngine() {
  * 三者都是**强依赖**：PG、Redis、python-engine 缺任何一个都不算本地模式可用。
  * 引擎的失败原因会被完整带进抛出的错误里，恢复对话框才有东西可显示。
  */
+/**
+ * 本地栈降级启动：引导器/数据栈起不来时，仍然把网关以最小降级服务拉起来。
+ *
+ * 网关提供静态前端、`/healthz`、`/ready` 原因与 loopback 组件管理（见
+ * internal/api/degraded_handler.go）；前端路由守卫据此跳到「启动中心」。
+ */
+async function startDegradedLocalStack(options = {}, cause = {}) {
+    const requestedPort = isValidPort(options.port) ? Number(options.port) : 0
+    const port = requestedPort || (await components.pickFreePort())
+    const reason = String(cause.message || cause.reason || 'local stack failed to start').trim()
+    try {
+        const result = await startGateway(
+            {pgDsn: '', redisAddr: ''},
+            {
+                ...options,
+                port,
+                degraded: true,
+                degradedReason: reason,
+                pythonEngineAddress: '',
+            },
+        )
+        state.degraded = {
+            reason: String(cause.reason || 'stack-unavailable'),
+            message: reason,
+            port: Number(result.port) || port,
+            baseUrl: result.baseUrl || '',
+        }
+        log(`网关以降级模式运行：${state.degraded.baseUrl}（${reason}）`)
+        return {
+            baseUrl: state.degraded.baseUrl,
+            port: state.degraded.port,
+            ready: result.ready || {postgres: 'down', redis: 'unknown', degraded: true},
+            launcher: null,
+            engine: {ok: false, address: '', port: 0},
+            degraded: true,
+            reason: 'degraded',
+            message: reason,
+        }
+    } catch (err) {
+        const error = new Error(
+            `本地数据栈启动失败（${reason}），最小降级服务也未能启动：${(err && err.message) || err}`,
+        )
+        error.reason = 'degraded-unavailable'
+        error.degradedCause = cause
+        error.gatewayFailure = err
+        throw error
+    }
+}
+
 async function startLocalStack(options = {}) {
   const dataDir = String(options.dataDir || '')
   state.stopping = false
@@ -2333,7 +2478,20 @@ async function startLocalStack(options = {}) {
     }
   }
 
-  const launcherResult = await startLauncher(options)
+    let launcherResult
+    try {
+        launcherResult = await startLauncher(options)
+    } catch (launchErr) {
+        // 数据栈（PG/Redis）起不来时不再直接失败：默认改起最小降级网关。
+        // 这样应用仍能打开「启动中心」看到原因、重试，并使用组件管理（loopback）。
+        if (options.degradedOnFailure === false) throw launchErr
+        const cause = {
+            reason: (launchErr && launchErr.reason) || 'launcher-failed',
+            message: (launchErr && launchErr.message) || String(launchErr || 'launcher failed'),
+        }
+        log(`本地数据栈启动失败，改以最小降级服务启动网关：${cause.message}`)
+        return await startDegradedLocalStack(options, cause)
+    }
   try {
     // Xerj 必须在引擎之前：引擎启动时就会尝试连接内置插件（`xerj mcp` 连 9200），
     // 晚起只会让首次连接失败且不会自动重试。失败不阻断整栈。
@@ -3078,6 +3236,7 @@ async function stopLocalStack() {
     state.supervisor = null
   }
   state.restartCtx = null
+    state.degraded = null
   state.stopping = true
   await stopExtraEngines()
 
@@ -3110,6 +3269,7 @@ function getStackState() {
         }
       : null,
     engineFailure: state.engineFailure || null,
+      degraded: state.degraded || null,
     gateway: state.gateway
       ? { pid: state.gateway.child && state.gateway.child.pid, port: state.gateway.port, baseUrl: state.gateway.baseUrl }
       : null,
@@ -3163,6 +3323,8 @@ module.exports = {
   resolveWebRoot,
   parseLauncherLine,
   buildGatewayEnv,
+    probeDegradedInfo,
+    startDegradedLocalStack,
   buildEngineEnv,
   startLauncher,
   stopLauncher,

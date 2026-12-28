@@ -242,3 +242,17 @@ func JSONWithRetryable(w http.ResponseWriter, status int, code string,
 		Retryable: BoolPtr(retryable),
 	})
 }
+
+// JSONWithRetryableHint 与 JSONWithRetryable 相同，额外携带可操作建议（hint）。
+// 组件控制面用它将控制通道的修复建议透传给前端，而不是只给一句错误原文。
+func JSONWithRetryableHint(w http.ResponseWriter, status int, code string,
+	params map[string]interface{}, msg, hint string, retryable bool) {
+	JSON(w, status, APIResponse{
+		Success:   false,
+		Error:     msg,
+		Code:      code,
+		Params:    params,
+		Retryable: BoolPtr(retryable),
+		Hint:      hint,
+	})
+}

@@ -1639,6 +1639,15 @@ async function tryStartGoStack(options = {}) {
         componentEnv: localComponentControl ? localComponentControl.componentEnvMap() : undefined,
     })
 
+      // 栈已就绪：对初始启动失败的可选组件安排有限后台重试（降级启动不重试）。
+      if (
+          !started.degraded &&
+          localComponentControl &&
+          typeof localComponentControl.scheduleReconcile === 'function'
+      ) {
+          localComponentControl.scheduleReconcile()
+      }
+
     logMain(
       'info',
       `本地网关就绪 ${started.baseUrl}（pg=${started.launcher?.pgBackend} redis=${started.launcher?.redisBackend}）`,
@@ -1670,6 +1679,9 @@ async function tryStartGoStack(options = {}) {
       // 透传漂移详情（见 local-stack.cjs 的 GATEWAY_SCHEMA_PATH）：窗口照常打开，
       // 界面侧由前端跳转器接手；这里只留一份给日志与排障看。
       schemaMismatch: started.schemaMismatch || null,
+        // 降级模式（数据栈失败后最小网关服务）：窗口照常打开，前端跳转器会送到「启动中心」。
+        degraded: Boolean(started.degraded),
+        degradedMessage: started.degraded ? String(started.message || '') : '',
     }
   } catch (err) {
     const message = err?.message || String(err)
@@ -3396,7 +3408,8 @@ async function fetchIncrementalManifest(version) {
     if (!lastUpdate || lastUpdate.version !== version) return null
     const candidates = []
     if (lastUpdate.tag) candidates.push(String(lastUpdate.tag))
-    candidates.push(`v${version}`, String(version))
+    // 本仓 tag 常态是大写 V（如 V0.1.261229.01）：小写 v 与裸版本之外还要补大写 V。
+    candidates.push(`v${version}`, `V${version}`, String(version))
     const seen = new Set()
     for (const tag of candidates) {
         if (!tag || seen.has(tag)) continue

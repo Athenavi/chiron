@@ -400,3 +400,21 @@ func TestComponentRoutesUseAdminPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestComponentHandlerForwardsHintFromControlChannel(t *testing.T) {
+	srv, _ := newMockControl(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":"port_occupied","message":"端口 9200 已被占用","hint":"先释放占用进程再重试","retryable":false}}`))
+	})
+	h := newComponentHandler(srv.URL, "tok", srv.Client())
+	rr := httptest.NewRecorder()
+	h.Action(rr, componentActionRequest("xerj", "start", "{}"))
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rr.Code)
+	}
+	body := decodeBody(t, rr)
+	if body["hint"] != "先释放占用进程再重试" {
+		t.Fatalf("hint = %v, want forwarded hint", body["hint"])
+	}
+}

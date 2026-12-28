@@ -55,6 +55,16 @@ test('版本比较：容忍 V 前缀与 tag 里的前导零', () => {
   assert.equal(compareVersions('0.261111.01', 'V0.261123.02'), -1)
 })
 
+test('四段版本：pickLatestRelease 能在三段当前版本上选中日期更新的四段 tag', () => {
+    const picked = pickLatestRelease(
+        [release({tag_name: 'V1.261228.1'}), release({tag_name: 'V0.1.261229.01'})],
+        {current: '1.261228.1'},
+    )
+    assert.equal(picked.tag, 'V0.1.261229.01')
+    const none = pickLatestRelease([release({tag_name: 'V0.1.261025.01'})], {current: '1.261228.1'})
+    assert.equal(none, null, '日期更早的四段 tag 不得把三段用户降级')
+})
+
 test('★ 发布选择：一个稳定版都没有时，必须接受 pre-release', () => {
   const picked = pickLatestRelease([
     release({ tag_name: 'V0.261122.02' }),
