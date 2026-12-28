@@ -23,8 +23,8 @@ export default {
   // 请求
   invalid_request: '请求内容不被接受，请检查后重试',
   session_busy: '上一条回复仍在进行中。可以等它结束，或修复会话后重试',
-    composition_locked: '当前会话正在运行，请在本轮结束后再切换组合',
-    composition_invalid: '所选组合不可用，请检查配置后重试',
+  composition_locked: '当前会话正在运行，请在本轮结束后再切换组合',
+  composition_invalid: '所选组合不可用，请检查配置后重试',
   session_busy_repair: '修复会话',
   session_busy_auto_recover: '约 {n} 分钟后自动恢复',
   session_busy_auto_recover_in: '约 {time} 后自动恢复',
@@ -87,7 +87,7 @@ export default {
   request_failed: '请求失败，请稍后重试',
     // 本地组件管理：控制通道未配置（团队模式）或不可达时写操作必须 fail-closed，
     // 引导用户到桌面端执行，绝不谎报“已执行”。
-    component_control_unavailable: '无法控制本地组件：桌面端控制通道未配置或不可达。请在 Chiron 桌面端中管理本地组件，或确认桌面端正在运行后重试',
+  component_control_unavailable: '无法控制本地组件：桌面端控制通道未配置或不可达。请在 Chiron 桌面端中管理本地组件，或确认桌面端正在运行后重试',
   error: "## 错误",
   messagelist_render_error_fell_back_to_full_static_render: "[MessageList] 渲染异常，降级为全量静态渲染",
   messagelist_windowing_failed_repeatedly_fell_back_to_full_render: "[MessageList] 窗口覆盖连续失败，已降级为全量渲染",

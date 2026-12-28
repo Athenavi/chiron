@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -737,12 +738,34 @@ func DeviceFSHandler(hub *deviceHub, tickets *deviceTicketStore) http.HandlerFun
 		_ = conn.WriteJSON(hello)
 		dc.writeMu.Unlock()
 
+		// 逐块读取消息体，并在每次读前刷新读超时。
+		//
+		// 之前用 conn.ReadMessage()：它要等整条消息收完才返回，而 readDeadline 只在
+		// 消息开始前设置一次 —— 一条 1MiB 文件的 read 回包（base64 后约 1.4MB）在慢机器/
+		// 慢链路上传输时间可能超过 readDeadline，于是"持续有数据进来"的连接被误判离线
+		// （见 TestDeviceFSBusyTrafficNotMarkedOffline）。改成 NextReader + 分块读后，
+		// 只要还在持续收到字节就续期；真正静默超过 readDeadline 才会超时断开。
+		buf := make([]byte, 32*1024)
 		for {
-			_, data, err := conn.ReadMessage()
+			_, r, err := conn.NextReader()
 			if err != nil {
 				// 读到错误（对端关闭 / 读超时 / hub 主动替换连接）即认为连接已死：
 				// unregister 会排空 pending，把在途请求全部落成"设备离线"。
 				return
+			}
+			var data []byte
+			for {
+				_ = conn.SetReadDeadline(time.Now().Add(timing.readDeadline))
+				n, rerr := r.Read(buf)
+				if n > 0 {
+					data = append(data, buf[:n]...)
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					return
+				}
 			}
 			// 任何入站消息都算活跃：大 walk/read 的连续回包、设备主动的其它帧
 			// 都会续期，只有真正静默（连 pong 都没有）才会走到上面的超时分支。

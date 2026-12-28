@@ -60,6 +60,7 @@ _INHERIT = {
     "app/tools/media.py": "工具调用，继承当前 run 的会话",
     "app/tools/pm.py": "工具调用，继承当前 run 的会话",
     "app/tools/skill.py": "工具调用，继承当前 run 的会话",
+    "app/kernel/host.py": "RuntimeKernelHost.call_model 在 AgentRuntime.run() 回合内调用；runtime 入口已 set_llm_session_id(task.session_id)",
     "app/providers/llm/gateway.py": "gateway 包装层，不改变调用方上下文",
 }
 
