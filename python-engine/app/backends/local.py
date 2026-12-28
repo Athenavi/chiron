@@ -25,6 +25,7 @@ import os
 import re
 import tempfile
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 from app.backends.protocol import (
@@ -41,6 +42,24 @@ from app.backends.protocol import (
     WriteResult,
 )
 from app.tools.sandbox import safe_join
+
+
+def _notify_xerj_dirty() -> None:
+    """写操作成功后通知 xerj 自动索引把当前搜索根标脏（按需增量重建）。
+
+    只对已被跟踪的根生效（``mark_dirty`` 内部判定），未索引的目录/普通测试无操作；
+    xerj 是旁路能力，任何异常都不能影响写操作本身。``effective_search_root`` 在影子
+    模式返回影子根、真实项目返回项目根，不返回沙箱目录。
+    """
+    try:
+        from app.tools import xerj_autoindex
+        from app.tools.sandbox import effective_search_root
+
+        root = effective_search_root()
+        if root is not None:
+            xerj_autoindex.mark_dirty(str(root))
+    except Exception:  # noqa: BLE001 — 旁路通知失败不改变写操作结果
+        return
 
 
 def _grep_skip_dir_names() -> frozenset[str]:
@@ -153,7 +172,10 @@ def _grep_sync(
         if truncated:
             break
     return GrepResult(
-        matches=matches, truncated=truncated, reason="budget" if truncated else None
+        matches=matches,
+        truncated=truncated,
+        reason="budget" if truncated else None,
+        engine="python",
     )
 
 
@@ -170,23 +192,56 @@ def _search_sync(
         regex: re.Pattern[str] | None,
         max_results: int,
         include_glob: str = "",
+        engine: str = "",
 ) -> GrepResult:
-    """单目录搜索分发：`RIPGREP_ENABLED` 开时先走 rg，rg 不支持该正则再回退 Python re。
+    """单目录搜索分发：``engine`` 选择后端，出错时按链降级。
 
-    `regex is None` 专属于"开启了 ripgrep"的路径（Python 模式在调用前已编译好正则）。
+    * ``""``（默认/legacy）：`RIPGREP_ENABLED` 开时先走 rg，rg 不支持该正则再回退
+      Python re；开关关闭或 rg 报错（含缺二进制）时保持原行为（返回 rg 的结论/错误）。
+    * ``"ripgrep"``：编码模式的显式链首。**不依赖** `RIPGREP_ENABLED`；rg 不支持该
+      正则 / 缺二进制 / 退出出错时回退 Python re，并在结果里写明 ``fallback_reason``。
+    * ``"python"``：只用 Python re（``regex`` 为 None 时在此编译）。
+
     `include_glob` 是 `grep_files(..., glob=...)` 下推的包含过滤（一次扫描完成）。
     """
-    if regex is None:
-        from app.tools import ripgrep
+    if engine == "python":
+        if regex is None:
+            try:
+                regex = re.compile(pattern)
+            except re.error as exc:
+                return GrepResult(error=f"invalid pattern: {exc}", engine="python")
+        return _grep_sync(base, regex, max_results, include_glob=include_glob)
 
-        result = ripgrep.grep(base, pattern, max_results, include_glob=include_glob)
+    if engine not in ("", "ripgrep"):
+        return GrepResult(error=f"unknown grep engine: {engine!r}")
+
+    use_ripgrep = engine == "ripgrep" or regex is None
+    if not use_ripgrep:
+        assert regex is not None
+        return _grep_sync(base, regex, max_results, include_glob=include_glob)
+
+    from app.tools import ripgrep
+
+    result = ripgrep.grep(base, pattern, max_results, include_glob=include_glob)
+    if engine == "":
+        # legacy：rg 给出了结论（含错误）就用它；None 才表示"不支持该正则"。
         if result is not None:
             return result
-        try:
-            regex = re.compile(pattern)
-        except re.error as exc:
-            return GrepResult(error=f"invalid pattern: {exc}")
-    return _grep_sync(base, regex, max_results, include_glob=include_glob)
+        fallback_reason = "ripgrep_unsupported_regex"
+    else:
+        if result is not None and (not result.error or result.matches):
+            return result
+        if result is None:
+            fallback_reason = "ripgrep_unsupported_regex"
+        else:
+            fallback_reason = "ripgrep_error"
+
+    try:
+        compiled = regex if regex is not None else re.compile(pattern)
+    except re.error as exc:
+        return GrepResult(error=f"invalid pattern: {exc}", engine="python", fallback_reason=fallback_reason)
+    fallback = _grep_sync(base, compiled, max_results, include_glob=include_glob)
+    return replace(fallback, fallback_reason=fallback_reason)
 
 
 #: 判二进制时探测的头部字节数（与 Reasonix 的 `readFileBinaryPeek` 同值）。
@@ -397,6 +452,7 @@ class LocalWorkspaceBackend:
         data = content.encode("utf-8")
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(_atomic_write_bytes, target, data)
+        _notify_xerj_dirty()
         return WriteResult(path=str(target), bytes_written=len(data))
 
     async def append(self, path: str, content: str) -> WriteResult:
@@ -414,6 +470,7 @@ class LocalWorkspaceBackend:
         data = content.encode("utf-8")
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(_append_bytes, target, data)
+        _notify_xerj_dirty()
         return WriteResult(path=str(target), bytes_written=len(data))
 
     async def edit(self, path: str, old: str, new: str) -> EditResult:
@@ -432,6 +489,7 @@ class LocalWorkspaceBackend:
         await asyncio.to_thread(
             _atomic_write_bytes, target, text.replace(old, new).encode("utf-8")
         )
+        _notify_xerj_dirty()
         return EditResult(path=str(target), occurrences=occurrences)
 
     async def delete(self, path: str) -> DeleteResult:
@@ -449,6 +507,7 @@ class LocalWorkspaceBackend:
         except OSError as exc:
             # 权限 / 占用：把 OS 错误变成结构化错误，而不是让调用方接异常
             return DeleteResult(path=str(target), error=str(exc))
+        _notify_xerj_dirty()
         return DeleteResult(path=str(target), deleted=True)
 
     async def ls(self, path: str = ".") -> LsResult:
@@ -494,44 +553,79 @@ class LocalWorkspaceBackend:
         return GlobResult(paths=paths)
 
     async def grep(
-            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
+            self,
+            pattern: str,
+            *,
+            path: str = ".",
+            max_results: int = 100,
+            glob: str = "",
+            engine: str = "",
     ) -> GrepResult:
+        """按正则搜索文件内容。
+
+        ``engine`` 留给 ``grep_files`` 的编码模式路由链使用：
+        ``""``（默认/legacy，遵循 ``RIPGREP_ENABLED``）、``"ripgrep"``（强制先 rg，
+        不可用时回退 Python 并写 ``fallback_reason``）、``"python"``（只用 Python re）。
+        """
+        if engine not in ("", "ripgrep", "python"):
+            return GrepResult(error=f"unknown grep engine: {engine!r}")
         base = safe_join(path)
         regex: re.Pattern[str] | None = None
-        if not _ripgrep_enabled():
+        need_python_regex = engine == "python" or (engine == "" and not _ripgrep_enabled())
+        if need_python_regex:
             try:
                 regex = re.compile(pattern)
             except re.error as exc:
-                return GrepResult(error=f"invalid pattern: {exc}")
+                return GrepResult(error=f"invalid pattern: {exc}", engine="python")
 
         # 目录遍历 + 逐文件读取下沉到线程池：这是本层最重的阻塞点。
         root, fallback = _shadow_read_roots()
         mirror = _mirror_path(base, root, fallback) if fallback is not None else None
         if mirror is None:
             return await asyncio.to_thread(
-                _search_sync, base, pattern, regex, max_results, include_glob=glob
+                _search_sync,
+                base,
+                pattern,
+                regex,
+                max_results,
+                include_glob=glob,
+                engine=engine,
             )
 
         # 懒拷贝：未物化的文件只在真实仓库里，必须两边都搜（影子优先、按路径去重）。
         def _grep_both() -> GrepResult:
             primary = (
-                _search_sync(base, pattern, regex, max_results, include_glob=glob)
+                _search_sync(
+                    base, pattern, regex, max_results, include_glob=glob, engine=engine
+                )
                 if base.exists()
                 else GrepResult()
             )
-            secondary = _search_sync(mirror, pattern, regex, max_results, include_glob=glob)
+            secondary = _search_sync(
+                mirror, pattern, regex, max_results, include_glob=glob, engine=engine
+            )
             merged = list(primary.matches)
             seen = {match.path for match in primary.matches}
+            used_engine = primary.engine or secondary.engine
+            used_fallback = primary.fallback_reason or secondary.fallback_reason
             for match in secondary.matches:
                 if match.path in seen:
                     continue
                 merged.append(match)
                 if len(merged) >= max_results:
-                    return GrepResult(matches=merged, truncated=True, reason="budget")
+                    return GrepResult(
+                        matches=merged,
+                        truncated=True,
+                        reason="budget",
+                        engine=used_engine,
+                        fallback_reason=used_fallback,
+                    )
             return GrepResult(
                 matches=merged,
                 truncated=primary.truncated,
                 reason=primary.reason,
+                engine=used_engine,
+                fallback_reason=used_fallback,
             )
 
         return await asyncio.to_thread(_grep_both)

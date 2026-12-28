@@ -270,6 +270,8 @@ export interface UpdateCheckResult {
   latest?: string
   hasUpdate?: boolean
   releaseUrl?: string
+    /** 发布资产里带有通过验签的增量文件清单（files.json + files.json.sig）。 */
+    incremental?: boolean
   reason?: string
   message?: string
 }
@@ -304,6 +306,27 @@ export interface UpdateJobStatus {
   downloaded?: number
   message?: string
   reason?: string
+    /** 本次升级走的路径：incremental=按文件差异下载，full=完整安装包。 */
+    mode?: '' | 'incremental' | 'full'
+    /** 为什么没有走增量（如 ratio / compressed-larger / no-manifest）。 */
+    fallbackReason?: string
+    /** 增量更新的摘要（mode === 'incremental' 时有值）。 */
+    incremental?: UpdateIncrementalSummary | null
+}
+
+export interface UpdateIncrementalSummary {
+    /** 变化文件的未压缩总字节数 */
+    downloadBytes?: number
+    /** 实际通过 HTTP Range 传输的压缩字节数 */
+    compressBytes?: number
+    totalBytes?: number
+    /** 本次需要下载/替换的文件数 */
+    fileCount?: number
+    /** 之前已下载完成并校验过、无需重复下载的文件数 */
+    stagedCount?: number
+    totalFiles?: number
+    /** 差异占比（0–1），超过阈值会回退完整安装包 */
+    ratio?: number
 }
 
 /** 团队挂载依赖（rclone / WinFsp）：只装在服务端主机，按需下载并校验。 */

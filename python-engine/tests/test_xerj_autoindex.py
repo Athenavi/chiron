@@ -15,7 +15,9 @@ from app.tools import xerj_autoindex as xa
 def _isolated_state(monkeypatch):
     monkeypatch.setattr(xa, "_inflight", set())
     monkeypatch.setattr(xa, "_indexed", set())
+    monkeypatch.setattr(xa, "_dirty", set())
     monkeypatch.setattr(xa, "_failed_at", {})
+    monkeypatch.setattr(xa, "_epoch", {})
 
 
 def test_prefix_is_stable_and_legal(tmp_path):
@@ -52,6 +54,7 @@ def test_run_autoindex_invokes_cli_and_marks_indexed(tmp_path, monkeypatch):
     monkeypatch.setattr(xa, "_endpoint_reachable", lambda url: True)
     monkeypatch.setattr(xa.settings, "xerj_mcp_url", "http://127.0.0.1:9200")
     monkeypatch.setattr(xa.subprocess, "run", fake_run)
+    xa._dirty.add(key)
 
     xa._run_autoindex(root_s, key)
 
@@ -62,7 +65,9 @@ def test_run_autoindex_invokes_cli_and_marks_indexed(tmp_path, monkeypatch):
     assert "--quiet" in cmd
     assert captured["kwargs"]["env"]["XERJ_DISABLE_FEEDBACK"] == "true"
     assert key in xa._indexed
+    assert key not in xa._dirty
     assert key not in xa._failed_at
+    assert xa.is_index_ready(root_s) is True
 
 
 def test_run_autoindex_failure_is_isolated_and_cools_down(tmp_path, monkeypatch):
@@ -115,7 +120,7 @@ def test_schedule_dedupes_inflight_and_after_success(tmp_path, monkeypatch):
     calls: list[str] = []
     gate = threading.Event()
 
-    def fake_run(root_arg, key_arg):
+    def fake_run(root_arg, key_arg, *, epoch=None):
         calls.append(root_arg)
         gate.wait(timeout=2)
 
@@ -136,3 +141,80 @@ def test_schedule_dedupes_inflight_and_after_success(tmp_path, monkeypatch):
     xa._indexed.add(key)
     assert xa.maybe_schedule_autoindex(root_s) is False
     assert calls == [root_s]
+
+
+def test_mark_dirty_demotes_indexed_root_and_reschedules(tmp_path, monkeypatch):
+    root = tmp_path / "proj"
+    root.mkdir()
+    root_s = str(root.resolve())
+    key = xa._state_key(root_s)
+    calls: list[str] = []
+    done = threading.Event()
+
+    def fake_run(root_arg, key_arg, *, epoch=None):
+        calls.append(root_arg)
+        done.set()
+
+    monkeypatch.setattr(xa, "_run_autoindex", fake_run)
+    # 未跟踪的根写文件不应该顺手起索引
+    assert xa.mark_dirty(root_s) is False
+    assert calls == []
+
+    xa._indexed.add(key)
+    assert xa.is_index_ready(root_s) is True
+    assert xa.mark_dirty(root_s) is True
+    assert done.wait(2)
+    assert calls == [root_s]
+    assert xa.is_index_ready(root_s) is False
+    assert key in xa._dirty
+
+
+def test_forget_root_clears_index_state_even_after_dir_removed(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    root_s = str(root.resolve())
+    key = xa._state_key(root_s)
+    xa._indexed.add(key)
+    xa._dirty.add(key)
+    xa._failed_at[key] = 0.0
+
+    assert xa.forget_root(root_s, remove_remote=False) is True
+    assert key not in xa._indexed
+    assert key not in xa._dirty
+    assert key not in xa._failed_at
+    assert xa.is_index_ready(root_s) is False
+    assert xa._epoch[key] == 1
+
+    # 影子目录已删掉时仍要能清理（路径按绝对路径哈希，不能因不存在而放弃）。
+    root.rmdir()
+    assert xa.forget_root(root_s, remove_remote=False) is True
+    assert xa._epoch[key] == 2
+
+
+def test_lazy_shadow_skips_schedule(tmp_path, monkeypatch):
+    root = tmp_path / "shadow"
+    root.mkdir()
+    monkeypatch.setattr(xa, "_is_lazy_shadow_root", lambda: True)
+    monkeypatch.setattr(xa, "_run_autoindex", lambda *a, **k: pytest.fail("should not run"))
+    assert xa.maybe_schedule_autoindex(str(root)) is False
+
+
+def test_stale_worker_after_forget_does_not_mark_indexed(tmp_path, monkeypatch):
+    root = tmp_path / "proj"
+    root.mkdir()
+    root_s = str(root.resolve())
+    key = xa._state_key(root_s)
+    monkeypatch.setattr(xa, "_xerj_command", lambda: "C:/xerj/xerj.exe")
+    monkeypatch.setattr(xa, "_endpoint_reachable", lambda url: True)
+    monkeypatch.setattr(xa.settings, "xerj_mcp_url", "http://127.0.0.1:9200")
+    monkeypatch.setattr(
+        xa.subprocess,
+        "run",
+        lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+
+    # 模拟旧线程拿到 epoch=0 时，forget_root 已经把它推进到 epoch=1。
+    xa.forget_root(root_s, remove_remote=False)
+    xa._run_autoindex(root_s, key, epoch=0)
+    assert key not in xa._indexed
+    assert xa.is_index_ready(root_s) is False

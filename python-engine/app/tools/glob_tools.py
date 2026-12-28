@@ -7,10 +7,13 @@ from typing import Any
 from app.tools.registry import registry
 
 
-async def glob_files(pattern: str, root: str = ".") -> dict[str, Any]:
+async def glob_files(
+        pattern: str, root: str = ".", max_results: int | None = None
+) -> dict[str, Any]:
     """Find files matching a glob pattern (supports **, *, ?, []).
 
-    Returns a list of matching file paths with their sizes.
+    Returns a list of matching file paths with their sizes. ``max_results`` 只供内部
+    调用方（如兼容别名 ``search_files``）限量；模型可见 schema 不暴露它。
     """
     from app.backends.context import get_backend
 
@@ -34,6 +37,8 @@ async def glob_files(pattern: str, root: str = ".") -> dict[str, Any]:
         if info is None or not info.is_file:
             continue
         matches.append({"path": info.path, "size": info.size})
+        if max_results is not None and len(matches) >= max_results:
+            break
 
     return {"count": len(matches), "files": matches}
 

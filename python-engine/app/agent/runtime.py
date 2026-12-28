@@ -2623,18 +2623,22 @@ class AgentRuntime:
             tenant_id=task.tenant_id,
             project_root=real_project_root,
             project_locator=_project_locator_of(task.workbench_context),
+            # 项目 id：影子读透（read_through）与 xerj 脏标记按项目 id 取元数据。
+            project_id=project_id,
             # 空串必须显式传：合并语义下省略会保留上一轮（可能是别的项目）的影子根。
             shadow_root=shadow_root_path,
             isolation=dict(isolation_raw),
             workspace_mode=workspace_mode,
         )
 
-        # xerj 会话自动索引：绑定/打开项目后在后台运行 `xerj autoindex <项目根>`，
+        # xerj 会话自动索引：绑定/打开项目后在后台运行 `xerj autoindex <搜索根>`，
         # 幂等、不阻塞回合；服务不可达/无二进制只记日志。此前没有任何调用点，
         # 编码模式的 xerj 检索因 catalog 为空而永远返回空结果。
+        # **影子模式索引影子工作区**（Agent 实际读写的文件）；懒拷贝影子未物化时
+        # 文件不在磁盘上，由 xerj_autoindex 跳过，等 materialize 后再建。
         from app.tools.xerj_autoindex import maybe_schedule_autoindex
 
-        maybe_schedule_autoindex(real_project_root)
+        maybe_schedule_autoindex(shadow_root_path or real_project_root)
 
         # 回合起点检查点（fail-open）：钩子内部吞掉所有异常，未绑定项目时直接跳过。
         # 放在这里而不是工具执行前，是因为"这一轮开始前的状态"才是回滚目标。
@@ -2861,8 +2865,16 @@ class AgentRuntime:
                 # 工具侧（`sandbox.workspace_dir()`）据此把工作根从沙箱切到用户项目；
                 # 为空时回退沙箱。**只有字符串才收**，避免把结构体当成路径。
                 project_root=_project_root_of(task.workbench_context),
+                # 项目 id：影子读透（read_through）与 xerj 脏标记按项目 id 取元数据。
+                project_id=project_id,
                 # 影子活动根：为空时工具侧回退真实项目根。显式传空串以清掉上一轮残留。
                 shadow_root=shadow_root_path,
+                # Agent 模式（normal/code）：编码模式下 `grep_files` 默认优先走 xerj 索引。
+                agent_mode=(
+                    mode_cfg.mode.value
+                    if hasattr(mode_cfg.mode, "value")
+                    else str(mode_cfg.mode)
+                ),
                 # 会话/项目隔离策略（网络/凭证）。子 Agent 通过同一 contextvar 继承。
                 isolation=dict(isolation_raw),
                 workspace_mode=workspace_mode,

@@ -419,7 +419,7 @@ class TestResolverExtends:
                 "id": "reader",
                 "extends": "standard",
                 "tool_groups": ["fs_read"],
-                "tool_exclude": ["glob_files", "read_image", "read_archive"],
+                "tool_exclude": ["search_files", "read_image", "read_archive"],
             }
         )
         res = resolve_composition("reader", user=[derived])
@@ -431,7 +431,7 @@ class TestResolverExtends:
             "outline_file",
             "ls",
             "grep_files",
-            "search_files",
+            "glob_files",
         }
         # 未声明字段继承基座
         assert comp.kernel == "native"

@@ -49,6 +49,30 @@ const progressText = computed(() => {
     total: formatMB(total),
   })
 })
+// 这些回退原因意味着"本来可以增量，但差异/兼容性不划算"，需要在界面上明说已切回完整包。
+const INCREMENTAL_FALLBACK_SHOWN = new Set([
+  'ratio',
+  'compressed-larger',
+  'no-baseline',
+  'range-plan-failed',
+  'range-header',
+  'range-unsupported',
+  'range-overflow',
+  'archive-missing',
+])
+const incrementalHint = computed(() => {
+  const j = job.value
+  if (!j || j.mode !== 'incremental' || !j.incremental) return ''
+  if (!j.incremental.fileCount) return ''
+  const bytes = j.incremental.compressBytes ?? j.incremental.downloadBytes ?? 0
+  return t('settings.version_incremental_hint', {size: formatMB(bytes)})
+})
+const incrementalFallback = computed(() => {
+  const j = job.value
+  return Boolean(
+      j && j.mode === 'full' && j.fallbackReason && INCREMENTAL_FALLBACK_SHOWN.has(j.fallbackReason),
+  )
+})
 
 function formatMB(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -194,6 +218,13 @@ async function install() {
           <Tag v-else-if="job.state === 'error'" color="red">
             {{ $t('settings.version_install_failed') }}
           </Tag>
+          <Tag v-if="job.mode === 'incremental'" color="blue">
+            {{ $t('settings.version_incremental_available') }}
+          </Tag>
+          <Tag v-if="incrementalFallback" color="orange">
+            {{ $t('settings.version_incremental_fallback') }}
+          </Tag>
+          <span v-if="incrementalHint">{{ incrementalHint }}</span>
           <span v-if="progressText">{{ progressText }}</span>
           <span v-if="job.message">{{ job.message }}</span>
         </div>
@@ -202,6 +233,9 @@ async function install() {
       <div v-if="checkedOnce && result?.ok" class="version-result">
         <template v-if="result.hasUpdate">
           <Tag color="blue">{{ $t('settings.version_available') }}</Tag>
+          <Tag v-if="result.incremental" color="cyan">
+            {{ $t('settings.version_incremental_available') }}
+          </Tag>
           <span>{{ $t('settings.version_latest', { version: result.latest || '' }) }}</span>
           <a
             v-if="result.releaseUrl"

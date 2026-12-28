@@ -188,6 +188,9 @@ def materialize_all(real_root: Path, project_id: str) -> dict[str, Any]:
     meta["mode"] = lazy.MODE_FULL
     meta["materialized_at"] = time.time()
     _save_meta(project_id, meta)
+    # 懒影子物化后磁盘上才有完整 tracked 文件；此前 maybe_schedule 因 lazy 跳过，
+    # 这里转 full 后立刻补排一次索引。
+    _xerj_schedule(worktree)
     return {
         "ok": True,
         "materialized": copied,
@@ -408,6 +411,7 @@ def sweep_shadows(now: float | None = None) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001 — 清理失败不该让 GC 中断其余项
                 logger.warning("shadow gc remove failed %s: %s", pid, exc)
                 continue
+            _xerj_forget_root(worktree)
             shutil.rmtree(project_shadow_dir(pid), ignore_errors=True)
             removed.append({"project_id": pid, "reason": "ttl", "bytes": size})
             freed += size
@@ -547,6 +551,45 @@ def _save_meta(project_id: str, meta: dict[str, Any]) -> None:
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _xerj_forget_root(root: Path | str | None, *, remove_remote: bool = True) -> None:
+    """影子被删/重建前通知 xerj：清掉该根的索引状态（可选后台删远端索引）。
+
+    xerj 是旁路增强，任何失败都只记 debug，不能影响影子生命周期。
+    """
+    if not root:
+        return
+    try:
+        from app.tools import xerj_autoindex
+
+        xerj_autoindex.forget_root(str(root), remove_remote=remove_remote)
+    except Exception:  # noqa: BLE001
+        logger.debug("xerj forget_root skipped for %s", root, exc_info=True)
+
+
+def _xerj_mark_dirty(root: Path | str | None) -> None:
+    """影子内容/真实项目被改写后把已跟踪的 xerj 索引标脏。"""
+    if not root:
+        return
+    try:
+        from app.tools import xerj_autoindex
+
+        xerj_autoindex.mark_dirty(str(root))
+    except Exception:  # noqa: BLE001
+        logger.debug("xerj mark_dirty skipped for %s", root, exc_info=True)
+
+
+def _xerj_schedule(root: Path | str | None) -> None:
+    """为某个根排一次自动索引（幂等；懒影子会在 maybe_schedule 内被跳过）。"""
+    if not root:
+        return
+    try:
+        from app.tools import xerj_autoindex
+
+        xerj_autoindex.maybe_schedule_autoindex(str(root))
+    except Exception:  # noqa: BLE001
+        logger.debug("xerj schedule skipped for %s", root, exc_info=True)
 
 
 def _worktree_of(project_id: str, meta: dict[str, Any] | None = None) -> Path:
@@ -1303,6 +1346,8 @@ async def apply_shadow(
             fresh["base_head"] = head
             fresh["base_branch"] = branch
         _save_meta(project_id, fresh)
+        # apply 改的是真实仓库：若它此前被索引过，旧文档立刻过期，标脏并排重建。
+        _xerj_mark_dirty(real_root)
         payload = result.as_dict()
         payload["ok"] = not result.errors and not result.conflicts
         # 还原点回给前端：bar 上要能直接说"可以在时间线回滚到应用前"。
@@ -1410,6 +1455,7 @@ async def sync_shadow(
             )
             if not ok:
                 return {"ok": False, "error": "tracked_unavailable"}
+            _xerj_mark_dirty(worktree)
             return {
                 "ok": True,
                 "mode": "follow",
@@ -1539,6 +1585,7 @@ async def sync_shadow(
         )
         if not ok:
             return {"ok": False, "error": "tracked_unavailable"}
+        _xerj_mark_dirty(worktree)
         return {
             "ok": True,
             "mode": "rebase",
@@ -1561,6 +1608,8 @@ async def discard_shadow(real_root: Path, project_id: str) -> dict[str, Any]:
         await _reset_runtime_handles()
         meta = load_meta(project_id)
         worktree = _worktree_of(project_id, meta)
+        # 删除前先通知 xerj 清理该影子根的索引（此时目录还在，path hash 与建索引时一致）。
+        _xerj_forget_root(worktree)
         real = Path(str(meta.get("real_root") or real_root)) if meta else real_root
         await asyncio.to_thread(wt.remove_worktree, real, worktree)
         shadow_dir = project_shadow_dir(project_id)
@@ -1591,6 +1640,7 @@ async def rebuild_shadow(
         await _reset_runtime_handles()
         meta = load_meta(project_id)
         worktree = _worktree_of(project_id, meta)
+        _xerj_forget_root(worktree)
         await asyncio.to_thread(wt.remove_worktree, real_root, worktree)
         shadow_dir = project_shadow_dir(project_id)
         try:

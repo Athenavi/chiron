@@ -122,6 +122,27 @@ def sandbox_workspace() -> Path:
     return d
 
 
+def effective_search_root() -> Path | None:
+    """当前回合的**项目搜索/索引根**：影子 > 真实项目根 > None。
+
+    与 :func:`active_workspace_root` 的唯一区别是**不返回沙箱 workspace**：
+    没有绑定项目时不该为沙箱建 xerj 索引，prefix 注入也应保持为空。
+    xerj 自动索引、prefix 派生与 ``grep_files`` 的 xerj 路由都必须用这一个根，
+    否则编码模式在影子工作区里检索的还是真实仓库。
+    """
+    from app.tools.context import get_tool_context
+
+    raw = get_tool_context("shadow_root")
+    if raw:
+        try:
+            candidate = Path(str(raw))
+            if candidate.is_absolute() and candidate.is_dir():
+                return candidate
+        except OSError:
+            pass
+    return project_root()
+
+
 def active_workspace_root() -> Path:
     """本回合工具真正读写的根。
 
@@ -134,17 +155,7 @@ def active_workspace_root() -> Path:
     注意 ``project_root()`` 仍然只回答“真实项目根”——检查点、审批票据、``@`` 引用
     归属需要它，不能因为 Agent 在影子里工作就改成影子路径。
     """
-    from app.tools.context import get_tool_context
-
-    raw = get_tool_context("shadow_root")
-    if raw:
-        try:
-            candidate = Path(str(raw))
-            if candidate.is_absolute() and candidate.is_dir():
-                return candidate
-        except OSError:
-            pass
-    root = project_root()
+    root = effective_search_root()
     if root is not None:
         return root
     return sandbox_workspace()

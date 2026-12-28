@@ -1,0 +1,499 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func shaHex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
+func stageFile(t *testing.T, stagingDir, rel, content string) fileEntry {
+	t.Helper()
+	writeFile(t, filepath.Join(stagingDir, filepath.FromSlash(rel)), content)
+	return fileEntry{Path: rel, Size: int64(len(content)), SHA256: shaHex(content)}
+}
+
+func writePlanFile(t *testing.T, versionDir string, plan applyPlan) string {
+	t.Helper()
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(versionDir, "apply.json")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newCase(t *testing.T) (installRoot, updateRoot, versionDir string) {
+	t.Helper()
+	tmp := t.TempDir()
+	installRoot = filepath.Join(tmp, "install")
+	updateRoot = filepath.Join(tmp, "updates")
+	versionDir = filepath.Join(updateRoot, "1.2.3")
+	if err := os.MkdirAll(installRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return installRoot, updateRoot, versionDir
+}
+
+func readResult(t *testing.T, versionDir string) updateResult {
+	t.Helper()
+	var res updateResult
+	data, err := os.ReadFile(filepath.Join(versionDir, resultFileName))
+	if err != nil {
+		t.Fatalf("read result: %v", err)
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	return res
+}
+
+func listNames(t *testing.T, root string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			rel, _ := filepath.Rel(root, p)
+			names = append(names, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return names
+}
+
+func TestIsSafeRelPath(t *testing.T) {
+	for _, good := range []string{"Chiron.exe", "resources/app.asar", "dist/assets/foo-bar.abc.js", "a.b/c.txt"} {
+		if !isSafeRelPath(good) {
+			t.Errorf("应接受 %q", good)
+		}
+	}
+	for _, bad := range []string{
+		"", "../x", "a/../../x", "/abs", "C:/x", `a\b`, "a//b", "./a", "con.txt",
+		"dir/NUL", "trail. ", "dir./x", "q?.txt", "a\x00b", "COM1.log",
+	} {
+		if isSafeRelPath(bad) {
+			t.Errorf("应拒绝 %q", bad)
+		}
+	}
+}
+
+func TestIsSafeVersionSegment(t *testing.T) {
+	for _, good := range []string{"1.261220.1", "1.2.3-beta.1", "1.2.3+build.5", "v1"} {
+		if !isSafeVersionSegment(good) {
+			t.Errorf("应接受 %q", good)
+		}
+	}
+	for _, bad := range []string{"", "../1.2.3", "1..2", "1.2 3", "1/2", `.hidden`} {
+		if isSafeVersionSegment(bad) {
+			t.Errorf("应拒绝 %q", bad)
+		}
+	}
+}
+
+func TestReadPlanRejectsUnsafeInputs(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	validSha := shaHex("x")
+	base := func() applyPlan {
+		return applyPlan{Version: "1.2.3", InstallRoot: installRoot}
+	}
+	cases := []struct {
+		name    string
+		mutate  func(*applyPlan)
+		wantErr string
+	}{
+		{"bad version", func(p *applyPlan) { p.Version = "../1.2.3" }, "invalid version"},
+		{"relative root", func(p *applyPlan) { p.InstallRoot = "relative/install" }, "installRoot must be absolute"},
+		{"launcher outside", func(p *applyPlan) { p.LaunchExe = filepath.Join(filepath.Dir(installRoot), "evil.exe") }, "launchExe outside installRoot"},
+		{"unsafe file path", func(p *applyPlan) {
+			p.Files = []fileEntry{{Path: "../evil.txt", Size: 1, SHA256: validSha}}
+		}, "unsafe file path"},
+		{"unsafe delete path", func(p *applyPlan) { p.Delete = []string{"C:/Windows/System32/x"} }, "unsafe delete path"},
+		{"unsafe all files path", func(p *applyPlan) { p.AllFiles = []string{`a\b`} }, "unsafe allFiles path"},
+		{"bad sha", func(p *applyPlan) { p.Files = []fileEntry{{Path: "a.txt", Size: 1, SHA256: "zz"}} }, "bad sha256"},
+		{"duplicate file", func(p *applyPlan) {
+			p.Files = []fileEntry{{Path: "a.txt", Size: 1, SHA256: validSha}, {Path: "a.txt", Size: 1, SHA256: validSha}}
+		}, "duplicate file path"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base()
+			tc.mutate(&p)
+			path := writePlanFile(t, versionDir, p)
+			_, err := readPlan(path)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestReadPlanNormalizes(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	sha := strings.ToUpper(shaHex("x"))
+	p := applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		LaunchExe:   filepath.Join(installRoot, "Chiron.exe"),
+		Files:       []fileEntry{{Path: "a.txt", Size: 1, SHA256: sha}},
+		Delete:      []string{"a.txt", "old.txt", "old.txt", "sub/old2.txt"},
+		AllFiles:    []string{"b.txt", "a.txt", "a.txt"},
+	}
+	path := writePlanFile(t, versionDir, p)
+	got, err := readPlan(path)
+	if err != nil {
+		t.Fatalf("readPlan: %v", err)
+	}
+	if got.Files[0].SHA256 != strings.ToLower(sha) {
+		t.Errorf("sha256 应归一化为小写，got %s", got.Files[0].SHA256)
+	}
+	if len(got.Delete) != 2 || got.Delete[0] != "old.txt" || got.Delete[1] != "sub/old2.txt" {
+		t.Errorf("delete 应去掉与 files 重复及重复项，got %v", got.Delete)
+	}
+	if len(got.AllFiles) != 2 || got.AllFiles[0] != "a.txt" || got.AllFiles[1] != "b.txt" {
+		t.Errorf("allFiles 应去重并排序，got %v", got.AllFiles)
+	}
+}
+
+func TestRunAppliesUpdateAndWritesBaseline(t *testing.T) {
+	installRoot, updateRoot, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "Chiron.exe"), "exe-v1")
+	writeFile(t, filepath.Join(installRoot, "resources", "a.txt"), "old-a")
+	writeFile(t, filepath.Join(installRoot, "resources", "same.txt"), "same")
+	writeFile(t, filepath.Join(installRoot, "resources", "removed.txt"), "remove me")
+	writeFile(t, filepath.Join(installRoot, "old", "only", "file.txt"), "old only")
+
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{
+		stageFile(t, stagingDir, "Chiron.exe", "exe-v2"),
+		stageFile(t, stagingDir, "resources/a.txt", "new-a"),
+		stageFile(t, stagingDir, "resources/new/b.txt", "new-b"),
+	}
+	allFiles := []string{"Chiron.exe", "resources/a.txt", "resources/new/b.txt", "resources/same.txt"}
+	plan := applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		Files:       files,
+		Delete:      []string{"resources/removed.txt", "old/only/file.txt", "never-existed.txt"},
+		AllFiles:    allFiles,
+	}
+	planPath := writePlanFile(t, versionDir, plan)
+	if code := run(planPath, runOptions{waitTimeout: time.Second, relaunch: false}); code != 0 {
+		t.Fatalf("run exit=%d, result=%s", code, readFile(t, filepath.Join(versionDir, resultFileName)))
+	}
+
+	checks := map[string]string{
+		"Chiron.exe":             "exe-v2",
+		"resources/a.txt":        "new-a",
+		"resources/new/b.txt":    "new-b",
+		"resources/same.txt":     "same",
+	}
+	for rel, want := range checks {
+		if got := readFile(t, filepath.Join(installRoot, filepath.FromSlash(rel))); got != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	for _, gone := range []string{"resources/removed.txt", filepath.Join("old", "only", "file.txt")} {
+		if _, err := os.Lstat(filepath.Join(installRoot, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s 应被删除，err=%v", gone, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(installRoot, "old")); !os.IsNotExist(err) {
+		t.Errorf("old/ 空目录应被清理，err=%v", err)
+	}
+
+	res := readResult(t, versionDir)
+	if !res.OK || res.Version != "1.2.3" || res.Applied != 3 || res.Deleted != 2 || res.RolledBack {
+		t.Errorf("result 不符: %+v", res)
+	}
+
+	var doc baselineDoc
+	data, err := os.ReadFile(filepath.Join(updateRoot, baselineName))
+	if err != nil {
+		t.Fatalf("read baseline: %v", err)
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decode baseline: %v", err)
+	}
+	if doc.Schema != 1 || doc.Version != "1.2.3" || len(doc.Files) != len(allFiles) {
+		t.Errorf("baseline 不符: %+v", doc)
+	}
+	for i := range allFiles {
+		if doc.Files[i] != allFiles[i] {
+			t.Errorf("baseline.files[%d] = %q, want %q", i, doc.Files[i], allFiles[i])
+		}
+	}
+
+	for _, cleaned := range []string{"staging", "backup", "work"} {
+		if _, err := os.Stat(filepath.Join(versionDir, cleaned)); !os.IsNotExist(err) {
+			t.Errorf("%s 应被清理，err=%v", cleaned, err)
+		}
+	}
+	if logText := readFile(t, filepath.Join(versionDir, logFileName)); !strings.Contains(logText, "OK version=1.2.3") {
+		t.Errorf("updater.log 缺少成功标记: %s", logText)
+	}
+	for _, name := range listNames(t, installRoot) {
+		if strings.Contains(name, "chiron-tmp") {
+			t.Errorf("安装目录残留临时文件: %s", name)
+		}
+	}
+}
+
+func TestRunAbortsOnStagingMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(t *testing.T, stagingDir string, files []fileEntry) []fileEntry
+		wantErr string
+	}{
+		{
+			name: "sha256",
+			mutate: func(t *testing.T, _ string, files []fileEntry) []fileEntry {
+				files[0].SHA256 = shaHex("something else")
+				return files
+			},
+			wantErr: "sha256 mismatch",
+		},
+		{
+			name: "missing",
+			mutate: func(t *testing.T, stagingDir string, files []fileEntry) []fileEntry {
+				_ = os.Remove(filepath.Join(stagingDir, "a.txt"))
+				return files
+			},
+			wantErr: "staging a.txt",
+		},
+		{
+			name: "size",
+			mutate: func(t *testing.T, _ string, files []fileEntry) []fileEntry {
+				files[0].Size = 99
+				return files
+			},
+			wantErr: "size mismatch",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installRoot, _, versionDir := newCase(t)
+			writeFile(t, filepath.Join(installRoot, "a.txt"), "old")
+			stagingDir := filepath.Join(versionDir, "staging")
+			files := tc.mutate(t, stagingDir, []fileEntry{stageFile(t, stagingDir, "a.txt", "new")})
+			planPath := writePlanFile(t, versionDir, applyPlan{
+				Version:     "1.2.3",
+				InstallRoot: installRoot,
+				Files:       files,
+				AllFiles:    []string{"a.txt"},
+			})
+			if code := run(planPath, runOptions{waitTimeout: time.Second}); code != 1 {
+				t.Fatalf("run exit=%d, want 1", code)
+			}
+			res := readResult(t, versionDir)
+			if res.OK || res.RolledBack || !strings.Contains(res.Error, tc.wantErr) {
+				t.Errorf("result 不符: %+v", res)
+			}
+			if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "old" {
+				t.Errorf("安装目录不应被触碰，a.txt=%q", got)
+			}
+			if names := listNames(t, installRoot); len(names) != 1 || names[0] != "a.txt" {
+				t.Errorf("安装目录出现了意外文件: %v", names)
+			}
+			if _, err := os.Stat(filepath.Join(versionDir, "backup")); !os.IsNotExist(err) {
+				t.Errorf("staging 预校验失败时不应进入备份阶段")
+			}
+		})
+	}
+}
+
+func TestRunAbortsWhenProcessStillRunning(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "old")
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{stageFile(t, stagingDir, "a.txt", "new")}
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		PID:         os.Getpid(),
+		InstallRoot: installRoot,
+		Files:       files,
+		AllFiles:    []string{"a.txt"},
+	})
+	start := time.Now()
+	if code := run(planPath, runOptions{waitTimeout: 150 * time.Millisecond}); code != 1 {
+		t.Fatalf("run exit=%d, want 1", code)
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Errorf("应等待到超时，实际耗时 %v", elapsed)
+	}
+	res := readResult(t, versionDir)
+	if res.OK || !strings.Contains(res.Error, "wait-timeout") || !strings.Contains(res.Error, "wait for process") {
+		t.Errorf("result 不符: %+v", res)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "old" {
+		t.Errorf("等待超时后安装目录不应被触碰，a.txt=%q", got)
+	}
+	if _, err := os.Stat(filepath.Join(stagingDir, "a.txt")); err != nil {
+		t.Errorf("等待超时后 staging 不应被清理: %v", err)
+	}
+}
+
+func TestRunRollsBackWhenTargetParentIsFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("依赖 Windows 对路径穿过文件的 ErrNotExist 映射")
+	}
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "old-a")
+	writeFile(t, filepath.Join(installRoot, "blocked"), "i am a file")
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{
+		stageFile(t, stagingDir, "a.txt", "new-a"),
+		stageFile(t, stagingDir, "blocked/x.txt", "new-x"),
+	}
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		Files:       files,
+		AllFiles:    []string{"a.txt", "blocked/x.txt"},
+	})
+	if code := run(planPath, runOptions{waitTimeout: time.Second}); code != 1 {
+		t.Fatalf("run exit=%d, want 1", code)
+	}
+	res := readResult(t, versionDir)
+	if res.OK || !res.RolledBack || !strings.Contains(res.Error, "replace blocked/x.txt") {
+		t.Errorf("result 不符: %+v", res)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "old-a" {
+		t.Errorf("回滚应恢复 a.txt，got %q", got)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "blocked")); got != "i am a file" {
+		t.Errorf("blocked 应保持为原文件，got %q", got)
+	}
+	for _, name := range listNames(t, installRoot) {
+		if strings.Contains(name, "chiron-tmp") || name == "blocked/x.txt" {
+			t.Errorf("安装目录残留意外文件: %s", name)
+		}
+	}
+}
+
+func TestRollbackRestoresDeletedAndReplacedFiles(t *testing.T) {
+	tmp := t.TempDir()
+	installRoot := filepath.Join(tmp, "install")
+	backupDir := filepath.Join(tmp, "backup")
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "new-a")
+	writeFile(t, filepath.Join(installRoot, "created.txt"), "new-created")
+	writeFile(t, filepath.Join(backupDir, "a.txt"), "old-a")
+	writeFile(t, filepath.Join(backupDir, "deleted.txt"), "old-deleted")
+	writeFile(t, filepath.Join(backupDir, "sub", "deleted2.txt"), "old-del2")
+	existed := map[string]bool{"a.txt": true, "deleted.txt": true, "sub/deleted2.txt": true}
+	noop := func(string, ...any) {}
+
+	if err := rollback(installRoot, backupDir, []string{"a.txt", "created.txt"}, []string{"deleted.txt", "sub/deleted2.txt"}, existed, noop); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "old-a" {
+		t.Errorf("a.txt 未恢复: %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(installRoot, "created.txt")); !os.IsNotExist(err) {
+		t.Errorf("新增文件应被回滚删除")
+	}
+	if got := readFile(t, filepath.Join(installRoot, "deleted.txt")); got != "old-deleted" {
+		t.Errorf("deleted.txt 未恢复: %q", got)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "sub", "deleted2.txt")); got != "old-del2" {
+		t.Errorf("sub/deleted2.txt 未恢复（含父目录重建）: %q", got)
+	}
+
+	// 缺失备份必须报错而不是静默当作成功
+	err := rollback(installRoot, backupDir, []string{"missing.txt"}, nil, map[string]bool{"missing.txt": true}, noop)
+	if err == nil || !strings.Contains(err.Error(), "restore missing.txt") {
+		t.Fatalf("缺失备份应报错，got %v", err)
+	}
+}
+
+func TestWaitForProcessExit(t *testing.T) {
+	if err := waitForProcessExit(0, time.Second); err != nil {
+		t.Errorf("pid=0 应立即返回 nil: %v", err)
+	}
+	if err := waitForProcessExit(1<<29, 2*time.Second); err != nil {
+		t.Errorf("不存在的进程应立即返回 nil: %v", err)
+	}
+	if err := waitForProcessExit(os.Getpid(), 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "wait-timeout") {
+		t.Errorf("仍存活的进程应超时，got %v", err)
+	}
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd", "/c", "exit", "0")
+	} else {
+		cmd = exec.Command("sh", "-c", "exit 0")
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("spawn helper: %v", err)
+	}
+	if err := waitForProcessExit(cmd.Process.Pid, 2*time.Second); err != nil {
+		t.Errorf("已退出的进程应返回 nil: %v", err)
+	}
+}
+
+func TestRunReportsRelaunchErrorAsSuccess(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "Chiron.exe"), "not a real executable")
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{stageFile(t, stagingDir, "Chiron.exe", "still not a real executable")}
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		LaunchExe:   filepath.Join(installRoot, "Chiron.exe"),
+		Files:       files,
+		AllFiles:    []string{"Chiron.exe"},
+	})
+	if code := run(planPath, runOptions{waitTimeout: time.Second, relaunch: true}); code != 0 {
+		t.Fatalf("run exit=%d, want 0", code)
+	}
+	res := readResult(t, versionDir)
+	if !res.OK || res.RelaunchError == "" {
+		t.Errorf("更新应成功且记录重启失败: %+v", res)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "Chiron.exe")); got != "still not a real executable" {
+		t.Errorf("Chiron.exe 应已替换，got %q", got)
+	}
+}

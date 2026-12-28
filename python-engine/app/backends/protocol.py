@@ -124,12 +124,19 @@ class GrepMatch:
 
 @dataclass(frozen=True)
 class GrepResult:
-    """搜索的结果。"""
+    """搜索的结果。
+
+    ``engine`` 记录**实际执行**搜索的后端（``xerj`` / ``ripgrep`` / ``python``）；
+    老调用方（自定义替身后端）不填时为空串。``fallback_reason`` 非空表示本次实际
+    结果来自降级链的后一级（如 xerj 索引未就绪 → ripgrep，或 rg 不可用 → Python）。
+    """
 
     matches: list[GrepMatch] = field(default_factory=list)
     truncated: bool = False
     reason: str | None = None
     error: str | None = None
+    engine: str = ""
+    fallback_reason: str = ""
 
 
 @dataclass(frozen=True)

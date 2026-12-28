@@ -80,6 +80,30 @@ def _selected_plugins() -> list[str]:
         return []
 
 
+def _xerj_scope_key(name: str, tool: Any) -> str:
+    """返回 xerj 查询工具应自动注入的项目作用域参数名（``prefix`` / ``index``）。
+
+    以注册表里的真实参数 schema 为准，而不是硬编码工具名清单：上游新增一个
+    接受 ``prefix`` 的查询工具（如 ``xerj_references``）时自动生效，不会因为
+    清单过期而搜不到自动索引。
+    - ``xerj_map`` 只接受 ``index``（支持通配符），由调用方注入 ``<prefix>-*``；
+    - ``xerj_autoindex_remove`` 虽接受 prefix 但语义是**删除**，绝不能自动注入；
+    - ``xerj_semantic_search`` / ``xerj_vector_search`` / ``xerj_hybrid_search``
+      的 ``index`` 必填且需要具体数据集，不做猜测。
+    """
+    if not name.startswith("xerj_") or name == "xerj_autoindex_remove":
+        return ""
+    parameters = getattr(tool, "parameters", None)
+    props = parameters.get("properties") if isinstance(parameters, dict) else None
+    if not isinstance(props, dict):
+        return ""
+    if "prefix" in props:
+        return "prefix"
+    if name == "xerj_map" and "index" in props:
+        return "index"
+    return ""
+
+
 def _is_device_cua_tool(name: str) -> bool:
     """cua-driver 是设备桥 / 桌面控制自动注册的通道，不随“选中插件”收窄。
 
@@ -172,23 +196,25 @@ async def use_capability(
     # xerj 本地索引按项目派生 prefix（chiron-<hash>，见 xerj_autoindex）；
     # 查询工具不传 prefix/index 时默认搜 ax-*，在这里补上当前项目的 prefix，
     # 否则自动索引建好的数据永远搜不到。
-    if name in {
-        "xerj_def",
-        "xerj_references",
-        "xerj_batch_search",
-        "xerj_search",
-        "xerj_index_budget",
-    } and not args.get("prefix") and not args.get("index"):
+    #
+    # 注入哪些工具由 `_xerj_scope_key` 按真实 schema 判定：
+    # - 接受 ``prefix`` 的 xerj 查询工具（含 ``xerj_references``）注入当前项目 prefix；
+    # - ``xerj_map`` 只接受 ``index``（支持通配符），注入 ``<prefix>-*``；
+    # - 删除/运维类工具与需要具体数据集的 index 工具不做注入（见 `_xerj_scope_key`）。
+    scope_key = _xerj_scope_key(name, tool)
+    if scope_key and not args.get("prefix") and not args.get("index"):
         try:
             from app.config import settings
 
             if getattr(settings, "xerj_autoindex_enabled", True):
-                from app.tools.context import get_tool_context
+                from app.tools.sandbox import effective_search_root
                 from app.tools.xerj_autoindex import prefix_for_root
 
-                prefix = prefix_for_root(str(get_tool_context("project_root", "") or ""))
+                # 与自动索引同一个根：影子模式下是影子工作区，不是真实项目。
+                root = effective_search_root()
+                prefix = prefix_for_root(str(root)) if root is not None else ""
                 if prefix:
-                    args["prefix"] = prefix
+                    args[scope_key] = f"{prefix}-*" if scope_key == "index" else prefix
         except Exception:  # noqa: BLE001 — 加默认前缀失败不能让查询本身不可用
             logger.debug("xerj prefix injection skipped", exc_info=True)
     return await registry.execute(name, args)

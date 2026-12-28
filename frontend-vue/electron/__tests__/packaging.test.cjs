@@ -8,8 +8,9 @@
  * 因此可以在任何 CI job（含纯 Node）里跑。
  *
  * 覆盖四簇：
- *   1. `dist/` 额外进 `resources/web` —— 网关（独立 Go 进程）打不开 asar，
- *      少了这一份就没有任何人能打开分享链接；
+ *   1. `dist/` 通过 `asarUnpack` 落到 `resources/app.asar.unpacked/dist` —— 网关
+ *      （独立 Go 进程）打不开 asar，且不再用 extraResources 重复存一份 `resources/web`；
+ *      独立更新器 `chiron-updater.exe` 随包落到 resources 根；
  *   2. 壳层算路径、`CHIRON_WEB_ROOT` 注入 spawn 环境 —— 两侧路径必须一致；
  *   3. 网关的 SPA 回退（`/` → index.html，handler 仅允许 GET/HEAD）—— `/s/:token`
  *      这类客户端路由在网关托管下必须能直接打开，而不是 404；
@@ -30,18 +31,26 @@ function read(relPath) {
   return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8')
 }
 
-test('electron-builder.yml：extraResources 把 dist/ 额外复制到 resources/web', () => {
+test('electron-builder.yml：dist/** 走 asarUnpack（不再复制 resources/web），updater 随包', () => {
   const yml = read('frontend-vue/electron-builder.yml')
   const extraIdx = yml.indexOf('extraResources:')
   assert.ok(extraIdx >= 0, 'electron-builder.yml 必须有 extraResources 段')
 
   const extra = yml.slice(extraIdx)
-  const entry = /-\s*from:\s*dist\s*\n\s*to:\s*web\b/.exec(extra)
   assert.ok(
-    entry,
-    'extraResources 必须含 `from: dist / to: web`：网关打不开 asar，缺这一份分享链接永远 404',
+      !/-\s*from:\s*dist\s*\n\s*to:\s*web\b/.test(extra),
+      '不能再额外复制 dist → resources/web：asarUnpack: dist/** 已提供真实文件，双份白涨 ~157MB',
   )
-  // 注意判据取自 extraResources 之后的文本：写进 files 只会进 asar，网关是独立进程读不到
+    assert.match(
+        yml,
+        /asarUnpack:\s*\n\s*-\s*dist\/\*\*/,
+        'asarUnpack 必须整目录解包 dist/**（Go 网关需要真实文件路径，wasm/vendor 也需要真实文件）',
+  )
+    assert.match(
+        extra,
+        /-\s*from:\s*assets\/updater\s*\n\s*to:\s*\.\s*\n\s*filter:\s*\n\s*-\s*"chiron-updater\.exe"/,
+        'extraResources 必须把 assets/updater/chiron-updater.exe 放到 resources 根（主进程按 process.resourcesPath 定位）',
+    )
 })
 
 test('main.cjs：webRoot 由 resolveWebRoot() 算出并交给本地栈', () => {
@@ -69,10 +78,15 @@ test('main.cjs：webRoot 由 resolveWebRoot() 算出并交给本地栈', () => {
   assert.match(main, /return ''/, '拿不到 resolver 时必须返回空串而不是抛错')
 })
 
-test('local-stack.cjs：webRoot 解析只有一份实现（打包态 resources/web、开发态 dist）', () => {
+test('local-stack.cjs：webRoot 解析只有一份实现（打包态 app.asar.unpacked/dist、开发态 dist）', () => {
   const stack = fs.readFileSync(path.join(ELECTRON_DIR, 'local-stack.cjs'), 'utf8')
   assert.match(stack, /function resolveWebRoot\s*\(/, '必须导出 resolveWebRoot 作为唯一实现')
-  assert.match(stack, /path\.join\(resourcesDir,\s*'web'\)/, '打包态必须定位 <resources>/web')
+    assert.match(
+        stack,
+        /path\.join\(resourcesDir,\s*'app\.asar\.unpacked',\s*'dist'\)/,
+        '打包态必须定位 <resources>/app.asar.unpacked/dist（与 asarUnpack: dist/** 落点一致）',
+    )
+    assert.ok(!stack.includes("path.join(resourcesDir, 'web')"), '不能再找已不存在的 resources/web')
   assert.match(stack, /index\.html/, '必须检查 index.html（目录存在但没产物等于没托管）')
   assert.match(stack, /resolveResourcesDir\(options\)/, '资产根解析也必须走同一入口')
 })

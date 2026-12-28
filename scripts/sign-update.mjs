@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 /**
- * 为自动更新的安装包生成 Ed25519 签名资产 `<installer>.sig`（base64 文本）。
+ * 为自动更新的安装包与文件级增量清单生成 Ed25519 签名资产
+ * `<installer>.sig` / `files.json.sig`（base64 文本）。
+ *
+ * `--dir` 模式下要求目录里同时存在 `files.json`（由 `scripts/build-file-manifest.mjs`
+ * 产出）与至少一个 `*-win-x64.exe`：缺任何一个都拒绝继续，避免发布出无法增量更新
+ * 或无法全量更新的半成品。
  *
  * 私钥只从环境变量 `CHIRON_UPDATE_SIGNING_KEY`（PKCS8 DER 的 base64）或
  * `--key-file <path>` 读取；绝不写入仓库。缺私钥必须非零退出 —— 否则发布会产出
@@ -17,7 +22,8 @@ import crypto from 'node:crypto'
 
 function usage() {
     return [
-        'Usage: node scripts/sign-update.mjs [--dir <release-dir>] [--key-file <file>] [installer.exe ...]',
+        'Usage: node scripts/sign-update.mjs [--dir <release-dir>] [--key-file <file>] [installer.exe|files.json ...]',
+        '  --dir 模式下同时为 <dir>/files.json 产出 files.json.sig（缺文件则失败）。',
         '  env: CHIRON_UPDATE_SIGNING_KEY=<PKCS8 DER base64>',
     ].join('\n')
 }
@@ -79,17 +85,30 @@ function main() {
     const publicKey = crypto.createPublicKey(privateKey)
     const publicKeyBase64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
 
-    const installers = [...options.files]
+    const candidates = [...options.files]
     if (options.dir) {
         for (const entry of fs.readdirSync(options.dir, {withFileTypes: true})) {
             if (entry.isFile() && /-win-x64\.exe$/i.test(entry.name)) {
-                installers.push(path.join(options.dir, entry.name))
+                candidates.push(path.join(options.dir, entry.name))
             }
         }
+        const filesManifest = path.join(options.dir, 'files.json')
+        if (!fs.existsSync(filesManifest)) {
+            console.error(`缺少 ${filesManifest}：请先运行 scripts/build-file-manifest.mjs 再签名。`)
+            return 1
+        }
+        candidates.push(filesManifest)
     }
-    const targets = [...new Set(installers)].filter(file => file.toLowerCase().endsWith('.exe'))
+    const targets = [...new Set(candidates)].filter(file => {
+        const name = path.basename(file).toLowerCase()
+        return name.endsWith('.exe') || name === 'files.json'
+    })
     if (!targets.length) {
-        console.error('未找到待签名的安装包（传 .exe 路径，或 --dir 下须有 *-win-x64.exe）')
+        console.error('未找到待签名的安装包（传 .exe 路径，或 --dir 下须有 *-win-x64.exe 与 files.json）')
+        return 1
+    }
+    if (options.dir && !targets.some(file => file.toLowerCase().endsWith('.exe'))) {
+        console.error('未找到待签名的安装包（--dir 下须有 *-win-x64.exe）')
         return 1
     }
 

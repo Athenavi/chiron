@@ -260,8 +260,8 @@ STANDARD_TOOL_GROUPS: tuple[str, ...] = (
     "utilities",
 )
 STANDARD_TOOL_EXCLUDES: tuple[str, ...] = (
-    # fs_read：standard 只保留 read_file / outline_file / ls / grep_files / search_files
-    "glob_files",
+    # fs_read：standard 与 code 统一暴露 glob_files（search_files 是兼容别名，不进组合面）
+    "search_files",
     "read_image",
     "read_archive",
     # fs_write：standard 没有精确编辑用的 edit_file
@@ -309,7 +309,7 @@ CODE_TOOL_GROUPS: tuple[str, ...] = (
     "capability",
 )
 CODE_TOOL_EXCLUDES: tuple[str, ...] = (
-    # fs_read：code 用 glob_files 定位，但没有 search_files / read_image / read_archive
+    # fs_read：code 用 glob_files 定位，不暴露兼容别名 search_files / read_image / read_archive
     "search_files",
     "read_image",
     "read_archive",

@@ -263,3 +263,12 @@ def test_outline_file_and_subagent_result_tools_are_visible():
     for tool_set in (CORE_TOOL_NAMES, CODE_TOOL_NAMES):
         for name in ("outline_file", "list_subagent_runs", "read_subagent_result"):
             assert name in tool_set, f"缺少可见工具 {name}"
+
+
+def test_glob_files_is_the_single_visible_file_glob_tool():
+    """文件模式匹配只暴露 `glob_files`；`search_files` 仅作兼容别名留在注册表。"""
+    from app.agent.modes import CODE_TOOL_NAMES
+
+    for tool_set in (CORE_TOOL_NAMES, CODE_TOOL_NAMES):
+        assert "glob_files" in tool_set
+        assert "search_files" not in tool_set

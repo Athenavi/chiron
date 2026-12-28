@@ -77,3 +77,62 @@ async def test_no_project_root_leaves_arguments_unchanged(captured):
     await uc.use_capability("xerj_def", {"symbol": "Foo"})
 
     assert captured[-1] == {"symbol": "Foo"}
+
+
+async def test_shadow_root_wins_over_real_project_root(tmp_path, captured):
+    """影子模式下自动索引建在影子上，查询注入也必须用影子根的 prefix。"""
+    real = tmp_path / "real"
+    real.mkdir()
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    set_tool_context(project_root=str(real), shadow_root=str(shadow))
+
+    await uc.use_capability("xerj_def", {"symbol": "Foo"})
+
+    assert captured[-1]["prefix"] == xa.prefix_for_root(str(shadow))
+    assert captured[-1]["prefix"] != xa.prefix_for_root(str(real))
+
+
+async def test_references_and_map_get_project_scope(tmp_path, captured):
+    """注入以真实 schema 为准：xerj_references 接受 prefix 要注入；xerj_map 只接受 index。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    set_tool_context(project_root=str(project))
+
+    def _register(name: str, properties: dict) -> None:
+        async def handler(**kwargs: object) -> dict[str, object]:
+            captured.append(dict(kwargs))
+            return {"ok": True}
+
+        registry.register(
+            name=name,
+            description="fake",
+            parameters={"type": "object", "properties": properties},
+            handler=handler,
+            source=SOURCE_MCP,
+            read_only=True,
+        )
+
+    _register(
+        "xerj_references",
+        {"symbol": {"type": "string"}, "prefix": {"type": "string"}, "index": {"type": "string"}},
+    )
+    _register(
+        "xerj_map",
+        {"index": {"type": "string"}, "offset": {"type": "integer"}},
+    )
+    _register("xerj_autoindex_remove", {"prefix": {"type": "string"}})
+    try:
+        prefix = xa.prefix_for_root(str(project))
+        await uc.use_capability("xerj_references", {"symbol": "Foo"})
+        assert captured[-1] == {"symbol": "Foo", "prefix": prefix}
+
+        await uc.use_capability("xerj_map", {"offset": 0})
+        assert captured[-1] == {"offset": 0, "index": f"{prefix}-*"}
+
+        await uc.use_capability("xerj_autoindex_remove", {"prefix": "legacy"})
+        assert captured[-1] == {"prefix": "legacy"}
+    finally:
+        registry.unregister("xerj_references")
+        registry.unregister("xerj_map")
+        registry.unregister("xerj_autoindex_remove")

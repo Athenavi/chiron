@@ -36,6 +36,11 @@ BASE_DIR = Path(__file__).parent.resolve()
 PID_DIR = BASE_DIR / ".pids"
 LOG_DIR = BASE_DIR / "logs"
 WORKSPACE_DIR = BASE_DIR / "workspace"
+# XERJ 数据目录必须在被索引的项目树之外（见 SERVICES["xerj"] 注释）。
+XERJ_DATA_DIR = Path(
+    os.environ.get("XERJ_DATA_DIR", "").strip()
+    or str(Path.home() / ".chiron" / "xerj")
+).expanduser()
 
 SERVICES = {
     "gateway": {
@@ -58,8 +63,10 @@ SERVICES = {
         # 它是检索增强，不是运行前提。安装：https://xerj.org/docs/install
         #
         # 安全：`--insecure` 关闭鉴权（本地开发免 admin.key），因此**必须**配合 loopback
-        # 绑定；xerj 自身也会拒绝 `--insecure` + 非 loopback 的组合。数据目录落在
-        # 已被 .gitignore 忽略的 data/ 下。
+        # 绑定；xerj 自身也会拒绝 `--insecure` + 非 loopback 的组合。
+        # 数据目录必须在被索引的项目树之外：开发模式的项目根就是源码仓库本身，
+        # 旧值 `BASE_DIR/data/xerj` 曾被 xerj 自动索引与 `--no-ignore` 的 grep 扫描。
+        # 默认放到用户目录（可用 XERJ_DATA_DIR 覆盖），与桌面端 userData 隔离一致。
         #
         # 放在 python-engine 之前：引擎的 MCP 连接在启动时建立，节点先就绪才能一次连上
         # （晚就绪也能靠 pool 轮询自愈，但首次会先报一轮失败）。
@@ -74,7 +81,7 @@ SERVICES = {
             "--insecure",
             "--bind", "127.0.0.1",
             "--config", str(BASE_DIR / "xerj.toml"),
-            "--data-dir", str(BASE_DIR / "data" / "xerj"),
+            "--data-dir", str(XERJ_DATA_DIR),
         ],
         "env": {},
         "optional": True,

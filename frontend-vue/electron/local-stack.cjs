@@ -97,9 +97,10 @@ function resolveResourcesDir(options = {}) {
  * 前端产物目录（含 index.html）—— 壳层与网关 spawn 环境的**唯一**实现。
  *
  * 两种布局：
- *   - 打包态：`<resources>/web`。electron-builder.yml 把 `dist/` 额外复制到这里，
- *     因为 asar 是归档格式、Go 子进程用普通文件 API 打不开 —— 直接给 asar 内的
- *     `dist/` 会得到"托管成功但永远 404"；
+ *   - 打包态：`<resources>/app.asar.unpacked/dist`。electron-builder.yml 的
+ *     `asarUnpack: dist/**` 把前端产物解包成真实文件（Go 子进程用普通文件 API
+ *     打不开 asar 内路径）；主窗口仍读 asar 内 copy，网关托管这份未打包目录。
+ *     不再用 extraResources 额外复制一份 `resources/web`（白涨 ~157MB）。
  *   - 开发态：源码目录的 `frontend-vue/dist`（`devDist` 由壳层传入）。
  *
  * 以前这段逻辑在 main.cjs 里另写了一份，`buildGatewayEnv` 只接收算好的字符串；
@@ -109,7 +110,7 @@ function resolveResourcesDir(options = {}) {
 function resolveWebRoot(options = {}) {
   const resourcesDir = resolveResourcesDir(options)
   const candidates = []
-  if (resourcesDir) candidates.push(path.join(resourcesDir, 'web'))
+    if (resourcesDir) candidates.push(path.join(resourcesDir, 'app.asar.unpacked', 'dist'))
   if (options.devDist) candidates.push(String(options.devDist))
   for (const candidate of candidates) {
     try {
@@ -527,8 +528,8 @@ function buildGatewayEnv(info, options = {}) {
   // 不注入的话，网关只提供 JSON 接口，`/share/<token>` 在任何 host 上都不存在 ——
   // 桌面端的分享链接只能是 `file://`，换台机器就是「找不到文件」。
   //
-  // 路径由 `resolveWebRoot()` 统一算：打包态是 `resources/web`（见
-  // electron-builder.yml 的 extraResources —— **不能**用 asar 里的 dist，
+    // 路径由 `resolveWebRoot()` 统一算：打包态是 `resources/app.asar.unpacked/dist`
+    // （见 electron-builder.yml 的 `asarUnpack: dist/**` —— **不能**用 asar 内路径，
   // Go 进程读不了归档），开发态是 `frontend-vue/dist`。
   // 调用方（壳层）已算好时尊重它；否则这里从资产根探测，**不再各自拼路径**。
   // 空串 = 不托管，网关行为与引入前一致（配错路径不该阻断本地栈）。

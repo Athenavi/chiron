@@ -180,12 +180,13 @@ test('buildGatewayEnv 打开本地会话引导：不打开就没有任何身份�
 })
 
 test('buildGatewayEnv 注入前端产物目录：网关据此托管 SPA，分享链接才有可打开的宿主', () => {
+    const webRoot = 'C:\\app\\resources\\app.asar.unpacked\\dist'
   const env = stack.buildGatewayEnv(
     { pgDsn: 'postgresql://x', redisAddr: '' },
-    { appSecret: VALID_SECRET, port: 9100, env: {}, webRoot: 'C:\app\resources\web' },
+      {appSecret: VALID_SECRET, port: 9100, env: {}, webRoot},
   )
 
-  assert.equal(env.CHIRON_WEB_ROOT, 'C:\app\resources\web')
+    assert.equal(env.CHIRON_WEB_ROOT, webRoot)
 })
 
 test('buildGatewayEnv 没有 webRoot 时不写 CHIRON_WEB_ROOT（网关不托管，行为与引入前一致）', () => {
@@ -196,21 +197,26 @@ test('buildGatewayEnv 没有 webRoot 时不写 CHIRON_WEB_ROOT（网关不托管
   assert.equal(env.CHIRON_WEB_ROOT, undefined)
 })
 
-test('resolveWebRoot：打包态取 <resources>/web，开发态取传入的 dist，找不到返回空串', () => {
+test('resolveWebRoot：打包态取 <resources>/app.asar.unpacked/dist，开发态取传入的 dist，找不到返回空串', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-webroot-'))
   try {
     const resourcesDir = path.join(base, 'resources')
-    fs.mkdirSync(path.join(resourcesDir, 'web'), { recursive: true })
-    fs.writeFileSync(path.join(resourcesDir, 'web', 'index.html'), '<html></html>')
+      const unpackedDist = path.join(resourcesDir, 'app.asar.unpacked', 'dist')
+      fs.mkdirSync(unpackedDist, {recursive: true})
+      fs.writeFileSync(path.join(unpackedDist, 'index.html'), '<html></html>')
 
-    // 打包态：<resources>/web 优先于开发态 dist。
+      // 打包态：<resources>/app.asar.unpacked/dist 优先于开发态 dist。
     const devDist = path.join(base, 'dist')
     fs.mkdirSync(devDist, { recursive: true })
     fs.writeFileSync(path.join(devDist, 'index.html'), '<html></html>')
-    assert.equal(stack.resolveWebRoot({ resourcesDir, devDist }), path.join(resourcesDir, 'web'))
+      assert.equal(stack.resolveWebRoot({resourcesDir, devDist}), unpackedDist)
+
+      // 旧布局 resources/web 不再被识别（asarUnpack 已取代额外复制）。
+      fs.mkdirSync(path.join(resourcesDir, 'web'), {recursive: true})
+      fs.writeFileSync(path.join(resourcesDir, 'web', 'index.html'), '<html></html>')
 
     // 目录存在但没有 index.html ⇒ 不算找到（"托管成功但永远 404"就是这个坑）。
-    fs.rmSync(path.join(resourcesDir, 'web', 'index.html'))
+      fs.rmSync(path.join(unpackedDist, 'index.html'))
     assert.equal(stack.resolveWebRoot({ resourcesDir, devDist }), devDist)
     fs.rmSync(path.join(devDist, 'index.html'))
     assert.equal(stack.resolveWebRoot({ resourcesDir, devDist }), '')
@@ -224,14 +230,15 @@ test('resolveWebRoot：打包态取 <resources>/web，开发态取传入的 dist
 test('buildGatewayEnv 未给 webRoot 时从 resourcesDir 探测，而不是各自拼路径', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-gwenv-'))
   try {
-    fs.mkdirSync(path.join(base, 'web'), { recursive: true })
-    fs.writeFileSync(path.join(base, 'web', 'index.html'), '<html></html>')
+      const unpackedDist = path.join(base, 'app.asar.unpacked', 'dist')
+      fs.mkdirSync(unpackedDist, {recursive: true})
+      fs.writeFileSync(path.join(unpackedDist, 'index.html'), '<html></html>')
 
     const env = stack.buildGatewayEnv(
       { pgDsn: 'postgresql://x', redisAddr: '' },
       { appSecret: VALID_SECRET, port: 9100, env: {}, resourcesDir: base },
     )
-    assert.equal(env.CHIRON_WEB_ROOT, path.join(base, 'web'))
+      assert.equal(env.CHIRON_WEB_ROOT, unpackedDist)
   } finally {
     fs.rmSync(base, { recursive: true, force: true })
   }

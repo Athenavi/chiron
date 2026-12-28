@@ -151,15 +151,18 @@ def grep(
     """
     rg = find_rg()
     if not rg:
+        # 不写 "RIPGREP_ENABLED=true"：编码模式的路由链会在开关关闭时也强制尝试 rg，
+        # 缺二进制只应说明「找不到 rg」，由调用方决定是否回退 Python。
         return GrepResult(
+            engine="ripgrep",
             error=(
-                "ripgrep is enabled (RIPGREP_ENABLED=true) but no rg binary was found; "
-                "install ripgrep, set CHIRON_RG_BIN, or bundle resources/ripgrep/<platform>"
-            )
+                "no rg binary found; install ripgrep, set CHIRON_RG_BIN, "
+                "or bundle resources/ripgrep/<platform>"
+            ),
         )
     if not base.exists():
         # 与原 Python 遍历一致：不存在的路径不是错误，只是零命中。
-        return GrepResult()
+        return GrepResult(engine="ripgrep")
 
     cmd = build_command(rg, base, pattern, include_glob=include_glob)
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -169,7 +172,7 @@ def grep(
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, creationflags=creationflags)
         except OSError as exc:
-            return GrepResult(error=f"ripgrep failed to start ({rg}): {exc}")
+            return GrepResult(engine="ripgrep", error=f"ripgrep failed to start ({rg}): {exc}")
         assert proc.stdout is not None
         try:
             for raw in proc.stdout:
@@ -203,10 +206,13 @@ def grep(
         stderr = err.read().decode("utf-8", errors="replace").strip()
 
     if truncated:
-        return GrepResult(matches=matches, truncated=True, reason="budget")
+        return GrepResult(matches=matches, truncated=True, reason="budget", engine="ripgrep")
     if rc in (0, 1):
-        return GrepResult(matches=matches)
+        return GrepResult(matches=matches, engine="ripgrep")
     if rc == 2 and _unsupported_regex(stderr):
         logger.info("ripgrep rejected pattern; falling back to Python re: %s", stderr[:200])
         return None
-    return GrepResult(error=f"ripgrep failed (exit {rc}): {stderr[:300] or 'no stderr'}")
+    return GrepResult(
+        engine="ripgrep",
+        error=f"ripgrep failed (exit {rc}): {stderr[:300] or 'no stderr'}",
+    )
