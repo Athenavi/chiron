@@ -300,6 +300,20 @@ const state = {
   knowledge: null,
   /** Xerj 只读检索节点；可为空（未随包/未装） */
   xerj: null,
+    /** MCP Broker（危险 MCP server 的独立连接/凭据代理）；可为空 */
+    mcpBroker: null,
+    /**
+     * 可选组件非预期退出的回调（由主进程的组件控制器注册；见 component-control.cjs）。
+     *
+     * 只有「非主动停止」的退出才通知：controller 据此记错误、做有限自愈与熔断。
+     */
+    componentExitHandler: null,
+    /**
+     * 可选组件最近一次启动失败（`{code, message, stderrTail, at}`）。
+     * 由 startLocalStack / startManagedComponent 写入；快照里作为 lastError 暴露，
+     * 让「自愈不了」的组件在页面上有可读原因，而不是只剩一个 stopped。
+     */
+    componentErrors: {},
   /** Go 网关进程记录 */
   gateway: null,
   /**
@@ -348,6 +362,10 @@ function _resetState() {
   state.stopping = false
   state.engineFailure = null
   state.knowledge = null
+    state.xerj = null
+    state.mcpBroker = null
+    state.componentExitHandler = null
+    state.componentErrors = {}
   state.gateway = null
   state.attached = null
   state.ownedDataDir = ''
@@ -552,6 +570,15 @@ function buildGatewayEnv(info, options = {}) {
   // 与 LOCAL_BOOTSTRAP 不同，这一项**无条件覆盖**：本地模式不存在合法注册场景，
   // 不保留"调用方显式传 0 就能打开"的口径（那正是要堵的口子）。
   env[DISABLE_REGISTRATION_ENV] = '1'
+
+    // 组件管理控制通道（仅网关持有）：网关 /v1/admin/components* 通过它代理到主进程；
+    // 只接受 loopback + 随机 token。**不进入引擎/组件 env**（令牌不应扩散给子进程）。
+    const componentControl =
+        options.componentControl && typeof options.componentControl === 'object' ? options.componentControl : null
+    if (componentControl && componentControl.url && componentControl.token) {
+        env.CHIRON_COMPONENT_CONTROL_URL = String(componentControl.url)
+        env.CHIRON_COMPONENT_CONTROL_TOKEN = String(componentControl.token)
+    }
 
   return env
 }
@@ -1286,6 +1313,13 @@ function buildEngineEnv(info, options = {}) {
     env.KNOWLEDGE_SERVICE_URL = `http://${DEFAULTS.DEFAULT_HOST}:${kbServicePort}`
   }
 
+    // MCP Broker（独立进程，持有危险 MCP server 的连接与凭据）。端口在引擎 spawn 前
+    // 已由 startLocalStack 预留/启动；引擎只拿到地址，绝不拿到 MCP 凭据。
+    const mcpBrokerPort = Number(options.mcpBrokerPort)
+    if (isValidPort(mcpBrokerPort)) {
+        env.MCP_BROKER_URL = `http://${DEFAULTS.DEFAULT_HOST}:${mcpBrokerPort}`
+    }
+
   const redisAddr = String(info.redisAddr || '').trim()
   if (redisAddr) {
     // 引导器给的是 host:port，引擎要的是 URI。已经带 scheme 时原样用，避免拼成
@@ -1581,6 +1615,9 @@ async function spawnKnowledgeServiceOnce(info, options = {}) {
 ${tail}` : ''}`)
     void restartKnowledgeService(info, options, 1)
   })
+    // 组件管理：同一退出再通知主进程控制器一次（只记事件/错误原因，knowledge 的
+    // 自动重启仍由上面的有限重启负责，不重复拉起）。
+    attachManagedExit('knowledge-service', service, service)
 
   const deadline = Date.now() + (options.timeoutMs || KNOWLEDGE_SERVICE_TIMEOUT_MS)
   while (Date.now() < deadline) {
@@ -1950,6 +1987,7 @@ async function restartProcess(role) {
       port: ctx.enginePort,
       gatewayPort: ctx.gatewayPort,
       knowledgeServicePort: ctx.knowledgeServicePort,
+        mcpBrokerPort: ctx.mcpBrokerPort,
       retryPortConflict: false,
     })
     if (!result.ok) {
@@ -2263,6 +2301,11 @@ async function stopEngine() {
 async function startLocalStack(options = {}) {
   const dataDir = String(options.dataDir || '')
   state.stopping = false
+    // 组件控制面持久化的用户意图（stopped/absent 的组件不在启动时拉起）。
+    const desired =
+        options.componentDesired && typeof options.componentDesired === 'object' ? options.componentDesired : {}
+    const componentDisabled = id => desired[id] === 'stopped' || desired[id] === 'absent'
+    const componentEnv = options.componentEnv && typeof options.componentEnv === 'object' ? options.componentEnv : {}
 
   // **接管已有实例**：同一用户、同一 dataDir 下若已有一套健康栈在跑，就直接复用它。
   // 这条路径覆盖 Electron 单实例锁管不到的情况：手动起的 CLI 引导器、上次被强杀后
@@ -2294,8 +2337,13 @@ async function startLocalStack(options = {}) {
   try {
     // Xerj 必须在引擎之前：引擎启动时就会尝试连接内置插件（`xerj mcp` 连 9200），
     // 晚起只会让首次连接失败且不会自动重试。失败不阻断整栈。
-    const xerjResult = await startXerj({ ...options, dataDir })
-    if (!xerjResult.ok && xerjResult.reason !== 'disabled') {
+      const xerjResult = componentDisabled('xerj')
+          ? {ok: false, reason: 'disabled'}
+          : await startXerj({...options, dataDir})
+      if (xerjResult.ok || xerjResult.reason === 'disabled') {
+          recordComponentError('xerj', null)
+      } else {
+          recordComponentError('xerj', componentErrorFromResult(xerjResult, 'Xerj 未启动'))
       log(`Xerj 未启动（${xerjResult.reason}）：编码检索降级，其余功能不受影响`)
     }
     // 引擎先于网关：网关启动时会读 PYTHON_ENGINE_ADDRESS 建客户端，地址得在它起来前就定好。
@@ -2317,20 +2365,35 @@ async function startLocalStack(options = {}) {
     const knowledgePort = options.knowledge
       ? options.knowledgePort || (await components.pickFreePort())
       : 0
-    const knowledgeResult = options.knowledge
-      ? await startKnowledgeService(launcherResult.info, {
-          ...options,
-          port: knowledgePort,
-          // 检索服务回查模型配置要用（见 buildKnowledgeServiceEnv 的说明）：
-          // 这一刻网关还没起，但地址已经定了（gatewayPort 在下面 startGateway 用同一值）。
-          gatewayPort,
-        })
-      : { ok: false, reason: 'not-installed' }
+      const knowledgeResult = !options.knowledge
+          ? {ok: false, reason: 'not-installed'}
+          : componentDisabled('knowledge-service')
+              ? {ok: false, reason: 'disabled'}
+              : await startKnowledgeService(launcherResult.info, {
+                  ...options,
+                  port: knowledgePort,
+                  env: {...(options.env || {}), ...(componentEnv['knowledge-service'] || {})},
+                  // 检索服务回查模型配置要用（见 buildKnowledgeServiceEnv 的说明）：
+                  // 这一刻网关还没起，但地址已经定了（gatewayPort 在下面 startGateway 用同一值）。
+                  gatewayPort,
+              })
     // 初次启动允许换号，但换号后的端口（或最后一次尝试的端口）从此就是稳定契约。
     // 即使可选组件启动失败，也把已选端口预置给引擎，避免"后来重启成功却仍连空地址"。
     const knowledgeServicePort = knowledgeResult.ok
       ? knowledgeResult.port
       : (isValidPort(knowledgeResult.port) ? knowledgeResult.port : knowledgePort)
+      if (
+          knowledgeResult.ok ||
+          knowledgeResult.reason === 'disabled' ||
+          knowledgeResult.reason === 'not-installed'
+      ) {
+          recordComponentError('knowledge-service', null)
+      } else {
+          recordComponentError(
+              'knowledge-service',
+              componentErrorFromResult(knowledgeResult, '知识库检索服务未启动'),
+          )
+      }
     if (!knowledgeResult.ok) {
       // 可选组件：不阻断本地栈，但**必须留痕** —— 否则"索引一直中"只能靠猜。
       // stderr 尾部是区分"依赖没装好 / 端口冲突 / 导入就崩"的唯一证据。
@@ -2341,11 +2404,44 @@ async function startLocalStack(options = {}) {
 ${tail}` : ''}`,
       )
     }
+      // MCP Broker（危险 MCP server 的连接/凭据代理）：独立端口、可选组件，必须在引擎
+      // 之前启动，端口经 MCP_BROKER_URL 注入引擎环境。失败只降级，不阻断整栈。
+      let mcpBrokerPort = Number(options.mcpBrokerPort) || 0
+      const mcpBrokerLaunchable = Boolean(
+          options.engine &&
+          options.engine.cwd &&
+          fs.existsSync(path.join(String(options.engine.cwd), 'mcp_broker.py')),
+      )
+      if (options.mcpBroker === false) {
+          mcpBrokerPort = 0
+      } else if (!mcpBrokerPort && mcpBrokerLaunchable) {
+          mcpBrokerPort = await components.pickFreePort()
+      }
+      if (mcpBrokerPort && mcpBrokerLaunchable && !componentDisabled('mcp-broker')) {
+          const mcpResult = await startMcpBroker(launcherResult.info, {
+              ...options,
+              port: mcpBrokerPort,
+              enginePort,
+              env: {...(options.env || {}), ...(componentEnv['mcp-broker'] || {})},
+          })
+          if (mcpResult.ok) {
+              recordComponentError('mcp-broker', null)
+          } else {
+              recordComponentError('mcp-broker', componentErrorFromResult(mcpResult, 'MCP Broker 未启动'))
+              const tail = String(mcpResult.stderrTail || mcpResult.message || '').trim().slice(-400)
+              log(
+                  `MCP Broker 未启动（${mcpResult.reason || 'unknown'}）：${tail ? tail : '无输出'}；` +
+                  'MCP 能力会降级，其余功能不受影响',
+              )
+          }
+      }
+
     const engineResult = await startEngine(launcherResult.info, {
       ...options,
       port: enginePort,
       gatewayPort,
       knowledgeServicePort,
+        mcpBrokerPort,
     })
     if (!engineResult.ok) {
       // 强依赖：没有引擎就没有可用的本地模式（聊天/知识库/记忆全在引擎侧）
@@ -2372,6 +2468,10 @@ ${tail}` : ''}`,
       enginePort,
       gatewayPort,
       knowledgeServicePort,
+        mcpBrokerPort,
+        dataDir,
+        xerjPort: Number(xerjResult && xerjResult.port) || Number(options.xerjPort) || 9200,
+        componentEnv,
       engineAddress: engineResult.address,
       onEngineExit: options.onEngineExit,
     }
@@ -2417,6 +2517,7 @@ ${tail}` : ''}`,
       ...options,
       gatewayPort,
       knowledgeServicePort,
+        mcpBrokerPort,
     }, extraEnginePorts)
     if (dataDir) {
       runtimeState.writeRuntimeState(dataDir, {
@@ -2454,7 +2555,11 @@ ${tail}` : ''}`,
       engine: { ok: true, address: engineResult.address, port: engineResult.port },
     }
   } catch (err) {
-    // 回滚顺序与启动相反：先引擎，再引导器（连同 PG/Redis）
+      // 回滚顺序与启动相反：先可选组件与引擎，再引导器（连同 PG/Redis）。
+      // 可选组件的清理不能抛错盖住原始异常（那会把真因换成一句清理失败）。
+      await stopMcpBroker().catch(() => false)
+      await stopXerj().catch(() => false)
+      await stopKnowledgeService().catch(() => false)
     await stopEngine()
     await stopLauncher()
     throw err
@@ -2542,7 +2647,7 @@ async function startXerj(options = {}) {
   } catch (err) {
     return { ok: false, reason: 'spawn-failed', message: (err && err.message) || 'spawn 出错' }
   }
-  const record = { child, exe, args, dataDir, stdoutTail: '', stderrTail: '', exited: false }
+    const record = {child, exe, args, dataDir, port, stopping: false, stdoutTail: '', stderrTail: '', exited: false}
   const append = (key, chunk) => {
     record[key] = (record[key] + chunk.toString()).slice(-4000)
   }
@@ -2555,6 +2660,13 @@ async function startXerj(options = {}) {
   child.once('exit', code => {
     record.exited = true
     record.exitCode = code
+      if (!record.stopping) {
+          notifyComponentExit('xerj', {
+              exitCode: code === null || code === undefined ? null : code,
+              stderrTail: tailOf(String(record.stderrTail || ''), 600),
+              at: new Date().toISOString(),
+          })
+      }
   })
   state.xerj = record
     // 进程已退出（如 data-dir 格式版本高于当前二进制支持的上限）就别空等 8 秒；
@@ -2588,12 +2700,368 @@ async function stopXerj() {
   const record = state.xerj
   state.xerj = null
   if (!record || !record.child || record.exited) return false
+    // 主动停止不是崩溃：立起 stopping 让退出监听/组件控制器不要当异常去自愈。
+    record.stopping = true
+    try {
+        record.child.kill()
+    } catch {
+        return false
+    }
+    return true
+}
+
+// ── 可选组件管理（控制面 / 状态机由 component-control.cjs 负责）────────────────
+//
+// 这里只做**执行**：启动/停止/重启 knowledge-service、xerj、mcp-broker，并给出
+// 可读的运行快照。进程生命周期仍归 local-stack（端口预留、env 注入、退出通知），
+// 避免 controller 与栈各拿一份端口/进程真相。
+
+/** 组件非预期退出时通知主进程组件控制器；未注册时什么都不做。 */
+function notifyComponentExit(id, info) {
+    const handler = state.componentExitHandler
+    if (typeof handler !== 'function') return
+    try {
+        handler(String(id), info || {})
+    } catch {
+        /* 回调异常不能影响进程监督 */
+    }
+}
+
+/** 注册/清除组件退出回调（controller 创建时注册；_resetState 清空）。 */
+function setComponentExitHandler(handler) {
+    state.componentExitHandler = typeof handler === 'function' ? handler : null
+}
+
+/** 记录/清除组件最近一次启动失败（快照里作为 lastError 暴露）。 */
+function recordComponentError(id, error) {
+    if (!state.componentErrors || typeof state.componentErrors !== 'object') state.componentErrors = {}
+    if (error) state.componentErrors[String(id)] = error
+    else delete state.componentErrors[String(id)]
+}
+
+/** 把 local-stack 的启动失败结果规整成统一的 lastError 形状。 */
+function componentErrorFromResult(result, fallbackMessage) {
+    const reason = String((result && result.reason) || 'start_failed')
+    const codeMap = {
+        'not-listening': 'start_timeout',
+        'port-occupied': 'port_occupied',
+        timeout: 'start_timeout',
+        'spawn-failed': 'spawn_failed',
+        'not-installed': 'not_installed',
+        'no-engine': 'missing_runtime',
+        'env-failed': 'config_invalid',
+    }
+    return {
+        code: codeMap[reason] || reason,
+        message: String((result && result.message) || fallbackMessage || reason),
+        stderrTail: tailOf(String((result && result.stderrTail) || ''), 600),
+        at: new Date().toISOString(),
+    }
+}
+
+/** 给已 spawn 的进程挂非预期退出通知（主动 stop 已经立了 stopping 标记）。 */
+function attachManagedExit(id, record) {
+    if (!record || !record.child) return
+    record.child.once('exit', code => {
+        if (record.stopping) return
+        notifyComponentExit(id, {
+            exitCode: code === null || code === undefined ? null : code,
+            stderrTail: tailOf(String(record.stderrTail || ''), 600),
+            at: new Date().toISOString(),
+        })
+    })
+}
+
+/**
+ * 组件运行快照（供控制面读取，不抛）。
+ * 只返回事实：是否安装/运行、端口、pid、最后一个可读的运行错误。
+ */
+function managedComponentSnapshot(id) {
+    const key = String(id || '')
+    const ctx = state.restartCtx
+    if (key === 'knowledge-service') {
+        const rec = state.knowledge
+        const svc = rec && rec.service
+        const running = Boolean(rec && rec.ready && (rec.adopted ? true : svc && !svc.exited))
+        const installed = Boolean(ctx && ctx.options && ctx.options.knowledge)
+        const port = rec && Number(rec.port) ? Number(rec.port) : Number(ctx && ctx.knowledgeServicePort) || 0
+        let lastError = (state.componentErrors && state.componentErrors[key]) || null
+        if (!lastError && !running && rec && rec.workerError) {
+            lastError = {code: 'worker_failed', message: String(rec.workerError)}
+        }
+        const pid = svc && svc.child ? svc.child.pid : null
+        return {
+            id: key,
+            running,
+            installed,
+            port,
+            pid,
+            baseUrl: rec && rec.baseUrl ? rec.baseUrl : '',
+            adopted: Boolean(rec && rec.adopted),
+            lastError,
+        }
+    }
+    if (key === 'xerj') {
+        const rec = state.xerj
+        const running = Boolean(rec && !rec.exited)
+        const installed = Boolean(resolveXerjExe(ctx ? ctx.options : {}))
+        const port = rec && rec.port ? Number(rec.port) : Number(ctx && ctx.xerjPort) || 9200
+        let lastError = (state.componentErrors && state.componentErrors[key]) || null
+        if (!lastError && rec && rec.exited && !rec.stopping) {
+            lastError = {
+                code: 'exited',
+                message: `进程已退出（${rec.error || `code=${rec.exitCode ?? '?'}`}）`,
+                stderrTail: tailOf(String(rec.stderrTail || ''), 600),
+            }
+        }
+        const pid = rec && rec.child ? rec.child.pid : null
+        return {
+            id: key,
+            running,
+            installed,
+            port,
+            pid,
+            baseUrl: running ? `http://${DEFAULTS.DEFAULT_HOST}:${port}` : '',
+            lastError,
+        }
+    }
+    if (key === 'mcp-broker') {
+        const rec = state.mcpBroker
+        const running = Boolean(rec && !rec.exited)
+        const engineDir =
+            ctx && ctx.options && ctx.options.engine && ctx.options.engine.cwd ? String(ctx.options.engine.cwd) : ''
+        const installed = Boolean(engineDir && fs.existsSync(path.join(engineDir, 'mcp_broker.py')))
+        const port = rec && rec.port ? Number(rec.port) : Number(ctx && ctx.mcpBrokerPort) || 0
+        let lastError = (state.componentErrors && state.componentErrors[key]) || null
+        if (!lastError && rec && rec.exited && !rec.stopping) {
+            lastError = {
+                code: 'exited',
+                message: `进程已退出（${rec.error || `code=${rec.exitCode ?? '?'}`}）`,
+                stderrTail: tailOf(String(rec.stderrTail || ''), 600),
+            }
+        }
+        const pid = rec && rec.child ? rec.child.pid : null
+        return {
+            id: key,
+            running,
+            installed,
+            port,
+            pid,
+            baseUrl: running ? `http://${DEFAULTS.DEFAULT_HOST}:${port}` : '',
+            lastError,
+        }
+    }
+    return null
+}
+
+/** MCP Broker 子进程环境：复用引擎环境（DSN/Redis/密钥/数据目录），只加监听与 PYTHONPATH。 */
+function buildMcpBrokerEnv(info, options = {}) {
+    const port = Number(options.port)
+    const enginePort = Number(options.enginePort) || 1
+    const env = buildEngineEnv(info, {...options, port: enginePort})
+    env.MCP_BROKER_HOST = DEFAULTS.DEFAULT_HOST
+    env.MCP_BROKER_PORT = String(port)
+    const engineDir = options.engine && options.engine.cwd ? String(options.engine.cwd) : ''
+    if (engineDir) {
+        env.PYTHONPATH = env.PYTHONPATH ? `${engineDir}${path.delimiter}${env.PYTHONPATH}` : engineDir
+    }
+    return env
+}
+
+const MCP_BROKER_TIMEOUT_MS = 8000
+
+/** 起 MCP Broker（独立端口）；失败返回 ok:false，不阻断本地栈。 */
+async function startMcpBroker(info, options = {}) {
+    const launch = options.engine
+    if (!launch || !launch.command || !launch.cwd) {
+        return {ok: false, reason: 'no-engine', message: '缺少引擎解释器/目录，无法启动 MCP Broker'}
+    }
+    const port = Number(options.port)
+    if (!isValidPort(port)) {
+        return {ok: false, reason: 'invalid-port', message: `MCP Broker 端口无效：${options.port}`}
+    }
+    const script = path.join(String(launch.cwd), 'mcp_broker.py')
+    if (!fs.existsSync(script)) {
+        return {ok: false, reason: 'not-installed', message: `未找到 mcp_broker.py：${script}`}
+    }
+    let env
+    try {
+        env = buildMcpBrokerEnv(info, {...options, port})
+    } catch (err) {
+        return {
+            ok: false,
+            reason: 'env-failed',
+            message: `构建 MCP Broker 环境失败：${err && err.message ? err.message : err}`,
+        }
+    }
+    let child
+    try {
+        child = runtime().spawn(launch.command, [script], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            cwd: String(launch.cwd),
+            windowsHide: true,
+            env,
+        })
+    } catch (err) {
+        return {ok: false, reason: 'spawn-failed', message: (err && err.message) || 'spawn 出错'}
+    }
+    const record = {
+        child,
+        port,
+        baseUrl: `http://${DEFAULTS.DEFAULT_HOST}:${port}`,
+        stdoutTail: '',
+        stderrTail: '',
+        exited: false,
+        stopping: false,
+        startedAt: new Date().toISOString(),
+    }
+    const append = (key, chunk) => {
+        record[key] = tailOf(`${record[key]}${chunk.toString('utf8')}`, 8192)
+    }
+    if (child.stdout) child.stdout.on('data', chunk => append('stdoutTail', chunk))
+    if (child.stderr) child.stderr.on('data', chunk => append('stderrTail', chunk))
+    child.once('error', err => {
+        record.exited = true
+        record.error = (err && err.message) || String(err)
+    })
+    child.once('exit', code => {
+        record.exited = true
+        record.exitCode = code
+        if (!record.stopping) {
+            notifyComponentExit('mcp-broker', {
+                exitCode: code === null || code === undefined ? null : code,
+                stderrTail: tailOf(String(record.stderrTail || ''), 600),
+                at: new Date().toISOString(),
+            })
+        }
+    })
+    state.mcpBroker = record
+    const up = await waitForTcp(
+        port,
+        DEFAULTS.DEFAULT_HOST,
+        Number(options.timeoutMs) || MCP_BROKER_TIMEOUT_MS,
+        () => record.exited,
+    )
+    if (!up) {
+        const tail = String(record.stderrTail || record.stdoutTail || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(-600)
+        const why = record.exited
+            ? `进程已退出（${record.error || `code=${record.exitCode ?? '?'}`}）`
+            : `${MCP_BROKER_TIMEOUT_MS}ms 内未监听 ${port}`
+        return {
+            ok: false,
+            reason: record.exited ? 'exited' : 'not-listening',
+            port,
+            pid: child.pid,
+            message: `MCP Broker 未就绪：${why}${tail ? `：${tail}` : ''}`,
+            stderrTail: record.stderrTail,
+        }
+    }
+    log(`MCP Broker 已就绪：${record.baseUrl}`)
+    return {ok: true, port, baseUrl: record.baseUrl, pid: child.pid}
+}
+
+async function stopMcpBroker() {
+    const record = state.mcpBroker
+    state.mcpBroker = null
+    if (!record || !record.child || record.exited) return false
+    // 主动停止不是崩溃：立起 stopping 让退出监听/组件控制器不要当异常去自愈。
+    record.stopping = true
   try {
     record.child.kill()
   } catch {
     return false
   }
   return true
+}
+
+/** 启动一个受管可选组件（供组件管理控制面调用）。 */
+async function startManagedComponent(id, opts = {}) {
+    const key = String(id || '')
+    const ctx = state.restartCtx
+    if (!ctx) {
+        return {ok: false, reason: 'no-context', message: '本地栈尚未就绪，请稍后重试'}
+    }
+    const existing = managedComponentSnapshot(key)
+    if (existing && existing.running) return {ok: true, alreadyRunning: true, ...existing}
+    const extraEnv = opts.env && typeof opts.env === 'object' ? opts.env : {}
+    const mergedEnv = {...(ctx.options.env || {}), ...((ctx.componentEnv || {})[key] || {}), ...extraEnv}
+    if (key === 'knowledge-service') {
+        const port = Number(ctx.knowledgeServicePort) || (await components.pickFreePort())
+        ctx.knowledgeServicePort = port
+        const result = await startKnowledgeService(ctx.info, {
+            ...ctx.options,
+            env: mergedEnv,
+            port,
+            gatewayPort: ctx.gatewayPort,
+            retryPortConflict: false,
+        })
+        if (result && result.ok) {
+            recordComponentError(key, null)
+            log(`知识库检索服务已启动（:${result.port || port}）`)
+        } else {
+            recordComponentError(key, componentErrorFromResult(result, '知识库检索服务启动失败'))
+        }
+        return result
+    }
+    if (key === 'xerj') {
+        const port = Number(ctx.xerjPort) || 9200
+        const result = await startXerj({...ctx.options, dataDir: ctx.dataDir, xerjPort: port})
+        if (result && result.ok) {
+            ctx.xerjPort = Number(result.port) || port
+            recordComponentError(key, null)
+            log(`Xerj 已启动（:${ctx.xerjPort}）`)
+        } else {
+            recordComponentError(key, componentErrorFromResult(result, 'Xerj 启动失败'))
+        }
+        return result
+    }
+    if (key === 'mcp-broker') {
+        const port = Number(ctx.mcpBrokerPort) || (await components.pickFreePort())
+        ctx.mcpBrokerPort = port
+        const result = await startMcpBroker(ctx.info, {
+            ...ctx.options,
+            env: mergedEnv,
+            port,
+            enginePort: ctx.enginePort,
+        })
+        if (result && result.ok) recordComponentError(key, null)
+        else recordComponentError(key, componentErrorFromResult(result, 'MCP Broker 启动失败'))
+        return result
+    }
+    return {ok: false, reason: 'unknown-component', message: `未知组件：${id}`}
+}
+
+/** 停止一个受管可选组件（主动停止不会触发退出自愈）。 */
+async function stopManagedComponent(id) {
+    const key = String(id || '')
+    if (key === 'knowledge-service') {
+        const stopped = await stopKnowledgeService()
+        recordComponentError(key, null)
+        return {ok: true, stopped: Boolean(stopped)}
+    }
+    if (key === 'xerj') {
+        const stopped = await stopXerj()
+        recordComponentError(key, null)
+        return {ok: true, stopped: Boolean(stopped)}
+    }
+    if (key === 'mcp-broker') {
+        const stopped = await stopMcpBroker()
+        recordComponentError(key, null)
+        return {ok: true, stopped: Boolean(stopped)}
+    }
+    return {ok: false, reason: 'unknown-component', message: `未知组件：${id}`}
+}
+
+/** 同端口重启一个受管可选组件（先停后起；端口不变，调用方地址不漂移）。 */
+async function restartManagedComponent(id, opts = {}) {
+    const stopped = await stopManagedComponent(id)
+    if (!stopped.ok) return stopped
+    const delay = Number.isFinite(Number(opts.restartDelayMs)) ? Number(opts.restartDelayMs) : 300
+    if (delay > 0) await sleep(delay)
+    return startManagedComponent(id, opts)
 }
 
 async function stopLocalStack() {
@@ -2616,6 +3084,7 @@ async function stopLocalStack() {
   // 与启动相反：先网关，再引擎（它还在用知识库服务），最后数据栈
   const gatewayStopped = await stopGateway()
   const engineStopped = await stopEngine()
+    const mcpBrokerStopped = await stopMcpBroker()
   const knowledgeStopped = await stopKnowledgeService()
   await stopXerj()
   const launcherStopped = await stopLauncher()
@@ -2625,7 +3094,7 @@ async function stopLocalStack() {
     runtimeState.clearRuntimeState(state.ownedDataDir)
     state.ownedDataDir = ''
   }
-  return { gatewayStopped, engineStopped, knowledgeStopped, launcherStopped }
+    return {gatewayStopped, engineStopped, mcpBrokerStopped, knowledgeStopped, launcherStopped}
 }
 
 function getStackState() {
@@ -2654,6 +3123,13 @@ function getStackState() {
           adopted: Boolean(state.knowledge.adopted),
         }
       : null,
+      mcpBroker: state.mcpBroker
+          ? {
+              pid: state.mcpBroker.child && state.mcpBroker.child.pid,
+              port: state.mcpBroker.port,
+              baseUrl: state.mcpBroker.baseUrl,
+          }
+          : null,
   }
 }
 
@@ -2694,6 +3170,17 @@ module.exports = {
   stopEngine,
     /** xerj 只读检索节点：启动失败时返回 ok:false + 真实原因（stderr 尾部） */
     startXerj,
+    stopXerj,
+    /** MCP Broker：独立进程（危险 MCP server 的连接/凭据代理） */
+    startMcpBroker,
+    stopMcpBroker,
+    buildMcpBrokerEnv,
+    /** 可选组件控制面（component-control.cjs 用）：退出回调、快照与启停 */
+    setComponentExitHandler,
+    managedComponentSnapshot,
+    startManagedComponent,
+    stopManagedComponent,
+    restartManagedComponent,
   /** 知识库检索服务（pageindex-service）：可选组件，失败不阻断本地栈 */
   startKnowledgeService,
   stopKnowledgeService,

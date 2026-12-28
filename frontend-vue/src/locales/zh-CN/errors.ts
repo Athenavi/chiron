@@ -85,6 +85,9 @@ export default {
   service_unavailable: '服务暂时不可用，请稍后重试',
   internal_error: '服务异常，请稍后重试',
   request_failed: '请求失败，请稍后重试',
+    // 本地组件管理：控制通道未配置（团队模式）或不可达时写操作必须 fail-closed，
+    // 引导用户到桌面端执行，绝不谎报“已执行”。
+    component_control_unavailable: '无法控制本地组件：桌面端控制通道未配置或不可达。请在 Chiron 桌面端中管理本地组件，或确认桌面端正在运行后重试',
   error: "## 错误",
   messagelist_render_error_fell_back_to_full_static_render: "[MessageList] 渲染异常，降级为全量静态渲染",
   messagelist_windowing_failed_repeatedly_fell_back_to_full_render: "[MessageList] 窗口覆盖连续失败，已降级为全量渲染",

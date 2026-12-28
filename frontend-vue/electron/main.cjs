@@ -273,6 +273,10 @@ const configuredSessions = new WeakSet()
 /** 本地后端只停一次：before-quit 与模式切换都会触发停止 */
 let localBackendStopped = false
 
+/** 组件管理控制通道（loopback）与控制面实例：由 tryStartGoStack 创建，停栈时关闭。 */
+let localComponentControlChannel = null
+let localComponentControl = null
+
 /**
  * 是否处于**真正的退出**流程（托盘菜单「退出 Chiron」、系统关机、菜单栏退出）。
  *
@@ -1539,6 +1543,40 @@ async function tryStartGoStack(options = {}) {
   }
 
   try {
+      // 组件管理控制面（loopback + 随机 token）：主进程是本地组件的执行器，网关
+      // /v1/admin/components* 通过它代理启停/配置/日志。创建失败不阻断本地栈启动
+      //（组件页退化为 managedBy=external 的只读展示）。
+      let controlChannel = null
+      try {
+          const componentControlModule = loadOptionalModule('./component-control.cjs')
+          if (componentControlModule) {
+              const daemonClient = componentControlModule.createDesktopComponentDaemon({
+                  launcher: launch,
+                  dataDir,
+                  log: msg => logMain('info', msg),
+              })
+              localComponentControl = componentControlModule.createComponentControl({
+                  stack,
+                  dataDir,
+                  daemon: daemonClient,
+                  log: msg => logMain('info', msg),
+              })
+              controlChannel = await componentControlModule.startControlServer(localComponentControl)
+              localComponentControlChannel = controlChannel
+              logMain('info', `本地组件控制通道已就绪：${controlChannel.url}`)
+          }
+      } catch (err) {
+          logMain('warn', `本地组件控制通道不可用：${err?.message || err}`)
+          try {
+              if (localComponentControl && typeof localComponentControl.close === 'function') localComponentControl.close()
+          } catch {
+              /* ignore */
+          }
+          localComponentControl = null
+          controlChannel = null
+          localComponentControlChannel = null
+      }
+
     // 端口稳定性是局域网访问的前提：反代/书签/防火墙规则都指向一个端口，
     // 每次启动换号会让整站静默不可达。优先级：
     //   显式 options.gatewayPort → CHIRON_GATEWAY_PORT → 上次使用的端口（仍空闲时）
@@ -1594,6 +1632,11 @@ async function tryStartGoStack(options = {}) {
       // 内嵌浏览器的两个端点（P3 靠前者把页面变成"用户眼前那一块"，P4 靠后者
       // 把每一步操作画出来）。都可能是空串 —— 引擎侧会各自降级，不会因此起不来。
       env: await browserEngineEnv(),
+        // 组件管理：控制通道地址/令牌只给网关（local-stack 的 buildGatewayEnv 单独注入，
+        // 不进入引擎/组件的 env）；desired/env 用于启动时按用户意图跳过已停组件并注入配置。
+        componentControl: controlChannel ? {url: controlChannel.url, token: controlChannel.token} : undefined,
+        componentDesired: localComponentControl ? localComponentControl.componentDesired() : undefined,
+        componentEnv: localComponentControl ? localComponentControl.componentEnvMap() : undefined,
     })
 
     logMain(
@@ -1631,6 +1674,23 @@ async function tryStartGoStack(options = {}) {
   } catch (err) {
     const message = err?.message || String(err)
     logMain('error', `本地网关启动失败：${message}`)
+      // 启动失败时把组件控制通道与守护进程子进程收掉：失败态不该留下半套控制面。
+      try {
+          if (localComponentControlChannel && typeof localComponentControlChannel.close === 'function') {
+              await localComponentControlChannel.close()
+          }
+      } catch {
+          /* ignore */
+      }
+      localComponentControlChannel = null
+      try {
+          if (localComponentControl && typeof localComponentControl.close === 'function') {
+              localComponentControl.close()
+          }
+      } catch {
+          /* ignore */
+      }
+      localComponentControl = null
     // 带 reason 往上抛：startLocalBackend 会把它放进返回状态，恢复对话框与错误页
     // 才有的可显示；只留一句"启动失败"等于让用户对着黑箱猜。
     const error = err instanceof Error ? err : new Error(message)
@@ -2231,9 +2291,30 @@ async function stopLocalBackend() {
   }
 
   const stoppers = {
-    'go-stack': () => {
+      'go-stack': async () => {
       const stack = loadOptionalModule('./local-stack.cjs')
-      return stack && typeof stack.stopLocalStack === 'function' ? stack.stopLocalStack() : null
+          const result =
+              stack && typeof stack.stopLocalStack === 'function' ? await stack.stopLocalStack() : null
+          // 停栈同时关闭组件控制通道与控制器（含 desktop-local 组件守护进程）。
+          const channel = localComponentControlChannel
+          localComponentControlChannel = null
+          if (channel && typeof channel.close === 'function') {
+              try {
+                  await channel.close()
+              } catch {
+                  /* ignore */
+              }
+          }
+          const control = localComponentControl
+          localComponentControl = null
+          if (control && typeof control.close === 'function') {
+              try {
+                  control.close()
+              } catch {
+                  /* ignore */
+              }
+          }
+          return result
     },
   }
   const stopper = stoppers[via]

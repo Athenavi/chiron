@@ -23,6 +23,8 @@ C1（checkpoint 快照）与 C2（媒体/大结果卸载）就是要挂到 `/art
 
 from __future__ import annotations
 
+from typing import Any
+
 from app.backends.protocol import (
     AppendingBackendProtocol,
     BackendProtocol,

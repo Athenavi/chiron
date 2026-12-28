@@ -30,6 +30,9 @@ const (
 	CodeServiceUnavailable  = "service_unavailable"
 	CodeInternal            = "internal_error"
 	CodeRequestFailed       = "request_failed"
+	// CodeComponentControlUnavailable 表示桌面本地组件控制通道未配置/不可达。
+	// 写操作（启停/安装/卸载/改配置）必须 fail-closed：不能对用户谎报"已执行"。
+	CodeComponentControlUnavailable = "component_control_unavailable"
 	// CodeSessionBusy 表示"同会话已有一轮在跑"。此前它被归到 invalid_request，
 	// 客户端渲染成"请求内容不被接受，请检查后重试"—— 把用户引向完全错误的方向
 	// （该改的是"等一下或修好卡住的会话"，不是改请求内容）。

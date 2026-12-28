@@ -82,6 +82,9 @@ export default {
   service_unavailable: 'Service temporarily unavailable. Please try again later.',
   internal_error: 'Something went wrong on our side. Please try again later.',
   request_failed: 'Request failed. Please try again later.',
+    // Local component management: writes must fail closed when the desktop control
+    // channel is absent (team mode) or unreachable — never pretend the action succeeded.
+    component_control_unavailable: 'Cannot control local components: the desktop control channel is not configured or unreachable. Manage local components in the Chiron desktop app, or make sure it is running and try again.',
   error: "## Error",
   messagelist_render_error_fell_back_to_full_static_render: "[MessageList] render error, fell back to full static render",
   messagelist_windowing_failed_repeatedly_fell_back_to_full_render: "[MessageList] windowing failed repeatedly, fell back to full render",

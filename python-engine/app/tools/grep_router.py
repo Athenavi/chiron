@@ -262,7 +262,7 @@ async def search_xerj(
         result = await asyncio.wait_for(
             registry.execute("xerj_search", args), timeout=_XERJ_TIMEOUT_SECS
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.info("xerj_search timed out after %.1fs; falling back", _XERJ_TIMEOUT_SECS)
         return None, 0, "xerj_timeout"
     except Exception as exc:  # noqa: BLE001 — 旁路检索失败必须降级，不能打断 grep

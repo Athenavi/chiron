@@ -57,6 +57,23 @@ func registerSystemRoutes(
 
 	// 子 Agent 运行观测 / 中止 / 重跑：见下方 registerSubagentRoutes。
 	registerSubagentRoutes(mux, authMW, rlMW, NewSubagentHandler(db.Redis, pythonClient))
+
+	// 本地组件管理控制面（/v1/admin/components*）：
+	//   读 → PermAdminRead，写 → PermAdminWrite；具体执行由 Electron 主进程的 loopback
+	//   控制通道负责（团队模式无控制通道，返回 managedBy=external 的只读清单）。
+	componentHandler := NewComponentHandler()
+	componentRead := func(fn http.HandlerFunc) http.Handler {
+		return authMW(rlMW(RequirePermission(auth.PermAdminRead)(fn)))
+	}
+	componentWrite := func(fn http.HandlerFunc) http.Handler {
+		return authMW(rlMW(RequirePermission(auth.PermAdminWrite)(fn)))
+	}
+	mux.Handle("GET /v1/admin/components", componentRead(http.HandlerFunc(componentHandler.List)))
+	mux.Handle("GET /v1/admin/components/events", componentRead(http.HandlerFunc(componentHandler.Events)))
+	mux.Handle("POST /v1/admin/components/{id}/{action}", componentWrite(http.HandlerFunc(componentHandler.Action)))
+	mux.Handle("GET /v1/admin/components/{id}/config", componentRead(http.HandlerFunc(componentHandler.GetConfig)))
+	mux.Handle("PUT /v1/admin/components/{id}/config", componentWrite(http.HandlerFunc(componentHandler.PutConfig)))
+	mux.Handle("GET /v1/admin/components/{id}/logs", componentRead(http.HandlerFunc(componentHandler.Logs)))
 }
 
 // registerSubagentRoutes 单独成一个函数：子 Agent 这组端点的权限/路由链路值得被
