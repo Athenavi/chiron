@@ -20,10 +20,10 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> 
 
 /// Asynchronous operations a UI or shell needs from the Chiron gateway.
 ///
-/// The trait is transport-agnostic: native builds use `HttpChironClient`, while wasm32
-/// builds can use `UnavailableClient` until a browser transport exists. Methods return
-/// `chiron-contract` DTOs; session tokens stay inside the implementation and are never
-/// returned to callers.
+/// The trait is transport-agnostic: every target uses `HttpChironClient`, which is
+/// `reqwest`-based on native builds and Fetch/`ReadableStream`-based on wasm32. Methods
+/// return `chiron-contract` DTOs; session tokens stay inside the implementation and are
+/// never returned to callers.
 ///
 /// Authentication state:
 /// - a successful [`login`](Self::login) or [`bootstrap_local`](Self::bootstrap_local)
@@ -99,12 +99,12 @@ pub trait ChironClient: Send + Sync {
     ///
     /// When a token is held it is sent as `Authorization: Bearer` (the gateway is adding
     /// `chat:read` protection to this endpoint). The call resolves once the response headers
-    /// have arrived; HTTP and connection errors are returned directly. On native builds a
-    /// clean server-side EOF reconnects after `ClientConfig::sse_reconnect_delay` and sends
-    /// `Last-Event-ID` when an event id was seen. Read errors and failed reconnect attempts
-    /// are yielded as `Err` and end the stream. A 401 while connecting or reconnecting drops
-    /// the token and yields [`ClientError::Unauthenticated`]. Dropping the stream closes the
-    /// connection.
+    /// have arrived; HTTP and connection errors are returned directly. A clean server-side
+    /// EOF on either transport reconnects after `ClientConfig::sse_reconnect_delay` and
+    /// sends `Last-Event-ID` when an event id was seen. Read errors and failed reconnect
+    /// attempts are yielded as `Err` and end the stream. A 401 while connecting or
+    /// reconnecting drops the token and yields [`ClientError::Unauthenticated`]. Dropping
+    /// the stream closes the connection (on wasm32 it aborts the active fetch).
     async fn subscribe_events(&self) -> Result<EventStream, ClientError>;
 
     /// Whether this client currently holds a session token.

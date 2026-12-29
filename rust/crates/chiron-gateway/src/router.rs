@@ -6,6 +6,8 @@
 //! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建，需要 Bearer 令牌
 //!   与 `chat:read` / `chat:write` 权限；只读写当前 `AuthUser` 的 `id` + `tenant_id` 范围内的会话；
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
+//! - `GET|POST {sessions_path}/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条
+//!   `role=user` 消息，权限要求同上；空/非法/超长正文 400，未知或他人会话 404，存储不可用 500；
 //! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；只转发当前
 //!   认证用户可见作用域的事件（同租户共享 / 本人 / 本人会话），可用可选 `?session_id=`
 //!   把会话级事件收窄到单个会话。
@@ -57,16 +59,16 @@ use crate::config::{
     ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
     ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
     ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INTERNAL,
-    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_PAGINATION,
-    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
-    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
+    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_MESSAGE_CONTENT,
+    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
+    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
     ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
-    MAX_SESSION_LIST_LIMIT, normalize_path,
+    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
 use crate::rbac;
-use crate::session::{NewSession, normalize_title};
+use crate::session::{MessageOutcome, NewSession, normalize_title};
 
 /// 用给定状态装配网关路由。
 ///
@@ -81,6 +83,7 @@ pub fn router(state: AppState) -> Router {
     let auth_path = normalize_path(&state.config().auth_session_path);
     let sessions_path = normalize_path(&state.config().sessions_path);
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
+    let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
     let cors_origins = state.config().cors_origins.clone();
 
     // 有限响应的接口：套超时层与 Content-Length 预检。
@@ -94,6 +97,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&sessions_path, get(list_sessions).post(create_session))
         .route(&session_item_path, get(read_session).delete(delete_session))
+        .route(
+            &session_messages_path,
+            get(list_messages).post(create_message),
+        )
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             timeout,
@@ -261,6 +268,17 @@ struct CreateSessionRequest {
     /// 会话标题；省略时使用 [`DEFAULT_SESSION_TITLE`]。
     #[serde(default)]
     title: Option<String>,
+}
+
+/// `POST /v1/sessions/{id}/messages` 的请求体：只接受 `content` 字段。
+///
+/// `role` 等其他字段一律作为非法请求拒绝（`deny_unknown_fields`），消息角色只由服务端决定。
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateMessageRequest {
+    /// 消息正文；缺失、空白或超长由处理器拒绝，合法内容原样保存。
+    #[serde(default)]
+    content: Option<String>,
 }
 
 /// 读取并解析 JSON 请求体：空体视为 `null`，非法 JSON 返回 400，超限返回 413。
@@ -638,6 +656,94 @@ async fn delete_session(
         StatusCode::NO_CONTENT.into_response()
     } else {
         session_not_found()
+    }
+}
+
+/// `GET /v1/sessions/{id}/messages`：按 `seq` 升序列出当前用户/租户会话的全部消息。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"items":[...],"total":N}}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:read` 权限；
+/// - 404 `not_found`：会话不存在或不属于当前用户/租户；
+/// - 500 `internal_error`：存储不可用（不携带内部错误细节）。
+async fn list_messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    match state.session_store().try_list_messages(&user, &id) {
+        MessageOutcome::Ok(list) => success_json(StatusCode::OK, list),
+        MessageOutcome::NotFound => session_not_found(),
+        MessageOutcome::Unavailable => internal_error(),
+    }
+}
+
+/// 校验消息正文：空白视为空，按 UTF-8 字节限制长度；通过后原样返回（不 trim、不解释内容）。
+fn validate_message_content(raw: Option<&str>) -> Option<&str> {
+    let content = raw?;
+    if content.trim().is_empty() || content.len() > MESSAGE_CONTENT_MAX_BYTES {
+        return None;
+    }
+    Some(content)
+}
+
+/// 400 `bad_request`：消息正文缺失、为空白或超出长度上限。
+fn invalid_message_content() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_MESSAGE_CONTENT,
+    )
+}
+
+/// `POST /v1/sessions/{id}/messages`：向当前用户/租户的会话追加一条 `role=user` 消息。
+///
+/// 请求体只接受 `{"content":"..."}`：`content` 必须非空白且不超过
+/// [`MESSAGE_CONTENT_MAX_BYTES`] 个 UTF-8 字节，原样保存（不 trim、不按 Markdown/HTML
+/// 解释）；缺少 `content`、空串、纯空白、超长、类型不符、未知字段或非法 JSON 均返回 400。
+///
+/// 状态码：
+/// - 201：`{"success":true,"data":{"id":"msg_...","session_id":"...","seq":1,"role":"user","content":"...","created_at":"..."}}`；
+/// - 400 `bad_request`：请求体不是合法 JSON、字段不符/未知，或 `content` 缺失/为空白/超长；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：会话不存在或不属于当前用户/租户；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储不可用（不携带内部错误细节）。
+async fn create_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let max_body_bytes = state.config().max_body_bytes;
+    let body = match read_json_body(request, max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: CreateMessageRequest = match parse_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let Some(content) = validate_message_content(payload.content.as_deref()) else {
+        return invalid_message_content();
+    };
+    match state
+        .session_store()
+        .try_append_user_message(&user, &id, content)
+    {
+        MessageOutcome::Ok(message) => success_json(StatusCode::CREATED, message),
+        MessageOutcome::NotFound => session_not_found(),
+        MessageOutcome::Unavailable => internal_error(),
     }
 }
 

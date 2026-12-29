@@ -19,7 +19,7 @@ const SESSION_PAGE_LIMIT: u32 = 100;
 pub enum ChatFailure {
     /// 未登录、登录已失效或本地没有会话令牌。
     Unauthenticated,
-    /// 当前构建没有可用的传输（例如 wasm 的 `UnavailableClient`）。
+    /// 当前运行环境没有可用的传输（例如缺失浏览器 fetch/ReadableStream 能力）。
     Unsupported,
     /// 其余传输、网关或响应解析错误。
     Other,

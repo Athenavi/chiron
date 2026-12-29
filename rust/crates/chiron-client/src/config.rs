@@ -62,7 +62,9 @@ impl ClientConfig {
 
     /// Set the timeout for establishing a TCP/TLS connection.
     ///
-    /// A zero duration is rejected with [`ClientError::Config`].
+    /// A zero duration is rejected with [`ClientError::Config`]. Native builds apply this
+    /// connect timeout to each request; the browser transport has no separate connect phase
+    /// and relies on the total request timeout instead.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Result<Self, ClientError> {
         if timeout.is_zero() {
             return Err(ClientError::Config(
@@ -111,6 +113,9 @@ impl ClientConfig {
     }
 
     /// Timeout for establishing a connection.
+    ///
+    /// Native builds apply this connect timeout to each request; the browser transport has
+    /// no separate connect phase and relies on the total request timeout instead.
     pub fn connect_timeout(&self) -> Duration {
         self.connect_timeout
     }
@@ -129,7 +134,6 @@ impl ClientConfig {
     ///
     /// Segments are treated as opaque path segments, so an id containing `/`, `?`, `#`
     /// or spaces can never change the path structure or introduce a query string.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn endpoint(&self, segments: &[&str]) -> Url {
         let mut url = self.base_url.clone();
         if let Ok(mut path) = url.path_segments_mut() {
@@ -312,7 +316,6 @@ mod tests {
         assert_eq!(configured.sse_reconnect_delay(), Duration::from_millis(25));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn endpoint_preserves_base_path_and_encodes_segments() {
         let config = ClientConfig::new("https://gateway.example.test/api").expect("config");

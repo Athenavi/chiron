@@ -8,7 +8,9 @@
 //! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（默认内存实现，见 [`auth`]；
 //!   桌面端通过 [`AppState::with_sqlite_store`] 使用 SQLite 持久化）；
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
-//!   会话资源需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，
+//! - `GET|POST /v1/sessions/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条 `role=user`
+//!   消息（只接受 `{"content":"..."}`，空/超长 400，未知或他人会话 404，存储失败 500）；
+//!   会话与消息资源都需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，
 //!   并且只操作当前认证用户 `id` + `tenant_id` 范围内的记录；
 //! - 未匹配路由：JSON 404。
 //!
@@ -39,7 +41,9 @@ pub use events::{
 };
 pub use router::router;
 pub use server::{init_tracing, serve};
-pub use session::{InMemorySessionStore, SessionRecord, SessionStore};
+pub use session::{
+    InMemorySessionStore, MessageList, MessageOutcome, MessageRecord, SessionRecord, SessionStore,
+};
 pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 
 /// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储。

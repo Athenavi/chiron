@@ -27,6 +27,12 @@ pub const DEFAULT_BIND_ADDR: SocketAddr =
 /// 默认请求体上限：64 KiB。
 pub const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024;
 
+/// 单条消息正文上限（UTF-8 字节）。
+///
+/// 必须不超过默认请求体上限 [`DEFAULT_MAX_BODY_BYTES`]，给 JSON 请求体包装与转义留出余量；
+/// 调高请求体上限时可同步评估是否调高此值。
+pub const MESSAGE_CONTENT_MAX_BYTES: usize = 48 * 1024;
+
 /// 默认请求超时（秒）。
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 15;
 
@@ -124,6 +130,8 @@ pub const ERROR_MESSAGE_INVALID_PAGINATION: &str =
     "limit must be within range and offset must be a non-negative integer";
 /// 400 文案：会话标题不是字符串或超出长度上限。
 pub const ERROR_MESSAGE_INVALID_TITLE: &str = "title is invalid";
+/// 400 文案：消息正文缺失、为空白或超出长度上限。
+pub const ERROR_MESSAGE_INVALID_MESSAGE_CONTENT: &str = "message content is invalid";
 
 /// 401 错误码。
 pub const ERROR_CODE_UNAUTHORIZED: &str = "unauthorized";
@@ -181,6 +189,10 @@ pub const RESOURCE_ID_RANDOM_BYTES: usize = 16;
 pub const USER_ID_PREFIX: &str = "usr_";
 /// 会话 id 前缀。
 pub const SESSION_ID_PREFIX: &str = "sess_";
+/// 消息 id 前缀。
+pub const MESSAGE_ID_PREFIX: &str = "msg_";
+/// 用户消息的角色值（消息接口只写入该角色）。
+pub const MESSAGE_ROLE_USER: &str = "user";
 /// `Authorization` 头使用的认证方案名（大小写不敏感匹配）。
 pub const AUTH_BEARER_SCHEME: &str = "bearer";
 /// Argon2id 内存开销（KiB），19 MiB 是 OWASP 推荐下限。
@@ -551,5 +563,12 @@ mod tests {
             config.effective_heartbeat_interval(),
             SSE_HEARTBEAT_MIN_INTERVAL
         );
+    }
+
+    #[test]
+    fn message_content_limit_fits_within_the_default_body_limit() {
+        const {
+            assert!(MESSAGE_CONTENT_MAX_BYTES <= DEFAULT_MAX_BODY_BYTES);
+        }
     }
 }

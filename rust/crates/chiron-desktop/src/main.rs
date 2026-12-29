@@ -4,15 +4,17 @@ mod runtime;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
+use chiron_client::{ChironClient, ClientConfig, ClientError, HttpChironClient};
 use chiron_platform::PlatformError;
 use chiron_platform::single_instance::{self, SingleInstanceGuard};
 use chiron_ui::shell::AppShell;
 use chiron_ui::{Lang, ThemeName};
 use config::{APP_NAME, Config};
 use gpui_kit::{AppContext, QuitMode, TaskExt, TitlebarOptions, WindowOptions};
-use runtime::{ServiceRuntime, ServiceStatus};
+use runtime::{ServiceInfo, ServiceRuntime, ServiceStatus};
 use tracing::{error, info, warn};
 
 const INSTANCE_NAME: &str = "chiron-desktop";
@@ -83,10 +85,13 @@ fn main() -> ExitCode {
     };
     spawn_readiness_logger(runtime.status());
 
+    // 只等待本地 SQLite 迁移与回环监听完成；不等待任何外部网络或 LLM。
+    let client =
+        connect_embedded_gateway(&runtime, Duration::from_secs(config.request_timeout_secs));
     info!(
         config = %config_path.display(),
         data_dir = %data_dir.display(),
-        api = %config.api_base_url,
+        chat_client = client.is_some(),
         timeout_secs = config.request_timeout_secs,
         "chiron-desktop starting"
     );
@@ -94,7 +99,7 @@ fn main() -> ExitCode {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             chiron_ui::init(cx);
             gpui_kit::open_window(
@@ -106,7 +111,16 @@ fn main() -> ExitCode {
                     ..WindowOptions::default()
                 },
                 cx,
-                |_, cx| cx.new(|_| AppShell::new(ThemeName::ChironDark, Lang::ZhCn)),
+                move |_, cx| {
+                    let shell = match client {
+                        Some(client) => {
+                            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client)
+                        }
+                        // 服务启动失败或客户端无法构造时保留原有的纯 shell 行为。
+                        None => AppShell::new(ThemeName::ChironDark, Lang::ZhCn),
+                    };
+                    cx.new(|_| shell)
+                },
             )
             .detach_and_log_err(cx);
         });
@@ -114,6 +128,53 @@ fn main() -> ExitCode {
     runtime.shutdown();
     info!("chiron-desktop exited");
     ExitCode::SUCCESS
+}
+
+/// 等待内嵌网关就绪并构造指向其回环地址的真实客户端。
+///
+/// 任何失败都会记录错误并返回 `None`，调用方以无 client 的静态壳继续启动。
+fn connect_embedded_gateway(
+    runtime: &ServiceRuntime,
+    request_timeout: Duration,
+) -> Option<Arc<dyn ChironClient>> {
+    let info = match runtime.status().wait_ready(SERVICE_READY_TIMEOUT) {
+        Ok(info) => info,
+        Err(error) => {
+            error!(
+                %error,
+                timeout = ?SERVICE_READY_TIMEOUT,
+                "embedded service failed to become ready; opening window without chat client"
+            );
+            return None;
+        }
+    };
+    match build_gateway_client(info, request_timeout) {
+        Ok(client) => {
+            info!(
+                gateway_addr = %info.gateway_addr,
+                schema_version = info.schema_version,
+                request_timeout_secs = request_timeout.as_secs(),
+                "embedded gateway client ready"
+            );
+            Some(Arc::new(client))
+        }
+        Err(error) => {
+            error!(
+                gateway_addr = %info.gateway_addr,
+                %error,
+                "failed to create embedded gateway client; opening window without chat client"
+            );
+            None
+        }
+    }
+}
+
+fn build_gateway_client(
+    info: ServiceInfo,
+    request_timeout: Duration,
+) -> Result<HttpChironClient, ClientError> {
+    let config = ClientConfig::new(&info.base_url())?.with_request_timeout(request_timeout)?;
+    HttpChironClient::new(config)
 }
 
 fn acquire_instance(data_dir: &Path) -> Result<Option<SingleInstanceGuard>, PlatformError> {
@@ -168,6 +229,19 @@ fn spawn_readiness_logger(status: ServiceStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_client_targets_the_embedded_loopback_url_and_configured_timeout() {
+        let info = ServiceInfo {
+            gateway_addr: "127.0.0.1:43123".parse().expect("socket address"),
+            schema_version: 7,
+        };
+        let client =
+            build_gateway_client(info, Duration::from_secs(12)).expect("build gateway client");
+        assert_eq!(client.config().base_url(), "http://127.0.0.1:43123/");
+        assert_eq!(client.config().request_timeout(), Duration::from_secs(12));
+        assert!(!client.is_authenticated());
+    }
 
     #[test]
     fn instance_lock_is_scoped_to_derived_data_dir_and_released() {

@@ -8,12 +8,11 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, Header
 
 use crate::client::EventStream;
 use crate::error::{ClientError, TransportErrorKind};
-use crate::http::{HttpChironClient, Token, map_transport_error};
+use crate::http::{HttpChironClient, map_transport_error};
+use crate::protocol::{
+    EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, events_endpoint, validate_last_event_id,
+};
 use crate::sse::{SseEvent, SseParser};
-
-const EVENTS_PATH: [&str; 2] = ["v1", "events"];
-const EVENT_STREAM_MIME: &str = "text/event-stream";
-const LAST_EVENT_ID_HEADER: &str = "last-event-id";
 
 /// One open `text/event-stream` response and its incremental parser.
 pub(crate) struct EventConnection {
@@ -51,20 +50,16 @@ pub(crate) async fn open_event_stream(
     let config = client.config_ref();
     let mut builder = client
         .http_ref()
-        .get(config.endpoint(&EVENTS_PATH))
+        .get(events_endpoint(config))
         .header(ACCEPT, EVENT_STREAM_MIME)
         .header(CACHE_CONTROL, "no-cache");
     if let Some(last_event_id) = last_event_id {
-        let value = HeaderValue::from_str(last_event_id).map_err(|_| {
-            ClientError::InvalidResponse(
-                "event id cannot be sent as a Last-Event-ID header".to_owned(),
-            )
-        })?;
-        builder = builder.header(LAST_EVENT_ID_HEADER, value);
+        validate_last_event_id(last_event_id)?;
+        builder = builder.header(LAST_EVENT_ID_HEADER, last_event_id);
     }
-    let token: Option<Token> = client.auth_token();
+    let token = client.auth_token();
     if let Some(token) = &token {
-        let value = HeaderValue::from_str(&format!("Bearer {}", token.as_str())).map_err(|_| {
+        let value = HeaderValue::from_str(&token.bearer_value()).map_err(|_| {
             ClientError::InvalidResponse(
                 "stored session token cannot be sent as a bearer header".to_owned(),
             )

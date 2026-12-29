@@ -13,11 +13,15 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use chiron_gateway::auth::{AuthStore, AuthUser, InMemoryAuthStore, NewUser};
 use chiron_gateway::config::{
-    Config, DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL, ROLE_MEMBER,
-    ROLE_OWNER, ROLE_READONLY, SESSION_ID_PREFIX,
+    Config, DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL,
+    MESSAGE_CONTENT_MAX_BYTES, MESSAGE_ID_PREFIX, ROLE_MEMBER, ROLE_OWNER, ROLE_READONLY,
+    SESSION_ID_PREFIX,
 };
 use chiron_gateway::router::router;
-use chiron_gateway::session::{InMemorySessionStore, SessionStore};
+use chiron_gateway::session::{
+    InMemorySessionStore, MessageList, MessageOutcome, NewSession, SessionPage, SessionRecord,
+    SessionStore,
+};
 use chiron_gateway::{AppState, EventBus, EventScope};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -92,6 +96,52 @@ async fn login_token(app: &Router, email: &str, password: &str) -> String {
         .as_str()
         .expect("token must be a string")
         .to_owned()
+}
+
+/// 通过 HTTP 创建一个会话并返回其 id。
+async fn create_session_via_http(app: &Router, token: &str, title: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": title })),
+            token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id must be a string")
+        .to_owned()
+}
+
+/// 构造带原始字节请求体的 JSON POST（用于非法 JSON / 非 UTF-8 请求体测试）。
+fn post_raw(uri: &str, body: Vec<u8>) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .expect("request must build")
+}
+
+/// 向会话追加一条用户消息并返回响应。
+async fn post_message(
+    app: &Router,
+    token: &str,
+    session_id: &str,
+    content: &str,
+) -> Response<Body> {
+    app.clone()
+        .oneshot(with_token(
+            post_json(
+                &format!("/v1/sessions/{session_id}/messages"),
+                &json!({ "content": content }),
+            ),
+            token,
+        ))
+        .await
+        .expect("request must not fail")
 }
 
 /// 装配路由并注入连接来源地址：`MockConnectInfo` 与 `serve` 安装的 `ConnectInfo` 等价，
@@ -1440,6 +1490,513 @@ async fn sessions_are_isolated_between_authenticated_accounts() {
 }
 
 // ---------------------------------------------------------------------------
+// /v1/sessions/{id}/messages
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn messages_append_in_seq_order_and_read_back() {
+    let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
+    let session_id = create_session_via_http(&app, &token, "transcript").await;
+    let uri = format!("/v1/sessions/{session_id}/messages");
+
+    // 新会话没有消息。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &uri, &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["success"], true);
+    assert_eq!(body["data"]["total"], 0);
+    assert_eq!(body["data"]["items"], json!([]));
+
+    // 正文原样回读：前后空白、Markdown/HTML 字符与 JSON 片段都不被 trim 或解释。
+    let first_content = "  Hello <script>alert('x')</script> & {\"json\":true}\nline two  ";
+    let response = post_message(&app, &token, &session_id, first_content).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = read_json(response).await;
+    assert_eq!(body["success"], true);
+    let first = body["data"].clone();
+    let first_id = first["id"].as_str().expect("message id");
+    assert!(
+        first_id.starts_with(MESSAGE_ID_PREFIX),
+        "unexpected id: {first_id}"
+    );
+    assert_eq!(first["session_id"], session_id.as_str());
+    assert_eq!(first["seq"], 1);
+    assert_eq!(first["role"], "user");
+    assert_eq!(first["content"], first_content);
+    let first_timestamp = first["created_at"].as_str().expect("created_at");
+    assert!(first_timestamp.ends_with('Z'));
+    assert_eq!(
+        first_timestamp.len(),
+        20,
+        "created_at must be RFC 3339 UTC seconds: {first_timestamp}"
+    );
+
+    let second_content = "第二条消息 🙂";
+    let response = post_message(&app, &token, &session_id, second_content).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = read_json(response).await;
+    let second = body["data"].clone();
+    assert_eq!(second["seq"], 2);
+    assert_eq!(second["role"], "user");
+    assert_eq!(second["session_id"], session_id.as_str());
+    assert_eq!(second["content"], second_content);
+    assert_ne!(second["id"], first["id"]);
+    assert!(second["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &uri, &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["success"], true);
+    assert_eq!(body["data"]["total"], 2);
+    assert_eq!(
+        body["data"]["items"],
+        json!([first.clone(), second.clone()])
+    );
+
+    // 追加消息刷新会话 updated_at（与最后一条消息同一时刻）。
+    let response = app
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{session_id}"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        read_json(response).await["data"]["updated_at"],
+        second["created_at"]
+    );
+}
+
+#[tokio::test]
+async fn messages_are_isolated_between_accounts_and_tenants() {
+    let auth = Arc::new(MultiTenantAuthStore::new());
+    let app = app_from(AppState::default().with_auth_store(auth), REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let bob_token = login_token(&app, "bob@example.com", "bob-pass").await;
+    let carol_token = login_token(&app, "carol@example.com", "carol-pass").await;
+
+    let alice_id = create_session_via_http(&app, &alice_token, "alice only").await;
+    let alice_uri = format!("/v1/sessions/{alice_id}/messages");
+    let response = post_message(&app, &alice_token, &alice_id, "alice secret").await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let alice_message = read_json(response).await["data"].clone();
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            "/v1/sessions/sess_missing/messages",
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let missing_body = read_json(response).await;
+    assert_eq!(missing_body["code"], "not_found");
+
+    // 同租户其他账号与跨租户账号：读取与写入都表现为“会话不存在”。
+    for foreign_token in [&bob_token, &carol_token] {
+        let response = app
+            .clone()
+            .oneshot(with_bearer("GET", &alice_uri, foreign_token))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(read_json(response).await, missing_body);
+
+        let response = app
+            .clone()
+            .oneshot(with_token(
+                post_json(&alice_uri, &json!({ "content": "hijack" })),
+                foreign_token,
+            ))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(read_json(response).await, missing_body);
+    }
+
+    // 越权 POST 没有写入 alice 的会话。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &alice_uri, &alice_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0], alice_message);
+
+    // bob 自己的会话和消息对 alice 不可见。
+    let bob_id = create_session_via_http(&app, &bob_token, "bob only").await;
+    let bob_uri = format!("/v1/sessions/{bob_id}/messages");
+    let response = post_message(&app, &bob_token, &bob_id, "bob secret").await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &bob_uri, &alice_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json(&bob_uri, &json!({ "content": "alice hijack" })),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app
+        .oneshot(with_bearer("GET", &bob_uri, &bob_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0]["content"], "bob secret");
+}
+
+#[tokio::test]
+async fn messages_validate_content_and_request_shape() {
+    let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
+    let session_id = create_session_via_http(&app, &token, "validation").await;
+    let uri = format!("/v1/sessions/{session_id}/messages");
+
+    let oversized = "x".repeat(MESSAGE_CONTENT_MAX_BYTES + 1);
+    let invalid_requests = vec![
+        with_token(
+            post_raw(&uri, b"{\"content\":\"unterminated\"".to_vec()),
+            &token,
+        ),
+        with_token(post_raw(&uri, vec![0xff, 0xfe, 0xfd]), &token),
+        with_token(post_json(&uri, &json!({ "content": 42 })), &token),
+        with_token(post_json(&uri, &json!({ "content": null })), &token),
+        with_token(post_json(&uri, &json!({})), &token),
+        with_token(
+            post_json(&uri, &json!({ "content": "ok", "role": "assistant" })),
+            &token,
+        ),
+        with_token(
+            post_json(
+                &uri,
+                &json!({ "content": "ok", "metadata": { "tool": true } }),
+            ),
+            &token,
+        ),
+        with_token(
+            post_json(&uri, &json!({ "content": "ok", "unexpected": 1 })),
+            &token,
+        ),
+        with_token(post_json(&uri, &json!({ "content": "" })), &token),
+        with_token(post_json(&uri, &json!({ "content": " \n\t " })), &token),
+        with_token(post_json(&uri, &json!({ "content": oversized })), &token),
+        with_token(request("POST", &uri), &token),
+    ];
+    for request in invalid_requests {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "bad_request");
+        assert_eq!(body["error"], body["message"]);
+    }
+
+    // 所有被拒绝的请求都没有写入消息。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &uri, &token))
+        .await
+        .expect("request must not fail");
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 0);
+
+    // 恰好达到字节上限的正文可以写入，并原样回读。
+    let max_content = "y".repeat(MESSAGE_CONTENT_MAX_BYTES);
+    let response = post_message(&app, &token, &session_id, &max_content).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["seq"], 1);
+    assert_eq!(body["data"]["content"], max_content.as_str());
+}
+
+#[tokio::test]
+async fn messages_require_authentication_and_chat_write_permission() {
+    let auth = auth_store_with("viewer@example.com", ROLE_READONLY, "viewer-pass");
+    let sessions = Arc::new(InMemorySessionStore::new());
+    let state = AppState::default()
+        .with_auth_store(auth.clone())
+        .with_session_store(sessions.clone());
+    let app = app_from(state, REMOTE_PEER);
+    let token = login_token(&app, "viewer@example.com", "viewer-pass").await;
+    let viewer = auth.resolve_token(&token).expect("viewer token resolves");
+    let record = sessions.create(
+        &viewer,
+        NewSession {
+            title: "viewer session".to_owned(),
+        },
+    );
+    let MessageOutcome::Ok(seeded) =
+        sessions.try_append_user_message(&viewer, &record.id, "seeded message")
+    else {
+        panic!("seed message must succeed");
+    };
+    let uri = format!("/v1/sessions/{}/messages", record.id);
+
+    // 未认证 / 无效令牌：GET 与 POST 都 401。
+    for request in [
+        request("GET", &uri),
+        post_json(&uri, &json!({ "content": "anonymous" })),
+        with_bearer("GET", &uri, "chiron_not-a-real-token"),
+        with_token(
+            post_json(&uri, &json!({ "content": "anonymous" })),
+            "chiron_not-a-real-token",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "unauthorized");
+        assert_eq!(body["message"], "authentication required");
+    }
+
+    // readonly 拥有 chat:read：可读取直接预置到存储的消息。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &uri, &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0]["id"], seeded.id.as_str());
+    assert_eq!(body["data"]["items"][0]["content"], "seeded message");
+
+    // readonly 没有 chat:write：POST 403，且不落库。
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json(&uri, &json!({ "content": "must not be stored" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = read_json(response).await;
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], "forbidden");
+    assert!(!body.to_string().contains("chat:write"));
+
+    assert_eq!(
+        sessions.try_list_messages(&viewer, &record.id),
+        MessageOutcome::Ok(MessageList {
+            items: vec![seeded],
+            total: 1,
+        })
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_session_cascades_its_messages_in_memory() {
+    let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
+    let doomed = create_session_via_http(&app, &token, "doomed").await;
+    let survivor = create_session_via_http(&app, &token, "survivor").await;
+    for id in [&doomed, &survivor] {
+        for content in ["one", "two"] {
+            let response = post_message(&app, &token, id, content).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+        }
+    }
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "DELETE",
+            &format!("/v1/sessions/{doomed}"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    for request in [
+        with_bearer("GET", &format!("/v1/sessions/{doomed}/messages"), &token),
+        with_token(
+            post_json(
+                &format!("/v1/sessions/{doomed}/messages"),
+                &json!({ "content": "after delete" }),
+            ),
+            &token,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(read_json(response).await["code"], "not_found");
+    }
+
+    let response = app
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{survivor}/messages"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 2);
+    assert_eq!(body["data"]["items"][0]["seq"], 1);
+    assert_eq!(body["data"]["items"][0]["content"], "one");
+    assert_eq!(body["data"]["items"][1]["seq"], 2);
+    assert_eq!(body["data"]["items"][1]["content"], "two");
+}
+
+#[tokio::test]
+async fn message_routes_follow_the_configured_sessions_path() {
+    let config = Config {
+        sessions_path: "custom/chat/sessions".to_owned(),
+        ..Config::default()
+    };
+    let app = app_from(AppState::new(config), LOOPBACK_PEER);
+    let token = bootstrap_owner_token(&app).await;
+
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/custom/chat/sessions", &json!({ "title": "custom path" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let session_id = read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+
+    let custom_uri = format!("/custom/chat/sessions/{session_id}/messages");
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json(&custom_uri, &json!({ "content": "under custom path" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["seq"], 1);
+    assert_eq!(body["data"]["content"], "under custom path");
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &custom_uri, &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(read_json(response).await["data"]["total"], 1);
+
+    // 默认 /v1/sessions 下没有挂消息路由。
+    let response = app
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{session_id}/messages"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// 只实现会话能力、消息方法沿用 trait 默认实现的外部存储。
+struct SessionsWithoutMessages(InMemorySessionStore);
+
+impl SessionStore for SessionsWithoutMessages {
+    fn list(&self, user: &AuthUser, limit: usize, offset: usize) -> SessionPage {
+        self.0.list(user, limit, offset)
+    }
+
+    fn try_list(&self, user: &AuthUser, limit: usize, offset: usize) -> Option<SessionPage> {
+        self.0.try_list(user, limit, offset)
+    }
+
+    fn create(&self, user: &AuthUser, input: NewSession) -> SessionRecord {
+        self.0.create(user, input)
+    }
+
+    fn try_create(&self, user: &AuthUser, input: NewSession) -> Option<SessionRecord> {
+        self.0.try_create(user, input)
+    }
+
+    fn get(&self, user: &AuthUser, id: &str) -> Option<SessionRecord> {
+        self.0.get(user, id)
+    }
+
+    fn rename(&self, user: &AuthUser, id: &str, title: &str) -> Option<SessionRecord> {
+        self.0.rename(user, id, title)
+    }
+
+    fn delete(&self, user: &AuthUser, id: &str) -> bool {
+        self.0.delete(user, id)
+    }
+}
+
+#[tokio::test]
+async fn session_stores_without_message_support_fail_closed() {
+    let app = app_from(
+        AppState::default().with_session_store(Arc::new(SessionsWithoutMessages(
+            InMemorySessionStore::new(),
+        ))),
+        LOOPBACK_PEER,
+    );
+    let token = bootstrap_owner_token(&app).await;
+    let session_id = create_session_via_http(&app, &token, "no message support").await;
+    let uri = format!("/v1/sessions/{session_id}/messages");
+
+    for request in [
+        with_bearer("GET", &uri, &token),
+        with_token(post_json(&uri, &json!({ "content": "hi" })), &token),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "internal_error");
+        assert_eq!(body["message"], "internal server error");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 会话资源的认证与 RBAC
 // ---------------------------------------------------------------------------
 
@@ -1526,7 +2083,13 @@ impl MultiTenantAuthStore {
     fn new() -> Self {
         Self {
             tenants: vec![
-                TenantScopedAuthStore::new(1, &[("alice@example.com", "alice-pass")]),
+                TenantScopedAuthStore::new(
+                    1,
+                    &[
+                        ("alice@example.com", "alice-pass"),
+                        ("bob@example.com", "bob-pass"),
+                    ],
+                ),
                 TenantScopedAuthStore::new(2, &[("carol@example.com", "carol-pass")]),
             ],
         }

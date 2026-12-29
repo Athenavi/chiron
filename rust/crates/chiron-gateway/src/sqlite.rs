@@ -1,18 +1,21 @@
 //! `chiron-store::SqliteStore` 适配器：把网关的认证与会话存储 trait 落到同一份 SQLite 数据库。
 //!
 //! - [`SqliteAuthStore`]：用户记录、Argon2id 口令校验、SHA-256 令牌摘要与 TTL；
-//! - [`SqliteSessionStore`]：网关会话按已认证用户的 `id` + `tenant_id` 作用域读写 `sessions`
-//!   表，毫秒时间戳映射为 RFC 3339；跨用户/跨租户查询在 SQL 层即被过滤；
+//! - [`SqliteSessionStore`]：网关会话与消息按已认证用户的 `id` + `tenant_id` 作用域读写
+//!   `sessions` / `messages` 表，毫秒时间戳映射为 RFC 3339；跨用户/跨租户查询在 SQL 层即被
+//!   过滤（消息只通过已存在的 `*_for` 作用域 API 读写）；
 //! - 两者都只共享调用方注入的 `Arc<SqliteStore>`，不自行打开数据库，也不缓存认证状态。
 //!
-//! 持久化错误一律 fail-closed：可失败的 `try_*` 方法返回 `None`，路由据此返回统一 500；
-//! 旧的非 fallible trait 方法返回空/不可用哨兵值，绝不绕过存储放行。
+//! 持久化错误一律 fail-closed：可失败的会话 `try_*` 方法返回 `None`，消息方法返回
+//! [`crate::session::MessageOutcome::Unavailable`]，路由据此返回统一 500；旧的非 fallible
+//! trait 方法返回空/不可用哨兵值，绝不绕过存储放行。
 
 use std::fmt;
 use std::sync::Arc;
 
 use chiron_store::{
-    NewAuthToken, NewSession as StoreNewSession, NewUser as StoreNewUser, Session as StoreSession,
+    Message as StoreMessage, NewAuthToken, NewMessage as StoreNewMessage,
+    NewSession as StoreNewSession, NewUser as StoreNewUser, Session as StoreSession,
     SessionScope as StoreSessionScope, SqliteStore, StoreError, User as StoreUser,
 };
 
@@ -21,12 +24,13 @@ use crate::auth::{
 };
 use crate::config::{
     AUTH_TOKEN_PREFIX, AUTH_TOKEN_RANDOM_BYTES, AUTH_TOKEN_TTL, DEFAULT_TENANT_ID,
-    LOCAL_OWNER_EMAIL, LOCAL_OWNER_NAME, ROLE_MEMBER, ROLE_OWNER, SESSION_ID_PREFIX,
-    SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
+    LOCAL_OWNER_EMAIL, LOCAL_OWNER_NAME, MESSAGE_ID_PREFIX, MESSAGE_ROLE_USER, ROLE_MEMBER,
+    ROLE_OWNER, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
 };
 use crate::id::{prefixed_id, random_hex};
 use crate::session::{
-    NewSession, SessionPage, SessionRecord, SessionStore, normalize_title, now_rfc3339, rfc3339_utc,
+    MessageList, MessageOutcome, MessageRecord, NewSession, SessionPage, SessionRecord,
+    SessionStore, normalize_title, now_rfc3339, rfc3339_utc,
 };
 
 /// 使用 [`SqliteStore`] 的认证存储。
@@ -306,6 +310,52 @@ impl SessionStore for SqliteSessionStore {
             .delete_session_scoped(&store_scope(user), id)
             .unwrap_or(false)
     }
+
+    fn try_list_messages(&self, user: &AuthUser, session_id: &str) -> MessageOutcome<MessageList> {
+        match self.store.list_messages_for(&store_scope(user), session_id) {
+            Ok(messages) => {
+                let items = messages
+                    .into_iter()
+                    .map(message_record_from_store)
+                    .collect::<Vec<_>>();
+                MessageOutcome::Ok(MessageList {
+                    total: items.len(),
+                    items,
+                })
+            }
+            // 非法归属与不存在/越权同样按不可见处理；不向调用方区分原因。
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to list messages");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_append_user_message(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        match self.store.append_message_for(
+            &store_scope(user),
+            session_id,
+            StoreNewMessage::new(MESSAGE_ROLE_USER, content)
+                .with_id(prefixed_id(MESSAGE_ID_PREFIX)),
+        ) {
+            Ok(message) => MessageOutcome::Ok(message_record_from_store(message)),
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to append message");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
 }
 
 /// 把已认证用户映射为存储层归属范围；空用户 id / 非正租户由存储层校验并拒绝。
@@ -366,6 +416,18 @@ fn session_record_from_store(session: StoreSession) -> SessionRecord {
         title: session.title,
         created_at: ms_to_rfc3339(session.created_at),
         updated_at: ms_to_rfc3339(session.updated_at),
+    }
+}
+
+/// SQLite 消息记录 → 网关消息视图：毫秒时间戳映射为 RFC 3339 UTC（秒精度）。
+fn message_record_from_store(message: StoreMessage) -> MessageRecord {
+    MessageRecord {
+        id: message.id,
+        session_id: message.session_id,
+        seq: message.seq,
+        role: message.role,
+        content: message.content,
+        created_at: ms_to_rfc3339(message.created_at),
     }
 }
 

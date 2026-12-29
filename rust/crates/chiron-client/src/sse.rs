@@ -1,4 +1,4 @@
-//! Server-sent event model and the native incremental parser.
+//! Server-sent event model and the incremental parser shared by every transport.
 
 /// One server-sent event decoded from a `text/event-stream` response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,10 +11,8 @@ pub struct SseEvent {
     pub id: Option<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use parser::SseParser;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod parser {
     use std::collections::VecDeque;
 

@@ -1006,11 +1006,15 @@ dependencies = [
  "chiron-gateway",
  "futures-core",
  "futures-util",
+ "js-sys",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -1026,6 +1030,7 @@ name = "chiron-desktop"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chiron-client",
  "chiron-contract",
  "chiron-gateway",
  "chiron-platform",

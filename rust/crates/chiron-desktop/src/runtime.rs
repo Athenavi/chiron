@@ -46,6 +46,13 @@ pub struct ServiceInfo {
     pub schema_version: u32,
 }
 
+impl ServiceInfo {
+    /// 可直接交给 `chiron-client` 的回环 HTTP 基地址（`http://127.0.0.1:<port>`）。
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.gateway_addr)
+    }
+}
+
 #[derive(Debug)]
 enum Phase {
     Starting,
@@ -303,9 +310,22 @@ mod tests {
     use super::*;
     use std::fs;
 
+    use chiron_client::{ChironClient, ClientConfig, CreateSessionRequest, HttpChironClient};
     use chiron_gateway::SqliteAuthStore;
     use chiron_gateway::auth::{AuthStore, NewUser};
     use chiron_store::{NewUser as StoreNewUser, SessionScope};
+
+    fn real_client(info: ServiceInfo) -> HttpChironClient {
+        let config = ClientConfig::new(&info.base_url()).expect("valid loopback base URL");
+        HttpChironClient::new(config).expect("initialize real HTTP client")
+    }
+
+    fn io_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build test I/O runtime")
+    }
 
     #[test]
     fn runtime_serves_health_on_loopback_and_shuts_down() {
@@ -320,6 +340,7 @@ mod tests {
         assert!(info.gateway_addr.ip().is_loopback());
         assert_ne!(info.gateway_addr.port(), 0);
         assert_eq!(info.schema_version, chiron_store::SCHEMA_VERSION);
+        assert_eq!(info.base_url(), format!("http://{}", info.gateway_addr));
         assert!(data_dir.join(STORE_FILE_NAME).is_file());
 
         probe_health(info.gateway_addr).expect("GET /healthz returns 200 with status ok");
@@ -330,6 +351,104 @@ mod tests {
             TcpStream::connect_timeout(&info.gateway_addr, Duration::from_millis(200)).is_err(),
             "gateway listener must be closed after shutdown"
         );
+        fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
+        dir.close().expect("cleanup temporary directory");
+    }
+
+    #[test]
+    fn runtime_reports_startup_failure_when_data_dir_is_unusable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let not_a_directory = dir.path().join("not-a-directory");
+        fs::write(&not_a_directory, b"file").expect("write blocking file");
+
+        let mut runtime = ServiceRuntime::start(&not_a_directory).expect("service thread starts");
+        let error = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect_err("store under a file path cannot start");
+        assert!(
+            matches!(&error, ServiceError::Startup(message) if !message.is_empty()),
+            "startup failure must be reported with a non-empty message: {error:?}"
+        );
+
+        runtime.shutdown();
+        assert!(
+            runtime.thread.is_none(),
+            "failed service thread must be joined"
+        );
+        dir.close().expect("cleanup temporary directory");
+    }
+
+    #[test]
+    fn runtime_http_client_bootstraps_lists_creates_and_survives_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let io = io_runtime();
+
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("start first runtime");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("first runtime becomes ready");
+        assert!(info.base_url().starts_with("http://127.0.0.1:"));
+
+        let client = real_client(info);
+        assert!(!client.is_authenticated());
+        let owner = io
+            .block_on(client.bootstrap_local())
+            .expect("bootstrap local owner through real HTTP client");
+        assert_eq!(owner.email, chiron_gateway::config::LOCAL_OWNER_EMAIL);
+        assert!(client.is_authenticated());
+
+        let created = io
+            .block_on(client.create_session(&CreateSessionRequest::new("desktop client session")))
+            .expect("create session through real HTTP client");
+        assert_eq!(created.title, "desktop client session");
+
+        let page = io
+            .block_on(client.list_sessions(100, 0))
+            .expect("list sessions through real HTTP client");
+        assert_eq!(page.total, Some(1));
+        assert_eq!(page.sessions.len(), 1);
+        assert_eq!(page.sessions[0].id, created.id);
+        let fetched = io
+            .block_on(client.get_session(&created.id))
+            .expect("read session through real HTTP client");
+        assert_eq!(fetched, created);
+
+        runtime.shutdown();
+        drop(runtime);
+
+        // 用同一数据目录重启并换一个全新的客户端（不共享内存令牌）：
+        // 重新 bootstrap 仍解析到同一个 owner，并能读到刚才的会话。
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("restart runtime");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("restarted runtime becomes ready");
+        let client = real_client(info);
+        assert!(!client.is_authenticated());
+        let owner_after_restart = io
+            .block_on(client.bootstrap_local())
+            .expect("bootstrap local owner after restart");
+        assert_eq!(owner_after_restart.id, owner.id);
+        assert_eq!(owner_after_restart.tenant_id, owner.tenant_id);
+
+        let page = io
+            .block_on(client.list_sessions(100, 0))
+            .expect("list sessions after restart");
+        assert_eq!(page.total, Some(1));
+        assert_eq!(page.sessions.len(), 1);
+        assert_eq!(page.sessions[0].id, created.id);
+        assert_eq!(page.sessions[0].title, "desktop client session");
+        let fetched = io
+            .block_on(client.get_session(&created.id))
+            .expect("read session after restart");
+        assert_eq!(fetched, created);
+
+        runtime.shutdown();
+        drop(runtime);
+        drop(io);
         fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
         dir.close().expect("cleanup temporary directory");
     }

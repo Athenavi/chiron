@@ -1,11 +1,15 @@
 //! Client layer between Chiron UIs / shells and the `chiron-gateway` HTTP API.
 //!
-//! The crate exposes one transport-agnostic async trait, [`ChironClient`], and two kinds of
-//! implementation:
+//! The crate exposes one transport-agnostic async trait, [`ChironClient`], and one HTTP/SSE
+//! implementation, [`HttpChironClient`], on every target:
 //!
-//! - native builds get `HttpChironClient`, a `reqwest`-based HTTP/SSE client;
-//! - wasm32 builds get `UnavailableClient`, which implements the same trait and returns
-//!   [`ClientError::Unsupported`] from every network operation (no browser transport yet).
+//! - native builds use `reqwest` for HTTP and SSE, with a separate connect timeout, no
+//!   redirects, and no system proxy;
+//! - wasm32 builds use the browser Fetch API with an `AbortController` total timeout and
+//!   `ReadableStream` bodies for finite responses and SSE (never `EventSource`, so the
+//!   bearer token stays in the `Authorization` header). Browser fetch has no separate
+//!   connect timeout or proxy control, and the gateway must allow the web origin through
+//!   CORS for `Authorization` (plus `Cache-Control` and `Last-Event-ID` for SSE).
 //!
 //! Public data types are reused from `chiron-contract` ([`AuthUser`], [`SessionSummary`],
 //! [`SessionListResponse`], [`CreateSessionRequest`]) and re-exported here so UI crates do
@@ -21,8 +25,9 @@
 //! - session tokens are held privately, never placed in URLs, and redacted from `Debug`;
 //! - the bearer token is only sent in the `Authorization` header of the configured gateway;
 //! - base URLs are validated (`http`/`https`, no userinfo, query, or fragment);
-//! - requests have total and connect timeouts, response bodies and SSE events have size
-//!   limits, and redirects are not followed;
+//! - requests have a total timeout (native builds also apply a connect timeout), response
+//!   bodies and SSE events have size limits, redirects are not followed, and the browser
+//!   transport rejects opaque or redirected responses;
 //! - server error messages are redacted (known secrets plus token-like substrings) and
 //!   truncated before becoming part of [`ClientError::HttpStatus`] or
 //!   [`ClientError::Unauthenticated`].
@@ -46,6 +51,7 @@
 mod client;
 mod config;
 mod error;
+mod protocol;
 mod sse;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,4 +74,4 @@ pub use crate::sse::SseEvent;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::http::HttpChironClient;
 #[cfg(target_arch = "wasm32")]
-pub use crate::wasm::UnavailableClient;
+pub use crate::wasm::HttpChironClient;

@@ -1,91 +1,883 @@
-//! wasm32 placeholder backend.
+//! Browser HTTP and SSE transport for [`ChironClient`] (wasm32).
 //!
-//! There is no browser HTTP transport in this crate yet. [`UnavailableClient`] implements
-//! the full [`ChironClient`] trait so UI code can compile and link for wasm32, but every
-//! network operation fails explicitly with [`ClientError::Unsupported`] instead of
-//! pretending to succeed.
+//! Requests use the Fetch API with an [`AbortController`] for a total timeout and with
+//! `redirect: "manual"`, `credentials: "omit"`, and `cache: "no-store"`. Response bodies,
+//! including the SSE stream, are read incrementally from `ReadableStream` so the same
+//! byte limits and frame parser as the native transport apply. `EventSource` is not used
+//! because it cannot send the bearer `Authorization` header.
+//!
+//! The gateway must allow this origin through CORS for the `Authorization` header (and
+//! `Cache-Control`/`Last-Event-ID` for SSE). Browser fetch does not distinguish a CORS
+//! rejection from a network failure; both are reported as
+//! [`TransportErrorKind::Connect`] with a message naming both possibilities. Because the
+//! Fetch API hides the status of a redirect when redirects are not followed, a redirect is
+//! reported as [`ClientError::InvalidResponse`] rather than as an HTTP status.
+
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
+use futures_util::stream;
+use js_sys::{Function, Promise, Reflect, Uint8Array};
+use serde_json::Value;
+use url::Url;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    AbortController, AbortSignal, Headers, ReadableStreamDefaultReader, ReadableStreamReadResult,
+    Request, RequestCache, RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response,
+    ResponseType, Window,
+};
 
 use crate::client::{ChironClient, EventStream};
 use crate::config::ClientConfig;
-use crate::error::ClientError;
+use crate::error::{ClientError, TransportErrorKind};
+use crate::protocol::{
+    self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token,
+    parse_auth_payload, parse_json_body, parse_session, parse_session_list,
+};
+use crate::sse::{SseEvent, SseParser};
 
-/// A wasm32 client with no transport: every operation returns [`ClientError::Unsupported`].
+/// Browser HTTP transport implementing [`ChironClient`] with Fetch and `ReadableStream`.
 ///
-/// It keeps the validated [`ClientConfig`] so callers can construct it the same way as the
-/// native client. Dropping in a browser transport later only requires a new implementation
-/// of [`ChironClient`]; the trait and DTO surface stay unchanged.
-#[derive(Debug, Clone)]
-pub struct UnavailableClient {
+/// The client owns an in-memory bearer token, adds it only as the `Authorization` request
+/// header, never places it in URLs, and redacts it from `Debug` output. Requests use the
+/// Fetch API with:
+///
+/// - a total timeout enforced by an [`AbortController`] (including reading the response
+///   body for finite requests); the SSE handshake uses the same request timeout, while an
+///   open SSE stream is unbounded;
+/// - `redirect: "manual"` and an explicit check that the response is a readable `basic` or
+///   `cors` response that was not redirected (opaque responses and redirects are rejected
+///   with [`ClientError::InvalidResponse`], because Fetch does not expose a redirect's
+///   status when redirects are not followed);
+/// - `credentials: "omit"` and `cache: "no-store"`, so ambient cookies and stale cached
+///   responses are not used;
+/// - incremental body reads with the configured `Content-Length`/byte limit, for finite
+///   responses and SSE events alike.
+///
+/// `ClientConfig::connect_timeout` is accepted for platform parity but is not applied:
+/// browsers expose no separate connection phase, so the total request timeout covers it.
+/// Clones share the same session state.
+#[derive(Clone)]
+pub struct HttpChironClient {
     config: ClientConfig,
+    auth: AuthState,
 }
 
-impl UnavailableClient {
-    /// Create the placeholder for `config`; this performs no network work.
-    pub fn new(config: ClientConfig) -> Self {
-        Self { config }
+impl fmt::Debug for HttpChironClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpChironClient")
+            .field("base_url", &self.config.base_url())
+            .field("authenticated", &self.auth.is_authenticated())
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpChironClient {
+    /// Build a browser HTTP client for `config`.
+    ///
+    /// Returns [`ClientError::Unsupported`] when the current environment has no browser
+    /// window or Fetch API. No network request is made until a method is called.
+    pub fn new(config: ClientConfig) -> Result<Self, ClientError> {
+        browser_window()?;
+        Ok(Self {
+            config,
+            auth: AuthState::new(),
+        })
     }
 
     /// The configuration this client was created with.
     pub fn config(&self) -> &ClientConfig {
         &self.config
     }
-}
 
-fn unsupported() -> ClientError {
-    ClientError::Unsupported(
-        "the wasm32 build of chiron-client has no HTTP transport yet".to_owned(),
-    )
+    pub(crate) fn config_ref(&self) -> &ClientConfig {
+        &self.config
+    }
+
+    async fn execute(
+        &self,
+        method: &str,
+        url: &str,
+        auth: RequestAuth<'_>,
+        body: Option<Vec<u8>>,
+        extra_secrets: &[&str],
+    ) -> Result<Vec<u8>, ClientError> {
+        let window = browser_window()?;
+        let used_token = auth.resolve(&self.auth)?;
+        let secrets = collect_secrets(used_token.as_ref(), extra_secrets);
+        let headers =
+            request_headers("application/json", used_token.as_ref(), body.is_some(), &[])?;
+        let (response, pending) = start_fetch(
+            &window,
+            method,
+            url,
+            headers,
+            body.as_deref(),
+            self.config.request_timeout(),
+            &secrets,
+        )
+        .await?;
+        check_response(&response)?;
+
+        let limit = self.config.max_response_bytes();
+        if (200..300).contains(&response.status()) {
+            read_body_limited(&response, limit, &pending, &secrets).await
+        } else {
+            let error_body = read_body_limited(&response, limit, &pending, &secrets)
+                .await
+                .ok();
+            Err(self.auth.map_http_error(
+                response.status(),
+                error_body.as_deref(),
+                used_token.as_ref(),
+                extra_secrets,
+            ))
+        }
+    }
+
+    async fn send_json(
+        &self,
+        method: &str,
+        url: Url,
+        auth: RequestAuth<'_>,
+        body: Vec<u8>,
+        extra_secrets: &[&str],
+    ) -> Result<Value, ClientError> {
+        let bytes = self
+            .execute(method, url.as_str(), auth, Some(body), extra_secrets)
+            .await?;
+        parse_json_body(&bytes)
+    }
+
+    async fn fetch_json(
+        &self,
+        method: &str,
+        url: Url,
+        auth: RequestAuth<'_>,
+    ) -> Result<Value, ClientError> {
+        let bytes = self.execute(method, url.as_str(), auth, None, &[]).await?;
+        parse_json_body(&bytes)
+    }
+
+    async fn send_no_content(
+        &self,
+        method: &str,
+        url: Url,
+        auth: RequestAuth<'_>,
+    ) -> Result<(), ClientError> {
+        let _bytes = self.execute(method, url.as_str(), auth, None, &[]).await?;
+        Ok(())
+    }
 }
 
 #[async_trait(?Send)]
-impl ChironClient for UnavailableClient {
+impl ChironClient for HttpChironClient {
     async fn bootstrap_local(&self) -> Result<AuthUser, ClientError> {
-        Err(unsupported())
+        let body = protocol::bootstrap_local_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::auth_endpoint(&self.config),
+                RequestAuth::None,
+                body,
+                &[],
+            )
+            .await?;
+        let (token, user) = parse_auth_payload(value)?;
+        self.auth.store_issued_token(token, user)
     }
 
-    async fn login(&self, _identifier: &str, _password: &str) -> Result<AuthUser, ClientError> {
-        Err(unsupported())
+    async fn login(&self, identifier: &str, password: &str) -> Result<AuthUser, ClientError> {
+        // The contract DTO carries the login identifier in its `email` field; the gateway
+        // resolves that field as the identifier (email first, then username).
+        let body = protocol::password_login_body(identifier, password)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::auth_endpoint(&self.config),
+                RequestAuth::None,
+                body,
+                &[password],
+            )
+            .await?;
+        let (token, user) = parse_auth_payload(value)?;
+        self.auth.store_issued_token(token, user)
     }
 
     async fn current_session(&self) -> Result<AuthUser, ClientError> {
-        Err(unsupported())
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::auth_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        let (token, user) = parse_auth_payload(value)?;
+        if !token.is_empty() {
+            self.auth.set(Token::new(token));
+        }
+        Ok(user)
     }
 
     async fn logout(&self) -> Result<(), ClientError> {
-        Err(unsupported())
+        // Drop the local token first: logout must sign the client out even if the request
+        // fails, is cancelled, or a concurrent login replaces the token while it is in flight.
+        let Some(token) = self.auth.take() else {
+            return Ok(());
+        };
+        self.send_no_content(
+            "DELETE",
+            protocol::auth_endpoint(&self.config),
+            RequestAuth::Token(&token),
+        )
+        .await
     }
 
     async fn list_sessions(
         &self,
-        _limit: u32,
-        _offset: u32,
+        limit: u32,
+        offset: u32,
     ) -> Result<SessionListResponse, ClientError> {
-        Err(unsupported())
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::sessions_page_endpoint(&self.config, limit, offset),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_session_list(value)
     }
 
     async fn create_session(
         &self,
-        _request: &CreateSessionRequest,
+        request: &CreateSessionRequest,
     ) -> Result<SessionSummary, ClientError> {
-        Err(unsupported())
+        let body = protocol::create_session_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::sessions_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_session(value)
     }
 
-    async fn get_session(&self, _id: &str) -> Result<SessionSummary, ClientError> {
-        Err(unsupported())
+    async fn get_session(&self, id: &str) -> Result<SessionSummary, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::session_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_session(value)
     }
 
-    async fn delete_session(&self, _id: &str) -> Result<(), ClientError> {
-        Err(unsupported())
+    async fn delete_session(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::session_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
-        Err(unsupported())
+        let connection = open_event_stream(self, None).await?;
+        Ok(event_stream(self.clone(), connection))
     }
 
     fn is_authenticated(&self) -> bool {
-        false
+        self.auth.is_authenticated()
+    }
+}
+
+/// The global `fetch` function, if this environment exposes one.
+fn browser_fetch(window: &Window) -> Result<Function, ClientError> {
+    match Reflect::get(window.as_ref(), &JsValue::from_str("fetch")) {
+        Ok(fetch) if fetch.is_function() => Ok(fetch.unchecked_into()),
+        _ => Err(ClientError::Unsupported(
+            "browser fetch API is unavailable in this environment".to_owned(),
+        )),
+    }
+}
+
+/// The browser window, if this environment exposes a usable Fetch API.
+fn browser_window() -> Result<Window, ClientError> {
+    let Some(window) = web_sys::window() else {
+        return Err(ClientError::Unsupported(
+            "browser window is unavailable in this environment".to_owned(),
+        ));
+    };
+    browser_fetch(&window)?;
+    Ok(window)
+}
+
+/// The secrets (session token and caller-provided values such as a password) that must
+/// never appear in a transport error message.
+fn collect_secrets<'a>(token: Option<&'a Token>, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut secrets = Vec::new();
+    if let Some(token) = token {
+        secrets.push(token.as_str());
+    }
+    for secret in extra {
+        if !secret.is_empty() {
+            secrets.push(secret);
+        }
+    }
+    secrets
+}
+
+/// Build the request headers. The token is only ever placed in `authorization`.
+fn request_headers(
+    accept: &str,
+    token: Option<&Token>,
+    json_body: bool,
+    extra: &[(&str, &str)],
+) -> Result<Headers, ClientError> {
+    let headers = Headers::new().map_err(|_| {
+        ClientError::Unsupported(
+            "browser Headers API is unavailable in this environment".to_owned(),
+        )
+    })?;
+    headers
+        .set("accept", accept)
+        .map_err(|_| header_build_error())?;
+    if json_body {
+        headers
+            .set("content-type", "application/json")
+            .map_err(|_| header_build_error())?;
+    }
+    if let Some(token) = token {
+        headers
+            .set("authorization", &token.bearer_value())
+            .map_err(|_| {
+                ClientError::InvalidResponse(
+                    "stored session token cannot be sent as a bearer header".to_owned(),
+                )
+            })?;
+    }
+    for (name, value) in extra {
+        headers.set(name, value).map_err(|_| header_build_error())?;
+    }
+    Ok(headers)
+}
+
+fn header_build_error() -> ClientError {
+    ClientError::Config("failed to build browser HTTP headers".to_owned())
+}
+
+/// Build a `Request` with no ambient credentials, no cache, no automatic redirects, and
+/// CORS mode so cross-origin responses are only exposed after an explicit CORS grant.
+fn build_request(
+    method: &str,
+    url: &str,
+    headers: Headers,
+    body: Option<&[u8]>,
+    signal: &AbortSignal,
+) -> Result<Request, ClientError> {
+    let headers_value: JsValue = headers.into();
+    let init = RequestInit::new();
+    init.set_method(method);
+    init.set_mode(RequestMode::Cors);
+    init.set_credentials(RequestCredentials::Omit);
+    init.set_cache(RequestCache::NoStore);
+    init.set_redirect(RequestRedirect::Manual);
+    init.set_headers(&headers_value);
+    init.set_signal(Some(signal));
+    if let Some(bytes) = body {
+        let array = Uint8Array::from(bytes);
+        let body_value: JsValue = array.into();
+        init.set_body(&body_value);
+    }
+    Request::new_with_str_and_init(url, &init)
+        .map_err(|_| ClientError::Config("failed to build a browser HTTP request".to_owned()))
+}
+
+/// Timers are millisecond-based and bounded to a signed 32-bit delay.
+fn timer_millis(duration: Duration) -> i32 {
+    i32::try_from(duration.as_millis()).unwrap_or(i32::MAX)
+}
+
+/// An armed `setTimeout` that aborts the in-flight fetch and records that it fired.
+struct TimeoutGuard {
+    window: Window,
+    handle: Option<i32>,
+    closure: Option<Closure<dyn FnMut()>>,
+    fired: Rc<Cell<bool>>,
+}
+
+impl TimeoutGuard {
+    fn arm(
+        window: &Window,
+        controller: &AbortController,
+        timeout: Duration,
+    ) -> Result<Self, ClientError> {
+        let fired = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&fired);
+        let controller = controller.clone();
+        let closure = Closure::<dyn FnMut()>::new(move || {
+            flag.set(true);
+            controller.abort();
+        });
+        let handle = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                closure.as_ref().unchecked_ref(),
+                timer_millis(timeout),
+            )
+            .map_err(|_| {
+                ClientError::Config("failed to arm the browser request timeout".to_owned())
+            })?;
+        Ok(Self {
+            window: window.clone(),
+            handle: Some(handle),
+            closure: Some(closure),
+            fired,
+        })
+    }
+
+    fn timed_out(&self) -> bool {
+        self.fired.get()
+    }
+
+    fn disarm(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.window.clear_timeout_with_handle(handle);
+        }
+        self.closure = None;
+    }
+}
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+/// A fetch in flight. Dropping it aborts the controller, which also cancels a response
+/// body that is still being read.
+struct PendingFetch {
+    controller: AbortController,
+    timeout_guard: Option<TimeoutGuard>,
+    timeout: Duration,
+}
+
+impl PendingFetch {
+    fn timed_out(&self) -> bool {
+        self.timeout_guard
+            .as_ref()
+            .is_some_and(TimeoutGuard::timed_out)
+    }
+
+    /// Stop the total timeout while keeping the abort handle (used once SSE headers arrive).
+    fn disarm_timeout(&mut self) {
+        self.timeout_guard = None;
+    }
+}
+
+impl Drop for PendingFetch {
+    fn drop(&mut self) {
+        self.controller.abort();
+    }
+}
+
+/// Start a fetch and arm the total timeout before the first network tick.
+async fn start_fetch(
+    window: &Window,
+    method: &str,
+    url: &str,
+    headers: Headers,
+    body: Option<&[u8]>,
+    timeout: Duration,
+    secrets: &[&str],
+) -> Result<(Response, PendingFetch), ClientError> {
+    let controller = AbortController::new().map_err(|_| {
+        ClientError::Unsupported(
+            "browser AbortController is unavailable in this environment".to_owned(),
+        )
+    })?;
+    let request = build_request(method, url, headers, body, &controller.signal())?;
+    let timeout_guard = TimeoutGuard::arm(window, &controller, timeout)?;
+    let pending = PendingFetch {
+        controller,
+        timeout_guard: Some(timeout_guard),
+        timeout,
+    };
+    // Call `fetch` dynamically so a synchronous exception (for example from a non-standard
+    // fetch shim) becomes a classified error instead of escaping the wasm-bindgen boundary.
+    let fetch = browser_fetch(window)?;
+    let promise = match fetch.call1(window.as_ref(), request.as_ref()) {
+        Ok(value) => value.unchecked_into::<Promise>(),
+        Err(error) => {
+            let timed_out = pending.timed_out();
+            return Err(fetch_rejection(&error, timed_out, timeout, secrets));
+        }
+    };
+    match JsFuture::from(promise).await {
+        Ok(value) => {
+            let response: Response = value.unchecked_into();
+            Ok((response, pending))
+        }
+        Err(error) => {
+            let timed_out = pending.timed_out();
+            Err(fetch_rejection(&error, timed_out, timeout, secrets))
+        }
+    }
+}
+
+/// Reject opaque, redirected, or otherwise unreadable responses before looking at status.
+fn check_response(response: &Response) -> Result<(), ClientError> {
+    match response.type_() {
+        ResponseType::Basic | ResponseType::Cors => {}
+        ResponseType::Opaqueredirect => {
+            return Err(ClientError::InvalidResponse(
+                "gateway returned a redirect; redirects are not followed".to_owned(),
+            ));
+        }
+        ResponseType::Opaque => {
+            return Err(ClientError::InvalidResponse(
+                "gateway response is opaque; CORS does not expose it to this origin".to_owned(),
+            ));
+        }
+        _ => {
+            return Err(ClientError::InvalidResponse(
+                "gateway response is not a readable basic or CORS response".to_owned(),
+            ));
+        }
+    }
+    if response.redirected() {
+        return Err(ClientError::InvalidResponse(
+            "gateway redirected the request; redirects are not followed".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn js_error_text(error: &JsValue) -> String {
+    Reflect::get(error, &JsValue::from_str("message"))
+        .ok()
+        .and_then(|value| value.as_string())
+        .or_else(|| error.as_string())
+        .unwrap_or_default()
+}
+
+fn transport_from_js(
+    error: &JsValue,
+    kind: TransportErrorKind,
+    context: &str,
+    secrets: &[&str],
+) -> ClientError {
+    let detail = protocol::sanitize_server_message(&js_error_text(error), secrets);
+    let message = if detail.is_empty() {
+        context.to_owned()
+    } else {
+        format!("{context}: {detail}")
+    };
+    ClientError::Transport { kind, message }
+}
+
+/// Fetch rejections cover connection failures, CORS rejections, and blocked requests; the
+/// browser intentionally does not expose which one happened. Timeouts are identified by
+/// the timer flag instead of by the rejection's error name.
+fn fetch_rejection(
+    error: &JsValue,
+    timed_out: bool,
+    timeout: Duration,
+    secrets: &[&str],
+) -> ClientError {
+    if timed_out {
+        return ClientError::Transport {
+            kind: TransportErrorKind::Timeout,
+            message: format!("browser request timed out after {} ms", timeout.as_millis()),
+        };
+    }
+    transport_from_js(
+        error,
+        TransportErrorKind::Connect,
+        "browser fetch failed (network error, CORS rejection, or blocked request)",
+        secrets,
+    )
+}
+
+fn body_read_error(error: &JsValue, pending: &PendingFetch, secrets: &[&str]) -> ClientError {
+    if pending.timed_out() {
+        return ClientError::Transport {
+            kind: TransportErrorKind::Timeout,
+            message: format!(
+                "browser request timed out after {} ms",
+                pending.timeout.as_millis()
+            ),
+        };
+    }
+    transport_from_js(
+        error,
+        TransportErrorKind::Body,
+        "reading the browser response body failed",
+        secrets,
+    )
+}
+
+/// Read a finite response body incrementally, enforcing `Content-Length` and actual bytes.
+async fn read_body_limited(
+    response: &Response,
+    limit: usize,
+    pending: &PendingFetch,
+    secrets: &[&str],
+) -> Result<Vec<u8>, ClientError> {
+    let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
+    let declared = response
+        .headers()
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit_u64) {
+        return Err(ClientError::ResponseTooLarge { limit });
+    }
+    let Some(stream) = response.body() else {
+        if matches!(response.status(), 204 | 205 | 304) {
+            return Ok(Vec::new());
+        }
+        return Err(ClientError::Unsupported(
+            "this browser does not expose a readable fetch body stream".to_owned(),
+        ));
+    };
+    let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    let mut body = Vec::new();
+    loop {
+        let promise = reader.read();
+        let value = match JsFuture::from(promise).await {
+            Ok(value) => value,
+            Err(error) => return Err(body_read_error(&error, pending, secrets)),
+        };
+        let chunk: ReadableStreamReadResult = value.unchecked_into();
+        if chunk.get_done().unwrap_or(false) {
+            return Ok(body);
+        }
+        let value = chunk.get_value();
+        if value.is_null() || value.is_undefined() {
+            continue;
+        }
+        let bytes = Uint8Array::new(&value).to_vec();
+        if body.len().saturating_add(bytes.len()) > limit {
+            return Err(ClientError::ResponseTooLarge { limit });
+        }
+        body.extend_from_slice(&bytes);
+    }
+}
+
+/// One open `text/event-stream` response and its incremental parser.
+struct BrowserEventConnection {
+    reader: ReadableStreamDefaultReader,
+    parser: SseParser,
+    /// Disarmed timeout guard kept for its abort handle: dropping it closes the fetch.
+    pending: PendingFetch,
+}
+
+impl BrowserEventConnection {
+    async fn next_event(&mut self, max_bytes: usize) -> Result<Option<SseEvent>, ClientError> {
+        loop {
+            if let Some(event) = self.parser.pop_event() {
+                return Ok(Some(event));
+            }
+            let promise = self.reader.read();
+            let value = match JsFuture::from(promise).await {
+                Ok(value) => value,
+                Err(error) => return Err(body_read_error(&error, &self.pending, &[])),
+            };
+            let chunk: ReadableStreamReadResult = value.unchecked_into();
+            if chunk.get_done().unwrap_or(false) {
+                return Ok(None);
+            }
+            let value = chunk.get_value();
+            if value.is_null() || value.is_undefined() {
+                continue;
+            }
+            let bytes = Uint8Array::new(&value).to_vec();
+            self.parser.feed(&bytes, max_bytes)?;
+        }
+    }
+
+    fn last_event_id(&self) -> Option<&str> {
+        self.parser.last_event_id()
+    }
+}
+
+/// Open `GET /v1/events`, validating the status and content type before returning.
+///
+/// A held token is sent as `Authorization: Bearer`; `Last-Event-ID` is added on reconnects.
+/// A 401 clears the token used for this attempt and maps to [`ClientError::Unauthenticated`].
+async fn open_event_stream(
+    client: &HttpChironClient,
+    last_event_id: Option<&str>,
+) -> Result<BrowserEventConnection, ClientError> {
+    let window = browser_window()?;
+    let config = client.config_ref();
+    let token = client.auth.token();
+    let mut extra: Vec<(&str, &str)> = vec![("cache-control", "no-cache")];
+    if let Some(last_event_id) = last_event_id {
+        protocol::validate_last_event_id(last_event_id)?;
+        extra.push((LAST_EVENT_ID_HEADER, last_event_id));
+    }
+    let headers = request_headers(EVENT_STREAM_MIME, token.as_ref(), false, &extra)?;
+    let mut secrets: Vec<&str> = Vec::new();
+    if let Some(token) = token.as_ref() {
+        secrets.push(token.as_str());
+    }
+
+    // Bound the handshake (fetch + response headers); the stream itself may stay open.
+    let timeout = config.request_timeout();
+    let url = protocol::events_endpoint(config);
+    let (response, mut pending) = start_fetch(
+        &window,
+        "GET",
+        url.as_str(),
+        headers,
+        None,
+        timeout,
+        &secrets,
+    )
+    .await?;
+    check_response(&response)?;
+    if !(200..300).contains(&response.status()) {
+        let limit = config.max_response_bytes();
+        let error_body = read_body_limited(&response, limit, &pending, &secrets)
+            .await
+            .ok();
+        return Err(client.auth.map_http_error(
+            response.status(),
+            error_body.as_deref(),
+            token.as_ref(),
+            &[],
+        ));
+    }
+    let mime = response
+        .headers()
+        .get("content-type")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mime = mime.split(';').next().map(str::trim).unwrap_or("");
+    if !mime.eq_ignore_ascii_case(EVENT_STREAM_MIME) {
+        return Err(ClientError::InvalidResponse(
+            "event stream response is not `text/event-stream`".to_owned(),
+        ));
+    }
+    let Some(stream) = response.body() else {
+        return Err(ClientError::Unsupported(
+            "this browser does not expose a readable fetch body stream for SSE".to_owned(),
+        ));
+    };
+    let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    pending.disarm_timeout();
+    Ok(BrowserEventConnection {
+        reader,
+        parser: SseParser::new(),
+        pending,
+    })
+}
+
+/// Wait before a reconnect using the browser timer queue.
+async fn wait_before_reconnect(delay: Duration) -> Result<(), ClientError> {
+    let window = browser_window()?;
+    let millis = timer_millis(delay);
+    let promise = Promise::new(&mut |resolve, _reject| {
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis);
+    });
+    JsFuture::from(promise)
+        .await
+        .map(|_| ())
+        .map_err(|_| ClientError::Transport {
+            kind: TransportErrorKind::Request,
+            message: "failed to schedule the SSE reconnect delay".to_owned(),
+        })
+}
+
+struct SseState {
+    client: HttpChironClient,
+    connection: Option<BrowserEventConnection>,
+    last_event_id: Option<String>,
+    reconnect_delay: Duration,
+    finished: bool,
+}
+
+/// Wrap an already-open connection in a stream that reconnects after a clean EOF.
+///
+/// Clean EOF waits `sse_reconnect_delay` and reconnects with `Last-Event-ID`. Read errors
+/// and failed reconnect attempts are yielded once as `Err` and finish the stream.
+/// Dropping the stream aborts the active fetch.
+fn event_stream(client: HttpChironClient, connection: BrowserEventConnection) -> EventStream {
+    let state = SseState {
+        reconnect_delay: client.config_ref().sse_reconnect_delay(),
+        client,
+        connection: Some(connection),
+        last_event_id: None,
+        finished: false,
+    };
+    Box::pin(stream::unfold(state, |mut state| async move {
+        let item = next_event(&mut state).await?;
+        Some((item, state))
+    }))
+}
+
+async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError>> {
+    loop {
+        if state.finished {
+            return None;
+        }
+        let max_bytes = state.client.config_ref().max_response_bytes();
+        let step = match state.connection.as_mut() {
+            Some(connection) => Some(connection.next_event(max_bytes).await),
+            None => None,
+        };
+        match step {
+            Some(Ok(Some(event))) => {
+                if let Some(id) = &event.id {
+                    state.last_event_id = Some(id.clone());
+                }
+                return Some(Ok(event));
+            }
+            Some(Ok(None)) => {
+                let last_id = state
+                    .connection
+                    .take()
+                    .and_then(|connection| connection.last_event_id().map(str::to_owned));
+                if last_id.is_some() {
+                    state.last_event_id = last_id;
+                }
+                if let Err(error) = wait_before_reconnect(state.reconnect_delay).await {
+                    state.finished = true;
+                    return Some(Err(error));
+                }
+                match open_event_stream(&state.client, state.last_event_id.as_deref()).await {
+                    Ok(connection) => state.connection = Some(connection),
+                    Err(error) => {
+                        state.finished = true;
+                        return Some(Err(error));
+                    }
+                }
+            }
+            Some(Err(error)) => {
+                state.connection = None;
+                state.finished = true;
+                return Some(Err(error));
+            }
+            None => match open_event_stream(&state.client, state.last_event_id.as_deref()).await {
+                Ok(connection) => state.connection = Some(connection),
+                Err(error) => {
+                    state.finished = true;
+                    return Some(Err(error));
+                }
+            },
+        }
     }
 }

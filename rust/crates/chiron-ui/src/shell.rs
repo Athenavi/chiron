@@ -137,8 +137,8 @@ impl AppShell {
     /// 创建注入 `client` 的壳视图：首次渲染时自动异步加载当前用户与会话列表。
     ///
     /// 未调用本构造函数的旧调用方保持 [`AppShell::new`] 的静态行为，不发出任何请求。
-    /// `client` 以 trait object 注入，测试可使用内存实现；wasm 构建可传入
-    /// `UnavailableClient`，加载失败会在 Chat 页显示可重试的错误。
+    /// `client` 以 trait object 注入，测试可使用内存实现；浏览器环境缺少必要传输能力时，
+    /// 加载失败会在 Chat 页显示可重试的错误。
     pub fn with_client(theme: ThemeName, lang: Lang, client: Arc<dyn ChironClient>) -> Self {
         Self {
             client: Some(client),
@@ -1619,9 +1619,122 @@ impl Render for AppShell {
 #[cfg(test)]
 mod tests {
     // gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏，测试模块只显式导入被测项。
-    use super::{AppShell, NAV_ITEMS, color_rgba, color_u32};
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use async_trait::async_trait;
+    use chiron_client::{
+        AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream,
+        SessionListResponse, SessionSummary,
+    };
+
+    use super::{AppShell, NAV_ITEMS, chat, color_rgba, color_u32};
+    use crate::chat::ChatPhase;
     use crate::i18n::{Lang, Msg};
     use crate::theme::ThemeName;
+
+    struct StubClient;
+
+    fn unsupported() -> ClientError {
+        ClientError::Unsupported("not exercised by this shell test".to_owned())
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let waker = Waker::noop();
+        let mut context = Context::from_waker(waker);
+        let mut future = pin!(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(output) => return output,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ChironClient for StubClient {
+        async fn bootstrap_local(&self) -> Result<AuthUser, ClientError> {
+            Ok(AuthUser {
+                id: "owner-1".to_owned(),
+                email: "owner@chiron.local".to_owned(),
+                name: "Owner".to_owned(),
+                role: "owner".to_owned(),
+                ..AuthUser::default()
+            })
+        }
+
+        async fn login(&self, _identifier: &str, _password: &str) -> Result<AuthUser, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn current_session(&self) -> Result<AuthUser, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn logout(&self) -> Result<(), ClientError> {
+            Ok(())
+        }
+
+        async fn list_sessions(
+            &self,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<SessionListResponse, ClientError> {
+            Ok(SessionListResponse::new(vec![SessionSummary {
+                id: "sess-1".to_owned(),
+                title: "Desktop chat".to_owned(),
+                model: None,
+                created_at: 1_700_000_000_000,
+                updated_at: 1_700_000_001_000,
+            }]))
+        }
+
+        async fn create_session(
+            &self,
+            _request: &CreateSessionRequest,
+        ) -> Result<SessionSummary, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn get_session(&self, _id: &str) -> Result<SessionSummary, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn delete_session(&self, _id: &str) -> Result<(), ClientError> {
+            Err(unsupported())
+        }
+
+        async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
+            Err(unsupported())
+        }
+
+        fn is_authenticated(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn with_client_shell_drives_injected_client_state_from_loading_to_ready() {
+        let client: Arc<dyn ChironClient> = Arc::new(StubClient);
+        let mut shell =
+            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, Arc::clone(&client));
+        assert_eq!(shell.chat_state().phase(), &ChatPhase::Loading);
+        assert!(shell.chat_state().sessions().is_empty());
+        assert!(shell.chat_state().user().is_none());
+
+        let outcome = block_on(chat::hydrate(client.as_ref()));
+        shell.chat.apply_hydration(outcome);
+
+        assert_eq!(shell.chat_state().phase(), &ChatPhase::Ready);
+        assert_eq!(
+            shell.chat_state().user().map(|user| user.id.as_str()),
+            Some("owner-1")
+        );
+        assert_eq!(shell.chat_state().sessions().len(), 1);
+        assert_eq!(shell.chat_state().selected_id(), Some("sess-1"));
+    }
 
     #[test]
     fn new_shell_starts_on_home_with_requested_theme_and_language() {

@@ -61,7 +61,8 @@ pub enum ClientError {
     InvalidResponse(String),
     /// Authentication is missing, rejected, or no longer valid.
     Unauthenticated(String),
-    /// The operation is unavailable in this build (for example, no HTTP backend on wasm32).
+    /// The operation is unavailable in this environment (for example, a browser build
+    /// without the Fetch API or a readable response stream).
     Unsupported(String),
 }
 

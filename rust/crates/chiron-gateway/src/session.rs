@@ -3,8 +3,10 @@
 //! 最小闭环：进程内存储（[`InMemorySessionStore`]）；桌面持久化实现
 //! [`crate::SqliteSessionStore`] 通过同一个 [`SessionStore`] trait 接入，路由与处理器无需改动。
 //!
-//! 所有操作都按已认证 [`AuthUser`] 的 `id` + `tenant_id` 作用域隔离；跨用户/跨租户的
-//! 读写返回 `None`/`false`（路由按 404 处理），存储本身不提供未作用域入口。
+//! 所有操作（会话与消息）都按已认证 [`AuthUser`] 的 `id` + `tenant_id` 作用域隔离；跨用户/
+//! 跨租户的读写返回 `None`/`false` 或 [`MessageOutcome::NotFound`]（路由按 404 处理），存储
+//! 本身不提供未作用域入口。消息只能以 `role=user` 追加，`assistant` / `tool` 等角色留给
+//! 后续引擎写入。
 //!
 //! 时间戳使用 RFC 3339 UTC 字符串（秒精度），不引入 `chrono` 依赖。
 
@@ -14,7 +16,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::auth::AuthUser;
-use crate::config::{DEFAULT_SESSION_TITLE, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS};
+use crate::config::{
+    DEFAULT_SESSION_TITLE, MESSAGE_ID_PREFIX, MESSAGE_ROLE_USER, SESSION_ID_PREFIX,
+    SESSION_TITLE_MAX_CHARS,
+};
 use crate::id::prefixed_id;
 
 /// 一条对话会话的对外视图（字段命名对齐旧 Go / 前端 `ChatSession`）。
@@ -50,6 +55,45 @@ pub struct SessionPage {
     pub offset: usize,
 }
 
+/// 一条对话消息的对外视图（`id` / `role` / `content` / `created_at` 对齐旧 Go `Message`）。
+///
+/// `content` 原样保存与返回，不做 Markdown/HTML 解释；时间戳为 RFC 3339 UTC（秒精度）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageRecord {
+    /// 消息 id。
+    pub id: String,
+    /// 所属会话 id。
+    pub session_id: String,
+    /// 会话内单调递增序号（从 1 开始）。
+    pub seq: i64,
+    /// 消息角色；经本网关写入的记录恒为 `user`。
+    pub role: String,
+    /// 消息正文。
+    pub content: String,
+    /// 创建时间（RFC 3339 UTC）。
+    pub created_at: String,
+}
+
+/// 一个会话的全部消息，按 `seq` 升序排列。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageList {
+    /// 消息列表（按 `seq` 升序）。
+    pub items: Vec<MessageRecord>,
+    /// 消息总数。
+    pub total: usize,
+}
+
+/// 消息存储操作的结果：成功、会话不可见（路由按 404）或存储不可用（路由按 500）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageOutcome<T> {
+    /// 操作成功。
+    Ok(T),
+    /// 会话不存在，或不属于当前用户/租户（含无效归属）。
+    NotFound,
+    /// 存储不可用，或实现未提供消息能力。
+    Unavailable,
+}
+
 /// 会话存储（按已认证用户作用域隔离）。
 ///
 /// 实现必须线程安全（会被 [`crate::AppState`] 放进 `Arc` 并在多个请求间共享），并且只读写
@@ -78,6 +122,31 @@ pub trait SessionStore: Send + Sync {
     fn rename(&self, user: &AuthUser, id: &str, title: &str) -> Option<SessionRecord>;
     /// 删除当前用户/租户的会话；返回它此前是否存在。
     fn delete(&self, user: &AuthUser, id: &str) -> bool;
+    /// 按 `seq` 升序列出当前用户/租户某个会话的全部消息。
+    ///
+    /// 会话不存在或不属于当前范围返回 [`MessageOutcome::NotFound`]。默认返回
+    /// [`MessageOutcome::Unavailable`]（未实现消息能力的存储不会被当作空会话），
+    /// 因此新增此能力不会破坏既有实现。
+    fn try_list_messages(
+        &self,
+        _user: &AuthUser,
+        _session_id: &str,
+    ) -> MessageOutcome<MessageList> {
+        MessageOutcome::Unavailable
+    }
+    /// 以当前用户/租户身份向会话追加一条 `role=user` 消息，并刷新会话 `updated_at`。
+    ///
+    /// `content` 由调用方校验后原样保存；同一会话内 `seq` 单调递增。默认返回
+    /// [`MessageOutcome::Unavailable`]；会话不存在或不属于当前范围返回
+    /// [`MessageOutcome::NotFound`]，且不产生任何写入。
+    fn try_append_user_message(
+        &self,
+        _user: &AuthUser,
+        _session_id: &str,
+        _content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        MessageOutcome::Unavailable
+    }
 }
 
 /// 一条带归属的进程内会话记录。
@@ -86,6 +155,7 @@ struct StoredSession {
     owner_id: String,
     tenant_id: i64,
     record: SessionRecord,
+    messages: Vec<MessageRecord>,
 }
 
 impl StoredSession {
@@ -160,6 +230,7 @@ impl SessionStore for InMemorySessionStore {
             owner_id: user.id.clone(),
             tenant_id: user.tenant_id,
             record: record.clone(),
+            messages: Vec::new(),
         });
         Some(record)
     }
@@ -195,6 +266,55 @@ impl SessionStore for InMemorySessionStore {
         let before = records.len();
         records.retain(|stored| !(stored.belongs_to(user) && stored.record.id == id));
         records.len() != before
+    }
+
+    fn try_list_messages(&self, user: &AuthUser, session_id: &str) -> MessageOutcome<MessageList> {
+        if !valid_scope(user) {
+            return MessageOutcome::NotFound;
+        }
+        let records = self.lock();
+        let Some(stored) = records
+            .iter()
+            .find(|stored| stored.belongs_to(user) && stored.record.id == session_id)
+        else {
+            return MessageOutcome::NotFound;
+        };
+        let items = stored.messages.clone();
+        MessageOutcome::Ok(MessageList {
+            total: items.len(),
+            items,
+        })
+    }
+
+    fn try_append_user_message(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        if !valid_scope(user) {
+            return MessageOutcome::NotFound;
+        }
+        let mut records = self.lock();
+        let Some(stored) = records
+            .iter_mut()
+            .find(|stored| stored.belongs_to(user) && stored.record.id == session_id)
+        else {
+            return MessageOutcome::NotFound;
+        };
+        let seq = stored.messages.last().map_or(1, |last| last.seq + 1);
+        let created_at = now_rfc3339();
+        let message = MessageRecord {
+            id: prefixed_id(MESSAGE_ID_PREFIX),
+            session_id: stored.record.id.clone(),
+            seq,
+            role: MESSAGE_ROLE_USER.to_owned(),
+            content: content.to_owned(),
+            created_at: created_at.clone(),
+        };
+        stored.record.updated_at = created_at;
+        stored.messages.push(message.clone());
+        MessageOutcome::Ok(message)
     }
 }
 
@@ -495,5 +615,196 @@ mod tests {
         assert_eq!(rfc3339_utc(1_700_000_000), "2023-11-14T22:13:20Z");
         // 闰年 2 月 29 日。
         assert_eq!(rfc3339_utc(1_709_164_800), "2024-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn messages_are_appended_in_seq_order_and_read_back() {
+        let store = InMemorySessionStore::new();
+        let alice = user("alice", 1);
+        let session = store.create(
+            &alice,
+            NewSession {
+                title: "with messages".to_owned(),
+            },
+        );
+
+        assert_eq!(
+            store.try_list_messages(&alice, &session.id),
+            MessageOutcome::Ok(MessageList {
+                items: Vec::new(),
+                total: 0,
+            })
+        );
+
+        // 正文原样保存（保留首尾空白、Markdown/HTML 字符与 JSON 文本），不做解释。
+        let first_content = "  hello <b>world</b> & {\"json\":true}\nsecond line  ";
+        let MessageOutcome::Ok(first) =
+            store.try_append_user_message(&alice, &session.id, first_content)
+        else {
+            panic!("owner must be able to append a message");
+        };
+        assert!(first.id.starts_with(MESSAGE_ID_PREFIX));
+        assert_eq!(first.session_id, session.id);
+        assert_eq!(first.seq, 1);
+        assert_eq!(first.role, MESSAGE_ROLE_USER);
+        assert_eq!(first.content, first_content);
+        assert!(first.created_at.ends_with('Z'));
+        assert_eq!(first.created_at.len(), 20);
+        assert_eq!(
+            store
+                .get(&alice, &session.id)
+                .expect("session exists")
+                .updated_at,
+            first.created_at
+        );
+
+        let MessageOutcome::Ok(second) =
+            store.try_append_user_message(&alice, &session.id, "第二条 🙂")
+        else {
+            panic!("owner must be able to append a second message");
+        };
+        assert_eq!(second.seq, 2);
+        assert_eq!(second.role, MESSAGE_ROLE_USER);
+        assert_eq!(second.content, "第二条 🙂");
+        assert_ne!(second.id, first.id);
+        assert_eq!(
+            store
+                .get(&alice, &session.id)
+                .expect("session exists")
+                .updated_at,
+            second.created_at
+        );
+
+        assert_eq!(
+            store.try_list_messages(&alice, &session.id),
+            MessageOutcome::Ok(MessageList {
+                items: vec![first, second],
+                total: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn messages_are_isolated_and_cascade_when_the_session_is_deleted() {
+        let store = InMemorySessionStore::new();
+        let alice = user("alice", 1);
+        let bob = user("bob", 1);
+        let alice_elsewhere = user("alice", 2);
+        let first = store.create(
+            &alice,
+            NewSession {
+                title: "first".to_owned(),
+            },
+        );
+        let second = store.create(
+            &alice,
+            NewSession {
+                title: "second".to_owned(),
+            },
+        );
+        let MessageOutcome::Ok(first_message) =
+            store.try_append_user_message(&alice, &first.id, "first secret")
+        else {
+            panic!("append first");
+        };
+        let MessageOutcome::Ok(second_message) =
+            store.try_append_user_message(&alice, &second.id, "second secret")
+        else {
+            panic!("append second");
+        };
+
+        for intruder in [
+            &bob,
+            &alice_elsewhere,
+            &user("   ", 1),
+            &user("alice", 0),
+            &user("alice", -1),
+        ] {
+            assert_eq!(
+                store.try_list_messages(intruder, &first.id),
+                MessageOutcome::NotFound
+            );
+            assert_eq!(
+                store.try_append_user_message(intruder, &first.id, "hijack"),
+                MessageOutcome::NotFound
+            );
+        }
+        assert_eq!(
+            store.try_list_messages(&alice, "sess_missing"),
+            MessageOutcome::NotFound
+        );
+        assert_eq!(
+            store.try_append_user_message(&alice, "sess_missing", "x"),
+            MessageOutcome::NotFound
+        );
+        assert_eq!(
+            store.try_list_messages(&alice, &first.id),
+            MessageOutcome::Ok(MessageList {
+                items: vec![first_message],
+                total: 1,
+            })
+        );
+
+        // 删除会话同时清掉它的消息；其他会话不受影响。
+        assert!(store.delete(&alice, &first.id));
+        assert_eq!(
+            store.try_list_messages(&alice, &first.id),
+            MessageOutcome::NotFound
+        );
+        assert_eq!(
+            store.try_append_user_message(&alice, &first.id, "after delete"),
+            MessageOutcome::NotFound
+        );
+        assert_eq!(
+            store.try_list_messages(&alice, &second.id),
+            MessageOutcome::Ok(MessageList {
+                items: vec![second_message],
+                total: 1,
+            })
+        );
+    }
+
+    /// 只实现必需会话方法的外部存储：消息能力沿用 trait 默认实现。
+    struct SessionsOnlyStore;
+
+    impl SessionStore for SessionsOnlyStore {
+        fn list(&self, _user: &AuthUser, limit: usize, offset: usize) -> SessionPage {
+            SessionPage {
+                items: Vec::new(),
+                total: 0,
+                limit,
+                offset,
+            }
+        }
+
+        fn create(&self, _user: &AuthUser, _input: NewSession) -> SessionRecord {
+            new_record("")
+        }
+
+        fn get(&self, _user: &AuthUser, _id: &str) -> Option<SessionRecord> {
+            None
+        }
+
+        fn rename(&self, _user: &AuthUser, _id: &str, _title: &str) -> Option<SessionRecord> {
+            None
+        }
+
+        fn delete(&self, _user: &AuthUser, _id: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn message_methods_default_to_unavailable_for_existing_implementations() {
+        let store = SessionsOnlyStore;
+        let alice = user("alice", 1);
+        assert_eq!(
+            store.try_list_messages(&alice, "sess_any"),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
+            store.try_append_user_message(&alice, "sess_any", "hi"),
+            MessageOutcome::Unavailable
+        );
     }
 }

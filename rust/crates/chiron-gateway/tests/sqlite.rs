@@ -11,11 +11,11 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use chiron_gateway::auth::{AuthStore, NewUser};
 use chiron_gateway::config::{
-    AUTH_TOKEN_TTL, Config, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL, ROLE_MEMBER, ROLE_OWNER,
-    SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
+    AUTH_TOKEN_TTL, Config, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL, MESSAGE_ID_PREFIX,
+    MESSAGE_ROLE_USER, ROLE_MEMBER, ROLE_OWNER, SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
 };
 use chiron_gateway::router::router;
-use chiron_gateway::session::{NewSession, SessionStore};
+use chiron_gateway::session::{MessageList, MessageOutcome, NewSession, SessionStore};
 use chiron_gateway::{AppState, SqliteAuthStore, SqliteSessionStore};
 use chiron_store::{NewUser as StoreNewUser, SqliteStore};
 use http_body_util::BodyExt;
@@ -469,6 +469,17 @@ fn sqlite_adapters_roundtrip_and_reject_invalid_inputs() {
     let other = auth
         .create_user(NewUser::with_password("other@example.com", "other-pass"))
         .expect("create other user");
+    let carol_record = store
+        .create_user(
+            StoreNewUser::new("carol@example.com", "")
+                .with_name("Carol")
+                .with_tenant_id(7),
+        )
+        .expect("create tenant-7 user");
+    assert_eq!(carol_record.tenant_id, 7);
+    let carol = auth
+        .find_by_identifier("carol@example.com")
+        .expect("find tenant-7 user");
 
     let first = sessions.create(
         &created,
@@ -520,11 +531,110 @@ fn sqlite_adapters_roundtrip_and_reject_invalid_inputs() {
     assert_eq!(beyond.items.len(), 1);
     assert_eq!(beyond.items[0].id, first.id);
 
+    // 消息：追加、顺序 / seq / 时间戳 / 内容回读与作用域隔离。
+    let MessageOutcome::Ok(first_message) =
+        sessions.try_append_user_message(&created, &first.id, "  first <b>message</b>  ")
+    else {
+        panic!("owner must be able to append a message");
+    };
+    assert!(first_message.id.starts_with(MESSAGE_ID_PREFIX));
+    assert_eq!(first_message.session_id, first.id);
+    assert_eq!(first_message.seq, 1);
+    assert_eq!(first_message.role, MESSAGE_ROLE_USER);
+    assert_eq!(first_message.content, "  first <b>message</b>  ");
+    assert!(first_message.created_at.ends_with('Z'));
+    assert_eq!(first_message.created_at.len(), 20);
+
+    let MessageOutcome::Ok(second_message) =
+        sessions.try_append_user_message(&created, &first.id, "第二条 🙂")
+    else {
+        panic!("owner must be able to append a second message");
+    };
+    assert_eq!(second_message.seq, 2);
+    assert_eq!(second_message.role, MESSAGE_ROLE_USER);
+    assert_eq!(second_message.session_id, first.id);
+    assert_eq!(second_message.content, "第二条 🙂");
+    assert_ne!(second_message.id, first_message.id);
+
+    let listed = sessions.try_list_messages(&created, &first.id);
+    assert_eq!(
+        listed,
+        MessageOutcome::Ok(MessageList {
+            items: vec![first_message.clone(), second_message.clone()],
+            total: 2,
+        })
+    );
+    // 追加消息刷新会话 updated_at。
+    assert_eq!(
+        sessions
+            .get(&created, &first.id)
+            .expect("owner get")
+            .updated_at,
+        second_message.created_at
+    );
+
+    // 同租户其他账号与跨租户账号既不能读也不能写。
+    for intruder in [&other, &carol] {
+        assert_eq!(
+            sessions.try_list_messages(intruder, &first.id),
+            MessageOutcome::NotFound
+        );
+        assert_eq!(
+            sessions.try_append_user_message(intruder, &first.id, "hijack"),
+            MessageOutcome::NotFound
+        );
+    }
+    // 未知会话与无效归属同样不可见，且不改变属主消息。
+    assert_eq!(
+        sessions.try_list_messages(&created, "sess_missing"),
+        MessageOutcome::NotFound
+    );
+    assert_eq!(
+        sessions.try_append_user_message(&created, "sess_missing", "x"),
+        MessageOutcome::NotFound
+    );
+    let mut invalid = created.clone();
+    invalid.id = "   ".to_owned();
+    assert_eq!(
+        sessions.try_list_messages(&invalid, &first.id),
+        MessageOutcome::NotFound
+    );
+    assert_eq!(
+        sessions.try_append_user_message(&invalid, &first.id, "hijack"),
+        MessageOutcome::NotFound
+    );
+    assert_eq!(
+        sessions.try_list_messages(&created, &first.id),
+        MessageOutcome::Ok(MessageList {
+            items: vec![first_message, second_message],
+            total: 2,
+        })
+    );
+
     assert!(!sessions.delete(&other, &first.id));
     assert!(sessions.delete(&created, &first.id));
     assert!(!sessions.delete(&created, &first.id));
     assert!(sessions.get(&created, &first.id).is_none());
     assert_eq!(sessions.list(&created, 10, 0).total, 2);
+
+    // 删除会话级联删除其消息：接口按不存在处理，原始表里也不留行。
+    assert_eq!(
+        sessions.try_list_messages(&created, &first.id),
+        MessageOutcome::NotFound
+    );
+    assert_eq!(
+        sessions.try_append_user_message(&created, &first.id, "after delete"),
+        MessageOutcome::NotFound
+    );
+    let raw = rusqlite::Connection::open(&path).expect("open raw connection");
+    let remaining: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            [first.id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("count messages");
+    assert_eq!(remaining, 0);
 }
 
 #[tokio::test]
@@ -684,6 +794,256 @@ async fn sqlite_sessions_are_isolated_by_account_and_tenant_across_reopen() {
 }
 
 #[tokio::test]
+async fn sqlite_messages_persist_and_stay_isolated_across_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+
+    let (alice_token, bob_token, carol_token, alice_id, bob_id, first_content, second_content) = {
+        let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+        let auth = SqliteAuthStore::new(Arc::clone(&store));
+        let alice = auth
+            .create_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .expect("create alice");
+        let bob = auth
+            .create_user(NewUser::with_password("bob@example.com", "bob-pass"))
+            .expect("create bob");
+        let carol = store
+            .create_user(
+                StoreNewUser::new("carol@example.com", "")
+                    .with_name("Carol")
+                    .with_tenant_id(7),
+            )
+            .expect("create carol");
+        assert_eq!(carol.tenant_id, 7);
+        let carol = auth
+            .find_by_identifier("carol@example.com")
+            .expect("find carol");
+        assert_ne!(alice.tenant_id, carol.tenant_id);
+        let alice_token = auth.try_issue_token(&alice).expect("alice token");
+        let bob_token = auth.try_issue_token(&bob).expect("bob token");
+        let carol_token = auth.try_issue_token(&carol).expect("carol token");
+
+        let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+        let app = app_from(state, LOOPBACK_PEER);
+        let alice_id = create_session_via_http(&app, &alice_token, "alice transcript").await;
+        let bob_id = create_session_via_http(&app, &bob_token, "bob transcript").await;
+
+        let first_content = "hello from alice <b>1</b>";
+        let second_content = "second message 你好";
+        for (expected_seq, content) in [(1, first_content), (2, second_content)] {
+            let response = app
+                .clone()
+                .oneshot(with_token(
+                    post_json(
+                        &format!("/v1/sessions/{alice_id}/messages"),
+                        &json!({ "content": content }),
+                    ),
+                    &alice_token,
+                ))
+                .await
+                .expect("request must not fail");
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let body = read_json(response).await;
+            assert_eq!(body["success"], true);
+            assert_eq!(body["data"]["seq"], expected_seq);
+            assert_eq!(body["data"]["role"], MESSAGE_ROLE_USER);
+            assert_eq!(body["data"]["session_id"], alice_id.as_str());
+            assert_eq!(body["data"]["content"], content);
+            assert!(
+                body["data"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(MESSAGE_ID_PREFIX)),
+                "unexpected message id: {body}"
+            );
+            assert!(
+                body["data"]["created_at"]
+                    .as_str()
+                    .is_some_and(|timestamp| timestamp.ends_with('Z')),
+                "created_at must be RFC 3339 UTC: {body}"
+            );
+        }
+
+        // bob 自己的消息必须在 alice 的写入与重启之后仍属于 bob。
+        let response = app
+            .clone()
+            .oneshot(with_token(
+                post_json(
+                    &format!("/v1/sessions/{bob_id}/messages"),
+                    &json!({ "content": "bob private" }),
+                ),
+                &bob_token,
+            ))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        // 越权读取 / 写入与“会话不存在”不可区分，且不会写入 alice 的会话。
+        for foreign_token in [&bob_token, &carol_token] {
+            let response = app
+                .clone()
+                .oneshot(with_bearer(
+                    "GET",
+                    &format!("/v1/sessions/{alice_id}/messages"),
+                    foreign_token,
+                ))
+                .await
+                .expect("request must not fail");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(read_json(response).await["code"], "not_found");
+
+            let response = app
+                .clone()
+                .oneshot(with_token(
+                    post_json(
+                        &format!("/v1/sessions/{alice_id}/messages"),
+                        &json!({ "content": "hijack" }),
+                    ),
+                    foreign_token,
+                ))
+                .await
+                .expect("request must not fail");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(read_json(response).await["code"], "not_found");
+        }
+
+        let response = app
+            .clone()
+            .oneshot(with_bearer(
+                "GET",
+                &format!("/v1/sessions/{alice_id}/messages"),
+                &alice_token,
+            ))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = read_json(response).await;
+        assert_eq!(body["data"]["total"], 2);
+        assert_eq!(body["data"]["items"][0]["seq"], 1);
+        assert_eq!(body["data"]["items"][0]["content"], first_content);
+        assert_eq!(body["data"]["items"][1]["seq"], 2);
+        assert_eq!(body["data"]["items"][1]["content"], second_content);
+
+        (
+            alice_token,
+            bob_token,
+            carol_token,
+            alice_id,
+            bob_id,
+            first_content.to_owned(),
+            second_content.to_owned(),
+        )
+    };
+
+    // “重启”：用全新的连接与 AppState 打开同一个数据库文件。
+    let store = Arc::new(SqliteStore::open(&path).expect("reopen store"));
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    let app = app_from(state, LOOPBACK_PEER);
+    let alice_messages = format!("/v1/sessions/{alice_id}/messages");
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", &alice_messages, &alice_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 2);
+    let items = body["data"]["items"].as_array().expect("items");
+    assert_eq!(items[0]["seq"], 1);
+    assert_eq!(items[0]["content"], first_content);
+    assert_eq!(items[1]["seq"], 2);
+    assert_eq!(items[1]["content"], second_content);
+
+    for foreign_token in [&bob_token, &carol_token] {
+        let response = app
+            .clone()
+            .oneshot(with_bearer("GET", &alice_messages, foreign_token))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = app
+            .clone()
+            .oneshot(with_token(
+                post_json(
+                    &alice_messages,
+                    &json!({ "content": "hijack after restart" }),
+                ),
+                foreign_token,
+            ))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    // bob 的消息未受 alice 重启与越权尝试影响。
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{bob_id}/messages"),
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0]["content"], "bob private");
+
+    // 重启后追加：seq 在原有基础上继续递增。
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json(&alice_messages, &json!({ "content": "after restart" })),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["seq"], 3);
+    assert_eq!(body["data"]["content"], "after restart");
+
+    // 删除会话：SQLite 外键级联删除消息，其他会话的消息保留。
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "DELETE",
+            &format!("/v1/sessions/{alice_id}"),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = app
+        .oneshot(with_bearer("GET", &alice_messages, &alice_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let raw = rusqlite::Connection::open(&path).expect("open raw connection");
+    let alice_rows: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            [alice_id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("count alice messages");
+    assert_eq!(
+        alice_rows, 0,
+        "deleting a session must cascade its messages"
+    );
+    let bob_rows: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            [bob_id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("count bob messages");
+    assert_eq!(bob_rows, 1);
+}
+
+#[tokio::test]
 async fn sqlite_storage_errors_fail_closed_without_leaking_details() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("chiron.db");
@@ -700,16 +1060,42 @@ async fn sqlite_storage_errors_fail_closed_without_leaking_details() {
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::CREATED);
+    let session_id = read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id must be a string")
+        .to_owned();
+    let messages_uri = format!("/v1/sessions/{session_id}/messages");
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json(&messages_uri, &json!({ "content": "before failure" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{session_id}"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let session_before = read_json(response).await["data"].clone();
 
+    // 消息表故障：消息路由统一 500 且不泄漏细节；会话仍可读取，失败的追加不改变 updated_at。
     let raw = rusqlite::Connection::open(&path).expect("open raw connection");
-    raw.execute_batch("DROP TABLE sessions;")
-        .expect("drop sessions table");
+    raw.execute_batch("DROP TABLE messages;")
+        .expect("drop messages table");
     drop(raw);
 
     for request in [
-        with_bearer("GET", "/v1/sessions", &token),
+        with_bearer("GET", &messages_uri, &token),
         with_token(
-            post_json("/v1/sessions", &json!({ "title": "must fail" })),
+            post_json(&messages_uri, &json!({ "content": "must fail" })),
             &token,
         ),
     ] {
@@ -724,7 +1110,60 @@ async fn sqlite_storage_errors_fail_closed_without_leaking_details() {
         assert_eq!(body["code"], "internal_error");
         assert_eq!(body["message"], "internal server error");
         let raw_body = body.to_string().to_lowercase();
-        for needle in ["sqlite", "no such table", "sessions", "rusqlite"] {
+        for needle in ["sqlite", "no such table", "messages", "rusqlite"] {
+            assert!(!raw_body.contains(needle), "leaked {needle:?}: {raw_body}");
+        }
+    }
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{session_id}"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        read_json(response).await["data"]["updated_at"],
+        session_before["updated_at"]
+    );
+
+    let raw = rusqlite::Connection::open(&path).expect("open raw connection");
+    raw.execute_batch("DROP TABLE sessions;")
+        .expect("drop sessions table");
+    drop(raw);
+
+    for request in [
+        with_bearer("GET", "/v1/sessions", &token),
+        with_token(
+            post_json("/v1/sessions", &json!({ "title": "must fail" })),
+            &token,
+        ),
+        with_bearer("GET", &messages_uri, &token),
+        with_token(
+            post_json(&messages_uri, &json!({ "content": "must fail" })),
+            &token,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "internal_error");
+        assert_eq!(body["message"], "internal server error");
+        let raw_body = body.to_string().to_lowercase();
+        for needle in [
+            "sqlite",
+            "no such table",
+            "sessions",
+            "messages",
+            "rusqlite",
+        ] {
             assert!(!raw_body.contains(needle), "leaked {needle:?}: {raw_body}");
         }
     }
