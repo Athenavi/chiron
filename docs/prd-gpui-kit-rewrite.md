@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成三批 M1/M2 垂直切片（详见 §1.1）。
+并完成四批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -48,37 +48,49 @@
 - **网关**：口令改为 Argon2id + OS 随机盐，令牌与资源 id 改用 OS CSPRNG，令牌表只存 SHA-256 摘要；
   `/v1/sessions` 与 `/v1/events` 全部接入 Bearer 鉴权与最小 RBAC（`rbac` 模块）；
   会话按 `AuthUser.user_id + tenant_id` 隔离，越权访问统一 404，新增 401/403/吊销/跨租户回归测试。
+  EventBus 改为显式 `EventScope`（tenant 必填，可选 user/session），移除无作用域的
+  `publish(String)`/`subscribe()`；SSE 订阅按已认证用户过滤，支持可选 `?session_id=` 收窄，
+  同租户不同用户/不同租户/会话不匹配与 lag 后均不泄漏。
 - **存储与持久化闭环**：SQLite schema 升到 v4，除会话/消息/回合/运行事件外持久化用户、令牌摘要、
   JSON 设置及网关用户字段；会话新增 owner/tenant 归属与数据库写入触发器，v1–v3 数据库可事务化升级，
   旧会话保持保留但对 HTTP 层 fail-closed 不可见。网关新增 SQLite 版
   AuthStore/SessionStore，认证路由与存储故障 fail-closed；桌面内嵌服务已共用同一个 SQLite store，
   并以跨重启测试验证 owner、令牌、会话与口令登录继续有效。
+  消息/回合/运行事件仓储新增 `*_for(&SessionScope, ...)` 作用域 API，旧 API 保留并标记弃用；
+  跨用户/租户/会话的读写一律 NotFound/InvalidInput，跨会话事件引用在事务内拒绝。
 - **客户端层**：新增 `chiron-client`（trait + native HTTP 实现），覆盖本地引导、口令登录、当前会话、
   登出、会话 CRUD 与原生 SSE（Bearer、重连、Last-Event-ID、401 清 token）；公共类型复用
   `chiron-contract`。wasm32 可编译但只有 `UnavailableClient`（明确返回 Unsupported，不伪造成功）。
   另加一条 client ↔ 真实 gateway 的跨 crate 集成测试，覆盖引导、会话 CRUD、已鉴权 SSE 事件与登出。
 - **界面与桌面**：`AppShell` 支持 16 项导航、主题/语言切换、RTL、命令面板与页面骨架；
   桌面入口已替换 hello 占位，串起配置目录、单实例锁、SQLite store、仅回环的内嵌网关和优雅关闭。
+  `AppShell::with_client` 可注入 `Arc<dyn ChironClient>`：Chat 页异步 hydration 用户与会话列表，
+  支持加载/空态/错误重试/新建会话/点击选择，Home 显示最近会话；无 client 的旧构造行为保持不变。
+  桌面与 Web 入口尚未实际注入 client（当前仍用 `AppShell::new`）。
 - **Web/wasm**：`chiron-web` 已接到真实的 gpui WebPlatform 启动链路，用同一套 `chiron-ui::AppShell`
   打开窗口，嵌入 IBM Plex Sans 与 CJK 回退字体；HTML 显示加载/失败状态，构建脚本与绑定名同步。
   Chrome 153 与 Edge 159 的 headless CDP smoke 已实际加载并渲染 AppShell（WebGPU，无脚本错误/404），
   报告与截图见 `reports/wasm-smoke.md`/`reports/wasm-smoke.png`；修复了 PowerShell 5.1 下构建脚本
-  UTF-8 无 BOM 解析失败与加载提示常驻遮挡底栏两个问题。该 smoke 为 dev 构建（wasm 约 149.6MiB）。
+  UTF-8 无 BOM 解析失败与加载提示常驻遮挡底栏两个问题。dev wasm 约 149.6MiB。
+  release 构建也已实测并通过 browser smoke：wasm **18.716MiB**（较 dev −87.5%），产物合计 18.884MiB，
+  构建耗时约 10m58s；修复了 PowerShell 单元素数组被按字符展开导致 `--release` 变成逐字符参数的错误，
+  报告见 `reports/wasm-release-smoke.md`。Chrome/Edge 的 WebGPU 成功路径、截图与 dev 像素一致。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
 - **冗余清理**：删除只扫描已删除 docs/README 且无引用的 `scripts/doc_value_sweep.py`；修复
   `desktop-local/pyproject.toml` 的悬空 readme 字段、工具健康自检与几处失效文档引用。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 370 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 413 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
   `cargo check -p chiron-client --target wasm32-unknown-unknown` 通过；
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 通过；
   `scripts/extract_contracts.py --check` 与 `scripts/check_ci_gates.py` 通过；
   旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
-- **尚未达到 M1/M2 出口**：SSE 事件总线仍是全局广播（缺按会话/租户过滤）；消息/回合/事件仓储 API
-  未作用域化；Provider 到网关/UI 的业务接线、UI 业务页面真实数据、客户端 wasm HTTP 后端、
-  release wasm 体积/性能、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
+- **尚未达到 M1/M2 出口**：桌面/Web 尚未把真实 `chiron-client` 注入 AppShell；Chat 消息/转录/
+  工具审批尚未接线；Provider 到网关/UI 的业务接线、浏览器 EventSource 的 Cookie/fetch 鉴权、
+  客户端 wasm HTTP 后端、release 进一步体积优化/跨浏览器验证、真实窗口/IME/高 DPI 人工验收、
+  旧栈分批删除仍未完成。
 
 ---
 

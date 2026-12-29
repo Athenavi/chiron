@@ -3,7 +3,8 @@
 //! 提供的能力（路径均可通过 [`config`] 配置）：
 //! - `GET /healthz`：健康检查，返回 `{"status":"ok"}`；
 //! - `GET /v1/events`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；先发 `ready`，
-//!   随后按配置间隔发心跳，并转发 broadcast 总线事件（不接受 URL query token）；
+//!   随后按配置间隔发心跳，并按认证用户过滤转发带作用域的总线事件（不接受 URL query
+//!   token）；可选 `session_id` 查询参数把会话级事件收窄到该会话；
 //! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（默认内存实现，见 [`auth`]；
 //!   桌面端通过 [`AppState::with_sqlite_store`] 使用 SQLite 持久化）；
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
@@ -13,9 +14,9 @@
 //!
 //! 所有魔法值（地址、限额、超时、心跳、路径、文案）集中在 [`config`] 模块。
 //!
-//! 状态注入：路由由 [`AppState`] 驱动，调用方可以在路由之外持有 [`events::EventBus`]
-//! 发布事件，或替换 [`auth::AuthStore`] / [`session::SessionStore`] 的实现
-//! （例如换成 `chiron-store` 的 SQLite 版本）。
+//! 状态注入：路由由 [`AppState`] 驱动，调用方可以在路由之外持有 [`EventBus`] 并以显式
+//! [`EventScope`] 发布事件（不存在缺省作用域），或替换 [`auth::AuthStore`] /
+//! [`session::SessionStore`] 的实现（例如换成 `chiron-store` 的 SQLite 版本）。
 
 pub mod auth;
 pub mod config;
@@ -33,7 +34,9 @@ use std::sync::Arc;
 pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
 pub use config::Config;
 pub use error::{ConfigError, GatewayError};
-pub use events::EventBus;
+pub use events::{
+    EventBus, EventRecvError, EventScope, EventSubscription, EventTryRecvError, ScopedEvent,
+};
 pub use router::router;
 pub use server::{init_tracing, serve};
 pub use session::{InMemorySessionStore, SessionRecord, SessionStore};
@@ -42,7 +45,7 @@ pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 /// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储。
 ///
 /// `Clone` 很廉价：[`EventBus`] 按值克隆但共享同一个 broadcast 通道，两个存储用 [`Arc`]
-/// 共享，因此调用方可以在路由之外持有总线发布事件，或注入自定义存储实现。
+/// 共享，因此调用方可以在路由之外持有总线、以显式作用域发布事件，或注入自定义存储实现。
 #[derive(Clone)]
 pub struct AppState {
     config: Config,
@@ -111,7 +114,8 @@ impl AppState {
         self
     }
 
-    /// 事件总线：在路由之外发布的事件会推给所有 SSE 订阅者。
+    /// 事件总线：在路由之外发布事件时必须显式给出 [`EventScope`]；事件只会出现在作用域
+    /// 内用户的 SSE 订阅中，不会跨租户或跨 owner 广播。
     pub fn event_bus(&self) -> &EventBus {
         &self.events
     }

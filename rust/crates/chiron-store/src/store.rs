@@ -54,9 +54,18 @@ const LIST_MESSAGES_SQL: &str = "SELECT id, session_id, seq, role, content, crea
      FROM messages
      WHERE session_id = ?1
      ORDER BY seq ASC";
+const SESSION_IN_SCOPE_SQL: &str = "SELECT 1 FROM sessions
+     WHERE id = ?1 AND owner_id = ?2 AND tenant_id = ?3";
 const SELECT_TURN_SQL: &str = "SELECT id, session_id, status, started_at, finished_at, error,
             model, input_tokens, output_tokens
      FROM turns WHERE id = ?1";
+const SELECT_TURN_SCOPED_SQL: &str =
+    "SELECT t.id, t.session_id, t.status, t.started_at, t.finished_at, t.error,
+            t.model, t.input_tokens, t.output_tokens
+     FROM turns t
+     JOIN sessions s ON s.id = t.session_id
+     WHERE t.id = ?1 AND t.session_id = ?2 AND s.owner_id = ?3 AND s.tenant_id = ?4";
+const TURN_IN_SESSION_SQL: &str = "SELECT 1 FROM turns WHERE id = ?1 AND session_id = ?2";
 const LIST_TURNS_SQL: &str = "SELECT id, session_id, status, started_at, finished_at, error,
             model, input_tokens, output_tokens
      FROM turns
@@ -525,6 +534,11 @@ impl SqliteStore {
     // ---------------------------------------------------------------- messages
 
     /// 追加一条消息：事务内分配会话内递增 `seq`，并刷新 `session.updated_at`。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::append_message_for`]。
+    #[deprecated(
+        note = "unscoped message write does not check owner/tenant; use append_message_for"
+    )]
     pub fn append_message(&self, session_id: &str, new: NewMessage) -> StoreResult<Message> {
         if new.role.trim().is_empty() {
             return Err(StoreError::InvalidInput(
@@ -576,7 +590,72 @@ impl SqliteStore {
         })
     }
 
+    /// 按归属范围向会话追加消息：事务内分配会话内递增 `seq`，并刷新 `session.updated_at`。
+    ///
+    /// `scope` 非法时返回 [`StoreError::InvalidInput`]；会话不存在、无归属（迁移前旧会话）或
+    /// 不属于该范围时返回 [`StoreError::NotFound`]。校验与写入在同一事务内完成，失败会回滚，
+    /// 不留下消息或 `updated_at` 变更。
+    pub fn append_message_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+        new: NewMessage,
+    ) -> StoreResult<Message> {
+        validate_scope(scope)?;
+        if new.role.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "message role must not be blank".to_owned(),
+            ));
+        }
+        let id = match new.id {
+            Some(id) => id,
+            None => new_id(),
+        };
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let touched = tx.execute(
+            "UPDATE sessions SET updated_at = ?2
+             WHERE id = ?1 AND owner_id = ?3 AND tenant_id = ?4",
+            params![session_id, now, scope.owner_id(), scope.tenant_id()],
+        )?;
+        if touched == 0 {
+            return Err(StoreError::not_found("session", session_id));
+        }
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                session_id,
+                seq,
+                new.role,
+                new.content,
+                now,
+                new.metadata
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Message {
+            id,
+            session_id: session_id.to_owned(),
+            seq,
+            role: new.role,
+            content: new.content,
+            created_at: now,
+            metadata: new.metadata,
+        })
+    }
+
     /// 列出会话的消息，按 `seq` 升序。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::list_messages_for`]。
+    #[deprecated(note = "unscoped message read does not check owner/tenant; use list_messages_for")]
     pub fn list_messages(&self, session_id: &str) -> StoreResult<Vec<Message>> {
         let conn = self.lock()?;
         query_all(
@@ -587,9 +666,52 @@ impl SqliteStore {
         )
     }
 
+    /// 按归属范围列出会话消息，按 `seq` 升序。
+    ///
+    /// 会话不存在、无归属或不属于该范围时返回 [`StoreError::NotFound`]，而不是空列表；
+    /// 范围内的空会话返回空列表。
+    pub fn list_messages_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+    ) -> StoreResult<Vec<Message>> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        ensure_session_in_scope(&conn, scope, session_id)?;
+        query_all(
+            &conn,
+            LIST_MESSAGES_SQL,
+            params![session_id],
+            message_from_row,
+        )
+    }
+
     /// 删除会话的全部消息，返回删除条数（会话本身保留）。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::delete_messages_for`]。
+    #[deprecated(
+        note = "unscoped message delete does not check owner/tenant; use delete_messages_for"
+    )]
     pub fn delete_messages(&self, session_id: &str) -> StoreResult<usize> {
         let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM messages WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(changed)
+    }
+
+    /// 按归属范围删除会话的全部消息，返回删除条数（会话本身保留）。
+    ///
+    /// 会话不存在、无归属或不属于该范围时返回 [`StoreError::NotFound`]。
+    pub fn delete_messages_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+    ) -> StoreResult<usize> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        ensure_session_in_scope(&conn, scope, session_id)?;
         let changed = conn.execute(
             "DELETE FROM messages WHERE session_id = ?1",
             params![session_id],
@@ -600,6 +722,9 @@ impl SqliteStore {
     // ------------------------------------------------------------------- turns
 
     /// 新建回合：状态为 `running`，`finished_at` 为空，并刷新 `session.updated_at`。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::create_turn_for`]。
+    #[deprecated(note = "unscoped turn write does not check owner/tenant; use create_turn_for")]
     pub fn create_turn(&self, session_id: &str, new: NewTurn) -> StoreResult<Turn> {
         let id = match new.id {
             Some(id) => id,
@@ -636,9 +761,59 @@ impl SqliteStore {
         })
     }
 
+    /// 按归属范围新建回合：状态为 `running`，`finished_at` 为空，并刷新 `session.updated_at`。
+    ///
+    /// 会话不存在、无归属或不属于该范围时返回 [`StoreError::NotFound`]；校验与写入在同一
+    /// 事务内完成，失败不留下回合或 `updated_at` 变更。
+    pub fn create_turn_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+        new: NewTurn,
+    ) -> StoreResult<Turn> {
+        validate_scope(scope)?;
+        let id = match new.id {
+            Some(id) => id,
+            None => new_id(),
+        };
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let touched = tx.execute(
+            "UPDATE sessions SET updated_at = ?2
+             WHERE id = ?1 AND owner_id = ?3 AND tenant_id = ?4",
+            params![session_id, now, scope.owner_id(), scope.tenant_id()],
+        )?;
+        if touched == 0 {
+            return Err(StoreError::not_found("session", session_id));
+        }
+        tx.execute(
+            "INSERT INTO turns
+                (id, session_id, status, started_at, finished_at, error, model, input_tokens,
+                 output_tokens)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, NULL, NULL)",
+            params![id, session_id, TurnStatus::Running.as_str(), now, new.model],
+        )?;
+        tx.commit()?;
+        Ok(Turn {
+            id,
+            session_id: session_id.to_owned(),
+            status: TurnStatus::Running,
+            started_at: now,
+            finished_at: None,
+            error: None,
+            model: new.model,
+            input_tokens: None,
+            output_tokens: None,
+        })
+    }
+
     /// 结束回合：写入终态、结束时间、错误信息与 token 用量，返回更新后的回合。
     ///
     /// `outcome.status` 必须是终态，否则返回 [`StoreError::InvalidInput`]。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::finish_turn_for`]。
+    #[deprecated(note = "unscoped turn write does not check owner/tenant; use finish_turn_for")]
     pub fn finish_turn(&self, turn_id: &str, outcome: TurnOutcome) -> StoreResult<Turn> {
         if !outcome.status.is_terminal() {
             return Err(StoreError::InvalidInput(
@@ -667,21 +842,114 @@ impl SqliteStore {
             .ok_or_else(|| StoreError::not_found("turn", turn_id))
     }
 
+    /// 按归属范围结束指定会话中的回合：写入终态、结束时间、错误信息与 token 用量，返回更新后
+    /// 的回合。
+    ///
+    /// 会话必须存在且属于 `scope`，回合必须属于该会话；否则返回 [`StoreError::NotFound`]
+    /// （不泄漏存在性）。`outcome.status` 非终态返回 [`StoreError::InvalidInput`]。校验与写入
+    /// 在同一事务内完成，失败不修改回合。
+    pub fn finish_turn_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+        turn_id: &str,
+        outcome: TurnOutcome,
+    ) -> StoreResult<Turn> {
+        validate_scope(scope)?;
+        if !outcome.status.is_terminal() {
+            return Err(StoreError::InvalidInput(
+                "finish_turn_for requires a terminal status".to_owned(),
+            ));
+        }
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_session_in_scope(&tx, scope, session_id)?;
+        let changed = tx.execute(
+            "UPDATE turns
+             SET status = ?2, finished_at = ?3, error = ?4, input_tokens = ?5, output_tokens = ?6
+             WHERE id = ?1 AND session_id = ?7",
+            params![
+                turn_id,
+                outcome.status.as_str(),
+                now,
+                outcome.error,
+                outcome.input_tokens,
+                outcome.output_tokens,
+                session_id,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::not_found("turn", turn_id));
+        }
+        let turn = query_one(
+            &tx,
+            SELECT_TURN_SCOPED_SQL,
+            params![turn_id, session_id, scope.owner_id(), scope.tenant_id()],
+            turn_from_row,
+        )?
+        .ok_or_else(|| StoreError::not_found("turn", turn_id))?;
+        tx.commit()?;
+        Ok(turn)
+    }
+
     /// 按 id 读取回合；不存在时返回 `None`。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::get_turn_for`]。
+    #[deprecated(note = "unscoped turn read does not check owner/tenant; use get_turn_for")]
     pub fn get_turn(&self, id: &str) -> StoreResult<Option<Turn>> {
         let conn = self.lock()?;
         query_one(&conn, SELECT_TURN_SQL, params![id], turn_from_row)
     }
 
+    /// 按归属范围读取指定会话中的回合。
+    ///
+    /// 会话不存在、无归属或不属于该范围，或回合不存在、不属于该会话时，一律返回
+    /// [`StoreError::NotFound`]（不泄漏存在性）。
+    pub fn get_turn_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+        turn_id: &str,
+    ) -> StoreResult<Turn> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        ensure_session_in_scope(&conn, scope, session_id)?;
+        query_one(
+            &conn,
+            SELECT_TURN_SCOPED_SQL,
+            params![turn_id, session_id, scope.owner_id(), scope.tenant_id()],
+            turn_from_row,
+        )?
+        .ok_or_else(|| StoreError::not_found("turn", turn_id))
+    }
+
     /// 列出会话的回合，按开始时间升序（同毫秒按插入顺序）。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::list_turns_for`]。
+    #[deprecated(note = "unscoped turn list does not check owner/tenant; use list_turns_for")]
     pub fn list_turns(&self, session_id: &str) -> StoreResult<Vec<Turn>> {
         let conn = self.lock()?;
+        query_all(&conn, LIST_TURNS_SQL, params![session_id], turn_from_row)
+    }
+
+    /// 按归属范围列出会话的回合，按开始时间升序（同毫秒按插入顺序）。
+    ///
+    /// 会话不存在、无归属或不属于该范围时返回 [`StoreError::NotFound`]，而不是空列表。
+    pub fn list_turns_for(&self, scope: &SessionScope, session_id: &str) -> StoreResult<Vec<Turn>> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        ensure_session_in_scope(&conn, scope, session_id)?;
         query_all(&conn, LIST_TURNS_SQL, params![session_id], turn_from_row)
     }
 
     // -------------------------------------------------------------- run events
 
     /// 追加一条运行事件，返回带自增 id 的事件。负载序列化为 JSON 文本落库。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验会话归属或回合与会话的从属关系；新代码使用
+    /// [`SqliteStore::append_event_for`]。
+    #[deprecated(note = "unscoped event write does not check owner/tenant; use append_event_for")]
     pub fn append_event(&self, new: NewEvent) -> StoreResult<RunEvent> {
         if new.kind.trim().is_empty() {
             return Err(StoreError::InvalidInput(
@@ -707,9 +975,51 @@ impl SqliteStore {
         })
     }
 
+    /// 按归属范围追加一条运行事件，返回带自增 id 的事件。负载序列化为 JSON 文本落库。
+    ///
+    /// `new.session_id` 必须属于 `scope`；若带 `turn_id`，该回合必须存在且属于同一会话。
+    /// 任一校验失败返回 [`StoreError::NotFound`] 且不写入（校验与插入在同一事务内完成）；
+    /// `new.kind` 为空白返回 [`StoreError::InvalidInput`]。
+    pub fn append_event_for(&self, scope: &SessionScope, new: NewEvent) -> StoreResult<RunEvent> {
+        validate_scope(scope)?;
+        if new.kind.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "event kind must not be blank".to_owned(),
+            ));
+        }
+        let payload = serde_json::to_string(&new.payload)?;
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_session_in_scope(&tx, scope, &new.session_id)?;
+        if let Some(turn_id) = new.turn_id.as_deref() {
+            ensure_turn_in_session(&tx, &new.session_id, turn_id)?;
+        }
+        tx.execute(
+            "INSERT INTO run_events (session_id, turn_id, kind, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![new.session_id, new.turn_id, new.kind, payload, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(RunEvent {
+            id,
+            session_id: new.session_id,
+            turn_id: new.turn_id,
+            kind: new.kind,
+            payload,
+            created_at: now,
+        })
+    }
+
     /// 按游标读取会话的运行事件：返回 `id > after_id` 的事件，按 `id` 升序。
     ///
     /// `limit` 传 `-1` 表示不限条数。调用方通常以上一页最后一条的 `id` 作为下一个 `after_id`。
+    ///
+    /// 未作用域 API，兼容旧调用方，不校验归属；新代码使用 [`SqliteStore::list_events_after_for`]。
+    #[deprecated(
+        note = "unscoped event read does not check owner/tenant; use list_events_after_for"
+    )]
     pub fn list_events_after(
         &self,
         session_id: &str,
@@ -722,6 +1032,33 @@ impl SqliteStore {
             )));
         }
         let conn = self.lock()?;
+        query_all(
+            &conn,
+            LIST_EVENTS_AFTER_SQL,
+            params![session_id, after_id, limit],
+            event_from_row,
+        )
+    }
+
+    /// 按归属范围与会话游标读取运行事件：返回 `id > after_id` 的事件，按 `id` 升序。
+    ///
+    /// `limit` 传 `-1` 表示不限条数，小于 `-1` 返回 [`StoreError::InvalidInput`]；会话不存在、
+    /// 无归属或不属于该范围时返回 [`StoreError::NotFound`]。
+    pub fn list_events_after_for(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+        after_id: i64,
+        limit: i64,
+    ) -> StoreResult<Vec<RunEvent>> {
+        validate_scope(scope)?;
+        if limit < -1 {
+            return Err(StoreError::InvalidInput(format!(
+                "limit must be >= -1, got {limit}"
+            )));
+        }
+        let conn = self.lock()?;
+        ensure_session_in_scope(&conn, scope, session_id)?;
         query_all(
             &conn,
             LIST_EVENTS_AFTER_SQL,
@@ -1161,6 +1498,36 @@ fn validate_scope(scope: &SessionScope) -> StoreResult<()> {
         )));
     }
     Ok(())
+}
+
+/// 确认会话存在且归属匹配给定范围；否则按不存在处理（不泄漏会话是否存在）。
+fn ensure_session_in_scope(
+    conn: &Connection,
+    scope: &SessionScope,
+    session_id: &str,
+) -> StoreResult<()> {
+    let found: Option<i64> = query_one(
+        conn,
+        SESSION_IN_SCOPE_SQL,
+        params![session_id, scope.owner_id(), scope.tenant_id()],
+        |row| row.get(0),
+    )?;
+    found
+        .map(|_| ())
+        .ok_or_else(|| StoreError::not_found("session", session_id))
+}
+
+/// 确认回合存在且属于指定会话；否则按不存在处理。
+fn ensure_turn_in_session(conn: &Connection, session_id: &str, turn_id: &str) -> StoreResult<()> {
+    let found: Option<i64> = query_one(
+        conn,
+        TURN_IN_SESSION_SQL,
+        params![turn_id, session_id],
+        |row| row.get(0),
+    )?;
+    found
+        .map(|_| ())
+        .ok_or_else(|| StoreError::not_found("turn", turn_id))
 }
 
 /// 校验分页参数：`limit >= -1`（`-1` 表示不限），`offset >= 0`。

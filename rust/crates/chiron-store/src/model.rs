@@ -122,7 +122,7 @@ pub struct Message {
     pub metadata: Option<String>,
 }
 
-/// [`crate::SqliteStore::append_message`] 的输入。
+/// [`crate::SqliteStore::append_message_for`] 的输入。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewMessage {
@@ -226,7 +226,7 @@ pub struct Turn {
     pub output_tokens: Option<i64>,
 }
 
-/// [`crate::SqliteStore::create_turn`] 的输入。
+/// [`crate::SqliteStore::create_turn_for`] 的输入。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTurn {
@@ -255,7 +255,7 @@ impl NewTurn {
     }
 }
 
-/// [`crate::SqliteStore::finish_turn`] 的输入：终态、错误与 token 用量。
+/// [`crate::SqliteStore::finish_turn_for`] 的输入：终态、错误与 token 用量。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnOutcome {
@@ -323,7 +323,7 @@ pub struct RunEvent {
     pub created_at: i64,
 }
 
-/// [`crate::SqliteStore::append_event`] 的输入。
+/// [`crate::SqliteStore::append_event_for`] 的输入。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewEvent {

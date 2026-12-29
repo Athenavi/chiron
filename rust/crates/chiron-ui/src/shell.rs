@@ -3,12 +3,16 @@
 //! 控件只依赖 gpui-kit 的 prelude、键盘事件与原生元素，样式和文案来自
 //! [`crate::theme`] 与 [`crate::i18n`]，因此桌面端与 wasm 共用同一份状态逻辑。
 
+use std::sync::Arc;
+
+use chiron_client::{ChironClient, SessionSummary};
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
 use gpui_kit::*;
 
+use crate::chat::{self, ChatPhase, ChatState, format_session_time, user_display_name};
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
 use crate::tokens::{
@@ -75,6 +79,21 @@ fn color_rgba(hex: &str) -> u32 {
     hex_to_u32(hex).unwrap_or(0)
 }
 
+/// 会话标题；服务端返回空标题时回退显示会话 id，不编造标题。
+fn session_title(session: &SessionSummary) -> String {
+    let title = session.title.trim();
+    if title.is_empty() {
+        session.id.clone()
+    } else {
+        title.to_owned()
+    }
+}
+
+/// 会话时间：优先最后更新时间，缺失时回退创建时间。
+fn session_time(session: &SessionSummary) -> Option<String> {
+    format_session_time(session.updated_at).or_else(|| format_session_time(session.created_at))
+}
+
 fn page_matches(lang: Lang, msg: Msg, query: &str) -> bool {
     let haystack = format!("{} {}", tr(lang, msg), msg.key()).to_lowercase();
     query
@@ -93,6 +112,9 @@ pub struct AppShell {
     palette_query: String,
     palette_selected: usize,
     focus_handle: Option<FocusHandle>,
+    client: Option<Arc<dyn ChironClient>>,
+    chat: ChatState,
+    hydration_started: bool,
 }
 
 impl AppShell {
@@ -106,6 +128,22 @@ impl AppShell {
             palette_query: String::new(),
             palette_selected: 0,
             focus_handle: None,
+            client: None,
+            chat: ChatState::new(),
+            hydration_started: false,
+        }
+    }
+
+    /// 创建注入 `client` 的壳视图：首次渲染时自动异步加载当前用户与会话列表。
+    ///
+    /// 未调用本构造函数的旧调用方保持 [`AppShell::new`] 的静态行为，不发出任何请求。
+    /// `client` 以 trait object 注入，测试可使用内存实现；wasm 构建可传入
+    /// `UnavailableClient`，加载失败会在 Chat 页显示可重试的错误。
+    pub fn with_client(theme: ThemeName, lang: Lang, client: Arc<dyn ChironClient>) -> Self {
+        Self {
+            client: Some(client),
+            chat: ChatState::loading(),
+            ..Self::new(theme, lang)
         }
     }
 
@@ -147,6 +185,12 @@ impl AppShell {
     /// 选中一个导航项。
     pub fn select(&mut self, msg: Msg) {
         self.active = msg;
+    }
+
+    /// 当前 Chat 页的用户/会话加载状态；未注入 client 时为
+    /// [`ChatPhase::Static`]。
+    pub fn chat_state(&self) -> &ChatState {
+        &self.chat
     }
 
     /// 命令面板是否展开。
@@ -225,6 +269,45 @@ impl AppShell {
         if let Some(handle) = &self.focus_handle {
             window.focus(handle, cx);
         }
+    }
+
+    /// 启动（或重试）hydration：在 UI 线程派发 future，完成后回到 UI 线程写状态并重绘。
+    fn start_hydration(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.chat.begin_hydration();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::hydrate(client.as_ref()).await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.chat.apply_hydration(outcome);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_retry_hydration(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_hydration(cx);
+        cx.notify();
+    }
+
+    fn on_new_session_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !self.chat.begin_create() {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::create_session(client.as_ref()).await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.chat.apply_create(outcome);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn on_toggle_palette(
@@ -549,6 +632,7 @@ impl AppShell {
     fn home_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let lang = self.lang;
+        let recent = self.home_recent_sessions(cx);
         div()
             .v_flex()
             .flex_1()
@@ -567,9 +651,111 @@ impl AppShell {
                     .child(self.nav_tile("home.open-workbench", Msg::NavWorkbench, cx))
                     .child(self.nav_tile("home.open-settings", Msg::NavSettings, cx)),
             )
+            .when_some(recent, |this, recent| this.child(recent))
+    }
+
+    /// Home 的最近会话卡片：仅在注入了 client 且列表已就绪时出现，最多展示三条。
+    fn home_recent_sessions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.client.is_none() || *self.chat.phase() != ChatPhase::Ready {
+            return None;
+        }
+        let theme = self.theme;
+        let lang = self.lang;
+        let mut recent: Vec<&SessionSummary> = self.chat.sessions().iter().collect();
+        recent.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+        let rows: Vec<AnyElement> = recent
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(index, session)| {
+                let id = session.id.clone();
+                let title = session_title(session);
+                let hover = theme.hover;
+                div()
+                    .id(("home-recent-session", index))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .accessibility_id(format!("home.recent-session.{index}"))
+                    .aria_label(title.clone())
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(FONT_SIZE_BASE))
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(title),
+                    )
+                    .children(session_time(session).map(|time| {
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(time)
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if this.chat.select(&id) {
+                            this.select(Msg::NavChat);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let body: AnyElement = if rows.is_empty() {
+            div()
+                .text_size(px(FONT_SIZE_SM))
+                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                .child(tr(lang, Msg::ChatEmptySessions))
+                .into_any_element()
+        } else {
+            div().v_flex().gap_2().children(rows).into_any_element()
+        };
+        Some(
+            div()
+                .id("home-recent-sessions")
+                .accessibility_id("home-recent-sessions")
+                .v_flex()
+                .gap_3()
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_SM))
+                        .font_semibold()
+                        .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                        .child(tr(lang, Msg::HomeRecentSessions)),
+                )
+                .child(body)
+                .into_any_element(),
+        )
     }
 
     fn chat_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.client.is_some() {
+            self.chat_page_with_client(cx).into_any_element()
+        } else {
+            self.chat_static_page(cx).into_any_element()
+        }
+    }
+
+    fn chat_static_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let lang = self.lang;
         div()
@@ -649,6 +835,349 @@ impl AppShell {
                             ),
                     ),
             )
+    }
+
+    fn chat_page_with_client(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("chat-page")
+            .flex_row_dir(cx)
+            .flex_1()
+            .gap_4()
+            .overflow_hidden()
+            .child(self.chat_sessions_panel(cx))
+            .child(self.chat_detail_panel(cx))
+    }
+
+    fn chat_sessions_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let body: AnyElement = match self.chat.phase() {
+            ChatPhase::Static | ChatPhase::Failed(_) => div().flex_1().into_any_element(),
+            ChatPhase::Loading => self
+                .chat_panel_message("chat-sessions-loading", tr(lang, Msg::ChatLoadingSessions))
+                .into_any_element(),
+            ChatPhase::Ready => {
+                if self.chat.sessions().is_empty() {
+                    self.chat_panel_message("chat-sessions-empty", tr(lang, Msg::ChatEmptySessions))
+                        .into_any_element()
+                } else {
+                    let rows = self
+                        .chat
+                        .sessions()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, session)| {
+                            let selected = self.chat.selected_id() == Some(session.id.as_str());
+                            self.session_row(index, session, selected, cx)
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>();
+                    div()
+                        .id("chat-session-list")
+                        .role(Role::List)
+                        .accessibility_id("chat-session-list")
+                        .aria_label(tr(lang, Msg::ChatSessions))
+                        .v_flex()
+                        .flex_1()
+                        .gap_2()
+                        .overflow_y_scroll()
+                        .children(rows)
+                        .into_any_element()
+                }
+            }
+        };
+        div()
+            .id("chat-sessions-panel")
+            .v_flex()
+            .flex_none()
+            .w(px(260.0))
+            .h_full()
+            .gap_3()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(tr(lang, Msg::ChatSessions)),
+                    )
+                    .child(self.chat_new_session_button(cx)),
+            )
+            .child(body)
+    }
+
+    fn chat_detail_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let mut header: Vec<AnyElement> = Vec::new();
+        if let Some(user) = self.chat.user() {
+            let name = user_display_name(user);
+            let name = if name.is_empty() {
+                "—".to_owned()
+            } else {
+                name
+            };
+            let role = user.role.trim();
+            let identity = if role.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} · {role}")
+            };
+            let email = user.email.trim();
+            let show_email = !email.is_empty() && email != name.as_str();
+            header.push(
+                div()
+                    .id("chat-account")
+                    .accessibility_id("chat-account")
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatAccount)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_BASE))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(identity),
+                    )
+                    .when(show_email, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                                .child(email.to_owned()),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let content: AnyElement = match self.chat.phase() {
+            ChatPhase::Static => div().into_any_element(),
+            ChatPhase::Loading => self
+                .chat_panel_message("chat-detail-loading", tr(lang, Msg::ChatLoadingSessions))
+                .into_any_element(),
+            ChatPhase::Failed(failure) => div()
+                .id("chat-detail-error")
+                .accessibility_id("chat-detail-error")
+                .v_flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_BASE))
+                        .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                        .child(tr(lang, failure.message(Msg::ChatLoadFailed))),
+                )
+                .child(self.chat_retry_button("chat-retry-hydration", cx))
+                .into_any_element(),
+            ChatPhase::Ready => {
+                let mut blocks: Vec<AnyElement> = Vec::new();
+                if let Some(error) = self.chat.action_error() {
+                    blocks.push(
+                        div()
+                            .id("chat-action-error")
+                            .accessibility_id("chat-action-error")
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_SM))
+                                    .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                                    .child(tr(lang, error.message())),
+                            )
+                            .child(self.chat_retry_button("chat-retry-action", cx))
+                            .into_any_element(),
+                    );
+                }
+                let detail: AnyElement = match self.chat.selected_session() {
+                    Some(session) => div()
+                        .id("chat-session-detail")
+                        .accessibility_id("chat-session-detail")
+                        .v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_LG))
+                                .font_semibold()
+                                .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                                .child(session_title(session)),
+                        )
+                        .children(session_time(session).map(|time| {
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                                .child(time)
+                        }))
+                        .into_any_element(),
+                    None if self.chat.sessions().is_empty() => self
+                        .chat_panel_message("chat-detail-empty", tr(lang, Msg::ChatEmptySessions))
+                        .into_any_element(),
+                    None => self
+                        .chat_panel_message(
+                            "chat-detail-no-selection",
+                            tr(lang, Msg::ChatNoSelection),
+                        )
+                        .into_any_element(),
+                };
+                blocks.push(detail);
+                div().v_flex().gap_4().children(blocks).into_any_element()
+            }
+        };
+        div()
+            .id("chat-detail-panel")
+            .v_flex()
+            .flex_1()
+            .h_full()
+            .gap_4()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .children(header)
+            .child(content)
+    }
+
+    fn chat_new_session_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let creating = self.chat.is_creating();
+        let enabled = *self.chat.phase() == ChatPhase::Ready && !creating;
+        let label = if creating {
+            tr(lang, Msg::ChatCreating)
+        } else {
+            tr(lang, Msg::NewSession)
+        };
+        let background = if enabled { theme.primary } else { theme.active };
+        let foreground = if enabled {
+            theme.on_primary
+        } else {
+            theme.muted
+        };
+        div()
+            .id("chat-new-session")
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id("chat-new-session")
+            .aria_label(label)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(foreground)))
+            .when(enabled, |this| this.cursor_pointer())
+            .child(label)
+            .on_click(cx.listener(Self::on_new_session_click))
+    }
+
+    fn chat_retry_button(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let hover = theme.hover;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(id)
+            .aria_label(tr(lang, Msg::Retry))
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+            .cursor_pointer()
+            .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+            .child(tr(lang, Msg::Retry))
+            .on_click(cx.listener(Self::on_retry_hydration))
+    }
+
+    fn chat_panel_message(&self, id: &'static str, text: &'static str) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .accessibility_id(id)
+            .px_3()
+            .py_4()
+            .text_size(px(FONT_SIZE_SM))
+            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+            .child(text)
+    }
+
+    fn session_row(
+        &self,
+        index: usize,
+        session: &SessionSummary,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let id = session.id.clone();
+        let title = session_title(session);
+        let hover = if selected { theme.active } else { theme.hover };
+        div()
+            .id(("chat-session", index))
+            .role(Role::ListItem)
+            .tab_index(0)
+            .accessibility_id(format!("chat.session.{index}"))
+            .aria_label(title.clone())
+            .aria_selected(selected)
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(if selected {
+                theme.primary
+            } else {
+                theme.border
+            })))
+            .bg(gpui_kit::rgb(color_u32(if selected {
+                theme.selection
+            } else {
+                theme.surface
+            })))
+            .cursor_pointer()
+            .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+            .child(
+                div()
+                    .text_size(px(FONT_SIZE_BASE))
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .child(title),
+            )
+            .children(session_time(session).map(|time| {
+                div()
+                    .text_size(px(FONT_SIZE_XS))
+                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                    .child(time)
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if this.chat.select(&id) {
+                    cx.notify();
+                }
+            }))
     }
 
     fn workbench_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1046,6 +1575,11 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         install_bindings(cx);
         sync_layout_direction(self.lang, cx);
+        // 只在首次渲染启动一次 hydration；重试由错误态的按钮显式触发。
+        if self.client.is_some() && !self.hydration_started {
+            self.hydration_started = true;
+            self.start_hydration(cx);
+        }
         let focus_handle = match &self.focus_handle {
             Some(handle) => handle.clone(),
             None => {

@@ -42,4 +42,4 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps
       - name: WebAssembly check
-        run: cargo check -p chiron-web --target wasm32-unknown-unknown
+        run: cargo check -p chiron-web -p chiron-client --target wasm32-unknown-unknown

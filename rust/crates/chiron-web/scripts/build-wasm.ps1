@@ -58,7 +58,10 @@ $PagePath        = (Resolve-Path (Join-Path $CrateDir $PageRelativePath)).Path
 $OutputPagePath  = Join-Path $OutputDir (Split-Path -Leaf $PageRelativePath)
 $TargetDir       = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $WorkspaceDir 'target' }
 $CargoProfileDir = if ($BuildProfile -eq 'release') { 'release' } else { 'debug' }
-$ProfileArgs     = if ($BuildProfile -eq 'release') { @('--release') } else { @() }
+# Keep the array type: an `if` expression unrolls a one-element array into a
+# scalar string, and `@ProfileArgs` would then splat the characters of
+# "--release" into separate arguments under Windows PowerShell 5.1.
+[string[]]$ProfileArgs = if ($BuildProfile -eq 'release') { @('--release') } else { @() }
 $WasmOutputDir = Join-Path (Join-Path $TargetDir $WasmTarget) $CargoProfileDir
 $WasmInput     = Join-Path $WasmOutputDir "$WasmArtifactStem.wasm"
 

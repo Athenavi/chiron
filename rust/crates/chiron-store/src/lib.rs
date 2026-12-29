@@ -9,8 +9,9 @@
 //! - schema 迁移由 `PRAGMA user_version` 驱动，[`SqliteStore::migrate`] 可重复调用；
 //! - 账号口令哈希与认证令牌摘要均按不透明字符串存取，store 不实现口令算法、不保存明文令牌；
 //! - 账号记录包含网关 `AuthUser` 需要的显示名、昵称、角色、租户与改密标记（schema v3）；
-//! - 会话包含属主与租户归属（schema v4）；作用域 API 只读写当前归属的记录，迁移前没有归属的
-//!   旧会话对所有作用域不可见，旧数据仍由未作用域的兼容 API 保留；
+//! - 会话包含属主与租户归属（schema v4）；会话 `_scoped` 与消息 / 回合 / 运行事件 `_for`
+//!   作用域 API 都只读写同时匹配属主与租户的记录，迁移前没有归属的旧会话对所有作用域不可见，
+//!   旧数据仍由未作用域的兼容 API（已标记 `deprecated`）保留；
 //! - Rust 字段为 `snake_case`，`serde` 输出 `camelCase` 以对齐旧 HTTP/IPC API。
 //!
 //! ```
@@ -22,7 +23,7 @@
 //!     .create_session(NewSession::new(scope.clone(), "hello"))
 //!     .expect("create session");
 //! let message = store
-//!     .append_message(&session.id, NewMessage::new("user", "hi"))
+//!     .append_message_for(&scope, &session.id, NewMessage::new("user", "hi"))
 //!     .expect("append message");
 //! assert_eq!(message.seq, 1);
 //! assert!(store.get_session_scoped(&scope, &session.id).unwrap().is_some());

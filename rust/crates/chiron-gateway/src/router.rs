@@ -6,7 +6,12 @@
 //! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建，需要 Bearer 令牌
 //!   与 `chat:read` / `chat:write` 权限；只读写当前 `AuthUser` 的 `id` + `tenant_id` 范围内的会话；
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
-//! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限。
+//! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；只转发当前
+//!   认证用户可见作用域的事件（同租户共享 / 本人 / 本人会话），可用可选 `?session_id=`
+//!   把会话级事件收窄到单个会话。
+//!
+//! 事件作用域与可见性规则见 [`crate::events`]：不同租户或不同 owner 的事件不会进入当前
+//! 用户的流；可选 `session_id` 只是本人事件内的收窄，不改变鉴权与可见性边界。
 //!
 //! SSE 鉴权只接受 `Authorization: Bearer` 头，**不**支持把令牌放进 URL query（避免令牌进入
 //! 访问日志/历史记录）。浏览器原生 `EventSource` 无法设置该请求头，因此当前浏览器直连 SSE
@@ -66,8 +71,9 @@ use crate::session::{NewSession, normalize_title};
 /// 用给定状态装配网关路由。
 ///
 /// 状态里携带配置、事件总线与认证/会话存储；调用方可以在路由之外持有
-/// [`crate::EventBus`] 发布事件，或替换 [`crate::AuthStore`] / [`crate::SessionStore`]
-/// 的实现（例如换成 `chiron-store` 的 SQLite 版本）。
+/// [`crate::EventBus`] 并以显式 [`crate::EventScope`] 发布事件，或替换
+/// [`crate::AuthStore`] / [`crate::SessionStore`] 的实现（例如换成 `chiron-store` 的
+/// SQLite 版本）。
 pub fn router(state: AppState) -> Router {
     let max_body_bytes = state.config().max_body_bytes;
     let timeout = state.config().request_timeout;
@@ -649,18 +655,36 @@ async fn not_found() -> Response {
     )
 }
 
-/// `GET {events_path}`：SSE 事件流，先发 `ready`，随后按心跳间隔发存活帧并转发总线事件。
+/// `GET {events_path}`：SSE 事件流，先发 `ready`，随后按心跳间隔发存活帧并转发当前认证用户
+/// 可见的总线事件。
 ///
-/// 需要有效 Bearer 令牌与 `chat:read` 权限：令牌缺失/无效/已吊销统一 401，角色无权限 403；
-/// 鉴权成功后的流行为与之前一致。注意浏览器 `EventSource` 不能设置 Authorization 头，
-/// 本实现不接受 URL query token。
-async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
-        return response;
-    }
-    let receiver = state.event_bus().subscribe();
+/// 需要有效 Bearer 令牌与 `chat:read` 权限：令牌缺失/无效/已吊销统一 401，角色无权限 403。
+/// 鉴权成功后按 [`AuthUser`] 订阅：默认只交付该用户的租户级/本人事件
+/// （[`crate::EventBus::subscribe_for`]）；
+/// 若带非空 `session_id` 查询参数，则把会话级事件收窄到该会话
+/// （[`crate::EventBus::subscribe_for_session`]），租户级与本人用户级事件仍可见，其他用户
+/// 或租户的事件始终不可见。空或纯空白的 `session_id` 视为未指定。`ready` / `heartbeat` /
+/// 总线释放即断流的语义不变；注意浏览器 `EventSource` 不能设置 Authorization 头，本实现
+/// 不接受 URL query token。
+async fn events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let session_id = params
+        .get("session_id")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    let subscription = match session_id {
+        Some(session_id) => state.event_bus().subscribe_for_session(&user, session_id),
+        None => state.event_bus().subscribe_for(&user),
+    };
     Sse::new(sse_stream(
-        receiver,
+        subscription,
         state.config().effective_heartbeat_interval(),
     ))
     .into_response()

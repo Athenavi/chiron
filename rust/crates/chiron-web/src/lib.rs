@@ -202,4 +202,12 @@ mod tests {
         assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::LOG_PREFIX)));
         assert!(!BUILD_SCRIPT.contains("gpui-wasm-spike"));
     }
+
+    #[test]
+    fn build_script_keeps_release_flag_as_an_array() {
+        // Windows PowerShell 5.1 unrolls a one-element array produced by `if` into a scalar
+        // string; `@ProfileArgs` would then splat "--release" character by character and
+        // cargo fails with "unexpected argument '-'". Keep the array type.
+        assert!(BUILD_SCRIPT.contains("[string[]]$ProfileArgs"));
+    }
 }

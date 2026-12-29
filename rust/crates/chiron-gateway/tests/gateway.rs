@@ -11,14 +11,14 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
-use chiron_gateway::AppState;
-use chiron_gateway::auth::{InMemoryAuthStore, NewUser};
+use chiron_gateway::auth::{AuthStore, AuthUser, InMemoryAuthStore, NewUser};
 use chiron_gateway::config::{
     Config, DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL, ROLE_MEMBER,
     ROLE_OWNER, ROLE_READONLY, SESSION_ID_PREFIX,
 };
 use chiron_gateway::router::router;
 use chiron_gateway::session::{InMemorySessionStore, SessionStore};
+use chiron_gateway::{AppState, EventBus, EventScope};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -228,9 +228,11 @@ async fn events_are_relayed_from_the_injected_bus() {
         ROLE_MEMBER,
         "sse-pass",
     ));
+    let auth = state.auth_store().clone();
     let bus = state.event_bus().clone();
     let app = router(state);
     let token = login_token(&app, "sse@example.com", "sse-pass").await;
+    let user = auth.resolve_token(&token).expect("token must resolve");
 
     let response = app
         .clone()
@@ -249,8 +251,8 @@ async fn events_are_relayed_from_the_injected_bus() {
     let ready = next_frame(&mut body).await;
     assert!(ready.contains("event: ready"), "first frame was: {ready}");
 
-    // 在路由之外持有总线并发布事件，SSE 订阅者必须收到。
-    assert_eq!(bus.publish("turn-completed"), 1);
+    // 在路由之外持有总线并显式向该用户发布事件，SSE 订阅者必须收到。
+    assert_eq!(bus.publish_for_user(&user, "turn-completed"), 1);
     let message = next_frame(&mut body).await;
     assert!(
         message.contains("event: message"),
@@ -273,9 +275,11 @@ async fn every_sse_subscriber_receives_published_events() {
         ROLE_MEMBER,
         "sse-pass",
     ));
+    let auth = state.auth_store().clone();
     let bus = state.event_bus().clone();
     let app = router(state);
     let token = login_token(&app, "sse@example.com", "sse-pass").await;
+    let user = auth.resolve_token(&token).expect("token must resolve");
 
     let first = app
         .clone()
@@ -293,7 +297,7 @@ async fn every_sse_subscriber_receives_published_events() {
     assert!(next_frame(&mut second_body).await.contains("event: ready"));
 
     assert_eq!(bus.subscriber_count(), 2);
-    assert_eq!(bus.publish("session-updated"), 2);
+    assert_eq!(bus.publish_for_user(&user, "session-updated"), 2);
 
     for mut body in [first_body, second_body] {
         let frame = next_frame(&mut body).await;
@@ -302,6 +306,344 @@ async fn every_sse_subscriber_receives_published_events() {
             "every subscriber must receive the event, got: {frame}"
         );
     }
+}
+
+#[tokio::test]
+async fn sse_streams_isolate_same_tenant_users_by_owner() {
+    let config = Config {
+        sse_heartbeat_interval: Duration::from_secs(30),
+        ..Config::default()
+    };
+    let store = Arc::new(
+        InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .with_user(NewUser::with_password("bob@example.com", "bob-pass")),
+    );
+    let state = AppState::new(config).with_auth_store(store.clone());
+    let bus = state.event_bus().clone();
+    let app = app_from(state, REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let bob_token = login_token(&app, "bob@example.com", "bob-pass").await;
+    let alice = store.resolve_token(&alice_token).expect("alice token");
+    let bob = store.resolve_token(&bob_token).expect("bob token");
+
+    let alice_response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/events", &alice_token))
+        .await
+        .expect("request must not fail");
+    let bob_response = app
+        .oneshot(with_bearer("GET", "/v1/events", &bob_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(alice_response.status(), StatusCode::OK);
+    assert_eq!(bob_response.status(), StatusCode::OK);
+    let mut alice_body = alice_response.into_body();
+    let mut bob_body = bob_response.into_body();
+    assert!(next_frame(&mut alice_body).await.contains("event: ready"));
+    assert!(next_frame(&mut bob_body).await.contains("event: ready"));
+
+    // 同时给 Alice、Bob 与租户发布；每个流只应看到属于自己的帧与租户帧。
+    assert_eq!(bus.publish_for_user(&alice, "alice-only"), 2);
+    assert_eq!(bus.publish_for_user(&bob, "bob-only"), 2);
+    assert_eq!(
+        bus.publish(EventScope::tenant(alice.tenant_id), "tenant-fence"),
+        2
+    );
+
+    let alice_first = next_frame(&mut alice_body).await;
+    assert!(
+        alice_first.contains("data: alice-only\n"),
+        "unexpected alice frame: {alice_first}"
+    );
+    let alice_second = next_frame(&mut alice_body).await;
+    assert!(
+        alice_second.contains("data: tenant-fence\n"),
+        "alice must not see bob's event: {alice_second}"
+    );
+
+    let bob_first = next_frame(&mut bob_body).await;
+    assert!(
+        bob_first.contains("data: bob-only\n"),
+        "unexpected bob frame: {bob_first}"
+    );
+    let bob_second = next_frame(&mut bob_body).await;
+    assert!(
+        bob_second.contains("data: tenant-fence\n"),
+        "bob must not see alice's event: {bob_second}"
+    );
+}
+
+#[tokio::test]
+async fn sse_streams_isolate_different_tenants() {
+    let config = Config {
+        sse_heartbeat_interval: Duration::from_secs(30),
+        ..Config::default()
+    };
+    let store = Arc::new(MultiTenantAuthStore::new());
+    let state = AppState::new(config).with_auth_store(store.clone());
+    let bus = state.event_bus().clone();
+    let app = app_from(state, REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let carol_token = login_token(&app, "carol@example.com", "carol-pass").await;
+    let alice = store.resolve_token(&alice_token).expect("alice token");
+    let carol = store.resolve_token(&carol_token).expect("carol token");
+    assert_eq!(alice.tenant_id, 1);
+    assert_eq!(carol.tenant_id, 2);
+
+    let alice_response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/events", &alice_token))
+        .await
+        .expect("request must not fail");
+    let carol_response = app
+        .oneshot(with_bearer("GET", "/v1/events", &carol_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(alice_response.status(), StatusCode::OK);
+    assert_eq!(carol_response.status(), StatusCode::OK);
+    let mut alice_body = alice_response.into_body();
+    let mut carol_body = carol_response.into_body();
+    assert!(next_frame(&mut alice_body).await.contains("event: ready"));
+    assert!(next_frame(&mut carol_body).await.contains("event: ready"));
+
+    assert_eq!(
+        bus.publish(EventScope::tenant(alice.tenant_id), "tenant-1-event"),
+        2
+    );
+    assert_eq!(
+        bus.publish(EventScope::tenant(carol.tenant_id), "tenant-2-event"),
+        2
+    );
+    assert_eq!(bus.publish_for_user(&alice, "alice-only"), 2);
+    assert_eq!(
+        bus.publish(EventScope::tenant(alice.tenant_id), "tenant-1-fence"),
+        2
+    );
+
+    let alice_first = next_frame(&mut alice_body).await;
+    assert!(
+        alice_first.contains("data: tenant-1-event\n"),
+        "unexpected alice frame: {alice_first}"
+    );
+    let alice_second = next_frame(&mut alice_body).await;
+    assert!(
+        alice_second.contains("data: alice-only\n"),
+        "unexpected alice frame: {alice_second}"
+    );
+    let alice_third = next_frame(&mut alice_body).await;
+    assert!(
+        alice_third.contains("data: tenant-1-fence\n"),
+        "alice saw another tenant's event: {alice_third}"
+    );
+
+    let carol_first = next_frame(&mut carol_body).await;
+    assert!(
+        carol_first.contains("data: tenant-2-event\n"),
+        "carol saw another tenant's event: {carol_first}"
+    );
+    assert_eq!(
+        bus.publish(EventScope::tenant(carol.tenant_id), "tenant-2-fence"),
+        2
+    );
+    let carol_second = next_frame(&mut carol_body).await;
+    assert!(
+        carol_second.contains("data: tenant-2-fence\n"),
+        "carol saw another tenant's or user's event: {carol_second}"
+    );
+}
+
+#[tokio::test]
+async fn sse_session_filter_narrows_only_within_the_authenticated_owner() {
+    let config = Config {
+        sse_heartbeat_interval: Duration::from_secs(30),
+        ..Config::default()
+    };
+    let store = Arc::new(
+        InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .with_user(NewUser::with_password("bob@example.com", "bob-pass")),
+    );
+    let state = AppState::new(config).with_auth_store(store.clone());
+    let bus = state.event_bus().clone();
+    let app = app_from(state, REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let bob_token = login_token(&app, "bob@example.com", "bob-pass").await;
+    let alice = store.resolve_token(&alice_token).expect("alice token");
+    let bob = store.resolve_token(&bob_token).expect("bob token");
+
+    let alice_user_response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/events", &alice_token))
+        .await
+        .expect("request must not fail");
+    let alice_s1_response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            "/v1/events?session_id=sess_s1",
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    let bob_s1_response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            "/v1/events?session_id=sess_s1",
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(alice_user_response.status(), StatusCode::OK);
+    assert_eq!(alice_s1_response.status(), StatusCode::OK);
+    assert_eq!(bob_s1_response.status(), StatusCode::OK);
+    let mut alice_user = alice_user_response.into_body();
+    let mut alice_s1 = alice_s1_response.into_body();
+    let mut bob_s1 = bob_s1_response.into_body();
+    assert!(next_frame(&mut alice_user).await.contains("event: ready"));
+    assert!(next_frame(&mut alice_s1).await.contains("event: ready"));
+    assert!(next_frame(&mut bob_s1).await.contains("event: ready"));
+
+    assert_eq!(bus.publish_for_session(&alice, "sess_s1", "alice-s1"), 3);
+    assert_eq!(bus.publish_for_session(&alice, "sess_s2", "alice-s2"), 3);
+    assert_eq!(
+        bus.publish_for_session(&bob, "sess_s1", "bob-s1-same-session-id"),
+        3
+    );
+    assert_eq!(
+        bus.publish(EventScope::tenant(alice.tenant_id), "tenant-fence"),
+        3
+    );
+
+    // Alice 的会话视图：只看到 sess_s1 的自己的事件，再看到租户帧；同用户 sess_s2 与其他
+    // 用户的同名会话事件都不可见。
+    let frame = next_frame(&mut alice_s1).await;
+    assert!(
+        frame.contains("data: alice-s1\n"),
+        "unexpected alice session frame: {frame}"
+    );
+    let frame = next_frame(&mut alice_s1).await;
+    assert!(
+        frame.contains("data: tenant-fence\n"),
+        "alice session view leaked another event: {frame}"
+    );
+
+    // Alice 的用户视图（未带 session 过滤）：看到自己的两条会话事件，但看不到 Bob 的。
+    let frame = next_frame(&mut alice_user).await;
+    assert!(
+        frame.contains("data: alice-s1\n"),
+        "unexpected alice user frame: {frame}"
+    );
+    let frame = next_frame(&mut alice_user).await;
+    assert!(
+        frame.contains("data: alice-s2\n"),
+        "alice user view lost her own session event: {frame}"
+    );
+    let frame = next_frame(&mut alice_user).await;
+    assert!(
+        frame.contains("data: tenant-fence\n"),
+        "alice user view leaked bob's event: {frame}"
+    );
+
+    // Bob 用自己的身份请求同一个 session_id：只能看到自己的事件与租户帧。
+    let frame = next_frame(&mut bob_s1).await;
+    assert!(
+        frame.contains("data: bob-s1-same-session-id\n"),
+        "unexpected bob session frame: {frame}"
+    );
+    let frame = next_frame(&mut bob_s1).await;
+    assert!(
+        frame.contains("data: tenant-fence\n"),
+        "bob session view leaked alice's event: {frame}"
+    );
+}
+
+#[tokio::test]
+async fn sse_blank_session_filter_is_treated_as_unspecified() {
+    let config = Config {
+        sse_heartbeat_interval: Duration::from_secs(30),
+        ..Config::default()
+    };
+    let store = Arc::new(
+        InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "alice-pass")),
+    );
+    let state = AppState::new(config).with_auth_store(store.clone());
+    let bus = state.event_bus().clone();
+    let app = app_from(state, REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let alice = store.resolve_token(&alice_token).expect("alice token");
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            "/v1/events?session_id=%20",
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    assert!(next_frame(&mut body).await.contains("event: ready"));
+
+    // 空白 session_id 视为未指定，因此仍使用用户视图并收到自己的会话级事件。
+    assert_eq!(bus.publish_for_session(&alice, "sess_s1", "alice-s1"), 1);
+    let frame = next_frame(&mut body).await;
+    assert!(
+        frame.contains("data: alice-s1\n"),
+        "a blank session_id must fall back to the user view, got: {frame}"
+    );
+}
+
+#[tokio::test]
+async fn sse_stream_after_lag_never_leaks_another_users_event() {
+    let config = Config {
+        sse_heartbeat_interval: Duration::from_secs(30),
+        ..Config::default()
+    };
+    let auth = Arc::new(
+        InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .with_user(NewUser::with_password("bob@example.com", "bob-pass")),
+    );
+    let state = AppState::with_services(
+        config,
+        EventBus::new(2),
+        auth.clone(),
+        Arc::new(InMemorySessionStore::new()),
+    );
+    let bus = state.event_bus().clone();
+    let app = app_from(state, REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let bob_token = login_token(&app, "bob@example.com", "bob-pass").await;
+    let alice = auth.resolve_token(&alice_token).expect("alice token");
+    let bob = auth.resolve_token(&bob_token).expect("bob token");
+
+    let response = app
+        .oneshot(with_bearer("GET", "/v1/events", &alice_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    assert!(next_frame(&mut body).await.contains("event: ready"));
+
+    // 容量只有 2：先塞入多条 Bob 的事件让 Alice 的接收者落后，再发 Alice 自己的事件。
+    for index in 0..4 {
+        assert_eq!(bus.publish_for_user(&bob, format!("bob-secret-{index}")), 1);
+    }
+    assert_eq!(bus.publish_for_user(&alice, "alice-fresh"), 1);
+
+    let frame = next_frame(&mut body).await;
+    assert!(
+        frame.contains("data: alice-fresh\n"),
+        "lag must skip to alice's own fresh event, got: {frame}"
+    );
+    assert!(
+        !frame.contains("bob-secret"),
+        "lag leaked another user's event: {frame}"
+    );
 }
 
 #[tokio::test]
@@ -1110,6 +1452,129 @@ fn auth_store_with(email: &str, role: &str, password: &str) -> Arc<InMemoryAuthS
         role: role.to_owned(),
         password: Some(password.to_owned()),
     }))
+}
+
+/// 测试用认证存储：把内存用户表返回的用户标记为指定租户。
+struct TenantScopedAuthStore {
+    inner: InMemoryAuthStore,
+    tenant_id: i64,
+}
+
+impl TenantScopedAuthStore {
+    fn new(tenant_id: i64, users: &[(&str, &str)]) -> Self {
+        let inner = InMemoryAuthStore::new();
+        for (email, password) in users {
+            let _ = inner.create_user(NewUser::with_password(email, password));
+        }
+        Self { inner, tenant_id }
+    }
+
+    fn rewrite(&self, user: AuthUser) -> AuthUser {
+        AuthUser {
+            tenant_id: self.tenant_id,
+            ..user
+        }
+    }
+}
+
+impl AuthStore for TenantScopedAuthStore {
+    fn ensure_local_owner(&self) -> AuthUser {
+        self.rewrite(self.inner.ensure_local_owner())
+    }
+
+    fn find_by_id(&self, id: &str) -> Option<AuthUser> {
+        self.inner.find_by_id(id).map(|user| self.rewrite(user))
+    }
+
+    fn find_by_identifier(&self, identifier: &str) -> Option<AuthUser> {
+        self.inner
+            .find_by_identifier(identifier)
+            .map(|user| self.rewrite(user))
+    }
+
+    fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
+        self.inner
+            .verify_password(identifier, password)
+            .map(|user| self.rewrite(user))
+    }
+
+    fn create_user(&self, user: NewUser) -> Option<AuthUser> {
+        self.inner.create_user(user).map(|user| self.rewrite(user))
+    }
+
+    fn issue_token(&self, user: &AuthUser) -> String {
+        self.inner.issue_token(user)
+    }
+
+    fn resolve_token(&self, token: &str) -> Option<AuthUser> {
+        self.inner
+            .resolve_token(token)
+            .map(|user| self.rewrite(user))
+    }
+
+    fn revoke_token(&self, token: &str) -> bool {
+        self.inner.revoke_token(token)
+    }
+}
+
+/// 测试用认证存储：为两个租户各持有一份用户表，令牌解析时返回签发租户的用户。
+struct MultiTenantAuthStore {
+    tenants: Vec<TenantScopedAuthStore>,
+}
+
+impl MultiTenantAuthStore {
+    fn new() -> Self {
+        Self {
+            tenants: vec![
+                TenantScopedAuthStore::new(1, &[("alice@example.com", "alice-pass")]),
+                TenantScopedAuthStore::new(2, &[("carol@example.com", "carol-pass")]),
+            ],
+        }
+    }
+}
+
+impl AuthStore for MultiTenantAuthStore {
+    fn ensure_local_owner(&self) -> AuthUser {
+        self.tenants[0].ensure_local_owner()
+    }
+
+    fn find_by_id(&self, id: &str) -> Option<AuthUser> {
+        self.tenants.iter().find_map(|tenant| tenant.find_by_id(id))
+    }
+
+    fn find_by_identifier(&self, identifier: &str) -> Option<AuthUser> {
+        self.tenants
+            .iter()
+            .find_map(|tenant| tenant.find_by_identifier(identifier))
+    }
+
+    fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
+        self.tenants
+            .iter()
+            .find_map(|tenant| tenant.verify_password(identifier, password))
+    }
+
+    fn create_user(&self, user: NewUser) -> Option<AuthUser> {
+        self.tenants[0].create_user(user)
+    }
+
+    fn issue_token(&self, user: &AuthUser) -> String {
+        self.tenants
+            .iter()
+            .find(|tenant| tenant.tenant_id == user.tenant_id)
+            .unwrap_or(&self.tenants[0])
+            .issue_token(user)
+    }
+
+    fn resolve_token(&self, token: &str) -> Option<AuthUser> {
+        self.tenants
+            .iter()
+            .find_map(|tenant| tenant.resolve_token(token))
+    }
+
+    fn revoke_token(&self, token: &str) -> bool {
+        self.tenants.iter().any(|tenant| tenant.revoke_token(token))
+    }
 }
 
 #[tokio::test]

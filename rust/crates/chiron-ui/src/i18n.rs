@@ -177,6 +177,28 @@ pub enum Msg {
     ThemeLabel,
     /// 设置：语言分组。
     LanguageLabel,
+    /// 对话：会话列表标题。
+    ChatSessions,
+    /// 对话：正在加载会话列表。
+    ChatLoadingSessions,
+    /// 对话：需要登录才能加载会话。
+    ChatAuthRequired,
+    /// 对话：当前构建无法连接后端。
+    ChatUnavailable,
+    /// 对话：加载会话列表失败。
+    ChatLoadFailed,
+    /// 对话：新建会话失败。
+    ChatCreateFailed,
+    /// 对话：正在创建会话。
+    ChatCreating,
+    /// 对话：会话列表为空。
+    ChatEmptySessions,
+    /// 对话：当前用户身份标签。
+    ChatAccount,
+    /// 对话：未选中会话时的提示。
+    ChatNoSelection,
+    /// 首页：最近会话分组。
+    HomeRecentSessions,
 }
 
 impl Msg {
@@ -232,6 +254,17 @@ impl Msg {
         Self::PagePreview,
         Self::ThemeLabel,
         Self::LanguageLabel,
+        Self::ChatSessions,
+        Self::ChatLoadingSessions,
+        Self::ChatAuthRequired,
+        Self::ChatUnavailable,
+        Self::ChatLoadFailed,
+        Self::ChatCreateFailed,
+        Self::ChatCreating,
+        Self::ChatEmptySessions,
+        Self::ChatAccount,
+        Self::ChatNoSelection,
+        Self::HomeRecentSessions,
     ];
 
     /// 稳定文案 key（点分命名，日志/翻译表/守卫测试用）。
@@ -287,6 +320,17 @@ impl Msg {
             Self::PagePreview => "shell.page_preview",
             Self::ThemeLabel => "settings.theme",
             Self::LanguageLabel => "settings.language",
+            Self::ChatSessions => "chat.sessions",
+            Self::ChatLoadingSessions => "chat.loading_sessions",
+            Self::ChatAuthRequired => "chat.auth_required",
+            Self::ChatUnavailable => "chat.unavailable",
+            Self::ChatLoadFailed => "chat.load_failed",
+            Self::ChatCreateFailed => "chat.create_failed",
+            Self::ChatCreating => "chat.creating",
+            Self::ChatEmptySessions => "chat.empty_sessions",
+            Self::ChatAccount => "chat.account",
+            Self::ChatNoSelection => "chat.no_selection",
+            Self::HomeRecentSessions => "home.recent_sessions",
         }
     }
 }
@@ -351,6 +395,17 @@ const TABLE_ZH: Table = &[
     ),
     ("settings.theme", "主题"),
     ("settings.language", "语言"),
+    ("chat.sessions", "会话"),
+    ("chat.loading_sessions", "正在加载会话…"),
+    ("chat.auth_required", "请先登录后再加载会话"),
+    ("chat.unavailable", "当前构建无法连接后端"),
+    ("chat.load_failed", "加载会话失败"),
+    ("chat.create_failed", "新建会话失败"),
+    ("chat.creating", "正在创建…"),
+    ("chat.empty_sessions", "还没有会话"),
+    ("chat.account", "当前用户"),
+    ("chat.no_selection", "选择一个会话查看详情"),
+    ("home.recent_sessions", "最近会话"),
 ];
 
 const TABLE_EN: Table = &[
@@ -407,6 +462,20 @@ const TABLE_EN: Table = &[
     ),
     ("settings.theme", "Theme"),
     ("settings.language", "Language"),
+    ("chat.sessions", "Conversations"),
+    ("chat.loading_sessions", "Loading conversations…"),
+    ("chat.auth_required", "Please sign in to load conversations"),
+    (
+        "chat.unavailable",
+        "This build can't connect to the backend",
+    ),
+    ("chat.load_failed", "Couldn't load conversations"),
+    ("chat.create_failed", "Couldn't create a conversation"),
+    ("chat.creating", "Creating…"),
+    ("chat.empty_sessions", "No conversations yet"),
+    ("chat.account", "Signed in as"),
+    ("chat.no_selection", "Select a conversation to see it here"),
+    ("home.recent_sessions", "Recent conversations"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
 
@@ -464,6 +533,17 @@ const TABLE_AR: Table = &[
     ),
     ("settings.theme", "السمة"),
     ("settings.language", "اللغة"),
+    ("chat.sessions", "المحادثات"),
+    ("chat.loading_sessions", "جارٍ تحميل المحادثات…"),
+    ("chat.auth_required", "يرجى تسجيل الدخول لتحميل المحادثات"),
+    ("chat.unavailable", "هذا الإصدار لا يستطيع الاتصال بالخادم"),
+    ("chat.load_failed", "تعذّر تحميل المحادثات"),
+    ("chat.create_failed", "تعذّر إنشاء محادثة"),
+    ("chat.creating", "جارٍ الإنشاء…"),
+    ("chat.empty_sessions", "لا توجد محادثات بعد"),
+    ("chat.account", "المستخدم الحالي"),
+    ("chat.no_selection", "اختر محادثة لعرضها هنا"),
+    ("home.recent_sessions", "أحدث المحادثات"),
 ];
 
 const fn table_for(lang: Lang) -> Table {
@@ -553,7 +633,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 50, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 61, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

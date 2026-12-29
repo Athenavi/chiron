@@ -6,7 +6,7 @@ use std::time::Duration;
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, CreateSessionRequest, HttpChironClient,
 };
-use chiron_gateway::{AppState, router};
+use chiron_gateway::{AppState, EventScope, router};
 use futures_util::StreamExt;
 use tokio::sync::oneshot;
 
@@ -71,7 +71,11 @@ async fn client_and_gateway_round_trip_auth_sessions_and_sse() {
         .expect("ready event error");
     assert_eq!(ready.event, "ready");
 
-    state.event_bus().publish("client-gateway-event");
+    let tenant_id = i64::try_from(owner.tenant_id.expect("owner tenant id"))
+        .expect("tenant id fits gateway scope");
+    state
+        .event_bus()
+        .publish(EventScope::tenant(tenant_id), "client-gateway-event");
     let event = tokio::time::timeout(Duration::from_secs(2), events.next())
         .await
         .expect("broadcast timeout")

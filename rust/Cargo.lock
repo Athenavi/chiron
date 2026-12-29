@@ -1100,6 +1100,8 @@ dependencies = [
 name = "chiron-ui"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "chiron-client",
  "gpui-kit",
  "serde",
  "serde_json",

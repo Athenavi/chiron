@@ -238,6 +238,7 @@ fn session_pagination_is_stable() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn append_message_assigns_incrementing_seq_and_touches_session() {
     let store = new_store();
     let session = store
@@ -314,6 +315,7 @@ fn append_message_assigns_incrementing_seq_and_touches_session() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn delete_session_cascades_to_children() {
     let store = new_store();
     let doomed = store
@@ -390,6 +392,7 @@ fn delete_session_cascades_to_children() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn events_after_uses_cursor_pagination() {
     let store = new_store();
     let session = store
@@ -473,6 +476,7 @@ fn events_after_uses_cursor_pagination() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn turn_lifecycle_states_and_listing() {
     let store = new_store();
     let session = store
@@ -569,6 +573,7 @@ fn turn_lifecycle_states_and_listing() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn rejects_blank_inputs_and_duplicate_ids() {
     let store = new_store();
 
@@ -596,6 +601,7 @@ fn rejects_blank_inputs_and_duplicate_ids() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn serde_serializes_camel_case() {
     let store = new_store();
     let session = store
@@ -656,6 +662,7 @@ fn serde_serializes_camel_case() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn file_backed_store_persists_across_reopen() {
     let dir = temp_dir("reopen");
     let path = dir.join("chiron.db");
@@ -737,6 +744,7 @@ fn file_backed_store_persists_across_reopen() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn store_is_shareable_across_threads() {
     let dir = temp_dir("threads");
     let path = dir.join("chiron.db");

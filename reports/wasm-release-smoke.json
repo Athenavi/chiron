@@ -1,0 +1,490 @@
+{
+  "label": "chrome-153-release",
+  "startedAt": "2026-12-29T19:42:01.131Z",
+  "url": "http://127.0.0.1:36705/",
+  "browserExe": "C:\\Users\\athenavi\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+  "browserCommand": "C:\\Users\\athenavi\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe --headless --remote-debugging-port=48874 --user-data-dir=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-smoke-profile-u4Gw8H --window-size=1440,900 --force-device-scale-factor=1 --hide-scrollbars --disable-extensions --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --metrics-recording-only --no-first-run --no-default-browser-check --mute-audio --disable-features=Translate,OptimizationHints,MediaRouter about:blank",
+  "extraFlags": [],
+  "browserVersion": "Chrome/153.0.8010.53",
+  "browserStderrTail": [
+    "DevTools listening on ws://127.0.0.1:48874/devtools/browser/a93d79b5-9d1f-4895-aaf2-deb55496d528"
+  ],
+  "consoleEvents": [
+    {
+      "at": "2026-12-29T19:42:05.241Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.187Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.188Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.323Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.325Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.327Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.328Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T19:42:07.330Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    }
+  ],
+  "exceptionEvents": [],
+  "logEntries": [
+    {
+      "at": "2026-12-29T19:42:06.918Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:36705/chiron_web.js",
+      "lineNumber": 1863
+    }
+  ],
+  "networkRequests": [
+    {
+      "requestId": "3FD026F803C38F1A2437505549D028A6",
+      "url": "http://127.0.0.1:36705/",
+      "method": "GET",
+      "type": "Document"
+    },
+    {
+      "requestId": "13532.2",
+      "url": "http://127.0.0.1:36705/chiron_web.js",
+      "method": "GET",
+      "type": "Script"
+    },
+    {
+      "requestId": "13532.3",
+      "url": "http://127.0.0.1:36705/chiron_web_bg.wasm",
+      "method": "GET",
+      "type": "Fetch"
+    }
+  ],
+  "networkResponses": [
+    {
+      "requestId": "3FD026F803C38F1A2437505549D028A6",
+      "url": "http://127.0.0.1:36705/",
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/html",
+      "protocol": "http/1.0",
+      "fromDiskCache": false,
+      "fromServiceWorker": false,
+      "type": "Document"
+    },
+    {
+      "requestId": "13532.2",
+      "url": "http://127.0.0.1:36705/chiron_web.js",
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/javascript",
+      "protocol": "http/1.0",
+      "fromDiskCache": false,
+      "fromServiceWorker": false,
+      "type": "Script"
+    },
+    {
+      "requestId": "13532.3",
+      "url": "http://127.0.0.1:36705/chiron_web_bg.wasm",
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/wasm",
+      "protocol": "http/1.0",
+      "fromDiskCache": false,
+      "fromServiceWorker": false,
+      "type": "Fetch"
+    }
+  ],
+  "networkFailures": [],
+  "networkLoaded": [],
+  "probe": {
+    "title": "Chiron Web",
+    "url": "http://127.0.0.1:36705/",
+    "readyState": "complete",
+    "bodyChildren": [
+      {
+        "tag": "OUTPUT",
+        "id": "chiron-status",
+        "className": null
+      },
+      {
+        "tag": "SCRIPT",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "CANVAS",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "TEXTAREA",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      }
+    ],
+    "status": {
+      "state": "loaded",
+      "text": "[chiron-web] wasm loaded; initializing browser graphics…",
+      "hidden": true,
+      "display": "none",
+      "visibility": "visible",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0
+      }
+    },
+    "canvasCount": 1,
+    "canvasInfo": {
+      "width": 1418,
+      "height": 802,
+      "clientWidth": 1418,
+      "clientHeight": 802,
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "style": "width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none;",
+      "display": "block",
+      "position": "static",
+      "visibility": "visible",
+      "opacity": "1",
+      "tabIndex": -1,
+      "parent": "BODY",
+      "id": null,
+      "className": null
+    },
+    "paragraphs": [],
+    "bodyInnerText": "",
+    "webdriver": false,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36",
+    "devicePixelRatio": 1,
+    "viewport": {
+      "innerWidth": 1418,
+      "innerHeight": 802
+    },
+    "smokeErrors": [],
+    "smokeRejections": [],
+    "smokeConsoleCount": 8,
+    "smokeConsole": [
+      {
+        "level": "info",
+        "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      }
+    ]
+  },
+  "graphicsProbe": {
+    "webgl2": true,
+    "webgl1": true,
+    "webgpuApi": true,
+    "webgpu": true,
+    "webgl2Renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti Laptop GPU (0x00002F18) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "webgl2Vendor": "Google Inc. (NVIDIA)",
+    "webgl2Version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "webgl1Renderer": "WebKit WebGL",
+    "webgpuInfo": {
+      "vendor": "nvidia",
+      "architecture": "blackwell",
+      "device": "",
+      "description": ""
+    }
+  },
+  "axSummary": {
+    "totalNodes": 6,
+    "nonIgnoredNodes": 4,
+    "namedNodes": [
+      {
+        "role": "RootWebArea",
+        "name": "Chiron Web"
+      }
+    ]
+  },
+  "screenshot": {
+    "path": "D:\\desket\\compare\\chiron\\reports\\wasm-release-smoke.png",
+    "bytes": 30486
+  },
+  "timeline": {
+    "navigateRequestedAt": "2026-12-29T19:42:04.299Z",
+    "documentCompleteAt": "2026-12-29T19:42:04.449Z",
+    "documentCompleteMs": 151,
+    "settledAt": "2026-12-29T19:42:10.142Z",
+    "settledMs": 5843
+  },
+  "errors": [],
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36",
+  "protocolVersion": "1.3",
+  "targetBeforeNavigate": {
+    "title": "about:blank",
+    "url": "about:blank",
+    "type": "page"
+  },
+  "probeError": null,
+  "probeAfter": {
+    "title": "Chiron Web",
+    "url": "http://127.0.0.1:36705/",
+    "readyState": "complete",
+    "bodyChildren": [
+      {
+        "tag": "OUTPUT",
+        "id": "chiron-status",
+        "className": null
+      },
+      {
+        "tag": "SCRIPT",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "CANVAS",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "TEXTAREA",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      }
+    ],
+    "status": {
+      "state": "loaded",
+      "text": "[chiron-web] wasm loaded; initializing browser graphics…",
+      "hidden": true,
+      "display": "none",
+      "visibility": "visible",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0
+      }
+    },
+    "canvasCount": 1,
+    "canvasInfo": {
+      "width": 1418,
+      "height": 802,
+      "clientWidth": 1418,
+      "clientHeight": 802,
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "style": "width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none;",
+      "display": "block",
+      "position": "static",
+      "visibility": "visible",
+      "opacity": "1",
+      "tabIndex": -1,
+      "parent": "BODY",
+      "id": null,
+      "className": null
+    },
+    "paragraphs": [],
+    "bodyInnerText": "",
+    "webdriver": false,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36",
+    "devicePixelRatio": 1,
+    "viewport": {
+      "innerWidth": 1418,
+      "innerHeight": 802
+    },
+    "smokeErrors": [],
+    "smokeRejections": [],
+    "smokeConsoleCount": 8,
+    "smokeConsole": [
+      {
+        "level": "info",
+        "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      }
+    ]
+  },
+  "network": [
+    {
+      "url": "http://127.0.0.1:36705/",
+      "method": "GET",
+      "type": "Document",
+      "status": 200,
+      "mimeType": "text/html",
+      "encodedDataLength": 4215
+    },
+    {
+      "url": "http://127.0.0.1:36705/chiron_web.js",
+      "method": "GET",
+      "type": "Script",
+      "status": 200,
+      "mimeType": "text/javascript",
+      "encodedDataLength": 171935
+    },
+    {
+      "url": "http://127.0.0.1:36705/chiron_web_bg.wasm",
+      "method": "GET",
+      "type": "Fetch",
+      "status": 200,
+      "mimeType": "application/wasm",
+      "encodedDataLength": 19625665
+    }
+  ],
+  "notFound": [],
+  "browserExitCode": 0,
+  "browserClosedByUs": true,
+  "classification": {
+    "pageLoaded": true,
+    "title": "Chiron Web",
+    "statusState": "loaded",
+    "statusText": "[chiron-web] wasm loaded; initializing browser graphics…",
+    "canvasCount": 1,
+    "platformCanvasPresent": true,
+    "graphicsFailureNoticePresent": false,
+    "graphicsFailureNotice": null,
+    "graphicsSuccessLogSeen": true,
+    "graphicsFailureLogSeen": false,
+    "wasmLoadFailure": false,
+    "scriptExceptions": 0,
+    "windowErrors": 0,
+    "unhandledRejections": 0,
+    "consoleErrors": 0,
+    "http404s": 0,
+    "outcome": "canvas-created"
+  },
+  "finalState": "canvas-created",
+  "finishedAt": "2026-12-29T19:42:16.061Z"
+}
