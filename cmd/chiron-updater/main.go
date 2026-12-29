@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,7 +36,10 @@ const (
 	baselineName    = "installed-files.json"
 	updaterLockName = "updater.lock"
 	maxPlanBytes    = 64 << 20
-	defaultWaitMs   = 60000
+	// ioBufferBytes 是哈希/复制/复验共用的读写缓冲大小：1MB 让顺序大文件
+	// 拷贝与摘要显著减少 syscall 次数（io.Copy 默认仅 32KB）。
+	ioBufferBytes = 1 << 20
+	defaultWaitMs = 60000
 	// postExitSettle 是旧进程退出后给子进程/杀软释放句柄的短宽限（见 run）。
 	postExitSettle = 300 * time.Millisecond
 )
@@ -154,9 +158,13 @@ func run(planPath string, opts runOptions) int {
 	resultPath := filepath.Join(versionDir, resultFileName)
 	logWriter, closeLog := openLog(filepath.Join(versionDir, logFileName))
 	defer closeLog()
+	var logMu sync.Mutex
 	logf := func(format string, args ...any) {
 		line := time.Now().Format(time.RFC3339) + " " + fmt.Sprintf(format, args...)
+		// 校验/备份/替换阶段会并发写日志，加锁避免多行交错。
+		logMu.Lock()
 		fmt.Fprintln(logWriter, line)
+		logMu.Unlock()
 	}
 	writeFail := func(res updateResult) int {
 		res.OK = false
@@ -236,16 +244,25 @@ func run(planPath string, opts runOptions) int {
 	}
 
 	// 1) staging 预校验：任何缺失/尺寸或 sha256 不符都在触碰安装目录之前中止。
+	// 逐文件 hash 是独立任务，按本机 I/O 并发上限并行，返回编号最小的失败项。
 	stageAbs := make(map[string]string, len(plan.Files))
-	for _, f := range plan.Files {
+	stageResolved := make([]string, len(plan.Files))
+	if err := parallelFor(len(plan.Files), func(i int) error {
+		f := plan.Files[i]
 		stagePath, err := resolveUnder(stagingDir, f.Path)
 		if err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("staging %s: %v", f.Path, err)})
+			return fmt.Errorf("staging %s: %v", f.Path, err)
 		}
 		if err := verifyFile(stagePath, f.Size, f.SHA256); err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("staging %s: %v", f.Path, err)})
+			return fmt.Errorf("staging %s: %v", f.Path, err)
 		}
-		stageAbs[f.Path] = stagePath
+		stageResolved[i] = stagePath
+		return nil
+	}); err != nil {
+		return writeFail(updateResult{Version: plan.Version, Error: err.Error()})
+	}
+	for i, f := range plan.Files {
+		stageAbs[f.Path] = stageResolved[i]
 	}
 	logf("staging verified")
 
@@ -327,8 +344,15 @@ func run(planPath string, opts runOptions) int {
 		}
 	}
 
-	// 3) 备份将被替换或删除的文件（记录哪些原本存在，供回滚与"新增文件"判断）
+	// 3) 备份将被替换或删除的文件（记录哪些原本存在，供回滚与"新增文件"判断）。
+	// 先串行 Lstat 决定存在性与大小（快），再并行执行耗时的 哈希→复制→复验。
+	type backupJob struct {
+		rel    string
+		target string
+		size   int64
+	}
 	existed := make(map[string]bool, len(backupTargets))
+	backupJobs := make([]backupJob, 0, len(backupTargets))
 	for _, rel := range backupTargets {
 		target, err := resolveUnder(plan.InstallRoot, rel)
 		if err != nil {
@@ -344,19 +368,28 @@ func run(planPath string, opts runOptions) int {
 		if !st.Mode().IsRegular() {
 			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: not a regular file", rel)})
 		}
-		backupPath := filepath.Join(backupDir, filepath.FromSlash(rel))
-		srcSha, err := fileSHA256(target)
+		backupJobs = append(backupJobs, backupJob{rel: rel, target: target, size: st.Size()})
+	}
+	backupOne := func(job backupJob) error {
+		backupPath := filepath.Join(backupDir, filepath.FromSlash(job.rel))
+		srcSha, err := fileSHA256(job.target)
 		if err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: hash: %v", rel, err)})
+			return fmt.Errorf("backup %s: hash: %v", job.rel, err)
 		}
-		if err := copyFile(target, backupPath); err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: %v", rel, err)})
+		if err := copyFile(job.target, backupPath); err != nil {
+			return fmt.Errorf("backup %s: %v", job.rel, err)
 		}
 		// 回滚依赖备份内容可用：备份后按源文件 sha256/size 复验，而不是只比大小。
-		if err := verifyFile(backupPath, st.Size(), srcSha); err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: verification failed: %v", rel, err)})
+		if err := verifyFile(backupPath, job.size, srcSha); err != nil {
+			return fmt.Errorf("backup %s: verification failed: %v", job.rel, err)
 		}
-		existed[rel] = true
+		return nil
+	}
+	if err := parallelFor(len(backupJobs), func(i int) error { return backupOne(backupJobs[i]) }); err != nil {
+		return writeFail(updateResult{Version: plan.Version, Error: err.Error()})
+	}
+	for _, job := range backupJobs {
+		existed[job.rel] = true
 	}
 	logf("backup done files=%d", len(existed))
 
@@ -372,16 +405,29 @@ func run(planPath string, opts runOptions) int {
 		return writeFail(res)
 	}
 
-	for _, f := range plan.Files {
+	// 各目标文件互相独立（临时文件名唯一、rename 原子），可并行"复制→校验→替换"；
+	// 任一项失败后 parallelFor 会等在飞任务结束，再按已成功列表回滚。
+	replaceOK := make([]bool, len(plan.Files))
+	replaceErr := parallelFor(len(plan.Files), func(i int) error {
+		f := plan.Files[i]
 		target, err := resolveUnder(plan.InstallRoot, f.Path)
 		if err != nil {
-			return abort(err)
+			return fmt.Errorf("replace %s: %w", f.Path, err)
 		}
 		if err := replaceFile(stageAbs[f.Path], target, f); err != nil {
-			return abort(fmt.Errorf("replace %s: %w", f.Path, err))
+			return fmt.Errorf("replace %s: %w", f.Path, err)
 		}
-		applied = append(applied, f.Path)
+		replaceOK[i] = true
 		logf("replaced %s (%d bytes)", f.Path, f.Size)
+		return nil
+	})
+	for i, f := range plan.Files {
+		if replaceOK[i] {
+			applied = append(applied, f.Path)
+		}
+	}
+	if replaceErr != nil {
+		return abort(replaceErr)
 	}
 
 	for _, rel := range plan.Delete {
@@ -676,6 +722,66 @@ func restoreFile(backupPath, target string) error {
 	return nil
 }
 
+// ioConcurrency 是本机文件操作的并行上限：校验、备份、替换是 IO 与哈希混合负载，
+// 适度并行让磁盘队列与多核哈希同时忙碌；上限 8 避免机械盘上大量并发寻道。
+func ioConcurrency() int {
+	n := runtime.NumCPU()
+	if n < 2 {
+		n = 2
+	}
+	if n > 8 {
+		n = 8
+	}
+	return n
+}
+
+// parallelFor 以有界并发执行 n 个独立任务，返回编号最小的错误。
+// 任一任务失败后不再派发新任务，但会等待已派发的任务全部返回，
+// 保证调用方开始回滚 / 写失败结果时没有任务仍在写安装目录。
+// fn 必须保证不同下标之间不写共享状态。
+func parallelFor(n int, fn func(i int) error) error {
+	if n <= 0 {
+		return nil
+	}
+	workers := ioConcurrency()
+	if workers > n {
+		workers = n
+	}
+	var (
+		mu     sync.Mutex
+		first  error
+		firstI = n
+		next   int
+		wg     sync.WaitGroup
+	)
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				if first != nil || next >= n {
+					mu.Unlock()
+					return
+				}
+				i := next
+				next++
+				mu.Unlock()
+				if err := fn(i); err != nil {
+					mu.Lock()
+					if i < firstI {
+						firstI = i
+						first = err
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return first
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -683,7 +789,7 @@ func fileSHA256(path string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.CopyBuffer(h, f, make([]byte, ioBufferBytes)); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -706,7 +812,7 @@ func verifyFile(path string, size int64, sha string) error {
 	}
 	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	n, err := io.CopyBuffer(h, f, make([]byte, ioBufferBytes))
 	if err != nil {
 		return err
 	}
@@ -732,7 +838,7 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.CopyBuffer(out, in, make([]byte, ioBufferBytes)); err != nil {
 		_ = out.Close()
 		_ = os.Remove(dst)
 		return err

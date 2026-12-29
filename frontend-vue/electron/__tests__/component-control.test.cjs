@@ -807,6 +807,41 @@ test('knowledge 自愈事件回传：self-heal-gave-up 记录原因，恢复事�
     assert.equal(kb.lastError, null)
 })
 
+test('resolveComponentEnv：尊重显式环境变量，否则按候选目录选第一个含组件包的', t => {
+    const root = tempDir(t)
+    const empty = path.join(root, 'empty')
+    const source = path.join(root, 'components')
+    fs.mkdirSync(empty, {recursive: true})
+    fs.mkdirSync(path.join(source, 'pageindex'), {recursive: true})
+    fs.writeFileSync(path.join(source, 'pageindex', 'manifest.json'), '{}')
+    fs.mkdirSync(path.join(root, 'only-blob'), {recursive: true})
+    fs.writeFileSync(path.join(root, 'only-blob', 'readme.txt'), 'x')
+
+    assert.deepEqual(
+        controlModule.resolveComponentEnv({env: {CHIRON_COMPONENT_BASE_URL: '/explicit'}, candidates: [source]}),
+        {},
+        '显式 CHIRON_COMPONENT_BASE_URL 优先，不再覆盖',
+    )
+    assert.deepEqual(
+        controlModule.resolveComponentEnv({env: {CHIRON_LOCAL_COMPONENT_BASE_URL: '/explicit'}, candidates: [source]}),
+        {},
+        'CHIRON_LOCAL_ 别名同样优先',
+    )
+    assert.deepEqual(
+        controlModule.resolveComponentEnv({
+            env: {},
+            candidates: [path.join(root, 'missing'), empty, path.join(root, 'only-blob'), source],
+        }),
+        {CHIRON_COMPONENT_BASE_URL: source},
+        '跳过不存在/不含组件包的目录，选到真正含 manifest 的源',
+    )
+    assert.deepEqual(
+        controlModule.resolveComponentEnv({env: {}, candidates: [empty, path.join(root, 'missing')]}),
+        {},
+        '没有可用组件源时不伪造路径，保留 source_unconfigured 提示',
+    )
+})
+
 test('初始启动失败的后台有限重试：成功清零，耗尽进入 gave_up', async t => {
     const dataDir = tempDir(t)
     const fakeStack = createFakeStack({

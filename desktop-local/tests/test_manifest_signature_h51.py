@@ -49,11 +49,28 @@ def test_valid_signature_passes() -> None:
 
 
 def test_missing_public_key_is_refused(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """环境变量未设时回落到内嵌发布公钥：陌生密钥签的 manifest 必须验签失败。"""
     monkeypatch.delenv(manifest_signature.ENV_PUBKEY, raising=False)
+    assert manifest_signature.embedded_public_key() == manifest_signature.EMBEDDED_PUBKEY
+    priv, _ = _keypair()
+    payload = _signed(priv, _manifest())
+    with pytest.raises(ManifestInvalidError, match="签名不匹配"):
+        manifest_signature.verify_manifest_signature(payload)
+
+
+def test_blank_public_key_is_refused() -> None:
+    """显式传入空白公钥（连内嵌公钥都没有）时仍然 fail-closed。"""
     priv, _ = _keypair()
     payload = _signed(priv, _manifest())
     with pytest.raises(ManifestInvalidError, match="未配置发布者公钥"):
-        manifest_signature.verify_manifest_signature(payload)
+        manifest_signature.verify_manifest_signature(payload, " ")
+
+
+def test_signing_key_falls_back_to_update_key(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """构建期未配组件专用私钥时复用更新发布私钥（与内嵌公钥同一信任根）。"""
+    monkeypatch.delenv(manifest_signature.ENV_SIGNING_KEY, raising=False)
+    monkeypatch.setenv(manifest_signature.ENV_FALLBACK_SIGNING_KEY, "fallback-key")
+    assert manifest_signature.signing_key_b64() == "fallback-key"
 
 
 def test_missing_signature_is_refused() -> None:

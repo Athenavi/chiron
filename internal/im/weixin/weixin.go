@@ -68,8 +68,9 @@ type ilinkUpdate struct {
 			UserID   string `json:"user_id"`
 			UserName string `json:"user_name"`
 		} `json:"from"`
-		Text      string `json:"text"`
-		Timestamp int64  `json:"timestamp"`
+		Text         string `json:"text"`
+		Timestamp    int64  `json:"timestamp"`
+		ContextToken string `json:"context_token"`
 		// Mentioned / AtUsers 是部分 iLink 版本携带的结构化 @ 标记；
 		// 缺失时适配器退化为检查正文是否包含 "@"。
 		Mentioned bool     `json:"mentioned"`
@@ -220,7 +221,13 @@ func (a *adapter) Messages() <-chan bot.InboundMessage {
 // SendText sends one plain text message to a saved Weixin iLink conversation.
 // It is used by desktop settings as an actual connection test.
 func SendText(ctx context.Context, cfg config.WeixinBotConfig, chatID, text string) (bot.SendResult, error) {
+	if cfg.DataDir != "" {
+		weixinDataRoot = cfg.DataDir
+	}
 	a := &adapter{cfg: cfg, logger: slog.Default().With("platform", "weixin"), contextTokens: make(map[string]string)}
+	// 载入该账号持久化的会话上下文：缺少 context_token 时 iLink sendmessage 会返回
+	// ret=-2 errcode=0: prepare failed。
+	a.loadContextTokens()
 	return a.sendMessage(ctx, bot.OutboundMessage{ChatID: chatID, Text: text})
 }
 
@@ -487,6 +494,9 @@ func (a *adapter) handleUpdate(upd ilinkUpdate) {
 	}
 
 	m := upd.Message
+	if m.ContextToken != "" && m.ChatID != "" {
+		a.setContextToken(m.ChatID, m.ContextToken)
+	}
 	chatType := bot.ChatDM
 	if m.ChatType == "group" {
 		chatType = bot.ChatGroup
@@ -528,6 +538,9 @@ func (a *adapter) handleIlinkMessage(m ilinkMessage) {
 		a.logger.Info("weixin message ignored", "reason", "missing_chat", "from", logHash(m.FromUserID), "message", logHash(string(m.MessageID)))
 		return
 	}
+	if m.ContextToken != "" {
+		a.setContextToken(chatID, m.ContextToken)
+	}
 	text, media, unsupported := a.parseIlinkItems(m.ItemList)
 	if chatType == bot.ChatGroup {
 		if a.cfg.RequireMention && !weixinMentioned(m.Mentioned, m.AtUsers, text) {
@@ -543,9 +556,6 @@ func (a *adapter) handleIlinkMessage(m ilinkMessage) {
 	if text == "" && len(media) == 0 {
 		a.logger.Info("weixin message ignored", "reason", "empty_text", "from", logHash(m.FromUserID), "message", logHash(string(m.MessageID)))
 		return
-	}
-	if m.ContextToken != "" {
-		a.setContextToken(chatID, m.ContextToken)
 	}
 	ib := bot.InboundMessage{
 		Platform:  bot.PlatformWeixin,
@@ -798,6 +808,12 @@ func (a *adapter) sendMessage(ctx context.Context, msg bot.OutboundMessage) (bot
 		if a.contextToken(msg.ChatID) != "" {
 			a.setContextToken(msg.ChatID, "")
 			return a.sendMessage(ctx, msg)
+		}
+		if result.Ret == -2 || strings.Contains(strings.ToLower(result.Errmsg), "prepare failed") {
+			return bot.SendResult{}, fmt.Errorf(
+				"sendmessage error ret=%d errcode=%d: %s（缺少有效的会话上下文 context_token：请先在微信里给机器人发一条消息，再重试）",
+				result.Ret, result.Errcode, result.Errmsg,
+			)
 		}
 		return bot.SendResult{}, fmt.Errorf("sendmessage error ret=%d errcode=%d: %s", result.Ret, result.Errcode, result.Errmsg)
 	}

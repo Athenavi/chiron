@@ -44,6 +44,13 @@ const STORE_EXTENSIONS = new Set([
     '.zip', '.gz', '.br', '.7z', '.mp4', '.webm', '.pdf',
 ])
 
+/** 文本类资源压缩收益高，使用最高 deflate 级别（9）；二进制资源沿用构建参数。 */
+const HIGH_COMPRESSION_EXTENSIONS = new Set([
+    '.js', '.mjs', '.cjs', '.css', '.html', '.htm', '.json', '.map',
+    '.txt', '.md', '.svg', '.xml', '.yml', '.yaml', '.ts', '.tsx', '.vue',
+    '.py', '.toml', '.ini', '.csv',
+])
+
 const CRC32_TABLE = (() => {
     const table = new Uint32Array(256)
     for (let i = 0; i < 256; i += 1) {
@@ -100,6 +107,14 @@ export async function listFiles(root, {exclude = null} = {}) {
 
 export function chooseZipMethod(filePath) {
     return STORE_EXTENSIONS.has(path.extname(filePath).toLowerCase()) ? ZIP_METHOD_STORE : ZIP_METHOD_DEFLATE
+}
+
+/** 按文件类型选择 deflate 级别：文本类用 9，其余沿用构建参数（默认 6）；level 0 保持不压缩。 */
+export function chooseDeflateLevel(filePath, fallbackLevel = 6) {
+    const fallback =
+        Number.isInteger(fallbackLevel) && fallbackLevel >= 0 && fallbackLevel <= 9 ? fallbackLevel : 6
+    if (fallback === 0) return 0
+    return HIGH_COMPRESSION_EXTENSIONS.has(path.extname(String(filePath || '')).toLowerCase()) ? 9 : fallback
 }
 
 function dosDateTime(date) {
@@ -201,7 +216,7 @@ async function writeZipShard({rootDir, paths, outPath, level}) {
             })
             const input = fs.createReadStream(src)
             if (method === ZIP_METHOD_DEFLATE) {
-                await pipeline(input, counter, zlib.createDeflateRaw({level}), sink)
+                await pipeline(input, counter, zlib.createDeflateRaw({level: chooseDeflateLevel(rel, level)}), sink)
             } else {
                 await pipeline(input, counter, sink)
             }

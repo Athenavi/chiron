@@ -44,6 +44,8 @@ const {
 const fs = require('node:fs')
 const crypto = require('node:crypto')
 const path = require('node:path')
+const {Readable, Transform} = require('node:stream')
+const {pipeline} = require('node:stream/promises')
 const {execFile, spawn} = require('node:child_process')
 const { fileURLToPath } = require('node:url')
 const {
@@ -144,6 +146,7 @@ const {
     scanInstallFiles,
     computeIncrementalPlan,
     planRangeDownloads,
+    runWithConcurrency,
     renameWithRetry,
     isTransientFsError,
     rangeCacheMetaPath,
@@ -1563,6 +1566,9 @@ async function tryStartGoStack(options = {}) {
               const daemonClient = componentControlModule.createDesktopComponentDaemon({
                   launcher: launch,
                   dataDir,
+                  env: componentControlModule.resolveComponentEnv
+                      ? componentControlModule.resolveComponentEnv({candidates: componentSourceCandidates()})
+                      : undefined,
                   log: msg => logMain('info', msg),
               })
               localComponentControl = componentControlModule.createComponentControl({
@@ -1929,6 +1935,32 @@ function ensureAppSecret(dataDir) {
  */
 function resolveLocalDataDir(explicit) {
   return explicit ? String(explicit) : path.join(app.getPath('userData'), 'local')
+}
+
+/**
+ * 本地组件源（pageindex / langextract 安装源）候选目录。
+ *
+ * 组件包不进仓库（体积大且需发布者签名），由 desktop-local/scripts/build_component.py
+ * 产出后放到以下任一位置即可被自动发现，不用手工设置 system 环境变量：
+ *   - 打包态 resources/components（electron-builder.yml 的 extraResources 已拷入）
+ *   - 开发态 desktop-local/dist/components（build_component.py 默认输出目录）
+ *   - 开发态 frontend-vue/components（electron-builder extraResources 的源目录）
+ *   - <userData>/components-source（用户手工放置）
+ * 只有真实存在且包含组件包的目录才会被 resolveComponentEnv 选中注入。
+ */
+function componentSourceCandidates() {
+    const candidates = []
+    try {
+        candidates.push(path.join(app.getPath('userData'), 'components-source'))
+    } catch {
+        /* userData 不可用时忽略该候选 */
+    }
+    if (app.isPackaged && process.resourcesPath) {
+        candidates.push(path.join(process.resourcesPath, 'components'))
+    }
+    candidates.push(path.join(__dirname, '..', '..', 'desktop-local', 'dist', 'components'))
+    candidates.push(path.join(__dirname, '..', 'components'))
+    return candidates
 }
 
 /** 上次成功使用的网关端口偏好（跨正常退出保留，供下次启动复用）。 */
@@ -3357,6 +3389,47 @@ function assertTrustedUpdateResponse(res) {
     throw err
 }
 
+/* 更新资产（GitHub Release 资产）下载会先 302 到对象存储。同一资产的大量 Range 请求
+ * 若每次都先访问 github.com，每个请求都多付一次重定向往返。这里按原始 URL 缓存已通过
+ * 白名单校验的最终地址（短 TTL）；直连返回 403/404/410（签名过期）或网络失败时删除缓存、
+ * 回退原 URL 重新跟随重定向，因此不会把过期地址变成持久故障。 */
+const UPDATE_DIRECT_URL_TTL_MS = 4 * 60 * 1000
+const UPDATE_DIRECT_URL_CACHE_LIMIT = 32
+const updateDirectUrlCache = new Map()
+
+function rememberUpdateDirectUrl(originalUrl, finalUrl) {
+    if (!finalUrl || finalUrl === originalUrl) return
+    try {
+        if (!TRUSTED_UPDATE_HOSTS.has(new URL(finalUrl).hostname.toLowerCase())) return
+    } catch {
+        return
+    }
+    if (updateDirectUrlCache.size >= UPDATE_DIRECT_URL_CACHE_LIMIT) updateDirectUrlCache.clear()
+    updateDirectUrlCache.set(originalUrl, {url: finalUrl, expiresAt: Date.now() + UPDATE_DIRECT_URL_TTL_MS})
+}
+
+async function fetchUpdateAsset(url, init = {}) {
+    const hit = updateDirectUrlCache.get(url)
+    if (hit) {
+        if (hit.expiresAt > Date.now()) {
+            try {
+                const res = await net.fetch(hit.url, {...init, redirect: 'follow'})
+                assertTrustedUpdateResponse(res)
+                if (res.status !== 403 && res.status !== 404 && res.status !== 410) return res
+                await res.body?.cancel?.().catch(() => {
+                })
+            } catch (err) {
+                if (init?.signal?.aborted) throw err
+            }
+        }
+        updateDirectUrlCache.delete(url)
+    }
+    const res = await net.fetch(url, {...init, redirect: 'follow'})
+    assertTrustedUpdateResponse(res)
+    if (res.ok) rememberUpdateDirectUrl(url, res.url)
+    return res
+}
+
 async function httpsGetBuffer(url, _redirects = 5, timeoutMs = UPDATE_HTTP_TIMEOUT_MS) {
   // 走 Electron 的 net（Chromium 网络栈）：它使用**系统证书库与系统代理**。
   // Node 的 https 只信自带的 CA 包，在公司 MITM 代理/自签根证书环境里会报
@@ -3465,6 +3538,13 @@ function incrementalEnabled() {
 
 function incrementalMaxRatio() {
     return normalizeMaxRatio(process.env.CHIRON_INCREMENTAL_MAX_RATIO)
+}
+
+/** 增量 Range 并发下载数：默认 4，可用 CHIRON_INCREMENTAL_CONCURRENCY 在 1-8 间覆写。 */
+function incrementalConcurrency() {
+    const raw = Number(process.env.CHIRON_INCREMENTAL_CONCURRENCY)
+    if (!Number.isFinite(raw)) return 4
+    return Math.max(1, Math.min(8, Math.floor(raw)))
 }
 
 function incrementalReleaseUrl(tag, name) {
@@ -4061,7 +4141,8 @@ function newUpdateJobFromLatest() {
 async function sha512File(file) {
   return new Promise((resolve, reject) => {
     const h = crypto.createHash('sha512')
-    const s = fs.createReadStream(file)
+      // 1MB 读缓冲：大安装包（数十到数百 MB）的摘要计算明显更快。
+      const s = fs.createReadStream(file, {highWaterMark: 1024 * 1024})
     s.on('data', c => h.update(c))
     s.on('error', reject)
     s.on('end', () => resolve(h.digest('base64')))
@@ -4156,6 +4237,47 @@ async function isInstallRootWritable(installRoot) {
  * 服务端不支持 Range / 响应头对不上时抛带 `incrementalFallback` 的错，由调用方回退完整包；
  * 网络错误、HTTP 错误、下载不完整抛普通 Error，保留 `.bin` 供下次续传。
  */
+/**
+ * 把 fetch 响应体流式写入文件（flags 支持续传追加），边写边回调已写字节数。
+ * 通过 stream.pipeline 批量搬运并合并写入：不再对每个网络分块单独 await handle.write，
+ * 显著减少事件循环与系统调用往返；maxBytes 用于提前拒绝超出请求区间的响应。
+ */
+async function streamResponseBodyToFile(
+    res,
+    filePath,
+    {flags = 'w', maxBytes = Infinity, onChunk, overflowError, hash} = {},
+) {
+    const body = res.body
+    if (!body || typeof body.getReader !== 'function' || typeof Readable.fromWeb !== 'function') {
+        throw new Error('download stream unavailable')
+    }
+    let written = 0
+    const meter = new Transform({
+        transform(chunk, _enc, cb) {
+            if (!chunk || chunk.length === 0) {
+                cb()
+                return
+            }
+            if (written + chunk.length > maxBytes) {
+                cb(typeof overflowError === 'function' ? overflowError() : new Error('download overflow'))
+                return
+            }
+            written += chunk.length
+            // 可选的哈希对象：写入时同步累计摘要，调用方无需把刚写好的文件再读一遍。
+            if (hash) hash.update(chunk)
+            try {
+                onChunk?.(chunk.length)
+            } catch {
+                // 进度回调失败不影响下载本身
+            }
+            cb(null, chunk)
+        },
+    })
+    const sink = fs.createWriteStream(filePath, {flags, highWaterMark: 1024 * 1024})
+    await pipeline(Readable.fromWeb(body), meter, sink)
+    return written
+}
+
 async function downloadArchiveRange({url, rangePath, archiveSize, start, end, signal, onBytes}) {
     const length = end - start + 1
     if (!Number.isInteger(length) || length <= 0) throw new Error('range-invalid')
@@ -4189,15 +4311,13 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
     if (staleBytes > 0) onBytes?.(-staleBytes)
     await fs.promises.mkdir(path.dirname(rangePath), {recursive: true})
     const from = start + have
-    const res = await net.fetch(url, {
-        redirect: 'follow',
+    const res = await fetchUpdateAsset(url, {
         signal,
         headers: {
             'User-Agent': `Chiron/${app.getVersion()}`,
             Range: `bytes=${from}-${end}`,
         },
     })
-    assertTrustedUpdateResponse(res)
     if (res.status !== 206 && res.status !== 200) {
         const err = new Error(`HTTP ${res.status}`)
         err.status = res.status
@@ -4221,30 +4341,25 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
         // 服务端忽略 Range 返回整个归档：只有"请求的本就是整档"才可接受。
         throw incrementalFallbackError('range-unsupported', '下载源不支持 Range 按需读取')
     }
-    const handle = await fs.promises.open(rangePath, have > 0 ? 'a' : 'w')
-    let written = have
-    try {
-        const reader = res.body?.getReader()
-        if (!reader) throw new Error('download stream unavailable')
-        for (; ;) {
-            const {done, value} = await reader.read()
-            if (done) break
-            if (value && value.byteLength) {
-                if (written + value.byteLength > length) {
-                    throw incrementalFallbackError('range-overflow', '归档 Range 内容超出请求区间')
-                }
-                await handle.write(value)
-                written += value.byteLength
-                onBytes?.(value.byteLength)
-            }
-        }
-    } finally {
-        await handle.close().catch(() => {
-        })
+    // 下载途中同步计算整段 range 的 sha256（续传时先补读本地已有的前缀）：
+    // 写完后直接落指纹，不再把刚写好的整段文件重读一遍。
+    const rangeHash = crypto.createHash('sha256')
+    if (have > 0) {
+        const prefix = fs.createReadStream(rangePath, {start: 0, end: have - 1, highWaterMark: 1024 * 1024})
+        for await (const chunk of prefix) rangeHash.update(chunk)
     }
+    // 流式写入（续传时以追加模式打开）：超长响应由 maxBytes 拒绝并触发回退。
+    let written = await streamResponseBodyToFile(res, rangePath, {
+        flags: have > 0 ? 'a' : 'w',
+        maxBytes: length - have,
+        onChunk: (n) => onBytes?.(n),
+        overflowError: () => incrementalFallbackError('range-overflow', '归档 Range 内容超出请求区间'),
+        hash: rangeHash,
+    })
+    written += have
     if (written !== length) throw new Error(`下载不完整（${written}/${length}）`)
     // 完整区间写完后落内容指纹；复用前会重新计算 sha256 比对。
-    await writeRangeCacheMeta(rangePath, length)
+    await writeRangeCacheMeta(rangePath, length, rangeHash.digest('hex'))
     return rangePath
 }
 
@@ -4511,24 +4626,39 @@ async function tryIncrementalUpdate(job) {
         timer = setTimeout(() => controller.abort(), UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS)
     }
     resetIdleTimer()
+    let rangeFailed = false
+    let lastIncrementalPersist = 0
     try {
-        for (const group of rangePlan.ranges) {
+        // 有界并发 Range 下载：默认 4 路（CHIRON_INCREMENTAL_CONCURRENCY 可在 1-8 间覆写）。
+        // 每个区间写独立的 rangePath，共用同一个 AbortController 与空闲超时计时器；
+        // 任一区间失败立即中止其他在飞下载，避免故障时继续消耗流量。
+        await runWithConcurrency(rangePlan.ranges, incrementalConcurrency(), async (group) => {
             resetIdleTimer()
-            // 是否复用缓存由 downloadArchiveRange 内部按内容指纹决定（写满的文件也要校验）。
-            await downloadArchiveRange({
-                url: incrementalReleaseUrl(tag, group.archive),
-                rangePath: group.path,
-                archiveSize: group.size,
-                start: group.start,
-                end: group.end,
-                signal: controller.signal,
-                onBytes: (n) => {
-                    job.downloaded += n
-                    resetIdleTimer()
-                    void persistUpdateJob()
-                },
-            })
-        }
+            try {
+                // 是否复用缓存由 downloadArchiveRange 内部按内容指纹决定（写满的文件也要校验）。
+                await downloadArchiveRange({
+                    url: incrementalReleaseUrl(tag, group.archive),
+                    rangePath: group.path,
+                    archiveSize: group.size,
+                    start: group.start,
+                    end: group.end,
+                    signal: controller.signal,
+                    onBytes: (n) => {
+                        job.downloaded += n
+                        resetIdleTimer()
+                        const now = Date.now()
+                        if (now - lastIncrementalPersist > 1000) {
+                            lastIncrementalPersist = now
+                            void persistUpdateJob()
+                        }
+                    },
+                })
+            } catch (err) {
+                rangeFailed = true
+                controller.abort()
+                throw err
+            }
+        })
         // 下载阶段结束：后面的解压/校验是本地磁盘操作，不应被下载空闲超时中止。
         if (timer) {
             clearTimeout(timer)
@@ -4537,7 +4667,7 @@ async function tryIncrementalUpdate(job) {
 
         // 空文件在归档里没有压缩数据：直接在 staging 建空文件（同样先落 .part 再原子替换，
         // 避免覆盖残留同名文件时被占用）。
-        for (const entry of emptyEntries) {
+        await runWithConcurrency(emptyEntries, incrementalConcurrency(), async (entry) => {
             const dest = resolveUnder(stagingDir, entry.path)
             await fs.promises.mkdir(path.dirname(dest), {recursive: true})
             const tmp = `${dest}.part-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -4549,26 +4679,32 @@ async function tryIncrementalUpdate(job) {
                 })
                 throw err
             }
-        }
+        })
 
         job.state = 'verifying'
         job.message = ''
         job.downloaded = job.total || job.downloaded
         await persistUpdateJob(true)
+        // 解压是 inflate（libuv 线程池）与磁盘写的混合负载：按与下载相同的并发上限并行处理，
+        // 让 zlib 线程池与磁盘队列同时保持忙碌；每个条目写向不同目标，互不冲突。
+        const extractTasks = []
         for (const group of rangePlan.ranges) {
             for (const entry of group.entries) {
                 const dest = resolveUnder(stagingDir, entry.path)
-                await extractZipEntry({
-                    sourceFile: group.path,
-                    sourceOffset: entry.offset - group.start,
-                    csize: entry.csize,
-                    method: entry.method,
-                    expectedSize: entry.size,
-                    expectedSha256: entry.sha256,
-                    destPath: dest,
-                })
+                extractTasks.push({group, entry, dest})
             }
         }
+        await runWithConcurrency(extractTasks, incrementalConcurrency(), async ({group, entry, dest}) => {
+            await extractZipEntry({
+                sourceFile: group.path,
+                sourceOffset: entry.offset - group.start,
+                csize: entry.csize,
+                method: entry.method,
+                expectedSize: entry.size,
+                expectedSha256: entry.sha256,
+                destPath: dest,
+            })
+        })
         await verifyStagedFiles({stagingDir, files: plan.download})
     } catch (err) {
         if (err?.incrementalFallback) {
@@ -4581,7 +4717,7 @@ async function tryIncrementalUpdate(job) {
             await clearIncrementalArtifacts(job.version)
             return fallback('archive-missing')
         }
-        if (controller.signal.aborted || err?.name === 'AbortError') {
+        if (!rangeFailed && (controller.signal.aborted || err?.name === 'AbortError')) {
             job.state = 'error'
             job.reason = 'download'
             job.message = `增量下载超时（${Math.round(UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS / 1000)} 秒无数据），请检查网络后重试`
@@ -4714,6 +4850,205 @@ async function runUpdateJob() {
     await runFullUpdateJob(job)
 }
 
+// 单分片 16MB：分片数减半 → 重定向/握手/状态更新次数减半，同时保留完好的分片级续传粒度。
+const FULL_DOWNLOAD_CHUNK_BYTES = 16 * 1024 * 1024
+
+/**
+ * 全量安装包并发 Range 下载（分片大小 16MB，按 CHIRON_INCREMENTAL_CONCURRENCY 控制并发）。
+ * 每个分片独立落盘（<asset>.part.<index>），完整分片可跨重试/跨次启动续传；
+ * 全部完成后流式合并为 .part 并在合并途中同步计算 SHA-512（不再二次整包读盘）。
+ * 服务端不支持 Range 时返回 false（由调用方回退单流）。
+ */
+async function downloadFullInstallerConcurrent(job, {part, dir, final}) {
+    const chunkPath = (index) => path.join(dir, `${job.asset}.part.${index}`)
+    let total = Number(job.installerSize || job.total || 0)
+    if (!Number.isFinite(total) || total <= 0) {
+        const probe = new AbortController()
+        const timer = setTimeout(() => probe.abort(), UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS)
+        try {
+            const res = await fetchUpdateAsset(job.url, {
+                signal: probe.signal,
+                headers: {'User-Agent': `Chiron/${app.getVersion()}`, Range: 'bytes=0-0'},
+            })
+            if (res.status !== 206) {
+                await res.body?.cancel?.().catch(() => {
+                })
+                return false
+            }
+            const m = (res.headers.get('content-range') || '').trim().match(/^bytes\s+0-0\/(\d+)$/i)
+            await res.body?.cancel?.().catch(() => {
+            })
+            total = Number(m?.[1] || 0)
+            if (!m || !Number.isFinite(total) || total <= 0) return false
+        } catch {
+            return false
+        } finally {
+            clearTimeout(timer)
+        }
+    }
+    total = Math.floor(total)
+    if (total <= 0) return false
+    job.total = total
+    job.installerSize = total
+    const ranges = []
+    for (let start = 0, index = 0; start < total; start += FULL_DOWNLOAD_CHUNK_BYTES, index += 1) {
+        ranges.push({index, start, end: Math.min(total - 1, start + FULL_DOWNLOAD_CHUNK_BYTES - 1)})
+    }
+    const isComplete = async (r) => {
+        try {
+            return (await fs.promises.stat(chunkPath(r.index))).size === r.end - r.start + 1
+        } catch {
+            return false
+        }
+    }
+    const recount = async () => {
+        let bytes = 0
+        for (const r of ranges) if (await isComplete(r)) bytes += r.end - r.start + 1
+        job.downloaded = bytes
+        return bytes
+    }
+    await recount()
+    job.state = 'downloading'
+    await persistUpdateJob(true)
+    let controller = null
+    let timer = null
+    let lastPersist = 0
+    const resetIdleTimer = () => {
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => controller?.abort(), UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS)
+    }
+    for (let attempt = 1; ; attempt += 1) {
+        controller = new AbortController()
+        resetIdleTimer()
+        let rangeUnsupported = false
+        try {
+            await runWithConcurrency(ranges, incrementalConcurrency(), async (r) => {
+                const want = r.end - r.start + 1
+                const p = chunkPath(r.index)
+                if (await isComplete(r)) return
+                await fs.promises.rm(p, {force: true}).catch(() => {
+                })
+                resetIdleTimer()
+                try {
+                    const res = await fetchUpdateAsset(job.url, {
+                        signal: controller.signal,
+                        headers: {'User-Agent': `Chiron/${app.getVersion()}`, Range: `bytes=${r.start}-${r.end}`},
+                    })
+                    if (res.status === 200) {
+                        rangeUnsupported = true
+                        await res.body?.cancel?.().catch(() => {
+                        })
+                        throw Object.assign(new Error('服务端不支持 Range'), {rangeUnsupported: true})
+                    }
+                    if (res.status !== 206) {
+                        const err = new Error(`HTTP ${res.status}`)
+                        err.status = res.status
+                        throw err
+                    }
+                    const m = (res.headers.get('content-range') || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+)$/i)
+                    if (!m || Number(m[1]) !== r.start || Number(m[2]) !== r.end || Number(m[3]) !== total) {
+                        rangeUnsupported = true
+                        await res.body?.cancel?.().catch(() => {
+                        })
+                        throw Object.assign(new Error('Range 响应不匹配'), {rangeUnsupported: true})
+                    }
+                    // 流式写盘：pipeline 批量合并网络分块后写入，减少 await 写盘往返。
+                    const written = await streamResponseBodyToFile(res, p, {
+                        flags: 'w',
+                        maxBytes: want,
+                        onChunk: (n) => {
+                            job.downloaded += n
+                            resetIdleTimer()
+                            if (Date.now() - lastPersist > 2000) {
+                                lastPersist = Date.now()
+                                void persistUpdateJob()
+                            }
+                        },
+                        overflowError: () => new Error('分段下载超出预期大小'),
+                    })
+                    if (written !== want) throw new Error('分段下载不完整')
+                } catch (err) {
+                    await fs.promises.rm(p, {force: true}).catch(() => {
+                    })
+                    controller.abort()
+                    throw err
+                }
+            })
+            break
+        } catch (err) {
+            if (timer) {
+                clearTimeout(timer)
+                timer = null
+            }
+            if (rangeUnsupported || err?.rangeUnsupported) {
+                for (const r of ranges) await fs.promises.rm(chunkPath(r.index), {force: true}).catch(() => {
+                })
+                job.downloaded = 0
+                return false
+            }
+            const aborted = controller.signal.aborted || err?.name === 'AbortError'
+            if (!aborted && attempt < 2) {
+                logMain('warn', `安装包分段下载失败（attempt ${attempt}）：${err?.message || err}，1 秒后续传重试`)
+                await new Promise((resolve) => setTimeout(resolve, 1000))
+                await recount()
+                continue
+            }
+            await recount()
+            throw err
+        }
+    }
+    if (timer) {
+        clearTimeout(timer)
+        timer = null
+    }
+    // 流式合并分片并同步计算 SHA-512：不再把整个安装包逐分片读进内存，
+    // 也省掉合并后再整包读盘算摘要的一遍 I/O。
+    const mergeHash = job.sha512 ? crypto.createHash('sha512') : null
+    try {
+        const mergedChunks = async function* mergeChunkFiles() {
+            for (const r of ranges) {
+                const input = fs.createReadStream(chunkPath(r.index), {highWaterMark: 1024 * 1024})
+                for await (const chunk of input) yield chunk
+            }
+        }
+        const sink = fs.createWriteStream(part, {highWaterMark: 1024 * 1024})
+        if (mergeHash) {
+            const meter = new Transform({
+                transform(chunk, _enc, cb) {
+                    mergeHash.update(chunk)
+                    cb(null, chunk)
+                },
+            })
+            await pipeline(Readable.from(mergedChunks()), meter, sink)
+        } else {
+            await pipeline(Readable.from(mergedChunks()), sink)
+        }
+    } catch (err) {
+        await fs.promises.rm(part, {force: true}).catch(() => {
+        })
+        throw err
+    }
+    for (const r of ranges) await fs.promises.rm(chunkPath(r.index), {force: true}).catch(() => {
+    })
+    job.downloaded = total
+    job.state = 'verifying'
+    await persistUpdateJob(true)
+    if (job.sha512) {
+        const actual = mergeHash.digest('base64')
+        if (actual !== job.sha512) {
+            await fs.promises.rm(part, {force: true}).catch(() => {
+            })
+            job.downloaded = 0
+            job.total = 0
+            throw Object.assign(new Error('安装包校验失败（SHA-512 不一致），已删除并拒绝执行'), {reason: 'checksum'})
+        }
+    }
+    // 校验通过后才把 .part 原子改名成最终安装包：openInstaller 读取的是 final，
+    // 必须先落位（校验失败时上面已删掉 part，不会留下坏包）。
+    if (final) await renameWithRetry(part, final)
+    return true
+}
+
 async function runFullUpdateJob(job) {
   const dir = path.join(updateRootDir(), job.version)
   await fs.promises.mkdir(dir, { recursive: true })
@@ -4789,6 +5124,22 @@ async function runFullUpdateJob(job) {
     await fs.promises.rm(final, { force: true }).catch(() => {})
   }
 
+    let concurrentDone = false
+    try {
+        concurrentDone = await downloadFullInstallerConcurrent(job, {part, dir, final})
+    } catch (err) {
+        job.state = 'error'
+        job.message = (err && err.message) || String(err)
+        if (err && err.reason) job.reason = err.reason
+        await persistUpdateJob(true)
+        return
+    }
+    if (concurrentDone) {
+        job.state = 'launching'
+        await persistUpdateJob(true)
+        await openInstaller()
+        return
+    }
   let start = 0
   try {
     start = (await fs.promises.stat(part)).size
@@ -4799,9 +5150,9 @@ async function runFullUpdateJob(job) {
   job.state = 'downloading'
   await persistUpdateJob(true)
 
-  let handle = null
     let controller = null
     let timer = null
+    let lastFullPersist = 0
     const resetIdleTimer = () => {
         if (timer) clearTimeout(timer)
         timer = setTimeout(() => controller?.abort(), UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS)
@@ -4885,26 +5236,22 @@ async function runFullUpdateJob(job) {
               const len = Number(res.headers.get('content-length') || 0)
               job.total = rangeTotal || (len > 0 ? start + len : 0)
         if (job.total > 0) job.installerSize = job.total
-              handle = await fs.promises.open(part, append ? 'a' : 'w')
-              const reader = res.body?.getReader()
-              if (!reader) throw new Error('download stream unavailable')
               try {
-                  for (; ;) {
-                      const {done, value} = await reader.read()
-                      if (done) break
-                      if (value && value.byteLength) {
-                          await handle.write(value)
-                          job.downloaded += value.byteLength
+                  // 流式写盘（续传时追加）：pipeline 批量搬运响应体并合并写入，
+                  // 进度落盘按 1 秒节流（persistUpdateJob 自身也有 1 秒节流，这里避免高频调用）。
+                  await streamResponseBodyToFile(res, part, {
+                      flags: append ? 'a' : 'w',
+                      onChunk: (n) => {
+                          job.downloaded += n
                           resetIdleTimer()
-                          await persistUpdateJob()
-                      }
-                  }
+                          const now = Date.now()
+                          if (now - lastFullPersist > 1000) {
+                              lastFullPersist = now
+                              void persistUpdateJob()
+                          }
+                      },
+                  })
               } catch (streamErr) {
-                  if (handle) {
-                      await handle.close().catch(() => {
-                      })
-                      handle = null
-                  }
                   const aborted = controller.signal.aborted || streamErr?.name === 'AbortError'
                   if (!aborted && attempt < 2) {
                       logMain('warn', `安装包下载中断（attempt ${attempt}）：${streamErr?.message || streamErr}，1 秒后续传重试`)
@@ -4915,10 +5262,6 @@ async function runFullUpdateJob(job) {
                   }
                   throw streamErr
               }
-          }
-          if (handle) {
-              await handle.close()
-              handle = null
           }
 
           job.state = 'verifying'
@@ -4955,7 +5298,6 @@ async function runFullUpdateJob(job) {
     await persistUpdateJob(true)
     await openInstaller()
   } catch (err) {
-    if (handle) await handle.close().catch(() => {})
     job.state = 'error'
       if (controller?.signal.aborted || err?.name === 'AbortError') {
           job.message = `下载超时（${Math.round(UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS / 1000)} 秒无数据），请检查网络后重试`

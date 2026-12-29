@@ -305,3 +305,92 @@ func TestIlinkFileDownloadFailureKeepsReadablePlaceholder(t *testing.T) {
 		t.Fatalf("failure text = %q, want it to name the file", msg.Media[0].FailureText)
 	}
 }
+
+func TestHandleUpdateSavesContextTokenForSend(t *testing.T) {
+	isolateWeixinUserConfig(t)
+	t.Cleanup(func() { SetDataRoot("") })
+	a := &adapter{
+		cfg:           config.WeixinBotConfig{AccountID: "acct-ctx"},
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		msgCh:         make(chan bot.InboundMessage, 1),
+		contextTokens: make(map[string]string),
+	}
+	var upd ilinkUpdate
+	upd.UpdateType = "message"
+	upd.Message.MessageID = "msg-ctx-1"
+	upd.Message.ChatID = "chat-1"
+	upd.Message.From.UserID = "wx-user-1"
+	upd.Message.Text = "hello"
+	upd.Message.ContextToken = "ctx-update-1"
+	a.handleUpdate(upd)
+	if got := a.contextToken("chat-1"); got != "ctx-update-1" {
+		t.Fatalf("context token = %q, want ctx-update-1", got)
+	}
+	// 持久化：新 adapter 通过 loadContextTokens 应能读回。
+	b := &adapter{
+		cfg:           config.WeixinBotConfig{AccountID: "acct-ctx"},
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		contextTokens: make(map[string]string),
+	}
+	b.loadContextTokens()
+	if got := b.contextToken("chat-1"); got != "ctx-update-1" {
+		t.Fatalf("persisted context token = %q, want ctx-update-1", got)
+	}
+}
+
+func TestSendTextPostsPersistedContextToken(t *testing.T) {
+	t.Setenv("WEIXIN_TEST_TOKEN", "token-1")
+	isolateWeixinUserConfig(t)
+	t.Cleanup(func() { SetDataRoot("") })
+	store := &adapter{
+		cfg:           config.WeixinBotConfig{AccountID: "acct-ctx"},
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		contextTokens: make(map[string]string),
+	}
+	store.setContextToken("chat-ctx", "ctx-persisted")
+
+	var gotPayload map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != sendMessagePath {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ret": 0, "errcode": 0, "message_id": "wx-msg-ctx"})
+	}))
+	defer server.Close()
+
+	if _, err := SendText(context.Background(), config.WeixinBotConfig{
+		TokenEnv:  "WEIXIN_TEST_TOKEN",
+		APIBase:   server.URL,
+		AccountID: "acct-ctx",
+	}, "chat-ctx", "hello"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	msg, ok := gotPayload["msg"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload msg = %#v, want object", gotPayload["msg"])
+	}
+	if msg["context_token"] != "ctx-persisted" {
+		t.Fatalf("msg context_token = %v, want ctx-persisted", msg["context_token"])
+	}
+}
+
+func TestSendMessagePrepareFailedMentionsContextToken(t *testing.T) {
+	t.Setenv("WEIXIN_TEST_TOKEN", "token-1")
+	isolateWeixinUserConfig(t)
+	t.Cleanup(func() { SetDataRoot("") })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ret": -2, "errcode": 0, "errmsg": "prepare failed"})
+	}))
+	defer server.Close()
+
+	_, err := SendText(context.Background(), config.WeixinBotConfig{
+		TokenEnv:  "WEIXIN_TEST_TOKEN",
+		APIBase:   server.URL,
+		AccountID: "acct-missing",
+	}, "chat-missing", "hello")
+	if err == nil || !strings.Contains(err.Error(), "context_token") {
+		t.Fatalf("err = %v, want context_token hint", err)
+	}
+}

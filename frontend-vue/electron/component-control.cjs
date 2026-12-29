@@ -1404,6 +1404,41 @@ function createDaemonClient(options = {}) {
     return {request, close, stderrTail: () => stderrTail}
 }
 
+/**
+ * 组件源（pageindex / langextract 安装源）环境变量注入。
+ *
+ * 优先级：进程环境已显式设置 CHIRON_COMPONENT_BASE_URL（或 CHIRON_LOCAL_ 别名）时尊重它；
+ * 否则按候选目录顺序，选第一个真正含组件包（`<dir>/<name>/manifest.json`）的目录，以
+ * CHIRON_COMPONENT_BASE_URL 注入组件守护进程。都找不到时返回空对象，保留 desktop-local
+ * 原来的 source_unconfigured 明确提示，不伪造不存在的源。
+ */
+function resolveComponentEnv(options = {}) {
+    const env = options.env && typeof options.env === 'object' ? options.env : process.env
+    const configured = String(
+        (env && (env.CHIRON_COMPONENT_BASE_URL || env.CHIRON_LOCAL_COMPONENT_BASE_URL)) || '',
+    ).trim()
+    if (configured) return {}
+    const candidates = Array.isArray(options.candidates) ? options.candidates : []
+    for (const raw of candidates) {
+        const dir = String(raw || '').trim()
+        if (!dir) continue
+        if (!hasComponentPackages(dir)) continue
+        return {CHIRON_COMPONENT_BASE_URL: dir}
+    }
+    return {}
+}
+
+function hasComponentPackages(dir) {
+    for (const name of ['pageindex', 'langextract']) {
+        try {
+            if (fs.existsSync(path.join(dir, name, 'manifest.json'))) return true
+        } catch {
+            /* 目录不可读：继续看下一个候选 */
+        }
+    }
+    return false
+}
+
 function createDesktopComponentDaemon(options = {}) {
     const launcher = options.launcher || {}
     if (!launcher.command) return null
@@ -1424,6 +1459,7 @@ module.exports = {
     startControlServer,
     createDaemonClient,
     createDesktopComponentDaemon,
+    resolveComponentEnv,
     normalizeReasonCode,
     statusForCode,
 }

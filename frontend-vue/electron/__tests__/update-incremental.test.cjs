@@ -1186,3 +1186,33 @@ test('重试退避序列：Go 更新器 fsRetryDelays 与 JS DEFAULT_RENAME_RETR
     const totalMs = jsMs.reduce((a, b) => a + b, 0)
     assert.ok(totalMs >= 10000, `重试窗口应 ≥ 10 秒，实际 ${totalMs}ms`)
 })
+
+test('runWithConcurrency：有界并发、结果有序、首个错误传播并停止调度', async () => {
+    let active = 0
+    let peak = 0
+    const result = await inc.runWithConcurrency([1, 2, 3, 4, 5], 2, async (item) => {
+        active += 1
+        peak = Math.max(peak, active)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        active -= 1
+        return item * 10
+    })
+    assert.equal(peak, 2)
+    assert.deepEqual(result, [10, 20, 30, 40, 50])
+
+    const launched = []
+    await assert.rejects(
+        () =>
+            inc.runWithConcurrency([1, 2, 3, 4, 5, 6], 2, async (item) => {
+                launched.push(item)
+                if (item === 2) throw new Error('boom')
+                await new Promise((resolve) => setTimeout(resolve, 10))
+                return item
+            }),
+        /boom/,
+    )
+    assert.ok(launched.length <= 4, `出错后不应继续调度所有任务，实际启动 ${launched.length}`)
+
+    assert.deepEqual(await inc.runWithConcurrency([], 4, async () => 1), [])
+    assert.deepEqual(await inc.runWithConcurrency([1, 2], 0, async (n) => n), [1, 2], '非法并发数按 1 处理')
+})

@@ -135,7 +135,10 @@ test('Range 缓存写满也要校验内容指纹；解压/条目/Range 错误清
     const rangeBlock = sliceBetween(mainSource, 'async function downloadArchiveRange', 'async function tryIncrementalUpdate')
     assert.ok(rangeBlock.includes('isRangeCacheValid(rangePath, length)'), '写满的 range 缓存复用前必须校验内容指纹')
     assert.ok(rangeBlock.includes('staleBytes = st.size'), '指纹不符的旧缓存要丢弃重下')
-    assert.ok(rangeBlock.includes('writeRangeCacheMeta(rangePath, length)'), '完整区间写完后必须落指纹')
+    assert.ok(
+        rangeBlock.includes('writeRangeCacheMeta(rangePath, length,'),
+        '完整区间写完后必须落指纹（写入时同步算出的 sha256 直接传入，避免再整段重读）',
+    )
     assert.ok(rangeBlock.includes('onBytes?.(-staleBytes)'), '丢弃坏缓存要回调负字节修正进度')
 
     const tryBlock = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
@@ -464,4 +467,15 @@ test('P5 加固：apply.json 哈希经命令行绑定给更新器，磁盘预检
     assert.ok(goSource.includes('apply plan hash mismatch'))
     assert.ok(goSource.includes('disk space check skipped'))
     assert.equal(goSource.includes('_ = path'), false)
+})
+
+test('P1：增量 Range 并发下载（有界并发、共享 AbortController、失败中止其余区间）', () => {
+    const block = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
+    assert.ok(block.includes('runWithConcurrency(rangePlan.ranges, incrementalConcurrency()'))
+    assert.ok(block.includes('rangeFailed = true'))
+    assert.ok(block.includes('controller.abort()'))
+    assert.ok(block.includes('!rangeFailed && (controller.signal.aborted'))
+    assert.ok(mainSource.includes('CHIRON_INCREMENTAL_CONCURRENCY'))
+    assert.ok(mainSource.includes('function incrementalConcurrency()'))
+    assert.equal(typeof require('../update-incremental.cjs').runWithConcurrency, 'function')
 })

@@ -18,6 +18,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const zlib = require('node:zlib')
 const {Transform} = require('node:stream')
@@ -33,6 +34,9 @@ const DEFAULT_RANGE_GAP = 256 * 1024
 const DEFAULT_WHOLE_ARCHIVE_RATIO = 0.7
 const INSTALLED_FILES_NAME = 'installed-files.json'
 const BASELINE_SCHEMA = 1
+// 读写大文件（归档条目、安装目录扫描）时单个流缓冲块的字节数：
+// 默认 64KB 会产生大量事件循环往返，1MB 能显著提升 hash/inflate 吞吐。
+const IO_CHUNK_BYTES = 1024 * 1024
 
 // 本仓版本可为三段（1.261215.1）或四段（0.1.261025.01，见 scripts/set-version.mjs）。
 // 只允许 {0,2} 时四段版本的 files.json 会被 validateFilesManifest 以 `version` 拒绝，
@@ -264,9 +268,21 @@ function validateFilesManifest(input, options = {}) {
 
 async function sha256File(filePath) {
     const hash = crypto.createHash('sha256')
-    const stream = fs.createReadStream(filePath)
+    const stream = fs.createReadStream(filePath, {highWaterMark: IO_CHUNK_BYTES})
     for await (const chunk of stream) hash.update(chunk)
     return hash.digest('hex')
+}
+
+/** 本地 I/O 并发度：按 CPU 核数取 4-8，扫描/校验/解压大量文件时并行利用磁盘队列。 */
+function defaultIoConcurrency() {
+    const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : 4
+    return Math.max(4, Math.min(8, Number.isFinite(cpus) ? cpus : 4))
+}
+
+function resolveIoConcurrency(value) {
+    const n = Number(value)
+    if (Number.isInteger(n) && n >= 1) return Math.min(8, n)
+    return defaultIoConcurrency()
 }
 
 /**
@@ -276,58 +292,76 @@ async function sha256File(filePath) {
  * JSON 往返后仍是同一数值）。返回的 `cache` 只包含本次命中的条目，调用方可整体
  * 覆盖旧缓存（自动剪掉新清单里不存在的旧路径）。
  */
-async function scanInstallFiles({installRoot, manifest, hashCache} = {}) {
-    const status = new Map()
-    const cache = new Map()
+async function scanInstallFiles({installRoot, manifest, hashCache, concurrency} = {}) {
     if (!manifest || !Array.isArray(manifest.files)) throw new Error('manifest-required')
     const rootAbs = path.resolve(String(installRoot || ''))
     const previous = hashCache instanceof Map ? hashCache : new Map()
-    for (const entry of manifest.files) {
-        const abs = resolveUnder(rootAbs, entry.path)
-        let stat
-        try {
-            // lstat 不跟随符号链接/junction：链接可能指向安装目录之外，
-            // 不能把"链接目标内容一致"误判成本地文件已一致。
-            stat = await fsp.lstat(abs)
-        } catch {
-            status.set(entry.path, {exists: false, same: false})
-            continue
-        }
-        if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== entry.size) {
-            status.set(entry.path, {
-                exists: stat.isFile() && !stat.isSymbolicLink(),
-                same: false,
-                size: stat.size,
-                mtimeMs: stat.mtimeMs,
-            })
-            continue
-        }
-        const cached = previous.get(entry.path)
-        let sha = ''
-        if (
-            cached &&
-            cached.size === stat.size &&
-            cached.mtimeMs === stat.mtimeMs &&
-            isSha256Hex(cached.sha256)
-        ) {
-            sha = cached.sha256.toLowerCase()
-        } else {
+    // 有界并发扫描：lstat + sha256 是 I/O 密集操作，多个文件并行读明显快于逐文件串行；
+    // runWithConcurrency 保持结果顺序，下面按原顺序重建 Map，输出与串行实现一致。
+    const scanned = await runWithConcurrency(
+        manifest.files,
+        resolveIoConcurrency(concurrency),
+        async (entry) => {
+            const abs = resolveUnder(rootAbs, entry.path)
+            let stat
             try {
-                sha = await sha256File(abs)
+                // lstat 不跟随符号链接/junction：链接可能指向安装目录之外，
+                // 不能把"链接目标内容一致"误判成本地文件已一致。
+                stat = await fsp.lstat(abs)
             } catch {
-                // 读不了（占用/权限）就保守地当成需要重新下载
-                status.set(entry.path, {exists: true, same: false, size: stat.size, mtimeMs: stat.mtimeMs})
-                continue
+                return {path: entry.path, status: {exists: false, same: false}, cache: null}
             }
-        }
-        cache.set(entry.path, {size: stat.size, mtimeMs: stat.mtimeMs, sha256: sha})
-        status.set(entry.path, {
-            exists: true,
-            same: sha === entry.sha256,
-            size: stat.size,
-            mtimeMs: stat.mtimeMs,
-            sha256: sha,
-        })
+            if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== entry.size) {
+                return {
+                    path: entry.path,
+                    status: {
+                        exists: stat.isFile() && !stat.isSymbolicLink(),
+                        same: false,
+                        size: stat.size,
+                        mtimeMs: stat.mtimeMs,
+                    },
+                    cache: null,
+                }
+            }
+            const cached = previous.get(entry.path)
+            let sha = ''
+            if (
+                cached &&
+                cached.size === stat.size &&
+                cached.mtimeMs === stat.mtimeMs &&
+                isSha256Hex(cached.sha256)
+            ) {
+                sha = cached.sha256.toLowerCase()
+            } else {
+                try {
+                    sha = await sha256File(abs)
+                } catch {
+                    // 读不了（占用/权限）就保守地当成需要重新下载
+                    return {
+                        path: entry.path,
+                        status: {exists: true, same: false, size: stat.size, mtimeMs: stat.mtimeMs},
+                        cache: null,
+                    }
+                }
+            }
+            return {
+                path: entry.path,
+                status: {
+                    exists: true,
+                    same: sha === entry.sha256,
+                    size: stat.size,
+                    mtimeMs: stat.mtimeMs,
+                    sha256: sha,
+                },
+                cache: {size: stat.size, mtimeMs: stat.mtimeMs, sha256: sha},
+            }
+        },
+    )
+    const status = new Map()
+    const cache = new Map()
+    for (const item of scanned) {
+        status.set(item.path, item.status)
+        if (item.cache) cache.set(item.path, item.cache)
     }
     return {status, cache}
 }
@@ -463,6 +497,37 @@ function planRangeDownloads({
     return {ranges, totalBytes}
 }
 
+/**
+ * 有界并发执行池：最多 `concurrency` 个任务同时运行，返回结果与输入顺序一致。
+ * 首个任务失败后不再调度新任务，等所有在飞任务结束后抛出第一个错误（fail-closed，不吞错）。
+ */
+async function runWithConcurrency(items, concurrency, worker) {
+    const list = Array.isArray(items) ? items : []
+    const limit = Math.max(1, Math.min(8, Number.isInteger(concurrency) ? concurrency : 1))
+    const results = new Array(list.length)
+    let next = 0
+    let firstError = null
+    const runOne = async () => {
+        for (; ;) {
+            if (firstError) return
+            const index = next
+            next += 1
+            if (index >= list.length) return
+            try {
+                results[index] = await worker(list[index], index)
+            } catch (err) {
+                if (!firstError) firstError = err
+                return
+            }
+        }
+    }
+    const workers = []
+    for (let i = 0; i < Math.min(limit, list.length); i += 1) workers.push(runOne())
+    await Promise.all(workers)
+    if (firstError) throw firstError
+    return results
+}
+
 // Windows 上 rename 覆盖已存在文件（尤其 app.asar、安装包这类大文件）时，Defender 实时扫描、
 // 搜索索引或尚未释放的旧句柄会短暂拦住操作，表现为 EPERM/EBUSY/EACCES。这类锁通常在一两秒内
 // 释放，按退避序列重试即可，不应把整次更新直接判失败。
@@ -503,9 +568,10 @@ function rangeCacheMetaPath(rangePath) {
 }
 
 /** 为写满的 Range 缓存写一份 `{schema,length,sha256}` 指纹（tmp + rename）。 */
-async function writeRangeCacheMeta(rangePath, length) {
+async function writeRangeCacheMeta(rangePath, length, knownSha256) {
     if (!Number.isInteger(length) || length < 0) throw new Error('range-invalid')
-    const sha256 = await sha256File(rangePath)
+    // 调用方已在写入时算过摘要就复用，避免对同一段文件再次整段读盘；缺失时回退重算。
+    const sha256 = isSha256Hex(knownSha256) ? String(knownSha256).toLowerCase() : await sha256File(rangePath)
     const meta = {schema: 1, length, sha256}
     const metaPath = rangeCacheMetaPath(rangePath)
     await fsp.mkdir(path.dirname(metaPath), {recursive: true})
@@ -585,16 +651,18 @@ async function extractZipEntry(input = {}) {
             const reader = fs.createReadStream(sourceFile, {
                 start: sourceOffset,
                 end: sourceOffset + csize - 1,
+                highWaterMark: IO_CHUNK_BYTES,
             })
-            const writer = fs.createWriteStream(workTmp)
+            const writer = fs.createWriteStream(workTmp, {highWaterMark: IO_CHUNK_BYTES})
             if (method === ZIP_METHOD_DEFLATE) {
-                await pipeline(reader, zlib.createInflateRaw(), meter, writer)
+                await pipeline(reader, zlib.createInflateRaw({chunkSize: 256 * 1024}), meter, writer)
             } else {
                 await pipeline(reader, meter, writer)
             }
         }
-        const actual = await sha256File(workTmp)
-        if (bytes !== expectedSize && csize !== 0) throw new Error('size-mismatch')
+        // 流式解压/复制时已经累计过 sha256：直接取摘要，不再把整个临时文件重读一遍。
+        const actual = hash.digest('hex')
+        if (bytes !== expectedSize) throw new Error('size-mismatch')
         if (actual !== expectedHash) throw new Error('sha256-mismatch')
         await renameWithRetry(workTmp, destPath, {retryDelaysMs})
         return {bytes, sha256: actual}
@@ -615,10 +683,9 @@ async function extractZipEntry(input = {}) {
 }
 
 /** 过滤出 staging 里已存在且 size+sha256 都正确的文件（断点续更时跳过重复下载）。 */
-async function filterStagedFiles({stagingDir, files} = {}) {
-    const remaining = []
-    const staged = []
-    for (const file of Array.isArray(files) ? files : []) {
+async function filterStagedFiles({stagingDir, files, concurrency} = {}) {
+    const list = Array.isArray(files) ? files : []
+    const checked = await runWithConcurrency(list, resolveIoConcurrency(concurrency), async (file) => {
         let ok = false
         try {
             const abs = resolveUnder(stagingDir, file.path)
@@ -629,21 +696,27 @@ async function filterStagedFiles({stagingDir, files} = {}) {
         } catch {
             ok = false
         }
-        if (ok) staged.push(file)
-        else remaining.push(file)
+        return {file, ok}
+    })
+    const remaining = []
+    const staged = []
+    for (const item of checked) {
+        if (item.ok) staged.push(item.file)
+        else remaining.push(item.file)
     }
     return {remaining, staged}
 }
 
-/** 逐文件核对 staging：缺文件、尺寸不符或 sha256 不符都抛错。 */
-async function verifyStagedFiles({stagingDir, files} = {}) {
-    for (const file of Array.isArray(files) ? files : []) {
+/** 逐文件核对 staging：缺文件、尺寸不符或 sha256 不符都抛错（有界并发，首错即停）。 */
+async function verifyStagedFiles({stagingDir, files, concurrency} = {}) {
+    const list = Array.isArray(files) ? files : []
+    await runWithConcurrency(list, resolveIoConcurrency(concurrency), async (file) => {
         const abs = resolveUnder(stagingDir, file.path)
         const stat = await fsp.stat(abs).catch(() => null)
         if (!stat || !stat.isFile()) throw new Error(`staged-missing:${file.path}`)
         if (stat.size !== file.size) throw new Error(`staged-size:${file.path}`)
         if ((await sha256File(abs)) !== file.sha256) throw new Error(`staged-sha256:${file.path}`)
-    }
+    })
     return true
 }
 
@@ -1061,6 +1134,7 @@ module.exports = {
     normalizeMaxRatio,
     computeIncrementalPlan,
     planRangeDownloads,
+    runWithConcurrency,
     renameWithRetry,
     isTransientFsError,
     rangeCacheMetaPath,
