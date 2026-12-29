@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chiron_client::{
-    ChironClient, ClientConfig, ClientError, CreateSessionRequest, HttpChironClient,
+    ChironClient, ClientConfig, ClientError, CreateSessionRequest, HttpChironClient, SseEvent,
 };
 use chiron_engine::{MockProvider, MockStep, ProviderEvent, Usage};
 use chiron_gateway::{AppState, EventScope, router};
@@ -253,6 +253,136 @@ async fn client_runs_a_real_gateway_turn_and_reads_the_assistant_message_back() 
 
     client.logout().await.expect("logout");
     assert!(!client.is_authenticated());
+
+    let _ = shutdown_tx.send(());
+    server.await.expect("join gateway task");
+}
+
+fn record_run_event(
+    event: &SseEvent,
+    text: &mut String,
+    text_events: &mut usize,
+    saw_done: &mut bool,
+) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&event.data) else {
+        return;
+    };
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("text") => {
+            if let Some(delta) = value
+                .pointer("/data/content")
+                .and_then(serde_json::Value::as_str)
+            {
+                text.push_str(delta);
+                *text_events += 1;
+            }
+        }
+        Some("done") => *saw_done = true,
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn session_subscription_receives_real_gateway_text_run_events() {
+    let store = SqliteStore::open_in_memory().expect("open in-memory sqlite store");
+    store.migrate().expect("migrate in-memory sqlite store");
+    let step: MockStep = Ok(vec![
+        ProviderEvent::TextDelta("Hello ".to_owned()),
+        ProviderEvent::TextDelta("流式世界".to_owned()),
+        ProviderEvent::Finished {
+            finish_reason: Some("stop".to_owned()),
+            usage: Usage {
+                input_tokens: 3,
+                output_tokens: 4,
+            },
+        },
+    ]);
+    let state = AppState::with_sqlite_store(Default::default(), Arc::new(store)).with_provider(
+        Arc::new(MockProvider::new(vec![step])),
+        Some("mock-model".to_owned()),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test gateway");
+    let addr = listener.local_addr().expect("gateway address");
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .expect("serve test gateway");
+    });
+
+    let config = ClientConfig::new(&format!("http://{addr}")).expect("valid gateway URL");
+    let client = HttpChironClient::new(config).expect("client initializes");
+    client
+        .bootstrap_local()
+        .await
+        .expect("local owner bootstrap");
+    let created = client
+        .create_session(&CreateSessionRequest::new("streaming turn smoke"))
+        .await
+        .expect("create session");
+    client
+        .send_message(&created.id, "hello")
+        .await
+        .expect("send user message");
+
+    // Subscribe before the turn starts, exactly like the Chat UI does, so no early text
+    // event can be missed.
+    let mut events = client
+        .subscribe_events_for_session(&created.id)
+        .await
+        .expect("session-scoped SSE subscription");
+    let ready = tokio::time::timeout(Duration::from_secs(2), events.next())
+        .await
+        .expect("ready timeout")
+        .expect("SSE stream ended before ready")
+        .expect("ready error");
+    assert_eq!(ready.event, "ready");
+
+    let turn = client.run_turn(&created.id);
+    tokio::pin!(turn);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut text = String::new();
+    let mut text_events = 0usize;
+    let mut saw_done = false;
+    let turn_result = loop {
+        tokio::select! {
+            result = &mut turn => break result.expect("completed gateway turn"),
+            item = events.next() => {
+                match item {
+                    Some(Ok(event)) => record_run_event(&event, &mut text, &mut text_events, &mut saw_done),
+                    Some(Err(error)) => panic!("session SSE event error: {error}"),
+                    None => panic!("session SSE stream ended before the turn completed"),
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => panic!("timed out waiting for the turn"),
+        }
+    };
+
+    // The turn response and the SSE connection travel over separate HTTP connections, so
+    // drain any run events that were published before the response but arrive afterwards.
+    while text_events < 2 || !saw_done {
+        let item = tokio::time::timeout(Duration::from_secs(2), events.next())
+            .await
+            .expect("run event timeout")
+            .expect("session SSE stream ended before all run events arrived")
+            .expect("session SSE run event error");
+        record_run_event(&item, &mut text, &mut text_events, &mut saw_done);
+    }
+    drop(events);
+
+    assert_eq!(text_events, 2, "one text event per provider delta");
+    assert_eq!(text, "Hello 流式世界");
+    assert_eq!(turn_result.status, "completed");
+    assert_eq!(turn_result.messages.len(), 1);
+    assert_eq!(turn_result.messages[0].role, "assistant");
+    assert_eq!(turn_result.messages[0].content, text);
 
     let _ = shutdown_tx.send(());
     server.await.expect("join gateway task");

@@ -9,13 +9,15 @@ use serde::{Deserialize, Serialize};
 use crate::error::ClientError;
 use crate::sse::SseEvent;
 
-/// Boxed stream of server-sent events returned by [`ChironClient::subscribe_events`].
+/// Boxed stream of server-sent events returned by [`ChironClient::subscribe_events`] and
+/// [`ChironClient::subscribe_events_for_session`].
 ///
 /// On native targets the stream is `Send`; on wasm32 it is a plain boxed stream so the
 /// same trait definition works without threads.
 #[cfg(not(target_arch = "wasm32"))]
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> + Send + 'static>>;
-/// Boxed stream of server-sent events returned by [`ChironClient::subscribe_events`].
+/// Boxed stream of server-sent events returned by [`ChironClient::subscribe_events`] and
+/// [`ChironClient::subscribe_events_for_session`].
 #[cfg(target_arch = "wasm32")]
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> + 'static>>;
 
@@ -209,9 +211,40 @@ pub trait ChironClient: Send + Sync {
     /// the stream closes the connection (on wasm32 it aborts the active fetch).
     async fn subscribe_events(&self) -> Result<EventStream, ClientError>;
 
+    /// Open the gateway event stream scoped to one session:
+    /// `GET /v1/events?session_id=<percent-encoded>` (`text/event-stream`).
+    ///
+    /// The session id is sent as a single query value using form-url encoding, never as a
+    /// path segment or raw query text, so characters such as `/`, `?`, `&`, and `#` cannot
+    /// change the request target. Transport, authentication, SSE parsing, clean-EOF
+    /// reconnection, and `Last-Event-ID` behavior are identical to
+    /// [`subscribe_events`](Self::subscribe_events), except that reconnects keep the same
+    /// `session_id` query value. A 401 while connecting or reconnecting drops the token and
+    /// yields [`ClientError::Unauthenticated`]. Dropping the stream closes the connection.
+    ///
+    /// The gateway filters session-scoped bus events to this session while still delivering
+    /// tenant- and user-level events visible to the authenticated user. Each event's `data`
+    /// is a complete `RunEvent` JSON payload (for example
+    /// `{"id":"turn_1:1","seq":1,"type":"text","data":{"content":"delta"}}`).
+    async fn subscribe_events_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<EventStream, ClientError>;
+
     /// Whether this client currently holds a session token.
     ///
     /// This is a local check only; it does not prove that the token is still valid on the
     /// gateway.
     fn is_authenticated(&self) -> bool;
+}
+
+/// Convenience wrapper around [`ChironClient::subscribe_events_for_session`].
+///
+/// The returned stream has the same handshake, reconnect, `Last-Event-ID`, 401, and drop
+/// semantics as the trait method.
+pub async fn subscribe_events_for_session(
+    client: &dyn ChironClient,
+    session_id: &str,
+) -> Result<EventStream, ClientError> {
+    client.subscribe_events_for_session(session_id).await
 }

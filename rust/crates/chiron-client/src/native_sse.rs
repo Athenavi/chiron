@@ -10,7 +10,8 @@ use crate::client::EventStream;
 use crate::error::{ClientError, TransportErrorKind};
 use crate::http::{HttpChironClient, map_transport_error};
 use crate::protocol::{
-    EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, events_endpoint, validate_last_event_id,
+    EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, events_endpoint, events_for_session_endpoint,
+    validate_last_event_id,
 };
 use crate::sse::{SseEvent, SseParser};
 
@@ -39,18 +40,24 @@ impl EventConnection {
     }
 }
 
-/// Open `GET /v1/events`, validating the status and content type before returning.
+/// Open `GET /v1/events` (or `/v1/events?session_id=...`), validating the status and content
+/// type before returning.
 ///
 /// A held token is sent as `Authorization: Bearer`; `Last-Event-ID` is added on reconnects.
 /// A 401 clears the token used for this attempt and maps to [`ClientError::Unauthenticated`].
 pub(crate) async fn open_event_stream(
     client: &HttpChironClient,
+    session_id: Option<&str>,
     last_event_id: Option<&str>,
 ) -> Result<EventConnection, ClientError> {
     let config = client.config_ref();
+    let url = match session_id {
+        Some(session_id) => events_for_session_endpoint(config, session_id),
+        None => events_endpoint(config),
+    };
     let mut builder = client
         .http_ref()
-        .get(events_endpoint(config))
+        .get(url)
         .header(ACCEPT, EVENT_STREAM_MIME)
         .header(CACHE_CONTROL, "no-cache");
     if let Some(last_event_id) = last_event_id {
@@ -106,6 +113,7 @@ pub(crate) async fn open_event_stream(
 struct SseState {
     client: HttpChironClient,
     connection: Option<EventConnection>,
+    session_id: Option<String>,
     last_event_id: Option<String>,
     reconnect_delay: Duration,
     finished: bool,
@@ -121,11 +129,16 @@ enum Step {
 ///
 /// Clean EOF waits `sse_reconnect_delay` and reconnects with `Last-Event-ID`. Read errors
 /// and failed reconnect attempts are yielded once as `Err` and finish the stream.
-pub(crate) fn event_stream(client: HttpChironClient, connection: EventConnection) -> EventStream {
+pub(crate) fn event_stream(
+    client: HttpChironClient,
+    connection: EventConnection,
+    session_id: Option<String>,
+) -> EventStream {
     let state = SseState {
         reconnect_delay: client.config_ref().sse_reconnect_delay(),
         client,
         connection: Some(connection),
+        session_id,
         last_event_id: None,
         finished: false,
     };
@@ -161,7 +174,13 @@ async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError
                     state.last_event_id = last_id;
                 }
                 tokio::time::sleep(state.reconnect_delay).await;
-                match open_event_stream(&state.client, state.last_event_id.as_deref()).await {
+                match open_event_stream(
+                    &state.client,
+                    state.session_id.as_deref(),
+                    state.last_event_id.as_deref(),
+                )
+                .await
+                {
                     Ok(connection) => state.connection = Some(connection),
                     Err(error) => {
                         state.finished = true;
@@ -175,7 +194,13 @@ async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError
                 return Some(Err(error));
             }
             Step::NoConnection => {
-                match open_event_stream(&state.client, state.last_event_id.as_deref()).await {
+                match open_event_stream(
+                    &state.client,
+                    state.session_id.as_deref(),
+                    state.last_event_id.as_deref(),
+                )
+                .await
+                {
                     Ok(connection) => state.connection = Some(connection),
                     Err(error) => {
                         state.finished = true;

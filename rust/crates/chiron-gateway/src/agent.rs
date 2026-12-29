@@ -6,13 +6,15 @@
 //! 1. 路由校验 Bearer + `chat:write` 与空 JSON 请求体后调用 `execute_turn`；
 //! 2. 以当前 `AuthUser` 作用域读取会话消息（`try_list_messages`），至少需要一条 `user` 消息；
 //! 3. 生成 `turn_...` id，以 `running` 建回合（`try_create_turn`）；
-//! 4. 把历史映射为 [`ProviderMessage`]（见下），在独立任务中调用 `AgentRuntime::run_turn`：
-//!    空工具注册表 + [`FailClosedApprovalGate`]，内部消费 mpsc 事件；回合超时通过
-//!    `CancelHandle` 取消，因此超时也会正常收尾；
-//! 5. 运行结束后（成功、Provider 失败、超时取消）：逐条落 `run_events`
-//!    （`kind` = 事件类型，`payload` = 事件 JSON 对象；`append_event_for` 作用域写入），
-//!    每条成功落库后再以 [`EventScope::for_session`] 发布同一 JSON；然后把本回合新生成的
-//!    assistant / tool 消息逐条写入；最后 `finish_turn_for` 写入终态与用量。
+//! 4. 把历史映射为 [`ProviderMessage`]（见下），在独立任务中**并发**运行
+//!    `AgentRuntime::run_turn`（空工具注册表 + [`FailClosedApprovalGate`]）与事件消费者：
+//!    运行时把事件发进 mpsc 通道，回合超时通过 `CancelHandle` 取消，因此超时也会正常收尾；
+//! 5. 消费者在回合运行期间持续 drain 事件，每收到一条就按既有规则脱敏并序列化，先写
+//!    `run_events`（`kind` = 事件类型，`payload` = 事件 JSON 对象；`append_event_for`
+//!    作用域写入），成功落库后立即以 [`EventScope::for_session`] 发布同一 JSON；因此订阅者
+//!    可在 HTTP 回合请求尚未返回时收到 `text` 等增量事件；
+//! 6. 运行与事件消费都结束后（成功、Provider 失败、超时取消）：把本回合新生成的
+//!    assistant / tool 消息逐条写入；最后 `finish_turn_for` 写入终态与用量，再返回响应。
 //!
 //! # 历史映射与限制
 //!
@@ -21,8 +23,9 @@
 //!   网关消息表不保存 `tool_calls`、工具调用关联与错误标记，因此历史里 assistant 的工具
 //!   调用信息为空、工具结果按非错误处理；空正文 assistant 与未知角色被跳过（不记录正文）。
 //! - 本轮只接入文本对话：工具注册表为空，审批门恒拒绝；模型即使返回工具调用也只会得到
-//!   `unknown tool` 错误结果并多走一步。没有 HTTP 流式输出，运行事件只在回合结束后统一
-//!   发布；没有取消路由，`cancelled` 只由网关回合超时触发。
+//!   `unknown tool` 错误结果并多走一步。`POST .../turns` 仍是阻塞式 JSON 响应（响应体不
+//!   流式输出）；运行中的增量只通过会话级事件总线 / SSE 发布；没有取消路由，`cancelled`
+//!   只由网关回合超时触发。
 //! - 失败/取消的回合不把“正在失败的那一步”的半截 assistant 文本落成消息（它仍出现在
 //!   `text` 运行事件里）；已完成工具步产生的 assistant(tool_calls) 与 tool 消息会落库。
 //!
@@ -31,10 +34,13 @@
 //! 每条消息、事件与回合状态各自是 store 的独立事务，跨表没有单一事务。回合创建后所有
 //! 退出路径（含执行任务 panic/被取消）都会尽力执行 `try_finish_turn`；只有 `finish_turn_for`
 //! 自身失败（存储整体不可用）才可能留下 `running` 回合，此时只记录不含敏感内容的服务端
-//! 错误日志。事件落库失败后不再
-//! 落库/发布后续事件，消息落库失败后停止追加后续消息，但仍会尝试把回合标为 `failed`；
-//! 任一存储失败都让请求返回 500。回合在独立 tokio 任务里执行，请求连接中断不会打断执行，
-//! 回合仍会跑完并落库；进程被强制终止时可能留下 `running` 回合（本轮不做重启恢复）。
+//! 错误日志。事件序列化/落库失败后立即停止消费，不再落库或发布后续事件，并通过
+//! `CancelHandle` 取消仍在运行的 runtime，然后仍会尝试把回合标为 `failed`；未成功落库的
+//! 事件不会发布。消息落库失败后停止追加后续消息，但仍会尝试把回合标为 `failed`；任一
+//! 存储失败都让请求返回 500。事件消费者与 runtime 并发运行（避免 mpsc 背压死锁），并在
+//! 响应返回前与 runtime 一起结束，事件不会在响应完成后补发。回合在独立 tokio 任务里执行，
+//! 请求连接中断不会打断执行，回合仍会跑完并落库；进程被强制终止时可能留下 `running` 回合
+//! （本轮不做重启恢复）。
 //!
 //! # 脱敏
 //!
@@ -290,29 +296,76 @@ impl TurnTask {
             Arc::new(FailClosedApprovalGate),
         );
         let (events_tx, mut events_rx) = mpsc::channel::<RunEvent>(AGENT_EVENT_CHANNEL_CAPACITY);
-        let session_for_run = session_id.clone();
-        let turn_for_run = turn_id.clone();
-        let run = async move {
-            runtime
-                .run_turn(
-                    TurnRequest {
-                        session_id: session_for_run,
-                        turn_id: turn_for_run,
-                        messages: provider_messages,
-                    },
-                    &events_tx,
-                    &cancel,
-                )
-                .await
-        };
-        let collect = async move {
-            let mut events = Vec::new();
-            while let Some(event) = events_rx.recv().await {
-                events.push(event);
+        let store = state.session_store().clone();
+        let secrets = agent.secrets().to_vec();
+
+        let run = {
+            let cancel = cancel.clone();
+            let session_id = session_id.clone();
+            let turn_id = turn_id.clone();
+            async move {
+                let outcome = runtime
+                    .run_turn(
+                        TurnRequest {
+                            session_id,
+                            turn_id,
+                            messages: provider_messages,
+                        },
+                        &events_tx,
+                        &cancel,
+                    )
+                    .await;
+                // 关闭事件通道，让消费者在运行时结束（含返回错误）后读到 `None` 并退出。
+                drop(events_tx);
+                outcome
             }
-            events
         };
-        let (outcome, events) = tokio::join!(run, collect);
+        // 事件消费者与 runtime 并发（`join!`）：runtime 的 mpsc 背压由消费者持续 drain 释放；
+        // 每成功落库一条事件后立即发布，不等待整个回合结束。存储失败时取消 runtime 并丢弃
+        // 接收端，避免失败后继续发布，也避免 runtime 卡在发送上。
+        let drain = {
+            let store = Arc::clone(&store);
+            let event_bus = state.event_bus().clone();
+            let user = user.clone();
+            let session_id = session_id.clone();
+            let turn_id = turn_id.clone();
+            let secrets = secrets.clone();
+            let cancel = cancel.clone();
+            async move {
+                let mut storage_failed = false;
+                while let Some(event) = events_rx.recv().await {
+                    let event = sanitize_run_event(event, &secrets);
+                    let kind = event.r#type.as_str().to_owned();
+                    // 先转成 `Value` 再序列化：对象键顺序与 store 落库时的再序列化一致，事件
+                    // 总线负载与 `run_events.payload` 因此逐字节相同。
+                    let payload = match serde_json::to_value(&event)
+                        .and_then(|value| serde_json::to_string(&value))
+                    {
+                        Ok(payload) => redact_registered_secrets(&payload, &secrets),
+                        Err(error) => {
+                            error!(%error, turn_id = %turn_id, "failed to serialize run event");
+                            storage_failed = true;
+                            cancel.cancel();
+                            break;
+                        }
+                    };
+                    match store.try_append_run_event(&user, &session_id, &turn_id, &kind, &payload)
+                    {
+                        MessageOutcome::Ok(()) => {
+                            event_bus.publish(EventScope::for_session(&user, &session_id), payload);
+                        }
+                        MessageOutcome::NotFound | MessageOutcome::Unavailable => {
+                            error!(turn_id = %turn_id, "failed to persist run event");
+                            storage_failed = true;
+                            cancel.cancel();
+                            break;
+                        }
+                    }
+                }
+                storage_failed
+            }
+        };
+        let (outcome, event_storage_failed) = tokio::join!(run, drain);
         timer.abort();
 
         let (status, usage, error_text, new_messages) = match outcome {
@@ -331,7 +384,7 @@ impl TurnTask {
                             .map_or(AGENT_FAILED_FALLBACK_MESSAGE, |payload| {
                                 payload.message.as_str()
                             }),
-                        agent.secrets(),
+                        &secrets,
                     )),
                     TurnTerminalStatus::Cancelled => timed_out
                         .load(Ordering::SeqCst)
@@ -341,7 +394,9 @@ impl TurnTask {
                 (status, outcome.usage, error_text, new_messages)
             }
             Err(error) => {
-                error!(%error, "agent runtime could not deliver turn events");
+                if !event_storage_failed {
+                    error!(%error, "agent runtime could not deliver turn events");
+                }
                 (
                     TurnTerminalStatus::Failed,
                     Usage::default(),
@@ -351,39 +406,7 @@ impl TurnTask {
             }
         };
 
-        let store = state.session_store();
-        let secrets = agent.secrets();
-        let mut storage_failed = false;
-
-        // 运行事件：先落库（作用域写入，带 turn_id），成功后再发布到事件总线。
-        for event in events {
-            let event = sanitize_run_event(event, secrets);
-            let kind = event.r#type.as_str().to_owned();
-            // 先转成 `Value` 再序列化：对象键顺序与 store 落库时的再序列化一致，事件总线
-            // 负载与 `run_events.payload` 因此逐字节相同。
-            let payload = match serde_json::to_value(&event)
-                .and_then(|value| serde_json::to_string(&value))
-            {
-                Ok(payload) => redact_registered_secrets(&payload, secrets),
-                Err(error) => {
-                    error!(%error, turn_id = %turn_id, "failed to serialize run event");
-                    storage_failed = true;
-                    break;
-                }
-            };
-            match store.try_append_run_event(&user, &session_id, &turn_id, &kind, &payload) {
-                MessageOutcome::Ok(()) => {
-                    state
-                        .event_bus()
-                        .publish(EventScope::for_session(&user, &session_id), payload);
-                }
-                MessageOutcome::NotFound | MessageOutcome::Unavailable => {
-                    error!(turn_id = %turn_id, "failed to persist run event");
-                    storage_failed = true;
-                    break;
-                }
-            }
-        }
+        let mut storage_failed = event_storage_failed;
 
         // 新生成的 assistant / tool 消息按运行时顺序逐条落库，seq 由存储层分配。
         let mut persisted_messages = Vec::new();

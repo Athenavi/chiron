@@ -13,6 +13,8 @@
 //! - `POST /v1/sessions/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（请求体只接受
 //!   `{}`），需要 `chat:write`；成功返回 200 与回合结果（Provider 失败也是 200 + `failed`
 //!   回合），未注入 Agent/Provider 时 503，没有 `user` 消息 400，未知或他人会话 404；
+//!   回合运行期间，运行事件逐条落库后立即以会话级作用域发布到事件总线（可经 SSE 实时
+//!   消费）；HTTP 回合响应仍是阻塞式，在回合结束后返回；
 //!   Agent 注入见 [`AppState::with_provider`] / [`AppState::with_agent`]（仅 SQLite 持久化
 //!   状态生效）；
 //!   会话与消息资源都需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，

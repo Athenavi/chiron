@@ -259,6 +259,16 @@ pub(crate) fn events_endpoint(config: &ClientConfig) -> Url {
     config.endpoint(&EVENTS_PATH)
 }
 
+/// Endpoint URL for one session's SSE stream (`/v1/events?session_id=<encoded>`).
+///
+/// The session id is appended with `query_pairs_mut`, which percent-encodes it as a single
+/// query value; it can neither add path segments nor inject extra query parameters.
+pub(crate) fn events_for_session_endpoint(config: &ClientConfig, session_id: &str) -> Url {
+    let mut url = events_endpoint(config);
+    url.query_pairs_mut().append_pair("session_id", session_id);
+    url
+}
+
 /// Serialize a request body to JSON, mapping failures to [`ClientError::Config`].
 pub(crate) fn serialize_request_body<T: Serialize + ?Sized>(
     body: &T,
@@ -1496,6 +1506,10 @@ mod tests {
         assert_eq!(
             events_endpoint(&config).as_str(),
             "https://gateway.example.test/api/v1/events"
+        );
+        assert_eq!(
+            events_for_session_endpoint(&config, "sess/1 ?&x=2#frag").as_str(),
+            "https://gateway.example.test/api/v1/events?session_id=sess%2F1+%3F%26x%3D2%23frag"
         );
         assert_eq!(
             session_endpoint(&config, "sess/a b?c#d").as_str(),

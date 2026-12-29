@@ -124,6 +124,8 @@ pub struct AppShell {
     input_placeholder_lang: Option<Lang>,
     pending_input_clear: bool,
     _input_subscription: Option<Subscription>,
+    /// 当前回合的会话级 SSE 消费任务；丢弃任务会取消 future 并关闭其订阅流。
+    stream_task: Option<Task<()>>,
 }
 
 impl AppShell {
@@ -145,6 +147,7 @@ impl AppShell {
             input_placeholder_lang: None,
             pending_input_clear: false,
             _input_subscription: None,
+            stream_task: None,
         }
     }
 
@@ -286,8 +289,14 @@ impl AppShell {
         }
     }
 
+    /// 取消当前会话级 SSE 消费任务（同时丢弃其持有的订阅流与 `run_turn` future）。
+    fn stop_stream(&mut self) {
+        self.stream_task = None;
+    }
+
     /// 启动（或重试）hydration：在 UI 线程派发 future，完成后回到 UI 线程写状态并重绘。
     fn start_hydration(&mut self, cx: &mut Context<Self>) {
+        self.stop_stream();
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -306,6 +315,8 @@ impl AppShell {
 
     /// 加载当前选中会话的消息；响应回来时由 [`ChatState`] 的代数守卫决定是否应用。
     fn start_message_load(&mut self, cx: &mut Context<Self>) {
+        // 切换会话、新建会话、hydration 与重新加载都会走到这里：旧回合的流式订阅必须先丢弃。
+        self.stop_stream();
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -378,25 +389,38 @@ impl AppShell {
         self.spawn_turn(client, request, cx);
     }
 
-    /// 派发 `run_turn`；响应由 [`ChatState::apply_turn`] 的会话/代数守卫决定是否落地。
+    /// 派发带会话级 SSE 的 `run_turn`；响应由 [`ChatState::apply_turn`] 的会话/代数/回合守卫
+    /// 决定是否落地，流式增量由 [`ChatState::apply_stream_event`] 同样校验后写入草稿。
+    ///
+    /// 任务句柄保存在 `stream_task`：开始新回合、切换/新建/重新加载会话、hydration 或外壳被
+    /// 丢弃时都会取消旧任务，从而关闭旧订阅；即使取消前已有事件排队，旧令牌也会被状态机拒绝。
     fn spawn_turn(
         &mut self,
         client: Arc<dyn ChironClient>,
         request: TurnRequest,
         cx: &mut Context<Self>,
     ) {
+        self.stop_stream();
         let session_id = request.session_id().to_owned();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let outcome = chat::run_turn(client.as_ref(), &session_id).await;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = chat::run_turn_streaming(client.as_ref(), &session_id, |event| {
+                let _ = this.update(cx, |shell, cx| {
+                    if shell.chat.apply_stream_event(&request, event) {
+                        shell.chat_scroll.scroll_to_bottom();
+                        cx.notify();
+                    }
+                });
+            })
+            .await;
             let _ = this.update(cx, |shell, cx| {
                 if shell.chat.apply_turn(&request, outcome) {
                     shell.chat_scroll.scroll_to_bottom();
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.stream_task = Some(task);
     }
 
     fn on_retry_hydration(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1250,9 +1274,6 @@ impl AppShell {
                 .into_any_element(),
         );
         blocks.push(self.chat_transcript(cx));
-        if self.chat.is_generating() {
-            blocks.push(self.chat_generating_row().into_any_element());
-        }
         if let Some(failure) = self.chat.reply_error() {
             blocks.push(self.chat_reply_error(failure, cx).into_any_element());
         }
@@ -1316,7 +1337,8 @@ impl AppShell {
                 ))
                 .into_any_element(),
             MessagePhase::Ready => {
-                if self.chat.messages().is_empty() {
+                let streaming = self.chat.streaming_draft();
+                if self.chat.messages().is_empty() && streaming.is_none() {
                     div()
                         .v_flex()
                         .flex_1()
@@ -1328,7 +1350,7 @@ impl AppShell {
                         ))
                         .into_any_element()
                 } else {
-                    let rows = self
+                    let mut rows = self
                         .chat
                         .messages()
                         .iter()
@@ -1337,6 +1359,9 @@ impl AppShell {
                             self.chat_message_row(index, message, cx).into_any_element()
                         })
                         .collect::<Vec<_>>();
+                    if let Some(text) = streaming {
+                        rows.push(self.chat_streaming_row(text, cx).into_any_element());
+                    }
                     div()
                         .id("chat-messages-scroll")
                         .role(Role::List)
@@ -1454,17 +1479,54 @@ impl AppShell {
             ))
     }
 
-    /// 自动回复进行中的状态行。
-    fn chat_generating_row(&self) -> impl IntoElement {
+    /// 正在生成的 assistant 草稿气泡：显示已累积文本与“正在生成”状态。
+    ///
+    /// 仅在 `ChatState::streaming_draft()` 为 `Some` 时出现在转录末尾；最终响应落地后由
+    /// 持久化消息替换，不会与同一条 assistant 消息并存。
+    fn chat_streaming_row(&self, text: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let lang = self.lang;
+        let role_label = tr(lang, Msg::ChatRoleAssistant);
         div()
-            .id("chat-generating")
-            .accessibility_id("chat-generating")
+            .id("chat-streaming")
+            .role(Role::ListItem)
+            .accessibility_id("chat.streaming")
+            .aria_label(role_label)
+            .v_flex()
             .w_full()
-            .text_size(px(FONT_SIZE_SM))
-            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
-            .child(tr(lang, Msg::ChatGenerating))
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.base)))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.accent)))
+                            .child(role_label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatGenerating)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(FONT_SIZE_BASE))
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .child(text.to_owned()),
+            )
     }
 
     /// 自动回复失败提示与“重试回复”按钮；重试只再次调用 `run_turn`，不重发用户消息。
@@ -2280,6 +2342,13 @@ mod tests {
         }
 
         async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn subscribe_events_for_session(
+            &self,
+            _session_id: &str,
+        ) -> Result<EventStream, ClientError> {
             Err(unsupported())
         }
 

@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成七批 M1/M2 垂直切片（详见 §1.1）。
+并完成八批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -58,7 +58,9 @@
   `AgentRuntime` + 注入的 Provider 对已落库消息运行回合，落库 turn、assistant/tool 消息与
   run_events，并以 `EventScope::for_session` 发布脱敏后的事件；暂无工具注册（空表）与
   fail-closed 审批门。Provider 未注入返回 503；Provider 失败返回 200 + `status=failed`；
-  回合超时默认 300s，可配；仅 SQLite 状态可注入 Agent。
+  回合超时默认 300s，可配；仅 SQLite 状态可注入 Agent。运行期间事件改为实时 drain：
+  每条事件先持久化成功再立即发布（seq 顺序），持久化失败则取消 runtime 并 fail-closed；
+  HTTP 响应仍为阻塞 JSON，但会话 SSE 可在请求仍挂起时收到 text 增量；新增可控 Provider/闸门测试。
 - **存储与持久化闭环**：SQLite schema 升到 v4，除会话/消息/回合/运行事件外持久化用户、令牌摘要、
   JSON 设置及网关用户字段；会话新增 owner/tenant 归属与数据库写入触发器，v1–v3 数据库可事务化升级，
   旧会话保持保留但对 HTTP 层 fail-closed 不可见。网关新增 SQLite 版
@@ -77,6 +79,8 @@
   native 与 wasm 同签名，真实 gateway 集成测试覆盖发送→列表顺序/原文/seq；timestamps 统一毫秒。
   再新增 `run_turn`/`TurnResult`（trait 与 native/wasm 同签名）；真实 gateway 集成覆盖
   bootstrap→create→send_message→run_turn(MockProvider completed/usage)→list_messages 的完整闭环。
+  另增 `subscribe_events_for_session(session_id)`：GET `/v1/events?session_id=` 作为 query 值编码，
+  native/wasm 保留 Bearer、SSE 解析、重连与 Last-Event-ID；真实 gateway 集成验证收到 text 增量。
 - **界面与桌面**：`AppShell` 支持 16 项导航、主题/语言切换、RTL、命令面板与页面骨架；
   桌面入口已替换 hello 占位，串起配置目录、单实例锁、SQLite store、仅回环的内嵌网关和优雅关闭。
   `AppShell::with_client` 可注入 `Arc<dyn ChironClient>`：Chat 页异步 hydration 用户与会话列表，
@@ -85,7 +89,10 @@
   支持加载/空/错误重试、发送中防重入、失败保留草稿、按会话/epoch 丢弃过期响应、成功去重追加并清空输入。
   发送成功后自动调用 `run_turn`，显示“正在生成回复”，成功时把 assistant/tool 消息按 id 去重、
   seq 排序合并；failed/cancelled/503/错误显示本地化“重试回复”（不重发 user 消息），切换会话或
-  过期 epoch 的回复结果丢弃。
+  过期 epoch 的回复结果丢弃。回合期间同时建立会话级 SSE 订阅（握手成功才启动 run_turn），把
+  `type=="text"` 的 `data.content` 增量按 seq/id 去重排序渲染为 streaming assistant 气泡；订阅
+  失败则退回阻塞完成路径；最终 run_turn 响应为准，成功合并持久化消息后清除草稿，失败/取消清掉
+  半截草稿并保留用户消息与重试入口。UI 测试 95→104。
   桌面入口已等待内嵌 SQLite/回环监听就绪（上限 10s，不等待外部网络）后创建真实
   `HttpChironClient` 并注入窗口；失败记录明确日志并降级静态壳。桌面支持 `CHIRON_OPENAI_API_KEY`/
   `CHIRON_OPENAI_MODEL`/可选 `CHIRON_OPENAI_BASE_URL` 和超时环境变量注入真实
@@ -107,15 +114,16 @@
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
 - **冗余清理**：删除只扫描已删除 docs/README 且无引用的 `scripts/doc_value_sweep.py`；修复
   `desktop-local/pyproject.toml` 的悬空 readme 字段、工具健康自检与几处失效文档引用。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 508 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 527 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
   `cargo check -p chiron-client --target wasm32-unknown-unknown` 通过；
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 通过；
   `scripts/extract_contracts.py --check` 与 `scripts/check_ci_gates.py` 通过；
   旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
-- **尚未达到 M1/M2 出口**：回合是阻塞 POST，尚无 token 级流式 assistant/SSE 增量、运行中取消路由、
-  工具注册/审批 UI、工具调用历史（tool_calls）持久化、Markdown/附件、同会话回合串行化与重启恢复；
+- **尚未达到 M1/M2 出口**：Chat 仅渲染 text 事件，thinking/tool_call/tool_result/approval 等事件
+  未展示；无运行中取消路由/停止按钮、工具注册与审批 UI、工具调用历史（tool_calls）持久化、
+  Markdown/附件、同会话回合串行化与重启恢复；回合 HTTP 响应仍阻塞完成，SSE 终态以最终响应为准。
   Chat 默认 30s 请求超时小于网关 300s 回合超时，长回合需显式调大或改流式。
   尚未用真实外部 LLM 端点测试，只有本地 MockProvider/OpenAI-compatible stub；Web 浏览器端尚未连接
   真实网关验证成功登录/会话/消息/SSE，最新 UI/client 改动后的 release wasm 也未重新构建；

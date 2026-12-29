@@ -4,31 +4,35 @@
 //! 请求校验与 503、认证/授权与跨用户/租户隔离、EventBus 作用域、重启持久化、回合超时取消。
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use chiron_engine::{
     MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture,
-    ProviderMessage, ProviderRequest, Usage,
+    ProviderMessage, ProviderRequest, ProviderStream, Usage,
 };
 use chiron_gateway::auth::{AuthStore, AuthUser, NewUser};
-use chiron_gateway::config::{Config, LOCAL_OWNER_EMAIL};
-use chiron_gateway::events::{EventScope, EventTryRecvError};
+use chiron_gateway::config::{Config, LOCAL_OWNER_EMAIL, SSE_READY_DATA};
+use chiron_gateway::events::{EventScope, EventSubscription, EventTryRecvError, ScopedEvent};
 use chiron_gateway::router::router;
 use chiron_gateway::session::{
-    AgentMessageRole, MessageOutcome, NewSession, SessionStore, TurnFinish, TurnTerminalStatus,
+    AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession, SessionPage,
+    SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus,
 };
 use chiron_gateway::{AgentService, AppState, SqliteAuthStore, SqliteSessionStore};
 use chiron_store::{
     NewMessage as StoreNewMessage, NewUser as StoreNewUser, SessionScope, SqliteStore,
     TurnStatus as StoreTurnStatus,
 };
+use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 const LOOPBACK_PEER: &str = "127.0.0.1:50000";
@@ -237,6 +241,209 @@ fn stored_events(
     store
         .list_events_after_for(scope, session_id, 0, -1)
         .expect("list stored run events")
+}
+
+/// 等待一条已发布事件；用超时兜底失败，不靠 sleep 猜测时序。
+async fn next_published_event(subscription: &mut EventSubscription) -> ScopedEvent {
+    tokio::time::timeout(Duration::from_secs(2), subscription.recv())
+        .await
+        .expect("timed out waiting for a published run event")
+        .expect("event subscription must remain open")
+}
+
+/// 读取 SSE 响应体上的下一帧（`event` 名 + `data` 文本），忽略心跳帧。
+async fn next_sse_frame(
+    stream: &mut (impl futures_util::Stream<Item = Result<Bytes, axum::Error>> + Unpin),
+    buffer: &mut String,
+) -> (String, String) {
+    loop {
+        if let Some(frame_end) = buffer.find("\n\n") {
+            let frame: String = buffer.drain(..frame_end + 2).collect();
+            let mut event = String::new();
+            let mut data = String::new();
+            for line in frame.lines() {
+                if let Some(value) = line.strip_prefix("event: ") {
+                    event = value.to_owned();
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data = value.to_owned();
+                }
+            }
+            if event != "heartbeat" {
+                return (event, data);
+            }
+            continue;
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("timed out waiting for an SSE frame")
+            .expect("SSE stream ended before the expected frame")
+            .expect("SSE body chunk must be readable");
+        let text = String::from_utf8(chunk.to_vec()).expect("SSE chunk must be utf-8");
+        buffer.push_str(&text.replace("\r\n", "\n"));
+    }
+}
+
+/// 先发第一段文本，随后等待测试通过 oneshot 放行 gate，再发第二段文本与 `Finished`。
+struct GatedProvider {
+    gate: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl GatedProvider {
+    fn new(gate: oneshot::Receiver<()>) -> Self {
+        Self {
+            gate: Mutex::new(Some(gate)),
+        }
+    }
+}
+
+impl Provider for GatedProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderFuture<'_> {
+        let gate = self
+            .gate
+            .lock()
+            .expect("gate mutex must not be poisoned")
+            .take()
+            .expect("gated provider must only be called once");
+        Box::pin(async move {
+            let stream = futures_util::stream::unfold(
+                (Some(gate), 0u8),
+                |(mut gate, stage): (Option<oneshot::Receiver<()>>, u8)| async move {
+                    match stage {
+                        0 => Some((ProviderEvent::TextDelta("first ".to_owned()), (gate, 1))),
+                        1 => {
+                            let _ = gate.as_mut().expect("gate receiver").await;
+                            Some((ProviderEvent::TextDelta("second".to_owned()), (None, 2)))
+                        }
+                        2 => Some((
+                            ProviderEvent::Finished {
+                                finish_reason: Some("stop".to_owned()),
+                                usage: Usage {
+                                    input_tokens: 4,
+                                    output_tokens: 2,
+                                },
+                            },
+                            (None, 3),
+                        )),
+                        _ => None,
+                    }
+                },
+            );
+            Ok(Box::pin(stream) as ProviderStream)
+        })
+    }
+}
+
+/// 发出第一段文本后永远挂起的 Provider：验证事件存储失败会取消仍在运行的 runtime。
+struct FirstDeltaThenPendingProvider;
+
+impl Provider for FirstDeltaThenPendingProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderFuture<'_> {
+        Box::pin(async {
+            let first = futures_util::stream::iter([ProviderEvent::TextDelta("first ".to_owned())]);
+            let pending = futures_util::stream::pending::<ProviderEvent>();
+            Ok(Box::pin(first.chain(pending)) as ProviderStream)
+        })
+    }
+}
+
+/// 委托 SQLite 会话存储，但在第 N 次运行事件落库时返回不可用。
+struct FailingEventStore {
+    inner: SqliteSessionStore,
+    fail_on_append: usize,
+    appends: AtomicUsize,
+}
+
+impl SessionStore for FailingEventStore {
+    fn list(&self, user: &AuthUser, limit: usize, offset: usize) -> SessionPage {
+        self.inner.list(user, limit, offset)
+    }
+
+    fn try_list(&self, user: &AuthUser, limit: usize, offset: usize) -> Option<SessionPage> {
+        self.inner.try_list(user, limit, offset)
+    }
+
+    fn create(&self, user: &AuthUser, input: NewSession) -> SessionRecord {
+        self.inner.create(user, input)
+    }
+
+    fn try_create(&self, user: &AuthUser, input: NewSession) -> Option<SessionRecord> {
+        self.inner.try_create(user, input)
+    }
+
+    fn get(&self, user: &AuthUser, id: &str) -> Option<SessionRecord> {
+        self.inner.get(user, id)
+    }
+
+    fn rename(&self, user: &AuthUser, id: &str, title: &str) -> Option<SessionRecord> {
+        self.inner.rename(user, id, title)
+    }
+
+    fn delete(&self, user: &AuthUser, id: &str) -> bool {
+        self.inner.delete(user, id)
+    }
+
+    fn try_list_messages(&self, user: &AuthUser, session_id: &str) -> MessageOutcome<MessageList> {
+        self.inner.try_list_messages(user, session_id)
+    }
+
+    fn try_append_user_message(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        self.inner
+            .try_append_user_message(user, session_id, content)
+    }
+
+    fn try_append_agent_message(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        role: AgentMessageRole,
+        content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        self.inner
+            .try_append_agent_message(user, session_id, role, content)
+    }
+
+    fn try_create_turn(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        turn_id: &str,
+        model: Option<&str>,
+    ) -> MessageOutcome<()> {
+        self.inner.try_create_turn(user, session_id, turn_id, model)
+    }
+
+    fn try_finish_turn(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        turn_id: &str,
+        finish: &TurnFinish<'_>,
+    ) -> MessageOutcome<()> {
+        self.inner
+            .try_finish_turn(user, session_id, turn_id, finish)
+    }
+
+    fn try_append_run_event(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        turn_id: &str,
+        kind: &str,
+        payload: &str,
+    ) -> MessageOutcome<()> {
+        let attempt = self.appends.fetch_add(1, Ordering::SeqCst) + 1;
+        if attempt == self.fail_on_append {
+            MessageOutcome::Unavailable
+        } else {
+            self.inner
+                .try_append_run_event(user, session_id, turn_id, kind, payload)
+        }
+    }
 }
 
 #[tokio::test]
@@ -909,6 +1116,467 @@ async fn run_events_are_published_only_to_the_owner_session_subscribers() {
             "{name} must not receive another user's session events"
         );
     }
+}
+
+#[tokio::test]
+async fn turn_run_events_are_published_live_before_the_http_response_returns() {
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let provider = Arc::new(GatedProvider::new(gate_rx));
+    let (_dir, store, state) = sqlite_state(
+        Some(AgentService::new(provider).with_model("live-model")),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let (bob, _bob_token) =
+        seed_password_user(&store, "bob-live@example.com", "bob-pass", "member");
+    let (carol, _carol_token) = seed_tenant_user(&store, "carol-live@example.com", 2);
+    let session_id = create_session(&app, &token, "live events").await;
+    append_user_message(&app, &token, &session_id, "stream please").await;
+
+    let mut owner_session = state.event_bus().subscribe_for_session(&owner, &session_id);
+    let mut owner_other_session = state
+        .event_bus()
+        .subscribe_for_session(&owner, "sess_other");
+    let mut bob_user = state.event_bus().subscribe_for(&bob);
+    let mut bob_same_session = state.event_bus().subscribe_for_session(&bob, &session_id);
+    let mut carol_user = state.event_bus().subscribe_for(&carol);
+
+    let uri = format!("/v1/sessions/{session_id}/turns");
+    let request = with_token(post_json(&uri, &json!({})), &token);
+    let turn_app = app.clone();
+    let mut turn_task = tokio::spawn(async move {
+        let response = turn_app.oneshot(request).await.expect("turn request");
+        let status = response.status();
+        let body = read_json(response).await;
+        (status, body)
+    });
+
+    // gate 未释放时 Provider 停在第一段文本之后，HTTP 回合请求必须仍处于挂起状态。
+    let first = next_published_event(&mut owner_session).await;
+    assert_eq!(first.scope(), &EventScope::for_session(&owner, &session_id));
+    let first_payload: Value = serde_json::from_str(first.payload()).expect("event json");
+    assert_eq!(first_payload["type"], "text");
+    assert_eq!(first_payload["data"]["content"], "first ");
+    assert_eq!(first_payload["seq"], 1);
+    let turn_id = first_payload["id"]
+        .as_str()
+        .expect("event id")
+        .strip_suffix(":1")
+        .expect("event id must end with :1")
+        .to_owned();
+    assert!(
+        turn_id.starts_with("turn_"),
+        "unexpected turn id: {turn_id}"
+    );
+    assert!(
+        !turn_task.is_finished(),
+        "HTTP turn must still be pending while the provider gate is closed"
+    );
+
+    // 事件先落库再发布：收到第一段 text 时，库里已有同名事件且回合仍是 running。
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let persisted = stored_events(&store, &scope, &session_id);
+    assert_eq!(
+        persisted.len(),
+        1,
+        "published event must already be persisted"
+    );
+    assert_eq!(persisted[0].payload, first.payload());
+    assert_eq!(persisted[0].turn_id.as_deref(), Some(turn_id.as_str()));
+    let running = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turn rows");
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].status, StoreTurnStatus::Running);
+    assert!(running[0].finished_at.is_none());
+
+    // 其他会话、同租户他人、跨租户订阅都不能看到实时事件。
+    for (name, subscription) in [
+        ("owner other session", &mut owner_other_session),
+        ("same-tenant other user", &mut bob_user),
+        (
+            "same-tenant other user's same-session view",
+            &mut bob_same_session,
+        ),
+        ("other tenant", &mut carol_user),
+    ] {
+        assert!(
+            matches!(subscription.try_recv(), Err(EventTryRecvError::Empty)),
+            "{name} must not receive live turn events"
+        );
+    }
+
+    gate_tx
+        .send(())
+        .expect("gate receiver must still be waiting");
+    let mut kinds = vec!["text"];
+    let mut published = vec![first.payload().to_owned()];
+    for (expected_type, expected_seq) in [("text", 2u64), ("usage", 3u64), ("done", 4u64)] {
+        let event = next_published_event(&mut owner_session).await;
+        assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+        let payload: Value = serde_json::from_str(event.payload()).expect("event json");
+        assert_eq!(payload["type"], expected_type);
+        assert_eq!(payload["seq"], expected_seq);
+        assert_eq!(
+            payload["id"],
+            format!("{turn_id}:{expected_seq}"),
+            "event ids must follow seq order"
+        );
+        if expected_type == "text" {
+            assert_eq!(payload["data"]["content"], "second");
+        }
+        kinds.push(expected_type);
+        published.push(event.payload().to_owned());
+    }
+
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), &mut turn_task)
+        .await
+        .expect("turn must finish once the gate is released")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], true);
+    let data = body["data"].clone();
+    assert_eq!(data["turn_id"], turn_id.as_str());
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["input_tokens"], 4);
+    assert_eq!(data["output_tokens"], 2);
+    assert!(data["error"].is_null());
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[0]["content"], "first second");
+
+    let stored = stored_events(&store, &scope, &session_id);
+    assert_eq!(stored.len(), 4);
+    assert_eq!(
+        stored
+            .iter()
+            .map(|event| event.kind.as_str())
+            .collect::<Vec<_>>(),
+        kinds
+    );
+    assert_eq!(
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>(),
+        published,
+        "bus payloads must match persisted event payloads byte for byte"
+    );
+    for (index, event) in stored.iter().enumerate() {
+        let payload: Value = serde_json::from_str(&event.payload).expect("event json");
+        assert_eq!(payload["seq"], index as u64 + 1);
+        assert_eq!(payload["id"], format!("{turn_id}:{}", index + 1));
+        assert_eq!(event.turn_id.as_deref(), Some(turn_id.as_str()));
+    }
+    assert!(
+        matches!(owner_session.try_recv(), Err(EventTryRecvError::Empty)),
+        "no run event may be published after the HTTP response"
+    );
+}
+
+#[tokio::test]
+async fn turn_text_events_stream_over_the_session_sse_route_while_the_request_is_pending() {
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let provider = Arc::new(GatedProvider::new(gate_rx));
+    let (_dir, _store, state) = sqlite_state(
+        Some(AgentService::new(provider).with_model("sse-model")),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, _owner) = bootstrap_owner(&app).await;
+    let session_id = create_session(&app, &token, "sse live").await;
+    append_user_message(&app, &token, &session_id, "stream over sse").await;
+
+    let sse_request = with_token(
+        request("GET", &format!("/v1/events?session_id={session_id}")),
+        &token,
+    );
+    let sse_response = app
+        .clone()
+        .oneshot(sse_request)
+        .await
+        .expect("SSE request must not fail");
+    assert_eq!(sse_response.status(), StatusCode::OK);
+    let mut sse_body = sse_response.into_body().into_data_stream();
+    let mut buffer = String::new();
+    let (event, data) = next_sse_frame(&mut sse_body, &mut buffer).await;
+    assert_eq!(event, "ready");
+    assert_eq!(data, SSE_READY_DATA);
+
+    let uri = format!("/v1/sessions/{session_id}/turns");
+    let turn_request = with_token(post_json(&uri, &json!({})), &token);
+    let turn_app = app.clone();
+    let mut turn_task = tokio::spawn(async move {
+        let response = turn_app.oneshot(turn_request).await.expect("turn request");
+        let status = response.status();
+        let body = read_json(response).await;
+        (status, body)
+    });
+
+    let (event, data) = next_sse_frame(&mut sse_body, &mut buffer).await;
+    assert_eq!(event, "message");
+    let payload: Value = serde_json::from_str(&data).expect("SSE payload must be event json");
+    assert_eq!(payload["type"], "text");
+    assert_eq!(payload["data"]["content"], "first ");
+    assert_eq!(payload["seq"], 1);
+    assert!(
+        !turn_task.is_finished(),
+        "the SSE text event must arrive while the HTTP turn is still pending"
+    );
+
+    gate_tx
+        .send(())
+        .expect("gate receiver must still be waiting");
+    for (expected_type, expected_seq) in [("text", 2u64), ("usage", 3u64), ("done", 4u64)] {
+        let (event, data) = next_sse_frame(&mut sse_body, &mut buffer).await;
+        assert_eq!(event, "message");
+        let payload: Value = serde_json::from_str(&data).expect("SSE payload must be event json");
+        assert_eq!(payload["type"], expected_type);
+        assert_eq!(payload["seq"], expected_seq);
+        if expected_type == "text" {
+            assert_eq!(payload["data"]["content"], "second");
+        }
+    }
+
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), &mut turn_task)
+        .await
+        .expect("turn must finish once the gate is released")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "completed");
+    assert_eq!(body["data"]["messages"][0]["content"], "first second");
+}
+
+#[tokio::test]
+async fn turn_drains_more_events_than_the_channel_capacity_without_deadlock() {
+    const DELTAS: usize = 80;
+    let mut events = Vec::new();
+    for index in 0..DELTAS {
+        events.push(ProviderEvent::TextDelta(format!("d{index} ")));
+    }
+    events.push(ProviderEvent::Finished {
+        finish_reason: Some("stop".to_owned()),
+        usage: Usage {
+            input_tokens: 1,
+            output_tokens: 1,
+        },
+    });
+    let mock = Arc::new(MockProvider::new(vec![Ok(events)]));
+    let (_dir, store, state) = sqlite_state(
+        Some(AgentService::new(mock).with_model("burst-model")),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let session_id = create_session(&app, &token, "burst").await;
+    append_user_message(&app, &token, &session_id, "burst please").await;
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_turn(&app, &token, &session_id, Some(json!({}))),
+    )
+    .await
+    .expect("event drain must run concurrently with the runtime to avoid mpsc backpressure");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "completed");
+    let content = body["data"]["messages"][0]["content"]
+        .as_str()
+        .expect("assistant content");
+    assert!(content.starts_with("d0 "));
+    assert!(content.ends_with(&format!("d{} ", DELTAS - 1)));
+
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored = stored_events(&store, &scope, &session_id);
+    assert_eq!(stored.len(), DELTAS + 2, "text deltas + usage + done");
+    let mut published = Vec::new();
+    while let Ok(event) = subscription.try_recv() {
+        published.push(event.payload().to_owned());
+    }
+    assert_eq!(
+        published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+    for (index, event) in stored.iter().enumerate() {
+        let payload: Value = serde_json::from_str(&event.payload).expect("event json");
+        assert_eq!(payload["seq"], index as u64 + 1);
+        if index < DELTAS {
+            assert_eq!(payload["type"], "text");
+            assert_eq!(payload["data"]["content"], format!("d{index} "));
+        }
+    }
+    assert_eq!(stored[DELTAS].kind, "usage");
+    assert_eq!(stored[DELTAS + 1].kind, "done");
+}
+
+#[tokio::test]
+async fn run_event_storage_failure_is_fail_closed_and_never_publishes_unpersisted_events() {
+    for (fail_on, expected_published, expected_kinds) in [
+        (1usize, 0usize, Vec::<&str>::new()),
+        (2usize, 1usize, vec!["text"]),
+    ] {
+        let mock = Arc::new(MockProvider::new(vec![text_step("would-be reply", 3, 2)]));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(SqliteStore::open(dir.path().join("chiron.db")).expect("open store"));
+        store.migrate().expect("migrate");
+        let state = AppState::with_sqlite_store(
+            Config {
+                turn_timeout: Duration::from_secs(5),
+                ..Config::default()
+            },
+            Arc::clone(&store),
+        )
+        .with_session_store(Arc::new(FailingEventStore {
+            inner: SqliteSessionStore::new(Arc::clone(&store)),
+            fail_on_append: fail_on,
+            appends: AtomicUsize::new(0),
+        }))
+        .with_agent(AgentService::new(mock).with_model("mock-model"));
+        let app = app_for(&state);
+        let (token, owner_json) = bootstrap_owner(&app).await;
+        let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+        let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+        let session_id = create_session(&app, &token, "storage failure").await;
+        append_user_message(&app, &token, &session_id, "please persist").await;
+        let owner = owner_user(&store);
+        let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+        let (status, body) = run_turn(&app, &token, &session_id, Some(json!({}))).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "fail_on={fail_on}: {body}"
+        );
+        assert_eq!(body["code"], "internal_error");
+
+        let scope = SessionScope::new(&owner_id, owner_tenant);
+        let stored = stored_events(&store, &scope, &session_id);
+        assert_eq!(stored.len(), expected_published, "fail_on={fail_on}");
+        assert_eq!(
+            stored
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            expected_kinds,
+            "fail_on={fail_on}"
+        );
+        let mut published = Vec::new();
+        while let Ok(event) = subscription.try_recv() {
+            assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+            published.push(event.payload().to_owned());
+        }
+        assert_eq!(published.len(), expected_published, "fail_on={fail_on}");
+        assert_eq!(
+            published,
+            stored
+                .iter()
+                .map(|event| event.payload.clone())
+                .collect::<Vec<_>>(),
+            "fail_on={fail_on}: only persisted events may be published"
+        );
+        assert!(matches!(
+            subscription.try_recv(),
+            Err(EventTryRecvError::Empty)
+        ));
+
+        let turns = store.list_turns_for(&scope, &session_id).expect("turns");
+        assert_eq!(turns.len(), 1);
+        assert_eq!(
+            turns[0].status,
+            StoreTurnStatus::Failed,
+            "fail_on={fail_on}"
+        );
+        assert_eq!(
+            turns[0].error.as_deref(),
+            Some("failed to persist turn output"),
+            "fail_on={fail_on}"
+        );
+        assert!(
+            turns[0].finished_at.is_some(),
+            "fail_on={fail_on}: failed turn must not remain running"
+        );
+        let messages = store
+            .list_messages_for(&scope, &session_id)
+            .expect("messages");
+        assert_eq!(messages[0].role, "user", "fail_on={fail_on}");
+    }
+}
+
+#[tokio::test]
+async fn run_event_storage_failure_cancels_a_running_provider_and_finishes_the_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(SqliteStore::open(dir.path().join("chiron.db")).expect("open store"));
+    store.migrate().expect("migrate");
+    let state = AppState::with_sqlite_store(
+        Config {
+            // 远大于测试超时：若存储失败没有取消 runtime，请求会一直挂到回合超时才返回。
+            turn_timeout: Duration::from_secs(30),
+            ..Config::default()
+        },
+        Arc::clone(&store),
+    )
+    .with_session_store(Arc::new(FailingEventStore {
+        inner: SqliteSessionStore::new(Arc::clone(&store)),
+        fail_on_append: 1,
+        appends: AtomicUsize::new(0),
+    }))
+    .with_agent(
+        AgentService::new(Arc::new(FirstDeltaThenPendingProvider)).with_model("hanging-model"),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "cancel on storage failure").await;
+    append_user_message(&app, &token, &session_id, "hang after first delta").await;
+    let owner = owner_user(&store);
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_turn(&app, &token, &session_id, Some(json!({}))),
+    )
+    .await
+    .expect("storage failure must cancel the runtime instead of hanging until turn_timeout");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "internal_error");
+
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let turns = store.list_turns_for(&scope, &session_id).expect("turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].status, StoreTurnStatus::Failed);
+    assert_eq!(
+        turns[0].error.as_deref(),
+        Some("failed to persist turn output")
+    );
+    assert!(
+        turns[0].finished_at.is_some(),
+        "failed turn must not remain running"
+    );
+    assert!(stored_events(&store, &scope, &session_id).is_empty());
+    assert!(matches!(
+        subscription.try_recv(),
+        Err(EventTryRecvError::Empty)
+    ));
+    let messages = store
+        .list_messages_for(&scope, &session_id)
+        .expect("messages");
+    assert_eq!(
+        messages.len(),
+        1,
+        "cancelled partial assistant text must not be persisted"
+    );
 }
 
 #[tokio::test]

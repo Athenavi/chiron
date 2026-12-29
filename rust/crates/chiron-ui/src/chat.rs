@@ -7,11 +7,23 @@
 //! 也不会在 `render` 中重复发请求。每次会话切换都会推进内部代数，旧请求的结果由
 //! [`ChatState::apply_message_load`] / [`ChatState::apply_send`] /
 //! [`ChatState::apply_turn`] 丢弃。
+//!
+//! ## 回合级流式
+//!
+//! `run_turn_streaming` 先完成会话级 SSE 握手与订阅，成功后才启动 `run_turn`；订阅失败只退化
+//! 为无增量的阻塞路径。事件到达时由调用方交给 [`ChatState::apply_stream_event`]，它按会话、
+//! 代数与回合令牌过滤旧事件，并把 `type == "text"` 的 `data.content` 累积成 assistant 草稿。
+//! 草稿只在生成期间可见：`run_turn` 的最终响应落地时，成功用持久化消息按 id 去重、按 `seq`
+//! 排序替换草稿；失败、取消或客户端错误（含 503）会清空半截草稿并保留现有“重试回复”路径。
+
+use std::collections::{BTreeMap, HashSet};
 
 use chiron_client::{
-    AuthUser, ChironClient, ClientError, CreateSessionRequest, MessageSummary, SessionSummary,
-    TurnResult,
+    AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream, MessageSummary,
+    SessionSummary, SseEvent, TurnResult,
 };
+use futures_util::StreamExt;
+use futures_util::future::{self, Either};
 
 use crate::i18n::Msg;
 
@@ -219,12 +231,80 @@ impl SendRequest {
 pub struct TurnRequest {
     session_id: String,
     epoch: u64,
+    turn: u64,
 }
 
 impl TurnRequest {
     /// 该请求所属的会话 id。
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+}
+
+/// 当前生成回合中从会话级 SSE 累积的 assistant 草稿。
+///
+/// 仅累积 `type == "text"` 的 `data.content` 增量。带 `seq` 的增量按序号排序并忽略重复序号，
+/// 事件 `id` 全局去重；缺少 `seq` 的增量按到达顺序追加在末尾。非 text 事件与非法 JSON 不改变
+/// 草稿；最终内容以 `run_turn` 返回的持久化消息为准。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StreamingDraft {
+    chunks: BTreeMap<u64, String>,
+    seen_ids: HashSet<String>,
+    unsequenced: String,
+    text: String,
+}
+
+impl StreamingDraft {
+    /// 应用一条 SSE `data` 负载，返回草稿文本是否发生变化。
+    fn push_payload(&mut self, payload: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+            return false;
+        };
+        if value.get("type").and_then(serde_json::Value::as_str) != Some("text") {
+            return false;
+        }
+        let Some(delta) = value
+            .pointer("/data/content")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return false;
+        };
+        if delta.is_empty() {
+            return false;
+        }
+        if let Some(id) = value.get("id").and_then(serde_json::Value::as_str)
+            && !id.is_empty()
+            && !self.seen_ids.insert(id.to_owned())
+        {
+            return false;
+        }
+        match value.get("seq").and_then(serde_json::Value::as_u64) {
+            Some(seq) => {
+                if self.chunks.contains_key(&seq) {
+                    return false;
+                }
+                let in_order = self.unsequenced.is_empty()
+                    && self
+                        .chunks
+                        .keys()
+                        .next_back()
+                        .is_none_or(|last| seq > *last);
+                self.chunks.insert(seq, delta.to_owned());
+                if in_order {
+                    self.text.push_str(delta);
+                } else {
+                    let mut rebuilt: String = self.chunks.values().map(String::as_str).collect();
+                    rebuilt.push_str(&self.unsequenced);
+                    self.text = rebuilt;
+                }
+                true
+            }
+            None => {
+                self.unsequenced.push_str(delta);
+                self.text.push_str(delta);
+                true
+            }
+        }
     }
 }
 
@@ -244,6 +324,8 @@ pub struct ChatState {
     reply_error: Option<ReplyFailure>,
     generating: bool,
     draft: String,
+    streaming: StreamingDraft,
+    turn_serial: u64,
     epoch: u64,
 }
 
@@ -327,6 +409,14 @@ impl ChatState {
         self.generating
     }
 
+    /// 当前生成回合的流式 assistant 草稿文本。
+    ///
+    /// 生成期间即使首个 token 尚未到达也返回 `Some("")`，用于渲染带“正在生成”状态的草稿
+    /// 气泡；生成结束（完成、失败、取消或客户端错误）及切换/新建/重新加载会话后返回 `None`。
+    pub fn streaming_draft(&self) -> Option<&str> {
+        self.generating.then_some(self.streaming.text.as_str())
+    }
+
     /// 输入区的当前文本；真实输入组件通过 `set_draft` 与之同步，便于无窗口测试。
     pub fn draft(&self) -> &str {
         &self.draft
@@ -351,6 +441,7 @@ impl ChatState {
     fn invalidate_messages(&mut self, phase: MessagePhase) {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
+        self.streaming = StreamingDraft::default();
         self.message_phase = phase;
         self.sending = false;
         self.generating = false;
@@ -611,10 +702,13 @@ impl ChatState {
         }
         let session_id = self.selected.clone()?;
         self.reply_error = None;
+        self.turn_serial = self.turn_serial.wrapping_add(1);
+        self.streaming = StreamingDraft::default();
         self.generating = true;
         Some(TurnRequest {
             session_id,
             epoch: self.epoch,
+            turn: self.turn_serial,
         })
     }
 
@@ -627,24 +721,44 @@ impl ChatState {
         self.begin_turn()
     }
 
+    /// 回合令牌是否仍对应当前选中的、正在进行中的生成回合。
+    fn is_current_turn(&self, request: &TurnRequest) -> bool {
+        self.generating
+            && request.epoch == self.epoch
+            && request.turn == self.turn_serial
+            && self.selected.as_deref() == Some(request.session_id.as_str())
+    }
+
+    /// 应用一条当前生成回合的会话级 SSE 事件。
+    ///
+    /// 仅当令牌仍属于当前会话、当前代数与当前生成回合时处理：只把 `type == "text"` 的
+    /// `data.content` 追加到流式草稿；非 text 事件（usage / done / error 等）与非法 JSON 被
+    /// 忽略，不改变加载状态、错误或最终结果——完成状态与持久化消息始终以 `run_turn` 的响应
+    /// 为准。返回 `true` 表示草稿文本因本次增量发生变化。
+    pub fn apply_stream_event(&mut self, request: &TurnRequest, event: &SseEvent) -> bool {
+        if !self.is_current_turn(request) {
+            return false;
+        }
+        self.streaming.push_payload(&event.data)
+    }
+
     /// 应用一次回复结果；令牌已过期（切换会话、重新加载等）或会话不匹配时忽略并返回
     /// `false`。
     ///
     /// 成功（`completed` 且无 `error`）时按 id 去重、按 `seq` 排序合并本回合的
-    /// assistant/tool 消息并清除回复错误；失败或取消时保留已有转录并设置本地化错误。
-    /// 这里不会再次发送用户消息，也不会改动输入草稿。
+    /// assistant/tool 消息并清除回复错误与流式草稿；失败、取消或客户端错误时保留已有
+    /// 转录并设置本地化错误，同时丢弃半截流式草稿（不把未持久化的内容伪装成消息），保留
+    /// “重试回复”入口。这里不会再次发送用户消息，也不会改动输入草稿。
     pub fn apply_turn(
         &mut self,
         request: &TurnRequest,
         outcome: Result<TurnResult, ReplyFailure>,
     ) -> bool {
-        if request.epoch != self.epoch
-            || self.selected.as_deref() != Some(request.session_id.as_str())
-            || !self.generating
-        {
+        if !self.is_current_turn(request) {
             return false;
         }
         self.generating = false;
+        self.streaming = StreamingDraft::default();
         match outcome {
             Ok(result) => {
                 self.reply_error = ReplyFailure::from_turn(&result);
@@ -742,6 +856,51 @@ pub(crate) async fn run_turn(
         .map_err(|error| ReplyFailure::from_client_error(&error))
 }
 
+/// 先完成会话级 SSE 握手与订阅，再执行一次 `run_turn`。
+///
+/// 只有订阅握手成功后才启动 `run_turn`，因此回合开始后产生的首 token 不会因为连接尚未建立
+/// 而丢失。订阅失败（例如 `Unsupported` 或网络错误）只退化为无增量的阻塞路径，最终回复仍由
+/// `run_turn` 的结果决定；事件流读取/重连失败同样只停止增量消费。调用方在切换会话、新建或
+/// 重新加载会话时应丢弃运行该 future 的任务，以关闭旧订阅。
+pub(crate) async fn run_turn_streaming(
+    client: &dyn ChironClient,
+    session_id: &str,
+    on_event: impl FnMut(&SseEvent),
+) -> Result<TurnResult, ReplyFailure> {
+    match client.subscribe_events_for_session(session_id).await {
+        Ok(events) => run_turn_with_events(client, session_id, events, on_event).await,
+        Err(_) => run_turn(client, session_id).await,
+    }
+}
+
+/// 并发推进 `run_turn` 与会话级 SSE 事件消费：事件到达即回调，回合响应返回即结束并丢弃
+/// 订阅流。事件流先于回合就绪时优先交付已缓冲事件；读取失败只停止增量消费，仍等待
+/// `run_turn` 的最终结果。
+async fn run_turn_with_events(
+    client: &dyn ChironClient,
+    session_id: &str,
+    events: EventStream,
+    mut on_event: impl FnMut(&SseEvent),
+) -> Result<TurnResult, ReplyFailure> {
+    let mut events = events;
+    let mut turn = Box::pin(run_turn(client, session_id));
+    loop {
+        match future::select(events.next(), turn).await {
+            Either::Left((item, pending_turn)) => {
+                turn = pending_turn;
+                match item {
+                    Some(Ok(event)) => on_event(&event),
+                    Some(Err(_)) | None => break,
+                }
+            }
+            Either::Right((outcome, _next_event)) => return outcome,
+        }
+    }
+    // Stop consuming (and close) the subscription while the blocking turn finishes.
+    drop(events);
+    turn.await
+}
+
 /// 把消息角色映射为本地化标签；未知角色返回 `None`，由界面原样显示角色文本。
 pub fn message_role_label(role: &str) -> Option<Msg> {
     match role.trim().to_ascii_lowercase().as_str() {
@@ -817,7 +976,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use async_trait::async_trait;
-    use chiron_client::{EventStream, MessageListResponse, SessionListResponse};
+    use chiron_client::{EventStream, MessageListResponse, SessionListResponse, SseEvent};
 
     use super::*;
 
@@ -907,6 +1066,7 @@ mod tests {
         messages_result: Result<Vec<MessageSummary>, ClientError>,
         send_result: Result<MessageSummary, ClientError>,
         turn_result: Result<TurnResult, ClientError>,
+        subscribe_result: Result<Vec<Result<SseEvent, ClientError>>, ClientError>,
         bootstrap_calls: u32,
         current_session_calls: u32,
         list_calls: u32,
@@ -914,6 +1074,7 @@ mod tests {
         messages_calls: Vec<String>,
         send_calls: Vec<(String, String)>,
         turn_calls: Vec<String>,
+        subscribe_calls: Vec<String>,
     }
 
     impl Default for FakeState {
@@ -958,6 +1119,7 @@ mod tests {
                     output_tokens: 5,
                     error: None,
                 }),
+                subscribe_result: Ok(Vec::new()),
                 bootstrap_calls: 0,
                 current_session_calls: 0,
                 list_calls: 0,
@@ -965,6 +1127,7 @@ mod tests {
                 messages_calls: Vec::new(),
                 send_calls: Vec::new(),
                 turn_calls: Vec::new(),
+                subscribe_calls: Vec::new(),
             }
         }
     }
@@ -1087,6 +1250,18 @@ mod tests {
 
         async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
             Err(fake_unsupported())
+        }
+
+        async fn subscribe_events_for_session(
+            &self,
+            session_id: &str,
+        ) -> Result<EventStream, ClientError> {
+            let items = self.write(|state| {
+                state.subscribe_calls.push(session_id.to_owned());
+                state.subscribe_result.clone()
+            })?;
+            let stream: EventStream = Box::pin(futures_util::stream::iter(items));
+            Ok(stream)
         }
 
         fn is_authenticated(&self) -> bool {
@@ -2694,5 +2869,464 @@ mod tests {
         });
         assert!(empty.begin_turn().is_none());
         assert!(!empty.is_generating());
+    }
+
+    fn raw_event(data: &str) -> SseEvent {
+        SseEvent {
+            event: "message".to_owned(),
+            data: data.to_owned(),
+            id: None,
+        }
+    }
+
+    fn text_event(seq: u64, id: &str, content: &str) -> SseEvent {
+        raw_event(
+            &serde_json::json!({
+                "id": id,
+                "seq": seq,
+                "type": "text",
+                "data": { "content": content }
+            })
+            .to_string(),
+        )
+    }
+
+    fn generating_state() -> (ChatState, TurnRequest) {
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "msg_new",
+                "sess_1",
+                3,
+                "user",
+                "Follow-up",
+                1_700_000_100_000,
+            )),
+        ));
+        let turn = state.begin_turn().expect("自动回复令牌");
+        (state, turn)
+    }
+
+    #[test]
+    fn streaming_text_events_accumulate_and_final_turn_replaces_the_draft() {
+        let (mut state, turn) = generating_state();
+        assert_eq!(state.streaming_draft(), Some(""));
+        assert_eq!(state.messages().len(), 3);
+
+        let mut snapshots = Vec::new();
+        for (seq, content) in [(1, "Hel"), (2, "lo"), (3, "!")] {
+            assert!(state.apply_stream_event(
+                &turn,
+                &text_event(seq, &format!("turn_1:{seq}"), content),
+            ));
+            snapshots.push(state.streaming_draft().expect("draft").to_owned());
+        }
+        assert_eq!(snapshots, vec!["Hel", "Hello", "Hello!"]);
+        assert!(state.is_generating());
+        assert!(!state.can_send(), "生成期间不得发送");
+        state.set_draft("next question");
+        assert!(state.begin_send().is_none(), "流式增量不得绕过发送防重入");
+        assert!(state.begin_turn().is_none(), "流式增量不得重复触发回合");
+
+        let duplicate = message(
+            "msg_reply",
+            "sess_1",
+            4,
+            "assistant",
+            "Hello!",
+            1_700_000_200_000,
+        );
+        assert!(state.apply_turn(
+            &turn,
+            Ok(turn_result(
+                "completed",
+                vec![duplicate.clone(), duplicate],
+                None
+            )),
+        ));
+        assert!(!state.is_generating());
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.draft(), "next question", "最终回复不改动输入草稿");
+        let ids: Vec<&str> = state
+            .messages()
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["msg_1", "msg_2", "msg_new", "msg_reply"]);
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.id == "msg_reply")
+                .count(),
+            1,
+            "持久化消息按 id 去重，流式草稿不能留下副本"
+        );
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.role == "assistant" && message.content == "Hello!")
+                .count(),
+            1
+        );
+        assert!(
+            !state.apply_stream_event(&turn, &text_event(4, "turn_1:4", "late")),
+            "最终响应之后到达的事件必须被忽略"
+        );
+        assert_eq!(state.streaming_draft(), None);
+    }
+
+    #[test]
+    fn out_of_order_and_duplicate_text_events_are_ordered_by_seq_and_id() {
+        let (mut state, turn) = generating_state();
+        assert!(state.apply_stream_event(&turn, &text_event(2, "turn_1:2", "world")));
+        assert_eq!(state.streaming_draft(), Some("world"));
+        assert!(state.apply_stream_event(&turn, &text_event(3, "turn_1:3", "!")));
+        assert_eq!(state.streaming_draft(), Some("world!"));
+        assert!(state.apply_stream_event(&turn, &text_event(1, "turn_1:1", "hello ")));
+        assert_eq!(
+            state.streaming_draft(),
+            Some("hello world!"),
+            "乱序到达按 seq 排序"
+        );
+
+        assert!(!state.apply_stream_event(&turn, &text_event(2, "turn_1:dup-seq", "world")));
+        assert_eq!(state.streaming_draft(), Some("hello world!"));
+        assert!(
+            !state.apply_stream_event(&turn, &text_event(9, "turn_1:1", "again")),
+            "重复 id 即使换 seq 也必须忽略"
+        );
+        assert!(!state.apply_stream_event(&turn, &text_event(4, "turn_1:4", "")));
+        assert!(!state.apply_stream_event(
+            &turn,
+            &raw_event(r#"{"id":"turn_1:5","seq":5,"type":"usage","data":{"input_tokens":1}}"#),
+        ));
+        assert_eq!(state.streaming_draft(), Some("hello world!"));
+        assert!(state.is_generating(), "非 text 事件不得结束加载状态");
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.messages().len(), 3, "流式增量本身不写入持久化转录");
+    }
+
+    #[test]
+    fn invalid_json_and_malformed_deltas_are_ignored_without_affecting_the_turn() {
+        let (mut state, turn) = generating_state();
+        assert!(!state.apply_stream_event(&turn, &raw_event("{not json")));
+        assert!(!state.apply_stream_event(&turn, &raw_event("[]")));
+        assert!(!state.apply_stream_event(
+            &turn,
+            &raw_event(r#"{"type":"text","seq":1,"data":{"content":7}}"#),
+        ));
+        assert!(!state.apply_stream_event(&turn, &raw_event("")));
+        assert_eq!(state.streaming_draft(), Some(""));
+        assert!(state.is_generating());
+
+        assert!(state.apply_stream_event(&turn, &text_event(1, "turn_1:1", "ok")));
+        assert_eq!(state.streaming_draft(), Some("ok"));
+        let complete = turn_result(
+            "completed",
+            vec![message(
+                "msg_reply",
+                "sess_1",
+                4,
+                "assistant",
+                "ok",
+                1_700_000_200_000,
+            )],
+            None,
+        );
+        assert!(state.apply_turn(&turn, Ok(complete)));
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.messages().last().expect("reply").content, "ok");
+    }
+
+    #[test]
+    fn invalid_json_stream_events_are_ignored_and_the_turn_still_completes() {
+        let fake = FakeClient::new(|state| {
+            state.subscribe_result = Ok(vec![
+                Ok(raw_event("{not json")),
+                Ok(text_event(1, "turn_1:1", "Hel")),
+                Ok(text_event(2, "turn_1:2", "lo")),
+                Ok(raw_event(
+                    r#"{"id":"turn_1:3","seq":3,"type":"usage","data":{"input_tokens":1}}"#,
+                )),
+            ]);
+            state.turn_result = Ok(turn_result(
+                "completed",
+                vec![message(
+                    "msg_reply",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "Hello",
+                    1_700_000_200_000,
+                )],
+                None,
+            ));
+        });
+        let (mut state, turn) = generating_state();
+        let mut drafts = Vec::new();
+        let outcome = block_on(run_turn_streaming(&fake, "sess_1", |event| {
+            state.apply_stream_event(&turn, event);
+            drafts.push(state.streaming_draft().unwrap_or_default().to_owned());
+        }));
+        assert_eq!(drafts, vec!["", "Hel", "Hello", "Hello"]);
+        let outcome = outcome.expect("turn must still complete");
+        assert_eq!(outcome.status, "completed");
+        assert!(state.apply_turn(&turn, Ok(outcome)));
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.messages().last().expect("reply").content, "Hello");
+        fake.read(|state| {
+            assert_eq!(state.subscribe_calls, vec!["sess_1".to_owned()]);
+            assert_eq!(state.turn_calls, vec!["sess_1".to_owned()]);
+        });
+    }
+
+    #[test]
+    fn subscription_failure_falls_back_to_the_blocking_turn() {
+        let fake = FakeClient::new(|state| {
+            state.subscribe_result = Err(ClientError::Unsupported("sse unavailable".to_owned()));
+            state.turn_result = Ok(turn_result(
+                "completed",
+                vec![message(
+                    "msg_reply",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "Blocked reply",
+                    1_700_000_200_000,
+                )],
+                None,
+            ));
+        });
+        let (mut state, turn) = generating_state();
+        let mut seen = 0usize;
+        let outcome = block_on(run_turn_streaming(&fake, "sess_1", |_| seen += 1));
+        assert_eq!(seen, 0, "a failed subscription yields no events");
+        let outcome = outcome.expect("the blocking turn must still complete");
+        assert_eq!(outcome.messages[0].content, "Blocked reply");
+        assert_eq!(state.streaming_draft(), Some(""));
+        assert!(state.apply_turn(&turn, Ok(outcome)));
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(
+            state.messages().last().expect("reply").content,
+            "Blocked reply"
+        );
+        fake.read(|state| {
+            assert_eq!(state.subscribe_calls, vec!["sess_1".to_owned()]);
+            assert_eq!(state.turn_calls, vec!["sess_1".to_owned()]);
+        });
+    }
+
+    #[test]
+    fn stream_read_error_keeps_streamed_text_then_clears_it_on_the_final_response() {
+        let fake = FakeClient::new(|state| {
+            state.subscribe_result = Ok(vec![
+                Ok(text_event(1, "turn_1:1", "part")),
+                Err(ClientError::InvalidResponse("stream reset".to_owned())),
+                Ok(text_event(2, "turn_1:2", "never delivered")),
+            ]);
+            state.turn_result = Ok(turn_result(
+                "completed",
+                vec![message(
+                    "msg_reply",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "part and more",
+                    1_700_000_200_000,
+                )],
+                None,
+            ));
+        });
+        let (mut state, turn) = generating_state();
+        let mut drafts = Vec::new();
+        let outcome = block_on(run_turn_streaming(&fake, "sess_1", |event| {
+            state.apply_stream_event(&turn, event);
+            drafts.push(state.streaming_draft().unwrap_or_default().to_owned());
+        }));
+        assert_eq!(
+            drafts,
+            vec!["part"],
+            "a read error must stop consuming further events"
+        );
+        let outcome = outcome.expect("a stream read error must not fail run_turn");
+        assert_eq!(outcome.status, "completed");
+        assert!(state.apply_turn(&turn, Ok(outcome)));
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(
+            state.messages().last().expect("reply").content,
+            "part and more"
+        );
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.content.contains("part"))
+                .count(),
+            1,
+            "partial streamed text is replaced by the persisted reply, never duplicated"
+        );
+        assert_eq!(state.reply_error(), None);
+    }
+
+    #[test]
+    fn stale_session_and_turn_events_never_reach_the_current_draft() {
+        let (mut state, old_turn) = generating_state();
+        assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "old ")));
+        assert_eq!(state.streaming_draft(), Some("old "));
+
+        assert!(state.select("sess_2"));
+        assert_eq!(state.streaming_draft(), None, "切换会话必须清空流式草稿");
+        assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert_eq!(state.streaming_draft(), None);
+
+        let load = state.begin_message_load().expect("加载 sess_2");
+        assert!(state.apply_message_load(
+            &load,
+            Ok(vec![message(
+                "n1",
+                "sess_2",
+                1,
+                "user",
+                "hello",
+                1_700_000_300_000,
+            )]),
+        ));
+        state.set_draft("next");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "n2",
+                "sess_2",
+                2,
+                "user",
+                "next",
+                1_700_000_400_000,
+            )),
+        ));
+        let current = state.begin_turn().expect("sess_2 回合");
+        assert!(state.apply_stream_event(&current, &text_event(1, "new:1", "new ")));
+        assert_eq!(state.streaming_draft(), Some("new "));
+        assert!(
+            !state.apply_stream_event(&old_turn, &text_event(3, "old:3", "leak")),
+            "旧会话事件不得写入新选中会话"
+        );
+        assert_eq!(state.streaming_draft(), Some("new "));
+
+        assert!(state.apply_turn(&current, Err(ReplyFailure::Failed)));
+        let retry = state.begin_reply_retry().expect("重试回复令牌");
+        assert_eq!(state.streaming_draft(), Some(""), "重试从空草稿开始");
+        assert!(
+            !state.apply_stream_event(&current, &text_event(2, "new:2", "late ")),
+            "上一尝试的迟到事件不得写入重试草稿"
+        );
+        assert!(state.apply_stream_event(&retry, &text_event(1, "retry:1", "fresh")));
+        assert_eq!(state.streaming_draft(), Some("fresh"));
+    }
+
+    #[test]
+    fn failed_cancelled_and_503_turns_discard_the_streaming_draft_and_offer_retry() {
+        let outcomes = vec![
+            (
+                Ok(turn_result("failed", Vec::new(), None)),
+                Some(ReplyFailure::Failed),
+            ),
+            (
+                Ok(turn_result("failed", Vec::new(), Some("provider down"))),
+                Some(ReplyFailure::Failed),
+            ),
+            (
+                Ok(turn_result(
+                    "completed",
+                    Vec::new(),
+                    Some("partial failure"),
+                )),
+                Some(ReplyFailure::Failed),
+            ),
+            (
+                Ok(turn_result("cancelled", Vec::new(), None)),
+                Some(ReplyFailure::Cancelled),
+            ),
+            (
+                Err(ReplyFailure::from_client_error(&http_status(503))),
+                Some(ReplyFailure::Failed),
+            ),
+        ];
+        for (outcome, expected_error) in outcomes {
+            let (mut state, turn) = generating_state();
+            assert!(state.apply_stream_event(&turn, &text_event(1, "half:1", "half ")));
+            assert!(state.apply_stream_event(&turn, &text_event(2, "half:2", "answer")));
+            assert_eq!(state.streaming_draft(), Some("half answer"));
+
+            assert!(state.apply_turn(&turn, outcome));
+            assert_eq!(
+                state.streaming_draft(),
+                None,
+                "失败/取消/503 都丢弃半截草稿，不把未持久化文本留在转录里"
+            );
+            assert_eq!(state.reply_error(), expected_error);
+            assert!(!state.is_generating());
+            assert_eq!(
+                state.messages().len(),
+                3,
+                "仅保留原有转录与已发送的 user 消息"
+            );
+            assert_eq!(state.messages()[2].id, "msg_new");
+
+            let retry = state.begin_reply_retry().expect("失败后仍可重试回复");
+            assert_eq!(
+                state.streaming_draft(),
+                Some(""),
+                "重试不携带上一尝试的草稿"
+            );
+            assert!(!state.apply_stream_event(&turn, &text_event(3, "half:3", "stale")));
+            assert_eq!(state.streaming_draft(), Some(""));
+            assert_eq!(retry.session_id(), "sess_1");
+        }
+    }
+
+    #[test]
+    fn new_session_hydration_and_reload_clear_the_streaming_draft() {
+        // 新建会话：apply_create 选中新会话并清空草稿，旧回合事件被拒绝。
+        let (mut state, old_turn) = generating_state();
+        assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "partial")));
+        assert_eq!(state.streaming_draft(), Some("partial"));
+        assert!(state.begin_create());
+        state.apply_create(CreateOutcome::Created {
+            summary: session("sess_new", "New chat", 1_700_000_600_000),
+            refreshed: Err(ChatFailure::Other),
+        });
+        assert_eq!(state.streaming_draft(), None);
+        assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert_eq!(state.streaming_draft(), None);
+
+        // 重新 hydration：推进代数并清空草稿。
+        let (mut state, old_turn) = generating_state();
+        assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "partial")));
+        state.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: vec![session("sess_1", "First chat", 1_700_000_000_000)],
+        });
+        assert_eq!(state.streaming_draft(), None);
+        assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert_eq!(state.streaming_draft(), None);
+
+        // 同一会话重新加载转录：推进代数并清空草稿。
+        let (mut state, old_turn) = generating_state();
+        assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "partial")));
+        let reload = state.begin_message_load().expect("重新加载");
+        assert_eq!(state.streaming_draft(), None);
+        assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert_eq!(state.streaming_draft(), None);
+        assert!(state.apply_message_load(&reload, Ok(Vec::new())));
+        assert_eq!(state.streaming_draft(), None);
     }
 }

@@ -1111,6 +1111,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chiron-client",
+ "futures-util",
  "gpui-kit",
  "serde",
  "serde_json",

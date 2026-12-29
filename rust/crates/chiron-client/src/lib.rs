@@ -25,8 +25,11 @@
 //!
 //! `POST /v1/sessions/{id}/turns` starts one agent turn for the stored transcript and
 //! returns a [`TurnResult`] containing the assistant/tool messages the turn produced. It is
-//! a blocking request (no SSE streaming yet), so a long turn holds the response until it
-//! reaches a terminal state.
+//! a blocking request until the turn reaches a terminal state; [`ChironClient::subscribe_events_for_session`]
+//! opens a session-scoped `GET /v1/events?session_id=...` SSE stream whose `data` frames are
+//! complete `RunEvent` JSON objects, so a UI can render `type = "text"` deltas while
+//! `run_turn` is still in flight and reconcile with the persisted messages when it returns.
+//! [`ChironClient::subscribe_events`] keeps the original unscoped `/v1/events` behavior.
 //!
 //! Security properties of the transport:
 //!
@@ -73,6 +76,7 @@ pub use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, S
 
 pub use crate::client::{
     ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult,
+    subscribe_events_for_session,
 };
 pub use crate::config::{
     ClientConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_REQUEST_TIMEOUT,

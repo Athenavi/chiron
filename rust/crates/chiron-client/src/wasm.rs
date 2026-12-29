@@ -336,8 +336,20 @@ impl ChironClient for HttpChironClient {
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
-        let connection = open_event_stream(self, None).await?;
-        Ok(event_stream(self.clone(), connection))
+        let connection = open_event_stream(self, None, None).await?;
+        Ok(event_stream(self.clone(), connection, None))
+    }
+
+    async fn subscribe_events_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<EventStream, ClientError> {
+        let connection = open_event_stream(self, Some(session_id), None).await?;
+        Ok(event_stream(
+            self.clone(),
+            connection,
+            Some(session_id.to_owned()),
+        ))
     }
 
     fn is_authenticated(&self) -> bool {
@@ -756,12 +768,14 @@ impl BrowserEventConnection {
     }
 }
 
-/// Open `GET /v1/events`, validating the status and content type before returning.
+/// Open `GET /v1/events` (or `/v1/events?session_id=...`), validating the status and content
+/// type before returning.
 ///
 /// A held token is sent as `Authorization: Bearer`; `Last-Event-ID` is added on reconnects.
 /// A 401 clears the token used for this attempt and maps to [`ClientError::Unauthenticated`].
 async fn open_event_stream(
     client: &HttpChironClient,
+    session_id: Option<&str>,
     last_event_id: Option<&str>,
 ) -> Result<BrowserEventConnection, ClientError> {
     let window = browser_window()?;
@@ -780,7 +794,10 @@ async fn open_event_stream(
 
     // Bound the handshake (fetch + response headers); the stream itself may stay open.
     let timeout = config.request_timeout();
-    let url = protocol::events_endpoint(config);
+    let url = match session_id {
+        Some(session_id) => protocol::events_for_session_endpoint(config, session_id),
+        None => protocol::events_endpoint(config),
+    };
     let (response, mut pending) = start_fetch(
         &window,
         "GET",
@@ -849,6 +866,7 @@ async fn wait_before_reconnect(delay: Duration) -> Result<(), ClientError> {
 struct SseState {
     client: HttpChironClient,
     connection: Option<BrowserEventConnection>,
+    session_id: Option<String>,
     last_event_id: Option<String>,
     reconnect_delay: Duration,
     finished: bool,
@@ -859,11 +877,16 @@ struct SseState {
 /// Clean EOF waits `sse_reconnect_delay` and reconnects with `Last-Event-ID`. Read errors
 /// and failed reconnect attempts are yielded once as `Err` and finish the stream.
 /// Dropping the stream aborts the active fetch.
-fn event_stream(client: HttpChironClient, connection: BrowserEventConnection) -> EventStream {
+fn event_stream(
+    client: HttpChironClient,
+    connection: BrowserEventConnection,
+    session_id: Option<String>,
+) -> EventStream {
     let state = SseState {
         reconnect_delay: client.config_ref().sse_reconnect_delay(),
         client,
         connection: Some(connection),
+        session_id,
         last_event_id: None,
         finished: false,
     };
@@ -902,7 +925,13 @@ async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError
                     state.finished = true;
                     return Some(Err(error));
                 }
-                match open_event_stream(&state.client, state.last_event_id.as_deref()).await {
+                match open_event_stream(
+                    &state.client,
+                    state.session_id.as_deref(),
+                    state.last_event_id.as_deref(),
+                )
+                .await
+                {
                     Ok(connection) => state.connection = Some(connection),
                     Err(error) => {
                         state.finished = true;
@@ -915,7 +944,13 @@ async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError
                 state.finished = true;
                 return Some(Err(error));
             }
-            None => match open_event_stream(&state.client, state.last_event_id.as_deref()).await {
+            None => match open_event_stream(
+                &state.client,
+                state.session_id.as_deref(),
+                state.last_event_id.as_deref(),
+            )
+            .await
+            {
                 Ok(connection) => state.connection = Some(connection),
                 Err(error) => {
                     state.finished = true;

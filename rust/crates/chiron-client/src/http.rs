@@ -345,8 +345,24 @@ impl ChironClient for HttpChironClient {
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
-        let connection = crate::native_sse::open_event_stream(self, None).await?;
-        Ok(crate::native_sse::event_stream(self.clone(), connection))
+        let connection = crate::native_sse::open_event_stream(self, None, None).await?;
+        Ok(crate::native_sse::event_stream(
+            self.clone(),
+            connection,
+            None,
+        ))
+    }
+
+    async fn subscribe_events_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<EventStream, ClientError> {
+        let connection = crate::native_sse::open_event_stream(self, Some(session_id), None).await?;
+        Ok(crate::native_sse::event_stream(
+            self.clone(),
+            connection,
+            Some(session_id.to_owned()),
+        ))
     }
 
     fn is_authenticated(&self) -> bool {

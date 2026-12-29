@@ -11,6 +11,8 @@
 //! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个文本 Agent 回合；请求体
 //!   只接受 `{}`，需要 `chat:write`；成功 200（Provider 失败也是 200 + `failed` 回合），
 //!   没有 `user` 消息 400，未知或他人会话 404，未注入 Agent/Provider 503，存储故障 500；
+//!   回合运行期间，运行事件逐条落库后立即以会话级作用域发布（SSE 可实时消费），HTTP 响应
+//!   仍是阻塞式、在回合结束后返回；
 //! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；只转发当前
 //!   认证用户可见作用域的事件（同租户共享 / 本人 / 本人会话），可用可选 `?session_id=`
 //!   把会话级事件收窄到单个会话。
@@ -813,6 +815,11 @@ async fn require_empty_object_body(
 /// 以 200 返回终态回合：`failed` 带脱敏/截断的 `error`，超时取消为 `cancelled`；只有存储
 /// 故障或内部任务异常才返回 500。`data.messages` 只包含本回合新生成的 assistant / tool
 /// 消息（按落库顺序）。
+///
+/// 回合运行期间，`AgentRuntime` 产生的运行事件由网关并发消费：每条先按既有脱敏规则落库
+/// （`run_events`），成功后再以会话级作用域发布到 [`crate::EventBus`]，订阅
+/// `GET /v1/events?session_id=...` 的 SSE 流可实时收到；事件落库失败时停止发布并取消
+/// runtime，回合以 `failed` 收尾并返回 500。HTTP 响应仍是阻塞式 JSON，不等待 SSE 消费。
 ///
 /// 状态码：
 /// - 200：`{"success":true,"data":{"turn_id","status","messages","input_tokens","output_tokens","error"}}`；
