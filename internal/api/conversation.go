@@ -15,6 +15,7 @@ import (
 	"github.com/Athenavi/chiron/internal/engine"
 	"github.com/Athenavi/chiron/internal/id"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // ConversationHandler handles CRUD for chat conversations (sessions).
@@ -23,10 +24,31 @@ type ConversationHandler struct {
 	sessionMgr    *session.Manager
 	// pythonClient 用于在删除会话时通知引擎停止在跑的回合（可能跨副本）。
 	pythonClient *engine.PythonClient
+	// settingsStore 读取全局协作开关；nil 表示协作关闭（只允许 owner 本人访问）。
+	settingsStore *settings.Store
 }
 
-func NewConversationHandler(a *auth.Authenticator, sm *session.Manager, pythonClient *engine.PythonClient) *ConversationHandler {
-	return &ConversationHandler{authenticator: a, sessionMgr: sm, pythonClient: pythonClient}
+func NewConversationHandler(a *auth.Authenticator, sm *session.Manager, pythonClient *engine.PythonClient, stores ...*settings.Store) *ConversationHandler {
+	h := &ConversationHandler{authenticator: a, sessionMgr: sm, pythonClient: pythonClient}
+	if len(stores) > 0 {
+		h.settingsStore = stores[0]
+	}
+	return h
+}
+
+// authorizeViewer 允许 owner、editor、viewer 读取会话。
+func (h *ConversationHandler) authorizeViewer(w http.ResponseWriter, r *http.Request, sessionID string) (collabSession, *auth.Claims, bool) {
+	return authorizeCollab(w, r, h.sessionMgr, h.settingsStore, sessionID, func(c collabCapabilities) bool { return c.Read })
+}
+
+// authorizeEditor 允许 owner、editor 修改会话内容或项目工作区。
+func (h *ConversationHandler) authorizeEditor(w http.ResponseWriter, r *http.Request, sessionID string) (collabSession, *auth.Claims, bool) {
+	return authorizeCollab(w, r, h.sessionMgr, h.settingsStore, sessionID, func(c collabCapabilities) bool { return c.Submit })
+}
+
+// authorizeManager 只允许会话 owner 管理破坏性/协作设置操作。
+func (h *ConversationHandler) authorizeManager(w http.ResponseWriter, r *http.Request, sessionID string) (collabSession, *auth.Claims, bool) {
+	return authorizeCollab(w, r, h.sessionMgr, h.settingsStore, sessionID, func(c collabCapabilities) bool { return c.Manage })
 }
 
 // 会话列表的分页边界。两个参数都来自 query string，必须在这里收敛：
@@ -115,8 +137,10 @@ type Message struct {
 	// Origin 是所属**回合**的发起方（turns.origin）：空 = 用户手动；
 	// "superagent_takeover" = 接管巡检。一个回合只有一条注入消息，但该回合的助手回复
 	// 也属于这次接管 —— 标在回合上才能让整轮都被认出来。
-	Origin    string    `json:"origin,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Origin string `json:"origin,omitempty"`
+	// AuthorUserID 是实际发送者；旧消息为空，前端不要把它缺省回填成 owner。
+	AuthorUserID string    `json:"author_user_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // ToolCall is a persisted tool invocation (input/output) for history rendering.
@@ -143,7 +167,9 @@ func (h *ConversationHandler) List(w http.ResponseWriter, r *http.Request) {
 	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
 	page, perPage = clampConversationPaging(page, perPage)
 
-	sessions, err := h.sessionMgr.ListSessions(r.Context(), claims.UserID, page, perPage)
+	// 先查全局协作开关：关闭时不把共享会话混进个人列表；打开时再按成员关系联查。
+	includeShared := h.settingsStore != nil && h.settingsStore.CollabEnabled(r.Context())
+	sessions, err := h.sessionMgr.ListSessions(r.Context(), claims.UserID, page, perPage, includeShared)
 	if err != nil {
 		// Fallback: return empty list
 		OK(w, []Conversation{})
@@ -212,16 +238,8 @@ func (h *ConversationHandler) ForkPoints(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	claims := auth.GetClaims(r.Context())
-
-	sess, err := h.sessionMgr.GetSession(r.Context(), id)
-	if err != nil {
-		NotFound(w, "conversation not found")
-		return
-	}
-	// 与 Get 一致：不属于当前用户的会话一律 403（不泄露存在性细节）
-	if sess.UserID != claims.UserID {
-		Forbidden(w, "access denied")
+	_, _, ok := h.authorizeViewer(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -254,16 +272,14 @@ func (h *ConversationHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims := auth.GetClaims(r.Context())
+	_, _, ok := h.authorizeViewer(w, r, id)
+	if !ok {
+		return
+	}
 
 	sess, err := h.sessionMgr.GetSession(r.Context(), id)
 	if err != nil {
 		NotFound(w, "conversation not found")
-		return
-	}
-
-	if sess.UserID != claims.UserID {
-		Forbidden(w, "access denied")
 		return
 	}
 
@@ -348,14 +364,15 @@ func (h *ConversationHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, m := range page.Messages {
 		conv.Messages = append(conv.Messages, Message{
-			ID:        m.ID,
-			Role:      m.Role,
-			Content:   m.Content,
-			ToolCalls: m.ToolCalls, // S 修复：assistant 消息的 tool_calls 随详情返回
-			TurnID:    m.TurnID,
-			Source:    m.Source,
-			Origin:    m.Origin,
-			CreatedAt: m.CreatedAt,
+			ID:           m.ID,
+			Role:         m.Role,
+			Content:      m.Content,
+			ToolCalls:    m.ToolCalls, // S 修复：assistant 消息的 tool_calls 随详情返回
+			TurnID:       m.TurnID,
+			Source:       m.Source,
+			Origin:       m.Origin,
+			AuthorUserID: m.AuthorUserID,
+			CreatedAt:    m.CreatedAt,
 		})
 	}
 	// S 修复：工具调用过程落库 — 随会话详情返回，前端刷新后还原工具卡片
@@ -475,18 +492,11 @@ func (h *ConversationHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims := auth.GetClaims(r.Context())
-
-	sess, err := h.sessionMgr.GetSession(r.Context(), id)
-	if err != nil {
-		NotFound(w, "conversation not found")
+	collab, _, ok := h.authorizeManager(w, r, id)
+	if !ok {
 		return
 	}
-
-	if sess.UserID != claims.UserID {
-		Forbidden(w, "access denied")
-		return
-	}
+	ownerID := collab.OwnerID
 	// 准则 3：从外部会话列表删除会话时，画布里的引用必须一起消失。
 	// 先记下它出现在哪些画布 —— 删完之后 session_map_nodes 会被 CASCADE 清掉，查不到了。
 	mapWorkspaceIDs := sessionMapWorkspaceIDsForSession(r.Context(), id)
@@ -496,7 +506,7 @@ func (h *ConversationHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// 三步各自独立兜底：任何一步失败都不该让"删除"这个用户动作失败。
 	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer stopCancel()
-	if status, err := cancelSessionRun(stopCtx, h.sessionMgr, id, claims.UserID); err != nil {
+	if status, err := cancelSessionRunFor(stopCtx, h.sessionMgr, id, ownerID, true); err != nil {
 		slog.Warn("delete session: cancel run failed", "session_id", id, "error", err)
 	} else {
 		slog.Info("delete session: run cancelled", "session_id", id, "status", status)
@@ -505,7 +515,7 @@ func (h *ConversationHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := BroadcastSubagentSessionCancel(stopCtx, id, "session"); err != nil {
 		slog.Warn("delete session: subagent cancel broadcast failed", "session_id", id, "error", err)
 	}
-	if err := h.interruptEngineSession(stopCtx, id, claims.UserID, "session deleted"); err != nil {
+	if err := h.interruptEngineSession(stopCtx, id, ownerID, "session deleted"); err != nil {
 		slog.Warn("delete session: engine interrupt failed", "session_id", id, "error", err)
 	}
 
@@ -542,6 +552,7 @@ func (h *ConversationHandler) interruptEngineSession(ctx context.Context, sessio
 }
 
 // Update updates a session's title / pinned flag / tag (session menu: 重命名/置顶/标签).
+// 协作语义：editor 可改会话展示元数据；删除与成员/协作设置仍只允许 owner。
 func (h *ConversationHandler) Update(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -588,16 +599,7 @@ func (h *ConversationHandler) Update(w http.ResponseWriter, r *http.Request) {
 		body.Alias = &trimmed
 	}
 
-	claims := auth.GetClaims(r.Context())
-
-	sess, err := h.sessionMgr.GetSession(r.Context(), id)
-	if err != nil {
-		NotFound(w, "conversation not found")
-		return
-	}
-
-	if sess.UserID != claims.UserID {
-		Forbidden(w, "access denied")
+	if _, _, ok := h.authorizeEditor(w, r, id); !ok {
 		return
 	}
 

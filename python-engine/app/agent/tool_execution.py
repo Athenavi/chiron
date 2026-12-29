@@ -226,6 +226,7 @@ async def guarded_execute_tool(
     if verdict.action == "confirm":
         from app.agent.guardian import may_release as guardian_may_release
         from app.agent.guardian import summarize_reason
+        from app.agent.tool_policy import ALWAYS_CONFIRM_TOOLS, COMMAND_TOOLS
 
         # **`ask` 模式必须跳过 guardian**。
         #
@@ -238,14 +239,12 @@ async def guarded_execute_tool(
         # 同理也没必要为它花一次评审的 token：结论注定是"保持 confirm"。
         assessment = (
             None
-            if runtime._current_mode == SESSION_MODE_ASK
+            if runtime._current_mode == SESSION_MODE_ASK or tool_name in ALWAYS_CONFIRM_TOOLS
             else await runtime._guardian_review(tool_call, task, verdict, targs)
         )
         # 命令类工具由 `tool_policy` 静态解析分级：只有单条安全命令能降为 write，
         # 且 Guardian 还要求 allow + low；复合命令、重定向与解释器源码保持 delete，
         # 必须人工审批。普通 edit/write 的名字声明级别仍走原有 write 放行路径。
-        from app.agent.tool_policy import COMMAND_TOOLS
-
         level_is_declared = tool_name not in COMMAND_TOOLS
         if (
             assessment is not None

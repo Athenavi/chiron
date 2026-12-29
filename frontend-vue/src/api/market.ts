@@ -13,15 +13,15 @@
  */
 import { api } from './index'
 import { t } from '../i18n'
-import { errorStatus } from '../utils/apiError'
+import { errorStatus, serverErrorMessage } from '../utils/apiError'
 
 // ── 类型 ──
 
 /** 条目类型。值与后端 `market.Kind` 一一对应（单数形式）。 */
-export type MarketKind = 'agent' | 'skill' | 'knowledge' | 'mcp'
+export type MarketKind = 'agent' | 'skill' | 'knowledge' | 'mcp' | 'plugin'
 
 /** 合法类型的**顺序即界面 Tab 顺序**（与后端 `market.Kinds` 保持一致）。 */
-export const MARKET_KINDS: readonly MarketKind[] = ['agent', 'skill', 'knowledge', 'mcp']
+export const MARKET_KINDS: readonly MarketKind[] = ['agent', 'skill', 'knowledge', 'mcp', 'plugin']
 
 /** 内置源的固定 id：永远存在、不需要联网、排第一个。 */
 export const BUILTIN_SOURCE_ID = 'builtin'
@@ -345,6 +345,101 @@ export function marketWarningKey(w: MarketWarning): string {
   return `${w.source}|${w.reason}`
 }
 
+// ── 插件包（kind === 'plugin'）──
+
+/** 插件包声明的 userConfig 字段类型；未知类型仍渲染成普通输入框，由后端拒绝。 */
+export type MarketPluginConfigType = 'string' | 'secret' | 'boolean' | 'number'
+
+/** 插件包的配置字段（只声明 key/说明/默认值，**绝不含凭据值**）。 */
+export interface MarketPluginConfigField {
+  key: string
+  label?: string
+  description?: string
+  type: MarketPluginConfigType
+  required: boolean
+  default?: string
+}
+
+/** 内置/外部插件条的 payload 形状；与 Go `internal/api/market_plugin.go` 的 pluginBundle 对应。 */
+export interface MarketPluginPayload {
+  license_status?: string
+  blocked_reason?: string
+  userConfig?: unknown
+  skills?: unknown[]
+  mcp?: unknown[]
+  commands?: unknown[]
+  ui?: unknown
+}
+
+export interface PluginBlockedInfo {
+  blocked: boolean
+  reason: string
+}
+
+const PLUGIN_CONFIG_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+const PLUGIN_CONFIG_TYPES = new Set<string>(['string', 'secret', 'boolean', 'number'])
+
+/**
+ * 许可证策略是否拦下该插件包（fail-closed）。
+ *
+ * 与后端 parsePluginBundle 同口径：只有 `license_status === 'ok'` 才允许安装；
+ * 缺字段、未知状态都按 blocked 处理，不能靠省略字段绕过。非 plugin 条目恒为未拦截。
+ */
+export function pluginBlockedInfo(
+  item: Pick<MarketItem, 'kind' | 'payload'>,
+): PluginBlockedInfo {
+  if (item.kind !== 'plugin') return { blocked: false, reason: '' }
+  const payload = (item.payload ?? {}) as MarketPluginPayload
+  const status = typeof payload.license_status === 'string'
+    ? payload.license_status.trim().toLowerCase()
+    : ''
+  if (status === 'ok') return { blocked: false, reason: '' }
+  const reason = typeof payload.blocked_reason === 'string'
+    ? payload.blocked_reason.trim()
+    : ''
+  return { blocked: true, reason }
+}
+
+/**
+ * 抽取插件包声明的 userConfig 表单字段。
+ *
+ * 只接受合法 key（与后端 `^[A-Za-z_][A-Za-z0-9_]*$` 一致）并去重，字段顺序保持声明顺序；
+ * 坏字段跳过而不是整个插件不可展示 —— 后端安装时仍会重新校验。值由用户在详情表单里填、
+ * 只存组件内存，随安装请求提交一次。
+ */
+export function pluginConfigFields(
+  item: Pick<MarketItem, 'kind' | 'payload'>,
+): MarketPluginConfigField[] {
+  if (item.kind !== 'plugin') return []
+  const payload = (item.payload ?? {}) as MarketPluginPayload
+  if (!Array.isArray(payload.userConfig)) return []
+  const out: MarketPluginConfigField[] = []
+  const seen = new Set<string>()
+  for (const raw of payload.userConfig) {
+    if (!raw || typeof raw !== 'object') continue
+    const rec = raw as Record<string, unknown>
+    const key = typeof rec.key === 'string' ? rec.key.trim() : ''
+    if (!PLUGIN_CONFIG_KEY_RE.test(key) || seen.has(key)) continue
+    seen.add(key)
+    const rawType = typeof rec.type === 'string' ? rec.type.trim().toLowerCase() : ''
+    const type: MarketPluginConfigType = PLUGIN_CONFIG_TYPES.has(rawType)
+      ? (rawType as MarketPluginConfigType)
+      : 'string'
+    const field: MarketPluginConfigField = {
+      key,
+      type,
+      required: rec.required === true,
+    }
+    if (typeof rec.label === 'string' && rec.label.trim()) field.label = rec.label.trim()
+    if (typeof rec.description === 'string' && rec.description.trim()) {
+      field.description = rec.description.trim()
+    }
+    if (typeof rec.default === 'string' && rec.default !== '') field.default = rec.default
+    out.push(field)
+  }
+  return out
+}
+
 export type MarketErrorOp =
   | 'catalog'
   | 'install'
@@ -379,6 +474,16 @@ export function describeMarketError(error: unknown, op: MarketErrorOp = 'catalog
     return t('market.error.conflict')
   }
   if (status === 422 && (op === 'install' || op === 'enable')) {
+    // 许可证策略拦截插件包：后端 err.Error() 带稳定前缀 "plugin blocked: <原因>"，
+    // 原因必须原样展示（用户才知道是许可证冲突、找发布方还是换包），不能折叠成完整性失败。
+    const server = serverErrorMessage(error, '')
+    const prefix = 'plugin blocked:'
+    if (server.startsWith(prefix)) {
+      const reason = server.slice(prefix.length).trim()
+      return reason
+        ? t('market.error.plugin_blocked', { reason })
+        : t('market.error.plugin_blocked_generic')
+    }
     // 完整性/信任链不通过：内容不可信，需要联系发布方或换源，重试没有意义。
     return t('market.error.integrity_failed')
   }

@@ -1177,6 +1177,13 @@ export interface SSEConnectionOptions {
   /** 收到带 id 的事件时回调最新 last event id（供调用方持久化以跨轮续传） */
   onLastEventId?: (id: string) => void
   /**
+   * 非 message 的命名事件回调（data 原样字符串，已排除 `heartbeat`）。
+   *
+   * 此前命名事件除心跳外全部静默丢弃，于是服务端排空发出的 `event: server_shutdown`
+   * 到不了调用方，重启与普通断网无法区分；不传则维持旧行为。
+   */
+  onNamedEvent?: (event: string, data: string) => void
+    /**
    * 静默看门狗（H69）：超过这么久**一个字节都没收到**（含 `:` 心跳注释）就判定链路已死并重连。
    *
    * 为什么必须有：半开连接（NAT 超时、代理掐长连接、笔记本合盖唤醒）**不会抛错、也不会 EOF** ——
@@ -1377,7 +1384,16 @@ export function openEventStream(
     // 空 data 不派发（规范如此）；**命名事件也不进 onMessage** —— 本地 core 兜底通道发的是
     // `event: heartbeat`（desktop-local/app/api/events.py），旧 EventSource 的 onmessage 同样
     // 收不到它。这里保持一致，否则心跳会变成对话里的幽灵消息。
-    if (!parsed.data || (parsed.event && parsed.event !== 'message')) return
+      if (!parsed.data) return
+      if (parsed.event && parsed.event !== 'message') {
+          // 服务端排空（`event: server_shutdown`，internal/api/events.go）是主动结束而非故障：
+          // 清掉连续失败计数，让随后的 EOF 重连走首连退避；并交给需要感知重启的调用方。
+          if (parsed.event === 'server_shutdown') {
+              failedReconnects = 0
+              opts.onNamedEvent?.(parsed.event, parsed.data)
+          }
+          return
+      }
     try {
       onMessage(JSON.parse(parsed.data), { id: parsed.id })
     } catch {

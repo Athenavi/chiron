@@ -74,6 +74,8 @@ _queue_worker = None  # asyncio.Task（后台协程句柄）
 # QueueWorker 实例：关机时必须先调它的 stop() 优雅排空（停 PEL reclaim、等待进行中任务），
 # 再取消上面的 Task。只 cancel Task 会跳过 stop()——start() 内部捕获取消后正常返回。
 _queue_worker_instance = None
+# BG-3：周期后台任务调度常驻协程（cron/错过补偿/并发策略，见 app/tools/scheduled_jobs.py）。
+_scheduler_task = None
 _mcp_client = None  # MCPClient
 # MCPClientPool 实例。必须在这里声明：模块级函数 `touch_user()` 会读它，而赋值发生在
 # lifespan 内部（那里用 global）—— 缺这个声明时，任何**早于** lifespan 完成的调用
@@ -212,7 +214,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _start_file_backend()
 
     # ── 1.7 部署级扩展（批 H）──
-    _start_deployment_extensions()
+    await _start_deployment_extensions()
 
     # ── 2. Redis 连接池 ──
     await _start_redis()
@@ -240,6 +242,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _start_subagent_governance()
     # ── 7. 启动 Queue Worker ──
     await _start_queue_worker()
+    # ── 7.1 启动周期后台任务调度（BG-3）──
+    _start_scheduler()
 
     # ── 6.2 幂等表保留策略（A7/C1）──
     _retention_task = _start_retention_cleaner()
@@ -410,7 +414,7 @@ def _log_resource_layout() -> None:
     """启动 banner：把本次启动**实际解析到**的资产/数据路径按绝对路径打出来。
 
     打包态引擎的 CWD 是只读的 ``resources/python-engine``，而资产在它的父目录
-    （``resources/migrations``、``resources/web``、``resources/uv``）。以前 banner
+    （``resources/migrations``、``resources/app.asar.unpacked/dist``、``resources/uv``）。以前 banner
     里没有任何路径，排查"迁移/前端产物去哪了"只能靠猜；相对路径写进日志又会被
     误读成"相对于当前目录"。这里统一走 ``app/paths.py``（与 Go 侧
     ``config/resources.go`` 同优先级），找不到就明说 ``<not found>`` 而不是沉默。
@@ -547,6 +551,22 @@ async def _start_queue_worker() -> None:
         logger.info("Queue worker skipped (Redis not available)")
 
 
+def _start_scheduler() -> None:
+    """启动周期后台任务调度（BG-3）：cron 定时 + 错过补偿 + 并发策略。
+
+    不依赖 Redis 可用性：无 Redis 时 Scheduler 自动退化为进程内存存储（单实例语义）；
+    多实例时靠 Redis SET NX 租约保证同一 tick 只有一个实例投递。句柄保存在模块全局，
+    由 `_shutdown_lifespan` 取消。
+    """
+    global _scheduler_task
+
+    if _scheduler_task is not None and not _scheduler_task.done():
+        return
+    from app.tools.scheduled_jobs import run_forever
+
+    _scheduler_task = asyncio.create_task(run_forever())
+    logger.info("Background scheduler started (interval=30s)")
+
 
 async def _start_memory_service() -> None:
     """装配记忆服务：L2 档案卡 / 冲突登记 / L3 摘要与巩固投递（从 `lifespan` 抽出）。
@@ -659,6 +679,7 @@ async def _start_gateway() -> Any:
     from app.gateway.budget import TokenBudget
     from app.gateway.cache import SemanticCache
     from app.gateway.provider import LLMProvider
+    from app.gateway.provider_refresh import reconcile_providers
     from app.gateway.ratelimit import TenantRateLimiter
     from app.gateway.router import GatewayRouter
 
@@ -712,6 +733,9 @@ async def _start_gateway() -> Any:
     # 这个顺序是 M52 的关键：打包桌面态里桌面壳**先起引擎、再起网关**，网关把 PG 里的
     # key 回填进 Redis keyset 时，引擎的 lifespan 早就跑完了 —— 注册必须能在运行期发生。
     router: GatewayRouter | None = None
+    # 已注册 provider 的配置签名（kind / base_url / 种子 key）：运行期配置变了就重建实例，
+    # 不能沿用启动时构造的旧客户端（旧 base_url）。见 app/gateway/provider_refresh.py。
+    provider_signatures: dict[str, tuple[str, str, str]] = {}
 
     def _custom_preset(provider_id: str) -> dict[str, Any]:
         """目录外 provider 的合成目录项（管理端给任意名字配了 key）。
@@ -822,24 +846,26 @@ async def _start_gateway() -> Any:
         )
 
     async def _register_missing_providers() -> int:
-        """目录 + keyset 各扫一遍，把"够格但还没注册"的 provider 补进路由表。"""
-        _added = 0
-        for _preset in list(_catalog):
-            _pid = str(_preset.get("id") or "")
-            if not _pid or _pid in providers:
-                continue
-            _provider = await _build_provider(_preset)
-            if _provider is None:
-                continue
-            _register(_pid, _provider, _preset)
-            _added += 1
+        """重拉网关配置 → 补注册 / 重建 provider（管理端改 key / base_url 后立即生效）。"""
+        # 1) 运行期重拉 engine-config：新保存的 {provider}_base_url / {provider}_api_key
+        #    只存在于网关 DB；不重拉则 provider_base_url()/provider_api_key() 仍是启动快照。
+        try:
+            from app.config import refresh_engine_config_from_gateway
 
+            await asyncio.to_thread(refresh_engine_config_from_gateway)
+        except Exception as exc:  # noqa: BLE001 - 刷新失败保留现有配置
+            logger.debug("provider config refresh failed: %s", exc)
+
+        # 2) 目录跟随网关最新下发（原地替换：router 构造时拿的是这个列表）。
+        _catalog[:] = provider_catalog()
+        seen = {str(p.get("id") or "") for p in _catalog if p.get("id")}
+
+        # 3) 目录外的自定义 provider：keyset 里有 key 且配了 base_url 才纳入。
         for _pid in await _keyset_provider_ids():
-            if not _pid or _pid in providers:
+            if not _pid or _pid in seen:
                 continue
             _preset = _custom_preset(_pid)
-            _base_url = provider_base_url(_preset)
-            if not _base_url:
+            if not provider_base_url(_preset):
                 logger.warning(
                     "custom provider %s skipped: no base_url (set it in 管理端「服务提供商」或 %s_BASE_URL)",
                     _pid,
@@ -847,13 +873,28 @@ async def _start_gateway() -> Any:
                 )
                 continue
             _catalog.append(_preset)
-            _provider = await _build_provider(_preset)
-            if _provider is None:
-                continue
-            _register(_pid, _provider, _preset)
-            logger.info("custom LLM provider registered: %s (base_url=%s)", _pid, _base_url)
-            _added += 1
-        return _added
+            seen.add(_pid)
+
+        # 4) env 种子随 provider_overrides 刷新（新配置的 {provider}_api_key 不在启动快照里）。
+        try:
+            _key_ring.set_env_seeds(
+                {
+                    str(preset["id"]): [seed]
+                    for preset in _catalog
+                    if (seed := provider_api_key(preset))
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("key ring env seed refresh failed: %s", exc)
+
+        # 5) 补注册 + 对「已有但端点/协议/种子变了」的 provider 重建实例。
+        return await reconcile_providers(
+            providers=providers,
+            presets=list(_catalog),
+            signatures=provider_signatures,
+            build=_build_provider,
+            register=_register,
+        )
 
     # 创建 embedding 函数（用于语义缓存）
     async def _embed_for_cache(text: str) -> list[float]:
@@ -949,7 +990,7 @@ async def _start_gateway() -> Any:
     return _start_llm_keys_watch()
 
 
-def _start_deployment_extensions() -> None:
+async def _start_deployment_extensions() -> None:
     """装载部署级扩展：登记工具、把后端虚拟路由装配进默认后端（从 `lifespan` 抽出）。
 
     **默认关**：`deploy_extensions_enabled=false` 时 `load_*_from_settings` 直接返回
@@ -970,6 +1011,7 @@ def _start_deployment_extensions() -> None:
         DeploymentExtensions,
         load_deployment_extensions_from_settings,
     )
+    from app.plugins.ipc_extensions import start_deployment_processes
     from app.tools.registry import registry as tool_registry
 
     deploy_extensions = DeploymentExtensions()
@@ -977,6 +1019,12 @@ def _start_deployment_extensions() -> None:
         tool_registry, extensions=deploy_extensions
     )
     if deploy_report is not None:
+        # 进程外扩展先启动并注册工具：描述符只来自实际注册成功的结果，握手失败
+        # 不会产生工具，也不会回退到进程内实现。
+        if deploy_report.pending_processes and deploy_report.root is not None:
+            await start_deployment_processes(
+                deploy_report, tool_registry, root=deploy_report.root
+            )
         # 诊断端点读的是这份登记（`LoadReport.descriptors` 只在注册成功后才有条目），
         # 所以必须在日志之前登记 —— 否则"加载成功但表里没有"会误导排查。
         record_deployment_descriptors(deploy_report.descriptors)
@@ -1396,11 +1444,11 @@ async def _probe_sandbox_service(url: str, token: str, *, timeout: float = 3.0) 
     用于**启动门禁**：`backend=service` 时服务不可达 ⇒ 生产拒绝启动（fail-closed）；
     仅 `DEGRADED_MODE=true`（单机开发）才告警并回退进程内执行。
     """
-    from app.http_client import shared_client
+    from app.http_client import internal_client
 
     probe = f"{url.rstrip('/')}/v1/internal/exec/health"
     try:
-        async with shared_client(timeout=timeout) as client:
+        async with internal_client(timeout=timeout) as client:
             resp = await client.get(probe, headers={"X-Internal-Token": token})
         return resp.status_code == 200
     except Exception as exc:  # noqa: BLE001 — 不可达即"不健康"
@@ -1490,10 +1538,15 @@ async def _shutdown_lifespan(
     函数就会**静默跳过**清理（任务不取消、实例不注销，还不报错）。判据与实测见
     启动段的句柄必须显式传递。
     """
-    global _plugin_pool  # 关闭后置空，避免关闭完成后仍被读成"可用"
+    global _plugin_pool, _scheduler_task  # 关闭后置空，避免关闭完成后仍被读成"可用"
 
     # ── 关闭 ──
     logger.info("Shutting down...")
+
+    # 进程外部署扩展持有子进程与临时目录：lifespan 结束时终止并回收，避免孤儿进程。
+    from app.plugins.ipc_extensions import shutdown_deployment_processes
+
+    await shutdown_deployment_processes()
 
     # C1 批 3：停 reconciler（它是周期任务，取消即可 —— 没有"进行中的批"需要排空）
     if reconciler_task is not None:
@@ -1593,6 +1646,15 @@ async def _shutdown_lifespan(
         except asyncio.CancelledError:
             pass
 
+    # ── BG-3 周期调度：取消常驻循环（tick 本身无"进行中的批"需要排空）──
+    if _scheduler_task is not None:
+        _scheduler_task.cancel()
+        try:
+            await _scheduler_task
+        except asyncio.CancelledError:
+            pass
+        _scheduler_task = None
+
     # 停止进程指标收集器
     if metrics_task is not None:
         metrics_task.cancel()
@@ -1637,6 +1699,14 @@ async def _shutdown_lifespan(
     if _plugin_pool:
         await _plugin_pool.stop()
         _plugin_pool = None
+
+    # 关闭 Broker 共享 HTTP 会话（lib 级资源，避免进程退出/重启泄漏连接）
+    from app.tools.broker import aclose_broker_sessions
+
+    try:
+        await aclose_broker_sessions()
+    except Exception as e:
+        logger.warning("Broker session close error: %s", e)
 
     # 关闭 Gateway
     if _gateway:
@@ -2046,6 +2116,10 @@ def _event_payload(event: Any) -> dict[str, Any]:
         # 本步耗时（trace_span 等）：前端的 turn_stats 汇总它显示本轮耗时；
         # 漏掉时 `mergeTurnStats` 的 `durationMs > 0` 守卫直接跳过，耗时恒不显示。
         "duration_ms": event.duration_ms,
+        # 宿主 broker 效应（仅 host_effect）：供网关侧证据归因与 agentgoal 判定。
+        "effect_kind": event.effect_kind,
+        "effect_ok": event.effect_ok,
+        "effect_target": event.effect_target,
     }
 
 

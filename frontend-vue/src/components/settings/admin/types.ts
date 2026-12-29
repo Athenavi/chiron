@@ -1,6 +1,6 @@
 import type { AgentSettingsConfig } from '@/api/admin'
 
-export type SettingsTabKey = 'general' | 'models' | 'runtime' | 'mail' | 'data'
+export type SettingsTabKey = 'general' | 'models' | 'runtime' | 'mail' | 'data' | 'collab'
 
 export interface RateLimitConfig {
   global: number

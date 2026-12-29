@@ -23,6 +23,7 @@ import (
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/engine"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // branchCondenseTimeout：压缩是一次模型调用，给足时间但别无限等。
@@ -32,7 +33,7 @@ const branchCondenseTimeout = 120 * time.Second
 //
 // pythonClient 用于**后台**触发压缩（见 condenseBranchAsync）；为 nil 时（测试/裁剪模式）
 // 只建会话与标记，不压缩 —— 与既有的 "truncate" 行为一致。
-func BranchConversationHandler(sessionMgr *session.Manager, pythonClient *engine.PythonClient) http.HandlerFunc {
+func BranchConversationHandler(sessionMgr *session.Manager, pythonClient *engine.PythonClient, stores ...*settings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims := auth.GetClaims(r.Context())
 		if claims == nil {
@@ -44,7 +45,10 @@ func BranchConversationHandler(sessionMgr *session.Manager, pythonClient *engine
 			BadRequest(w, "session id is required")
 			return
 		}
-
+		var store *settings.Store
+		if len(stores) > 0 {
+			store = stores[0]
+		}
 		var body struct {
 			// FromIndex：分叉点 —— 保留到源会话的第几条消息（含第 FromIndex 条）
 			FromIndex int `json:"from_index"`
@@ -75,8 +79,17 @@ func BranchConversationHandler(sessionMgr *session.Manager, pythonClient *engine
 			BadRequest(w, "keep_tail must not be negative")
 			return
 		}
+		collab, _, ok := authorizeCollab(w, r, sessionMgr, store, sessionID, func(c collabCapabilities) bool {
+			return c.Submit
+		})
+		if !ok {
+			return
+		}
+		// 分支落在源会话 owner 名下：它继承同一工作区，协作者的编辑不会把项目
+		// 私自搬进自己的空间。真正的成员关系不会自动继承，仍是私有的新会话。
+		ownerID := collab.OwnerID
 
-		res, err := sessionMgr.BranchSession(r.Context(), sessionID, claims.UserID, session.BranchOptions{
+		res, err := sessionMgr.BranchSession(r.Context(), sessionID, ownerID, session.BranchOptions{
 			Title:     body.Title,
 			FromIndex: body.FromIndex,
 			KeepTail:  body.KeepTail,
@@ -127,7 +140,7 @@ func BranchConversationHandler(sessionMgr *session.Manager, pythonClient *engine
 // 语义：重置状态 → 复用创建分支时的同一份归一化参数（`branch_from_seq` /
 // `branch_keep_tail`）重跑压缩。**不重新裁剪、不重建会话** —— 分支的原文已经是最终形态，
 // 重试只补那份缺掉的摘要。
-func BranchRetryHandler(sessionMgr *session.Manager, pythonClient *engine.PythonClient) http.HandlerFunc {
+func BranchRetryHandler(sessionMgr *session.Manager, pythonClient *engine.PythonClient, stores ...*settings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims := auth.GetClaims(r.Context())
 		if claims == nil {
@@ -139,6 +152,17 @@ func BranchRetryHandler(sessionMgr *session.Manager, pythonClient *engine.Python
 			BadRequest(w, "session id is required")
 			return
 		}
+		var store *settings.Store
+		if len(stores) > 0 {
+			store = stores[0]
+		}
+		collab, _, ok := authorizeCollab(w, r, sessionMgr, store, sessionID, func(c collabCapabilities) bool {
+			return c.Submit
+		})
+		if !ok {
+			return
+		}
+		_ = collab
 
 		info, err := sessionMgr.GetBranchInfo(r.Context(), sessionID)
 		if err != nil {
@@ -146,9 +170,10 @@ func BranchRetryHandler(sessionMgr *session.Manager, pythonClient *engine.Python
 			NotFound(w, "branch not found")
 			return
 		}
-		// 归属校验：只能重试自己的分支。`user_id` 在库里是 varchar，按字符串比
-		// （与 manager_branch.go 的注释同源：转 uuid 会直接报 operator does not exist）。
-		if info.UserID != "" && claims.UserID != "" && info.UserID != claims.UserID {
+		// 协作会话的 editor 也可重试（authorizeCollab 已按 Submit 鉴权）；
+		// 旧数据缺少 user_id 时保持放行，不改变历史行为。
+		_ = claims
+		if info.UserID != "" && collab.OwnerID != "" && info.UserID != collab.OwnerID {
 			NotFound(w, "branch not found")
 			return
 		}

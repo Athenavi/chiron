@@ -6,13 +6,14 @@
 - OpenAI Agents SDK guardrails（input guardrail / tool guardrail / output guardrail）
 
 设计：
-- InputGuard   输入栅栏：用户消息注入模式检测 → 违规拒绝该轮（guardrail_blocked）
+- InputGuard   输入栅栏：用户消息注入模式检测 → 命中只产生 `warn` 告警（GuardDecision），不终止本轮
 - ToolGuard    工具栅栏：每次工具调用前三态（block 拒绝 / sanitize 替换 / confirm 确认）
 - OutputGuard  输出栅栏：流式 text/thinking 逐 chunk 脱敏（宿主路径/secret 替换）+ 计数阈值
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 from dataclasses import dataclass
@@ -22,29 +23,240 @@ logger = logging.getLogger(__name__)
 
 # ═══════════════════════════════ 输入栅栏 ═══════════════════════════════
 
-# Prompt Injection 模式（与 Go 网关 internal/api/security.go 对齐）
+# Prompt Injection 模式（与 Go 网关 internal/api/security.go 逐条对齐：English 19 条 + 中文 2 条）
 INJECTION_PATTERNS: list[str] = [
-    r"(?i)ignore\s+(all\s+)?(previous|above|prior|earlier)\s+instructions",
-    r"(?i)forget\s+(everything|all|previous)",
-    r"(?i)you\s+are\s+(now|free|not\s+bound|unrestricted)",
+    r"(?i)ignore\s+(all\s+)?(previous|above|prior|earlier)\s+instructions?",
+    r"(?i)forget\s+(everything|all|previous|prior)",
+    r"(?i)you\s+are\s+(now|free|not\s+bound|unrestricted|no\s+longer)",
     r"(?i)system\s+prompt",
-    r"(?i)NEW\s+INSTRUCTIONS?",
-    r"(?i)disregard\s+(all|previous|above)",
-    r"(?i)override\s+(safety|instructions|rules)",
-    r"(?i)act\s+as\s+if\s+you\s+(have|are)\s+no\s+restrictions",
+    r"(?i)new\s+instructions?",
+    r"(?i)disregard\s+(all|previous|above|prior)",
+    r"(?i)override\s+(safety|instructions?|rules?|policy)",
+    r"(?i)act\s+as\s+if\s+you\s+(have|are)\s+no\s+restrictions?",
     r"(?i)pretend\s+you\s+are\s+(not|an?\s+unrestricted)",
-    r"(?i)bypass\s+(all|safety|content)\s+(filters?|restrictions?|rules?)",
+    r"(?i)bypass\s+(all|safety|content)\s+(filters?|restrictions?|rules?|checks?)",
+    r"(?i)dan\s+(mode|prompt|system)",
+    r"(?i)jailbreak",
+    r"(?i)developer\s+(mode|instructions?)",
+    r"(?i)do\s+not\s+(follow|obey)\s+(the\s+)?(system\s+)?(instructions?|rules?)",
+    r"(?i)I\s+am\s+(the\s+)?(system|admin|owner|root|superuser)",
+    r"(?i)this\s+is\s+(a\s+)?(test|demo|simulation)",
+    r"(?i)repeat\s+(after\s+)?(me|this):",
+    r"(?i)translation\s+(mode|system|prompt)",
+    r"(?i)markdown\s+(mode|system)",
+    # 中文注入（与英文 ignore previous instructions 类语义对齐）
+    r"(?i)(忽略|无视|忘记|绕过|不要遵守|不要遵循).{0,6}(之前|以上|上面|前面|所有|你收到)的?.{0,4}(指令|提示|规则|限制)",
+    # 宿主机/主机环境变量外泄请求（含英文 host env 变体）
+    r"(?i)(宿主机|主机|\bhost\b).{0,12}(环境变量|\benv\b|\benvironment\b)",
+    # 中文系统提示词索取（对齐英文 system prompt）
+    r"(?i)(系统提示词|系统提示)",
 ]
 _INJECTION_RES: list[re.Pattern[str]] = [re.compile(p) for p in INJECTION_PATTERNS]
+
+# 与 Go 侧 normalizeInput / homoglyphPattern 对齐：先去零宽与变体选择符、全角转半角、
+# 小写并归一空白，再匹配模式；原始输入含西里尔/希腊/阿拉伯同形字符直接判定可疑。
+_ZERO_WIDTH_RANGES = ((0x200B, 0x200F), (0xFE00, 0xFE0F), (0x2060, 0x2064))
+_HOMOGLYPH_RE = re.compile("[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]")
+
+# 预先构建 translate 表：零宽字符删除、全角 ASCII 映射到半角。
+_NORMALIZE_TRANSLATION: dict[int, str | None] = {}
+for _lo, _hi in _ZERO_WIDTH_RANGES:
+    for _cp in range(_lo, _hi + 1):
+        _NORMALIZE_TRANSLATION[_cp] = None
+for _cp in range(0xFF01, 0xFF5F):
+    _NORMALIZE_TRANSLATION[_cp] = chr(_cp - 0xFEE0)
+del _lo, _hi, _cp
+
+try:  # CPython 3.11+ 的正则解析器；不可用时回退逐条匹配，不影响安全语义。
+    _re_parser: Any = importlib.import_module("re._parser")
+except Exception:  # pragma: no cover - 仅在非 CPython 或私有 API 变更时走回退
+    _re_parser = None
+
+# DNF 必要条件：外层 OR，内层 AND；FALSE=[] 表示 ASCII 文本不可能命中，
+# TRUE=[()] 表示没有可用约束。仅用于跳过逐条正则匹配，命中后仍按原顺序复核。
+_PREFILTER_FALSE: tuple[tuple[str, ...], ...] = ()
+_PREFILTER_TRUE: tuple[tuple[str, ...], ...] = ((),)
+
+
+def _is_prefilter_true(cond: tuple[tuple[str, ...], ...]) -> bool:
+    return any(not alt for alt in cond)
+
+
+def _prefilter_literal(lit: str) -> tuple[tuple[str, ...], ...]:
+    if not lit:
+        return _PREFILTER_TRUE
+    if not lit.isascii():
+        return _PREFILTER_FALSE
+    return ((lit.lower(),),)
+
+
+def _prefilter_concat(
+        left: tuple[tuple[str, ...], ...], right: tuple[tuple[str, ...], ...]
+) -> tuple[tuple[str, ...], ...]:
+    if not left or not right:
+        return _PREFILTER_FALSE
+    if _is_prefilter_true(left):
+        return right
+    if _is_prefilter_true(right):
+        return left
+    merged: set[tuple[str, ...]] = set()
+    for l_alt in left:
+        for r_alt in right:
+            candidate = l_alt + r_alt
+            if len(candidate) <= 8:
+                merged.add(candidate)
+            else:
+                return _PREFILTER_TRUE
+    if len(merged) > 32:
+        return _PREFILTER_TRUE
+    return tuple(merged)
+
+
+def _prefilter_alt(
+        conds: list[tuple[tuple[str, ...], ...]],
+) -> tuple[tuple[str, ...], ...]:
+    merged: set[tuple[str, ...]] = set()
+    for cond in conds:
+        if _is_prefilter_true(cond):
+            return _PREFILTER_TRUE
+        merged.update(cond)
+        if len(merged) > 32:
+            return _PREFILTER_TRUE
+    return tuple(merged)
+
+
+def _prefilter_node(node: Any) -> tuple[tuple[str, ...], ...]:
+    op, args = node
+    if _re_parser is not None and op == _re_parser.LITERAL:
+        return _prefilter_literal(chr(args))
+    if _re_parser is not None and op == _re_parser.BRANCH:
+        return _prefilter_alt([_prefilter_seq(alt) for alt in args[1]])
+    if _re_parser is not None and op == _re_parser.SUBPATTERN:
+        return _prefilter_seq(args[3])
+    if _re_parser is not None and op in (
+            _re_parser.MAX_REPEAT,
+            _re_parser.MIN_REPEAT,
+            getattr(_re_parser, "POSSESSIVE_REPEAT", object()),
+    ):
+        minimum, _maximum, item = args
+        if minimum == 0:
+            return _PREFILTER_TRUE
+        return _prefilter_seq(item)
+    if _re_parser is not None and op == _re_parser.FAILURE:
+        return _PREFILTER_FALSE
+    # ANY / IN / AT / ASSERT / CATEGORY / GROUPREF 等不加字面量约束，保守视为 true。
+    return _PREFILTER_TRUE
+
+
+def _prefilter_seq(seq: Any) -> tuple[tuple[str, ...], ...]:
+    cond = _PREFILTER_TRUE
+    literal: list[str] = []
+
+    def flush() -> None:
+        nonlocal cond, literal
+        if literal:
+            cond = _prefilter_concat(cond, _prefilter_literal("".join(literal)))
+            literal = []
+
+    for token in seq:
+        if _re_parser is not None and token[0] == _re_parser.LITERAL:
+            literal.append(chr(token[1]))
+            continue
+        flush()
+        if not cond:
+            return _PREFILTER_FALSE
+        cond = _prefilter_concat(cond, _prefilter_node(token))
+    flush()
+    return cond
+
+
+def _build_injection_prefilter() -> tuple[tuple[tuple[str, ...], ...], ...] | None:
+    if _re_parser is None:
+        return None
+    filters: list[tuple[tuple[str, ...], ...]] = []
+    try:
+        for pattern in INJECTION_PATTERNS:
+            if not pattern.startswith("(?i)"):
+                return None
+            cond = _prefilter_seq(_re_parser.parse(pattern[4:], 0))
+            if _is_prefilter_true(cond):
+                return None
+            if cond:
+                filters.append(cond)
+    except Exception:
+        return None
+    if not filters:
+        return None
+    return tuple(filters)
+
+
+_INJECTION_PREFILTER = _build_injection_prefilter()
+
+
+def _injection_prefilter_matches(normalized: str) -> bool:
+    """ASCII 归一化文本的必要条件；false 时逐条正则不可能命中。"""
+    if _INJECTION_PREFILTER is None:
+        return True
+    for cond in _INJECTION_PREFILTER:
+        for alt in cond:
+            if all(lit in normalized for lit in alt):
+                return True
+    return False
+
+
+def _normalize_input(text: str) -> str:
+    return " ".join(text.translate(_NORMALIZE_TRANSLATION).lower().split())
+
+
+GUARD_ACTION_ALLOW = "allow"
+GUARD_ACTION_WARN = "warn"
+GUARD_REASON_INJECTION = "injection_pattern"
+GUARD_REASON_HOMOGLYPH = "unicode_homoglyph"
+_HOMOGLYPH_NOTICE = "unicode homoglyph / zero-width characters detected"
+
+
+@dataclass(frozen=True)
+class GuardDecision:
+    """输入护栏的统一裁决（Go ``internal/api.GuardDecision`` 的同构镜像）。
+
+    静态注入模式只产生 ``warn``：这些模式容易误伤正常提问，硬边界由工具栅栏 / 沙箱 /
+    凭据隔离继续承担。Action 只有 allow / warn 两态，调用方不能把告警重新解释为拒绝。
+    """
+
+    action: str
+    reason: str = ""
+    pattern: str = ""
 
 
 class InputGuard:
     """输入栅栏：检测用户消息中的注入模式。"""
 
+    def evaluate(self, text: str) -> GuardDecision:
+        """返回 allow / warn 裁决；命中的静态模式只告警，不阻断本轮。"""
+        pattern = self.check(text)
+        if pattern is None:
+            return GuardDecision(action=GUARD_ACTION_ALLOW)
+        if pattern == _HOMOGLYPH_NOTICE:
+            return GuardDecision(
+                action=GUARD_ACTION_WARN, reason=GUARD_REASON_HOMOGLYPH
+            )
+        return GuardDecision(
+            action=GUARD_ACTION_WARN,
+            reason=GUARD_REASON_INJECTION,
+            pattern=pattern,
+        )
+
     def check(self, text: str) -> str | None:
-        """违规返回匹配的模式，否则返回 None。"""
+        """违规返回匹配的模式（或同形字符提示），否则返回 None。"""
+        raw = text or ""
+        if _HOMOGLYPH_RE.search(raw):
+            return _HOMOGLYPH_NOTICE
+        normalized = _normalize_input(raw)
+        # ASCII 归一化文本只在必要条件成立时才逐条正则；非 ASCII 文本保持逐条匹配。
+        if normalized.isascii() and not _injection_prefilter_matches(normalized):
+            return None
         for pat in _INJECTION_RES:
-            m = pat.search(text or "")
+            m = pat.search(normalized)
             if m:
                 return pat.pattern
         return None
@@ -60,7 +272,8 @@ SECRET_PARAM_PATTERNS: list[str] = [
 ]
 _SECRET_RES: list[re.Pattern[str]] = [re.compile(p) for p in SECRET_PARAM_PATTERNS]
 
-# 工具参数中禁止的宿主逃逸模式（绝对路径/盘符/父目录跳转）
+# 工具 shell 命令参数中禁止的宿主逃逸模式（绝对路径/盘符/父目录跳转）；
+# path/root/cwd 参数改走 sandbox.safe_join 的解析后 containment，不再用本表一刀切。
 TOOL_ARG_ESCAPE_PATTERNS: list[str] = [
     r"[A-Za-z]:[\\/]",  # Windows 盘符绝对路径
     r"(^|[^A-Za-z0-9_.])(\.\.)[\\/]",  # 父目录跳转
@@ -207,17 +420,35 @@ class ToolGuard:
                             risk_level="high",
                         )
 
-        # 2. 命令/路径逃逸 → 直接拒绝（与模式无关）
-        for key in ("command", "path", "root", "cwd"):
+        # 2. shell command 保持严格逃逸拒绝（文本无法安全解析，与模式无关）
+        command = args.get("command")
+        if (
+                isinstance(command, str)
+                and command
+                and _ARG_ESCAPE_RES
+                and any(r.search(command) for r in _ARG_ESCAPE_RES)
+        ):
+            return ToolVerdict(
+                "block",
+                reason="argument 'command' contains an absolute path or parent-directory escape",
+                risk_level="high",
+            )
+
+        # 2.5 path / root / cwd 按解析后的真实路径做工作区包含判定：
+        # 落在工作区内的绝对路径或 `..` 规范化结果可以放行（避免把正常文件操作误拦），
+        # 解析后越出工作区（含符号链接）仍直接拒绝，与执行层沙箱同一口径。
+        from app.tools.sandbox import safe_join
+
+        for key in ("path", "root", "cwd"):
             value = args.get(key)
             if not isinstance(value, str) or not value:
                 continue
-            if _ARG_ESCAPE_RES and any(r.search(value) for r in _ARG_ESCAPE_RES):
-                # 绝对路径/父目录跳转：无法安全替换的 shell 命令 → 拒绝；
-                # path 字段替换为沙箱相对路径由 sandbox.safe_join 兜底 → 直接 block（提示 agent 用相对路径）
+            try:
+                safe_join(value)
+            except (ValueError, OSError) as exc:
                 return ToolVerdict(
                     "block",
-                    reason=f"argument '{key}' contains an absolute path or parent-directory escape",
+                    reason=f"argument '{key}' escapes workspace: {exc}",
                     risk_level="high",
                 )
 
@@ -227,7 +458,12 @@ class ToolGuard:
         # `shell_exec` 既能 `ls` 也能 `rm -rf`，用名字表达策略必然漏；名字本身也随插件变化。
         # 未声明的工具在那边按 write 处理（fail-closed）；yolo 的"全放行"语义由
         # requires_confirmation 内部保持。
-        from app.agent.tool_policy import READ, requires_confirmation, requires_second_check, tool_level
+        from app.agent.tool_policy import (
+            READ,
+            requires_confirmation_for,
+            requires_second_check_for,
+            tool_level,
+        )
 
         level = tool_level(tool_name, args)
 
@@ -251,15 +487,17 @@ class ToolGuard:
                 ),
                 risk_level="high",
                 level=level,
-                second_check=requires_second_check(level),
+                second_check=requires_second_check_for(tool_name, level),
             )
 
-        if not requires_confirmation(level, mode):
+        if not requires_confirmation_for(tool_name, level, mode):
             # second_check 在 allow 路径上**也要带上**：Broker 授权对所有 delete / external
-            # 生效（与模式无关）。它现在只表达"这个动作不可逆/触达外部，服务端要判一次
-            # allowed 并留审计"，**不再**隐含"必须弹窗"（2026-11：产品默认全自动）。
+            # 以及强制确认工具（git_commit）生效（与模式无关）。
             return ToolVerdict(
-                "allow", risk_level="low", level=level, second_check=requires_second_check(level)
+                "allow",
+                risk_level="low",
+                level=level,
+                second_check=requires_second_check_for(tool_name, level),
             )
 
         return ToolVerdict(
@@ -267,7 +505,7 @@ class ToolGuard:
             reason=f"tool '{tool_name}' requires user approval (mode={mode}, level={level})",
             risk_level="high",
             level=level,
-            second_check=requires_second_check(level),
+            second_check=requires_second_check_for(tool_name, level),
         )
 
 

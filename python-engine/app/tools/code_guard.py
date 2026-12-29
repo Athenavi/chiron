@@ -12,8 +12,12 @@
 from __future__ import annotations
 
 import ast
+import base64
 import builtins as _b
+import re
+import threading
 import types as _types
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any, NoReturn
 
@@ -114,6 +118,39 @@ BLOCKED_REEXPORT_NAMES = frozenset(
         "open_code",
     }
 )
+
+# ── execute_python 的源码包装（单一事实来源） ─────────────────────────────
+#
+# execute_python 不能把用户代码直接拼进 `python -c "<代码>"`（Windows/cmd 的引号与
+# 换行规则会截断），所以统一用 base64 包成这一句 inline 源码再交给沙箱。
+# 包装器自身含 `exec(...)`，而 sandbox 会对 `python -c` 的 inline 文本跑 check_static：
+# 不先还原就会 100% 命中 `call 'exec()' is not allowed` —— execute_python 曾因此自我锁死。
+# 包装格式只在这里定义一次；sandbox 用 unwrap 还原并检查**真实用户代码**（不放松安全性，
+# 手工伪造同格式的混淆也会被解包检查）。
+_EXECUTE_PYTHON_WRAPPER_RE = re.compile(
+    r"^import base64;exec\(base64\.b64decode\('([A-Za-z0-9+/=]+)'\)\.decode\('utf-8'\)\)$"
+)
+
+
+def wrap_execute_python_source(code: str) -> str:
+    """把用户源码编码为 execute_python 交给 `python -c` 的 inline 源码。"""
+    payload = base64.b64encode(code.encode("utf-8")).decode("ascii")
+    return f"import base64;exec(base64.b64decode('{payload}').decode('utf-8'))"
+
+
+def unwrap_execute_python_source(source: str) -> str | None:
+    """若是 execute_python 的包装则返回还原后的用户源码，否则返回 ``None``。
+
+    还原失败（非 base64 / 非 UTF-8）也返回 ``None``，调用方按原文检查（fail-closed）。
+    """
+    match = _EXECUTE_PYTHON_WRAPPER_RE.match(source.strip())
+    if match is None:
+        return None
+    try:
+        return base64.b64decode(match.group(1), validate=True).decode("utf-8")
+    except Exception:  # noqa: BLE001 — 任何解码异常都回退到按原文检查
+        return None
+
 
 DANGEROUS_CALLS = {
     "open",
@@ -223,8 +260,8 @@ def _module_blocked(name: str) -> bool:
     return any(".".join(parts[: i + 1]) in DANGEROUS_MODULES for i in range(len(parts)))
 
 
-def check_static(code: str) -> str | None:
-    """AST 静态检查沙箱代码：命中危险模块导入/危险调用返回原因，否则 None。"""
+def _check_static_uncached(code: str) -> str | None:
+    """AST 静态检查沙箱代码（纯函数实现）：命中危险模块导入/危险调用返回原因，否则 None。"""
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -269,6 +306,38 @@ def check_static(code: str) -> str | None:
     # _safe_builtins stub 兜底;而 __class__/__subclasses__ 等对象属性访问不经
     # __builtins__ 拦截,故在静态层封禁(见上)。两层纵深防御。
     return None
+
+
+# 静态检查是 (源码 -> 拒绝原因) 的纯函数：不读取环境/路径/策略，结果只由源码文本决定。
+# 缓存只用于重复分析同一段代码（工具重试 / 多轮复用），键是完整源码而非哈希，条目有界；
+# 任何淘汰或超大源码都回退到未缓存实现，判定不变。这里绝不缓存授权/策略决策。
+_CHECK_STATIC_CACHE_LIMIT = 256
+_CHECK_STATIC_CACHE_MAX_CHARS = 65536
+_check_static_cache: OrderedDict[str, str | None] = OrderedDict()
+_check_static_cache_lock = threading.Lock()
+
+
+def clear_check_static_cache() -> None:
+    """清空纯静态分析缓存（测试/诊断用；不影响判定）。"""
+    with _check_static_cache_lock:
+        _check_static_cache.clear()
+
+
+def check_static(code: str) -> str | None:
+    """AST 静态检查沙箱代码：命中危险模块导入/危险调用返回原因，否则 None。"""
+    if not isinstance(code, str) or len(code) > _CHECK_STATIC_CACHE_MAX_CHARS:
+        return _check_static_uncached(code)
+    with _check_static_cache_lock:
+        if code in _check_static_cache:
+            _check_static_cache.move_to_end(code)
+            return _check_static_cache[code]
+    result = _check_static_uncached(code)
+    with _check_static_cache_lock:
+        _check_static_cache[code] = result
+        _check_static_cache.move_to_end(code)
+        while len(_check_static_cache) > _CHECK_STATIC_CACHE_LIMIT:
+            _check_static_cache.popitem(last=False)
+    return result
 
 
 # ── 运行时守卫（堵静态守卫绕过，如 __builtins__['ope'+'n'] 动态构造） ──

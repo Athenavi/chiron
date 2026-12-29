@@ -340,6 +340,7 @@ export default {
     used_in_the_last_n_days: "近 {n} 天使用",
     this_is_a_text_to_speech_preview: "这是一段朗读试听。",
     connection_lost: "连接已断开",
+      server_restarting: "服务正在重启，稍后自动重连",
     retire_name_retirement_is_terminal_and_cannot_return_to_published: "退役「{name}」？退役为终态，不可回 published。",
     resend: "重发",
     dingtalk: "钉",

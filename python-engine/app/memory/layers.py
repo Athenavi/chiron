@@ -178,7 +178,7 @@ class MemoryEntry:
     source: Any
     embedding: list[float] | None = None
     access_count: int = 0
-    last_accessed_at: Any = None
+    last_accessed_at: Any = None  #: datetime（PG timestamptz）/ epoch 秒 / ISO 串；见 `as_utc_datetime`
     status: str = "active"
     created_at: Any = None
     updated_at: Any = None
@@ -498,7 +498,41 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot_product(a, b) / (norm_a * norm_b)
 
 
-def recency_decay(when: datetime | None, half_life_days: float = 60.0) -> float:
+def as_utc_datetime(value: Any) -> datetime | None:
+    """把记忆时间字段的三种历史形态归一化为带时区的 ``datetime``。
+
+    同一个 ``last_accessed_at`` 在进程内可能来自：
+    - asyncpg 的 ``timestamptz``（``datetime``，naive/aware 均有）；
+    - 从 JSON/内存重建的 epoch 秒（``int`` / ``float``，旧路径用 ``0.0`` 表示"从未"）；
+    - 接口/缓存透传的 ISO 字符串。
+
+    此前 ``_injection_rank`` 直接 ``float(last_accessed_at)``，只要有一条 L2 条目是
+    ``datetime``，整段档案块序列化就抛 ``TypeError``；``recency_decay`` 也只认
+    ``datetime``，遇到数值或字符串同样会炸。这里是这一列唯一的类型边界。
+    非法/缺失返回 ``None``，由调用方决定"从未引用"的默认排序。
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # 0.0 是旧路径的"从未被引用"占位，不是 1970-01-01
+        if value <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(float(value), tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def recency_decay(when: datetime | int | float | str | None, half_life_days: float = 60.0) -> float:
     """新鲜度衰减因子：越久未被引用越接近 0。
 
     用 ``exp(-age_days / half_life_days)``（e 折损时间，不是严格的半衰期）：
@@ -507,13 +541,12 @@ def recency_decay(when: datetime | None, half_life_days: float = 60.0) -> float:
     ``when is None`` 时返回 0.5 —— 从未被引用的条目既不该拿满分（否则会压过
     真正被高频使用的旧条目），也不该按最陈旧一档处理（否则新建条目在检索里立刻沉底）。
     """
+    when = as_utc_datetime(when)
     if when is None:
         return 0.5
     if half_life_days <= 0:
         return 0.0
     now = datetime.now(UTC)
-    if when.tzinfo is None:  # asyncpg 的 timestamptz 在某些 codec 下回传 naive
-        when = when.replace(tzinfo=UTC)
     age_days = max(0.0, (now - when).total_seconds() / 86400.0)
     return math.exp(-age_days / half_life_days)
 

@@ -107,7 +107,7 @@ class GatewayRouter:
     PROBE_MODELS: dict[str, str] = {
         "openai": "gpt-3.5-turbo",
         "anthropic": "claude-3-haiku-20240307",
-        "deepseek": "deepseek-chat",
+        "deepseek": "deepseek-v4.1-flash",
         "google": "gemini-2.0-flash",
         "xai": "grok-beta",
         "groq": "llama-3.1-8b-instant",

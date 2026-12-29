@@ -25,7 +25,11 @@ from app.config import settings
 from app.subagent.access import RUN_ACCESS_CLAUSE
 from app.subagent.rerun import RERUNNABLE
 from app.subagent.resume import build_resume_context
-from app.tools.context import get_session_id, get_tenant_id, get_user_id
+from app.tools.context import (
+    get_session_id,
+    get_tenant_id_int,
+    get_user_id,
+)
 from app.tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -98,11 +102,14 @@ async def resume_subagent(run_id: str, instruction: str, at_step: int = 0) -> di
         return {"error": "no active session context"}
     try:
         row = await pool.fetchrow(
-            RUN_SQL, run_id, get_tenant_id(), get_user_id(), root_session_id
+            # tenant_id 列是 smallint：传 str 会被 asyncpg 拒绝并落入下面的"store unavailable"。
+            RUN_SQL, run_id, get_tenant_id_int(), get_user_id(), root_session_id
         )
     except Exception as exc:  # noqa: BLE001 — 表缺失 / 老库没有这两列等
         logger.warning("resume_subagent 查询失败: %s", str(exc)[:200])
-        return {"error": "subagent run store unavailable (check migrations)"}
+        return {
+            "error": f"subagent run store unavailable (check migrations): {str(exc)[:160]}"
+        }
     if not row:
         return {
             "error": (

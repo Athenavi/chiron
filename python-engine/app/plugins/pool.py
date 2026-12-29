@@ -161,13 +161,23 @@ class MCPClientPool:
 
         失败同样不影响引擎：单个内置插件连不上只记日志，用户插件照常工作。
         """
-        from app.plugins.builtin import available_builtin_plugins
+        from app.plugins.builtin import available_builtin_plugins, cua_driver_direct_allowed
 
         for plugin in available_builtin_plugins():
+            # 远程/服务端引擎绝不直接拉起 cua-driver：它驱动的是用户眼前的桌面，
+            # 必须由设备桥在客户端执行（见 app/tools/cua_device.py）。
+            if plugin.name == "cua-driver" and not cua_driver_direct_allowed():
+                logger.info(
+                    "内置插件 cua-driver 跳过本地直连：仅本地桌面引擎可直连，"
+                    "远程模式经设备桥转发"
+                )
+                continue
             command = plugin.resolve_command()
             if not command:
                 continue
             server_def = _builtin_to_def(plugin, command)
+            # 启动前的一次性准备（cua-driver 关闭遥测）：同步 subprocess 放线程里，失败不阻塞。
+            await asyncio.to_thread(plugin.prepare, command)
             client = MCPClient([server_def])
             try:
                 await client.start()
@@ -186,12 +196,15 @@ class MCPClientPool:
                     parameters=tool.input_schema,
                     handler=_make_tool_handler(client, tool.name),
                     source=SOURCE_MCP,
-                    # 内置插件是**只读检索**（见 app/plugins/builtin.py 的声明）：
-                    # credential=isolated 下仍然可用，否则凭证隔离会把知识库检索一起关掉。
+                    # 工具级凭证闸门按这里的声明判定：只读插件（xerj）在
+                    # credential=isolated 下仍可用；写型插件（cua-driver）整批被拒。
                     read_only=bool(plugin.read_only),
                 )
             logger.info(
-                "内置插件 %s 已装载：%d 个工具（只读检索）", plugin.name, len(client.tools)
+                "内置插件 %s 已装载：%d 个工具（%s）",
+                plugin.name,
+                len(client.tools),
+                "只读" if plugin.read_only else "写型/完整能力",
             )
 
     async def _handle_remote_invocation(self, tool_name: str, args: dict[str, Any]) -> Any:
@@ -384,14 +397,16 @@ class MCPClientPool:
         servers = self._store.active_servers(uid)
         # 内置插件优先：用户配置里同名的 server 跳过，避免同一插件被拉起两条连接
         # （内置版带 deny_tools / 只读声明，语义更严格，不能让旧配置盖过它）。
-        from app.plugins.builtin import builtin_names
+        # 只遮蔽**当前确实可用**的内置插件：内置二进制缺失时它会被跳过，此时用户
+        # 显式配置的同名 server 必须保留，否则两边都不装载（xerj 在打包态就这样消失）。
+        from app.plugins.builtin import available_builtin_names
 
-        _shadowed = builtin_names()
+        _shadowed = available_builtin_names()
         if _shadowed:
             _kept = [s for s in servers if s.name not in _shadowed]
             if len(_kept) != len(servers):
                 logger.info(
-                    "用户 %s 的插件配置中有 %d 个与内置插件同名，已以内置为准",
+                    "用户 %s 的插件配置中有 %d 个与可用内置插件同名，已以内置为准",
                     uid,
                     len(servers) - len(_kept),
                 )
@@ -611,6 +626,17 @@ def _make_tool_handler(client: MCPClient, tool_name: str) -> Any:
     """构造 MCP 工具 handler（绑定共享连接，带超时保护，R7 修复）。"""
 
     async def handler(**kwargs: Any) -> dict[str, Any]:
+        # 本地直连模式（CHIRON_DESKTOP_LOCAL）装载的 cua-driver 工具：如果当前调用
+        # 属于 client 项目，仍必须转给该项目的桌面设备 —— 远程客户端连到一台
+        # 本机引擎时，cua-driver 驱动的应是客户端那台桌面，而不是这台引擎所在机器。
+        if tool_name.startswith("cua-driver_"):
+            from app.tools.cua_device import (
+                _current_client_locator,
+                call_device_cua_tool,
+            )
+
+            if _current_client_locator()[0]:
+                return await call_device_cua_tool(tool_name, tool_name, kwargs)
         # 30s 超时保护，防止 MCP 服务器挂死阻塞 Agent 循环
         try:
             return await asyncio.wait_for(

@@ -188,6 +188,9 @@ def materialize_all(real_root: Path, project_id: str) -> dict[str, Any]:
     meta["mode"] = lazy.MODE_FULL
     meta["materialized_at"] = time.time()
     _save_meta(project_id, meta)
+    # 懒影子物化后磁盘上才有完整 tracked 文件；此前 maybe_schedule 因 lazy 跳过，
+    # 这里转 full 后立刻补排一次索引。
+    _xerj_schedule(worktree)
     return {
         "ok": True,
         "materialized": copied,
@@ -408,6 +411,7 @@ def sweep_shadows(now: float | None = None) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001 — 清理失败不该让 GC 中断其余项
                 logger.warning("shadow gc remove failed %s: %s", pid, exc)
                 continue
+            _xerj_forget_root(worktree)
             shutil.rmtree(project_shadow_dir(pid), ignore_errors=True)
             removed.append({"project_id": pid, "reason": "ttl", "bytes": size})
             freed += size
@@ -547,6 +551,45 @@ def _save_meta(project_id: str, meta: dict[str, Any]) -> None:
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _xerj_forget_root(root: Path | str | None, *, remove_remote: bool = True) -> None:
+    """影子被删/重建前通知 xerj：清掉该根的索引状态（可选后台删远端索引）。
+
+    xerj 是旁路增强，任何失败都只记 debug，不能影响影子生命周期。
+    """
+    if not root:
+        return
+    try:
+        from app.tools import xerj_autoindex
+
+        xerj_autoindex.forget_root(str(root), remove_remote=remove_remote)
+    except Exception:  # noqa: BLE001
+        logger.debug("xerj forget_root skipped for %s", root, exc_info=True)
+
+
+def _xerj_mark_dirty(root: Path | str | None) -> None:
+    """影子内容/真实项目被改写后把已跟踪的 xerj 索引标脏。"""
+    if not root:
+        return
+    try:
+        from app.tools import xerj_autoindex
+
+        xerj_autoindex.mark_dirty(str(root))
+    except Exception:  # noqa: BLE001
+        logger.debug("xerj mark_dirty skipped for %s", root, exc_info=True)
+
+
+def _xerj_schedule(root: Path | str | None) -> None:
+    """为某个根排一次自动索引（幂等；懒影子会在 maybe_schedule 内被跳过）。"""
+    if not root:
+        return
+    try:
+        from app.tools import xerj_autoindex
+
+        xerj_autoindex.maybe_schedule_autoindex(str(root))
+    except Exception:  # noqa: BLE001
+        logger.debug("xerj schedule skipped for %s", root, exc_info=True)
 
 
 def _worktree_of(project_id: str, meta: dict[str, Any] | None = None) -> Path:
@@ -747,7 +790,13 @@ def _dirty_secret_paths(project_id: str, real_root: Path, worktree: Path) -> lis
         fallback_root=lazy.fallback_for(meta),
         lazy=lazy.is_lazy(meta),
     )
-    return [change.path for change in mf.diff(base, current) if change.sensitive]
+    # 依赖缓存（如 go/pkg/mod 里的第三方测试 *.pem）不算 Agent 对项目密钥的改动：
+    # 它们是生成物/第三方夹具，切换 credential policy 覆盖它们不会丢用户编辑。
+    return [
+        change.path
+        for change in mf.diff(base, current)
+        if change.sensitive and not mf.is_noise(change.path)
+    ]
 
 
 def _conflicts(real_root: Path, base: mf.Manifest, changes: list[mf.Change]) -> list[str]:
@@ -1157,6 +1206,11 @@ async def ensure_shadow(
                 raise wt.ShadowError(
                     "shadow belongs to a different project root; discard or rebuild it first"
                 )
+            # 旧式影子（git worktree，.git 指向真实仓库 .git/worktrees/...）就地升级为
+            # 私有 gitdir：否则影子内 commit 写真实 .git 的 index.lock，在 low_il
+            # 隔离下 Permission denied。
+            if wt.is_legacy_worktree(worktree):
+                await asyncio.to_thread(wt.upgrade_legacy_worktree, real_root, worktree)
             _reconcile_credentials_locked(
                 project_id, real_root, worktree, meta, credential_policy
             )
@@ -1180,6 +1234,7 @@ async def apply_shadow(
     only_paths: list[str] | None = None,
     force: bool = False,
     skip_checkpoint: bool = False,
+        allow_active_session: str = "",
 ) -> dict[str, Any]:
     real_root = Path(real_root).resolve()
     async with _lock(project_id):
@@ -1188,7 +1243,11 @@ async def apply_shadow(
         if not meta or not worktree.is_dir():
             return {"ok": False, "error": "shadow_not_ready", "state": "missing"}
         if turn_active(project_id):
-            return {"ok": False, "error": "shadow_busy"}
+            # 回合级互斥：只有占用该项目的**本会话**可以继续 —— git_commit 在自身回合
+            # 内需要把影子同步到真实仓库再做提交推送；未声明会话或其他会话仍然 shadow_busy。
+            owner = _turn_owner.get(project_id) or ""
+            if not allow_active_session or owner != allow_active_session:
+                return {"ok": False, "error": "shadow_busy"}
         if _norm_root(str(meta.get("real_root") or "")) != _norm_root(real_root):
             return {"ok": False, "error": "shadow_root_mismatch"}
         # 基线已失效（检查点回滚过 / 基线对象不可达）：直接说原因并给出两个可执行动作，
@@ -1287,6 +1346,8 @@ async def apply_shadow(
             fresh["base_head"] = head
             fresh["base_branch"] = branch
         _save_meta(project_id, fresh)
+        # apply 改的是真实仓库：若它此前被索引过，旧文档立刻过期，标脏并排重建。
+        _xerj_mark_dirty(real_root)
         payload = result.as_dict()
         payload["ok"] = not result.errors and not result.conflicts
         # 还原点回给前端：bar 上要能直接说"可以在时间线回滚到应用前"。
@@ -1394,6 +1455,7 @@ async def sync_shadow(
             )
             if not ok:
                 return {"ok": False, "error": "tracked_unavailable"}
+            _xerj_mark_dirty(worktree)
             return {
                 "ok": True,
                 "mode": "follow",
@@ -1523,6 +1585,7 @@ async def sync_shadow(
         )
         if not ok:
             return {"ok": False, "error": "tracked_unavailable"}
+        _xerj_mark_dirty(worktree)
         return {
             "ok": True,
             "mode": "rebase",
@@ -1545,6 +1608,8 @@ async def discard_shadow(real_root: Path, project_id: str) -> dict[str, Any]:
         await _reset_runtime_handles()
         meta = load_meta(project_id)
         worktree = _worktree_of(project_id, meta)
+        # 删除前先通知 xerj 清理该影子根的索引（此时目录还在，path hash 与建索引时一致）。
+        _xerj_forget_root(worktree)
         real = Path(str(meta.get("real_root") or real_root)) if meta else real_root
         await asyncio.to_thread(wt.remove_worktree, real, worktree)
         shadow_dir = project_shadow_dir(project_id)
@@ -1575,6 +1640,7 @@ async def rebuild_shadow(
         await _reset_runtime_handles()
         meta = load_meta(project_id)
         worktree = _worktree_of(project_id, meta)
+        _xerj_forget_root(worktree)
         await asyncio.to_thread(wt.remove_worktree, real_root, worktree)
         shadow_dir = project_shadow_dir(project_id)
         try:
@@ -1718,6 +1784,42 @@ async def migrate_commits(
             )
         except OSError as exc:
             return {"ok": False, "error": f"journal_write_failed: {exc}"}
+
+        # 影子私有 gitdir：alternates 只读取真实对象库，影子内新提交的对象写在
+        # 影子自己的 objects 里，真实仓库还看不到。先用本地 fetch 把对象搬进真实
+        # 仓库（写临时 ref 以便 upload-pack 发送，随后清理），再建临时分支。
+        fetch_ref = f"refs/chiron/fetch-{token}"
+        fetched = wt._git(  # noqa: SLF001
+            real_root,
+            "fetch",
+            "--no-tags",
+            str(worktree),
+            f"HEAD:{fetch_ref}",
+            check=False,
+            # _git_env 默认禁用所有协议（GIT_ALLOW_PROTOCOL=""）；本地路径 fetch
+            # 走 file 协议，这里只对这一次对象搬运显式放开。
+            extra_config=(("protocol.file.allow", "always"),),
+            # _git_env 的 GIT_ALLOW_PROTOCOL="" 是协议白名单上限（优先于 config），
+            # 这里只在这一次本地对象搬运中放开 file 协议。
+            extra_env={"GIT_ALLOW_PROTOCOL": "file"},
+        )
+        if fetched.returncode != 0:
+            return {
+                "ok": False,
+                "error": "fetch_failed",
+                "detail": fetched.stderr.decode("utf-8", errors="replace").strip(),
+            }
+        have = wt._git(  # noqa: SLF001
+            real_root, "cat-file", "-e", f"{range_to}^{{commit}}", check=False
+        )
+        if have.returncode != 0:
+            wt._git(real_root, "update-ref", "-d", fetch_ref, check=False)  # noqa: SLF001
+            return {
+                "ok": False,
+                "error": "fetch_failed",
+                "detail": "shadow commit objects are not visible in real repo after fetch",
+            }
+        wt._git(real_root, "update-ref", "-d", fetch_ref, check=False)  # noqa: SLF001
 
         # 临时分支指向**区间末端**（不是当前影子 HEAD：HEAD 可能已被 apply 推进）。
         created = wt._git(real_root, "branch", branch, range_to, check=False)  # noqa: SLF001

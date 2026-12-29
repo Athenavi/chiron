@@ -33,16 +33,35 @@ import (
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/engine"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // InteractionHandler 暴露"还等着人的介入"的读与答。
 type InteractionHandler struct {
-	python     *engine.PythonClient
-	sessionMgr *session.Manager
+	python        *engine.PythonClient
+	sessionMgr    *session.Manager
+	settingsStore *settings.Store
 }
 
-func NewInteractionHandler(python *engine.PythonClient, sessionMgr *session.Manager) *InteractionHandler {
-	return &InteractionHandler{python: python, sessionMgr: sessionMgr}
+func NewInteractionHandler(python *engine.PythonClient, sessionMgr *session.Manager, stores ...*settings.Store) *InteractionHandler {
+	h := &InteractionHandler{python: python, sessionMgr: sessionMgr}
+	if len(stores) > 0 {
+		h.settingsStore = stores[0]
+	}
+	return h
+}
+
+// authorizeInteraction 允许 owner、editor 查看并答复自己可见会话的人工介入；
+// sessionMgr 为 nil 时沿用测试/降级部署的显式告警放行（引擎侧仍有 user_id 谓词）。
+func (h *InteractionHandler) authorizeInteraction(w http.ResponseWriter, r *http.Request, sessionID string) bool {
+	if h.sessionMgr == nil {
+		slog.Warn("interactions: session ownership check skipped (no session manager)")
+		return true
+	}
+	_, _, ok := authorizeCollab(w, r, h.sessionMgr, h.settingsStore, sessionID, func(c collabCapabilities) bool {
+		return c.Submit
+	})
+	return ok
 }
 
 // interactionListMaxLimit 与引擎 `MAX_LIST_LIMIT` 同值：待办本来就少，但入参来自外部，必须有界。
@@ -62,7 +81,7 @@ func (h *InteractionHandler) List(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "session_id is required")
 		return
 	}
-	if !ensureSessionOwner(r.Context(), w, h.sessionMgr, sessionID, userID) {
+	if !h.authorizeInteraction(w, r, sessionID) {
 		return
 	}
 	if h.python == nil {
@@ -170,7 +189,7 @@ func (h *InteractionHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "response is required")
 		return
 	}
-	if !ensureSessionOwner(r.Context(), w, h.sessionMgr, body.SessionID, userID) {
+	if !h.authorizeInteraction(w, r, body.SessionID) {
 		return
 	}
 	if h.python == nil {

@@ -186,7 +186,15 @@ class AnthropicProvider(LLMProvider):
         if base_url:
             kwargs["base_url"] = base_url
         # 具名 UA：部分网关前置 Cloudflare 反滥用（如 opencode.ai），SDK 默认 UA 会 403。
-        kwargs["default_headers"] = {"User-Agent": _settings.llm_http_user_agent}
+        #
+        # `x-api-key` 必须显式附带：anthropic SDK 2.x 把 `api_key=` 发成
+        # `Authorization: Bearer <key>`，而 OpenCode Go 的 Anthropic 协议端点只认
+        # `x-api-key`（实测只有 Bearer 时返回 401 "OpenCode Go requires an API key"）。
+        # 官方 Anthropic API 同样接受 `x-api-key`，两个头携带同一把 key，兼容无冲突。
+        kwargs["default_headers"] = {
+            "User-Agent": _settings.llm_http_user_agent,
+            "x-api-key": api_key,
+        }
         self._base_kwargs = dict(kwargs)
         self._client = anthropic.AsyncAnthropic(**kwargs)
         # 多 key(DR 集中派),与 OpenAIProvider 同型;key_ring 为 None 时单 key 直连。
@@ -430,6 +438,11 @@ class AnthropicProvider(LLMProvider):
                 self._clients.pop(next(iter(self._clients)))
             kwargs = dict(self._base_kwargs)
             kwargs["api_key"] = key
+            # `x-api-key` 必须跟着当前这把 key 走；沿用 `_base_kwargs` 里的值会把
+            # 构造期的 placeholder（或上一把 key）发出去。
+            headers = dict(self._base_kwargs.get("default_headers") or {})
+            headers["x-api-key"] = key
+            kwargs["default_headers"] = headers
             client = anthropic.AsyncAnthropic(**kwargs)
             self._clients[key] = client
         return client, item

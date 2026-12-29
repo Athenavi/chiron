@@ -46,66 +46,6 @@
       "sha256": "5e6f95ed89373902dc8c75d2a4256a8f7023fa5b76e7b7243adfd2cec6ffd948"
     },
     {
-      "name": "pdf",
-      "version": "0.2.11",
-      "author": "Z.ai",
-      "license": "Apache-2.0",
-      "license_status": "blocked",
-      "tier": "skill+mcp+ui",
-      "path": null,
-      "skills": null,
-      "commands": null,
-      "mcp": null,
-      "ui": null,
-      "sha256": null,
-      "blocked_reason": "upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification"
-    },
-    {
-      "name": "documents",
-      "version": "0.2.10",
-      "author": "Z.ai",
-      "license": "Apache-2.0",
-      "license_status": "blocked",
-      "tier": "skill+mcp+ui",
-      "path": null,
-      "skills": null,
-      "commands": null,
-      "mcp": null,
-      "ui": null,
-      "sha256": null,
-      "blocked_reason": "upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification"
-    },
-    {
-      "name": "presentations",
-      "version": "0.2.10",
-      "author": "Z.ai",
-      "license": "Apache-2.0",
-      "license_status": "blocked",
-      "tier": "skill+mcp+ui",
-      "path": null,
-      "skills": null,
-      "commands": null,
-      "mcp": null,
-      "ui": null,
-      "sha256": null,
-      "blocked_reason": "upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification"
-    },
-    {
-      "name": "spreadsheets",
-      "version": "0.2.10",
-      "author": "Z.ai",
-      "license": "Apache-2.0",
-      "license_status": "blocked",
-      "tier": "skill+mcp+ui",
-      "path": null,
-      "skills": null,
-      "commands": null,
-      "mcp": null,
-      "ui": null,
-      "sha256": null,
-      "blocked_reason": "upstream SKILL.md frontmatter says Proprietary; LICENSE.txt says Apache-2.0; pending clarification"
-    },
-    {
       "name": "browser-use",
       "version": "0.5.3",
       "author": "Z.ai",
@@ -118,20 +58,6 @@
       "mcp": null,
       "ui": null,
       "sha256": "ecefb7022d4da83ef1e6a6497071cf33c82d5b71511ae0ffa56b397535059d7e"
-    },
-    {
-      "name": "computer-use",
-      "version": "0.6.6",
-      "author": "Z.ai",
-      "license": "Apache-2.0",
-      "license_status": "ok",
-      "tier": "skill+native",
-      "path": "computer-use/0.6.6",
-      "skills": "skills",
-      "commands": null,
-      "mcp": null,
-      "ui": null,
-      "sha256": "60d70d41e51113a331aca0a9205880316647ba147e5502308d788e133454c599"
     }
   ]
 }

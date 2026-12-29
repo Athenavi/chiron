@@ -130,6 +130,7 @@ type fakeAPI struct {
 	attachments [][]map[string]any
 	approvals   []string
 	sessions    int
+	busySubmits int
 	submitEvent func(*fakeAPI)
 }
 
@@ -141,6 +142,15 @@ func (f *fakeAPI) BindProject(context.Context, string, string) error { return ni
 func (f *fakeAPI) Submit(_ context.Context, sessionID, text string, _ map[string]any, _ map[string]any, attachments []map[string]any) error {
 	f.submitted = append(f.submitted, text)
 	f.attachments = append(f.attachments, attachments)
+	if f.busySubmits > 0 {
+		f.busySubmits--
+		// 模拟上一轮的尾部事件迟到（订阅在首次 Submit 之前就已建立）：
+		// 先是旧文本，再是链级 turn_done。重试成功的那一轮必须把这些旧轮残留
+		// 全部丢掉，而不是当成自己本轮的内容/终态。
+		f.hub.Publish(broadcast.Event{Type: "text", SessionID: sessionID, Data: map[string]string{"content": "stale-turn-output"}})
+		f.hub.Publish(broadcast.Event{Type: "turn_done", SessionID: sessionID, Data: map[string]string{"session_id": sessionID}})
+		return &APIError{Status: 400, Code: "session_busy", Message: "this session already has a turn in progress"}
+	}
 	if f.submitEvent != nil {
 		f.submitEvent(f)
 	} else {
@@ -377,5 +387,32 @@ func TestInboundMediaFailureRepliesAndDoesNotSubmit(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if len(api.submitted) != 0 {
 		t.Fatalf("media-only failure should not submit an empty turn, got %v", api.submitted)
+	}
+}
+
+// TestSubmitRetriesSessionBusy 固定住"上一轮刚收尾时的 session_busy 不应直接
+// 报给用户"：机器人上一轮结束（或超时中断）与本地状态清空之间，服务端会话运行锁
+// 可能还持有片刻。重试后本轮应正常拿到回复，且旧轮迟到的 turn_done 不能提前结束
+// 本轮（否则用户只看到"发送失败"或收不到新回合的输出）。
+func TestSubmitRetriesSessionBusy(t *testing.T) {
+	conn := Connection{ID: "c1", TenantID: 1, UserID: "u1", Provider: "feishu", Domain: "feishu", Enabled: true, OwnerRemoteID: "remote1"}
+	adapter := newFakeAdapter()
+	api := &fakeAPI{busySubmits: 1}
+	_ = newTestRuntime(t, conn, adapter, api)
+	adapter.ch <- InboundMessage{
+		Platform: PlatformFeishu, ChatType: ChatDM, ChatID: "chat1", UserID: "remote1",
+		Text: "你好", MessageID: "m-busy",
+	}
+	waitText(t, adapter, "hello")
+	for _, text := range adapter.texts() {
+		if strings.Contains(text, "发送失败") || strings.Contains(text, "session_busy") {
+			t.Fatalf("transient session_busy leaked to user: %q", text)
+		}
+		if strings.Contains(text, "stale-turn-output") {
+			t.Fatalf("stale previous-turn output leaked into the retried turn: %q", text)
+		}
+	}
+	if len(api.submitted) != 2 || api.submitted[1] != "你好" {
+		t.Fatalf("submitted = %v, want one busy attempt plus one accepted submit", api.submitted)
 	}
 }

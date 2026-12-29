@@ -322,6 +322,25 @@ it('用户级待办流：同一条实现，身份只进 header，断线自己续
   handle.close() // 不关掉就会把重连定时器留给下一个用例
 })
 
+it('server_shutdown 命名事件交给 onNamedEvent，不进 onMessage（其余命名事件仍不回调）', async () => {
+    const mod = await loadApi({isDesktop: true, mode: 'local', apiUrl: 'http://127.0.0.1:918/v1'})
+    stubFetch(() => streamResponse([
+        'event: server_shutdown\ndata: {"reason":"server restarting"}\n\n',
+        'event: heartbeat\ndata: {"ts":1}\n\n',
+    ]))
+    const onMessage = vi.fn()
+    const onError = vi.fn()
+    const onNamedEvent = vi.fn()
+
+    const handle = mod.createSSEConnection('s-1', onMessage, onError, {onNamedEvent})
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled())
+
+    expect(onNamedEvent).toHaveBeenCalledTimes(1)
+    expect(onNamedEvent).toHaveBeenCalledWith('server_shutdown', '{"reason":"server restarting"}')
+    expect(onMessage).not.toHaveBeenCalled()
+    handle.close()
+})
+
 it('护栏：两条事件流都不许再退回 EventSource', () => {
   // EventSource 无法携带 Authorization —— 换回它就是把它上面那条 401 重新静默化。
   // vitest 的 cwd 是 frontend-vue（不能用 import.meta.url —— 在 vite-node 下它不是 file: scheme）

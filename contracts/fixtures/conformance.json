@@ -144,6 +144,21 @@
     },
     {
       "family": "run_event",
+      "name": "host-effect",
+      "valid": true,
+      "payload": {
+        "type": "host_effect",
+        "seq": 8,
+        "id": "evt_2",
+        "data": {
+          "effect_kind": "mutation",
+          "effect_ok": true,
+          "effect_target": "out.txt"
+        }
+      }
+    },
+    {
+      "family": "run_event",
       "name": "unknown-data-fields-ignored",
       "valid": true,
       "forward_compat": true,

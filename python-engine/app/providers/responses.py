@@ -35,7 +35,13 @@ import httpx
 
 from app.gateway.key_retry import KEY_SCOPED_STATUS
 from app.gateway.key_ring import NoUsableKeyError
-from app.gateway.provider import ChatMessage, ChatResponse, LLMProvider, ToolCall
+from app.gateway.provider import (
+    ChatMessage,
+    ChatResponse,
+    LLMProvider,
+    ToolCall,
+    normalize_tool_arguments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +162,11 @@ class ResponsesProvider(LLMProvider):
                         "type": "function_call",
                         "call_id": tc.id,
                         "name": tc.name,
-                        "arguments": tc.arguments,
+                        # 历史里的半截 arguments（max_tokens 截断）同样会让上游
+                        # 拒绝整轮请求 —— 与 chat/completions 路径同口径归一化。
+                        "arguments": normalize_tool_arguments(
+                            tc.arguments, call_id=tc.id
+                        ),
                     })
                 continue
             # user / assistant 普通文本

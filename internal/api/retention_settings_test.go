@@ -20,7 +20,19 @@ import (
 // 全部为纯函数测试，不依赖 PG/Redis。
 
 func cfg(usage, share, checkpoint int) retentionConfig {
-	return retentionConfig{UsageDays: usage, ShareDays: share, CheckpointDays: checkpoint}
+	return retentionConfig{
+		UsageDays: usage, ShareDays: share, CheckpointDays: checkpoint,
+		JobDays:       retentionJobDaysDefault,
+		MediaDays:     retentionMediaDaysDefault,
+		KnowledgeDays: retentionKnowledgeDaysDefault,
+		LogDays:       retentionLogDaysDefault,
+		AuditDays:     retentionAuditDaysDefault,
+	}
+}
+
+func cfgMut(base retentionConfig, mut func(*retentionConfig)) retentionConfig {
+	mut(&base)
+	return base
 }
 
 func TestRetentionTightenRequiresConfirmOnlyWhenShrinking(t *testing.T) {
@@ -36,6 +48,11 @@ func TestRetentionTightenRequiresConfirmOnlyWhenShrinking(t *testing.T) {
 		{"任一字段变小即收紧", cfg(7, 90, 90), true},
 		{"share 变小也算收紧", cfg(180, 30, 90), true},
 		{"checkpoint 变小也算收紧", cfg(180, 90, 7), true},
+		{"job 变小也算收紧", cfgMut(cfg(180, 90, 90), func(c *retentionConfig) { c.JobDays = 7 }), true},
+		{"media 变小也算收紧", cfgMut(cfg(180, 90, 90), func(c *retentionConfig) { c.MediaDays = 7 }), true},
+		{"knowledge 变小也算收紧", cfgMut(cfg(180, 90, 90), func(c *retentionConfig) { c.KnowledgeDays = 7 }), true},
+		{"log 变小也算收紧", cfgMut(cfg(180, 90, 90), func(c *retentionConfig) { c.LogDays = 7 }), true},
+		{"audit 变小也算收紧", cfgMut(cfg(180, 90, 90), func(c *retentionConfig) { c.AuditDays = 7 }), true},
 		{"一放一收紧仍算收紧", cfg(365, 30, 90), true},
 	}
 	for _, c := range cases {
@@ -53,8 +70,25 @@ func TestRetentionConfigFromBodyIsStrict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法值不该报错: %v", err)
 	}
-	if got != cfg(30, 15, 7) {
+	if got != cfg(30, 15, 7) || got.JobDays != retentionJobDaysDefault {
 		t.Fatalf("解析结果不对: %+v", got)
+	}
+	withJobs, err := retentionConfigFromBody(map[string]interface{}{"job_days": float64(5)})
+	if err != nil || withJobs.JobDays != 5 {
+		t.Fatalf("job_days 解析不对: %+v err=%v", withJobs, err)
+	}
+	withExt, err := retentionConfigFromBody(map[string]interface{}{
+		"media_days": float64(11), "knowledge_days": float64(22),
+		"log_days": float64(33), "audit_days": float64(44),
+	})
+	if err != nil || withExt.MediaDays != 11 || withExt.KnowledgeDays != 22 ||
+		withExt.LogDays != 33 || withExt.AuditDays != 44 {
+		t.Fatalf("扩展字段解析不对: %+v err=%v", withExt, err)
+	}
+	for _, key := range []string{"media_days", "knowledge_days", "log_days", "audit_days"} {
+		if _, err := retentionConfigFromBody(map[string]interface{}{key: float64(0)}); err == nil {
+			t.Fatalf("%s=0 必须报错（不能静默夹取）", key)
+		}
 	}
 
 	// 未提供的字段沿用默认（部分保存）

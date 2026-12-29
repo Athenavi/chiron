@@ -40,6 +40,10 @@ files:
 # 安装包产物体积不因此膨胀
 asar: true
 
+# files 已把 node_modules 排除在 asar 之外，asar 里没有任何需要 @electron/rebuild
+# 的原生模块；关掉重建步骤省掉每次打包的 node_modules 扫描与 rebuild 开销。
+npmRebuild: false
+
 # 本地模式的可选组件（core / pageindex / langextract）放到 resources/components/，
 # 由主进程按需拉起（见 docs/desktop-local/contracts.md）。
 #
@@ -51,18 +55,24 @@ asar: true
 # **注意这条只对 components 成立** —— 缺了它功能只是少一块可选能力。
 # 网关那种"缺了就没业务入口"的资产不能用同样的取舍，见下面 extraResources 的第一条。
 extraResources:
-  # 前端产物**额外**放一份到 resources/web：Go 网关要托管它（CHIRON_WEB_ROOT），
-  # 分享链接（/share/<token>）才有一个别人也能打开的宿主。
+  # 前端产物 `dist/` 通过 `asarUnpack: dist/**` 落到
+  # `resources/app.asar.unpacked/dist/`：一份真实文件同时满足两端 ——
+  #   - 主窗口 loadFile 照常读 asar 里的副本；
+  #   - Go 网关（独立进程，普通文件 API 打不开 asar）托管同一份未打包文件
+  #     （CHIRON_WEB_ROOT），分享链接（/share/<token>）才有可打开的宿主。
+  # 以前用 `from: dist / to: web` 额外复制一份，体积白涨 ~157MB；壳层
+  # main.cjs 的 resolveWebRoot → local-stack.cjs 按 `app.asar.unpacked/dist` 定位，
+  # 与 asarUnpack 的落点必须一致。
   #
-  # 为什么不直接给 asar 里的 dist：asar 是归档，只有 Node 的 fs 能透明读；
-  # 网关是独立的 Go 进程，普通文件 API 打不开归档内路径 —— 表现为"托管成功但永远 404"。
-  # 壳层按 `path.join(process.resourcesPath, 'web')` 定位（main.cjs 的 resolveWebRoot），
-  # 两侧路径必须一致。体积代价是 dist 多存一份（dist 已在 files 里进 asar，主窗口仍
-  # loadFile 读它）；这是"链接可分享"的必要成本。
-  - from: dist
-    to: web
+  # 增量更新器：一个独立小可执行文件，安装目录里的文件被运行中的 Chiron 占用，
+  # 必须由外部进程在主程序退出后替换/回滚/重启（见 cmd/chiron-updater）。
+  # 产物由 `scripts/build-updater.mjs` 建（`pnpm run build:updater`），
+  # 主进程按 `path.join(process.resourcesPath, 'chiron-updater.exe')` 定位后
+  # 复制到 userData/updates/<version>/ 再执行（不能从安装目录就地运行）。
+  - from: assets/updater
+    to: .
     filter:
-      - "**/*"
+      - "chiron-updater.exe"
   # Go 网关：本地模式的**唯一业务入口**。
   #
   # 放 resources/ 而不是 asar：它是原生可执行文件，asar 里无法直接执行
@@ -122,6 +132,21 @@ extraResources:
     to: xerj
     filter:
       - "**/*"
+  # ripgrep：grep 的可选后端（`RIPGREP_ENABLED` 开启时使用；默认关）。
+  # 布局与引擎 `app/tools/ripgrep.py` 的查找一致：`resources/ripgrep/<平台键>/rg[.exe]`。
+  # 由 `desktop-local/scripts/prepare_ripgrep.py` 就位；`extraResources` 对缺失的
+  # from 只 warn 不报错，所以 CI 与 `verify-after-build` 都断言它存在。
+  - from: assets/ripgrep
+    to: ripgrep
+    filter:
+      - "**/*"
+  # cua-driver：内置 MCP 插件（`app/plugins/builtin.py`，完整工具集经 use_capability 披露）。
+  # 布局与引擎查找一致：`resources/cua-driver/<平台键>/cua-driver[.exe]`
+  # （同目录须带 cua-driver-uia）。
+  - from: assets/cua-driver
+    to: cua-driver
+    filter:
+      - "**/*"
   # Xerj 端口配置：必须与引擎 `xerj_mcp_url` 的 9200 一致，且避开 8080/8081。
   - from: ../xerj.toml
     to: xerj.toml
@@ -139,6 +164,8 @@ extraResources:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/.pytest_cache/**"
+      - "!**/.mypy_cache/**"
+      - "!**/.ruff_cache/**"
       - "!**/*.egg-info/**"
       - "!**/.venv/**"
       # 不写 `!**/bin/**`：`bin/` 下的 PG 与 Redis 二进制是**刻意随包**的，
@@ -163,6 +190,8 @@ extraResources:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/.pytest_cache/**"
+      - "!**/.mypy_cache/**"
+      - "!**/.ruff_cache/**"
       - "!**/*.egg-info/**"
       - "!**/.venv/**"
       - "!tests/**"
@@ -189,6 +218,8 @@ extraResources:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/.pytest_cache/**"
+      - "!**/.mypy_cache/**"
+      - "!**/.ruff_cache/**"
       - "!**/*.egg-info/**"
       - "!**/.venv/**"
       - "!tests/**"
@@ -204,11 +235,11 @@ extraResources:
   # CI 另有一步按安装包内真实路径复核运行时资产确实在包里。
 
 
-# Chromium 通过 file:// / Worker 直接读取 wasm 与 viewer 资源；
-# asar 内路径在这些加载器下不稳定，显式解包（不影响 asar 主体）。
+# Chromium 通过 file:// / Worker 直接读取 wasm 与 viewer 资源；Go 网关（独立进程）
+# 也要以真实文件托管整个 dist。整目录解包到 app.asar.unpacked/dist：主窗口仍读
+# asar 内副本，网关拿到的是一份真实文件（不再用 extraResources 额外复制一份）。
 asarUnpack:
-  - dist/assets/*.wasm
-  - dist/vendor/**
+  - dist/**
 
 # 关掉不需要的高风险开关。asar 完整性校验保持关闭：当前产物未签名，
 # 开启 enableEmbeddedAsarIntegrityValidation 会导致启动失败，签名接入后再开。

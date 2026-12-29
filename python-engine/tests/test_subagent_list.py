@@ -47,7 +47,7 @@ def fake_pool(monkeypatch):
     ]
     pool = _FakePool(rows)
     monkeypatch.setattr("app.db.get_pool", lambda: pool)
-    monkeypatch.setattr(subagent_list, "get_tenant_id", lambda: "t1")
+    monkeypatch.setattr(subagent_list, "get_tenant_id_int", lambda: 1)
     monkeypatch.setattr(subagent_list, "get_user_id", lambda: "u1")
     monkeypatch.setattr(subagent_list, "get_session_id", lambda: "s1")
     return pool
@@ -80,7 +80,7 @@ async def test_query_is_scoped_to_tenant_user_and_session(fake_pool):
     assert "WHERE tenant_id = $1" in sql
     assert "root_session_id = $3" in sql
     assert "user_id = $2 OR user_id IS NULL" in sql
-    assert args == ("t1", "u1", "s1", "completed", 7)
+    assert args == (1, "u1", "s1", "completed", 7)
 
 
 @pytest.mark.asyncio
@@ -111,7 +111,7 @@ async def test_missing_table_degrades_with_hint(monkeypatch):
             raise RuntimeError('relation "subagent_runs" does not exist')
 
     monkeypatch.setattr("app.db.get_pool", lambda: _Broken())
-    monkeypatch.setattr(subagent_list, "get_tenant_id", lambda: "t1")
+    monkeypatch.setattr(subagent_list, "get_tenant_id_int", lambda: 1)
     monkeypatch.setattr(subagent_list, "get_user_id", lambda: "u1")
     monkeypatch.setattr(subagent_list, "get_session_id", lambda: "s1")
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import json
 import logging
 import os
@@ -36,13 +37,67 @@ from app.isolation_policy import (
     policy_from_context,
     request_url_denial,
 )
-from app.tools.context import get_tenant_id_int, get_user_id
+from app.tools.context import get_project_locator, get_tenant_id_int, get_user_id
+from app.tools.device_context import desktop_local_allowed
 from app.tools.registry import registry
 
 logger = logging.getLogger(__name__)
 
 _MAX_TEXT = 8000
 _MAX_HTML = 20000
+
+
+def _read_element_js(selector: str) -> str:
+    """在页面主世界定位元素并读取 text/html；不依赖 Playwright locator 的等待语义。
+
+    读操作不该走 Playwright 的 actionability 等待：在 Electron CDP 视图上 locator 对
+    普通 CSS（h1/p/div）会等到 15s 超时，而页面实际有元素。另外 ``*`` 必须读整个
+    body —— ``document.querySelector('*')`` 命中 html，head 很大时会把 body 截掉。
+    """
+    sel = json.dumps(str(selector or ""), ensure_ascii=False)
+    return f"""(() => {{
+  const raw = {sel};
+  const s = String(raw || '').trim();
+  const find = () => {{
+    if (!s) return null;
+    if (s === '*' || s === 'body' || s === 'html') return document.body || document.documentElement;
+    if (s.startsWith('text=')) {{
+      const needle = s.slice(5).replace(/^["']|["']$/g, '');
+      const all = Array.from(document.querySelectorAll('*'));
+      return all.find((el) => ((el.innerText || el.textContent || '').trim().includes(needle))) || null;
+    }}
+    if (s.startsWith('role=')) {{
+      const rest = s.slice(5);
+      const i = rest.indexOf('[');
+      const role = (i < 0 ? rest : rest.slice(0, i)).trim();
+      const label = i < 0 ? '' : rest.slice(i + 1).replace(/\\]$/, '').replace(/^name=["']?|["']?$/g, '');
+      const roleOf = (el) => {{
+        const explicit = el.getAttribute && el.getAttribute('role');
+        if (explicit) return explicit;
+        if (el.matches && el.matches('button,input[type=button],input[type=submit]')) return 'button';
+        if (el.matches && el.matches('a[href]')) return 'link';
+        if (el.matches && el.matches('input,textarea')) return 'textbox';
+        return '';
+      }};
+      const all = Array.from(document.querySelectorAll('*'));
+      return all.find((el) => {{
+        if (roleOf(el) !== role) return false;
+        if (!label) return true;
+        const name = (el.innerText || (el.getAttribute && el.getAttribute('aria-label')) || el.value || '').trim();
+        return name.includes(label);
+      }}) || null;
+    }}
+    try {{ return document.querySelector(s); }} catch (e) {{ return null; }}
+  }};
+  const el = find();
+  if (!el) return {{ found: false }};
+  return {{
+    found: true,
+    tag: String(el.tagName || ''),
+    text: String(el.innerText || el.textContent || ''),
+    html: String(el.innerHTML || ''),
+  }};
+}})()"""
 
 
 class BrowserUnavailableError(RuntimeError):
@@ -130,6 +185,20 @@ def browser_runtime_status() -> dict[str, object]:
         "available": available,
         "hint": hint,
     }
+
+
+def _page_url(page: Any) -> str:
+    """读取 Playwright 页面 URL；页面正在关闭时返回空串，不把旁路信息变成异常。"""
+    getter = getattr(page, "url", None)
+    try:
+        return str(getter() or "") if callable(getter) else str(getter or "")
+    except Exception:  # noqa: BLE001 — 页面销毁竞态
+        return ""
+
+
+def _is_view_page(page: Any, marker: str) -> bool:
+    url = _page_url(page)
+    return bool(url) and (url == marker or url.startswith(marker))
 
 
 @dataclass
@@ -319,30 +388,169 @@ class BrowserManager:
     async def _adopt_or_create_context(self, browser: Any) -> Any:
         """取一个能用的 BrowserContext。
 
-        CDP 模式下**必须复用**已有的 context，不能 new：连上来的浏览器里页面已经挂在
-        它的默认 context 上（那是用户眼前的那一块视图），新建 context 会得到一批用户
-        看不见的隐藏页面 —— 工具照样"成功"，屏幕上却什么都没发生。
+        CDP 连接（桌面端内嵌视图）时**复用**已有 context：页面已经挂在视图所在
+        的分区里，新建 context 会得到一批用户看不见的隐藏页面 —— 工具照样
+        "成功"，屏幕上却什么都没发生。若环境给了视图地址标记，还要优先选**含
+        内嵌视图页面**的那个 context（Electron 的视图在独立 partition，未必是
+        `contexts[0]`），否则网络闸门也只挂在了错误的 context 上。
 
-        自己 launch 的浏览器则相反：没有现成 context，必须新建。判据取
-        `browser.contexts` 是否非空，而不是看环境变量 —— 降级路径（CDP 连不上、
-        回落到 launch）也要走对。
+        自己 launch 的浏览器则相反：每个 owner 必须新建 context（租户隔离）。
+        CDP 降级到 launch 时 `_cdp_attached` 为 False，也走这条隔离路径。
         """
         existing = list(getattr(browser, "contexts", []) or [])
+        if not self._cdp_attached:
+            return await browser.new_context()
+        view_ctx = await self._view_context(existing)
+        if view_ctx is not None:
+            return view_ctx
         if existing:
             return existing[0]
         return await browser.new_context()
 
+    async def _view_context(self, contexts: list[Any]) -> Any | None:
+        """在所有 CDP context 中找内嵌视图页所在的 context；找不到返回 None。
+
+        视图可能在独立 partition（`persist:chiron-browser`），不保证是第一个
+        context。判据与 `_adopt_view_page` 一致：初始 URL 标记优先，跨导航靠
+        `window.__chironView`。
+        """
+        marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip()
+        if not marker or not contexts:
+            return None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        while True:
+            for ctx in contexts:
+                for page in list(getattr(ctx, "pages", []) or []):
+                    if _is_view_page(page, marker):
+                        return ctx
+            for ctx in contexts:
+                for page in list(getattr(ctx, "pages", []) or []):
+                    try:
+                        if await page.evaluate("window.__chironView === true"):
+                            return ctx
+                    except Exception:  # noqa: BLE001 — 页面正在加载/销毁
+                        continue
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
+
     async def _tabs_for(self, owner: str) -> list[_Tab]:
-        await self._context(owner)
-        return self._tabs[owner]
+        ctx = await self._context(owner)
+        tabs = self._tabs[owner]
+        if tabs:
+            return tabs
+        # CDP 模式下用户眼前已经有一个视图页面。必须先认领它，而不是等到
+        # `_current` 里新建 —— 新建出来的页面用户看不见，工具却会返回成功。
+        page = await self._adopt_view_page(ctx)
+        if page is not None:
+            tab = _Tab(id=self._next_tab, page=page)
+            self._next_tab += 1
+            tabs.append(tab)
+            self._active[owner] = tab.id
+        return tabs
+
+    async def _adopt_view_page(self, ctx: Any) -> Any | None:
+        """找到桌面端的内嵌视图页面；找不到返回 None（保持原有 headless 行为）。
+
+        两个判据，按可靠性排序：
+          1. 初始 URL 标记（`CHIRON_BROWSER_VIEW_URL`）—— 视图刚建好时命中；
+          2. 页面里的 `window.__chironView` —— 用户自己导航过之后，初始 URL 已经
+             不在了，只有这个跨导航注入的标记还能认出它。
+
+        只等 2 秒：页面在启动时就应该加载完成；等太久会让首次 browser_* 调用
+        无谓地卡住。等不到就回落到新建页面（旧行为，至少功能可用）。
+        """
+        marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip()
+        if not self._cdp_attached or not marker:
+            return None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        while True:
+            # 同一 CDP context 下多个 owner 会共享页面：已经认领过的直接复用，
+            # 避免把同一个 page 挂成两个 tab。
+            for tabs in self._tabs.values():
+                for tab in tabs:
+                    if _is_view_page(tab.page, marker):
+                        return tab.page
+            pages = list(getattr(ctx, "pages", []) or [])
+            for page in pages:
+                if _is_view_page(page, marker):
+                    return page
+            for page in pages:
+                try:
+                    if await page.evaluate("window.__chironView === true"):
+                        return page
+                except Exception:  # noqa: BLE001 — 页面正在加载/销毁，下一轮再试
+                    continue
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
+
+    def _register_tab(self, owner: str, page: Any) -> _Tab:
+        tab = _Tab(id=self._next_tab, page=page)
+        self._next_tab += 1
+        self._tabs.setdefault(owner, []).append(tab)
+        self._active[owner] = tab.id
+        return tab
+
+    async def _wait_for_new_page(
+            self, ctx: Any, known_ids: set[int], timeout: float = 2.0
+    ) -> Any | None:
+        """等 CDP context 里出现一个新 page（Electron 新标签被 CDP 发现）。"""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            for page in list(getattr(ctx, "pages", []) or []):
+                if id(page) not in known_ids:
+                    return page
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.05)
 
     async def _new_tab(self, owner: str, url: str = "") -> _Tab:
         ctx = await self._context(owner)
+        if self._cdp_attached:
+            tabs = self._tabs.get(owner) or []
+            opener = tabs[-1].page if tabs else await self._adopt_view_page(ctx)
+            if opener is not None:
+                known = {id(page) for page in (getattr(ctx, "pages", []) or [])}
+                try:
+                    target_url = url or "about:blank"
+                    # Electron 不支持 CDP Target.createTarget（ctx.new_page() 会报
+                    # "Protocol error (Target.createTarget): Not supported"）。让已有
+                    # 内嵌页面 window.open 一次，由主进程的标签管理器创建新的
+                    # WebContentsView 标签，再把它认领回 Playwright 的 page 列表。
+                    script = (
+                            "(() => { window.open("
+                            + json.dumps(target_url, ensure_ascii=False)
+                            + ", '_blank'); return true; })()"
+                    )
+                    await opener.evaluate(script)
+                    page = await self._wait_for_new_page(ctx, known)
+                    if page is not None:
+                        tab = self._register_tab(owner, page)
+                        if url:
+                            await page.goto(
+                                url, wait_until="domcontentloaded", timeout=30000
+                            )
+                        return tab
+                except Exception as exc:  # noqa: BLE001 — 回退到原生新建并给出可行动错误
+                    logger.warning("CDP window.open new tab failed: %s", exc)
+            try:
+                page = await ctx.new_page()
+            except Exception as exc:  # noqa: BLE001 — Electron 不支持 Target.createTarget
+                raise BrowserUnavailableError(
+                    "cannot create a browser tab in this embedded browser: the desktop "
+                    "view refused CDP Target.createTarget, and no new view appeared via "
+                    "window.open (reopen the browser panel or restart the session)"
+                ) from exc
+            tab = self._register_tab(owner, page)
+            if url:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            return tab
         page = await ctx.new_page()
-        tab = _Tab(id=self._next_tab, page=page)
-        self._next_tab += 1
-        self._tabs[owner].append(tab)
-        self._active[owner] = tab.id
+        tab = self._register_tab(owner, page)
         if url:
             await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         return tab
@@ -393,19 +601,37 @@ class BrowserManager:
         return {"ok": True, **await self._info(owner, tab)}
 
     async def type_text(
-        self, owner: str, selector: str, text: str, tab_id: int | None = None
+            self,
+            owner: str,
+            selector: str,
+            text: str,
+            tab_id: int | None = None,
+            *,
+            press_enter: bool = False,
     ) -> dict[str, Any]:
         tab = await self._current(owner, tab_id)
         await tab.page.locator(selector).first.fill(text, timeout=15000)
+        if press_enter:
+            # 提交表单：隐藏/不存在的提交按钮点不到，Enter 才是页面真正接受的提交路径。
+            await tab.page.keyboard.press("Enter")
         return {"ok": True, **await self._info(owner, tab)}
 
     async def read(
         self, owner: str, selector: str, tab_id: int | None = None
     ) -> dict[str, Any]:
         tab = await self._current(owner, tab_id)
-        locator = tab.page.locator(selector).first
-        text = await locator.inner_text(timeout=15000)
-        html = await locator.inner_html(timeout=15000)
+        # 用页面内 JS 直接读：不依赖 Playwright locator 的等待/严格模式（Electron
+        # CDP 视图上对 h1/p/div 会 15s 超时），并且 * 读取整个 body 而不是被 head
+        # 占满的 documentElement。
+        raw = await tab.page.evaluate(_read_element_js(selector))
+        if not isinstance(raw, dict) or not raw.get("found"):
+            return {
+                "error": f"element not found for selector: {selector[:120]}",
+                "selector": selector,
+                **await self._info(owner, tab),
+            }
+        text = str(raw.get("text") or "")
+        html = str(raw.get("html") or "")
         return {
             "text": text[:_MAX_TEXT],
             "html": html[:_MAX_HTML],
@@ -487,7 +713,19 @@ class BrowserManager:
         target = next((tab for tab in tabs if tab.id == tab_id), None)
         if target is None:
             raise BrowserUnavailableError(f"tab {tab_id} not found")
-        await target.page.close()
+        if self._cdp_attached:
+            # CDP 附着在桌面端的嵌入式视图上：page.close() 会连带销毁 Electron 的
+            # WebContentsView（不只是关掉 Playwright 的页面），桌面端那个标签随后
+            # 会变成死 host（之前只保护了“最后一个标签”，关非最后标签照样踩坑）。
+            # 所以 CDP 模式下任何标签都不 close 视图：重置为空白标记页，从引擎
+            # 标签列表移除；真正移除桌面视图由桌面端标签管理器负责。
+            marker = (os.getenv("CHIRON_BROWSER_VIEW_URL") or "").strip() or "about:blank"
+            try:
+                await target.page.goto(marker, wait_until="domcontentloaded", timeout=5000)
+            except Exception:  # noqa: BLE001 — 清理失败也不能吞掉 close 的结果
+                logger.debug("reset embedded tab failed", exc_info=True)
+        else:
+            await target.page.close()
         self._tabs[owner] = [tab for tab in tabs if tab.id != tab_id]
         if self._active.get(owner) == tab_id:
             self._active[owner] = self._tabs[owner][-1].id if self._tabs[owner] else 0
@@ -545,7 +783,13 @@ class BrowserBackend(Protocol):
     ) -> dict[str, Any]: ...
 
     async def type_text(
-        self, owner: str, selector: str, text: str, tab_id: int | None = None
+            self,
+            owner: str,
+            selector: str,
+            text: str,
+            tab_id: int | None = None,
+            *,
+            press_enter: bool = False,
     ) -> dict[str, Any]: ...
 
     async def read(
@@ -575,50 +819,89 @@ class BrowserBackend(Protocol):
 
 _manager: BrowserManager | None = None
 
-
-#: 本进程当前的项目归属（由 agent 循环按会话写入，见 set_device_project）。
+#: 本次运行的项目归属（由 agent 循环 / 统一链路按会话写入，见 set_device_project）。
 #:
-#: 为什么用模块级变量而不是每次工具调用重新查库：浏览器工具是热路径，每个 click 都
-#: 查一次数据库会把它变成 IO 型操作。归属在一次 run 内是稳定的，随上下文设置一次即可。
-_device_project: str = ""
+#: 为什么用 ContextVar 而不是模块级全局：工具是热路径，归属在一次 run 内稳定，不需要
+#: 每次 click 查库；但入口不止一个（SSE 主循环、统一链路 SubAgent、TaskRouter），
+#: 并发 run 的归属各不相同。模块级全局下，一个 server/无项目回合会顺手把另一个
+#: client 回合的归属清空 —— 那个回合的 browser_* 就悄悄落到服务端 Playwright 上。
+#: ContextVar 随 asyncio 任务/子代理复制；读取时优先看工具上下文里的
+#: ``project_locator``（子代理、restore_context 都会带着它），其次才是这里设置的值。
+_device_project: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "chiron_browser_device_project", default=""
+)
 
 
-def set_device_project(project_id: str) -> None:
+def set_device_project(project_id: str, provider: str = "") -> None:
     """告诉浏览器工具：本次 run 的项目归属。
 
-    空串 = 没有项目（纯聊天会话）。此时浏览器走服务端本地实现。
+    空串 = 没有项目（纯聊天会话）。此时只有本机桌面模式
+    （``CHIRON_DESKTOP_LOCAL=1``）才允许本地 Playwright；远程/服务端引擎直接拒绝，
+    不回落服务端无头浏览器。
+    ``provider`` 非空时只接受 ``client``：网关的 ``/v1/device-browser/`` 只认
+    provider=client 的项目，服务端/团队项目把 id 传进来只会在网关 409。
     """
-    global _device_project
-    _device_project = str(project_id or "").strip()
+    pid = str(project_id or "").strip()
+    prov = str(provider or "").strip().lower()
+    if prov and prov != "client":
+        pid = ""
+    _device_project.set(pid)
+
+
+def _current_device_project() -> str:
+    """当前这次工具调用所属的桌面 client 项目；非 client 返回空串。
+
+    工具上下文里的 ``project_locator`` 是权威来源（每次调用都重新读，不依赖
+    入口是否调用过 set_device_project）；没有 locator 时回退到本任务的绑定值
+    （兼容单测与未携带 locator 的调用）。
+    """
+    locator = get_project_locator()
+    if locator:
+        provider = str(locator.get("provider") or "").strip().lower()
+        project_id = str(locator.get("id") or "").strip()
+        return project_id if provider == "client" and project_id else ""
+    return _device_project.get("")
 
 
 def _mgr() -> BrowserBackend:
     """选择浏览器后端。
 
-    两条路径的边界很清楚：
+    三条路径的边界很清楚：
 
-    * **桌面客户端项目**（有 `_device_project`）——交给用户自己的
+    * **桌面客户端项目**（当前归属是 provider=client 的项目）——交给用户自己的
       `WebContentsView` 执行。服务端不起 Chromium，省下 100–300MB/会话，
       而且 agent 操作的就是用户眼前那一块。
-    * **其余**（团队 Web、未归属项目、单机开发）——服务端本地 Playwright。
+    * **本机桌面模式**（`CHIRON_DESKTOP_LOCAL=1`，Electron local-stack 起的引擎）
+      且没有 client 归属（团队 Web、未归属项目、单机开发）——服务端本地 Playwright。
+    * **其余**（远程/服务端引擎里的 server 项目、纯聊天）——**拒绝执行**：浏览器必须
+      在用户桌面上跑，不能回落到服务端无头浏览器（`contracts.md` §1.1 第 7 条）。
 
-    客户端不可用时**不静默回落**本地：那会让“省内存”在某些情况下
-    惄惄失效，而用户以为浏览器跑在自己机器上。错误会从工具层
+    客户端不可用时**不静默回落**本地：那会让"省内存"在某些情况下
+    悄悄失效，而用户以为浏览器跑在自己机器上。错误会从工具层
     原样返回，由上层提示用户打开桌面端。
     """
     global _manager
-    if _device_project:
+    project_id = _current_device_project()
+    if project_id:
         from app.config import settings
         from app.tools.browser_device import DeviceBrowserBackend
 
         base = str(getattr(settings, "gateway_internal_url", "") or "")
         token = str(getattr(settings, "internal_token", "") or "")
         if base and token:
-            return DeviceBrowserBackend(base, token, _device_project)
+            return DeviceBrowserBackend(base, token, project_id)
         # 配置缺失不能静默降级：那会让“浏览器已下放”成为一个假象。
         raise BrowserUnavailableError(
             "device browser backend is not configured: gateway_internal_url / "
             "internal_token must be set for client-owned projects"
+        )
+    if not desktop_local_allowed():
+        # 远程/服务端引擎没有用户桌面可跑浏览器：必须拒绝，而不是在这里启动
+        # 一个服务端无头 Chromium（用户会以为操作发生在自己桌面上）。
+        raise BrowserUnavailableError(
+            "browser tools need a desktop (client) project: this engine is not running "
+            "in local desktop mode (CHIRON_DESKTOP_LOCAL is not set) and cannot start "
+            "a server-side browser; select a desktop project or use the desktop app"
         )
     if _manager is None:
         _manager = BrowserManager()
@@ -762,12 +1045,20 @@ async def browser_click(selector: str, tab_id: int | None = None) -> dict[str, A
 
 
 async def browser_type(
-    selector: str, text: str, tab_id: int | None = None
+        selector: str,
+        text: str,
+        tab_id: int | None = None,
+        press_enter: bool = False,
 ) -> dict[str, Any]:
     if not selector or not text:
         return {"error": "selector and text are required"}
     await _notify_highlight("type", selector=selector, label="输入")
-    result = await _mgr().type_text(_owner(), selector, text, tab_id)
+    if press_enter:
+        result = await _mgr().type_text(
+            _owner(), selector, text, tab_id, press_enter=True
+        )
+    else:
+        result = await _mgr().type_text(_owner(), selector, text, tab_id)
     return _redirect_denial(result, "browser_type") or result
 
 
@@ -851,11 +1142,13 @@ _TOOL_DEFS: list[tuple[str, str, dict[str, Any], list[str], Any]] = [
     ),
     (
         "browser_type",
-        "Type text into an element",
+        "Type text into an element. Set press_enter=true to press Enter afterwards "
+        "(submits the form even when the submit button is hidden or absent).",
         {
             "selector": {"type": "string"},
             "text": {"type": "string"},
             "tab_id": {"type": "integer"},
+            "press_enter": {"type": "boolean", "default": False},
         },
         ["selector", "text"],
         browser_type,

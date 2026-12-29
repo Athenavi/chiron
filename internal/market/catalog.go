@@ -1,6 +1,6 @@
 // Package market 提供「资源市场」的目录模型、内置目录与查询。
 //
-// 市场把四类可安装资源统一成一种条目形态（agent / skill / knowledge / mcp），
+// 市场把可安装资源统一成一种条目形态（agent / skill / knowledge / mcp / plugin），
 // 让网关用一套分页、筛选、安装流水线覆盖它们 —— 而不是四条几乎相同的
 // 端点 + 四套前端分支。
 //
@@ -30,10 +30,12 @@ const (
 	KindSkill     Kind = "skill"
 	KindKnowledge Kind = "knowledge"
 	KindMCP       Kind = "mcp"
+	// KindPlugin 是把技能/命令/MCP/UI 打成一个安装单元的插件包。
+	KindPlugin Kind = "plugin"
 )
 
 // Kinds 是全部合法类型，顺序即市场页 Tab 的顺序。
-var Kinds = []Kind{KindAgent, KindSkill, KindKnowledge, KindMCP}
+var Kinds = []Kind{KindAgent, KindSkill, KindKnowledge, KindMCP, KindPlugin}
 
 // SourceBuiltin 是随包发布的内置目录的固定源 id。
 //
@@ -146,6 +148,7 @@ var builtinFiles = map[Kind]string{
 	KindSkill:     "catalog/skills.json",
 	KindKnowledge: "catalog/knowledge.json",
 	KindMCP:       "catalog/mcp.json",
+	KindPlugin:    "catalog/plugins.json",
 }
 
 // builtinCache 是解析一次后的内置条目（进程内不可变）。

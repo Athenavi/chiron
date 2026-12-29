@@ -230,14 +230,17 @@ func TestDeviceFSReconnectReplacesOldConn(t *testing.T) {
 // ── 3) 忙碌期间持续有回包：不会被误判离线（心跳故意拉到远超读超时）──
 
 func TestDeviceFSBusyTrafficNotMarkedOffline(t *testing.T) {
+	// 读超时给慢 CI 留足余量：这是"忙碌时不断线"的语义测试，不是延迟基准测试；
+	// 单次 handler 150ms × 8 = 1.2s，仍超过 1s 读超时（靠入站回包续期），且大 read
+	// 1MiB（base64 约 1.4MB）在慢机器上也不会因一次读就撞上 deadline。
 	env := newDeviceFSTestEnv(t, deviceFSTimings{
-		readDeadline: 200 * time.Millisecond,
+		readDeadline: time.Second,
 		heartbeat:    10 * time.Second, // 关掉心跳：只能靠入站回包续期
 		writeTimeout: time.Second,
 	})
 	bigRead := strings.Repeat("x", 1<<20) // 1MiB：模拟大 read
 	env.dial(t, "dev-busy", func(req deviceOpRequest) *deviceOpResponse {
-		time.Sleep(40 * time.Millisecond) // 模拟大目录 walk 的单次耗时
+		time.Sleep(150 * time.Millisecond) // 模拟大目录 walk 的单次耗时
 		if req.Op == "read" {
 			return &deviceOpResponse{ID: req.ID, OK: true, DataB64: bigRead, Truncated: false}
 		}
@@ -247,7 +250,7 @@ func TestDeviceFSBusyTrafficNotMarkedOffline(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	// 连续 8 次 op，总时长（~320ms）已超过读超时的 2 倍。
+	// 连续 8 次 op，总时长（~1.2s）超过读超时；每次回包都会续期，所以不应掉线。
 	for i := 0; i < 8; i++ {
 		if _, err := env.hub.Call(ctx, conn.tenant, conn.user, conn.device,
 			deviceOpRequest{Op: "walk", Path: "/"}); err != nil {
@@ -470,4 +473,75 @@ func TestDeviceFSTimingsDefaults(t *testing.T) {
 	if h := (&deviceHub{}).timing(); h.readDeadline != 90*time.Second {
 		t.Fatalf("零值 hub 未回落到默认时间参数: %+v", h)
 	}
+}
+
+// ── CP-3：ACL / ADS / 硬链接协议字段回环 ──
+
+func TestDeviceFSACP3RoundTrip(t *testing.T) {
+	env := newDeviceFSTestEnv(t, deviceFSTimings{})
+	env.dial(t, "dev-cp3", func(req deviceOpRequest) *deviceOpResponse {
+		switch req.Op {
+		case "acl_get":
+			return &deviceOpResponse{
+				ID: req.ID, OK: true,
+				Acl: &deviceACL{Platform: "windows", SDDL: "O:S-1-5-32-544D:AI(A;OICI;FA;;;BA)"},
+			}
+		case "ads_list":
+			return &deviceOpResponse{
+				ID: req.ID, OK: true,
+				Streams: []deviceStream{{Name: "Zone.Identifier", Size: 26}},
+			}
+		case "ads_read":
+			if req.Stream != "meta" || req.MaxBytes != 16 {
+				return &deviceOpResponse{ID: req.ID, OK: false, Error: "unexpected ads_read args"}
+			}
+			return &deviceOpResponse{ID: req.ID, OK: true, DataB64: "aGk="}
+		case "ads_write", "ads_delete":
+			if req.Stream != "meta" {
+				return &deviceOpResponse{ID: req.ID, OK: false, Error: "unexpected stream"}
+			}
+			return &deviceOpResponse{ID: req.ID, OK: true}
+		case "hardlink":
+			if req.To == "" {
+				return &deviceOpResponse{ID: req.ID, OK: false, Error: "missing to"}
+			}
+			return &deviceOpResponse{ID: req.ID, OK: true}
+		default:
+			return &deviceOpResponse{ID: req.ID, OK: false, Error: "unsupported op: " + req.Op}
+		}
+	})
+	env.connFor(t, "dev-cp3")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	call := func(req deviceOpRequest) deviceOpResponse {
+		t.Helper()
+		resp, err := env.hub.Call(ctx, env.tenant, "u", "dev-cp3", req)
+		if err != nil {
+			t.Fatalf("%s: %v", req.Op, err)
+		}
+		if !resp.OK {
+			t.Fatalf("%s: device returned error: %s", req.Op, resp.Error)
+		}
+		return resp
+	}
+
+	acl := call(deviceOpRequest{Op: "acl_get", Root: `C:\proj`, Path: `C:\proj\a.txt`})
+	if acl.Acl == nil || acl.Acl.Platform != "windows" || !strings.HasPrefix(acl.Acl.SDDL, "O:") {
+		t.Fatalf("acl_get 回包未透传: %+v", acl.Acl)
+	}
+
+	streams := call(deviceOpRequest{Op: "ads_list", Root: `C:\proj`, Path: `C:\proj\a.txt`})
+	if len(streams.Streams) != 1 || streams.Streams[0].Name != "Zone.Identifier" || streams.Streams[0].Size != 26 {
+		t.Fatalf("ads_list 回包未透传: %+v", streams.Streams)
+	}
+
+	ads := call(deviceOpRequest{Op: "ads_read", Root: `C:\proj`, Path: `C:\proj\a.txt`, Stream: "meta", MaxBytes: 16})
+	if ads.DataB64 != "aGk=" {
+		t.Fatalf("ads_read 数据未透传: %+v", ads)
+	}
+
+	call(deviceOpRequest{Op: "ads_write", Root: `C:\proj`, Path: `C:\proj\a.txt`, Stream: "meta", DataB64: "aGk="})
+	call(deviceOpRequest{Op: "ads_delete", Root: `C:\proj`, Path: `C:\proj\a.txt`, Stream: "meta"})
+	call(deviceOpRequest{Op: "hardlink", Root: `C:\proj`, Path: `C:\proj\a.txt`, To: `C:\proj\b.txt`})
 }

@@ -923,6 +923,13 @@ watch(
             ? $t('workflow.job_finished_main_agent_auto_continues')
             : $t('workflow.subtask_complete_main_agent_auto_summarizes') }}
         </div>
+        <div
+            v-if="item.kind === 'text' && item.role === 'user' && (item as TextItem).authorUserId"
+            :title="(item as TextItem).authorUserId"
+            class="collab-author-badge"
+        >
+          {{ $t('settings.collab_author', {id: ((item as TextItem).authorUserId || '').slice(0, 8)}) }}
+        </div>
         <!-- Super-agent 接管期间产生的回合，分两种位置标记，避免一轮里重复出现：
              - 注入的巡检指令（messages.source）标在用户消息上
              - 该轮的实际产出（turns.origin）标在助手回复上 —— 这才是用户要认出来的东西 -->
@@ -1611,6 +1618,19 @@ watch(
   .kb-citation { min-height: 32px; padding: 4px 10px; }
 }
 /* 子 Agent 自动轮注入的消息标记（见 internal/api/agent_followup.go） */
+/* 协作会话里标出发送者：同一会话可能有多个账号提交用户消息。 */
+.collab-author-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 2px 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  background: var(--bg-code);
+  border: var(--hairline-width) solid var(--border-subtle);
+  border-radius: var(--sig-radius-button);
+}
 .followup-badge {
   display: inline-flex; align-items: center; gap: 4px;
   margin-top: 6px; padding: 2px 8px; font-size: var(--fs-xs);

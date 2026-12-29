@@ -180,12 +180,13 @@ test('buildGatewayEnv 打开本地会话引导：不打开就没有任何身份�
 })
 
 test('buildGatewayEnv 注入前端产物目录：网关据此托管 SPA，分享链接才有可打开的宿主', () => {
+    const webRoot = 'C:\\app\\resources\\app.asar.unpacked\\dist'
   const env = stack.buildGatewayEnv(
     { pgDsn: 'postgresql://x', redisAddr: '' },
-    { appSecret: VALID_SECRET, port: 9100, env: {}, webRoot: 'C:\app\resources\web' },
+      {appSecret: VALID_SECRET, port: 9100, env: {}, webRoot},
   )
 
-  assert.equal(env.CHIRON_WEB_ROOT, 'C:\app\resources\web')
+    assert.equal(env.CHIRON_WEB_ROOT, webRoot)
 })
 
 test('buildGatewayEnv 没有 webRoot 时不写 CHIRON_WEB_ROOT（网关不托管，行为与引入前一致）', () => {
@@ -196,21 +197,26 @@ test('buildGatewayEnv 没有 webRoot 时不写 CHIRON_WEB_ROOT（网关不托管
   assert.equal(env.CHIRON_WEB_ROOT, undefined)
 })
 
-test('resolveWebRoot：打包态取 <resources>/web，开发态取传入的 dist，找不到返回空串', () => {
+test('resolveWebRoot：打包态取 <resources>/app.asar.unpacked/dist，开发态取传入的 dist，找不到返回空串', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-webroot-'))
   try {
     const resourcesDir = path.join(base, 'resources')
-    fs.mkdirSync(path.join(resourcesDir, 'web'), { recursive: true })
-    fs.writeFileSync(path.join(resourcesDir, 'web', 'index.html'), '<html></html>')
+      const unpackedDist = path.join(resourcesDir, 'app.asar.unpacked', 'dist')
+      fs.mkdirSync(unpackedDist, {recursive: true})
+      fs.writeFileSync(path.join(unpackedDist, 'index.html'), '<html></html>')
 
-    // 打包态：<resources>/web 优先于开发态 dist。
+      // 打包态：<resources>/app.asar.unpacked/dist 优先于开发态 dist。
     const devDist = path.join(base, 'dist')
     fs.mkdirSync(devDist, { recursive: true })
     fs.writeFileSync(path.join(devDist, 'index.html'), '<html></html>')
-    assert.equal(stack.resolveWebRoot({ resourcesDir, devDist }), path.join(resourcesDir, 'web'))
+      assert.equal(stack.resolveWebRoot({resourcesDir, devDist}), unpackedDist)
+
+      // 旧布局 resources/web 不再被识别（asarUnpack 已取代额外复制）。
+      fs.mkdirSync(path.join(resourcesDir, 'web'), {recursive: true})
+      fs.writeFileSync(path.join(resourcesDir, 'web', 'index.html'), '<html></html>')
 
     // 目录存在但没有 index.html ⇒ 不算找到（"托管成功但永远 404"就是这个坑）。
-    fs.rmSync(path.join(resourcesDir, 'web', 'index.html'))
+      fs.rmSync(path.join(unpackedDist, 'index.html'))
     assert.equal(stack.resolveWebRoot({ resourcesDir, devDist }), devDist)
     fs.rmSync(path.join(devDist, 'index.html'))
     assert.equal(stack.resolveWebRoot({ resourcesDir, devDist }), '')
@@ -224,14 +230,15 @@ test('resolveWebRoot：打包态取 <resources>/web，开发态取传入的 dist
 test('buildGatewayEnv 未给 webRoot 时从 resourcesDir 探测，而不是各自拼路径', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-gwenv-'))
   try {
-    fs.mkdirSync(path.join(base, 'web'), { recursive: true })
-    fs.writeFileSync(path.join(base, 'web', 'index.html'), '<html></html>')
+      const unpackedDist = path.join(base, 'app.asar.unpacked', 'dist')
+      fs.mkdirSync(unpackedDist, {recursive: true})
+      fs.writeFileSync(path.join(unpackedDist, 'index.html'), '<html></html>')
 
     const env = stack.buildGatewayEnv(
       { pgDsn: 'postgresql://x', redisAddr: '' },
       { appSecret: VALID_SECRET, port: 9100, env: {}, resourcesDir: base },
     )
-    assert.equal(env.CHIRON_WEB_ROOT, path.join(base, 'web'))
+      assert.equal(env.CHIRON_WEB_ROOT, unpackedDist)
   } finally {
     fs.rmSync(base, { recursive: true, force: true })
   }
@@ -401,6 +408,8 @@ test('buildEngineEnv 用引擎认的变量名，并显式开降级模式', () =>
   assert.equal(env.HTTP_PORT, '9100')
   // **单机必须显式降级**：否则 verify_sandbox_backend 会在缺 SANDBOX_SERVICE_URL 时拒绝启动
   assert.equal(env.DEGRADED_MODE, 'true')
+    // 只有本地桌面引擎可直连 cua-driver；远程/服务端引擎没有这个标记，改走设备桥。
+    assert.equal(env.CHIRON_DESKTOP_LOCAL, '1')
   // 引擎要 URI 形态；引导器给的是 host:port
   assert.equal(env.REDIS_URL, 'redis://127.0.0.1:50404')
 })
@@ -1921,4 +1930,49 @@ test('引擎 10 分钟内崩 3 次：停止自动重启，并把崩溃日志与�
   await new Promise(r => setTimeout(r, 50))
   assert.equal(calls.length, 5, '放弃自愈后不许再 spawn，否则就是刷屏兜圈')
   assert.equal(giveUps.length, 1, '放弃通知只发一次，避免崩溃循环里反复弹窗')
+})
+
+test('startXerj 在进程退出时快速失败，并把 stderr 原因写进日志', async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chiron-xerj-test-'))
+    t.after(() => fs.rmSync(tmp, {recursive: true, force: true}))
+    const resources = path.join(tmp, 'resources')
+  const platformKey =
+      process.platform === 'win32'
+          ? 'win32-x64'
+          : process.platform === 'darwin'
+              ? process.arch === 'arm64'
+                  ? 'darwin-arm64'
+                  : 'darwin-x64'
+              : 'linux-x64'
+  const exeName = process.platform === 'win32' ? 'xerj.exe' : 'xerj'
+  const exeDir = path.join(resources, 'xerj', platformKey)
+    fs.mkdirSync(exeDir, {recursive: true})
+  fs.writeFileSync(path.join(exeDir, exeName), 'stub')
+
+    const child = fakeChild()
+    withFakeSpawn(t, child)
+    const logs = []
+    stack._setLog(msg => logs.push(msg))
+    t.after(() => stack._setLog(null))
+
+    const net = require('node:net')
+    const probe = net.createServer()
+    await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
+    const closedPort = probe.address().port
+    await new Promise(resolve => probe.close(resolve))
+
+    const promise = stack.startXerj({
+        resourcesDir: resources,
+        dataDir: path.join(tmp, 'data'),
+        xerjPort: closedPort,
+    })
+    child.stderr.write('Error: xerj-console bootstrap: format version 4 > supported 3\n')
+    child.emit('exit', 1)
+    const result = await promise
+
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'not-listening')
+    assert.equal(result.up, false)
+    assert.match(logs.join('\n'), /format version 4/)
+    assert.match(logs.join('\n'), /进程已退出/)
 })

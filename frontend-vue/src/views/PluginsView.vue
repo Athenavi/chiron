@@ -648,6 +648,7 @@ async function testPlugin(p: Plugin) {
           <Button
             v-if="!searchQuery"
             type="primary"
+            data-testid="plugins-browse-market"
             @click="goToMarket"
           >
             <template #icon>
@@ -909,7 +910,10 @@ async function testPlugin(p: Plugin) {
               <span class="plugin-desc">{{ pkg.version }} · {{ pkg.license }} · {{ pkg.tier }}</span>
             </div>
             <div class="card-meta">
-              <Tag :color="pkg.loadable ? 'green' : 'red'">
+              <Tag
+                :color="pkg.loadable ? 'green' : 'red'"
+                data-testid="zcode-license-tag"
+              >
                 {{ pkg.license_status }}
               </Tag>
               <Tag v-if="pkg.skills">
@@ -925,12 +929,14 @@ async function testPlugin(p: Plugin) {
             <div
               v-if="pkg.blocked_reason"
               class="plugin-desc"
+              data-testid="zcode-blocked-reason"
             >
               {{ pkg.blocked_reason }}
             </div>
             <div
               v-if="pkg.load_error"
               class="test-result"
+              data-testid="zcode-load-error"
             >
               {{ pkg.load_error }}
             </div>
@@ -1010,7 +1016,7 @@ async function testPlugin(p: Plugin) {
             <label class="form-label">{{ $t('common.mcp_oauth_client_id') }}</label>
             <Input
               v-model:value="form.oauthClientId"
-              placeholder="chiron-desktop"
+              placeholder="chiron"
               class="mono-input"
             />
             <div class="form-hint">{{ $t('common.mcp_oauth_hint') }}</div>

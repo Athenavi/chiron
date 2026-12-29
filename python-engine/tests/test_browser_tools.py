@@ -76,6 +76,8 @@ class FakeManager:
 @pytest.fixture
 def fake_manager(monkeypatch):
     manager = FakeManager()
+    # 本地 Playwright 后端只在“本机桌面模式”下允许；工具单测显式打开该开关。
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
     monkeypatch.setattr(browser, "_manager", manager)
     return manager
 
@@ -194,6 +196,27 @@ class _FakeContext:
         raise AssertionError("CDP 模式不该新建页面")
 
 
+class _FakePage:
+    """一个足够像 Playwright Page 的替身：URL 与跨导航标记。"""
+
+    def __init__(self, url: str, *, marker: bool = False) -> None:
+        self._url = url
+        self._marker = marker
+
+    def url(self) -> str:
+        return self._url
+
+    async def evaluate(self, _script: str):
+        return self._marker
+
+
+class _NewPageContext(_FakeContext):
+    async def new_page(self):
+        page = _FakePage("about:blank")
+        self.pages.append(page)
+        return page
+
+
 class _FakeBrowser:
     """CDP 连上来的浏览器：已经有 context，且 close 有副作用。"""
 
@@ -219,6 +242,7 @@ class _FakePlaywright:
 async def test_cdp_adopts_existing_context_instead_of_creating_one():
     """CDP 模式必须复用已有 context：新建的那批页面用户看不见。"""
     manager = browser.BrowserManager()
+    manager._cdp_attached = True
     existing = _FakeContext()
     fake_browser = _FakeBrowser()
     fake_browser.contexts = [existing]
@@ -226,6 +250,110 @@ async def test_cdp_adopts_existing_context_instead_of_creating_one():
     ctx = await manager._adopt_or_create_context(fake_browser)
 
     assert ctx is existing, "应复用连上来的 context"
+
+
+@pytest.mark.asyncio
+async def test_cdp_adopts_embedded_view_page_by_marker_url(monkeypatch):
+    """CDP 模式必须认领桌面的内嵌视图页，否则页面用户看不见。"""
+    monkeypatch.setenv("CHIRON_BROWSER_VIEW_URL", "about:blank#chiron-browser-view")
+    manager = browser.BrowserManager()
+    view = _FakePage("about:blank#chiron-browser-view")
+    ctx = _FakeContext()
+    ctx.pages = [_FakePage("http://localhost:5173/"), view]
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [ctx]
+    manager._browser = fake_browser
+    manager._cdp_attached = True
+
+    tabs = await manager._tabs_for("local")
+
+    assert len(tabs) == 1
+    assert tabs[0].page is view
+
+
+@pytest.mark.asyncio
+async def test_cdp_prefers_context_that_holds_embedded_view(monkeypatch):
+    """内嵌视图在独立 Electron partition，不保证是 contexts[0]。"""
+    monkeypatch.setenv("CHIRON_BROWSER_VIEW_URL", "about:blank#chiron-browser-view")
+    manager = browser.BrowserManager()
+    manager._cdp_attached = True
+    main_ctx = _FakeContext()
+    main_ctx.pages = [_FakePage("http://localhost:5173/")]
+    view_ctx = _FakeContext()
+    view = _FakePage("about:blank#chiron-browser-view")
+    view_ctx.pages = [view]
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [main_ctx, view_ctx]
+    manager._browser = fake_browser
+
+    tabs = await manager._tabs_for("local")
+
+    assert manager._contexts["local"] is view_ctx
+    assert len(tabs) == 1
+    assert tabs[0].page is view
+
+
+@pytest.mark.asyncio
+async def test_launched_browser_isolates_context_per_owner():
+    """自己 launch 的浏览器按 owner 隔离 context，第二个 owner 不能复用第一个。"""
+    manager = browser.BrowserManager()
+
+    class _Launched:
+        def __init__(self) -> None:
+            self.contexts: list[_FakeContext] = []
+            self.created = 0
+
+        async def new_context(self):
+            self.created += 1
+            ctx = _FakeContext()
+            self.contexts.append(ctx)
+            return ctx
+
+    fake_browser = _Launched()
+    manager._browser = fake_browser
+    manager._cdp_attached = False
+
+    first = await manager._context("tenant-a:user-1")
+    second = await manager._context("tenant-a:user-2")
+
+    assert first is not second
+    assert fake_browser.created == 2
+
+
+@pytest.mark.asyncio
+async def test_cdp_adopts_view_page_after_user_navigation(monkeypatch):
+    """用户导航后初始 URL 已消失，仍要能靠页面里的标记认领。"""
+    monkeypatch.setenv("CHIRON_BROWSER_VIEW_URL", "about:blank#chiron-browser-view")
+    manager = browser.BrowserManager()
+    main_page = _FakePage("http://localhost:5173/")
+    view = _FakePage("https://example.com/", marker=True)
+    ctx = _FakeContext()
+    ctx.pages = [main_page, view]
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [ctx]
+    manager._browser = fake_browser
+    manager._cdp_attached = True
+
+    tabs = await manager._tabs_for("local")
+
+    assert len(tabs) == 1
+    assert tabs[0].page is view
+
+
+@pytest.mark.asyncio
+async def test_without_view_marker_keeps_new_page_fallback(monkeypatch):
+    """没有桌面视图（团队模式/headless）时行为不变：照常新建页面。"""
+    monkeypatch.delenv("CHIRON_BROWSER_VIEW_URL", raising=False)
+    manager = browser.BrowserManager()
+    ctx = _NewPageContext()
+    fake_browser = _FakeBrowser()
+    fake_browser.contexts = [ctx]
+    manager._browser = fake_browser
+    manager._cdp_attached = True
+
+    tab = await manager._current("local")
+
+    assert tab.page is ctx.pages[-1], "没有标记时不应吞掉原有新建路径"
 
 
 @pytest.mark.asyncio
@@ -437,11 +565,41 @@ def test_detect_system_browser_is_gone():
 # 只会让内存悄悄涨回去 —— 所以必须显式钉住两个方向。
 
 
-def test_plain_session_uses_local_playwright_backend():
-    """没有项目归属（纯聊天 / 团队 Web）时走本地实现。"""
+def test_plain_session_uses_local_playwright_backend(monkeypatch):
+    """本机桌面模式下没有项目归属（纯聊天 / 团队 Web）才走本地实现。"""
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
+    monkeypatch.setattr(browser, "_manager", None)
     browser.set_device_project("")
     try:
         assert isinstance(browser._mgr(), browser.BrowserManager)
+    finally:
+        browser.set_device_project("")
+
+
+def test_plain_session_without_local_desktop_mode_fails_closed(monkeypatch):
+    """远程/服务端引擎里没有 client 项目必须拒绝，不能起服务端无头浏览器。"""
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(browser, "_manager", None)
+    browser.set_device_project("")
+    try:
+        with pytest.raises(browser.BrowserUnavailableError, match="CHIRON_DESKTOP_LOCAL"):
+            browser._mgr()
+        assert browser._manager is None, "拒绝时不能实例化 BrowserManager"
+    finally:
+        browser.set_device_project("")
+
+
+@pytest.mark.asyncio
+async def test_browser_tool_refuses_without_local_desktop_mode(monkeypatch):
+    """工具入口同样 fail-closed：不触碰本地 Playwright，不返回假成功。"""
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(browser, "_manager", None)
+    monkeypatch.setattr(browser, "_url_denial", lambda *a, **k: None)
+    browser.set_device_project("")
+    try:
+        with pytest.raises(browser.BrowserUnavailableError, match="CHIRON_DESKTOP_LOCAL"):
+            await browser.browser_navigate("https://example.com")
+        assert browser._manager is None
     finally:
         browser.set_device_project("")
 
@@ -466,6 +624,60 @@ def test_client_project_routes_to_device_backend(monkeypatch):
         browser.set_device_project("")
 
 
+def test_server_project_does_not_route_to_device_backend(monkeypatch):
+    """provider=server 的项目即使带 project id 也不能走设备通道。
+
+    网关 /v1/device-browser/ 只认 provider=client 的项目；本机桌面模式下
+    服务端项目走本地实现，不会把服务端项目 id 传给设备桥。
+    """
+    from app.config import settings
+
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
+    monkeypatch.setattr(settings, "gateway_internal_url", "http://127.0.0.1:8080", raising=False)
+    monkeypatch.setattr(settings, "internal_token", "test-token", raising=False)
+    monkeypatch.setattr(browser, "_manager", None)
+    browser.set_device_project("proj-server-1", "server")
+    try:
+        assert isinstance(browser._mgr(), browser.BrowserManager)
+    finally:
+        browser.set_device_project("")
+
+
+def test_server_project_without_local_desktop_mode_fails_closed(monkeypatch):
+    """远程/服务端引擎里的 server 项目同样不能回落到服务端 Playwright。"""
+    from app.config import settings
+    from app.tools.context import set_tool_context
+
+    monkeypatch.delenv("CHIRON_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr(settings, "gateway_internal_url", "http://127.0.0.1:8080", raising=False)
+    monkeypatch.setattr(settings, "internal_token", "test-token", raising=False)
+    monkeypatch.setattr(browser, "_manager", None)
+    browser.set_device_project("proj-server-1", "server")
+    set_tool_context(project_locator={"id": "proj-server-1", "provider": "server"})
+    try:
+        with pytest.raises(browser.BrowserUnavailableError, match="CHIRON_DESKTOP_LOCAL"):
+            browser._mgr()
+        assert browser._manager is None
+    finally:
+        browser.set_device_project("")
+        set_tool_context(project_locator={})
+
+
+def test_client_provider_routes_to_device_backend(monkeypatch):
+    """provider=client 时显式传给 set_device_project 也路由到设备后端。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "gateway_internal_url", "http://127.0.0.1:8080", raising=False)
+    monkeypatch.setattr(settings, "internal_token", "test-token", raising=False)
+    browser.set_device_project("proj-client-1", "client")
+    try:
+        from app.tools.browser_device import DeviceBrowserBackend
+
+        assert isinstance(browser._mgr(), DeviceBrowserBackend)
+    finally:
+        browser.set_device_project("")
+
+
 def test_client_project_without_config_fails_loud(monkeypatch):
     """配置缺失时必须报错，不能静默降级到本地 —— 那会让"已下放"变成假象。"""
     from app.config import settings
@@ -478,6 +690,67 @@ def test_client_project_without_config_fails_loud(monkeypatch):
             browser._mgr()
     finally:
         browser.set_device_project("")
+
+
+def test_tool_context_locator_overrides_process_binding(monkeypatch):
+    """工具上下文里的 project_locator 是归属权威：并发会话不会互相覆盖。
+
+    统一链路 / 子代理会带着 project_locator 进入工具调用；一个 server 会话
+    不能把另一个 client 会话的 browser_* 挤到服务端 Playwright 上。
+    """
+    from app.config import settings
+    from app.tools.context import set_tool_context
+
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
+    monkeypatch.setattr(settings, "gateway_internal_url", "http://127.0.0.1:8080", raising=False)
+    monkeypatch.setattr(settings, "internal_token", "test-token", raising=False)
+    monkeypatch.setattr(browser, "_manager", None)
+    browser.set_device_project("")
+    set_tool_context(project_locator={"id": "proj-ctx", "provider": "client"})
+    try:
+        from app.tools.browser_device import DeviceBrowserBackend
+
+        mgr = browser._mgr()
+        assert isinstance(mgr, DeviceBrowserBackend)
+        assert mgr._project == "proj-ctx"
+
+        # 即使任务绑定还是 client，server 项目的 locator 也必须走本地实现
+        browser.set_device_project("proj-stale", "client")
+        set_tool_context(project_locator={"id": "proj-srv", "provider": "server"})
+        assert isinstance(browser._mgr(), browser.BrowserManager)
+    finally:
+        browser.set_device_project("")
+        set_tool_context(project_locator={})
+
+
+def test_set_device_project_is_task_scoped():
+    """set_device_project 不能是进程级全局：并发 run 的归属互相隔离。"""
+    import asyncio
+    import contextvars
+
+    results: dict[str, bool] = {}
+
+    async def run_client():
+        browser.set_device_project("proj-a", "client")
+        await asyncio.sleep(0)
+        results["a"] = browser._current_device_project() == "proj-a"
+
+    async def run_server():
+        browser.set_device_project("proj-b", "server")
+        await asyncio.sleep(0)
+        results["b"] = browser._current_device_project() == ""
+
+    async def main():
+        # 每个任务拿到独立的 context 副本（模拟真实 asyncio 任务 / 子代理）
+        await asyncio.gather(
+            asyncio.create_task(run_client(), context=contextvars.copy_context()),
+            asyncio.create_task(run_server(), context=contextvars.copy_context()),
+        )
+
+    asyncio.run(main())
+    assert results == {"a": True, "b": True}
+    # 主上下文未被污染
+    assert browser._current_device_project() == ""
 
 
 @pytest.mark.asyncio
@@ -493,6 +766,45 @@ async def test_device_backend_unavailable_is_not_silently_swallowed(monkeypatch)
     monkeypatch.setattr(backend, "_call", _boom)
     with pytest.raises(DeviceBrowserUnavailableError, match="no client"):
         await backend.navigate("owner", "https://example.com/")
+
+
+@pytest.mark.asyncio
+async def test_device_backend_sends_internal_token_header(monkeypatch):
+    """网关 /v1/device-browser/ 只认 X-Internal-Token；发 Bearer 会被 401。"""
+    import httpx
+
+    from app.tools.browser_device import DeviceBrowserBackend
+
+    captured: dict = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"data": {"result": {"tabs": [], "op": "tab_list"}}}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            captured.update(url=url, json=json, headers=headers)
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    backend = DeviceBrowserBackend("http://127.0.0.1:33389", "internal-token-1", "proj-9")
+    result = await backend.tab_list("owner-1")
+
+    assert result == {"tabs": [], "op": "tab_list"}
+    assert captured["url"] == "http://127.0.0.1:33389/v1/device-browser/proj-9"
+    assert captured["headers"]["X-Internal-Token"] == "internal-token-1"
+    assert "authorization" not in {k.lower() for k in captured["headers"]}
 
 
 class RedirectManager(FakeManager):
@@ -512,6 +824,8 @@ class RedirectManager(FakeManager):
 @pytest.fixture
 def redirect_manager(monkeypatch):
     manager = RedirectManager()
+    # 本地 Playwright 后端只在“本机桌面模式”下允许；工具单测显式打开该开关。
+    monkeypatch.setenv("CHIRON_DESKTOP_LOCAL", "1")
     monkeypatch.setattr(browser, "_manager", manager)
     return manager
 

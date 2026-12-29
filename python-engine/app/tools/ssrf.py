@@ -247,6 +247,19 @@ class _PinnedNetworkBackend:
                 local_address=local_address,
                 socket_options=socket_options,
             )
+        # 系统/环境代理豁免：httpx 在 trust_env=True 时会把请求发往本机代理
+        # （常见 127.0.0.1:7890）。代理地址本身是用户环境配置的端点，不是请求
+        # 目标 —— 目标 URL 已在 assert_safe_url() 层校验过；若不豁免，连接期
+        # 校验会把代理回环地址当 SSRF 拦下（"blocked address at connect time:
+        # 127.0.0.1"），导致所有出网工具在开代理的机器上不可用。
+        if _is_configured_proxy_endpoint(host, port):
+            return await self._delegate.connect_tcp(
+                host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
         pinned = resolve_validated_ips(host, port)[0]
         return await self._delegate.connect_tcp(
             pinned,
@@ -274,6 +287,52 @@ def _host_explicitly_allowed(host: str) -> bool:
         if h.strip()
     }
     return bool(host) and host.lower() in allowed
+
+
+def _configured_proxy_endpoints() -> set[tuple[str, int]]:
+    """环境/系统代理的 ``(host_lower, port)`` 集合。
+
+    来源与 httpx 一致：HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 环境变量（大小写都认）
+    以及 ``urllib.request.getproxies()``（覆盖 Windows 系统代理）。
+    仅用于连接期豁免"发往代理本身"的 TCP 连接；请求目标仍由 assert_safe_url 校验。
+    """
+    endpoints: set[tuple[str, int]] = set()
+    env_keys = (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "all_proxy",
+    )
+    raw_values = [os.getenv(key) for key in env_keys]
+    try:
+        import urllib.request
+
+        raw_values.extend(urllib.request.getproxies().values())
+    except Exception:  # noqa: BLE001 — 读系统代理失败不影响判定
+        pass
+    for raw in raw_values:
+        value = str(raw or "").strip()
+        if not value:
+            continue
+        if "://" not in value:
+            value = "http://" + value
+        try:
+            parsed = urlparse(value)
+            host = (parsed.hostname or "").strip().lower()
+            if not host:
+                continue
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            continue
+        endpoints.add((host, port))
+        # 本机代理等价写法：127.0.0.1 / localhost / ::1 视为同一端点
+        if host in {"127.0.0.1", "localhost", "::1"}:
+            for alias in ("127.0.0.1", "localhost", "::1"):
+                endpoints.add((alias, port))
+    return endpoints
+
+
+def _is_configured_proxy_endpoint(host: str, port: int) -> bool:
+    target = (str(host or "").strip().lower(), int(port))
+    return target in _configured_proxy_endpoints()
 
 
 def _connection_pools(transport: Any) -> list[Any]:

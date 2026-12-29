@@ -94,7 +94,13 @@ BROWSER_TOOL_PREFIX = "browser_"
 
 #: 桌面控制工具的公共前缀。它可以操作任意应用（包括浏览器与凭据管理器），
 #: 因此在 offline 与 credential=isolated 下都整体禁用。
+#: 内置 ``computer_*`` 工具已移除；保留该前缀用于拒绝旧会话/用户插件中仍存在的同名工具。
 COMPUTER_TOOL_PREFIX = "computer_"
+
+#: cua-driver 内置 MCP 插件的工具前缀（`cua-driver_<tool>`）。完整桌面控制能力
+#: 可读取任意应用（含凭据管理器），即便走 ``use_capability`` 代理、即使 source=mcp，
+#: 也必须在这里按名称显式拦截（offline 与 credential=isolated 均整体禁用）。
+CUA_DRIVER_TOOL_PREFIX = "cua-driver_"
 
 #: 代理外部能力的单一入口（``use_capability``）：背后挂什么工具由 MCP/插件决定，
 #: 库里无法保证只读 ⇒ 凭证隔离下不放行。
@@ -307,6 +313,7 @@ def network_tool_denial(tool_name: str, *, source: str = "builtin") -> str | Non
         or name in NETWORK_TOOL_NAMES
         or name in NETWORK_ADMIN_TOOL_NAMES
         or name.startswith(COMPUTER_TOOL_PREFIX)
+            or name.startswith(CUA_DRIVER_TOOL_PREFIX)
     ):
         return (
             f"isolation_network_denied: tool '{name}' is not allowed when "
@@ -350,7 +357,7 @@ def credential_tool_denial(
             "isolation_credential_denied: browser tools can connect to your browser "
             f"profile (CDP) and reach logged-in sessions; disabled under {suffix}"
         )
-    if name.startswith(COMPUTER_TOOL_PREFIX):
+    if name.startswith(COMPUTER_TOOL_PREFIX) or name.startswith(CUA_DRIVER_TOOL_PREFIX):
         return (
             "isolation_credential_denied: computer control can read any desktop app "
             f"(including credential stores) and is disabled under {suffix}"
@@ -581,6 +588,7 @@ def fail_closed_network_denial(tool_name: str, *, source: str = "builtin") -> st
         or name in NETWORK_TOOL_NAMES
         or name in NETWORK_ADMIN_TOOL_NAMES
         or name.startswith(COMPUTER_TOOL_PREFIX)
+        or name.startswith(CUA_DRIVER_TOOL_PREFIX)
     )
     if not guarded:
         return None
@@ -601,7 +609,7 @@ def fail_closed_credential_denial(
             "isolation_credential_denied: browser tools can reach logged-in sessions; "
             "denied because the credential policy gate failed (fails closed)"
         )
-    if name.startswith(COMPUTER_TOOL_PREFIX):
+    if name.startswith(COMPUTER_TOOL_PREFIX) or name.startswith(CUA_DRIVER_TOOL_PREFIX):
         return (
             "isolation_credential_denied: computer control can read credential stores; "
             "denied because the credential policy gate failed (fails closed)"

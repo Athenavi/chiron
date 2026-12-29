@@ -26,7 +26,7 @@ from typing import Any
 
 from app.http_client import shared_client
 from app.media.store import get_store
-from app.tools.context import get_gateway, get_tenant_id, get_user_id
+from app.tools.context import get_gateway, get_tenant_id, get_tool_context, get_user_id
 from app.tools.registry import registry
 from app.tools.ssrf import assert_safe_url, fetch_url_safe
 
@@ -618,8 +618,17 @@ async def vision_analyze(
     """
     from app.media.analyzer import analyze_image
 
-    result = await analyze_image(image_url, prompt=prompt, gateway=get_gateway())
+    result = await analyze_image(
+        image_url,
+        prompt=prompt,
+        gateway=get_gateway(),
+        model=str(get_tool_context("llm_model") or "").strip() or None,
+    )
     if result.get("success"):
+        return result
+    # 只有 analyzer 没拿到网关时才走下面的降级：对同一条 gateway、同一个模型重试一遍
+    # 只会重复同一个 LLM 错误，还会把上游真实 message 再盖一层。
+    if "no LLM gateway" not in str(result.get("error") or ""):
         return result
     # analyze_image 失败时降级：用 llm 客户端直接调用
     try:
@@ -640,7 +649,11 @@ async def vision_analyze(
         gateway = get_gateway()
         if gateway is None:
             return {"success": False, "error": "no LLM gateway bound in tool context"}
-        model = os.getenv("VISION_MODEL", "gpt-4o")
+        model = (
+                os.getenv("VISION_MODEL")
+                or str(get_tool_context("llm_model") or "").strip()
+                or settings.default_model
+        )
         messages = [
             {
                 "role": "user",
@@ -654,11 +667,19 @@ async def vision_analyze(
             }
         ]
         response = await gateway.chat(messages, model=model)
+        content = response.content if hasattr(response, "content") else str(response)
+        if (
+                str(getattr(response, "finish_reason", "") or "") == "error"
+                or not str(content or "").strip()
+        ):
+            detail = str(
+                getattr(response, "message", "")
+                or f"model returned empty content (model={model})"
+            )
+            return {"success": False, "error": detail, "model": model}
         return {
             "success": True,
-            "analysis": (
-                response.content if hasattr(response, "content") else str(response)
-            ),
+            "analysis": content,
             "model": model,
             "analyzed_at": datetime.now(UTC).isoformat(),
         }
@@ -822,25 +843,72 @@ async def file_analyzer(
     """分析文件内容（PDF/CSV/Excel/图片/文本等）。
 
     Args:
-        file_url: 文件 URL
+        file_url: 文件 URL（http/https）或工作区内的文件路径（相对路径/
+            Windows 绝对路径）。本地路径直接经工作区后端读取，不经过 URL/SSRF 校验。
         analysis_type: 分析类型（auto/pdf/csv/image/text）
         custom_prompt: 自定义分析提示词
 
     Returns:
         包含分析结果的字典
     """
-    # SSRF 防护
-    assert_safe_url(file_url)
+    raw_input = str(file_url or "").strip()
+    if not raw_input:
+        return {"error": "file_url is required"}
+
+    from urllib.parse import unquote, urlparse
+
+    try:
+        parsed = urlparse(raw_input)
+        scheme = parsed.scheme.lower()
+    except Exception:  # noqa: BLE001 — 解析失败按本地路径处理，交给后端校验
+        parsed = None
+        scheme = ""
+
+    is_remote = scheme in ("http", "https")
+    if is_remote:
+        # SSRF 防护（仅针对远端 URL）
+        assert_safe_url(raw_input)
+    elif scheme == "file":
+        local_path = unquote(parsed.path) if parsed is not None else raw_input
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:/", local_path):
+            local_path = local_path[1:]
+    elif len(raw_input) >= 2 and raw_input[1] == ":" and raw_input[0].isalpha():
+        # Windows 盘符路径（C:\foo）：urlparse 会把 "c" 当成 scheme，不能送进
+        # assert_safe_url（否则报 blocked scheme: c）。
+        local_path = raw_input
+    elif scheme and len(scheme) > 1:
+        return {
+            "error": (
+                f"blocked scheme: {scheme} (only http/https URLs or workspace file paths "
+                "are supported)"
+            )
+        }
+    else:
+        local_path = raw_input
 
     from app.config import settings as s
 
     try:
-        # 下载文件
-        async with shared_client(timeout=s.http_timeout_long, follow_redirects=False) as client:
-            resp = await fetch_url_safe(client, file_url)
-            resp.raise_for_status()
-            file_data = resp.content
-            content_type = resp.headers.get("content-type", "")
+        if is_remote:
+            # 下载文件
+            async with shared_client(timeout=s.http_timeout_long, follow_redirects=False) as client:
+                resp = await fetch_url_safe(client, raw_input)
+                resp.raise_for_status()
+                file_data = resp.content
+                content_type = resp.headers.get("content-type", "")
+            file_name = raw_input.split("?", 1)[0]
+        else:
+            # 本地工作区文件：走同一后端（影子/远程后端都适用），不碰 URL 规则。
+            from app.backends.context import get_backend
+
+            local_result = await get_backend().read_bytes(local_path)
+            if local_result.error:
+                return {"error": local_result.error}
+            file_data = local_result.data
+            import mimetypes
+
+            content_type = mimetypes.guess_type(local_path)[0] or "application/octet-stream"
+            file_name = local_path
 
         # 文件大小限制（100MB）
         if len(file_data) > MAX_DOWNLOAD_SIZE:
@@ -848,9 +916,10 @@ async def file_analyzer(
 
         # 根据类型决定分析策略
         is_image = content_type.startswith("image/") or analysis_type == "image"
-        is_pdf = "pdf" in content_type or analysis_type == "pdf" or file_url.lower().endswith(".pdf")
-        is_csv = "csv" in content_type or analysis_type == "csv" or file_url.lower().endswith(".csv")
-        is_excel = "spreadsheet" in content_type or analysis_type in ("excel", "xlsx") or file_url.lower().endswith((".xlsx", ".xls"))
+        is_pdf = "pdf" in content_type or analysis_type == "pdf" or file_name.lower().endswith(".pdf")
+        is_csv = "csv" in content_type or analysis_type == "csv" or file_name.lower().endswith(".csv")
+        is_excel = "spreadsheet" in content_type or analysis_type in ("excel", "xlsx") or file_name.lower().endswith(
+            (".xlsx", ".xls"))
 
         if is_image and analysis_type != "text":
             b64 = base64.b64encode(file_data).decode("ascii")
@@ -898,7 +967,11 @@ async def file_analyzer(
         gateway = get_gateway()
         if gateway is None:
             return {"error": "no LLM gateway bound in tool context"}
-        model = os.getenv("VISION_MODEL", "gpt-4o")
+        model = (
+                os.getenv("VISION_MODEL")
+                or str(get_tool_context("llm_model") or "").strip()
+                or s.default_model
+        )
         prompt_text = custom_prompt or f"""请分析以下文件内容：
 
 {text[:30000]}
@@ -909,9 +982,21 @@ async def file_analyzer(
 3. 关键数据/发现
 4. 可能的用途或建议"""
         response = await gateway.chat([{"role": "user", "content": prompt_text}], model=model)
+        analysis = response.content if hasattr(response, "content") else str(response)
+        if (
+                str(getattr(response, "finish_reason", "") or "") == "error"
+                or not str(analysis or "").strip()
+        ):
+            # 此前忽略 finish_reason/空内容：坏响应变成 {"success": True, "analysis": ""}，
+            # 只剩 file_type / text_length 两个字段，看起来像“分析成功”。
+            detail = str(
+                getattr(response, "message", "")
+                or f"model returned empty content (model={model})"
+            )
+            return {"error": f"file_analyzer LLM error: {detail}", "file_type": content_type}
         return {
             "success": True,
-            "analysis": response.content if hasattr(response, "content") else str(response),
+            "analysis": analysis,
             "file_type": content_type,
             "text_length": len(text),
             "analyzed_at": datetime.now(UTC).isoformat(),
@@ -1047,11 +1132,17 @@ registry.register(
 
 registry.register(
     name="file_analyzer",
-    description="Analyze a file (PDF, CSV, Excel, image, text) and extract its content and insights.",
+    description=(
+        "Analyze a file (PDF, CSV, Excel, image, text) and extract its content and insights. "
+        "Accepts an http/https URL or a workspace-relative file path (e.g. 'docs/report.pdf')."
+    ),
     parameters={
         "type": "object",
         "properties": {
-            "file_url": {"type": "string", "description": "File URL to analyze"},
+            "file_url": {
+                "type": "string",
+                "description": "File URL (http/https) or workspace-relative file path to analyze",
+            },
             "analysis_type": {
                 "type": "string",
                 "enum": ["auto", "pdf", "csv", "image", "text", "excel"],

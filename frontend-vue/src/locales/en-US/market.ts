@@ -9,7 +9,7 @@ export default {
   title: 'Resource market',
   // Short label for the nav menu: `title` would be truncated in a one-line item
   nav: 'Market',
-  subtitle: 'Browse agents / skills / knowledge / mcp by source and install locally',
+  subtitle: 'Browse agents / skills / knowledge / mcp / plugins by source and install locally',
   search_placeholder: 'Search name, description or ID',
   tags_all: 'All tags',
 
@@ -19,6 +19,7 @@ export default {
     skill: 'Skills',
     knowledge: 'Collection',
     mcp: 'MCP',
+    plugin: 'Plugin bundles',
   },
 
   source: {
@@ -59,6 +60,16 @@ export default {
     shell: 'Runs local commands',
     undeclared: 'Permissions undeclared (treated as strictest)',
     none: 'No extra permission required',
+  },
+
+  plugin: {
+    blocked_badge: 'Blocked',
+    blocked_reason: 'Installation blocked: {reason}',
+    blocked_fallback: 'License status does not allow installation',
+    user_config: 'Plugin configuration',
+    user_config_hint: 'Kept in memory for this session only — never written to local storage or disk.',
+    required: 'Required',
+    required_missing: 'Fill in the required plugin configuration first: {keys}',
   },
 
   install: 'Install',
@@ -122,6 +133,8 @@ export default {
     enable_denied: 'Cannot enable yet: external sources may be off, or this content is not yet authorized on the plugins page',
     enable_conflict: 'This kind does not support in-place updates — uninstall and reinstall it',
     integrity_failed: 'The content failed its integrity check (digest or signature mismatch); install/enable was rejected',
+    plugin_blocked: 'The plugin package was rejected by license policy: {reason}',
+    plugin_blocked_generic: 'The plugin package was rejected by license policy',
     request_failed: 'Market request failed, please try again later',
   },
 }

@@ -23,6 +23,8 @@ C1（checkpoint 快照）与 C2（媒体/大结果卸载）就是要挂到 `/art
 
 from __future__ import annotations
 
+from typing import Any
+
 from app.backends.protocol import (
     AppendingBackendProtocol,
     BackendProtocol,
@@ -123,10 +125,19 @@ class CompositeBackend:
         return await backend.glob(pattern, path=inner)
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
     ) -> GrepResult:
         backend, inner = self._resolve(path)
-        return await backend.grep(pattern, path=inner, max_results=max_results)
+        return await backend.grep(pattern, path=inner, max_results=max_results, glob=glob)
+
+    def resolve_route(self, path: str) -> tuple[Any, str]:
+        """返回 ``(负责该路径的后端, 该后端视角下的子路径)``。
+
+        ``grep_files`` 据此判断实际命中的后端是不是本地 ``LocalWorkspaceBackend``
+        （只有本地后端才有 xerj/ripgrep/Python 引擎路由，挂载到 /skills/ 等后端的
+        查询保持原样委托）。与 ``_resolve`` 共享同一最长前缀规则。
+        """
+        return self._resolve(path)
 
     def supports_execution(self) -> bool:
         """执行能力**只**看默认后端 —— 挂载的路由是存储，不参与执行。"""

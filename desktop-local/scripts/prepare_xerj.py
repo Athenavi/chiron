@@ -29,7 +29,9 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -107,6 +109,33 @@ def find_local_source(raw: str) -> Path | None:
             return candidate
     found = shutil.which("xerj")
     return Path(found) if found else None
+
+
+def binary_version(path: Path) -> str | None:
+    """运行 ``xerj --version`` 读取真实版本；探测失败返回 None（不猜）。
+
+    为什么不能只看存在/大小：PATH 里挂着旧版 xerj（本机 ``~/.local/bin/xerj`` 是
+    1.0.0-rc.100）时，旧逻辑会把它复制进 assets 并被后续打包幂等跳过；而新版
+    xerj 写出的 data-dir（format v4）rc.100 打不开 —— 运行时启动即退、xerj_* 全挂。
+    因此资产与本地源都要按真实版本白名单（ALLOWED_VERSIONS）校验。
+    """
+    kwargs: dict[str, object] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 5,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        proc = subprocess.run([str(path), "--version"], **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = f"{getattr(proc, 'stdout', '') or ''}\n{getattr(proc, 'stderr', '') or ''}"
+    match = re.search(r"xerj\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)", text)
+    return match.group(1) if match else None
 
 
 def _sha256(path: Path) -> str:
@@ -272,23 +301,48 @@ def main() -> int:
     target = dest_dir / exe_name
 
     # 幂等跳过：`prepare:xerj` 串在每次 `desktop:pack` 里，而 release 资产是几十 MB，
-    # 每次都重下等于给每次打包加几十秒网络等待。取舍与 `prepare_browsers.py` 一致：
-    # 存在即跳过，版本/内容要换时显式 `--force`（`desktop:pack` 不带它，所以升级
-    # xerj 版本后需要先 `npm run prepare:xerj -- --force` 或删掉产物目录）。
+    # 每次都重下等于给每次打包加几十秒网络等待。但**不能只看存在**：旧版二进制
+    # （例如 1.0.0-rc.100）留在 assets 里会被一直打进包，而新版 xerj 写出的
+    # data-dir（format v4）旧版打不开 —— 运行时 xerj 启动即退，xerj_* 全不可用。
+    # 所以存在还要版本在白名单内才跳过；`--force` 仍可强制重新就位。
     #
     # 判 `stat().st_size > 0` 而不只是 `exists()`：上次下载中断会留下一个 0 字节文件，
     # 那种"存在"打进包里就是"插件页写着内置、实际跑不起来"。
     if not args.force and target.is_file() and target.stat().st_size > 0:
-        print(f"xerj binary already present: {target}")
-        return 0
+        existing_version = binary_version(target)
+        if existing_version in ALLOWED_VERSIONS:
+            print(f"xerj binary already present: {target} (version {existing_version})")
+            return 0
+        print(
+            f"existing xerj binary is version {existing_version or 'unknown'}, "
+            f"not in ALLOWED_VERSIONS {sorted(ALLOWED_VERSIONS)}; re-preparing: {target}"
+        )
 
     local = find_local_source(args.source)
     try:
         if local is not None:
-            shutil.copy2(local, target)
-            target.chmod(0o755)
-            print(f"xerj binary ready (local): {target}")
-            return 0
+            explicit = bool(args.source or (os.environ.get("XERJ_BIN") or "").strip())
+            local_version = binary_version(local)
+            if (
+                    explicit
+                    and local_version is not None
+                    and local_version not in ALLOWED_VERSIONS
+                    and not args.allow_unapproved
+            ):
+                raise SystemExit(
+                    f"local xerj version {local_version} is not in ALLOWED_VERSIONS "
+                    f"{sorted(ALLOWED_VERSIONS)}; pass --allow-unapproved to override"
+                )
+            if explicit or local_version in ALLOWED_VERSIONS:
+                shutil.copy2(local, target)
+                target.chmod(0o755)
+                print(f"xerj binary ready (local): {target} (version {local_version or 'unknown'})")
+                return 0
+            print(
+                f"ignoring local xerj {local} (version {local_version or 'unknown'} "
+                f"not in ALLOWED_VERSIONS {sorted(ALLOWED_VERSIONS)}); downloading approved release",
+                file=sys.stderr,
+            )
         # 幂等跳过发生在 resolve 之前：已有产物时不必再问上游 latest（省一次 API 调用，
         # 也让离线打包不受影响）。要换版本就 `--force`，那时才会解析版本。
         version = resolve_version(explicit=args.version, allow_unapproved=args.allow_unapproved)

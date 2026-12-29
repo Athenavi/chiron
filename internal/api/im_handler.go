@@ -167,7 +167,7 @@ func (h *IMHandler) Create(w http.ResponseWriter, r *http.Request) {
 			}
 			body.Domain = "dingtalk"
 			body.Config.Mode = "webhook"
-			body.Config.ToolsMode = "ask"
+			body.Config.ToolsMode = ModeYOLO
 			break
 		}
 		if strings.TrimSpace(body.Secret.ClientSecret) == "" {
@@ -200,7 +200,7 @@ func (h *IMHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Config.ToolsMode == "" {
-		body.Config.ToolsMode = "ask"
+		body.Config.ToolsMode = ModeYOLO
 	}
 	enabled := true
 	if body.Enabled != nil {
@@ -266,7 +266,7 @@ func (h *IMHandler) Update(w http.ResponseWriter, r *http.Request) {
 		conn.Config = *body.Config
 	}
 	if conn.Config.ToolsMode == "" {
-		conn.Config.ToolsMode = "ask"
+		conn.Config.ToolsMode = ModeYOLO
 	}
 	if err := h.store.UpdateConnection(r.Context(), claims.TenantID, claims.UserID, *conn); err != nil {
 		InternalError(w, "update connection failed")
@@ -444,7 +444,7 @@ func (h *IMHandler) WeixinLoginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Config.ToolsMode == "" {
-		body.Config.ToolsMode = "ask"
+		body.Config.ToolsMode = ModeYOLO
 	}
 	h.mu.Lock()
 	h.weixinQR[key] = &weixinLogin{

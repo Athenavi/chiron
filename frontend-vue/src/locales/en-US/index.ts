@@ -325,6 +325,7 @@ export default {
     used_in_the_last_n_days: "Used in the last {n} days",
     this_is_a_text_to_speech_preview: "This is a text-to-speech preview.",
     connection_lost: "Connection lost",
+      server_restarting: "Server is restarting; reconnecting shortly",
     retire_name_retirement_is_terminal_and_cannot_return_to_published: "Retire \"{name}\"? Retirement is terminal and cannot return to published.",
     resend: "Resend",
     dingtalk: "DingTalk",

@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     # --- 推理代理（W4 提供，本批只做配置占位）---
     inference_proxy: str = ""
 
+    # --- 本地组件（pageindex / langextract）安装源 ---
+    # 本地目录或 HTTP 基址，优先级低于环境变量 CHIRON_COMPONENT_BASE_URL。
+    # 桌面主进程会把自动探测到的组件源经 CHIRON_COMPONENT_BASE_URL 注入组件守护进程。
+    component_base_url: str = ""
+
     # --- 存储开关 ---
     pg_enabled: bool = True
     redis_enabled: bool = True

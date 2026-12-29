@@ -147,6 +147,7 @@ from app.agent.tool_execution import (
 from app.agent.verification import VerificationTracker, load_verify_config, revision_nudge
 from app.config import settings
 from app.gateway.errors import is_context_overflow
+from app.gateway.provider import normalize_tool_arguments
 from app.gateway.router import GatewayRouter
 from app.tools.context import to_tenant_int
 from app.tools.registry import SOURCE_BUILTIN, SOURCE_MCP
@@ -523,21 +524,12 @@ def _project_root_of(workbench_context: dict[Any, Any] | None) -> str:
 def _project_locator_of(workbench_context: dict[Any, Any] | None) -> dict[str, str]:
     """读本次对话的项目身份快照（Go 网关注入的 ``context.project_locator``）。
 
-    S0 只登记不消费：工具仍按 ``root_path`` 工作，避免行为变化；后续切片把
-    ``workspace_dir()`` 换成按 locator 解析的 ProjectFs 时，这里就是唯一入口。
     只收非空字符串，形状不对时返回空 dict（而不是把半截结构传给工具层）。
+    解析逻辑与统一链路共用 ``app.tools.device_context.project_locator_of``。
     """
-    if not isinstance(workbench_context, dict):
-        return {}
-    raw = workbench_context.get("project_locator")
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for key in ("id", "provider", "device_id", "root", "root_key"):
-        value = raw.get(key)
-        if isinstance(value, str) and value.strip():
-            out[key] = value.strip()
-    return out
+    from app.tools.device_context import project_locator_of
+
+    return project_locator_of(workbench_context)
 
 
 def _plugin_names_of(workbench_context: dict[Any, Any] | None) -> list[str]:
@@ -1091,6 +1083,27 @@ def _strip_recent_files(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             str(m.get("role", "")) == "system"
             and str(m.get("content", "")).startswith(_RECENT_FILES_MARKER)
         )
+    ]
+
+
+def _host_effect_events(
+        records: list[dict[str, Any]], trace_id: str
+) -> list[AgentEvent]:
+    """把宿主 broker 效应记录转成 `host_effect` 事件（先于本轮 tool_result 下发）。
+
+    记录只来自 `capture_host_effects` 槽中宿主 broker 真正完成/失败的授权工作区操作；
+    扩展返回的 JSON 不经过这个函数，因此不能伪造 mutation/verification 证据。
+    """
+    return [
+        AgentEvent(
+            type="host_effect",
+            tool_call_id=str(effect.get("tool_call_id", "")),
+            effect_kind=str(effect.get("kind", "")),
+            effect_ok=bool(effect.get("ok", False)),
+            effect_target=str(effect.get("target", "")),
+            trace_id=trace_id,
+        )
+        for effect in records
     ]
 
 
@@ -2522,17 +2535,16 @@ class AgentRuntime:
         wb_context = task.workbench_context if isinstance(task.workbench_context, dict) else {}
         workspace_mode = str(wb_context.get("workspace_mode") or "none").strip().lower()
         real_project_root = _project_root_of(task.workbench_context)
-        project_id = _project_locator_of(task.workbench_context).get("id", "")
-        # 浏览器归属：这个项目若属于用户的桌面客户端，agent 的
-        # browser_* 就要转给它执行，而不是在服务端起一个 headless
-        # Chromium（每会话 100–300MB）。写在 run 开头而不是每次工具调用：
-        # 归属在一场 run 内是稳定的，而工具是热路径。
-        try:
-            from app.tools.browser import set_device_project
+        locator = _project_locator_of(task.workbench_context)
+        project_id = locator.get("id", "")
+        # 浏览器占用 / cua-driver 设备工具归属：只有 provider=client 的项目属于用户的
+        # 桌面客户端；服务端项目/团队项目即使带了 project id 也不能把 browser_* 路由
+        # 到设备，否则设备通道会以 browser_device_unavailable 失败而不是在服务端执行。
+        # 写在 run 开头而不是每次工具调用：归属在一场 run 内是稳定的，而工具是热路径。
+        # 绑定逻辑放在 device_context，与统一链路（submit_task / TaskRouter）共用一份。
+        from app.tools.device_context import apply_device_binding
 
-            set_device_project(project_id)
-        except Exception:  # noqa: BLE001 — 归属设置失败不该阻断整场 run
-            logger.debug("set_device_project failed", exc_info=True)
+        await apply_device_binding(locator)
         isolation_raw = wb_context.get("isolation")
         isolation_raw = isolation_raw if isinstance(isolation_raw, dict) else {}
         credential_value = str(isolation_raw.get("credentials") or "standard").strip().lower()
@@ -2611,11 +2623,22 @@ class AgentRuntime:
             tenant_id=task.tenant_id,
             project_root=real_project_root,
             project_locator=_project_locator_of(task.workbench_context),
+            # 项目 id：影子读透（read_through）与 xerj 脏标记按项目 id 取元数据。
+            project_id=project_id,
             # 空串必须显式传：合并语义下省略会保留上一轮（可能是别的项目）的影子根。
             shadow_root=shadow_root_path,
             isolation=dict(isolation_raw),
             workspace_mode=workspace_mode,
         )
+
+        # xerj 会话自动索引：绑定/打开项目后在后台运行 `xerj autoindex <搜索根>`，
+        # 幂等、不阻塞回合；服务不可达/无二进制只记日志。此前没有任何调用点，
+        # 编码模式的 xerj 检索因 catalog 为空而永远返回空结果。
+        # **影子模式索引影子工作区**（Agent 实际读写的文件）；懒拷贝影子未物化时
+        # 文件不在磁盘上，由 xerj_autoindex 跳过，等 materialize 后再建。
+        from app.tools.xerj_autoindex import maybe_schedule_autoindex
+
+        maybe_schedule_autoindex(shadow_root_path or real_project_root)
 
         # 回合起点检查点（fail-open）：钩子内部吞掉所有异常，未绑定项目时直接跳过。
         # 放在这里而不是工具执行前，是因为"这一轮开始前的状态"才是回滚目标。
@@ -2734,20 +2757,16 @@ class AgentRuntime:
 
         self._recovery = _recovery_mod.RecoveryState()
 
-        # ── 0. 输入栅栏：注入检测（S 安全修复）────────────────────────────
-        injection = self._input_guard.check(task.content)
-        if injection:
+        # ── 0. 输入栅栏：注入模式只记 warn（Go EvaluateInjection 同构）──────────
+        # 静态模式容易误伤正常提问，命中后继续本轮；硬边界由工具栅栏 / 沙箱继续把守。
+        decision = self._input_guard.evaluate(task.content)
+        if decision.action == "warn":
             logger.warning(
-                "Input guard blocked (task=%s) pattern=%s", task.id, injection
+                "Input guard warning (task=%s) reason=%s pattern=%s",
+                task.id,
+                decision.reason,
+                decision.pattern,
             )
-            yield AgentEvent(
-                type="guardrail_blocked",
-                content="输入包含不允许的指令，已拒绝本次请求",
-                trace_id=trace_id,
-            )
-            # G1：拦截分支也必须有**终态**（否则消费方只能靠连接关闭判断结束）。
-            yield self._blocked_terminal("guardrail_blocked", trace_id)
-            return
 
         # ── 记忆会话上下文（用于 finally 中的 on_session_end）────────────
         memory_started = False
@@ -2785,7 +2804,32 @@ class AgentRuntime:
                 return
 
             # ── 0. 解析运行模式（persona/工具集/上下文/压缩策略） ──
-            mode_cfg: ModeConfig = get_mode_config((task.llm_config or {}).get("mode"))
+            # 组合（Composition）准入：开关开启且会话选了组合时，以服务端解析结果为准
+            # （重算 fingerprint/revision/kernel）；拒绝即终态 error，不降级到更宽的旧模式。
+            from app.composition.admission import admit_task_mode_cfg, hydrate_task_composition
+
+            # 无 Go 快照的入口（直连引擎 / 自动续跑 / 接管 / 统一链路）：用会话已存的
+            # 三列合成 workbench_context["composition"]；网关已注入或未选组合时无操作。
+            await hydrate_task_composition(task)
+            admission = admit_task_mode_cfg(task)
+            if admission.mode_cfg is None:
+                logger.warning(
+                    "Composition admission rejected (task=%s): %s",
+                    task.id,
+                    [(d.code, d.ref) for d in admission.diagnostics],
+                )
+                yield self._blocked_terminal("composition_rejected", trace_id)
+                return
+            mode_cfg: ModeConfig = admission.mode_cfg
+            if admission.composition is not None:
+                logger.info(
+                    "Composition admitted (task=%s id=%s revision=%d kernel=%s fp=%s)",
+                    task.id,
+                    admission.composition.id,
+                    admission.composition.revision,
+                    admission.composition.kernel,
+                    admission.fingerprint[:12],
+                )
             if mode_cfg.persona:
                 # 模式声明了完整 persona（当前是 code）：覆盖外部传入的 system_prompt。
                 # normal 的 persona 为 None，继续沿用调用方/默认提示词。
@@ -2821,8 +2865,16 @@ class AgentRuntime:
                 # 工具侧（`sandbox.workspace_dir()`）据此把工作根从沙箱切到用户项目；
                 # 为空时回退沙箱。**只有字符串才收**，避免把结构体当成路径。
                 project_root=_project_root_of(task.workbench_context),
+                # 项目 id：影子读透（read_through）与 xerj 脏标记按项目 id 取元数据。
+                project_id=project_id,
                 # 影子活动根：为空时工具侧回退真实项目根。显式传空串以清掉上一轮残留。
                 shadow_root=shadow_root_path,
+                # Agent 模式（normal/code）：编码模式下 `grep_files` 默认优先走 xerj 索引。
+                agent_mode=(
+                    mode_cfg.mode.value
+                    if hasattr(mode_cfg.mode, "value")
+                    else str(mode_cfg.mode)
+                ),
                 # 会话/项目隔离策略（网络/凭证）。子 Agent 通过同一 contextvar 继承。
                 isolation=dict(isolation_raw),
                 workspace_mode=workspace_mode,
@@ -2834,10 +2886,27 @@ class AgentRuntime:
                 subagent_depth=task.subagent_depth,
                 experts=experts,
                 activated_tools=acts,
+                # K4：组合工具面是硬上限。非组合路径写 None（清掉上一轮残留），
+                # 组合路径写入解析出的工具名集合，供 tool_search 与 _get_core_tools 收口。
+                composition_tool_ceiling=(
+                    frozenset(admission.composition.tools)
+                    if admission.composition is not None
+                    else None
+                ),
+                # H4：会话显式下发的嵌套授权（workbench_context.run_code_grants）。
+                # 没有该字段时保持 None（= 不放行任何 delete/external 嵌套调用）。
+                run_code_grants=(
+                    (task.workbench_context or {}).get("run_code_grants")
+                    if isinstance(
+                        (task.workbench_context or {}).get("run_code_grants"),
+                        (list, tuple, set, frozenset),
+                    )
+                    else None
+                ),
                 # C3：工作台选中的项目 → 工具侧（记住 / 召回 / 遗忘）按它隔离记忆
                 project=(task.workbench_context or {}).get("project") or "",
-                # S0：项目身份快照（id/provider/device_id/root/root_key）。当前只登记，
-                # 工具仍按 project_root 工作；后续切 ProjectFs 时从这里取。
+                # 项目身份快照（id/provider/device_id/root/root_key）。浏览器与
+                # cua-driver 按它识别 client 项目并路由到设备；文件工具仍按 project_root 工作。
                 project_locator=_project_locator_of(task.workbench_context),
                 # 本次对话选中的插件（MCP server）。MCP 工具是**隐藏来源**，不进可见
                 # 工具清单，所以上面那句 `_restrict_tools_to_plugins` 筛不到它们 ——
@@ -2851,6 +2920,30 @@ class AgentRuntime:
                 trace_id=trace_id,
                 span_id=run_span_id,
             )
+
+            # ── 内核分派（S2）：native 内核继续本方法内的原生循环（等价于
+            # NativeKernel 包装）；其它内核必须已在 app.kernel.native 注册实现，
+            # 否则 fail-closed，不静默降级到 native。
+            kernel_id = (
+                admission.composition.kernel
+                if admission.composition is not None
+                else "native"
+            )
+            if kernel_id != "native":
+                from app.kernel.native import KernelUnavailableError, run_kernel
+
+                try:
+                    async for event in run_kernel(kernel_id, self, task, mode_cfg=mode_cfg):
+                        yield event
+                except KernelUnavailableError:
+                    logger.warning(
+                        "Composition kernel rejected at runtime (task=%s kernel=%s): "
+                        "no adapter registered",
+                        task.id,
+                        kernel_id,
+                    )
+                    yield self._blocked_terminal("composition_rejected", trace_id)
+                return
 
             # ── 0.55 斜杠命令拦截（在进入 LLM 循环前）────────────────────────
             # 命令注册表（app/commands/）此前**没有接入任何执行路径**：13 条命令（含 /undo）
@@ -3144,6 +3237,12 @@ class AgentRuntime:
                     has_todo="todo_write" in _tool_names,
                     has_subagent="subagent" in _tool_names,
                     has_background="run_in_background" in _tool_names,
+                    # 只在读取/列表工具也真在工具面里时才提它们（收窄工具集的 profile
+                    # 可能只有 subagent 而没有结果入口）—— 不教模型调不存在的工具。
+                    has_subagent_result=(
+                            "read_subagent_result" in _tool_names
+                            and "list_subagent_runs" in _tool_names
+                    ),
                 ),
                 # 回合间叙述（后台「Agent 运行配置」）：``off``（默认）渲染空串 ⇒
                 # system 段与引入本项之前逐字相同。
@@ -3635,6 +3734,17 @@ class AgentRuntime:
                 overflow_dropped: list[tuple[str, str]] = []
                 overflow_folds: list[dict[str, Any]] = []
 
+                # 工具激活刷新（Token Economy）：`tool_search` 在上一轮把新工具加入
+                # 会话级 `activated_tools`；若这里不重新计算工具表，本轮 LLM 仍然只
+                # 看到旧的 `tools`，新激活的工具永远下发不了（调用即 "not registered
+                # for this run"）。只在运行时工具集（未显式指定 task.tools）时刷新。
+                if not task.tools:
+                    _refreshed_tools = _restrict_tools_to_plugins(
+                        self._get_core_tools(mode_cfg), task.workbench_context
+                    )
+                    if _refreshed_tools and _refreshed_tools != tools:
+                        tools = _refreshed_tools
+
                 _llm_stream = self._chat_stream_with_retry(
                     messages,
                     model=model,
@@ -3905,7 +4015,13 @@ class AgentRuntime:
                                     "id": call["id"],
                                     "function": {
                                         "name": call["name"],
-                                        "arguments": call["arguments"],
+                                        # 截断的半截 arguments 不能原样落进历史：
+                                        # 历史每轮重发给 OpenAI 兼容网关会被解析校验，
+                                        # 非法 JSON 直接 400 整轮请求（见
+                                        # `normalize_tool_arguments`）。
+                                        "arguments": normalize_tool_arguments(
+                                            call["arguments"], call_id=call["id"]
+                                        ),
                                     },
                                 }
                                 for call in tool_calls
@@ -3954,7 +4070,11 @@ class AgentRuntime:
                             "id": call["id"],
                             "function": {
                                 "name": call["name"],
-                                "arguments": call["arguments"],
+                                # 模型偶尔自己输出非法 JSON（解析失败会被拒执行）；
+                                # 落历史前同样归一化，避免污染后续每轮重发的请求。
+                                "arguments": normalize_tool_arguments(
+                                    call["arguments"], call_id=call["id"]
+                                ),
                             },
                         }
                         for call in tool_calls
@@ -4002,12 +4122,19 @@ class AgentRuntime:
                     #: 本批里模型请求的压缩（只受理、不即时执行，见下）
                     compact_call_ids: list[str] = []
 
+                    # 宿主效应记录（仅 broker 真正完成的操作）按批保存，事件在串行循环后、
+                    # tool_result 前下发，让 Go 侧在结果归因前看到 host_effect。
+                    host_effect_records: list[dict[str, Any]] = []
+                    from app.plugins.ipc_extensions import capture_host_effects
+
                     if parallel_calls:
                         # 并发组只含"读级 + 无交互语义"的调用，因此**不产生中间事件**
                         # （审批与 ask 都在串行组里）—— 这是能安全 gather 的前提。
-                        batch_results.update(
-                            await self._run_parallel_batch(parallel_calls, task)
-                        )
+                        with capture_host_effects() as parallel_effects:
+                            batch_results.update(
+                                await self._run_parallel_batch(parallel_calls, task)
+                            )
+                        host_effect_records.extend(parallel_effects)
                         executed_ids.update(call["id"] for call in parallel_calls)
 
                     for call in serial_calls:
@@ -4076,14 +4203,18 @@ class AgentRuntime:
                                 tool_result = _loop_guard_result(call_verdict)
                             else:
                                 # 工具栅栏：三态裁决（S 安全修复）——block/confirm/allow
-                                exec_result, approval_evt = await self._guarded_execute_tool(
-                                    call, task
-                                )
-                                if approval_evt is not None:
-                                    # 先转发用户确认事件（前端展示确认卡片，回调 /v1/agent/approval），
-                                    # 再等待用户批准/拒绝——顺序不可颠倒，否则前端收不到事件、任务永久挂起
-                                    yield approval_evt
-                                    exec_result = await self._await_approval(call, task)
+                                # 宿主效应从当前调用作用域捕获：`_await_approval` 批准后
+                                # 也会真正执行工具，故捕获范围必须覆盖审批分支。
+                                with capture_host_effects() as call_effects:
+                                    exec_result, approval_evt = await self._guarded_execute_tool(
+                                        call, task
+                                    )
+                                    if approval_evt is not None:
+                                        # 先转发用户确认事件（前端展示确认卡片，回调 /v1/agent/approval），
+                                        # 再等待用户批准/拒绝——顺序不可颠倒，否则前端收不到事件、任务永久挂起
+                                        yield approval_evt
+                                        exec_result = await self._await_approval(call, task)
+                                host_effect_records.extend(call_effects)
                                 # confirm 分支不执行工具（exec_result 为 None），决策回来后由
                                 # _await_approval 补上真实结果；两条路到此处都已是真实结果。
                                 tool_result = exec_result if exec_result is not None else {}
@@ -4094,6 +4225,11 @@ class AgentRuntime:
                             # M7：这一步在等人 ⇒ 本轮到此为止。后面还没跑的调用不会拿到
                             # 空 `{}`（那在模型眼里是一次没有解释的失败），见下面的补齐。
                             break
+
+                    # 宿主效应事件：仅由 host broker 真正完成的操作写入（见 `ipc_extensions`），
+                    # 先于本轮 tool_result 下发；扩展返回的 JSON 文本不能产生或伪造它。
+                    for effect_event in _host_effect_events(host_effect_records, trace_id):
+                        yield effect_event
 
                     # P1-4：记录本批 read_file 的结果，压缩后回读（有界，后写覆盖先写）。
                     for _call in tool_calls:
@@ -5013,7 +5149,11 @@ class AgentRuntime:
 
         if mode_cfg is None:
             mode_cfg = get_mode_config(None)
-        from app.tools.context import get_activated_tools
+        from app.tools.context import (
+            PLATFORM_TOOL_NAMES,
+            get_activated_tools,
+            get_tool_ceiling,
+        )
 
         all_tools = local_tool_registry.to_openai_tools()
         allowed = mode_cfg.include_tools | mode_cfg.extra_tools
@@ -5026,7 +5166,16 @@ class AgentRuntime:
         # 表现是"agent 从不主动要用户做选择"。
         # 这与 `todo_write`、`media_create` 是同一个坑：注册 ≠ 可见。
         # 它零常驻成本（只在模型主动调用时才消耗一次往返），没有理由按模式裁剪。
-        allowed = allowed | get_activated_tools() | {"tool_search", "ask_user"}
+        ceiling = get_tool_ceiling()
+        if ceiling is None:
+            allowed = allowed | get_activated_tools() | PLATFORM_TOOL_NAMES
+        else:
+            # K4：组合解析出的工具面是硬上限。按需激活只在上限内生效；平台交互工具
+            # （tool_search / ask_user）固定附加，不算越界（内置组合与旧 mode 等价）。
+            activated = get_activated_tools() & ceiling
+            allowed = (allowed | activated | PLATFORM_TOOL_NAMES) & (
+                    ceiling | PLATFORM_TOOL_NAMES
+            )
 
         # 批 B 片 6：后端能力协商 —— 后端不支持执行时，执行类工具**不该出现在工具面里**。
         # 否则模型会反复调用一个必然失败的工具（每次一次往返 + 一条失败结果进上下文）。

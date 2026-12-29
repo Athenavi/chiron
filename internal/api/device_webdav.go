@@ -61,6 +61,9 @@ type deviceProject struct {
 	Root     string
 }
 
+// deviceProjectLookup 解析项目归属；测试可注入替身，避免 handler 测试依赖数据库。
+type deviceProjectLookup func(ctx context.Context, id string) (deviceProject, bool)
+
 func deviceProjectByID(ctx context.Context, id string) (deviceProject, bool) {
 	if db.GlobalDBManager == nil || strings.TrimSpace(id) == "" {
 		return deviceProject{}, false

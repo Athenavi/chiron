@@ -521,6 +521,10 @@ func (h *AdminHandler) SetLLMProviderConfig(w http.ResponseWriter, r *http.Reque
 		InternalError(w, "failed to save provider config")
 		return
 	}
+	// 配置已落库：立即通知引擎刷新 provider 覆盖并重建该 provider（不能等重启才生效），
+	// 同时清掉模型发现节流，下一次 /v1/models 按新端点重新拉模型清单。
+	broadcastLLMProviderConfigChanged(r.Context(), id)
+	forgetModelsSynced(id)
 	OK(w, map[string]interface{}{
 		"status":             "saved",
 		"provider":           id,

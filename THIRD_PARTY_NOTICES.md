@@ -57,7 +57,19 @@ copyleft dependencies are present.
 
 ### MIT
 
-`PyJWT==2.15.1`, `PyYAML==6.0.4`, `annotated-doc==0.0.7`, `annotated-types==0.8.0`, `anyio==4.16.0`, `attrs==26.1.0`, `beartype==0.23.1`, `beautifulsoup4==4.15.0`, `cachetools==8.0.5`, `cffi==2.1.1`, `charset-normalizer==3.5.3`, `ctranslate2==4.9.1`, `docstring_parser==0.18.0`, `exceptiongroup==1.3.2`, `executing==2.3.0`, `fastapi==0.165.0`, `faster-whisper==1.2.1`, `filelock==4.3.2`, `genai-prices==0.2.5`, `h11==0.16.0`, `jiter==0.19.0`, `jsonschema-specifications==2025.9.1`, `jsonschema==4.26.0`, `logfire-api==6.1.0`, `logfire-cli==0.1.21`, `logfire-sdk==6.1.0`, `logfire==6.1.0`, `markdown-it-py==4.3.0`, `mcp-types==2.3.0`, `mcp==2.3.0`, `mdurl==0.1.2`, `onnxruntime==1.32.0`, `pillow==13.0.0`, `platformdirs==4.14.9`, `pydantic-ai-slim==2.77.0`, `pydantic-ai==2.77.0`, `pydantic-evals==2.77.0`, `pydantic-graph==2.77.0`, `pydantic-settings==2.16.3`, `pydantic==2.14.4`, `pydantic_core==2.50.5`, `python-docx==1.2.0`, `redis==8.2.0`, `referencing==0.37.0`, `rich==15.0.0`, `rpds-py==2026.9.1`, `soupsieve==4.1.4`, `tiktoken==0.14.0`, `truststore==0.10.5`, `typing-inspection==0.4.5`, `urllib3==2.8.0`, `wcwidth==0.9.5`
+`PyJWT==2.15.1`, `PyYAML==6.0.4`, `annotated-doc==0.0.7`, `annotated-types==0.8.0`, `anyio==4.16.0`, `attrs==26.1.0`,
+`beartype==0.23.1`, `beautifulsoup4==4.15.0`, `cachetools==8.0.5`, `cffi==2.1.1`, `charset-normalizer==3.5.3`,
+`ctranslate2==4.9.1`, `docstring_parser==0.18.0`, `exceptiongroup==1.3.2`, `executing==2.3.0`, `fastapi==0.165.0`,
+`faster-whisper==1.2.1`, `filelock==4.3.2`, `genai-prices==0.2.5`, `h11==0.16.0`, `jiter==0.19.0`,
+`jsonschema-specifications==2025.9.1`, `jsonschema==4.26.0`, `logfire-api==6.1.0`, `logfire-cli==0.1.21`,
+`logfire-sdk==6.1.0`, `logfire==6.1.0`, `markdown-it-py==4.3.0`, `mcp-types==2.3.0`, `mcp==2.3.0`, `mdurl==0.1.2`,
+`onnxruntime==1.32.0`, `pillow==13.0.0`, `platformdirs==4.14.9`, `pydantic-ai-slim==2.77.0`, `pydantic-ai==2.77.0`,
+`pydantic-evals==2.77.0`, `pydantic-graph==2.77.0`, `pydantic-settings==2.16.3`, `pydantic==2.14.4`,
+`pydantic_core==2.50.5`, `python-docx==1.2.0`, `redis==8.2.0`, `referencing==0.37.0`, `rich==15.0.0`,
+`rpds-py==2026.9.1`, `soupsieve==4.1.4`, `tiktoken==0.14.0`, `tree-sitter==0.27.0`, `tree-sitter-bash==0.25.1`,
+`tree-sitter-go==0.25.0`, `tree-sitter-java==0.23.5`, `tree-sitter-javascript==0.25.0`, `tree-sitter-python==0.25.0`,
+`tree-sitter-ruby==0.23.1`, `tree-sitter-rust==0.24.2`, `tree-sitter-typescript==0.23.2`, `truststore==0.10.5`,
+`typing-inspection==0.4.5`, `urllib3==2.8.0`, `wcwidth==0.9.5`
 
 ### MPL-2.0
 
@@ -125,19 +137,21 @@ LGPL-3.0 text is in `licenses/LGPL-3.0.txt`.
 
 ## Bundled runtimes and services
 
-| Component | Version | License | Notes |
-|---|---|---|---|
-| Playwright Chromium | Playwright 1.65.3 | Apache-2.0 (Playwright) + Chromium's BSD-style licenses | Bundled by `desktop-local/scripts/prepare_browsers.py`; browser tools fall back to system Chrome/Edge |
-| Xerj (node + MCP) | 1.0.0-rc.105 (pinned) | Apache-2.0 | Bundled by `desktop-local/scripts/prepare_xerj.py` from `github.com/xerj-org/xerj` releases (8 targets, SHA-256 verified). Redistribution is allowed under Apache-2.0; keep the upstream LICENSE/NOTICE files with the binary. |
+| Component           | Version               | License                                                 | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+|---------------------|-----------------------|---------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Playwright Chromium | Playwright 1.65.3     | Apache-2.0 (Playwright) + Chromium's BSD-style licenses | Bundled by `desktop-local/scripts/prepare_browsers.py`; browser tools fall back to system Chrome/Edge                                                                                                                                                                                                                                                                                                                                                                   |
+| Xerj (node + MCP)   | 1.0.0-rc.105 (pinned) | Apache-2.0                                              | Bundled by `desktop-local/scripts/prepare_xerj.py` from `github.com/xerj-org/xerj` releases (8 targets, SHA-256 verified). Redistribution is allowed under Apache-2.0; keep the upstream LICENSE/NOTICE files with the binary.                                                                                                                                                                                                                                          |
+| ripgrep             | 16.0.0 (pinned)       | MIT OR Unlicense (dual)                                 | Bundled by `desktop-local/scripts/prepare_ripgrep.py` from `github.com/BurntSushi/ripgrep` releases (per-asset `.sha256` verified). Used only when `RIPGREP_ENABLED=true` (default off).                                                                                                                                                                                                                                                                                |
+| cua-driver          | 0.73.7 (pinned)       | MIT (Copyright (c) 2025 Cua AI, Inc.)                   | Bundled by `desktop-local/scripts/prepare_cuadriver.py` from `github.com/trycua/cua` release `cua-driver-rs-v0.73.7` (SHA256SUMS verified). Ships only `cua-driver`, `cua-driver-uia`, `cua-cursor-theme`, `LICENSE` and `THIRD_PARTY_NOTICES.md`; `cua_driver_sdk.dll`, the Node runtime and schemas are not shipped. Used as a built-in MCP plugin (all tools via `use_capability`); the engine runs `cua-driver telemetry disable` before connecting its MCP server. |
 
 ## Bundled WebAssembly assets
 
-| Component | Version/source | License | Status |
-|---|---|---|---|
-| LibreDWG WebAssembly (`frontend-vue/public/wasm/cad/`) | LibreDWG upstream | GPL-3.0-or-later (upstream project) | **Requires legal review before open-source distribution.** The repository currently ships the WASM build without a LICENSE/NOTICE or written source offer. Either add full GPL compliance (license text + corresponding source offer) or move DWG preview to an optional component. |
-| Typst WASM (`frontend-vue/public/wasm/typst/`) | `@myriaddreamin/typst.ts` / `typst-assets@0.13.1` | Apache-2.0 (Typst) + OFL fonts | Add the upstream license texts and font notices; `fonts/README.md` records the asset source but not the licenses. |
-| OCCT WASM (`frontend-vue/public/wasm/model/`) | OCCT / occt-import-js | LGPL-2.1 | `LICENSE.occt.txt` and `LICENSE.occt-import-js.txt` are present; summarize in this file. |
-| SQLite WASM (`frontend-vue/public/wasm/data/sql-wasm.wasm`) | sql.js / SQLite | SQLite public domain; sql.js MIT | Add a notice row with the upstream version. |
+| Component                                                  | Version/source                                                                                                             | License                                                                                                 | Status                                                                                                                                                                                                                |
+|------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| ~~LibreDWG WebAssembly (`frontend-vue/public/wasm/cad/`)~~ | —                                                                                                                          | GPL-3.0-or-later (upstream project)                                                                     | **已移除**：不再随仓库或桌面产物分发 DWG 预览 WASM（`frontend-vue/public/wasm/` 仅含 `model/` 与 `typst/`，源码无 LibreDWG 引用）。如需恢复该能力，必须先完成 GPL 合规（许可证文本 + 对应源码提供）或改为可选组件                                                                      |
+| Typst WASM (`frontend-vue/public/wasm/typst/`)             | `@myriaddreamin/typst.ts@0.7.0` / `typst-assets@0.13.1`                                                                    | Apache-2.0 (Typst / typst.ts) + DejaVu (Bitstream Vera) + OFL-1.1 + NewCM (GUST/GPL-3 + font exception) | 许可证文本随资产附带：`typst/LICENSE.txt`（Apache-2.0，取自 `typst/typst` v0.13.1）、`typst/fonts/OFL.txt`、`typst/fonts/LICENSE.DejaVu.txt`；字体清单与声明见 `typst/fonts/README.md`。NewCM 的完整 `License.txt` 未随资产复制，升级字体资产时向 `typst-assets` 同步 |
+| OCCT WASM (`frontend-vue/public/wasm/model/`)              | OCCT / occt-import-js                                                                                                      | LGPL-2.1                                                                                                | `LICENSE.occt.txt` and `LICENSE.occt-import-js.txt` are present; summarize in this file.                                                                                                                              |
+| SQLite WASM（构建产物 `wasm/data/sql-wasm.wasm`，不随仓库源码提交）       | `sql.js@1.14.2`（`@file-viewer/preset-all@2.4.0` → `@file-viewer/renderer-data@2.4.0` 传递依赖，见 `frontend-vue/pnpm-lock.yaml`） | MIT (sql.js); SQLite public domain                                                                      | 仅在文件查看器构建时进入 `dist/wasm/data/`；`frontend-vue/public/wasm/` 不包含该文件                                                                                                                                                     |
 
 ## Bundled ZCode plugins
 
@@ -147,7 +161,6 @@ LGPL-3.0 text is in `licenses/LGPL-3.0.txt`.
 | `design` | 0.8.0 | Apache-2.0 | `design-resources/` includes third-party templates (MIT); see the per-template `LICENSE` files |
 | `skill-creator` | 0.1.0 | MIT | |
 | `browser-use` | 0.5.3 | MIT | Skill text adapted for Chiron's Playwright-backed `browser_*` tools |
-| `computer-use` | 0.6.6 | Apache-2.0 | Skill text adapted for Chiron's Windows UIA `computer_*` tools |
 
 `pdf` / `documents` / `presentations` / `spreadsheets` are deliberately **not bundled**
 in this release: their skill frontmatter declares Proprietary while the shipped

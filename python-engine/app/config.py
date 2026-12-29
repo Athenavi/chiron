@@ -226,6 +226,14 @@ class Settings(BaseSettings):
     #: 必须落在该目录内，越界一律拒绝。
     deploy_extensions_dir: str = ""
 
+    # ── 组合（Composition，「万物皆插件」预览）──
+    #: 机制总开关。**默认关** —— 关闭时行为与现状逐字节一致（与 hooks / 部署级扩展同一约定）。
+    #: S0 只落声明层与解析器（纯函数，不接线）；S1 起开启后会话可从 /v1/compositions
+    #: 选择并切换组合，关闭时仍走历史 mode 路径。
+    composition_switch_enabled: bool = False
+    #: 影子解析：只计算组合解析结果与诊断并记录，不改变请求实际使用的 mode/工具面。
+    composition_shadow: bool = False
+
     # ── run 恢复（C1 批 3）──
     #: 僵尸 run 巡检（reconciler）。默认**开**：它只修正"旧主已死"的 run 状态
     #: （`running` → `checkpointed`；快照超冷窗口 → `abandoned`），**不触发续跑**、
@@ -437,6 +445,10 @@ class Settings(BaseSettings):
     #: Go 网关撞车（Windows 允许 0.0.0.0:8080 与 127.0.0.1:8080 共存，会静默抢流量）。
     #: 端口只能从 `xerj.toml` 配（命令行没有端口开关），两者必须保持一致。
     xerj_mcp_url: str = "http://127.0.0.1:9200"
+    #: xerj 会话自动索引：会话绑定项目根时在后台运行 ``xerj autoindex``，
+    #: 让编码模式的代码检索有数据可查（此前服务虽 UP 但 catalog 为空）。
+    #: 关闭设 ``XERJ_AUTOINDEX_ENABLED=false``。
+    xerj_autoindex_enabled: bool = True
     #: 是否允许隔离档位**降级**后继续执行（默认 False = fail-closed）。
     #: 本机缺机制时，宁可拒绝执行也不静默退回未隔离状态 —— 与 README 的
     #: 「沙箱不可用时拒绝启动，不偷偷回退」保持一致。单机开发可设 true。
@@ -678,6 +690,27 @@ class Settings(BaseSettings):
     # 写了无法识别的值会**报错**而不是静默回落 —— 见 core 的 `resolve_grep_over_cap_policy`。
     grep_over_cap: str = "head"
 
+    # ── 可选外部能力后端（进程级功能开关）──
+    # 三项都是**进程级功能开关**，列在桌面端 `ENGINE_TOGGLES` 白名单里（桌面端启动
+    # 引擎时没有 shell 可以设环境变量）。ripgrep 仍默认关（「行为不变优先」）；
+    # tree-sitter 默认开（2026-12 起）：它是 `outline_file` 的增强后端，缺 grammar 时
+    # 自动回退正则并在 note 里标注，开启不会让任何调用失败，而默认关会让语法树
+    # 即便装好了也从不参与 agent 运作。
+    # ripgrep（`app/tools/ripgrep.py`）：开启后 `LocalWorkspaceBackend.grep` 用
+    # `rg --json` 子进程扫描，不再是纯 Python 逐行匹配。二进制按
+    # `CHIRON_RG_BIN` → 随包 `resources/ripgrep/<platform_key>/rg[.exe]` → PATH 查找；
+    # 开了但找不到是**明确报错**，不静默回退（只有 rg 不支持的语法如 lookaround
+    # 才回退原实现）。桌面安装包默认随包提供该二进制。
+    ripgrep_enabled: bool = False
+    # tree-sitter（`app/tools/treesitter.py`）：开启后 `outline_file` 对受支持的
+    # 扩展名（py/pyi/js/jsx/mjs/cjs/ts/tsx/go/rs/java/rb/sh）用语法树提取定义行，
+    # 未覆盖的扩展名（.vue/.sql/未知）继续走原正则；开启但依赖缺失时回退正则并在
+    # note 里说明。
+    # 默认开：`outline_file` 已加入 normal/code 的可见工具集，语法树才能参与 agent。
+    tree_sitter_enabled: bool = True
+    # （桌面控制 cua-driver 作为内置 MCP 插件随包提供，见 app/plugins/builtin.py；
+    #  不再有 computer_* 工具或 CUA_DRIVER_ENABLED 开关。）
+
     # 为空则引擎不向 Redis 注册,网关回退静态 PYTHON_ENGINE_ADDRESS。
     engine_advertise_url: str = ""
 
@@ -844,18 +877,19 @@ _load_secret_files()
 settings = Settings()
 
 
-def _load_gateway_config() -> dict[str, Any]:
+def _load_gateway_config() -> dict[str, Any] | None:
     """从 Go 网关内部端点拉取后台「系统设置」的 python 分类配置。
 
     返回与 Settings 字段名一致的扁平 dict（敏感键已由网关用 APP_SECRET 解密）。
-    网关不可达或未配置 internal_token 时返回空（fail-open，使用 env 默认值，不阻断启动）。
+    网关不可达、未配置 internal_token 或响应不可解析时返回 ``None``（调用方据此
+    区分"拉取失败"与"成功但没有配置"，避免刷新失败时把已生效的 provider 覆盖清空）。
     """
     import json
     import logging
     import urllib.request
 
     if not settings.internal_token:
-        return {}
+        return None
     url = f"{settings.gateway_internal_url.rstrip('/')}/v1/internal/engine-config"
     try:
         req = urllib.request.Request(
@@ -869,11 +903,11 @@ def _load_gateway_config() -> dict[str, Any]:
         logging.getLogger(__name__).warning(
             "load engine config from gateway failed: %s", exc
         )
-        return {}
+        return None
 
 
 # 合并网关下发的配置：仅接受 Settings 已声明的字段，DB/env 之外不引入任意键。
-_db_overrides = _load_gateway_config()
+_db_overrides = _load_gateway_config() or {}
 _allowed = set(Settings.model_fields.keys())
 
 # 这几个键是**部署时由启动器注入**的（Electron local-stack / run.py 拿到随机端口后
@@ -915,3 +949,32 @@ if _merged:
     _log.getLogger(__name__).info(
         "applied %d engine settings from gateway", len(_merged)
     )
+
+
+def refresh_engine_config_from_gateway() -> bool:
+    """运行期重拉网关下发的 python 配置，刷新 provider 覆盖与目录。
+
+    管理端保存 provider 的 base_url / api_key 覆盖（system_settings 的 python 分类）后，
+    网关会发 ``llm:keys:changed`` 广播；引擎收到后调用本函数，把最新覆盖写回**同一个**
+    ``settings`` 对象（各模块 ``from app.config import settings`` 的引用才看得到）。
+
+    只更新 provider 相关字段（``{provider}_base_url`` / ``{provider}_api_key`` 与
+    ``llm_provider_catalog``），不在运行期改动其他 Settings 字段。
+    拉取失败返回 ``False`` 并保留当前值，绝不把已生效的覆盖清空。
+    """
+    data = _load_gateway_config()
+    if data is None:
+        return False
+    overrides = {
+        k: str(v)
+        for k, v in data.items()
+        if k not in _allowed
+           and k.endswith(("_base_url", "_api_key"))
+           and isinstance(v, (str, int, float))
+           and str(v)
+    }
+    settings.provider_overrides = overrides
+    catalog = data.get("llm_provider_catalog")
+    if isinstance(catalog, list):
+        settings.llm_provider_catalog = catalog
+    return True

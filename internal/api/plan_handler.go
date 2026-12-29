@@ -26,17 +26,23 @@ import (
 	"github.com/Athenavi/chiron/internal/db"
 	"github.com/Athenavi/chiron/internal/id"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // PlanHandler 是计划审批相关端点的依赖容器。
 type PlanHandler struct {
-	rdb        db.RedisClient
-	sessionMgr *session.Manager
+	rdb           db.RedisClient
+	sessionMgr    *session.Manager
+	settingsStore *settings.Store
 }
 
 // NewPlanHandler 构造计划审批 handler。
-func NewPlanHandler(rdb db.RedisClient, sm *session.Manager) *PlanHandler {
-	return &PlanHandler{rdb: rdb, sessionMgr: sm}
+func NewPlanHandler(rdb db.RedisClient, sm *session.Manager, stores ...*settings.Store) *PlanHandler {
+	h := &PlanHandler{rdb: rdb, sessionMgr: sm}
+	if len(stores) > 0 {
+		h.settingsStore = stores[0]
+	}
+	return h
 }
 
 // authorize 校验登录态与会话归属。
@@ -44,7 +50,8 @@ func NewPlanHandler(rdb db.RedisClient, sm *session.Manager) *PlanHandler {
 // 与 SessionRuntimeHandler.authorize 的差别只有取参名（{id} 而非 {session_id}）；
 // 归属判定刻意复用同一个 sessionOwnershipVerdict，避免两处口径漂移 ——
 // 「哪些错误算不可确认」是一条安全结论，不该有第二份实现。
-func (h *PlanHandler) authorize(w http.ResponseWriter, r *http.Request) (*auth.Claims, string, bool) {
+func (h *PlanHandler) authorize(w http.ResponseWriter, r *http.Request, write ...bool) (*auth.Claims, string, bool) {
+	writeFlag := len(write) > 0 && write[0]
 	claims := auth.GetClaims(r.Context())
 	if claims == nil {
 		Unauthorized(w, ErrAuthRequired)
@@ -56,14 +63,20 @@ func (h *PlanHandler) authorize(w http.ResponseWriter, r *http.Request) (*auth.C
 		return nil, "", false
 	}
 	if h.sessionMgr != nil {
-		s, err := h.sessionMgr.GetSession(r.Context(), sessionID)
-		if status, msg := sessionOwnershipVerdict(s, err, claims.UserID); status != 0 {
-			if status == http.StatusServiceUnavailable {
-				slog.Error("session ownership check failed; refusing to serve plan state",
-					"session_id", sessionID, "user_id", claims.UserID, "error", err)
-			}
-			JSON(w, status, APIResponse{Success: false, Error: msg})
+		collab, err := resolveCollabSession(r.Context(), h.sessionMgr, h.settingsStore, sessionID, claims)
+		if err != nil {
+			slog.Error("session ownership check failed; refusing to serve plan state",
+				"session_id", sessionID, "user_id", claims.UserID, "error", err)
+			JSON(w, http.StatusServiceUnavailable, APIResponse{Success: false, Error: "session ownership cannot be verified, please retry"})
 			return nil, "", false
+		}
+		if collab.Found {
+			caps := collab.Caps()
+			allowed := collab.Role != "" && caps.Read && (!writeFlag || caps.Submit)
+			if !allowed {
+				Forbidden(w, "session does not belong to the current user")
+				return nil, "", false
+			}
 		}
 	}
 	return claims, sessionID, true
@@ -83,7 +96,7 @@ type planResponse struct {
 // 没有计划时返回 200 + `plan: null`，不是 404 —— 前端的轮询/首屏加载会把它
 // 当作「这个会话还没进入 plan 模式」，404 会被通用错误处理弹成一个红条。
 func (h *PlanHandler) GetPlan(w http.ResponseWriter, r *http.Request) {
-	_, sessionID, ok := h.authorize(w, r)
+	_, sessionID, ok := h.authorize(w, r, false)
 	if !ok {
 		return
 	}
@@ -111,7 +124,7 @@ type revisePlanRequest struct {
 // revision 的审批请求都会撞上 409。这正是「用户批准过的东西变了必须重新同意」
 // 的实现方式 —— 判定在存储层（revisePlan），这里只负责把 diff 摆出来。
 func (h *PlanHandler) RevisePlan(w http.ResponseWriter, r *http.Request) {
-	_, sessionID, ok := h.authorize(w, r)
+	_, sessionID, ok := h.authorize(w, r, true)
 	if !ok {
 		return
 	}
@@ -184,7 +197,7 @@ type decidePlanRequest struct {
 // 409 一定要带当前稿：否则前端只能重新 GET 一次，而在这两次往返之间稿子
 // 还可能再变，用户会陷入「点了没反应 → 刷新 → 又变了」的循环。
 func (h *PlanHandler) DecidePlan(w http.ResponseWriter, r *http.Request) {
-	_, sessionID, ok := h.authorize(w, r)
+	_, sessionID, ok := h.authorize(w, r, true)
 	if !ok {
 		return
 	}

@@ -49,8 +49,11 @@ export interface ChatSsePorts {
   runOf: (sid: string) => SessionRunState
   onTextChunk: (text: string) => void
   onThinkingChunk: (text: string) => void
-  /** 工具调用事件 → 视图侧附加动作（F4：本回合写过的文件）；投影本身仍在这里。 */
-  onToolCall?: (d: Record<string, unknown>) => void
+    /**
+     * 工具调用事件 → 视图侧附加动作（F4：本回合写过的文件）。
+     * `sid` 是事件所属会话：视图可能已经切走，面板类动作需要据此避免打扰。
+     */
+    onToolCall?: (d: Record<string, unknown>, sid?: string) => void
   flushStreamingFlags: () => void
   applyTodos: (sid: string, todos: unknown[], revision: unknown) => void
   mergeStats: (
@@ -101,6 +104,10 @@ export interface ChatSsePorts {
   // ── 后台作业 ──
   /** `job.started` / `job.settled`：只更新状态，命令/输出由列表接口补齐。 */
   pushJobEvent?: (sid: string, event: Record<string, unknown>) => void
+    /** 协作成员/角色/会话开关变化：重新拉取协作状态，保持面板和只读态即时。 */
+    onCollabChanged?: (sid: string) => void
+    /** 服务端明确告知本连接已无权读取该会话：立即切到只读，不落消息流。 */
+    onCollabRevoked?: (sid: string) => void
   // ── 子 Agent ──
   pushSubagentEvent: (event: SubagentEvent, frameId: string) => void
   // ── UI ──
@@ -124,7 +131,7 @@ export function createSseDispatcher(ports: ChatSsePorts) {
       ports.onThinkingChunk(String(d.content ?? evt.content ?? ''))
     } else if (type === 'tool_call') {
       projectToolCall(ports.items.value, d)
-      ports.onToolCall?.(d)
+        ports.onToolCall?.(d, sid)
     } else if (type === 'tool_result') {
       projectToolResult(ports.items.value, d)
     } else if (type === 'todo_updated') {
@@ -287,6 +294,10 @@ export function createSseDispatcher(ports: ChatSsePorts) {
           rawText ? ports.actionableStreamError(rawText) : ports.t('errors.request_failed_2'),
         )
       }
+    } else if (type === 'collab_changed') {
+        ports.onCollabChanged?.(sid)
+    } else if (type === 'collab_revoked') {
+        ports.onCollabRevoked?.(sid)
     } else if (type === 'job.started' || type === 'job.settled') {
       // 作业事件是旁路（没有 tool_call 卡片）：单独进后台任务状态。
       ports.pushJobEvent?.(sid, { ...d, type })

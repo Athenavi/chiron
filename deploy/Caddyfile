@@ -1,0 +1,19 @@
+# Caddy 反代示例（deploy/docker-compose.prod.yml 的 caddy 服务挂载到 /etc/caddy/Caddyfile）。
+# 域名为空 → 变量插值后配置非法（Caddy 拒绝启动），保证不会意外用默认主机名暴露。
+{$CHIRON_DOMAIN} {
+	encode zstd gzip
+
+	# 上传上限：与 docs/ops-runbook.md 第 8 节的 nginx 要点（client_max_body_size 70m）对齐。
+	request_body {
+		max_size 70MB
+	}
+
+	# SSE 不缓冲 + 放宽读写超时；与 runbook 第 8 节的 Caddyfile 同口径。
+	reverse_proxy gateway:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 10m
+			write_timeout 10m
+		}
+	}
+}

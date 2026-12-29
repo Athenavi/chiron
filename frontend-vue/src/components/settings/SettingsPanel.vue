@@ -17,6 +17,7 @@ import RunModePanel from './RunModePanel.vue'
 import IsolationPanel from './IsolationPanel.vue'
 import TwoFactorPanel from './TwoFactorPanel.vue'
 import VersionPanel from './VersionPanel.vue'
+import ComponentsPanel from './ComponentsPanel.vue'
 import ShortcutSettingsPanel from './ShortcutSettingsPanel.vue'
 import GitCredentialsPanel from './GitCredentialsPanel.vue'
 import ImBotsPanel from './ImBotsPanel.vue'
@@ -362,6 +363,15 @@ onMounted(async () => {
       :tab="$t('settings.two_factor_title')"
     >
       <TwoFactorPanel />
+    </a-tab-pane>
+
+    <!-- ── 组件管理（仅管理员）：启停/安装/卸载可选组件，查看并发原因与自愈信息 ── -->
+    <a-tab-pane
+        v-if="authStore.isAdmin"
+        key="components"
+        :tab="$t('settings.components_tab')"
+    >
+      <ComponentsPanel/>
     </a-tab-pane>
 
     <!-- ── 版本：当前版本 + 在线升级（桌面端；Web 端说明不支持） ── -->

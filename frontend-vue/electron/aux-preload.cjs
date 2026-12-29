@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('chironDesktop', {
   auxPage: true,
   getAppInfo: () => invoke('desktop:get-app-info'),
   getDeviceSettings: () => invoke('desktop:get-device-settings'),
-  setApiUrl: (url) => invoke('desktop:set-api-url', url),
+  setApiUrl: (url, options) => invoke('desktop:set-api-url', url, options),
   setMode: (mode) => invoke('desktop:set-mode', mode),
   testApiUrl: (url) => invoke('desktop:test-api-url', url),
   restart: () => invoke('desktop:restart'),

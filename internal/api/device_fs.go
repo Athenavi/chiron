@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -82,11 +83,41 @@ type deviceStat struct {
 
 // deviceMeta 是设备侧文件元数据（可选字段，旧设备代理不会返回）。
 //
-// 只用 mtime/mode：ACL 与硬链接要设备代理配合读安全描述符/建链接，跨机器语义
-// 也不成立，留待 S3 的逐操作 ProjectFS。缺省为零值表示"设备没提供"。
+// 只带 mtime/mode：它们能随 stat/list 顺带返回，用于镜像增量比较。ACL、ADS 与
+// 硬链接不走热路径（读安全描述符代价高，也不属于每个目录项都需要的元数据），
+// 由 CP-3 的显式 op（acl_get / ads_* / hardlink）按需读取；缺省为零值表示"设备没提供"。
 type deviceMeta struct {
 	MtimeNS int64 `json:"mtime_ns,omitempty"`
 	Mode    int   `json:"mode,omitempty"`
+}
+
+// deviceACLEntry 是安全描述符里的一条 ACE（尽量归一，原始语义仍以 SDDL/raw 为准）。
+type deviceACLEntry struct {
+	Principal string `json:"principal,omitempty"` // Windows SID / POSIX uid|用户名
+	Type      string `json:"type,omitempty"`      // allow | deny
+	Rights    string `json:"rights,omitempty"`    // Windows 权限串 / POSIX rwx
+	Inherited bool   `json:"inherited,omitempty"`
+}
+
+// deviceACL 是设备端回传的访问控制信息（CP-3）。
+//
+// Platform=windows 时以 SDDL 为准（原始安全描述符，跨机器可解析）；posix 以
+// owner/group/mode 为准。服务端不解释 SID/uid 在本机的含义——设备只负责读，
+// 语义由调用方按目标机器判断。
+type deviceACL struct {
+	Platform string           `json:"platform,omitempty"`
+	Owner    string           `json:"owner,omitempty"`
+	Group    string           `json:"group,omitempty"`
+	Mode     string           `json:"mode,omitempty"`
+	SDDL     string           `json:"sddl,omitempty"`
+	Entries  []deviceACLEntry `json:"entries,omitempty"`
+	Raw      string           `json:"raw,omitempty"`
+}
+
+// deviceStream 是 NTFS 备用数据流（ADS）的一项描述（CP-3，仅 Windows/NTFS）。
+type deviceStream struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
 }
 
 type deviceEntry struct {
@@ -97,11 +128,13 @@ type deviceEntry struct {
 }
 
 type deviceOpRequest struct {
-	ID           string `json:"id"`
-	Op           string `json:"op"` // canonicalize | stat | list | read | walk | hash | write | mkdir | remove | rename | setmeta | git
-	Root         string `json:"root,omitempty"`
-	Path         string `json:"path,omitempty"`
-	To           string `json:"to,omitempty"`
+	ID   string `json:"id"`
+	Op   string `json:"op"` // canonicalize | stat | list | read | walk | hash | write | mkdir | remove | rename | setmeta | git | acl_get | ads_list | ads_read | ads_write | ads_delete | hardlink
+	Root string `json:"root,omitempty"`
+	Path string `json:"path,omitempty"`
+	To   string `json:"to,omitempty"` // rename 的目标路径；hardlink 的新链接路径
+	// Stream 是 ads_read/ads_write/ads_delete 的命名流名（不含 ':'）；其余 op 忽略。
+	Stream       string `json:"stream,omitempty"`
 	MaxBytes     int64  `json:"max_bytes,omitempty"`
 	Offset       int64  `json:"offset,omitempty"`
 	DataB64      string `json:"data_b64,omitempty"`
@@ -129,6 +162,10 @@ type deviceOpResponse struct {
 	Truncated bool          `json:"truncated,omitempty"`
 	Entries   []deviceEntry `json:"entries,omitempty"`
 	Hash      string        `json:"hash,omitempty"`
+	// CP-3：acl_get 返回 Acl；ads_list 返回 Streams。旧设备代理不认识这些 op 会回
+	// OK=false（与 setmeta 同口径），调用方按"设备不支持"处理。
+	Acl     *deviceACL     `json:"acl,omitempty"`
+	Streams []deviceStream `json:"streams,omitempty"`
 	// git op 的结果：非零 Code 不是传输错误（"不是仓库"等语义由调用方解释）。
 	Code   int    `json:"code,omitempty"`
 	Stdout string `json:"stdout,omitempty"`
@@ -146,11 +183,18 @@ type deviceConn struct {
 	pending map[string]chan deviceOpResponse
 	closed  chan struct{}
 	once    sync.Once
+	// onClose 在 close() 里最先执行（先于唤醒 pending）：注册后指向 hub 的摘表逻辑。
+	onClose func()
 }
 
 func (c *deviceConn) close() {
 	c.once.Do(func() {
 		close(c.closed)
+		// 先把连接从 hub 表摘掉，再唤醒 pending：心跳失败等“读循环之外”的关闭路径
+		// 也要保证调用方拿到 device_offline 时 Online() 已经是 false。
+		if c.onClose != nil {
+			c.onClose()
+		}
 		_ = c.ws.Close()
 		c.pendMu.Lock()
 		for id, ch := range c.pending {
@@ -360,6 +404,8 @@ func deviceKey(tenant, user, device string) string {
 
 func (h *deviceHub) register(conn *deviceConn) {
 	key := deviceKey(conn.tenant, conn.user, conn.device)
+	// close() 可能由心跳 goroutine 等读循环之外的路径触发；摘表必须随之发生。
+	conn.onClose = func() { h.remove(conn) }
 	h.mu.Lock()
 	old := h.conns[key]
 	h.conns[key] = conn
@@ -373,7 +419,9 @@ func (h *deviceHub) register(conn *deviceConn) {
 	go h.refreshOwner(conn)
 }
 
-func (h *deviceHub) unregister(conn *deviceConn) {
+// remove 把 conn 从连接表摘除，并在它仍是当前连接时释放 owner 键。
+// 幂等：unregister 与 conn.close 的 onClose 都会调用它。
+func (h *deviceHub) remove(conn *deviceConn) {
 	key := deviceKey(conn.tenant, conn.user, conn.device)
 	h.mu.Lock()
 	current := h.conns[key] == conn
@@ -381,12 +429,16 @@ func (h *deviceHub) unregister(conn *deviceConn) {
 		delete(h.conns, key)
 	}
 	h.mu.Unlock()
-	conn.close()
 	// 只释放自己拥有的 owner 键：重连时新连接可能已经抢先写入，
 	// 老连接的收尾不能把新归属删掉。
 	if current {
 		h.releaseOwner(conn)
 	}
+}
+
+func (h *deviceHub) unregister(conn *deviceConn) {
+	h.remove(conn)
+	conn.close()
 }
 
 func (h *deviceHub) lookup(tenant, user, device string) (*deviceConn, bool) {
@@ -701,12 +753,34 @@ func DeviceFSHandler(hub *deviceHub, tickets *deviceTicketStore) http.HandlerFun
 		_ = conn.WriteJSON(hello)
 		dc.writeMu.Unlock()
 
+		// 逐块读取消息体，并在每次读前刷新读超时。
+		//
+		// 之前用 conn.ReadMessage()：它要等整条消息收完才返回，而 readDeadline 只在
+		// 消息开始前设置一次 —— 一条 1MiB 文件的 read 回包（base64 后约 1.4MB）在慢机器/
+		// 慢链路上传输时间可能超过 readDeadline，于是"持续有数据进来"的连接被误判离线
+		// （见 TestDeviceFSBusyTrafficNotMarkedOffline）。改成 NextReader + 分块读后，
+		// 只要还在持续收到字节就续期；真正静默超过 readDeadline 才会超时断开。
+		buf := make([]byte, 32*1024)
 		for {
-			_, data, err := conn.ReadMessage()
+			_, r, err := conn.NextReader()
 			if err != nil {
 				// 读到错误（对端关闭 / 读超时 / hub 主动替换连接）即认为连接已死：
 				// unregister 会排空 pending，把在途请求全部落成"设备离线"。
 				return
+			}
+			var data []byte
+			for {
+				_ = conn.SetReadDeadline(time.Now().Add(timing.readDeadline))
+				n, rerr := r.Read(buf)
+				if n > 0 {
+					data = append(data, buf[:n]...)
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					return
+				}
 			}
 			// 任何入站消息都算活跃：大 walk/read 的连续回包、设备主动的其它帧
 			// 都会续期，只有真正静默（连 pong 都没有）才会走到上面的超时分支。

@@ -23,6 +23,8 @@ export default {
   // 请求
   invalid_request: '请求内容不被接受，请检查后重试',
   session_busy: '上一条回复仍在进行中。可以等它结束，或修复会话后重试',
+  composition_locked: '当前会话正在运行，请在本轮结束后再切换组合',
+  composition_invalid: '所选组合不可用，请检查配置后重试',
   session_busy_repair: '修复会话',
   session_busy_auto_recover: '约 {n} 分钟后自动恢复',
   session_busy_auto_recover_in: '约 {time} 后自动恢复',
@@ -59,6 +61,9 @@ export default {
   git_credential_not_found: '凭据不存在或不可用',
   git_credential_host_mismatch: '凭据绑定的主机与远端不一致，请换一个匹配的凭据',
   git_credential_kind_unsupported: '凭据类型与远端协议不匹配（HTTPS 凭据不能推 SSH，反之亦然）',
+  git_credential_required: '提交并推送前必须选择一个已保存的 Git 凭据',
+  git_commit_failed: '暂存或提交失败，请检查仓库状态后重试',
+  git_nothing_to_commit: '没有可提交的改动',
   git_credential_project_forbidden: '该凭据未绑定到当前项目',
   git_credential_host_key_unavailable: '无法获取或校验 SSH 主机密钥，请确认主机可达或改用 HTTPS',
   git_detached_head: '当前处于 detached HEAD，请先切换到分支',
@@ -80,6 +85,9 @@ export default {
   service_unavailable: '服务暂时不可用，请稍后重试',
   internal_error: '服务异常，请稍后重试',
   request_failed: '请求失败，请稍后重试',
+    // 本地组件管理：控制通道未配置（团队模式）或不可达时写操作必须 fail-closed，
+    // 引导用户到桌面端执行，绝不谎报“已执行”。
+  component_control_unavailable: '无法控制本地组件：桌面端控制通道未配置或不可达。请在 Chiron 桌面端中管理本地组件，或确认桌面端正在运行后重试',
   error: "## 错误",
   messagelist_render_error_fell_back_to_full_static_render: "[MessageList] 渲染异常，降级为全量静态渲染",
   messagelist_windowing_failed_repeatedly_fell_back_to_full_render: "[MessageList] 窗口覆盖连续失败，已降级为全量渲染",

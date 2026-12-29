@@ -245,7 +245,18 @@ func (h *ProjectGitDeliveryHandler) Push(w http.ResponseWriter, r *http.Request)
 func (h *ProjectGitDeliveryHandler) authorizePush(
 	ctx context.Context, claims *auth.Claims, projectID, credID string, target gitRemoteTarget,
 ) (gitCredentialRow, gitCredentialSecret, error) {
-	row, err := h.creds.loadRow(ctx, smTenantID(claims), claims.UserID, credID, true)
+	return authorizeGitCredential(ctx, h.creds, smTenantID(claims), claims.UserID, projectID, credID, target)
+}
+
+// authorizeGitCredential 供页面 push 与引擎内部 commit-push 共用：凭据必须已保存、
+// 启用、属于本人、绑定当前项目（若设置了项目绑定）、host/协议匹配，且解密成功。
+func authorizeGitCredential(
+	ctx context.Context, creds *GitCredentialHandler, tenant int16, userID, projectID, credID string, target gitRemoteTarget,
+) (gitCredentialRow, gitCredentialSecret, error) {
+	if creds == nil {
+		return gitCredentialRow{}, gitCredentialSecret{}, errGitCredentialNotFound
+	}
+	row, err := creds.loadRow(ctx, tenant, userID, credID, true)
 	if err != nil {
 		return gitCredentialRow{}, gitCredentialSecret{}, err
 	}
@@ -264,7 +275,7 @@ func (h *ProjectGitDeliveryHandler) authorizePush(
 	case target.Scheme == "ssh" && row.Kind != gitCredentialKindSSHKey:
 		return gitCredentialRow{}, gitCredentialSecret{}, errGitCredentialKindUnsupported
 	}
-	secret, err := h.creds.open(row.SecretCipher)
+	secret, err := creds.open(row.SecretCipher)
 	if err != nil {
 		return gitCredentialRow{}, gitCredentialSecret{}, err
 	}
@@ -272,6 +283,10 @@ func (h *ProjectGitDeliveryHandler) authorizePush(
 }
 
 func (h *ProjectGitDeliveryHandler) respondPushAuthErr(w http.ResponseWriter, err error) {
+	respondGitPushAuthErr(w, err)
+}
+
+func respondGitPushAuthErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errGitCredentialNotFound):
 		JSONWithCode(w, http.StatusNotFound, CodeGitCredentialNotFound, nil, "credential not found")
@@ -287,13 +302,20 @@ func (h *ProjectGitDeliveryHandler) respondPushAuthErr(w http.ResponseWriter, er
 }
 
 func (h *ProjectGitDeliveryHandler) touchCredential(ctx context.Context, credID string, claims *auth.Claims) {
-	if claims == nil || credID == "" {
+	if claims == nil {
 		return
 	}
-	_, _ = h.creds.store.Execute(ctx,
+	touchGitCredential(ctx, h.creds, credID, smTenantID(claims), claims.UserID)
+}
+
+func touchGitCredential(ctx context.Context, creds *GitCredentialHandler, credID string, tenant int16, userID string) {
+	if creds == nil || credID == "" || userID == "" {
+		return
+	}
+	_, _ = creds.store.Execute(ctx,
 		`UPDATE user_git_credentials SET last_used_at=now()
 		  WHERE id=$1 AND tenant_id=$2 AND user_id=$3`,
-		credID, smTenantID(claims), claims.UserID)
+		credID, tenant, userID)
 }
 
 // ── 计划 ──

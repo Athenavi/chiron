@@ -124,9 +124,10 @@ def test_target_triple_rejects_bad_libc(monkeypatch):
 
 
 def test_existing_binary_is_skipped_without_downloading(tmp_path, monkeypatch, capsys):
-    """已有产物必须直接返回 0，不再联网重下几十 MB。"""
+    """已有产物版本在白名单里才直接返回 0，不联网重下几十 MB。"""
     _pin_windows(monkeypatch)
     _forbid_download(monkeypatch)
+    monkeypatch.setattr(prepare_xerj, "binary_version", lambda _p: prepare_xerj.DEFAULT_VERSION)
 
     target = tmp_path / "win32-x64" / "xerj.exe"
     target.parent.mkdir(parents=True)
@@ -136,6 +137,56 @@ def test_existing_binary_is_skipped_without_downloading(tmp_path, monkeypatch, c
     assert prepare_xerj.main() == 0
     assert "already present" in capsys.readouterr().out
     assert target.read_bytes() == b"MZ existing"
+
+
+def test_stale_existing_binary_is_replaced_without_force(tmp_path, monkeypatch):
+    """已有产物版本不在白名单（如 rc.100）时不能幂等跳过，必须重新就位。"""
+    _pin_windows(monkeypatch)
+    _pin_latest(monkeypatch, prepare_xerj.DEFAULT_VERSION)
+    target = tmp_path / "win32-x64" / "xerj.exe"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"MZ rc.100")
+
+    monkeypatch.setattr(
+        prepare_xerj,
+        "binary_version",
+        lambda p: "1.0.0-rc.100" if p == target else None,
+    )
+    monkeypatch.setattr(prepare_xerj, "find_local_source", lambda _raw: None)
+    calls = []
+
+    def _download(version, _libc, dest_dir):
+        calls.append(version)
+        target.write_bytes(b"MZ rc.105")
+        return target
+
+    monkeypatch.setattr(prepare_xerj, "download_release", _download)
+    monkeypatch.setattr(sys, "argv", ["prepare_xerj.py", "--dest", str(tmp_path)])
+    assert prepare_xerj.main() == 0
+    assert calls == [prepare_xerj.DEFAULT_VERSION]
+    assert target.read_bytes() == b"MZ rc.105"
+
+
+def test_unapproved_path_source_is_ignored_in_favour_of_download(tmp_path, monkeypatch, capsys):
+    """PATH 上挂着的旧版 xerj 不能被复制进包，必须改走白名单 release 下载。"""
+    _pin_windows(monkeypatch)
+    _pin_latest(monkeypatch, prepare_xerj.DEFAULT_VERSION)
+    monkeypatch.delenv("XERJ_BIN", raising=False)
+    old = tmp_path / "path-xerj.exe"
+    old.write_bytes(b"MZ rc.100")
+    monkeypatch.setattr(prepare_xerj, "binary_version", lambda _p: "1.0.0-rc.100")
+    monkeypatch.setattr(prepare_xerj, "find_local_source", lambda _raw: old)
+    calls = []
+
+    def _download(version, _libc, dest_dir):
+        calls.append(version)
+        return dest_dir / "xerj.exe"
+
+    monkeypatch.setattr(prepare_xerj, "download_release", _download)
+    monkeypatch.setattr(sys, "argv", ["prepare_xerj.py", "--dest", str(tmp_path)])
+    assert prepare_xerj.main() == 0
+    assert calls == [prepare_xerj.DEFAULT_VERSION]
+    assert "ignoring local xerj" in capsys.readouterr().err
 
 
 def test_zero_byte_binary_is_not_trusted(tmp_path, monkeypatch):

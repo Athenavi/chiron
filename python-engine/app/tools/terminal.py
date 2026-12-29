@@ -165,7 +165,12 @@ class InlineCodeAnalysis:
         )
 
 
-def analyse_inline_code(command: str, dialect: str | None = None) -> InlineCodeAnalysis:
+def analyse_inline_code(
+        command: str,
+        dialect: str | None = None,
+        *,
+        _program: Any | None = None,
+) -> InlineCodeAnalysis:
     """判断一条命令文本是否**通过命令解释器携带内联代码**。
 
     这是 `code_guard` 在 shell 一侧的对位入口：`run_code` / `execute_python` 的代码
@@ -190,15 +195,17 @@ def analyse_inline_code(command: str, dialect: str | None = None) -> InlineCodeA
     if not command or not command.strip():
         return InlineCodeAnalysis(command=command, dialect=resolved)
 
-    try:
-        program = parse_shell_program(command, dialect=resolved)
-    except ValueError as exc:
-        # 解析不了 = 判不了。fail-closed 记成"携带"，让调用方拒绝而不是放行。
-        return InlineCodeAnalysis(
-            command=command,
-            dialect=resolved,
-            error=f"invalid command syntax: {exc}",
-        )
+    program = _program
+    if program is None:
+        try:
+            program = parse_shell_program(command, dialect=resolved)
+        except ValueError as exc:
+            # 解析不了 = 判不了。fail-closed 记成"携带"，让调用方拒绝而不是放行。
+            return InlineCodeAnalysis(
+                command=command,
+                dialect=resolved,
+                error=f"invalid command syntax: {exc}",
+            )
 
     findings: list[InlineCodeFinding] = []
     uninspectable: list[InlineCodeFinding] = []
@@ -434,7 +441,12 @@ class PersistentTerminal:
             }
 
         # 轮询完成哨兵
+        #
+        # 自适应轮询：前 50ms 每 1ms 检查哨兵，之后按 10→20→40→50ms 退避
+        # （固定 50ms 曾让每条 `echo` 白等一整轮）。`elapsed` 只在 sleep 后累加，
+        # 最后一轮截到剩余时间，避免睡眠越过超时边界。
         elapsed = 0.0
+        poll_interval = 0.01
         while elapsed < timeout:
             if done_file.exists():
                 break
@@ -446,8 +458,14 @@ class PersistentTerminal:
                     "persistent": False,
                     "reset": True,
                 }
-            await asyncio.sleep(0.05)
-            elapsed += 0.05
+            remaining = timeout - elapsed
+            delay = 0.001 if elapsed < 0.05 else poll_interval
+            if delay > remaining:
+                delay = remaining
+            await asyncio.sleep(delay)
+            elapsed += delay
+            if elapsed >= 0.05:
+                poll_interval = min(poll_interval * 2, 0.05)
         else:
             # 超时：关闭不确定的 shell，下次重建
             await self._discard(key)

@@ -846,7 +846,38 @@ Return ONLY valid JSON without markdown formatting."""
         provider_hint: str = "",
         usage: UsageAccumulator | None = None,
     ) -> ExecutedTask:
-        """执行单个子任务"""
+        """执行单个子任务，结束后恢复父工具上下文快照。
+
+        内层会补写 session/user/tenant；``asyncio.gather`` 的每个任务虽有独立
+        context 副本，但直接调用与同层并行时都应还原调用前快照，避免污染后续任务。
+        """
+        from app.tools.context import get_all, restore_context
+
+        prev_ctx = get_all()
+        try:
+            return await self._execute_single_task_inner(
+                task,
+                tenant_id,
+                trace_id,
+                completed_tasks,
+                llm_model=llm_model,
+                provider_hint=provider_hint,
+                usage=usage,
+            )
+        finally:
+            restore_context(prev_ctx)
+
+    async def _execute_single_task_inner(
+            self,
+            task: SubTask,
+            tenant_id: int,
+            trace_id: str,
+            completed_tasks: dict[str, ExecutedTask],
+            llm_model: str = "",
+            provider_hint: str = "",
+            usage: UsageAccumulator | None = None,
+    ) -> ExecutedTask:
+        """执行单个子任务（调用方已保存工具上下文快照）。"""
         cap = await self.registry.get_by_id(task.capability_id, tenant_id)
         if not cap:
             return ExecutedTask(
@@ -887,14 +918,19 @@ Return ONLY valid JSON without markdown formatting."""
             if provider_hint:
                 input_params["provider_hint"] = provider_hint
 
-        # 设置工具上下文：kb 等工具依赖 user_id 做归属校验（跨工作台调用必须携带）
-        from app.tools.context import set_tool_context
+        # 设置工具上下文：kb 等工具依赖 user_id 做归属校验（跨工作台调用必须携带）。
+        # 入口（统一链路 submit_task）已经写入真实 user_id / session_id 时不要覆盖它；
+        # 只在父上下文没有会话时用 task_<trace_id> 兜底。project_locator /
+        # project_root / project / plugin_names 等键由合并语义原样继承，子任务
+        # 才能继续在同一个项目（以及 client 设备桥）上执行。
+        from app.tools.context import get_tool_context, get_user_id, set_tool_context
 
-        set_tool_context(
-            session_id=f"task_{trace_id}" if trace_id else task.subtask_id,
-            user_id=tenant_id,
-            tenant_id=tenant_id,
-        )
+        ctx_update: dict[str, Any] = {"user_id": get_user_id() or tenant_id}
+        if not str(get_tool_context("session_id", "") or "").strip():
+            ctx_update["session_id"] = f"task_{trace_id}" if trace_id else task.subtask_id
+        if tenant_id:
+            ctx_update["tenant_id"] = tenant_id
+        set_tool_context(**ctx_update)
 
         # 执行
         start_time = time.time()

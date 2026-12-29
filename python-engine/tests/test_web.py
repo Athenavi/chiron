@@ -93,6 +93,51 @@ class TestDuckDuckGoProvider:
     """DuckDuckGoProvider 真实路径测试 (mock httpx)"""
 
     @pytest.mark.asyncio
+    async def test_search_falls_back_to_bing_when_ddg_returns_challenge(self):
+        """DDG 返回 202 挑战页且无 result__a 时回退 Bing HTML 并解码跳转链接。"""
+        import base64
+
+        encoded = base64.urlsafe_b64encode(b"https://example.com/bing").decode().rstrip("=")
+        challenge = "<html><body><p>challenge</p></body></html>"
+        bing_html = (
+            '<ol id="b_results">'
+            '<li class="b_algo"><h2><a href="https://docs.python.org/3/">Python Docs</a></h2>'
+            '<div class="b_caption"><p>Python official documentation</p></div></li>'
+            f'<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1{encoded}">Bing Redirect</a></h2>'
+            '<div class="b_caption"><p>Redirected snippet</p></div></li>'
+            '</ol>'
+        )
+        ddg_resp = MagicMock()
+        ddg_resp.status_code = 202
+        ddg_resp.text = challenge
+        ddg_resp.raise_for_status = MagicMock()
+        lite_resp = MagicMock()
+        lite_resp.status_code = 202
+        lite_resp.text = challenge
+        lite_resp.raise_for_status = MagicMock()
+        bing_resp = MagicMock()
+        bing_resp.status_code = 200
+        bing_resp.text = bing_html
+        bing_resp.raise_for_status = MagicMock()
+
+        with patch("httpx.AsyncClient") as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.post = AsyncMock(side_effect=[ddg_resp, lite_resp])
+            mock_client.get = AsyncMock(return_value=bing_resp)
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=None)
+            mock_cls.return_value = mock_client
+
+            provider = DuckDuckGoProvider()
+            results = await provider.search("python", max_results=5)
+
+        assert [r["title"] for r in results] == ["Python Docs", "Bing Redirect"]
+        assert results[0]["url"] == "https://docs.python.org/3/"
+        assert results[0]["snippet"] == "Python official documentation"
+        assert results[1]["url"] == "https://example.com/bing"
+        assert results[1]["snippet"] == "Redirected snippet"
+
+    @pytest.mark.asyncio
     async def test_search_parses_ddg_html(self):
         """search: 解析 DDG HTML 返回结果列表"""
         html = '''

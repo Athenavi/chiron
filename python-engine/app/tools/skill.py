@@ -68,7 +68,15 @@ def _get_store() -> SkillStore:
     return _shared_store()
 
 
-async def skill_list() -> dict[str, Any]:
+async def skill_list(*, include_source: bool = False) -> dict[str, Any]:
+    """列出已安装技能。
+
+    默认（`include_source=False`）返回给模型的清单**只含元数据**：`exec.source`（SKILL.md
+    正文）与 `attachments`（附件清单）按需走 `/skills/<name>/SKILL.md` 或 read_file 读。
+    内置技能全量带上正文时单次输出可达 13 万字符（`design` 的附件清单、`visualize` 的正文
+    是大头），模型每轮重读会直接放大上下文与 token 消耗。`build_skill_catalog(with_bodies=True)`
+    显式传 `include_source=True` 取正文用于注入选中技能。
+    """
     store = _get_store()
     skills = store.list()
     if not skills:
@@ -85,6 +93,11 @@ async def skill_list() -> dict[str, Any]:
     for s in skills:
         item = s.to_dict()
         item["source"] = s.scope  # user/tenant/shared，标记团队共享技能
+        if not include_source:
+            exec_cfg = item.get("exec")
+            if isinstance(exec_cfg, dict):
+                item["exec"] = {"type": exec_cfg.get("type", "")}
+            item.pop("attachments", None)
         payload.append(item)
     return {
         "output": "\n".join(lines),
@@ -336,19 +349,32 @@ def _render_template(
 
 async def _run_prompt_skill(skill: SkillDef, params: dict[str, Any]) -> str:
     """prompt 技能：渲染模板 → LLM 生成。"""
-    from app.main import get_gateway
+    from app.tools.context import get_gateway as get_context_gateway
+    from app.tools.context import get_tool_context
 
-    try:
-        gateway = await get_gateway()
-    except Exception:  # noqa: BLE001 — 引擎未初始化时明确报错
-        return "error: LLM gateway not initialized"
+    # 工具上下文优先（在线 runtime 与评测适配器都会注入 gateway）；进程级网关作回落。
+    gateway = get_context_gateway()
+    if gateway is None:
+        from app.main import get_gateway
+
+        try:
+            gateway = await get_gateway()
+        except Exception:  # noqa: BLE001 — 引擎未初始化时明确报错
+            return "error: LLM gateway not initialized"
     if gateway is None:
         return "error: LLM gateway not initialized"
+
+    from app.config import settings
+
+    model = str(get_tool_context("llm_model") or "").strip() or settings.default_model
 
     prompt = _render_template(skill.source, params, skill.parameters)
     messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
     text = ""
-    async for chunk in gateway.chat_stream(messages=messages):
+    async for chunk in gateway.chat_stream(messages=messages, model=model):
+        if str(getattr(chunk, "finish_reason", "") or "") == "error":
+            detail = str(getattr(chunk, "message", "") or f"no provider for model={model}")
+            return f"error: LLM error: {detail}"
         if chunk.content:
             text += chunk.content
     return text or "(empty response)"

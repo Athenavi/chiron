@@ -43,6 +43,11 @@ AUDITED = {
     "tools/job_runner.py": ("tool_job（后台命令）：每个终态都写 exec_audit（含取消分支）", "record_execution"),
     "tools/git_tools.py": ("git 工具：写 exec_audit（含超时路径）", "record_execution"),
     "api/plugins.py": ("插件安装/测试：调用 record_plugin 写 plugin_audit.jsonl", "record_plugin"),
+    "plugins/ipc_extensions.py": (
+        "部署级进程外扩展运行时：宿主按部署清单拉起受信扩展进程（非模型输入），"
+        "扩展的 workspace.write 经 broker 记录 plugin audit（record_plugin）",
+        "record_plugin",
+    ),
     "mcp/client.py": (
         "运行时拉起 MCP 插件进程：写 plugin audit（spawn 成功与失败各一条）",
         "record_plugin",
@@ -108,6 +113,24 @@ EXEMPT = {
         "LSP 语言服务器进程：可执行文件与参数来自**服务端语言配置**（不是模型/用户输入），"
         "列表形式调用、不经 shell，且已走 `sandboxed_env()` + 隔离档位 + Job Object。"
         "模型只能通过 LSP 协议请求跳转/诊断，无法指定 argv；起停由 LspSessionManager 记录"
+    ),
+    "tools/ripgrep.py": (
+        "grep 工具的可选后端实现（RIPGREP_ENABLED 开启时）：唯一开进程的位置是用随包 rg "
+        "做只读搜索——argv 是固定参数（--json/--no-config/--no-ignore/--hidden/--sort path）"
+        "加工具入参 pattern 与经 safe_join 的搜索根，列表调用、不经 shell。它是只读搜索的"
+        "实现替换（关闭时逐行读文件），不是 agent 执行的命令，不混进 exec_audit"
+    ),
+    "tools/xerj_autoindex.py": (
+        "xerj 会话自动索引：后台线程调用固定 CLI `xerj --disable-feedback autoindex <项目根> "
+        "--url ... --prefix chiron-<hash> --quiet`，argv 由代码常量 + 当前项目根派生，"
+        "列表调用、不经 shell，只写 xerj 只读检索索引；不是 agent 执行的命令，"
+        "不混进 exec_audit（项目根来自 runtime 工具上下文而非模型传入的任意命令）"
+    ),
+    "plugins/builtin.py": (
+        "内置 MCP 插件启动前的一次性准备命令（cua-driver 的 `telemetry disable`）："
+        "argv 全部是模块常量（command + prepare_args），列表调用、不经 shell、5s 超时、"
+        "失败不阻塞；与 MCP 插件进程本身由 mcp/client.py 的 plugin audit 记录同类，"
+        "属于隐私合规前置动作而不是 agent 执行的命令"
     ),
 }
 

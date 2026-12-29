@@ -231,14 +231,19 @@ _MEMORY_SEARCH_MAX_QUERY = 500
 
 
 async def memory_search(query: str, limit: int = 10) -> dict[str, Any]:
-    """记忆搜索工具：语义搜索记忆（L3 摘要）。
+    """记忆搜索工具：同时检索 L2 长期记忆条目与 L3 对话摘要。
+
+    此前只取 ``svc.recall()`` 的 L3 ``summary_items``，``remember`` 写入的
+    ``user_memory_entries``（L2，fact/identity/preference/decision 槽）永远搜不到。
+    这里改用 ``svc.search()``：``results`` 是 L2 条目、``summaries`` 是 L3 摘要，
+    两者统一格式化并共用字符预算。
 
     Args:
         query: 查询文本。
         limit: 返回数量限制（1–20，默认 10）。
 
     Returns:
-        操作结果，包含 output / results / count。
+        操作结果，包含 output / results / count / mode。
     """
     # 输入校验
     if not query:
@@ -271,50 +276,76 @@ async def memory_search(query: str, limit: int = 10) -> dict[str, Any]:
     tenant_id = get_tenant_id_int()
 
     try:
-        result = await svc.recall(
+        result = await svc.search(
             tenant_id, user_id, query, top_k=limit, project=get_project()
         )
+        entry_items = list(result.get("results") or [])[:limit]
+        summary_items = list(result.get("summaries") or [])[:limit]
+        mode = str(result.get("mode") or "keyword")
 
-        # 从 summary_items 中提取 L3 结果
-        l3_results = (
-            result.summary_items[:limit] if hasattr(result, "summary_items") else []
-        )
-
-        if not l3_results:
+        if not entry_items and not summary_items:
             return {
                 "output": f"No semantic memories found for: {query}",
                 "results": [],
                 "count": 0,
+                "mode": mode,
             }
 
-        # 格式化结果，严格执行 token 字符预算
+        def _clip(text: Any) -> str:
+            value = str(text or "")
+            # 单条截断，避免超长单条（含省略号总长度 ≤ 600）
+            return value[:597] + "…" if len(value) > 597 else value
+
+        # 格式化结果，严格执行 token 字符预算（至少保留 1 条）
         formatted: list[dict[str, Any]] = []
         total_chars = 0
-        for item in l3_results:
-            content = item.content or ""
-            # 单条截断，避免超长单条（含省略号总长度 ≤ 600）
-            if len(content) > 597:
-                content = content[:597] + "…"
+
+        for item in entry_items:
+            key = str(item.get("key") or "")
+            value = _clip(item.get("value"))
+            content = _clip(f"{key}: {value}" if key else value)
             entry = {
-                "id": item.id,
+                "id": str(item.get("id") or ""),
+                "kind": "entry",
+                "slot": str(item.get("slot") or ""),
+                "key": key,
+                "value": value,
                 "content": content,
-                "topics": item.topics,
-                "score": item.score,
-                "session_id": item.session_id,
-                "created_at": item.created_at,
+                "score": item.get("score"),
+                "similarity": item.get("similarity"),
+                "confidence": item.get("confidence"),
+                "source": item.get("source", ""),
+                "project": item.get("project", ""),
+                "updated_at": item.get("updated_at"),
             }
-            entry_chars = len(content)
-            # 保留至少 1 条结果，后续条目若超出预算则停止
-            if formatted and total_chars + entry_chars > _MEMORY_SEARCH_MAX_CHARS:
+            if formatted and total_chars + len(content) > _MEMORY_SEARCH_MAX_CHARS:
                 break
             formatted.append(entry)
-            total_chars += entry_chars
+            total_chars += len(content)
+
+        for item in summary_items:
+            raw = item if isinstance(item, dict) else {}
+            content = _clip(raw.get("content"))
+            entry = {
+                "id": str(raw.get("id") or ""),
+                "kind": "summary",
+                "content": content,
+                "topics": list(raw.get("topics") or []),
+                "score": raw.get("score"),
+                "session_id": raw.get("session_id", ""),
+                "created_at": raw.get("created_at"),
+            }
+            if formatted and total_chars + len(content) > _MEMORY_SEARCH_MAX_CHARS:
+                break
+            formatted.append(entry)
+            total_chars += len(content)
 
         return {
             "output": f"Found {len(formatted)} memories for: {query}",
             "results": formatted,
             "count": len(formatted),
-            "truncated": len(formatted) < len(l3_results),
+            "mode": mode,
+            "truncated": len(formatted) < len(entry_items) + len(summary_items),
         }
 
     except Exception as e:

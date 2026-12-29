@@ -210,21 +210,28 @@ class SubAgent:
                     messages.append(assistant_msg)
 
                     # 工具结果消息（真实执行：走工具注册表沙箱，返回实际结果/错误）
-                    from app.tools.context import set_tool_context
+                    from app.tools.context import get_user_id, set_tool_context
 
-                    # S 修复：优先用 context 携带的 user_id（缺省回退 tenant），不再用 tenant 冒充 user
+                    # S 修复：优先用 context 携带的 user_id，其次保留入口已写入
+                    # 工具上下文的真实用户（如统一链路 submit_task），最后才回退
+                    # tenant，不再用 tenant 冒充 user。
                     _ctx_user = (
                         context.get("user_id") if isinstance(context, dict) else ""
                     )
-                    set_tool_context(
-                        session_id=(
-                            context.get("session_id")
-                            if isinstance(context, dict)
-                            else ""
-                        ),
-                        user_id=_ctx_user or tenant_id or "anonymous",
-                        tenant_id=tenant_id or "default",
+                    _ctx_session = (
+                        context.get("session_id") if isinstance(context, dict) else ""
                     )
+                    # set_tool_context 是合并语义：空 session_id / tenant_id=0 若也
+                    # 写进去，会把父会话（submit_task 写入的 session_id / tenant）
+                    # 覆盖掉。只在确有值时才写，其余继承父上下文。
+                    _ctx_update: dict[str, Any] = {
+                        "user_id": _ctx_user or get_user_id() or tenant_id or "anonymous",
+                    }
+                    if _ctx_session:
+                        _ctx_update["session_id"] = str(_ctx_session)
+                    if tenant_id:
+                        _ctx_update["tenant_id"] = tenant_id
+                    set_tool_context(**_ctx_update)
                     for call in tool_calls:
                         tool_result = await self._execute_tool(call)
                         messages.append(

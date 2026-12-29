@@ -44,9 +44,9 @@ func (m *Manager) GetSession(ctx context.Context, id string) (*model.Session, er
 
 	var s model.Session
 	err := m.pool.QueryRow(ctx,
-		`SELECT id, COALESCE(user_id::text, ''), COALESCE(title, ''), COALESCE(pinned, false), COALESCE(tag, ''), COALESCE(alias, ''), COALESCE(parent_session_id::text, ''), COALESCE(branch_from_seq, 0), created_at, updated_at
+		`SELECT id, COALESCE(user_id::text, ''), COALESCE(title, ''), COALESCE(pinned, false), COALESCE(tag, ''), COALESCE(alias, ''), COALESCE(parent_session_id::text, ''), COALESCE(branch_from_seq, 0), created_at, updated_at, COALESCE(collab_enabled, false)
 		 FROM sessions WHERE id = $1`, id).
-		Scan(&s.ID, &s.UserID, &s.Title, &s.Pinned, &s.Tag, &s.Alias, &s.ParentSessionID, &s.BranchFromSeq, &s.CreatedAt, &s.UpdatedAt)
+		Scan(&s.ID, &s.UserID, &s.Title, &s.Pinned, &s.Tag, &s.Alias, &s.ParentSessionID, &s.BranchFromSeq, &s.CreatedAt, &s.UpdatedAt, &s.CollabEnabled)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	} else if err != nil {
@@ -134,7 +134,8 @@ const (
 
 // ListSessions returns sessions for a given user, newest first.
 // page 从 1 开始，perPage 默认为 100（最大 200）。
-func (m *Manager) ListSessions(ctx context.Context, userID string, page, perPage int) ([]model.Session, error) {
+func (m *Manager) ListSessions(ctx context.Context, userID string, page, perPage int, includeShared ...bool) ([]model.Session, error) {
+	shared := len(includeShared) > 0 && includeShared[0]
 	if m.pool == nil {
 		return nil, nil
 	}
@@ -154,11 +155,18 @@ func (m *Manager) ListSessions(ctx context.Context, userID string, page, perPage
 	}
 	offset := (page - 1) * perPage
 
+	where := `WHERE s.user_id = $1`
+	if shared {
+		// 全局协作开关由 API 层先判；这里只把「有效成员 + 会话协作开启」的共享
+		// 会话并入同一个稳定排序与分页，避免前端拼两份列表。
+		where = `WHERE (s.user_id = $1 OR (s.collab_enabled = true AND EXISTS (
+			SELECT 1 FROM session_members sm WHERE sm.session_id = s.id AND sm.user_id = $1)))`
+	}
 	rows, err := m.pool.Query(ctx,
-		`SELECT id, COALESCE(user_id::text, ''), COALESCE(title, ''), COALESCE(pinned, false), COALESCE(tag, ''), COALESCE(alias, ''), COALESCE(parent_session_id::text, ''), COALESCE(branch_from_seq, 0), created_at, updated_at
-		 FROM sessions
-		 WHERE user_id = $1
-		 ORDER BY pinned DESC, updated_at DESC
+		`SELECT s.id, COALESCE(s.user_id::text, ''), COALESCE(s.title, ''), COALESCE(s.pinned, false), COALESCE(s.tag, ''), COALESCE(s.alias, ''), COALESCE(s.parent_session_id::text, ''), COALESCE(s.branch_from_seq, 0), s.created_at, s.updated_at, COALESCE(s.collab_enabled, false)
+		 FROM sessions s
+		 `+where+`
+		 ORDER BY s.pinned DESC, s.updated_at DESC
 		 LIMIT $2 OFFSET $3`, userID, perPage, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -168,7 +176,7 @@ func (m *Manager) ListSessions(ctx context.Context, userID string, page, perPage
 	var sessions []model.Session
 	for rows.Next() {
 		var s model.Session
-		if err := rows.Scan(&s.ID, &s.UserID, &s.Title, &s.Pinned, &s.Tag, &s.Alias, &s.ParentSessionID, &s.BranchFromSeq, &s.CreatedAt, &s.UpdatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.UserID, &s.Title, &s.Pinned, &s.Tag, &s.Alias, &s.ParentSessionID, &s.BranchFromSeq, &s.CreatedAt, &s.UpdatedAt, &s.CollabEnabled); err != nil {
 			slog.Warn("scan session row", "error", err)
 			continue
 		}

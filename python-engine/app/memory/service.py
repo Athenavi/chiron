@@ -22,7 +22,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from app.config import settings
 from app.memory.layers import (
@@ -38,6 +38,7 @@ from app.memory.layers import (
     SessionContext,
     SlotType,
     SourceType,
+    as_utc_datetime,
     dot_product,
     recency_decay,
     rerank_score,
@@ -763,10 +764,16 @@ class MemoryService:
         mode = "keyword"
 
         if qvec:
-            mode = "semantic"
             scorer = CosineScorer(qvec)
+            needle = q.lower()
             for item in items:
                 if not item.embedding:
+                    # 写入时嵌入失败（_embed fail-soft 返回 None）的条目没有向量：
+                    # 语义模式此前直接跳过，导致 remember 写入的条目搜不到。
+                    # 对这类条目做一次关键词子串兜底（低分排在最后）。
+                    hay = f"{item.item_key} {item.item_value}".lower()
+                    if needle in hay:
+                        hits.append((item, 0.0, float(item.confidence)))
                     continue
                 sim = scorer.score(item.embedding)
                 if sim < SIMILARITY_THRESHOLD:
@@ -778,7 +785,16 @@ class MemoryService:
                     item.status != "active",
                 )
                 hits.append((item, sim, score))
-            hits.sort(key=lambda t: -t[2])
+            if hits:
+                mode = "semantic"
+                hits.sort(key=lambda t: -t[2])
+            else:
+                # 有向量但没有任何条目过阈值 ⇒ 退回关键词，避免"有嵌入却整片空结果"。
+                mode = "keyword"
+                for item in items:
+                    hay = f"{item.item_key} {item.item_value}".lower()
+                    if needle in hay:
+                        hits.append((item, 0.0, float(item.confidence)))
         else:
             needle = q.lower()
             for item in items:
@@ -1090,7 +1106,9 @@ class MemoryService:
                     tenant_id, user_id, query, top_k=top_k
                 )
                 for raw in data["summaries"]:
-                    turn_range = tuple(raw.get("turn_range") or (0, 0))
+                    turn_range = cast(
+                        tuple[int, int], tuple(raw.get("turn_range") or (0, 0))
+                    )
                     if exclude_turn_range and self._is_turn_range_overlap(
                         turn_range, exclude_turn_range
                     ):
@@ -1708,7 +1726,10 @@ class MemoryService:
             0 if _source_value(getattr(item, "source", "")) == "user_confirmed" else 1
         )
         confidence = int(getattr(item, "confidence", 0) or 0)
-        last_used = float(getattr(item, "last_accessed_at", 0.0) or 0.0)
+        # 此前这里直接 float(last_accessed_at)：PG timestamptz 回来的是 datetime，
+        # 只要有任何一条 L2 条目就会在 _serialize_entries 里抛 TypeError，整个 recall 失败。
+        last_used_dt = as_utc_datetime(getattr(item, "last_accessed_at", None))
+        last_used = last_used_dt.timestamp() if last_used_dt is not None else 0.0
         return (confirmed, -confidence, -last_used)
 
     @classmethod

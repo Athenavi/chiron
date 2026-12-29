@@ -53,6 +53,9 @@ func registerPublicEndpoints(
 	// 浏览器操作转发：引擎把 browser_* 下发给用户桌面客户端执行，避免服务端起
 	// 无头 Chromium（每实例 100–300MB）。与 device-webdav 同口径，只接受内部令牌。
 	mux.Handle("POST /v1/device-browser/", internalTokenMW(cfg, DeviceBrowserHandler()))
+	// 桌面控制（cua-driver）转发：远程模式下必须在用户自己的桌面客户端执行，
+	// 服务端不直接拉起 cua-driver。同样只接受内部令牌。
+	mux.Handle("POST /v1/device-cua/", internalTokenMW(cfg, DeviceCuaHandler()))
 
 	// 知识库检索服务的**模型来源**（权威层 = llm_models + llm_provider_keys）。
 	// 启动器（run.py / Electron local-stack）在拉起 pageindex-service 之前调它，

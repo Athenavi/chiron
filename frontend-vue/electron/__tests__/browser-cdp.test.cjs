@@ -56,7 +56,9 @@ test('readCdpEndpoint：文件稍后才出现时会重试到成功', async () =>
   const endpoint = await cdp.readCdpEndpoint({
     userDataDir: 'C:/tmp/ud',
     intervalMs: 1,
-    timeoutMs: 50,
+      // 这是"重试到成功"的语义测试，不是延迟基准：慢机器/CI 上首次 await 也可能
+      // 超过 50ms，预算太小会在第 3 次尝试前就判定超时（Windows Node 22 已复现）。
+      timeoutMs: 2000,
     readFile: async () => {
       attempt += 1
       if (attempt < 3) throw new Error('ENOENT')

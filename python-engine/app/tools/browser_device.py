@@ -39,6 +39,17 @@ class DeviceBrowserUnavailableError(RuntimeError):
     """客户端不可用（离线 / 未打开面板 / 项目不是设备项目）。"""
 
 
+def _with_tab_id(params: dict[str, Any], tab_id: int | None) -> dict[str, Any]:
+    """把工具层的 ``tab_id`` 透传给设备端。
+
+    设备端（Electron）只有一个活动视图；收到 ``tab_id`` 后会先切到该标签再执行
+    操作。忽略它会静默操作到另一个标签上 —— 比报错更难排查。
+    """
+    if tab_id is not None and tab_id > 0:
+        params["tab_id"] = int(tab_id)
+    return params
+
+
 class DeviceBrowserBackend:
     """经网关把浏览器操作转给桌面客户端。
 
@@ -63,7 +74,10 @@ class DeviceBrowserBackend:
         import httpx
 
         payload = {"op": op, "params": params or {}, "session_id": owner}
-        headers = {"authorization": f"Bearer {self._token}"}
+        # 网关 /v1/device-browser/ 由 internalTokenMW 保护，只认 X-Internal-Token
+        # （internal/api/engine_config.go:22）。此前这里发的是 Authorization: Bearer，
+        # 中间件取不到 X-Internal-Token 直接 401 —— 设备项目的 browser_* 全部不可用。
+        headers = {"X-Internal-Token": self._token}
         try:
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
                 resp = await client.post(self._endpoint(), json=payload, headers=headers)
@@ -104,31 +118,44 @@ class DeviceBrowserBackend:
     # ── 工具接口（形状对齐 BrowserManager） ────────────────────
 
     async def navigate(self, owner: str, url: str, tab_id: int | None = None) -> dict[str, Any]:
-        return await self._call(owner, "navigate", {"url": url})
+        return await self._call(owner, "navigate", _with_tab_id({"url": url}, tab_id))
 
     async def click(self, owner: str, selector: str, tab_id: int | None = None) -> dict[str, Any]:
-        return await self._call(owner, "click", {"selector": selector})
+        return await self._call(owner, "click", _with_tab_id({"selector": selector}, tab_id))
 
     async def type_text(
-        self, owner: str, selector: str, text: str, tab_id: int | None = None
+            self,
+            owner: str,
+            selector: str,
+            text: str,
+            tab_id: int | None = None,
+            *,
+            press_enter: bool = False,
     ) -> dict[str, Any]:
-        return await self._call(owner, "type", {"selector": selector, "text": text})
+        params: dict[str, Any] = {"selector": selector, "text": text}
+        if press_enter:
+            params["press_enter"] = True
+        return await self._call(owner, "type", _with_tab_id(params, tab_id))
 
     async def read(self, owner: str, selector: str, tab_id: int | None = None) -> dict[str, Any]:
-        return await self._call(owner, "read", {"selector": selector})
+        return await self._call(owner, "read", _with_tab_id({"selector": selector}, tab_id))
 
     async def screenshot(
         self, owner: str, *, full_page: bool = False, tab_id: int | None = None
     ) -> dict[str, Any]:
-        return await self._call(owner, "screenshot", {"fullPage": bool(full_page)})
+        return await self._call(
+            owner, "screenshot", _with_tab_id({"fullPage": bool(full_page)}, tab_id)
+        )
 
     async def scroll(
         self, owner: str, direction: str = "down", amount: int = 500, tab_id: int | None = None
     ) -> dict[str, Any]:
-        return await self._call(owner, "scroll", {"direction": direction, "amount": amount})
+        return await self._call(
+            owner, "scroll", _with_tab_id({"direction": direction, "amount": amount}, tab_id)
+        )
 
     async def state(self, owner: str, tab_id: int | None = None) -> dict[str, Any]:
-        return await self._call(owner, "get_state")
+        return await self._call(owner, "get_state", _with_tab_id({}, tab_id))
 
     async def tab_list(self, owner: str) -> dict[str, Any]:
         return await self._call(owner, "tab_list")

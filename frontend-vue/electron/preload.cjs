@@ -358,6 +358,7 @@ contextBridge.exposeInMainWorld('chironDesktop', {
   checkUpdate: () => ipcRenderer.invoke('desktop:check-update'),
   installUpdate: () => ipcRenderer.invoke('desktop:install-update'),
   getUpdateStatus: () => ipcRenderer.invoke('desktop:update-status'),
+    relaunchApp: () => ipcRenderer.invoke('desktop:relaunch-app'),
 
   /**
    * 复制文本（主进程通道，`utils/clipboard.ts` 的降级路径）。
@@ -456,5 +457,23 @@ contextBridge.exposeInMainWorld('chironDesktop', {
     setNetworkPolicy: policy =>
       ipcRenderer.invoke('desktop:browser-view-network-policy', policy),
     status: () => ipcRenderer.invoke('desktop:browser-view-status', null),
+      navigate: url => ipcRenderer.invoke('desktop:browser-view-navigate', url),
+      back: () => ipcRenderer.invoke('desktop:browser-view-back', null),
+      forward: () => ipcRenderer.invoke('desktop:browser-view-forward', null),
+      reload: () => ipcRenderer.invoke('desktop:browser-view-reload', null),
+      getState: () => ipcRenderer.invoke('desktop:browser-view-get-state', null),
+      /** 多标签：每个标签一个 WebContentsView，列表里 active 表示当前挂载的那个。 */
+      listTabs: () => ipcRenderer.invoke('desktop:browser-view-list-tabs', null),
+      createTab: url => ipcRenderer.invoke('desktop:browser-view-create-tab', String(url || '')),
+      switchTab: tabId => ipcRenderer.invoke('desktop:browser-view-switch-tab', tabId),
+      closeTab: tabId => ipcRenderer.invoke('desktop:browser-view-close-tab', tabId),
+      /** 订阅页面状态（URL/标题/加载/历史），返回取消订阅函数。 */
+      onState: callback => {
+          if (typeof callback !== 'function') return () => {
+          }
+          const handler = (_event, state) => callback(state)
+          ipcRenderer.on('desktop:browser-view-state', handler)
+          return () => ipcRenderer.removeListener('desktop:browser-view-state', handler)
+      },
   },
 })

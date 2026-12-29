@@ -117,12 +117,27 @@ async def tool_search(query: str = "", limit: int = 8) -> dict[str, Any]:
             留空则列出**全部**可用工具，便于模型了解还有什么。
         limit: 最多激活多少个（默认 8，上限 20）。
     """
-    from app.tools.context import activate_tools, get_activated_tools
+    from app.tools.context import (
+        PLATFORM_TOOL_NAMES,
+        activate_tools,
+        get_activated_tools,
+        get_tool_ceiling,
+    )
 
     limit = max(1, min(int(limit or 8), 20))
     terms = _expand_terms((query or "").strip())
 
     visible = registry.to_openai_tools()  # 已按当前用户过滤
+    ceiling = get_tool_ceiling()
+    if ceiling is not None:
+        # K4：组合工具面是硬上限 —— 只在上限（+ 平台固定工具）内发现/激活，
+        # 不向模型暴露组合之外的工具。
+        searchable = ceiling | (PLATFORM_TOOL_NAMES - {TOOL_SEARCH_NAME})
+        visible = [
+            t
+            for t in visible
+            if (((t.get("function") or {}).get("name")) or "") in searchable
+        ]
     already = set(get_activated_tools())
 
     scored: list[tuple[int, str, str]] = []
@@ -150,9 +165,12 @@ async def tool_search(query: str = "", limit: int = 8) -> dict[str, Any]:
         )
     else:
         note = (
-            "以下工具已加入本会话的激活列表，**从下一轮开始可调用**。"
+            "以下工具已加入本会话的激活列表，**从下一轮开始可在主循环直接调用**。"
             "OpenAI function-calling 只允许调用本轮已声明的工具，"
             "所以**本轮不要直接调用它们** —— 请先把发现告知用户，下一轮再发起调用。"
+            "注意：`run_code` 子进程内只能调用同一套 run_code 作用域内的工具"
+            "（browser_* / cua-driver_* / best_of_n 等不在其中），"
+            "这些工具请在主循环直接调用，不要在 run_code 里调用。"
         )
     return {
         "activated": names,
@@ -171,7 +189,9 @@ registry.register(
         "vision, speech, workflows, graphs, background jobs, knowledge base, …) must be "
         "found through this tool first. Pass a natural-language query or keywords "
         "(Chinese is supported, e.g. '浏览器', '生成图片', '跑工作流'), or leave it empty "
-        "to list everything available. Matched tools become callable from the NEXT turn."
+        "to list everything available. Matched tools become callable from the NEXT turn "
+        "in the main loop; `run_code` subprocesses can only call the fixed run_code "
+        "capability scope, not browser_*/cua-driver_*/best_of_n."
     ),
     parameters={
         "type": "object",

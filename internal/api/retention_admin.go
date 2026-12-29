@@ -47,7 +47,7 @@ type AdminRetentionInfo struct {
 	DatabaseAvailable bool `json:"database_available"`
 	// LastRun 是**本进程**最近一轮的结果；重启后为 null。
 	LastRun *retentionRunStats `json:"last_run"`
-	// Note 说明口径（时间边界、dry_run、检查点走引擎 GC）。
+	// Note 说明口径（时间边界、dry_run、检查点/知识库/日志走引擎 GC、清理写审计）。
 	Note string `json:"note"`
 }
 
@@ -65,9 +65,11 @@ func (h *AdminHandler) GetRetentionInfo(w http.ResponseWriter, r *http.Request) 
 		BatchLimit:        retentionBatchLimit,
 		DatabaseAvailable: db.Pool != nil,
 		LastRun:           lastRetentionRun.Load(),
-		Note: "只按时间删除：usage_events 按 created_at、分享按 expires_at/revoked_at、" +
-			"检查点 CAS 由引擎 GC 按 retention_days 处理（引用集合读不到就不删）。" +
-			"删除按批进行，恰好等于边界的行不算过期。",
+		Note: "只按时间删除：usage_events/audit_logs 按 created_at、分享按 expires_at/revoked_at、" +
+			"background_jobs 按 COALESCE(finished_at, created_at)、media_assets 删行并同步删对象、" +
+			"检查点 CAS 由引擎 GC 按 retention_days 处理（引用集合读不到就不删），" +
+			"知识库文档+blob 与日志由引擎按 knowledge_days/log_days 处理。" +
+			"删除按批进行，恰好等于边界的行不算过期；dry_run 只统计；真实清理删到数据时写 system.retention_purge 审计。",
 	}
 	OK(w, info)
 }

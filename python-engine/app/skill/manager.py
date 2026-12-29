@@ -144,9 +144,9 @@ class MCPClient:
             raise ValueError(f"Unsupported transport: {self.transport}")
 
         try:
-            from app.http_client import shared_client
+            from app.http_client import internal_client
 
-            async with shared_client() as client:
+            async with internal_client() as client:
                 http_resp = await client.post(
                     f"{self.server_url}/rpc",
                     json={
@@ -161,12 +161,14 @@ class MCPClient:
                 result = http_resp.json()
 
             # 解析工具列表
-            tools = result.get("result", {}).get("tools", [])
-            self._tools_cache = tools
+            http_tools: list[dict[str, Any]] = result.get("result", {}).get(
+                "tools", []
+            )
+            self._tools_cache = http_tools
             self._cache_time = time.time()
 
-            logger.info(f"Discovered {len(tools)} MCP tools from {self.server_url}")
-            return tools
+            logger.info(f"Discovered {len(http_tools)} MCP tools from {self.server_url}")
+            return http_tools
 
         except Exception as e:
             logger.error(f"MCP tool discovery failed: {e}")
@@ -226,9 +228,9 @@ class MCPClient:
             raise ValueError(f"Unsupported transport: {self.transport}")
 
         try:
-            from app.http_client import shared_client
+            from app.http_client import internal_client
 
-            async with shared_client() as client:
+            async with internal_client() as client:
                 http_resp = await client.post(
                     f"{self.server_url}/rpc",
                     json={

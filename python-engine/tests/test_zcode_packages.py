@@ -40,12 +40,9 @@ def test_manifest_has_expected_packages() -> None:
         assert packages[name].loadable, f"{name} 应可加载：{packages[name].load_error}"
         assert packages[name].license_status == "ok"
 
-    # office 四件套被许可证门禁挡住：保留描述，但不进入运行面。
-    for name in ("pdf", "documents", "presentations", "spreadsheets"):
-        assert name in packages
-        assert not packages[name].loadable
-        assert packages[name].license_status == "blocked"
-        assert packages[name].blocked_reason
+    # office 四件套的上游包已放弃（ZP-3：许可证声明冲突，改为自研/内部替代），
+    # 不再出现在内置清单里。
+    assert not ({"pdf", "documents", "presentations", "spreadsheets"} & set(packages))
 
 
 def test_bundled_skill_roots_parse() -> None:
@@ -121,9 +118,8 @@ def test_bad_hash_fails_closed(tmp_path, monkeypatch) -> None:
 def test_missing_hash_with_content_warns_but_still_loads(tmp_path, monkeypatch, caplog) -> None:
     """有内容目录但缺 `sha256` ⇒ 告警并照常加载，**不**拒绝（EXT-2 已决策）。
 
-    这条钉的是刻意选择，不是疏忽：内置清单里缺摘要的四个条目
-    （pdf/documents/presentations/spreadsheets）都是 `license_status: blocked`
-    且没有 `path`，走不到这个分支。真走到这里，说明有人新加了一个有内容却忘了
+    这条钉的是刻意选择，不是疏忽：清单里缺摘要的条目一律没有 `path`，
+    走不到这个分支。真走到这里，说明有人新加了一个有内容却忘了
     算摘要的包 —— 此时拒绝加载会让它从插件列表里消失，UI 连「为什么没启用」都
     没法展示；静默加载又等于完全没校验。折中是：加载 + 日志告警。
     """

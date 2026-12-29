@@ -31,6 +31,10 @@ class AgentDispatchRequest(BaseModel):
     tenant_id: int = 0
     user_id: str = ""
     session_id: str = ""
+    # 工作台上下文（Go 网关注入）：root_path / project / project_locator / isolation 等，
+    # 与 /v1/chat/submit 同形。client 项目的 browser_* / cua-driver_* 按其中的
+    # project_locator 路由到用户桌面，不能在服务端本地执行。
+    context: dict[str, Any] = {}
     # 工作台绑定（Go 的 agents 表新增列）：Agent 自带的知识库与技能
     kb_id: str = ""
     skills: list[str] = []
@@ -72,6 +76,29 @@ async def dispatch_agent(body: AgentDispatchRequest) -> dict[str, Any]:
         binding = await _workbench_binding(body, gateway)
         system_prompt = f"{body.system_prompt}\n\n{binding}" if binding else body.system_prompt
 
+        from app.agent.guards import resolve_tools_mode
+        from app.agent.runtime import AgentRuntime
+        from app.agent.subagent_execution import make_guarded_subagent_executor
+        from app.tools.device_context import project_locator_of
+
+        workbench_context = body.context if isinstance(body.context, dict) else {}
+        locator = project_locator_of(workbench_context)
+
+        # 子 Agent 的工具执行必须与主 Agent 共用同一条 guard 链（ToolGuard /
+        # 服务端授权 / 审批 / 副作用账本），不能直连注册表；请求级派发没有人
+        # 盯着，需要确认的工具会被显式拒绝而不是静默执行。
+        runtime = AgentRuntime(gateway=gateway)
+        raw_llm_config = workbench_context.get("llm_config")
+        runtime._current_mode = resolve_tools_mode(
+            raw_llm_config.get("tools_mode") if isinstance(raw_llm_config, dict) else None
+        )
+        tool_executor = make_guarded_subagent_executor(
+            runtime,
+            tenant_id=body.tenant_id,
+            user_id=str(body.user_id or ""),
+            session_id=str(body.session_id or ""),
+        )
+
         agent = SubAgent(
             name=body.name or body.agent_type or "agent",
             description=body.description or "",
@@ -82,6 +109,7 @@ async def dispatch_agent(body: AgentDispatchRequest) -> dict[str, Any]:
             max_turns=body.max_turns or 40,
             max_tokens=body.max_tokens,
             temperature=body.temperature or 0.7,
+            tool_executor=tool_executor,
         )
         # 这条派发是请求级的旁路（不在某个 run 的 task 里）：显式设置会话标识，
         # 让 multi_agent 的 chat_stream 与主链路一样有稳定的 provider 路由。
@@ -91,17 +119,58 @@ async def dispatch_agent(body: AgentDispatchRequest) -> dict[str, Any]:
             stable_key,
         )
 
+        # 项目/设备绑定：Go 网关注入的 context 决定本轮的项目根与设备归属。
+        # 与主循环 / 统一链路共用 apply_device_binding：client 项目的 browser_*
+        # 与 cua-driver_* 必须在用户桌面执行，不能落到服务端本地实现。
+        from app.tools.browser import set_device_project
+        from app.tools.context import (
+            get_all,
+            get_project_locator,
+            restore_context,
+            set_tool_context,
+        )
+        from app.tools.device_context import apply_device_binding
+
+        raw_root = workbench_context.get("root_path")
+        raw_project = workbench_context.get("project")
+        raw_plugins = workbench_context.get("plugin_names")
+        prev_tool_ctx = get_all()
+        prev_locator = get_project_locator()
+
         _session_token = set_llm_session_id(
             str(body.session_id or f"agent-dispatch:{body.tenant_id}:{stable_key(body.task)}")
         )
         try:
+            set_tool_context(
+                session_id=body.session_id or "",
+                user_id=str(body.user_id or "") or str(body.tenant_id or "anonymous"),
+                tenant_id=body.tenant_id,
+                project_locator=locator,
+                project_root=raw_root.strip() if isinstance(raw_root, str) else "",
+                project=raw_project if isinstance(raw_project, str) else "",
+                plugin_names=(
+                    [str(n) for n in raw_plugins if str(n).strip()]
+                    if isinstance(raw_plugins, (list, tuple))
+                    else []
+                ),
+            )
+            await apply_device_binding(locator)
             result = await agent.run(
                 task=body.task,
-                context={"session_id": body.session_id} if body.session_id else None,
+                context={
+                    "session_id": body.session_id,
+                    "user_id": body.user_id,
+                    "project_locator": locator,
+                },
                 tenant_id=body.tenant_id,
             )
         finally:
             reset_llm_session_id(_session_token)
+            restore_context(prev_tool_ctx)
+            set_device_project(
+                str(prev_locator.get("id") or ""),
+                str(prev_locator.get("provider") or ""),
+            )
         return {
             "success": result.success,
             "output": result.output,

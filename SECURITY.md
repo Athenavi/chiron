@@ -55,7 +55,11 @@ enough for identification.
 - Python dependencies are installed from a hash-pinned `requirements.lock` when
   available; the desktop installer refuses to run without a verifiable lock unless
   the operator explicitly opts into unpinned installation.
-- Release artifacts are checksum-verified before execution. Code signing and signed
-  update manifests are planned; until then, treat the GitHub release channel as the
-  trust root.
+- Release artifacts are checksum-verified and update installers carry an Ed25519
+  signature that the desktop client verifies against its embedded public key
+  (`frontend-vue/electron/update-pubkey.cjs`) before launching the installer.
+  Windows Authenticode signing is wired into the release workflow when the
+  `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` secrets are configured. The marketplace
+  plugin signing root is not yet built in (see `docs/plan.md`, H51); until then,
+  treat the GitHub release channel as the trust root.
 - Bundled third-party components and licenses are listed in `THIRD_PARTY_NOTICES.md`.

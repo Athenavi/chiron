@@ -178,11 +178,11 @@ async function pickAndCreate() {
     message.info(tr('chat.projects_desktop_only'))
     return
   }
-  // 远程模式下项目根是**执行端**（服务端）的路径：桌面选的是本机目录，跨机器时
-  // 服务端根本看不到。先讲清楚，避免用户反复"选完却提示路径不存在"。
+  // 远程模式下会创建 provider=client 的设备项目：路径属于当前桌面设备，文件读写、
+  // 浏览器与 cua-driver 都经设备桥回到桌面执行，不要求服务端能看到该路径。
   const remote = currentDeviceMode() === 'cloud'
   if (remote) {
-    message.warning(tr('chat.projects_remote_path_hint'))
+    message.info(tr('chat.projects_remote_path_hint'))
   }
   let deviceId = ''
   if (remote) {

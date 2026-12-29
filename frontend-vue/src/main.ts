@@ -95,7 +95,7 @@ message.config({ duration: 2.5 })
 //
 // **但必须有上限**：`initToken` 在桌面端 await 主进程 IPC（safeStorage / 设备 token），
 // 本地模式还会发起 `POST /v1/auth/session`。这些一旦不 settle，`app.mount` 就永远不会
-// 执行 —— 用户看到的是 index.html 里 `#app:empty::before` 那个**启动转圈**，
+// 执行 —— 用户看到的是 index.html 里 `.boot-loader` 那个**半人马徽标启动动画**，
 // 既没有内容也没有错误提示（"一直转圈，永远不结束"就是这么来的）。
 // 超时放行不会丢身份：token 落地时写的是请求层每次请求现读的变量（`setAuthToken`），
 // 先到的请求最多缺一次 Bearer，后续请求照常带上。

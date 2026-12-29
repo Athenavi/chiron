@@ -43,6 +43,8 @@ from app.observability.tool_spans import finish_tool_span, start_tool_span
 from app.tools.arg_validation import format_errors, prepare_params
 from app.tools.context import get_session_id, get_tenant_id_int
 from app.tools.file_queue import serialized
+from app.tools.groups import GROUPS as TOOL_GROUPS
+from app.tools.groups import group_for
 from app.tools.sandbox_slot import (
     SANDBOX_TOOL_NAMES,
     acquire_sandbox_slot,
@@ -65,6 +67,69 @@ SOURCE_MCP = "mcp"
 HIDDEN_SOURCES: frozenset[str] = frozenset({SOURCE_MCP})
 
 
+def _compact_schema(schema: Any) -> dict[str, Any]:
+    """把工具参数 schema 压成「参数名 + 类型 + 必填 + 嵌套结构」。
+
+    保留 ``type`` / ``enum`` / ``default`` / 上下界 / ``required`` / ``items`` /
+    ``oneOf`` / ``anyOf`` / 嵌套 ``properties``；丢掉 description 等解释文本
+    （完整 schema 里的参数说明常有几千字）。``use_capability`` 的无参发现要能一次
+    说清 ``xerj_batch_search`` 的 ``queries`` 是对象数组而不是字符串数组。
+    """
+    if not isinstance(schema, dict):
+        return {}
+    out: dict[str, Any] = {}
+    if "type" in schema:
+        out["type"] = schema["type"]
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        out["properties"] = {
+            str(name): _compact_property(value) for name, value in properties.items()
+        }
+    required = schema.get("required")
+    if isinstance(required, list) and required:
+        out["required"] = [str(item) for item in required]
+    if isinstance(schema.get("additionalProperties"), bool):
+        out["additionalProperties"] = schema["additionalProperties"]
+    return out
+
+
+def _compact_property(spec: Any) -> dict[str, Any]:
+    if not isinstance(spec, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in (
+            "type",
+            "enum",
+            "default",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+    ):
+        if key in spec:
+            out[key] = spec[key]
+    properties = spec.get("properties")
+    if isinstance(properties, dict):
+        out["properties"] = {
+            str(name): _compact_property(value) for name, value in properties.items()
+        }
+    required = spec.get("required")
+    if isinstance(required, list) and required:
+        out["required"] = [str(item) for item in required]
+    items = spec.get("items")
+    if isinstance(items, dict):
+        out["items"] = _compact_property(items)
+    for key in ("oneOf", "anyOf"):
+        alternatives = spec.get(key)
+        if isinstance(alternatives, list):
+            out[key] = [_compact_property(item) for item in alternatives]
+    if isinstance(spec.get("additionalProperties"), bool):
+        out["additionalProperties"] = spec["additionalProperties"]
+    return out
+
+
 @dataclass
 class ToolDef:
     name: str
@@ -82,6 +147,18 @@ class ToolDef:
     #: 只读声明：``credential=isolated`` 下的工具闸门只放行**明确声明只读**的外部工具
     #: （MCP 服务器 / 插件）。默认 False ⇒ 没声明就当作持有凭据、可能写外部状态。
     read_only: bool = False
+    #: 工具分组（见 ``app/tools/groups.py``）。**仅可见性/组织元数据**（约束 K5）：
+    #: 不参与 ``tool_policy``、审批、并发或隔离判定。内置工具按静态分组表自动推导，
+    #: 动态工具（MCP/插件）可为空串或由注册方显式给出。
+    group: str = ""
+
+
+def _resolve_group(name: str, explicit: str, previous: str) -> str:
+    """确定注册时的分组：显式声明 > 既有分组 > 静态分组表；显式未知组直接拒绝。"""
+    group = explicit or previous or group_for(name)
+    if group and group not in TOOL_GROUPS:
+        raise ValueError(f"未知工具组 {group!r}（工具 {name!r}）")
+    return group
 
 
 class ToolRegistry:
@@ -99,6 +176,7 @@ class ToolRegistry:
         concurrency_safe: bool = False,
         destructive: bool = False,
         read_only: bool = False,
+            group: str = "",
     ) -> None:
         """注册工具。owner 非空时该工具仅对 owner（user_id）可见/可调用；
         同名重复注册幂等覆盖；已存在且带 owner 时合并归属用户集合
@@ -112,8 +190,12 @@ class ToolRegistry:
 
         ``read_only`` 是给 ``credential=isolated`` 的工具闸门用的：只有明确声明只读的
         外部工具（MCP 只读服务器 / 内置检索插件）在凭证隔离下继续可用，其余一律挡。
+
+        ``group`` 是工具分组的组织元数据（见 ``app/tools/groups.py``）；显式传入未知组
+        即拒绝。省略时内置工具按静态分组表推导，动态工具保持空串/既有值。
         """
         existing = self._tools.get(name)
+        resolved_group = _resolve_group(name, group, existing.group if existing is not None else "")
         if existing is not None:
             owners: set[str] = set(existing.owners)
             if owner:
@@ -126,6 +208,7 @@ class ToolRegistry:
             existing.concurrency_safe = concurrency_safe
             existing.destructive = destructive
             existing.read_only = read_only
+            existing.group = resolved_group
             return
         owners = set()
         if owner:
@@ -140,6 +223,7 @@ class ToolRegistry:
             concurrency_safe=concurrency_safe,
             destructive=destructive,
             read_only=read_only,
+            group=resolved_group,
         )
 
     def is_parallel_safe(self, name: str) -> bool:
@@ -182,18 +266,28 @@ class ToolRegistry:
     def list_names(self) -> list[str]:
         return list(self._tools.keys())
 
-    def list_capabilities(self, user_id: str = "") -> list[dict[str, str]]:
+    def list_capabilities(self, user_id: str = "") -> list[dict[str, Any]]:
         """列出**隐藏来源**的能力（供 use_capability 的按需发现使用）。
 
         与 ``to_openai_tools`` 互补：那些**不进模型可见清单**的工具（MCP / 插件），
         从这里能被列出来，模型据此知道代理背后有哪些能力。
+
+        每条附一份**压缩后的参数 schema**（类型/枚举/必填/嵌套结构，不含长篇
+        description）：模型第一次调用就能写对参数，而不是靠 422 试错；同时不至于把
+        20 个 MCP 工具的完整 schema 全塞进上下文（那会抵消代理工具省 token 的意义）。
         """
         user_id = self._resolve_user(user_id)
-        out: list[dict[str, str]] = []
+        out: list[dict[str, Any]] = []
         for tool in self._tools.values():
             if tool.source not in HIDDEN_SOURCES or not self._visible(tool, user_id):
                 continue
-            out.append({"name": tool.name, "description": tool.description})
+            out.append(
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": _compact_schema(tool.parameters),
+                }
+            )
         return sorted(out, key=lambda t: t["name"])
 
     def _visible(self, tool: ToolDef, user_id: str) -> bool:

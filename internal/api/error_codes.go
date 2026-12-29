@@ -30,10 +30,20 @@ const (
 	CodeServiceUnavailable  = "service_unavailable"
 	CodeInternal            = "internal_error"
 	CodeRequestFailed       = "request_failed"
+	// CodeComponentControlUnavailable 表示桌面本地组件控制通道未配置/不可达。
+	// 写操作（启停/安装/卸载/改配置）必须 fail-closed：不能对用户谎报"已执行"。
+	CodeComponentControlUnavailable = "component_control_unavailable"
 	// CodeSessionBusy 表示"同会话已有一轮在跑"。此前它被归到 invalid_request，
 	// 客户端渲染成"请求内容不被接受，请检查后重试"—— 把用户引向完全错误的方向
 	// （该改的是"等一下或修好卡住的会话"，不是改请求内容）。
 	CodeSessionBusy = "session_busy"
+	// CodeCompositionLocked 表示会话有一轮正在执行，暂时不能切换组合（409）。
+	// 与 session_busy 同类（可重试的时序冲突），但下一步动作不同：等本轮结束
+	// 再切，而不是重新提交这一轮。
+	CodeCompositionLocked = "composition_locked"
+	// CodeCompositionInvalid 表示提交的组合声明无法解析（未知引用/越界/策略放宽等，422）。
+	// 细节在同响应的 diagnostics 里；属于用户可修正的声明问题，不是服务故障。
+	CodeCompositionInvalid = "composition_invalid"
 	// CodeExportTooManyRows 表示导出范围内记录数超过单次上限。
 	//
 	// 单独成码而不是复用 invalid_request：这是一个**用户可自行解决**的情况
@@ -113,6 +123,12 @@ const (
 	// CodeGitCredentialKindUnsupported 表示凭据类型与远端协议不匹配（400）。
 	// 典型：用 SSH key 推 https 远端，或用 token 推 ssh 远端。
 	CodeGitCredentialKindUnsupported = "git_credential_kind_unsupported"
+	// CodeGitCredentialRequired 表示 commit-push 必须选用一个已保存的 Git 凭据（400）。
+	CodeGitCredentialRequired = "git_credential_required"
+	// CodeGitCommitFailed 表示真实仓库的 git add/commit 失败（409）。
+	CodeGitCommitFailed = "git_commit_failed"
+	// CodeGitNothingToCommit 表示真实仓库没有可提交的改动（409）。
+	CodeGitNothingToCommit = "git_nothing_to_commit"
 	// CodeGitCredentialProjectForbidden 表示凭据没有绑定到当前项目（403/404）。
 	CodeGitCredentialProjectForbidden = "git_credential_project_forbidden"
 	// CodeGitCredentialHostKeyUnavailable 表示无法获取/校验 SSH host key（409）。
@@ -224,5 +240,19 @@ func JSONWithRetryable(w http.ResponseWriter, status int, code string,
 		Code:      code,
 		Params:    params,
 		Retryable: BoolPtr(retryable),
+	})
+}
+
+// JSONWithRetryableHint 与 JSONWithRetryable 相同，额外携带可操作建议（hint）。
+// 组件控制面用它将控制通道的修复建议透传给前端，而不是只给一句错误原文。
+func JSONWithRetryableHint(w http.ResponseWriter, status int, code string,
+	params map[string]interface{}, msg, hint string, retryable bool) {
+	JSON(w, status, APIResponse{
+		Success:   false,
+		Error:     msg,
+		Code:      code,
+		Params:    params,
+		Retryable: BoolPtr(retryable),
+		Hint:      hint,
 	})
 }

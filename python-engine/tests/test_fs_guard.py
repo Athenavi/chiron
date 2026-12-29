@@ -27,13 +27,14 @@ class TestFsGuard:
         err = check_before_write(f)
         assert err is not None and "changed since" in err
 
-    def test_read_then_deleted_rejected(self, tmp_path):
+    def test_read_then_deleted_allows_recreate(self, tmp_path):
+        """读过的文件被删后允许按新建文件写回，并清掉陈旧观测。"""
         f = tmp_path / "a.txt"
         f.write_text("v1", encoding="utf-8")
         observe(f)
         f.unlink()
-        err = check_before_write(f)
-        assert err is not None and "no longer exists" in err
+        assert check_before_write(f) is None
+        assert not _observed, "陈旧观测应被清除"
 
     def test_observe_refreshes_version(self, tmp_path):
         f = tmp_path / "a.txt"
@@ -42,6 +43,16 @@ class TestFsGuard:
         f.write_text("v2", encoding="utf-8")
         observe(f)  # 重新读取后版本刷新
         assert check_before_write(f) is None
+
+    def test_clear_drops_all_observations(self, tmp_path):
+        from app.tools.fs_guard import clear
+
+        f = tmp_path / "a.txt"
+        f.write_text("v1", encoding="utf-8")
+        observe(f)
+        assert _observed
+        clear()
+        assert not _observed
 
 
 class TestStrictMode:

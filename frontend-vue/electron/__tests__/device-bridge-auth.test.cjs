@@ -18,6 +18,7 @@ const path = require('node:path')
 
 const {
   createDeviceFSBridge,
+    handleBrowserMessage,
   handleDeviceOp,
   requestDeviceTicket,
   runDeviceGit,
@@ -292,6 +293,37 @@ test('票据：token 只出现在 Authorization 头，不出现在 URL 或请求
   assert.ok(body.signature, '必须带设备签名')
 })
 
+test('票据：网关 {success,data} 包裹响应也能解析（真实 /v1/device-fs/ticket 形状）', async t => {
+    const dir = tempDir(t, 'chiron-h46-identity-')
+    const identity = identityModule.ensureDeviceIdentity({dir})
+    const result = await requestDeviceTicket({
+        apiUrl: 'https://chiron.example.com',
+        token: 'secret-token',
+        deviceId: 'device-1',
+        identity,
+        fetchFn: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({success: true, data: {ticket: 'ticket-wrapped', expires_in: 30}}),
+        }),
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.ticket, 'ticket-wrapped')
+    assert.equal(result.expiresIn, 30)
+})
+
+test('设备通道：browser 回包走 data_b64，服务端 decodeBrowserResult 才读得到', async () => {
+    const payload = Buffer.from(JSON.stringify({op: 'tab_list'}), 'utf8').toString('base64')
+    const out = await handleBrowserMessage(
+        {data_b64: payload},
+        {tabs: {listTabs: async () => [{id: 1}]}},
+    )
+    assert.equal(typeof out.data_b64, 'string')
+    const decoded = JSON.parse(Buffer.from(out.data_b64, 'base64').toString('utf8'))
+    assert.deepEqual(decoded.result.tabs, [{id: 1}])
+    assert.ok(Array.isArray(decoded.events) && decoded.events.length > 0)
+})
+
 test('票据：服务端拒绝（401/403）时标记 revoked —— 与 HTTP 同语义', async t => {
   const dir = tempDir(t, 'chiron-h46-identity-')
   const identity = identityModule.ensureDeviceIdentity({ dir })
@@ -380,6 +412,26 @@ test('桥：拿不到票据就不连接（fail-closed，不退回 query token）
   assert.equal(instances.length, 0, '没有票据就不该建立任何连接')
   assert.match(bridge.status().lastError, /ticket endpoint returned 500/)
   bridge.stop()
+})
+
+test('桥：读取 token 时带上当前 API 地址（H79 origin 校验）', async t => {
+    const instances = installFakeWebSocket(t)
+    const seenOrigins = []
+    const bridge = createDeviceFSBridge({
+        app: fakeApp(t),
+        readToken: async origin => {
+            seenOrigins.push(origin)
+            return origin === 'https://chiron.example.com' ? 'token-abc' : ''
+        },
+        log: () => {
+        },
+        reconnectMs: 10000,
+        exchangeTicket: async () => ({ok: true, ticket: 'ticket-1'}),
+    })
+    await bridge.start('https://chiron.example.com')
+    assert.deepEqual(seenOrigins, ['https://chiron.example.com'])
+    assert.equal(instances.length, 1, '带上正确 origin 后应当建立连接')
+    bridge.stop()
 })
 
 test('桥：票据被撤销（401）后进入 revoked 且不再重连', async t => {
@@ -483,4 +535,42 @@ test('git：最小环境 + 天花板目录，主进程环境与上层仓库都�
     assert.equal(call.options.env.GIT_CONFIG_GLOBAL, process.platform === 'win32' ? 'NUL' : os.devNull)
     assert.equal(call.options.env.GIT_CEILING_DIRECTORIES, path.dirname(path.resolve(root)))
   }
+})
+
+// ── cua-driver 设备转发：不要求项目根授权，按 op=cua 分派 ──────────────────
+
+test('桥：op=cua 经桌面 cua-driver 代理转发（独立于项目根授权）', async t => {
+    const calls = []
+    const fakeProxy = {
+        listTools: async () => ({tools: [{name: 'list_windows'}]}),
+        callTool: async (name, args) => {
+            calls.push({name, args})
+            return {content: [{type: 'text', text: 'ok'}]}
+        },
+        stop: () => {
+        },
+    }
+    const {bridge, socket} = await connectedBridge(t, {cuaDriver: fakeProxy})
+    const payload = Buffer.from(
+        JSON.stringify({method: 'tools/list', params: {}}),
+        'utf8',
+    ).toString('base64')
+    socket.message({id: 'cua-1', op: 'cua', data_b64: payload})
+    await waitFor(() => socket.sent.length === 1, '收到 cua 回复')
+    const reply = socket.sent[0]
+    assert.equal(reply.id, 'cua-1')
+    assert.equal(reply.ok, true)
+    const decoded = JSON.parse(Buffer.from(reply.data_b64, 'base64').toString('utf8'))
+    assert.deepEqual(decoded, {tools: [{name: 'list_windows'}]})
+    assert.equal(calls.length, 0)
+
+    const callPayload = Buffer.from(
+        JSON.stringify({method: 'tools/call', params: {name: 'list_windows', arguments: {}}}),
+        'utf8',
+    ).toString('base64')
+    socket.message({id: 'cua-2', op: 'cua', data_b64: callPayload})
+    await waitFor(() => socket.sent.length === 2, '收到 cua 调用回复')
+    assert.equal(socket.sent[1].ok, true)
+    assert.deepEqual(calls, [{name: 'list_windows', args: {}}])
+    bridge.stop()
 })

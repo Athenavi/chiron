@@ -18,6 +18,8 @@ export default {
   // Request
   invalid_request: 'The request was rejected. Please review and try again.',
   session_busy: 'The previous turn is still in progress. Wait for it to finish, or repair the session and retry.',
+  composition_locked: 'The session is running. Switch composition after the current turn finishes.',
+  composition_invalid: 'The selected composition is not valid. Check its configuration and try again.',
   session_busy_repair: 'Repair session',
   session_busy_auto_recover: 'auto-recovers in ~{n} min',
   session_busy_auto_recover_in: 'auto-recovers in {time}',
@@ -56,6 +58,9 @@ export default {
   git_credential_not_found: 'Credential not found or unavailable',
   git_credential_host_mismatch: 'The credential host does not match the remote; choose a matching credential',
   git_credential_kind_unsupported: 'Credential type does not match the remote protocol (HTTPS cannot push over SSH, or vice versa)',
+  git_credential_required: 'Choose a saved Git credential before committing and pushing',
+  git_commit_failed: 'Staging or committing failed; check the repository state and retry',
+  git_nothing_to_commit: 'There are no changes to commit',
   git_credential_project_forbidden: 'This credential is not bound to the current project',
   git_credential_host_key_unavailable: 'Could not fetch or verify the SSH host key; check reachability or use HTTPS',
   git_detached_head: 'Currently in detached HEAD; switch to a branch first',
@@ -77,6 +82,9 @@ export default {
   service_unavailable: 'Service temporarily unavailable. Please try again later.',
   internal_error: 'Something went wrong on our side. Please try again later.',
   request_failed: 'Request failed. Please try again later.',
+    // Local component management: writes must fail closed when the desktop control
+    // channel is absent (team mode) or unreachable — never pretend the action succeeded.
+  component_control_unavailable: 'Cannot control local components: the desktop control channel is not configured or unreachable. Manage local components in the Chiron desktop app, or make sure it is running and try again.',
   error: "## Error",
   messagelist_render_error_fell_back_to_full_static_render: "[MessageList] render error, fell back to full static render",
   messagelist_windowing_failed_repeatedly_fell_back_to_full_render: "[MessageList] windowing failed repeatedly, fell back to full render",

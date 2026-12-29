@@ -156,6 +156,8 @@ export interface ChironDesktopHost {
   checkUpdate?: () => Promise<UpdateCheckResult>
   installUpdate?: () => Promise<UpdateInstallResult>
   getUpdateStatus?: () => Promise<UpdateJobStatus>
+    /** 重启整个应用（增量更新落在 applied 终态后，让新文件生效）。 */
+    relaunchApp?: () => Promise<{ ok?: boolean; message?: string }>
   /** 团队挂载依赖（rclone/WinFsp）状态与按需安装；仅桌面主进程支持。 */
   getMountDepsStatus?: () => Promise<MountDepsStatus>
   installMountDep?: (name: MountDepName) => Promise<MountDepInstallResult>
@@ -270,6 +272,8 @@ export interface UpdateCheckResult {
   latest?: string
   hasUpdate?: boolean
   releaseUrl?: string
+    /** 发布资产里带有通过验签的增量文件清单（files.json + files.json.sig）。 */
+    incremental?: boolean
   reason?: string
   message?: string
 }
@@ -293,6 +297,7 @@ export type UpdateJobState =
   | 'verifying'
   | 'launching'
   | 'ready'
+    | 'applied'
   | 'error'
 
 export interface UpdateJobStatus {
@@ -304,6 +309,27 @@ export interface UpdateJobStatus {
   downloaded?: number
   message?: string
   reason?: string
+    /** 本次升级走的路径：incremental=按文件差异下载，full=完整安装包。 */
+    mode?: '' | 'incremental' | 'full'
+    /** 为什么没有走增量（如 ratio / compressed-larger / no-manifest）。 */
+    fallbackReason?: string
+    /** 增量更新的摘要（mode === 'incremental' 时有值）。 */
+    incremental?: UpdateIncrementalSummary | null
+}
+
+export interface UpdateIncrementalSummary {
+    /** 变化文件的未压缩总字节数 */
+    downloadBytes?: number
+    /** 实际通过 HTTP Range 传输的压缩字节数 */
+    compressBytes?: number
+    totalBytes?: number
+    /** 本次需要下载/替换的文件数 */
+    fileCount?: number
+    /** 之前已下载完成并校验过、无需重复下载的文件数 */
+    stagedCount?: number
+    totalFiles?: number
+    /** 差异占比（0–1），超过阈值会回退完整安装包 */
+    ratio?: number
 }
 
 /** 团队挂载依赖（rclone / WinFsp）：只装在服务端主机，按需下载并校验。 */
@@ -1013,6 +1039,19 @@ export const useDeviceStore = defineStore('device', () => {
     }
   }
 
+    async function relaunchApp(): Promise<{ ok?: boolean; message?: string }> {
+        const host = desktopHost()
+        if (!host || typeof host.relaunchApp !== 'function') {
+            return {ok: false, message: 'desktop shell does not expose relaunchApp'}
+        }
+        try {
+            const result = await host.relaunchApp()
+            return result && typeof result === 'object' ? result : {ok: true}
+        } catch (err) {
+            return {ok: false, message: (err as Error)?.message || String(err)}
+        }
+    }
+
   /**
    * 重启本地后端（不改开关、只让已保存的配置生效）。
    *
@@ -1132,6 +1171,7 @@ export const useDeviceStore = defineStore('device', () => {
     checkUpdate,
     installUpdate,
     getUpdateStatus,
+      relaunchApp,
     getMountDepsStatus,
     installMountDep,
   }

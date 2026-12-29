@@ -49,7 +49,7 @@ const (
 	smMaxRootPathLen = 1024
 	// 项目身份键的最大长度，与迁移里 `root_key varchar(2048)` 对齐。
 	smMaxRootKeyLen = 2048
-	// provider：当前只有 server；client（设备文件桥）在后续切片接入。
+	// provider：server（服务端目录）或 client（桌面设备目录，经设备桥访问）。
 	smProviderServer = "server"
 	smProviderClient = "client"
 )
@@ -887,7 +887,7 @@ func (h *SessionMapHandler) ListProjectSessions(w http.ResponseWriter, r *http.R
 		BadRequest(w, "project id is required")
 		return
 	}
-	if !smOwnsWorkspace(r, wsID, claims) {
+	if !smCanAccessWorkspace(r, wsID, claims, false) {
 		JSON(w, http.StatusNotFound, APIResponse{Success: false, Error: "project not found"})
 		return
 	}

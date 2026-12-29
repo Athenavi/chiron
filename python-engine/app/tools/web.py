@@ -19,6 +19,7 @@ WebProvider seam：默认 DuckDuckGoProvider，可通过 set_web_provider 替换
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from typing import Any
@@ -90,22 +91,24 @@ class WebProvider:
 class DuckDuckGoProvider(WebProvider):
     """无 key 的 DuckDuckGo HTML 搜索 + 通用抓取。"""
 
-    async def search(
-        self, query: str, max_results: int = SEARCH_MAX_RESULTS
-    ) -> list[dict[str, Any]]:
-        from app.config import settings
-        assert_safe_url("https://html.duckduckgo.com/html/")  # SSRF 防护（S4）
-        async with shared_client(timeout=settings.http_timeout_web, follow_redirects=True) as client:
-            resp = await client.post(
-                "https://html.duckduckgo.com/html/", data={"q": query}
-            )
-            resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
+    #: 浏览器 UA：DuckDuckGo 对默认 ``python-httpx`` UA 常直接返回无结果页（200 空壳），
+    #: 表现为 ``web_search`` 永远 ``count: 0`` 且没有任何错误。带上常规浏览器头后
+    #: html 接口返回 10 条 ``a.result__a``。
+    _HEADERS = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+        ),
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+
+    @staticmethod
+    def _parse_html(soup: Any, max_results: int) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for a in soup.select("a.result__a")[:max_results]:
             title = a.get_text(strip=True)
             href = a.get("href", "")
-            url = self._decode_redirect(href if isinstance(href, str) else "")
+            url = DuckDuckGoProvider._decode_redirect(href if isinstance(href, str) else "")
             snippet = ""
             parent = a.find_parent("div", class_="result")
             if parent:
@@ -113,6 +116,153 @@ class DuckDuckGoProvider(WebProvider):
                 snippet = sn.get_text(strip=True) if sn else ""
             results.append({"title": title, "url": url, "snippet": snippet})
         return results
+
+    @staticmethod
+    def _parse_lite(soup: Any, max_results: int) -> list[dict[str, Any]]:
+        """lte 接口（lite.duckduckgo.com/lite）的表格布局结果。"""
+        results: list[dict[str, Any]] = []
+        links = soup.select("a.result-link")[:max_results]
+        for a in links:
+            title = a.get_text(strip=True)
+            href = a.get("href", "")
+            url = DuckDuckGoProvider._decode_redirect(href if isinstance(href, str) else "")
+            snippet = ""
+            tr = a.find_parent("tr")
+            if tr is not None:
+                nxt = tr.find_next_sibling("tr")
+                if nxt is not None:
+                    sn = nxt.select_one("td.result-snippet")
+                    snippet = sn.get_text(strip=True) if sn else ""
+            results.append({"title": title, "url": url, "snippet": snippet})
+        return results
+
+    async def search(
+            self, query: str, max_results: int = SEARCH_MAX_RESULTS
+    ) -> list[dict[str, Any]]:
+        from app.config import settings
+        assert_safe_url("https://html.duckduckgo.com/html/")  # SSRF 防护（S4）
+        async with shared_client(timeout=settings.http_timeout_web, follow_redirects=True) as client:
+            resp = await client.post(
+                "https://html.duckduckgo.com/html/",
+                data={"q": query},
+                headers=self._HEADERS,
+            )
+            resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        results = self._parse_html(soup, max_results)
+        if results:
+            return results
+        html_status = getattr(resp, "status_code", "?")
+        html_body = str(getattr(resp, "text", "") or "")
+        if not html_body.strip():
+            # 空响应（网络层/测试打桩）没有可回退的页面，直接返回空结果；
+            # 只有确实是"200 但没有任何结果链接"的 HTML 才尝试 lite 接口。
+            logger.warning(
+                "web_search empty: html status=%s len=0 (blank body, no lite fallback)",
+                html_status,
+            )
+            return []
+
+        # 主接口返回空壳（风控/改版/202 挑战页）时回退 lite 接口；不把"空列表"当成正常结果。
+        assert_safe_url("https://lite.duckduckgo.com/lite/")
+        lite_results: list[dict[str, Any]] = []
+        try:
+            async with shared_client(timeout=settings.http_timeout_web, follow_redirects=True) as client:
+                lite = await client.post(
+                    "https://lite.duckduckgo.com/lite/",
+                    data={"q": query},
+                    headers=self._HEADERS,
+                )
+                lite.raise_for_status()
+            lite_results = self._parse_lite(BeautifulSoup(lite.text, "html.parser"), max_results)
+            if not lite_results:
+                # 风控/出口被拦时两边都是空壳：把状态码与体积记下来，否则线上
+                # 只能看到 count:0，分不清是“真没结果”还是“provider 不可达”。
+                logger.warning(
+                    "web_search empty: html status=%s len=%s results=0; lite status=%s len=%s results=0",
+                    html_status,
+                    len(html_body),
+                    getattr(lite, "status_code", "?"),
+                    len(str(getattr(lite, "text", "") or "")),
+                )
+        except Exception as exc:  # noqa: BLE001 — 回退失败交给下一层兜底
+            logger.warning("web_search lite fallback failed: %s", exc)
+        if lite_results:
+            return lite_results
+        # DDG 主/lite 都拿不到结果（实测 httpx 被返回 HTTP 202 反爬挑战页，无 result__a）
+        # 时再退到 Bing HTML：同一出口下 httpx 能拿到 200 + li.b_algo，避免固定返回空。
+        return await self._search_bing(query, max_results)
+
+    async def _search_bing(self, query: str, max_results: int) -> list[dict[str, Any]]:
+        """Bing HTML 结果页兜底搜索（无 key；仅当 DDG 两路都空时调用）。"""
+        from app.config import settings
+        assert_safe_url("https://www.bing.com/search")
+        headers = {
+            **self._HEADERS,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Referer": "https://www.bing.com/",
+        }
+        try:
+            async with shared_client(timeout=settings.http_timeout_web, follow_redirects=True) as client:
+                resp = await client.get(
+                    "https://www.bing.com/search",
+                    # 显式钉住英文市场：实测默认/只有 setlang=en 时 Bing 会给 httpx
+                    # 返回与查询无关的缓存结果（搜 python 却返回知乎港股问答）；
+                    # 加 setmkt=en-US + cc=US 后返回 python.org / docs.python.org 等正常结果。
+                    params={"q": query, "setlang": "en", "setmkt": "en-US", "cc": "US"},
+                    headers=headers,
+                )
+                resp.raise_for_status()
+            results = self._parse_bing(BeautifulSoup(resp.text, "html.parser"), max_results)
+            if not results:
+                logger.warning(
+                    "web_search empty: bing status=%s len=%s results=0",
+                    getattr(resp, "status_code", "?"),
+                    len(str(getattr(resp, "text", "") or "")),
+                )
+            return results
+        except Exception as exc:  # noqa: BLE001 — 兜底失败交给上层给 warning，不抛
+            logger.warning("web_search bing fallback failed: %s", exc)
+            return []
+
+    @staticmethod
+    def _parse_bing(soup: Any, max_results: int) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for li in soup.select("li.b_algo")[:max_results]:
+            a = li.select_one("h2 a")
+            if a is None:
+                continue
+            title = a.get_text(strip=True)
+            href = a.get("href", "")
+            url = DuckDuckGoProvider._decode_bing_redirect(href if isinstance(href, str) else "")
+            if not url:
+                continue
+            snippet = ""
+            sn = li.select_one(".b_caption p") or li.select_one(".b_snippet")
+            if sn is not None:
+                snippet = sn.get_text(" ", strip=True)
+            results.append({"title": title, "url": url, "snippet": snippet})
+        return results
+
+    @staticmethod
+    def _decode_bing_redirect(href: str) -> str:
+        """Bing 的结果有时包成 ``/ck/a?...&u=a1<base64url>``；解出真实 URL。"""
+        if not href:
+            return ""
+        if "bing.com/ck/a" in href:
+            raw = parse_qs(urlparse(href).query).get("u", [""])[0]
+            if raw.startswith("a1"):
+                encoded = raw[2:]
+                try:
+                    padded = encoded + "=" * (-len(encoded) % 4)
+                    decoded = base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
+                    if decoded.startswith(("http://", "https://")):
+                        return decoded
+                except Exception:  # noqa: BLE001 — 解不出就退回原链接
+                    pass
+        if href.startswith("//"):
+            return "https:" + href
+        return href
 
     @staticmethod
     def _decode_redirect(href: str) -> str:
@@ -389,13 +539,19 @@ async def web_search(
     except Exception as e:  # noqa: BLE001
         logger.warning("web_search failed: %s", e)
         return {"error": f"web search unavailable: {e}"}
-    return {
+    payload: dict[str, Any] = {
         "query": query,
         "count": len(results),
         # 摘要来自第三方页面 ⇒ 逐条标注。只标 snippet：title/url 是定位坐标，
         # 改了会让"引用来源"这件事失真。
         "results": [{**item, "snippet": _label_external(item.get("snippet"))} for item in results],
     }
+    if not results:
+        payload["warning"] = (
+            "web search returned no results: provider may be blocked or unreachable "
+            "(DuckDuckGo/Bing HTML all empty)"
+        )
+    return payload
 
 
 async def web_fetch(url: str, max_chars: int = FETCH_MAX_CHARS) -> dict[str, Any]:

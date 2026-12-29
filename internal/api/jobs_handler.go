@@ -8,6 +8,7 @@ import (
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/engine"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // jobIDRe 与引擎侧 job_<10 hex> 的形状一致；这里只做路径卫生，避免把任意字符串
@@ -23,15 +24,23 @@ var jobIDRe = regexp.MustCompile(`^job_[a-f0-9]{6,32}$`)
 //
 // 不缓存、不改写响应：作业状态是引擎的事实，网关多存一份就多一处漂移。
 type JobsHandler struct {
-	pythonClient *engine.PythonClient
-	sessionMgr   *session.Manager
+	pythonClient  *engine.PythonClient
+	sessionMgr    *session.Manager
+	settingsStore *settings.Store
 }
 
-func NewJobsHandler(pythonClient *engine.PythonClient, sessionMgr *session.Manager) *JobsHandler {
-	return &JobsHandler{pythonClient: pythonClient, sessionMgr: sessionMgr}
+func NewJobsHandler(pythonClient *engine.PythonClient, sessionMgr *session.Manager, stores ...*settings.Store) *JobsHandler {
+	h := &JobsHandler{pythonClient: pythonClient, sessionMgr: sessionMgr}
+	if len(stores) > 0 {
+		h.settingsStore = stores[0]
+	}
+	return h
 }
 
-func (h *JobsHandler) require(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+// require 校验会话访问权；write=true 时只允许 owner/editor（终止作业），
+// 只读列表允许 viewer。新会话不存在时仍按旧逻辑放行，交由引擎返回空列表。
+func (h *JobsHandler) require(w http.ResponseWriter, r *http.Request, write ...bool) (string, string, bool) {
+	writeFlag := len(write) > 0 && write[0]
 	claims := auth.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
 		Unauthorized(w, "authentication required")
@@ -42,7 +51,18 @@ func (h *JobsHandler) require(w http.ResponseWriter, r *http.Request) (string, s
 		BadRequest(w, "session_id is required")
 		return "", "", false
 	}
-	if !ensureSessionOwner(r.Context(), w, h.sessionMgr, sessionID, claims.UserID) {
+	if h.sessionMgr != nil {
+		collab, _, ok := authorizeCollab(w, r, h.sessionMgr, h.settingsStore, sessionID, func(c collabCapabilities) bool {
+			if writeFlag {
+				return c.Submit
+			}
+			return c.Read
+		})
+		if !ok {
+			return "", "", false
+		}
+		_ = collab
+	} else if !ensureSessionOwner(r.Context(), w, h.sessionMgr, sessionID, claims.UserID) {
 		return "", "", false
 	}
 	return sessionID, claims.UserID, true

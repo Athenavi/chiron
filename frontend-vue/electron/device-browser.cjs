@@ -28,7 +28,9 @@
  */
 
 const HIGHLIGHT_TTL_MS = 1600
-const DEFAULT_TIMEOUT_MS = 15000
+// 单条浏览器操作在设备端的上限。链条：设备端 40s < Go 网关 45s < Python HTTP 50s；
+// 设备端先超时才能给出可读错误（"timed out"），而不是等上层连接先断开。
+const DEFAULT_TIMEOUT_MS = 40000
 
 /** 把 Playwright 风格 selector 的前缀语法分类（纯函数，便于单测）。 */
 function normalizeSelector(raw) {
@@ -144,14 +146,33 @@ function buildPaintSource(label, seq) {
   })()`
 }
 
+/** 给一次操作套上超时：先到的一方生效，settle 后清掉定时器。 */
+function withTimeout(promise, timeoutMs, label) {
+    const ms = Number(timeoutMs)
+    if (!(ms > 0)) return promise
+    let timer = null
+    const timerPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    })
+    return Promise.race([promise, timerPromise]).finally(() => {
+        if (timer) clearTimeout(timer)
+    })
+}
+
 /**
  * 执行一条浏览器操作。
  *
  * @param {{op: string, params?: object, session_id?: string}} request
- * @param {{getView: (sessionId?: string) => any, now?: () => number}} deps
+ * @param {{getView: (sessionId?: string) => any, tabs?: object, now?: () => number, timeoutMs?: number}} deps
  * @returns {Promise<{result: object, events: object[]}>}
  */
 async function handleBrowserOp(request, deps = {}) {
+    const op = String((request && request.op) || '').trim()
+    const timeoutMs = Number(deps.timeoutMs) > 0 ? Number(deps.timeoutMs) : DEFAULT_TIMEOUT_MS
+    return withTimeout(performBrowserOp(request, deps), timeoutMs, `browser ${op || 'op'}`)
+}
+
+async function performBrowserOp(request, deps = {}) {
   const op = String((request && request.op) || '').trim()
   const params = (request && request.params) || {}
   const sessionId = String((request && request.session_id) || '')
@@ -171,6 +192,56 @@ async function handleBrowserOp(request, deps = {}) {
   }
 
   if (!op) throw new Error('browser op is required')
+    // 标签操作落到主进程的标签管理器（main.cjs 注入 deps.tabs），不依赖当前活动
+    // 视图的 DOM —— 页面里没有"另一个标签"这种东西。
+    if (op === 'tab_list' || op === 'tab_create' || op === 'tab_switch' || op === 'tab_close') {
+        const tabs = deps.tabs
+        if (!tabs) {
+            throw new Error(
+                `browser ${op} is not supported on the desktop client: no tab manager is wired up`,
+            )
+        }
+        push('start', {target: '', detail: `开始 ${op}`})
+        try {
+            let result
+            if (op === 'tab_list') {
+                const list = typeof tabs.listTabs === 'function' ? await tabs.listTabs() : []
+                result = {tabs: Array.isArray(list) ? list : []}
+                push('done', {detail: `共 ${result.tabs.length} 个标签`})
+            } else if (op === 'tab_create') {
+                const url = String(params.url || '').trim()
+                const tab = await tabs.createTab(url)
+                push('done', {target: url, detail: `已创建标签 ${tab && tab.id}`})
+                result = tab
+            } else if (op === 'tab_switch') {
+                const tabId = params.tab_id ?? params.tabId ?? params.id
+                const tab = await tabs.switchTab(tabId)
+                push('done', {detail: `切换到标签 ${tab && tab.id}`})
+                result = tab
+            } else {
+                const tabId = params.tab_id ?? params.tabId ?? params.id
+                const closed = await tabs.closeTab(tabId)
+                push('done', {detail: `关闭标签 ${tabId}`})
+                result = closed
+            }
+            return {result, events}
+        } catch (err) {
+            push('error', {detail: String((err && err.message) || err).slice(0, 200)})
+            throw err
+        }
+    }
+    // 非 tab 类操作指定了 tab_id：先切换主进程的活动标签，再基于活动视图执行。
+    // 设备通道一次只解析一个视图（getView 按当前活动标签），不切换就会操作错标签。
+    const requestedTab = params.tab_id ?? params.tabId
+    if (requestedTab !== undefined && requestedTab !== null && requestedTab !== '') {
+        const tabs = deps.tabs
+        if (!tabs || typeof tabs.switchTab !== 'function') {
+            throw new Error(
+                `browser ${op} cannot target tab ${requestedTab}: no tab manager is wired up`,
+            )
+        }
+        await tabs.switchTab(requestedTab)
+    }
   const view = deps.getView ? deps.getView(sessionId) : null
   if (!view) {
     // 没有视图 = 客户端没打开浏览器面板。这是"用户没开面板"，不是"工具坏了"，
@@ -238,7 +309,36 @@ async function handleBrowserOp(request, deps = {}) {
          })()`,
         true,
       )
-      push('done', { detail: `已输入 ${text.length} 字符` })
+        const pressEnter = params.press_enter === true || params.pressEnter === true
+        if (pressEnter) {
+            let sent = false
+            if (wc && typeof wc.sendInputEvent === 'function') {
+                try {
+                    wc.sendInputEvent({type: 'keyDown', keyCode: 'Enter'})
+                    wc.sendInputEvent({type: 'char', keyCode: '\r'})
+                    wc.sendInputEvent({type: 'keyUp', keyCode: 'Enter'})
+                    sent = true
+                } catch {
+                    sent = false
+                }
+            }
+            if (!sent) {
+                await wc.executeJavaScript(
+                    `(() => {
+               const el = document.__chironTarget;
+               if (!el) return false;
+               const form = el.form || (el.closest && el.closest('form'));
+               if (form && typeof form.requestSubmit === 'function') {
+                 form.requestSubmit();
+                 return true;
+               }
+               return false;
+             })()`,
+                    true,
+                )
+            }
+        }
+        push('done', {detail: `已输入 ${text.length} 字符${pressEnter ? '并回车提交' : ''}`})
       return { result: { ok: true, url: wc.getURL(), title: wc.getTitle() }, events }
     }
 
@@ -246,9 +346,13 @@ async function handleBrowserOp(request, deps = {}) {
       await locate(params.selector)
       const out = await wc.executeJavaScript(
         `(() => {
-           const el = document.__chironTarget;
+           const raw = ${JSON.stringify(String(params.selector ?? ''))};
+           const sel = String(raw || '').trim();
+           const el = (sel === '*' || sel === 'body' || sel === 'html')
+             ? (document.body || document.documentElement)
+             : document.__chironTarget;
            if (!el) return { text: '', html: '' };
-           return { text: el.innerText || '', html: el.innerHTML || '' };
+           return { text: el.innerText || el.textContent || '', html: el.innerHTML || '' };
          })()`,
         true,
       )
@@ -320,17 +424,6 @@ async function handleBrowserOp(request, deps = {}) {
       }
     }
 
-    case 'tab_list':
-    case 'tab_create':
-    case 'tab_switch':
-    case 'tab_close':
-      // 桌面端一个会话只有一块视图。多标签会让"用户在看哪一页"变含糊，
-      // 而 agent 的 tab_* 语义在单视图下没有对应物。明确报不支持，
-      // 好过返回假的 tab_id 让模型按错误前提继续行动。
-      throw new Error(
-        `browser ${op} is not supported on the desktop client: one view per session`,
-      )
-
     default:
       throw new Error(`unsupported browser op: ${op}`)
   }
@@ -341,5 +434,6 @@ module.exports = {
   normalizeSelector,
   buildResolverSource,
   buildPaintSource,
+    withTimeout,
   DEFAULT_TIMEOUT_MS,
 }

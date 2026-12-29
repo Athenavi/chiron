@@ -293,8 +293,14 @@ func NewGatewayRouter(
 		StartDeviceFSRouting(lifecycleCtx, atomicRedis)
 	}
 
+	// 设置仓库放在所有需要读全局协作开关的处理器之前构造；无 DB 时为 nil（开关回退关闭）。
+	var settingsStore *settings.Store
+	if db.Pool != nil {
+		settingsStore = settings.New(db.Pool, cfg.AppSecret)
+	}
+
 	// Submit handler (proxies to Python)
-	submitHandler := NewSubmitHandler(pythonClient, sessionMgr, eventHub, cfg)
+	submitHandler := NewSubmitHandler(pythonClient, sessionMgr, eventHub, cfg, settingsStore)
 
 	// Plugins (MCP server config management)
 	pluginHandler := NewPluginHandler(cfg, authenticator, pythonClient)
@@ -305,10 +311,10 @@ func NewGatewayRouter(
 	searchHandler := NewSearchHandler()
 
 	// Conversation
-	conversationHandler := NewConversationHandler(authenticator, sessionMgr, pythonClient)
+	conversationHandler := NewConversationHandler(authenticator, sessionMgr, pythonClient, settingsStore)
 	shareHandler := NewShareHandler(authenticator, sessionMgr, cfg)
 	// 计划审批（P3）：状态存 Redis，与 goal 同构（见 plan_store.go 的文件头）。
-	planHandler := NewPlanHandler(db.Redis, sessionMgr)
+	planHandler := NewPlanHandler(db.Redis, sessionMgr, settingsStore)
 
 	// Tool (proxies to Python)
 	toolHandler := NewToolHandler(pythonClient, authenticator)
@@ -325,7 +331,7 @@ func NewGatewayRouter(
 	uploadHandler.RegisterRoutes(mux, authMW, rlMW)
 
 	// 模型路由：对话可用模型列表
-	mux.Handle("GET /v1/models", authMW(rlMW(http.HandlerFunc(ListUserModels))))
+	mux.Handle("GET /v1/models", authMW(rlMW(ListUserModels(cfg))))
 
 	// 新用户引导（P0-3）：三步进度读写。
 	onboardingHandler := NewOnboardingHandler()
@@ -335,11 +341,7 @@ func NewGatewayRouter(
 	apiKeyHandler := NewAPIKeyHandler()
 
 	// 后台「支付配置」保存在 system_settings.payment 的凭据叠加到 env 之上，
-	// 使页面里配置的渠道在重启后依然生效（DB 值优先、env 兜底）。
-	var settingsStore *settings.Store
-	if db.Pool != nil {
-		settingsStore = settings.New(db.Pool, cfg.AppSecret)
-	}
+	// 使页面里配置的渠道在重启后依然生效（settingsStore 已在处理器构造前初始化）。
 	// 后台已保存的存储配置在启动时应用一次（env 初始化之后、订阅之前）：
 	// 「后台改过存储后端」的环境重启后应沿用该配置，而非回退 env。
 	applyStorageFromSettings(context.Background(), settingsStore, fileStore)
@@ -383,17 +385,17 @@ func NewGatewayRouter(
 	// ── Route registration by functional domain ──
 
 	registerPublicEndpoints(mux, authMW, rlMW, publicMW, searchHandler, shareHandler, systemHandler, mediaHandler, cfg, fileStore)
-	registerAgentRoutes(mux, authMW, rlMW, publicMW, sanitizeMW, submitHandler, agentSem, userSem, eventHub, sessionMgr, authenticator, cfg.AgentSubmitTimeout, pythonClient)
+	registerAgentRoutes(mux, authMW, rlMW, publicMW, sanitizeMW, submitHandler, agentSem, userSem, eventHub, sessionMgr, authenticator, cfg.AgentSubmitTimeout, pythonClient, settingsStore)
 
 	// 会话分叉：地图"按真实分支连线"的前提（见 session_fork.go）。
 	// 放这里而不是 registerAgentRoutes：那个函数的作用域里没有 sessionMgr。
-	mux.Handle("POST /v1/conversations/{id}/fork", authMW(rlMW(ForkConversationHandler(sessionMgr))))
+	mux.Handle("POST /v1/conversations/{id}/fork", authMW(rlMW(ForkConversationHandler(sessionMgr, settingsStore))))
 	// 会话分支（裁剪 + 压缩）：前端用它创建"带核心上下文的分支"（见 session_branch.go
 	// 与 internal/session/manager_branch.go）。与 /fork 共用 BranchSession，只差 mode。
-	mux.Handle("POST /v1/conversations/{id}/branch", authMW(rlMW(BranchConversationHandler(sessionMgr, pythonClient))))
+	mux.Handle("POST /v1/conversations/{id}/branch", authMW(rlMW(BranchConversationHandler(sessionMgr, pythonClient, settingsStore))))
 	// 重试压缩：压缩是异步的，失败/网关重启会把 branch_state 停在 failed/pending，
 	// 没有这个入口那两个状态就是死胡同（见 session_branch.go::BranchRetryHandler）。
-	mux.Handle("POST /v1/conversations/{id}/branch/retry", authMW(rlMW(BranchRetryHandler(sessionMgr, pythonClient))))
+	mux.Handle("POST /v1/conversations/{id}/branch/retry", authMW(rlMW(BranchRetryHandler(sessionMgr, pythonClient, settingsStore))))
 	registerAuthRoutes(mux, authHandler, authMW, rlMW)
 
 	registerSystemRoutes(mux, authMW, rlMW, sanitizeMW, toolHandler, systemHandler, traceHandler, pythonClient)
@@ -402,6 +404,7 @@ func NewGatewayRouter(
 	// 通知中心：只读 + 标已读（写入来自网关内部事件，见 notifications.go）
 	NewNotificationHandler().RegisterRoutes(mux, authMW, rlMW)
 	registerConversationRoutes(mux, conversationHandler, shareHandler, planHandler, authMW, rlMW)
+	NewCollabHandler(sessionMgr, settingsStore, eventHub).RegisterRoutes(mux, authMW, rlMW)
 	registerMediaRoutes(mux, mediaHandler, authMW, rlMW, cfg.StorageRoot)
 	registerPluginRoutes(mux, pluginHandler, authMW, rlMW)
 	zcodePluginsHandler.RegisterRoutes(mux, authMW, rlMW)
@@ -414,6 +417,12 @@ func NewGatewayRouter(
 	gitCredHandler.RegisterRoutes(mux, authMW, rlMW)
 	// 受控 push / PR（N8）：凭据只在这里解密使用。
 	NewProjectGitDeliveryHandler(gitCredHandler, pythonClient).RegisterRoutes(mux, authMW, rlMW)
+	// 引擎内部 commit-push：影子同步后由网关在真实仓库提交并用所选凭据推送。
+	internalGitHandler := NewInternalProjectGitHandler(gitCredHandler)
+	mux.Handle("GET /v1/internal/projects/{id}/git/credentials",
+		rlMW(internalTokenMW(cfg, internalGitHandler.ListCredentials)))
+	mux.Handle("POST /v1/internal/projects/{id}/git/commit-push",
+		rlMW(internalTokenMW(cfg, internalGitHandler.CommitPush)))
 	registerProxyRoutes(mux, authMW, rlMW, kbRateMW, pythonClient, userSem)
 	// 桌面端云端片段推理（POST /v1/desktop/infer，用户 JWT + 限流，见 routes_desktop.go）
 	registerDesktopRoutes(mux, authMW, rlMW, pythonClient)
@@ -445,7 +454,7 @@ func NewGatewayRouter(
 	superagentHandler.RegisterRoutes(mux, authMW, rlMW)
 
 	// 会话运行时状态与遥测（P1 单一事实源；见 internal/api/session_runtime.go）
-	sessionRuntimeHandler := NewSessionRuntimeHandler(db.Redis, sessionMgr)
+	sessionRuntimeHandler := NewSessionRuntimeHandler(db.Redis, sessionMgr, settingsStore)
 	mux.Handle("GET /v1/sessions/{session_id}/runtime", authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.GetRuntime))))
 	mux.Handle("PUT /v1/sessions/{session_id}/runtime", authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.PutRuntime))))
 	mux.Handle("GET /v1/sessions/{session_id}/metrics", authMW(rlMW(http.HandlerFunc(sessionRuntimeHandler.GetMetrics))))
@@ -475,16 +484,33 @@ func NewGatewayRouter(
 			BadRequest(w, "invalid request")
 			return
 		}
-		// 身份注入（P1）：引擎无鉴权，必须用 JWT claims 覆盖透传的租户/用户身份，
-		// 防止客户端伪造 tenant_id/user_id 冒充他人。
+		// 身份与工作台上下文：JWT claims 覆盖透传身份，按服务端会话归属注入
+		// project_locator / root_path 等（客户端自报字段不采信）；client 项目镜像
+		// 失败明确拒绝（503），不静默退回服务端本地工具。见 contracts.md §1.3。
+		sessionID, _ := body["session_id"].(string)
+		if sessionID == "" {
+			sessionID, _ = body["sessionId"].(string)
+		}
 		if claims := auth.GetClaims(r.Context()); claims != nil {
 			body["tenant_id"] = claims.TenantID
 			body["user_id"] = claims.UserID
+			if err := injectDispatchWorkbenchContext(r.Context(), claims, body); err != nil {
+				JSONWithCode(w, http.StatusServiceUnavailable, "project_mirror_unavailable", nil, err.Error())
+				return
+			}
+		} else {
+			// authMW 已保证 claims 存在；防御性清掉客户端自报的项目身份与隔离策略。
+			body["context"] = map[string]interface{}{}
 		}
 		var resp map[string]interface{}
 		if err := pythonClient.PostJSON(r.Context(), "/v1/agents/dispatch", body, &resp); err != nil {
 			InternalError(w, "python agent dispatch failed")
 			return
+		}
+		// client 项目在服务端临时镜像里执行的回合结束后回写差异（与统一链路同口径；
+		// 非 client / 未授权写回时 syncProjectMirrorForSession 自行跳过）。
+		if sessionID != "" {
+			syncProjectMirrorForSession(r.Context(), sessionID)
 		}
 		OK(w, resp)
 	})))))
@@ -522,8 +548,9 @@ func NewGatewayRouter(
 	// 必须放在所有 API 路由之后：ServeMux 按最具体的 pattern 匹配，不依赖注册顺序，
 	// 但把兜底放在最后读起来才不会被误认为"吞掉 API"。
 	//
-	// 未显式配置时用 resolver 探测（config.WebRoot）：打包态是 `<安装根>\resources\web`
-	// （Go 进程打不开 asar，只能读这份）、开发态是 `frontend-vue/dist`。以前这里空串
+	// 未显式配置时用 resolver 探测（config.WebRoot）：打包态是
+	// `<安装根>\resources\app.asar.unpacked\dist`（Go 进程打不开 asar，读这份真实文件；
+	// 旧布局 `<安装根>\resources\web` 兼容保留），开发态是 `frontend-vue/dist`。以前这里空串
 	// 就等于"不托管"，而打包态又没人保证 `CHIRON_WEB_ROOT` 一定注入 —— 分享链接于是
 	// 静默退化成 `file://`。探测不到仍然是空串（不托管），不会让网关起不来。
 	if cfg != nil {

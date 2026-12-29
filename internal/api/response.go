@@ -35,7 +35,10 @@ type APIResponse struct {
 	// 既有的状态码逻辑（后向兼容）。因此**不要为了"填满字段"而默认填 false**：
 	// 显式 false 的语义是"服务端确认重试无用"（如参数非法），与"不知道"不同。
 	Retryable *bool `json:"retryable,omitempty"`
-	Meta      *Meta `json:"meta,omitempty"`
+	// Hint 可操作建议（例如组件端口冲突时提示先释放占用进程）。与 Error 一样由服务端
+	// 按场景给出原文；前端以附加说明的形式展示。
+	Hint string `json:"hint,omitempty"`
+	Meta *Meta  `json:"meta,omitempty"`
 }
 
 // BoolPtr 取布尔字面量的地址（用于填 `APIResponse.Retryable` 这种三态字段）。

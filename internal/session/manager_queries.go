@@ -41,7 +41,7 @@ func (m *Manager) GetMessagesPage(ctx context.Context, sessionID string, limit i
 	// 问题（迁移没跑）更糟。迁移与代码同批发布且迁移先执行（见
 	// deploy/k8s/migrate-job.yaml），列一定先于本代码存在。
 	query := `SELECT id, session_id, role, content, COALESCE(tool_calls::text, ''), COALESCE(turn_id::text, ''),
-		          COALESCE(to_jsonb(messages)->>'source', ''), created_at, seq
+		          COALESCE(to_jsonb(messages)->>'source', ''), COALESCE(to_jsonb(messages)->>'author_user_id', ''), created_at, seq
 		   FROM messages
 		   WHERE session_id = $1`
 	args := []interface{}{sessionID}
@@ -77,7 +77,7 @@ func (m *Manager) GetMessagesPage(ctx context.Context, sessionID string, limit i
 	for rows.Next() {
 		var msg model.Message
 		var seq int64
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &msg.ToolCalls, &msg.TurnID, &msg.Source, &msg.CreatedAt, &seq); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &msg.ToolCalls, &msg.TurnID, &msg.Source, &msg.AuthorUserID, &msg.CreatedAt, &seq); err != nil {
 			slog.Warn("scan message row", "error", err)
 			continue
 		}
@@ -245,7 +245,7 @@ func (m *Manager) GetMessages(ctx context.Context, sessionID string, limit ...in
 	}
 
 	query := `SELECT id, session_id, role, content, COALESCE(tool_calls::text, ''), COALESCE(turn_id::text, ''),
-		          COALESCE(to_jsonb(messages)->>'source', ''), created_at
+		          COALESCE(to_jsonb(messages)->>'source', ''), COALESCE(to_jsonb(messages)->>'author_user_id', ''), created_at
 		   FROM messages
 		   WHERE session_id = $1
 		   ORDER BY created_at ASC`
@@ -254,9 +254,10 @@ func (m *Manager) GetMessages(ctx context.Context, sessionID string, limit ...in
 	if len(limit) > 0 && limit[0] > 0 {
 		// 子查询：先取最新的 N 条，再按正序排列，保持"最早优先"的返回契约
 		query = `SELECT id, session_id, role, content, COALESCE(tool_calls::text, ''), COALESCE(turn_id::text, ''),
-		          COALESCE(source, ''), created_at FROM (
+		          COALESCE(source, ''), COALESCE(author_user_id, ''), created_at FROM (
 			   SELECT id, session_id, role, content, tool_calls, turn_id, created_at,
-			          to_jsonb(messages)->>'source' AS source
+			          to_jsonb(messages)->>'source' AS source,
+			          to_jsonb(messages)->>'author_user_id' AS author_user_id
 			   FROM messages
 			   WHERE session_id = $1
 			   ORDER BY created_at DESC
@@ -274,7 +275,7 @@ func (m *Manager) GetMessages(ctx context.Context, sessionID string, limit ...in
 	var msgs []model.Message
 	for rows.Next() {
 		var msg model.Message
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &msg.ToolCalls, &msg.TurnID, &msg.Source, &msg.CreatedAt); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &msg.ToolCalls, &msg.TurnID, &msg.Source, &msg.AuthorUserID, &msg.CreatedAt); err != nil {
 			slog.Warn("scan message row", "error", err)
 			continue
 		}

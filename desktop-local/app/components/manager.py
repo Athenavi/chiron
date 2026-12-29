@@ -757,6 +757,9 @@ class ComponentManager:
         self._specs: dict[str, ComponentSpec] = {}
         for spec in specs if specs is not None else default_specs():
             self._specs[spec.name] = spec
+        #: 管理员为单个组件配置的环境变量（由控制面经 daemon 的 start.params.env 传入）。
+        #: 覆盖继承来的同名环境变量；CHIRON_* 等关键键在 set_component_env 中拒绝。
+        self._config_env: dict[str, dict[str, str]] = {}
         self._source = source
         self._records: dict[str, ProcessRecord] = {}
         self._lock = threading.Lock()
@@ -797,6 +800,44 @@ class ComponentManager:
 
     def specs(self) -> tuple[ComponentSpec, ...]:
         return tuple(self._specs.values())
+
+    def set_component_env(self, name: str, env: Mapping[str, str]) -> dict[str, str]:
+        """设置单个组件启动时注入的环境变量（覆盖继承的同名变量）。
+
+        安全边界：键名必须是合法环境变量名；拒绝 ``CHIRON_*`` 与关键运行时变量
+        （管理器自己的注入不能被配置意外覆盖）；值必须是字符串且长度受限。
+        """
+        spec = self._spec(name)
+        if not isinstance(env, Mapping):
+            raise ComponentError(f"组件 {spec.name} 的环境配置必须是对象")
+        if len(env) > 64:
+            raise ComponentError(f"组件 {spec.name} 的环境配置项过多（最多 64 项）")
+        clean: dict[str, str] = {}
+        for raw_key, raw_value in env.items():
+            key = str(raw_key)
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key):
+                raise ComponentError(f"组件 {spec.name} 的环境变量名不合法：{key!r}")
+            if key.startswith("CHIRON_") or key in {
+                "PATH",
+                "PATHEXT",
+                "SYSTEMROOT",
+                "WINDIR",
+                "COMSPEC",
+                "PYTHONPATH",
+            }:
+                raise ComponentError(f"组件 {spec.name} 不允许配置环境变量 {key}")
+            if isinstance(raw_value, (dict, list, tuple, set)) or raw_value is None:
+                raise ComponentError(f"组件 {spec.name} 的环境变量 {key} 必须是字符串")
+            value = str(raw_value)
+            if len(value) > 4096:
+                raise ComponentError(f"组件 {spec.name} 的环境变量 {key} 过长（上限 4096 字符）")
+            clean[key] = value
+        with self._lock:
+            if clean:
+                self._config_env[spec.name] = clean
+            else:
+                self._config_env.pop(spec.name, None)
+        return dict(clean)
 
     def _spec(self, raw: str) -> ComponentSpec:
         token = safe_component_name(raw)
@@ -1227,6 +1268,9 @@ class ComponentManager:
         env["CHIRON_COMPONENT_HOST"] = LOOPBACK_HOST
         for key, value in spec.env:
             env.setdefault(key, value)
+        # 控制面传入的组件配置覆盖继承来的同名变量（例如 LOG_LEVEL）。
+        for key, value in (self._config_env.get(spec.name) or {}).items():
+            env[key] = value
         return env
 
     # --- 停止 ---

@@ -265,8 +265,8 @@ def parse_go_bool_map(text: str, name: str) -> set[str]:
 
 
 def parse_py_frozenset(text: str, name: str) -> set[str]:
-    """解析 ``<name> = frozenset({...})`` 里的字符串元素。"""
-    block = re.search(rf"{name}\s*=\s*frozenset\(\{{(.*?)\}}\)", text, re.S)
+    """解析 ``<name> = frozenset({...})`` 里的字符串元素（容忍 ``: frozenset[str]`` 类型注解）。"""
+    block = re.search(rf"{name}\s*(?::[^=\n]+)?=\s*frozenset\(\{{(.*?)\}}\)", text, re.S)
     return set(re.findall(r'"([a-z_]+)"', block.group(1))) if block else set()
 
 
@@ -550,6 +550,25 @@ def main() -> int:
     elif go_tm != py_tm:
         problems.append(
             f"TOOLS_MODE: 两侧不一致 —— Go {sorted(go_tm)} / Python {sorted(py_tm)}"
+        )
+
+    # 第十一族：**强制人工确认工具名单**（git_commit 在 yolo 下也不能跳过确认）。
+    #
+    # 漂移的代价是**静默跳过确认**：只在一侧加工具名，另一侧仍按旧 level→mode 矩阵放行，
+    # 真实仓库提交/推送就会在全自动模式下绕过用户确认。两侧必须同集，权威在 Go。
+    go_always = parse_go_bool_map(GO_FILE.read_text(encoding="utf-8"), "alwaysConfirmTools")
+    py_always = parse_py_frozenset(
+        PY_FILE.read_text(encoding="utf-8"), "ALWAYS_CONFIRM_TOOLS"
+    )
+    if not go_always or not py_always:
+        problems.append(
+            f"ALWAYS_CONFIRM: 解析为空（Go {sorted(go_always) or '—'} / Python {sorted(py_always) or '—'}）"
+            " —— 名单写法变了，请更新本脚本的解析规则"
+        )
+    elif go_always != py_always:
+        problems.append(
+            f"ALWAYS_CONFIRM: 只在 Go {sorted(go_always - py_always) or '—'}；"
+            f"只在 Python {sorted(py_always - go_always) or '—'}"
         )
 
     # 第八族：**子 Agent run 的终态集合**（Go 取消端点的幂等判定 ↔ 引擎的指标标签白名单）。

@@ -97,7 +97,7 @@ class _InMemoryBackend:
         return GlobResult(paths=sorted(self.files))
 
     async def grep(
-        self, pattern: str, *, path: str = ".", max_results: int = 100
+            self, pattern: str, *, path: str = ".", max_results: int = 100, glob: str = ""
     ) -> GrepResult:
         """真的逐行匹配（替身必须履行协议：`grep_files` 现在把匹配交给后端）。"""
         try:

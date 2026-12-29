@@ -10,7 +10,10 @@ logger = logging.getLogger(__name__)
 
 
 async def analyze_image(
-    image_url: str, prompt: str | None = None, gateway: Any = None
+        image_url: str,
+        prompt: str | None = None,
+        gateway: Any = None,
+        model: str | None = None,
 ) -> dict[str, Any]:
     """分析图片内容
 
@@ -18,6 +21,7 @@ async def analyze_image(
         image_url: 图片URL
         prompt: 自定义分析提示词
         gateway: GatewayRouter —— 由调用方**显式注入**（本模块不反向依赖 app.tools）。
+        model: 显式模型名；不传时用 VISION_MODEL 环境变量，再回落 settings.default_model。
 
     Returns:
         分析结果字典
@@ -55,18 +59,40 @@ async def analyze_image(
             }
         ]
 
-        # 从环境变量获取模型名，默认使用 gpt-4o（主线模型）
-        model_name = os.getenv("VISION_MODEL", "gpt-4o")
+        # 模型优先级：调用方显式传入 → VISION_MODEL → settings.default_model。
+        # 此前硬编码 ``gpt-4o``：在只注册了订阅网关（如 opencode-go）的部署里该模型没有
+        # provider，gateway 返回 finish_reason="error" 且 content=""，这里又不检查，
+        # 于是返回 {"success": True, "analysis": ""} —— 把失败伪装成成功的空结果。
+        if not model:
+            model = os.getenv("VISION_MODEL") or ""
+        if not model:
+            from app.config import settings
+
+            model = str(settings.default_model)
         # 多模态分析常在工具/后台里发生：按图片 URL 固定路由（同一附件重复分析命同一路由）。
         from app.providers.session_context import llm_session_scope, stable_key
 
         with llm_session_scope("media-analyze", key=stable_key(image_url)):
-            response = await gateway.chat(messages, model=model_name)
+            response = await gateway.chat(messages, model=model)
+        content = response.content if hasattr(response, "content") else str(response)
+        if (
+                str(getattr(response, "finish_reason", "") or "") == "error"
+                or not str(content or "").strip()
+        ):
+            detail = str(
+                getattr(response, "message", "")
+                or f"model returned empty content (model={model})"
+            )
+            logger.error("Image analysis failed: %s", detail)
+            return {
+                "success": False,
+                "error": detail,
+                "model": model,
+                "analyzed_at": datetime.now(UTC).isoformat(),
+            }
         return {
             "success": True,
-            "analysis": (
-                response.content if hasattr(response, "content") else str(response)
-            ),
+            "analysis": content,
             "model": getattr(response, "model", "unknown"),
             "analyzed_at": datetime.now(UTC).isoformat(),
         }

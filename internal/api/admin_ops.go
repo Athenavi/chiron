@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Athenavi/chiron/config"
 	"github.com/Athenavi/chiron/internal/db"
 	"github.com/Athenavi/chiron/internal/id"
 )
@@ -391,6 +392,8 @@ func (h *AdminHandler) DeleteModel(w http.ResponseWriter, r *http.Request) {
 
 // ListUserModels 用户侧可用模型（仅 enabled）：GET /v1/models
 // 动态发现实现见 model_discovery.go（按已配置 provider 的 keyset 实时拉取并缓存到 llm_models）。
-func ListUserModels(w http.ResponseWriter, r *http.Request) {
-	ListModelsForUser(w, r)
+func ListUserModels(cfg *config.Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ListModelsForUser(cfg, w, r)
+	}
 }

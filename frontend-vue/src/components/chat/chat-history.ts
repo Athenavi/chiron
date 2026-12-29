@@ -210,6 +210,7 @@ export function mergeHistory(
           turnId,
           // 透传来源标记，否则刷新后自动注入的消息会被渲染成用户自己的提问
           ...(m.source ? { source: m.source } : {}),
+            ...(m.author_user_id ? {authorUserId: m.author_user_id} : {}),
           ...(m.origin ? { origin: m.origin } : {}),
         })
       } else {

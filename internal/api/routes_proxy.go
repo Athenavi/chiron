@@ -137,6 +137,9 @@ func registerProxyRoutes(
 		//
 		// 失败绝不影响响应：钩子内部必须自己吞异常（见 recordUnifiedUsageFromResponse）。
 		afterResponse func(r *http.Request, reqBody map[string]any, resp map[string]any)
+		// errorMapper 在转发失败时先于默认 500 处理运行；返回 true 表示已写出响应。
+		// 目前只有组合端点使用（透传引擎的 404/422 业务结论）。
+		errorMapper func(w http.ResponseWriter, err error) bool
 	}
 	newProxy := func(prefix string, opt proxyOpt) func(func(*http.Request) string) http.HandlerFunc {
 		return func(buildPath func(*http.Request) string) http.HandlerFunc {
@@ -213,6 +216,9 @@ func registerProxyRoutes(
 					err = pythonClient.DeleteJSON(r.Context(), proxiedPath, &resp)
 				}
 				if err != nil {
+					if opt.errorMapper != nil && opt.errorMapper(w, err) {
+						return
+					}
 					slog.Error(opt.logTag+" proxy error", "path", proxiedPath, "error", err)
 					logAndRespond(w, err, http.StatusInternalServerError, "internal error")
 					return
@@ -349,6 +355,23 @@ func registerProxyRoutes(
 	mux.Handle("GET /v1/chat/sessions/{id}/messages", authMW(rlMW(chatP(pathParamSuffix("/v1/chat/sessions", "/messages")))))
 	// quick-execute 为 chat/submit 的语义别名（前端快捷执行入口）
 	mux.Handle("POST /v1/quick-execute", authMW(rlMW(userConcurrencyMW(userSem, chatP(pathFn("/v1/chat/submit"))))))
+
+	// Composition (S1)：组合目录与会话切换（代理 Python 端点）。切换只在空闲时允许
+	// （K10：guardCompositionSwitch 检查运行锁，忙碌回 409 composition_locked）；引擎
+	// 开关关闭时端点 404；errorMapper 透传 404/422 + diagnostics；不设 forwardQuery
+	// （身份参数由 newProxy 固定追加，两个端点不读额外 query）。
+	compListP := newProxy("/v1/compositions", proxyOpt{
+		logTag:      "compositions",
+		errorMapper: passThroughClientError,
+	})
+	mux.Handle("GET /v1/compositions", authMW(rlMW(compListP(pathFn("/v1/compositions")))))
+	compSetP := newProxy("/v1/sessions", proxyOpt{
+		logTag:      "composition",
+		guardBody:   guardCompositionSwitch,
+		errorMapper: passThroughClientError,
+	})
+	mux.Handle("PUT /v1/sessions/{session_id}/composition",
+		authMW(rlMW(compSetP(pathParamNamed("/v1/sessions", "session_id", "/composition")))))
 
 	// Capabilities discovery (能力注册中心: 六大工作台能力发现)
 	capP := newProxy("", proxyOpt{logTag: "capabilities"})

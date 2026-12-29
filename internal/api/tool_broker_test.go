@@ -60,6 +60,31 @@ func TestToolAuthorizeYoloRunsIrreversibleWithoutApproval(t *testing.T) {
 	}
 }
 
+func TestToolAuthorizeGitCommitAlwaysConfirmsEvenInYolo(t *testing.T) {
+	got := authorize(t, `{"tenant_id":"t","user_id":"u","tool_name":"git_commit",
+		"arguments":{"message":"sync"},"tools_mode":"yolo"}`)
+	if !got.Allowed {
+		t.Error("git_commit should remain allowed after confirmation")
+	}
+	if got.Level != ToolLevelWrite {
+		t.Errorf("level = %q, want write", got.Level)
+	}
+	if !got.RequiresUserApproval {
+		t.Error("git_commit must require user confirmation even in yolo")
+	}
+	if !got.RequiresSecondCheck {
+		t.Error("git_commit must require the second check")
+	}
+	if !got.Enforced {
+		t.Error("forcing confirmation in yolo is a tightening; enforced should be true")
+	}
+	ask := authorize(t, `{"tenant_id":"t","user_id":"u","tool_name":"git_commit",
+		"arguments":{"message":"sync"},"tools_mode":"ask"}`)
+	if !ask.RequiresUserApproval || ask.Enforced {
+		t.Errorf("ask 下 git_commit 本就要求确认，不算收紧：%+v", ask)
+	}
+}
+
 func TestToolAuthorizeYoloRunsExternalWithoutApproval(t *testing.T) {
 	got := authorize(t, `{"tool_name":"web_fetch","arguments":{"url":"https://x"},"tools_mode":"yolo"}`)
 	if got.Level != ToolLevelExternal {

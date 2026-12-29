@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { DOMWrapper, mount, flushPromises } from '@vue/test-utils'
 
 /**
  * `MarketView` 的行为网 —— 五条断言对应五个**产品口径**，不是"能渲染就行"的冒烟。
@@ -44,6 +44,7 @@ import { message, Modal } from 'ant-design-vue'
 import { i18n } from '../../i18n'
 import MarketView from '../MarketView.vue'
 import type { MarketCatalog, MarketItem, MarketSource } from '../../api/market'
+import { MARKET_KINDS, pluginBlockedInfo, pluginConfigFields } from '../../api/market'
 
 const tr = (key: string, named?: Record<string, unknown>): string =>
   (i18n.global as unknown as { t: (k: string, n?: Record<string, unknown>) => string }).t(key, named)
@@ -273,5 +274,200 @@ describe('MarketView', () => {
     )
 
     wrapper.unmount()
+  })
+
+  it('★ plugin 是第五种 kind，顺序与后端 market.Kinds 对齐；许可证缺失按 blocked 处理', () => {
+    expect(MARKET_KINDS).toEqual(['agent', 'skill', 'knowledge', 'mcp', 'plugin'])
+    // fail-closed：缺 license_status、未知状态都算 blocked；只有 ok 才放行
+    expect(pluginBlockedInfo({ kind: 'plugin', payload: {} })).toEqual({ blocked: true, reason: '' })
+    expect(pluginBlockedInfo({
+      kind: 'plugin',
+      payload: { license_status: 'BLOCKED', blocked_reason: ' 上游许可证冲突 ' },
+    })).toEqual({ blocked: true, reason: '上游许可证冲突' })
+    expect(pluginBlockedInfo({ kind: 'plugin', payload: { license_status: ' Ok ' } }))
+      .toEqual({ blocked: false, reason: '' })
+    // 其他 kind 不受插件许可证字段影响
+    expect(pluginBlockedInfo(builtinItem)).toEqual({ blocked: false, reason: '' })
+  })
+
+  it('★ userConfig 只收合法 key：坏字段跳过、重复 key 去重、顺序保持声明顺序', () => {
+    expect(pluginConfigFields({
+      kind: 'plugin',
+      payload: {
+        userConfig: [
+          { key: 'bad-key', label: '非法键' },
+          { key: 'RETRIES', label: ' 重试次数 ', type: 'number', required: true, default: '3' },
+          { key: 'RETRIES', label: '重复' },
+          { key: 'API_TOKEN', type: 'secret', required: true },
+        ],
+      },
+    })).toEqual([
+      { key: 'RETRIES', label: '重试次数', type: 'number', required: true, default: '3' },
+      { key: 'API_TOKEN', type: 'secret', required: true },
+    ])
+  })
+
+  it('★ 被许可证拦截的插件包展示原因、安装按钮禁用，打开详情也不可安装', async () => {
+    const blockedPlugin: MarketItem = {
+      kind: 'plugin',
+      id: 'plugin:pdf',
+      name: 'PDF 插件包',
+      description: 'PDF 处理',
+      source: 'builtin',
+      signed: false,
+      payload: {
+        license_status: 'blocked',
+        blocked_reason: 'upstream SKILL.md frontmatter says Proprietary',
+        userConfig: [],
+        skills: [],
+      },
+    }
+    marketMocks.listMarketCatalog.mockResolvedValue(
+      catalogOf({ items: [blockedPlugin], total: 1 }),
+    )
+    marketMocks.getMarketItem.mockResolvedValue({ item: blockedPlugin, warnings: [] })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="market-card"]')
+    expect(card.find('[data-testid="market-blocked-badge"]').exists()).toBe(true)
+    expect(card.find('[data-testid="market-blocked-reason"]').text()).toContain(
+      tr('market.plugin.blocked_reason', { reason: 'upstream SKILL.md frontmatter says Proprietary' }),
+    )
+    expect(card.find('[data-testid="market-install"]').attributes('disabled')).toBeDefined()
+
+    // 打开详情：原因仍在，详情里的安装按钮同样禁用；全程不发安装请求
+    await card.trigger('click')
+    await flushPromises()
+    const body = document.body.textContent ?? ''
+    expect(body).toContain('upstream SKILL.md frontmatter says Proprietary')
+    const detailInstall = document.body.querySelector(
+      '[data-testid="market-detail-install"]',
+    ) as HTMLButtonElement | null
+    expect(detailInstall?.disabled).toBe(true)
+    expect(marketMocks.installMarketItem).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('★ 插件 userConfig 渲染为详情表单：带默认值与必填校验，填好后随 env 一起提交', async () => {
+    const configPlugin: MarketItem = {
+      kind: 'plugin',
+      id: 'plugin.starter',
+      name: 'Starter Kit',
+      description: '开箱即用的插件包',
+      source: 'builtin',
+      signed: false,
+      payload: {
+        license_status: 'ok',
+        userConfig: [
+          { key: 'STARTER_GREETING', label: '问候语', description: '欢迎语', type: 'string', required: false, default: 'Hello' },
+          { key: 'API_TOKEN', label: '访问令牌', type: 'secret', required: true },
+          { key: 'bad-key', label: '非法字段' },
+        ],
+        skills: [{ name: 'starter-skill' }],
+      },
+    }
+    marketMocks.listMarketCatalog.mockResolvedValue(
+      catalogOf({ items: [configPlugin], total: 1 }),
+    )
+    marketMocks.getMarketItem.mockResolvedValue({ item: configPlugin, warnings: [] })
+    marketMocks.installMarketItem.mockResolvedValue({
+      installed: true, source: 'builtin', kind: 'plugin', id: 'plugin.starter',
+      enabled: true, requires_approval: false,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // 点卡片上的安装：有 userConfig 要先开详情填表单，不直接弹确认
+    await wrapper.find('[data-testid="market-install"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="market-plugin-config"]')).toBeTruthy()
+    expect(document.body.textContent ?? '').toContain(tr('market.plugin.user_config'))
+    expect(document.body.textContent ?? '').toContain('欢迎语')
+    // 坏 key 不渲染；默认值预填；secret 用密码输入框
+    expect(document.body.querySelector('#market-plugin-config-bad-key')).toBeNull()
+    const greeting = document.body.querySelector('#market-plugin-config-STARTER_GREETING') as HTMLInputElement
+    const token = document.body.querySelector('#market-plugin-config-API_TOKEN') as HTMLInputElement
+    expect(greeting.value).toBe('Hello')
+    expect(token.type).toBe('password')
+
+    const warningSpy = vi.spyOn(message, 'warning').mockImplementation((() => undefined) as never)
+    const successSpy = vi.spyOn(message, 'success').mockImplementation((() => undefined) as never)
+    const confirmSpy = vi
+      .spyOn(Modal, 'confirm')
+      .mockImplementation(((cfg: { onOk?: () => unknown }) => {
+        void cfg.onOk?.()
+        return {} as never
+      }) as never)
+
+    // 必填为空：前端拦截并提示，不发安装请求
+    await new DOMWrapper(document.body.querySelector('[data-testid="market-detail-install"]') as Element).trigger('click')
+    await flushPromises()
+    expect(warningSpy).toHaveBeenCalledWith(
+      tr('market.plugin.required_missing', { keys: 'API_TOKEN' }),
+    )
+    expect(marketMocks.installMarketItem).not.toHaveBeenCalled()
+
+    // 填好必填项后提交：默认值 + 用户输入都进 env
+    await new DOMWrapper(token).setValue('tok-123')
+    await flushPromises()
+    await new DOMWrapper(document.body.querySelector('[data-testid="market-detail-install"]') as Element).trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(marketMocks.installMarketItem).toHaveBeenCalledWith({
+      source: 'builtin',
+      kind: 'plugin',
+      id: 'plugin.starter',
+      env: { STARTER_GREETING: 'Hello', API_TOKEN: 'tok-123' },
+    })
+    expect(successSpy).toHaveBeenCalledWith(tr('market.install_success', { name: 'Starter Kit' }))
+
+    wrapper.unmount()
+    confirmSpy.mockRestore()
+    warningSpy.mockRestore()
+    successSpy.mockRestore()
+  })
+
+  it('★ 服务端 422 许可证拦截时，把原因带进用户可见错误（不折叠成完整性失败）', async () => {
+    const plugin: MarketItem = {
+      kind: 'plugin', id: 'plugin.ext', name: '外部插件包', description: '外部源条目',
+      source: 'builtin', signed: false,
+      payload: { license_status: 'ok', skills: [{ name: 's' }] },
+    }
+    marketMocks.listMarketCatalog.mockResolvedValue(catalogOf({ items: [plugin], total: 1 }))
+    marketMocks.installMarketItem.mockRejectedValue({
+      response: {
+        status: 422,
+        data: { error: 'plugin blocked: license policy changed upstream' },
+      },
+    })
+    const confirmSpy = vi
+      .spyOn(Modal, 'confirm')
+      .mockImplementation(((cfg: { onOk?: () => unknown }) => {
+        void cfg.onOk?.()
+        return {} as never
+      }) as never)
+    const errorSpy = vi.spyOn(message, 'error').mockImplementation((() => undefined) as never)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-testid="market-install"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    await flushPromises()
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      tr('market.error.plugin_blocked', { reason: 'license policy changed upstream' }),
+    )
+    expect(errorSpy).not.toHaveBeenCalledWith(tr('market.error.integrity_failed'))
+
+    wrapper.unmount()
+    confirmSpy.mockRestore()
+    errorSpy.mockRestore()
   })
 })

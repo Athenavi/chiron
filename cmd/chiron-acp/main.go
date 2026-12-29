@@ -15,10 +15,12 @@
 //
 // 协议范围（够用且完整，不做半成品）：
 //
-//	initialize        —— 能力协商
+//	initialize        —— 能力协商（loadSession / 会话模式）
 //	authenticate      —— 校验 token 可用（本进程不存储凭据，只做一次探活）
-//	session/new       —— 在网关上建一个会话
-//	session/prompt    —— 发一轮，边流边推 session/update
+//	session/new       —— 在网关上建一个会话，返回可用模式
+//	session/load      —— 从网关读历史并回放为 session/update
+//	session/prompt    —— 发一轮，边流边推 session/update；审批请求经 session/request_permission 询问编辑器
+//	session/set_mode  —— 切换 default / code / plan（plan = 构造性只读：plan_phase=planning）
 //	session/cancel    —— 取消正在跑的一轮（通知）
 //
 // 未实现的方法一律返回 -32601（Method not found）—— 明确失败，不假装支持。
@@ -34,6 +36,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -45,6 +48,7 @@ const (
 
 	// ACP 的 session/update 里用到的 kinds（与 ACP 规范一致）。
 	updateAgentMessage = "agent_message_chunk"
+	updateUserMessage  = "user_message_chunk"
 	updateAgentThought = "agent_thought_chunk"
 	updateToolCall     = "tool_call"
 	updateToolCallDone = "tool_call_update"
@@ -65,6 +69,9 @@ type rpcRequest struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	// Result / Error 是客户端对 agent→client 请求（如 session/request_permission）的回执。
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *rpcError       `json:"error,omitempty"`
 }
 
 type rpcError struct {
@@ -96,6 +103,12 @@ const (
 
 // ── 连接 ────────────────────────────────────────────────────────────────────
 
+// clientReply 是客户端对 callClient 请求的回执（result 或 error 二选一）。
+type clientReply struct {
+	result json.RawMessage
+	err    error
+}
+
 type conn struct {
 	gateway string
 	token   string
@@ -104,7 +117,10 @@ type conn struct {
 	mu      sync.Mutex
 	out     *bufio.Writer
 	nextID  int
-	waiters map[int]chan json.RawMessage
+	waiters map[int]chan clientReply
+
+	modeMu sync.Mutex
+	modes  map[string]string
 
 	cancelMu   sync.Mutex
 	cancelling map[string]context.CancelFunc
@@ -116,7 +132,8 @@ func newConn(gateway, token string) *conn {
 		token:      token,
 		client:     &http.Client{Timeout: gatewayTimeout},
 		out:        bufio.NewWriter(os.Stdout),
-		waiters:    map[int]chan json.RawMessage{},
+		waiters:    map[int]chan clientReply{},
+		modes:      map[string]string{},
 		cancelling: map[string]context.CancelFunc{},
 	}
 }
@@ -153,11 +170,14 @@ func (c *conn) notifySessionUpdate(sessionID string, update map[string]any) {
 }
 
 // callClient 调用**客户端**的方法（如 session/request_permission），等待其结果。
+//
+// 客户端的回执可以是 result（成功）或 error（拒绝/不支持）；两者都通过 dispatch 的
+// 「无 method 且带 id」分支送回这里。context 取消时放弃等待并移除 waiter。
 func (c *conn) callClient(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan clientReply, 1)
 	c.waiters[id] = ch
 	c.mu.Unlock()
 
@@ -165,7 +185,7 @@ func (c *conn) callClient(ctx context.Context, method string, params any) (json.
 
 	select {
 	case res := <-ch:
-		return res, nil
+		return res.result, res.err
 	case <-ctx.Done():
 		c.mu.Lock()
 		delete(c.waiters, id)
@@ -223,6 +243,8 @@ func (c *conn) handleInitialize(id json.RawMessage, _ json.RawMessage) {
 	c.reply(id, map[string]any{
 		"protocolVersion": protocolVersion,
 		"agentCapabilities": map[string]any{
+			// 支持 session/load：从网关历史回放旧会话。
+			"loadSession": true,
 			// 我们支持流式回复与"取消当前轮"；不宣称支持客户端侧 fs 代理。
 			"promptCapabilities": map[string]any{
 				"image":           false,
@@ -287,7 +309,8 @@ func (c *conn) handleSessionNew(id json.RawMessage, params json.RawMessage) {
 		c.reply(id, nil, &rpcError{Code: codeInternalError, Message: "gateway did not return a session id"})
 		return
 	}
-	c.reply(id, map[string]any{"sessionId": sessionID}, nil)
+	c.setMode(sessionID, "default")
+	c.reply(id, map[string]any{"sessionId": sessionID, "modes": availableModes("default")}, nil)
 }
 
 func (c *conn) handleSessionPrompt(id json.RawMessage, params json.RawMessage) {
@@ -362,13 +385,219 @@ func (c *conn) handleSessionCancel(params json.RawMessage) {
 		map[string]any{"session_id": p.SessionID}, nil)
 }
 
+// ── 会话模式与会话加载（H19/H22）──────────────────────────────────────────────
+//
+// ACP 的 modes 是会话级状态（session/set_mode 切换）。三种模式：
+//
+//	default：引擎 normal 模式（读写由 tools_mode 授权决定）；
+//	code：   引擎 code 模式（编码 persona）；
+//	plan：   构造性只读子 Agent（H22）—— 下发 plan_phase=planning，引擎 guards
+//	         在 planning 阶段只放行只读工具与 todo_write，模型构造方案/计划而不改状态。
+
+func availableModes(current string) map[string]any {
+	return map[string]any{
+		"currentModeId": current,
+		"availableModes": []map[string]any{
+			{"id": "default", "name": "Default", "description": "Standard agent mode."},
+			{"id": "code", "name": "Code", "description": "Coding agent persona."},
+			{"id": "plan", "name": "Plan (read-only)", "description": "Constructive read-only: produce a plan; state-changing tools are blocked."},
+		},
+	}
+}
+
+func validSessionMode(mode string) bool {
+	switch mode {
+	case "default", "code", "plan":
+		return true
+	}
+	return false
+}
+
+func (c *conn) setMode(sessionID, mode string) {
+	c.modeMu.Lock()
+	c.modes[sessionID] = mode
+	c.modeMu.Unlock()
+}
+
+func (c *conn) modeFor(sessionID string) string {
+	c.modeMu.Lock()
+	defer c.modeMu.Unlock()
+	if mode := c.modes[sessionID]; mode != "" {
+		return mode
+	}
+	return "default"
+}
+
+// sessionLLMConfig 把 ACP 会话模式翻译成提交给网关的 llm_config。
+//
+// plan 模式的只读门是**服务端会话状态**（runtime.plan_phase），不是提交字段：网关会
+// 忽略请求体里的 plan_phase（internal/api/plan_mode.go），真正的切换在
+// handleSessionSetMode 里 PUT /v1/sessions/{id}/runtime。所以 plan 与 default 提交
+// 相同的 llm_config，plan_phase 由网关从会话状态注入。
+func sessionLLMConfig(mode string) map[string]any {
+	if mode == "code" {
+		return map[string]any{"mode": "code"}
+	}
+	return map[string]any{"mode": "normal"}
+}
+
+func (c *conn) handleSessionSetMode(id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		ModeID    string `json:"modeId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" || p.ModeID == "" {
+		c.reply(id, nil, &rpcError{Code: codeInvalidParams, Message: "sessionId and modeId are required"})
+		return
+	}
+	if !validSessionMode(p.ModeID) {
+		c.reply(id, nil, &rpcError{Code: codeInvalidParams, Message: "unknown session mode: " + p.ModeID})
+		return
+	}
+	// 切到 plan：写会话 runtime.plan_phase=planning（引擎 planning 阶段只放行只读工具与
+	// todo_write）；切回 default/code：null 清除阶段，回到普通对话。
+	var patch map[string]any
+	if p.ModeID == "plan" {
+		patch = map[string]any{"plan_phase": "planning"}
+	} else {
+		patch = map[string]any{"plan_phase": nil}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	path := "/v1/sessions/" + url.PathEscape(p.SessionID) + "/runtime"
+	if err := c.doJSON(ctx, http.MethodPut, path, patch, nil); err != nil {
+		c.reply(id, nil, &rpcError{Code: codeInternalError, Message: "failed to switch mode: " + err.Error()})
+		return
+	}
+	c.setMode(p.SessionID, p.ModeID)
+	c.reply(id, map[string]any{}, nil)
+}
+
+func (c *conn) handleSessionLoad(id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
+		c.reply(id, nil, &rpcError{Code: codeInvalidParams, Message: "sessionId is required"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// 网关 GET /v1/conversations/{id} 返回 {success, data:{messages:[...]}}。工具调用过程
+	// 不回放：历史里的 tool_calls 是 OpenAI 格式而不是逐条事件序列，编造配对不如少回放。
+	var resp struct {
+		Data struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		} `json:"data"`
+	}
+	path := "/v1/conversations/" + url.PathEscape(p.SessionID) + "?limit=200"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		c.reply(id, nil, &rpcError{Code: codeInvalidParams, Message: "failed to load session: " + err.Error()})
+		return
+	}
+	c.modeMu.Lock()
+	if _, ok := c.modes[p.SessionID]; !ok {
+		c.modes[p.SessionID] = "default"
+	}
+	c.modeMu.Unlock()
+	for _, m := range resp.Data.Messages {
+		if m.Content == "" {
+			continue
+		}
+		kind := updateAgentMessage
+		switch m.Role {
+		case "user":
+			kind = updateUserMessage
+		case "assistant":
+			kind = updateAgentMessage
+		default:
+			continue
+		}
+		c.notifySessionUpdate(p.SessionID, map[string]any{
+			"sessionUpdate": kind,
+			"content":       map[string]any{"type": "text", "text": m.Content},
+		})
+	}
+	c.reply(id, map[string]any{}, nil)
+}
+
+// ── 审批：引擎 approval 事件 → 编辑器的 session/request_permission ────────────
+
+type sseEvent struct {
+	Type      string `json:"type"`
+	Content   string `json:"content"`
+	ID        string `json:"tool_call_id"`
+	Name      string `json:"tool_name"`
+	Arguments string `json:"tool_arguments"`
+	Error     string `json:"error"`
+	Stop      string `json:"stop_reason"`
+}
+
+// permissionOptions 是发给客户端的两个选项。裁决失败（客户端报错、取消、未知选项）
+// 一律按拒绝处理 —— 不能替用户默认批准。
+var permissionOptions = []map[string]any{
+	{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+	{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+}
+
+func (c *conn) requestPermission(ctx context.Context, sessionID string, ev sseEvent) bool {
+	raw, err := c.callClient(ctx, "session/request_permission", map[string]any{
+		"sessionId": sessionID,
+		"toolCall": map[string]any{
+			"toolCallId": ev.ID,
+			"title":      ev.Name,
+			"kind":       "other",
+			"status":     "pending",
+			"rawInput":   ev.Arguments,
+		},
+		"options": permissionOptions,
+	})
+	if err != nil {
+		log.Printf("chiron-acp: request_permission failed for %s: %v (treated as reject)", ev.ID, err)
+		return false
+	}
+	return permissionApproved(raw)
+}
+
+func permissionApproved(raw json.RawMessage) bool {
+	var resp struct {
+		Outcome struct {
+			Outcome  string `json:"outcome"`
+			OptionID string `json:"optionId"`
+		} `json:"outcome"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return false
+	}
+	return resp.Outcome.Outcome == "selected" && resp.Outcome.OptionID == "allow_once"
+}
+
+func (c *conn) submitApproval(sessionID, toolCallID string, approved bool) error {
+	decision := "reject"
+	if approved {
+		decision = "approve"
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return c.doJSON(reqCtx, http.MethodPost, "/v1/agent/approval", map[string]any{
+		"session_id":   sessionID,
+		"tool_call_id": toolCallID,
+		"approved":     approved,
+		"decision":     decision,
+		"reason":       "ACP session/request_permission",
+	}, nil)
+}
+
 // ── 流式：把网关 SSE 事件翻译成 ACP session/update ─────────────────────────────
 
 func (c *conn) streamPrompt(ctx context.Context, sessionID, content string) (string, error) {
 	payload := map[string]any{
 		"content":    content,
 		"session_id": sessionID,
-		"llm_config": map[string]any{"mode": "normal"},
+		"llm_config": sessionLLMConfig(c.modeFor(sessionID)),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -445,15 +674,7 @@ func (c *conn) streamPrompt(ctx context.Context, sessionID, content string) (str
 		if payloadText == "" || payloadText == "[DONE]" {
 			continue
 		}
-		var ev struct {
-			Type      string `json:"type"`
-			Content   string `json:"content"`
-			ID        string `json:"tool_call_id"`
-			Name      string `json:"tool_name"`
-			Arguments string `json:"tool_arguments"`
-			Error     string `json:"error"`
-			Stop      string `json:"stop_reason"`
-		}
+		var ev sseEvent
 		if err := json.Unmarshal([]byte(payloadText), &ev); err != nil {
 			continue // 无法解析的帧：跳过而不是中断整轮
 		}
@@ -484,6 +705,15 @@ func (c *conn) streamPrompt(ctx context.Context, sessionID, content string) (str
 				"status":        "in_progress",
 				"rawInput":      ev.Arguments,
 			})
+		case "approval":
+			// 引擎在工具需要用户批准时发 approval 事件。把裁决权交给编辑器：
+			// session/request_permission 等待客户端选择，再把结果 POST /v1/agent/approval。
+			if ev.ID != "" {
+				approved := c.requestPermission(ctx, sessionID, ev)
+				if err := c.submitApproval(sessionID, ev.ID, approved); err != nil {
+					log.Printf("chiron-acp: submit approval for %s failed: %v", ev.ID, err)
+				}
+			}
 		case "tool_result":
 			sawAnyEvent = true
 			status := "completed"
@@ -650,9 +880,12 @@ func (c *conn) dispatch(ctx context.Context, raw []byte) {
 		}(req.ID, req.Params)
 	case "session/cancel":
 		c.handleSessionCancel(req.Params)
+	case "session/load":
+		c.handleSessionLoad(req.ID, req.Params)
+	case "session/set_mode":
+		c.handleSessionSetMode(req.ID, req.Params)
 	default:
-		// 客户端对我们发起的请求的回执（有 id、无 method 之外的形式）：
-		// 由 callClient 的等待者消费。
+		// 客户端对我们发起的请求的回执（有 id、无 method）：由 callClient 的等待者消费。
 		if len(req.ID) > 0 && req.Method == "" {
 			var n int
 			if err := json.Unmarshal(req.ID, &n); err == nil {
@@ -661,7 +894,11 @@ func (c *conn) dispatch(ctx context.Context, raw []byte) {
 				delete(c.waiters, n)
 				c.mu.Unlock()
 				if ch != nil {
-					ch <- req.Params
+					reply := clientReply{result: req.Result}
+					if req.Error != nil {
+						reply.err = fmt.Errorf("client error %d: %s", req.Error.Code, req.Error.Message)
+					}
+					ch <- reply
 				}
 				return
 			}

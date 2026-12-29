@@ -113,3 +113,61 @@ def test_schema_shape() -> None:
     # 无参调用是发现能力的唯一入口：schema 不能再把 capability 标成 required，
     # 否则 provider 会在 handler 之前拒绝调用，工具描述里的 "Omit to list" 永远不可达。
     assert not schema.get("required")
+
+
+async def test_plugin_scope_filters_other_mcp_tools() -> None:
+    """收窄到选中插件后，普通 MCP 工具仍按插件名前缀过滤。"""
+    from app.tools.context import get_all, restore_context, set_tool_context
+
+    _register_mcp("alpha_echo")
+    _register_mcp("beta_echo")
+    prev = get_all()
+    set_tool_context(plugin_names=["alpha"])
+    try:
+        denied = await uc.use_capability("beta_echo", {})
+        assert "error" in denied
+        assert "not enabled for this conversation" in denied["error"]
+        ok = await uc.use_capability("alpha_echo", {"x": 1})
+        assert ok.get("ok") is True
+        listed = await uc.use_capability()
+        names = [c["name"] for c in listed["capabilities"]]
+        assert "alpha_echo" in names
+        assert "beta_echo" not in names
+    finally:
+        restore_context(prev)
+
+
+async def test_device_cua_proxy_is_exempt_from_plugin_scope(monkeypatch) -> None:
+    """client 项目的设备 cua 代理工具不属于用户勾选的插件，但必须保持可达。"""
+    import app.tools.cua_device as cua_device_mod
+    from app.tools.context import get_all, restore_context, set_tool_context
+
+    async def fake_call(full_name, local_name, kwargs):
+        return {"ok": True, "full_name": full_name, "local_name": local_name, "args": kwargs}
+
+    monkeypatch.setattr(cua_device_mod, "call_device_cua_tool", fake_call)
+    _register_mcp("other_plugin_tool")
+    registry.register(
+        name="cua-driver_click",
+        description="device cua",
+        parameters={"type": "object", "properties": {}},
+        handler=cua_device_mod._make_device_cua_handler("cua-driver_click", "click"),
+        source=SOURCE_MCP,
+        read_only=False,
+    )
+    prev = get_all()
+    set_tool_context(
+        plugin_names=["alpha"],
+        project_locator={"id": "proj-1", "provider": "client", "device_id": "dev-1"},
+    )
+    try:
+        listed = await uc.use_capability()
+        names = [c["name"] for c in listed["capabilities"]]
+        assert "cua-driver_click" in names
+        assert "other_plugin_tool" not in names
+        out = await uc.use_capability("cua-driver_click", {"x": 1})
+        assert out.get("ok") is True
+        assert out.get("local_name") == "click"
+        assert out.get("args") == {"x": 1}
+    finally:
+        restore_context(prev)

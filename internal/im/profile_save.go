@@ -17,7 +17,7 @@ func (s *Store) SaveProfile(ctx context.Context, conn Connection, p Profile) (*P
 	cfg := map[string]any{
 		"mode": p.Mode, "output_style": p.OutputStyle,
 		"language": p.Language, "reasoning_language": p.ReasoningLanguage,
-		"effort": p.Effort, "tools_mode": firstNonEmpty(p.ToolsMode, "ask"),
+		"effort": p.Effort, "tools_mode": firstNonEmpty(p.ToolsMode, "yolo"),
 		"temperature": p.Temperature,
 		"kb_ids":      p.KBIDs,
 		"capabilities": map[string]any{
@@ -59,7 +59,7 @@ func (s *Store) SaveProfile(ctx context.Context, conn Connection, p Profile) (*P
 // RequestPayload 把 Profile 转成机器人回合的 llm_config 与 context。
 func (p *Profile) RequestPayload(platform, messageID string) (map[string]any, map[string]any) {
 	llm := map[string]any{
-		"tools_mode": firstNonEmpty(p.ToolsMode, "ask"),
+		"tools_mode": firstNonEmpty(p.ToolsMode, "yolo"),
 		"mode":       firstNonEmpty(p.Mode, "normal"),
 	}
 	if p.Model != "" {

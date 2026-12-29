@@ -21,7 +21,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from app.tools.context import get_session_id, get_tenant_id, get_user_id
+from app.tools.context import (
+    get_session_id,
+    get_tenant_id_int,
+    get_user_id,
+)
 from app.tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -66,7 +70,9 @@ async def list_subagent_runs(status: str = "", limit: int = 0) -> dict[str, Any]
     if pool is None:
         return {"error": "database unavailable"}
 
-    tenant_id = get_tenant_id()
+    # tenant_id 列是 smallint：用整数 getter。此前用 get_tenant_id()（str）让 asyncpg
+    # 直接报参数类型错，被下面的宽泛 except 吞成"run store unavailable"。
+    tenant_id = get_tenant_id_int()
     user_id = get_user_id()
     root_session_id = get_session_id()
     if not root_session_id:
@@ -82,7 +88,9 @@ async def list_subagent_runs(status: str = "", limit: int = 0) -> dict[str, Any]
         rows = await pool.fetch(LIST_SQL, tenant_id, user_id, root_session_id, wanted, cap)
     except Exception as exc:  # noqa: BLE001 - 表缺失等
         logger.warning("list_subagent_runs 查询失败: %s", str(exc)[:200])
-        return {"error": "subagent run store unavailable (check migration 5e244b718fd1)"}
+        return {
+            "error": f"subagent run store unavailable (check migrations): {str(exc)[:160]}"
+        }
 
     runs: list[dict[str, Any]] = []
     for row in rows:

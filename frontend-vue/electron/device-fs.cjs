@@ -32,9 +32,10 @@ const fsp = fs.promises
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { spawn } = require('node:child_process')
+const { spawn, execFile } = require('node:child_process')
 const { killProcessTree, killOptions } = require('./proc-tree.cjs')
 const { handleBrowserOp } = require('./device-browser.cjs')
+const {createCuaDriverProxy, handleCuaMessage} = require('./device-cua-driver.cjs')
 
 const { isWithin, isUncPath, stripWindowsVerbatim } = require('./approved-roots.cjs')
 const {
@@ -67,6 +68,8 @@ const NOISE_DIRS = new Set([
  */
 const DEVICE_OPS = new Set([
   'canonicalize', 'stat', 'list', 'read', 'mkdir', 'remove', 'rename', 'git', 'hash', 'walk', 'write',
+  // CP-3：ACL / NTFS 备用数据流 / 硬链接（显式 op，不随 stat/list 下发）。
+  'acl_get', 'ads_list', 'ads_read', 'ads_write', 'ads_delete', 'hardlink',
 ])
 
 const GIT_NULL = process.platform === 'win32' ? 'NUL' : os.devNull
@@ -376,7 +379,10 @@ async function handleBrowserMessage(msg, deps = {}) {
   } catch (err) {
     throw new Error(`invalid browser payload: ${String((err && err.message) || err)}`)
   }
-  return handleBrowserOp(request, deps)
+    const out = await handleBrowserOp(request, deps)
+    // 回包必须走 data_b64：Go 的 deviceOpResponse 只读 DataB64，服务端 decodeBrowserResult
+    // 再从 base64 里解出 {result, events}。把 result/events 内联在顶层会被读成空。
+    return {data_b64: Buffer.from(JSON.stringify(out || {}), 'utf8').toString('base64')}
 }
 
 /**
@@ -387,13 +393,35 @@ async function handleBrowserMessage(msg, deps = {}) {
  * 否则它连单测都 require 不了。
  */
 let activeBrowserView = null
+// 懒解析器：主进程注册 `() => browserViewForDevice()`，每次取视图时按当前活动标签
+// 动态解析（远程模式下没有 `browserEngineEnv` 预热，不能只在 attach 时记一次快照）。
+let activeBrowserViewProvider = null
+// 多标签管理器（main.cjs 注入）：tab_list/create/switch/close 由主进程维护的
+// WebContentsView 集合执行，设备通道只负责转发。
+let browserTabHandlers = null
 
 function setActiveBrowserView(view) {
   activeBrowserView = view
 }
 
+function setActiveBrowserViewProvider(provider) {
+    activeBrowserViewProvider = typeof provider === 'function' ? provider : null
+    if (activeBrowserViewProvider) activeBrowserView = null
+}
+
 function getActiveBrowserView() {
+    if (activeBrowserViewProvider) {
+        try {
+            return activeBrowserViewProvider()
+        } catch {
+            return null
+        }
+    }
   return activeBrowserView
+}
+
+function setBrowserTabHandlers(handlers) {
+    browserTabHandlers = handlers || null
 }
 
 async function handleDeviceOp(msg, deps = {}) {
@@ -575,7 +603,134 @@ async function handleDeviceOp(msg, deps = {}) {
     return { hash: await sha256File(abs) }
   }
 
+  // ── CP-3：ACL / ADS / 硬链接 ──
+  // 读安全描述符要起外部进程、代价高，不能塞进 stat/list 的热路径；只由显式 op 触发。
+
+  if (op === 'acl_get') {
+    if (process.platform === 'win32') {
+      const out = await runPowerShell(`(Get-Acl -LiteralPath ${psQuote(abs)}).Sddl`)
+      const sddl = out.trim()
+      if (!sddl) throw new Error('acl_get returned empty sddl')
+      return { acl: { platform: 'windows', sddl } }
+    }
+    const st = await fsp.stat(abs)
+    return {
+      acl: {
+        platform: 'posix',
+        owner: String(st.uid),
+        group: String(st.gid),
+        mode: (st.mode & 0o7777).toString(8),
+      },
+    }
+  }
+
+  if (op === 'ads_list') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    await fsp.stat(abs) // 基文件必须存在（ADS 依附于 NTFS 文件）
+    const script =
+      `Get-Item -LiteralPath ${psQuote(abs)} -Stream * | ` +
+      'ForEach-Object { $_.Stream + [char]9 + $_.Length }'
+    const out = await runPowerShell(script)
+    const streams = []
+    for (const line of out.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const tab = line.indexOf('\t')
+      const rawName = tab >= 0 ? line.slice(0, tab) : line
+      const size = tab >= 0 ? Number(line.slice(tab + 1)) : 0
+      // 默认流（:$DATA / $DATA）不是 ADS；命名流名去掉前导冒号。
+      const name = String(rawName || '').replace(/^:+/, '')
+      if (!name || name === '$DATA') continue
+      streams.push({ name, size: Number.isFinite(size) ? size : 0 })
+    }
+    return { streams }
+  }
+
+  if (op === 'ads_read') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    const stream = validateStreamName(msg.stream)
+    const max = Math.max(1, Math.min(Number(msg.max_bytes) || 65536, MAX_READ_BYTES))
+    const offset = Math.max(0, Number(msg.offset) || 0)
+    const fh = await fsp.open(`${abs}:${stream}`, 'r')
+    try {
+      const buf = Buffer.alloc(max + 1)
+      const { bytesRead } = await fh.read(buf, 0, max + 1, offset)
+      const truncated = bytesRead > max
+      const data = buf.subarray(0, Math.min(bytesRead, max))
+      return { data_b64: data.toString('base64'), truncated }
+    } finally {
+      await fh.close()
+    }
+  }
+
+  if (op === 'ads_write') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    const stream = validateStreamName(msg.stream)
+    await fsp.stat(abs) // 基文件必须存在：ADS 不能凭空造出文件
+    const data = Buffer.from(String(msg.data_b64 || ''), 'base64')
+    await fsp.writeFile(`${abs}:${stream}`, data)
+    return {}
+  }
+
+  if (op === 'ads_delete') {
+    if (process.platform !== 'win32') throw new Error('ads unsupported on this platform')
+    const stream = validateStreamName(msg.stream)
+    await runPowerShell(
+      `Remove-Item -LiteralPath ${psQuote(abs)} -Stream ${psQuote(stream)} -ErrorAction Stop`,
+    )
+    return {}
+  }
+
+  if (op === 'hardlink') {
+    const to = ensureInside(root, String(msg.to || ''))
+    if (!to) throw new Error('path outside project root')
+    if (to === abs) throw new Error('hardlink target equals source')
+    await fsp.mkdir(path.dirname(to), { recursive: true })
+    // 交给 OS 建硬链接：跨卷(FAT/网络盘)会直接报错，不在应用层伪造。
+    await fsp.link(abs, to)
+    return {}
+  }
+
   throw new Error(`unsupported op: ${op}`)
+}
+
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
+function execFileText(file, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = String(stderr || '').trim() || err.message || String(err)
+          reject(new Error(detail))
+          return
+        }
+        resolve(String(stdout || ''))
+      },
+    )
+  })
+}
+
+async function runPowerShell(script, timeoutMs = 10000) {
+  const wrapped = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' + script
+  return await execFileText(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', wrapped],
+    timeoutMs,
+  )
+}
+
+function validateStreamName(raw) {
+  const name = String(raw || '').trim()
+  if (!name) throw new Error('stream name is required')
+  if (/[:\\/\0]/.test(name) || name === '.' || name === '..') {
+    throw new Error('invalid stream name')
+  }
+  return name
 }
 
 async function sha256FileOrEmpty(abs) {
@@ -820,9 +975,12 @@ async function requestDeviceTicket({
   } catch {
     payload = null
   }
-  const ticket = String((payload && payload.ticket) || '').trim()
+    // 网关统一用 `{success, data}` 包裹业务载荷（OK()）；同时兼容裸对象响应。
+    const ticketBody =
+        payload && payload.data && typeof payload.data === 'object' ? payload.data : payload
+    const ticket = String((ticketBody && ticketBody.ticket) || '').trim()
   if (!ticket) return { ok: false, message: 'ticket endpoint returned no ticket' }
-  return { ok: true, ticket, expiresIn: Number((payload && payload.expires_in) || 0) || 0 }
+    return {ok: true, ticket, expiresIn: Number((ticketBody && ticketBody.expires_in) || 0) || 0}
 }
 
 /**
@@ -843,7 +1001,8 @@ async function requestDeviceTicket({
  *
  * @param {object} options
  * @param {import('electron').App} options.app
- * @param {() => Promise<string>} options.readToken  读取登录 token（safeStorage）
+ * @param {(apiUrl?: string) => Promise<string>} options.readToken
+ *   读取登录 token（safeStorage）；传入当前 API 地址，供 H79 origin 校验
  * @param {(level:string,msg:string)=>void} [options.log]
  * @param {number} [options.reconnectMs]  初始重连间隔（测试可调小）
  * @param {number} [options.maxReconnectMs] 重连间隔上限
@@ -863,6 +1022,8 @@ function createDeviceFSBridge({
   exchangeTicket = null,
   identity = null,
   fetchFn = null,
+                                  resourcesDir = '',
+                                  cuaDriver = null,
 }) {
   let ws = null
   let stopped = true
@@ -876,6 +1037,14 @@ function createDeviceFSBridge({
   let backoff = 0
   let revoked = false
   let cachedIdentity = identity
+    let cuaProxy = cuaDriver
+
+    function ensureCuaProxy() {
+        if (!cuaProxy) {
+            cuaProxy = createCuaDriverProxy({resourcesDir, log})
+        }
+        return cuaProxy
+    }
 
   function stateFile() {
     return path.join(app.getPath('userData'), 'device-id')
@@ -949,7 +1118,7 @@ function createDeviceFSBridge({
     try {
       let token = ''
       try {
-        token = String((await readToken()) || '').trim()
+          token = String((await readToken(currentApiUrl)) || '').trim()
       } catch {
         token = ''
       }
@@ -1039,9 +1208,16 @@ function createDeviceFSBridge({
             // 但它受另一套约束：只能操作本进程的内嵌视图、只能访问 http/https。
             // 两者分开是有意的：把浏览器塞进文件操作的分发里，会让
             // “项目根”变成一个与它无关的前置条件。
-            const isBrowser = String((msg && msg.op) || '') === 'browser'
+              const opName = String((msg && msg.op) || '')
+              const isBrowser = opName === 'browser'
+              const isCua = opName === 'cua'
             const result = isBrowser
-              ? await handleBrowserMessage(msg, { getView: () => getActiveBrowserView() })
+                ? await handleBrowserMessage(msg, {
+                    getView: () => getActiveBrowserView(),
+                    tabs: browserTabHandlers || undefined,
+                })
+                : isCua
+                    ? await handleCuaMessage(msg, {proxy: ensureCuaProxy()})
               : await handleDeviceOp(msg, { isRootGranted, requestRootApproval })
             payload = JSON.stringify({ id: replyId, ok: true, ...result })
           } catch (err) {
@@ -1115,6 +1291,13 @@ function createDeviceFSBridge({
       timer = null
     }
     close()
+      if (cuaProxy && typeof cuaProxy.stop === 'function') {
+          try {
+              cuaProxy.stop()
+          } catch (err) {
+              log('warn', `cua-driver proxy stop failed: ${(err && err.message) || err}`)
+          }
+      }
     currentApiUrl = ''
   }
 
@@ -1146,6 +1329,10 @@ function createDeviceFSBridge({
 
 module.exports = {
   setActiveBrowserView,
+    setActiveBrowserViewProvider,
+    getActiveBrowserView,
+    setBrowserTabHandlers,
+    handleBrowserMessage,
   createDeviceFSBridge,
   handleDeviceOp,
   runDeviceGit,

@@ -124,6 +124,7 @@ _RUN_EVENT_TYPES = {
     "thinking",
     "tool_call",
     "tool_result",
+    "host_effect",
     "approval",
     "todo_updated",
     "usage",

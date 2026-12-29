@@ -56,6 +56,7 @@ var settingsBroadcastAllowlist = map[string][]string{
 	"rate_limit": {"global", "tenant", "user"},
 	"cors":       {"origins"},
 	"service":    {"service_mode"},
+	"collab":     {"enabled"},
 }
 
 func settingsChangedChannel() string {
@@ -197,6 +198,15 @@ func StartSettingsSubscriber(ctx context.Context, rdb db.RedisClient, limiter *D
 						"enabled", mode, "version", ev.Version)
 				}
 				// bind_host / public_base_url 只能重启生效，这里不做热切换。
+			case "collab":
+				// 协作开关不在进程内缓存，API 每次以 DB 为准；广播只用于审计对齐与
+				// 消除“保存后需重启”的误告警。缺省/读取失败由 CollabEnabledFromConfig 判 false。
+				enabled := settings.CollabEnabledFromConfig(effective)
+				if len(effective) == 0 {
+					enabled = settings.CollabEnabledFromConfig(reloadFromDB("collab"))
+				}
+				slog.Info("collaboration switch invalidated via settings broadcast",
+					"enabled", enabled, "version", ev.Version)
 			case "storage":
 				// 从 DB 重载并热切换文件后端（与保存方同一事实源，副本间不会漂移）。
 				// 广播里**不含** storage 的任何凭据字段 —— 这正是 H35 要的最小暴露。

@@ -30,7 +30,7 @@ const apiMocks = vi.hoisted(() => ({
   // 显式 `Promise<unknown>`：否则 `vi.fn(() => Promise.resolve([]))` 推断成 `never[]`，
   // 后面 `mockResolvedValue([...])` 会被 tsc 拒掉（第 134 轮踩过）。
   listAgents: vi.fn((): Promise<unknown> => Promise.resolve([])),
-  get: vi.fn((): Promise<unknown> => Promise.resolve({ data: { data: [] } })),
+  get: vi.fn((_url?: string): Promise<unknown> => Promise.resolve({ data: { data: [] } })),
   post: vi.fn((): Promise<unknown> => Promise.resolve({ data: {} })),
   put: vi.fn((): Promise<unknown> => Promise.resolve({ data: {} })),
   delete: vi.fn((): Promise<unknown> => Promise.resolve({ data: {} })),
@@ -53,7 +53,10 @@ import PluginsView from '../PluginsView.vue'
 
 const router = createRouter({
   history: createMemoryHistory(),
-  routes: [{ path: '/', component: { template: '<div />' } }],
+  routes: [
+    { path: '/', component: { template: '<div />' } },
+    { path: '/market', component: { template: '<div />' } },
+  ],
 })
 
 function mountView() {
@@ -100,6 +103,60 @@ describe('PluginsView（此前零测试）', () => {
     expect(wrapper.text()).toContain('fs')
     const titled = wrapper.findAll('[title]').map(e => e.attributes('title') || '')
     expect(titled.some(t => t.includes('归档助手'))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('★ ZCode blocked 包展示许可证状态、原因与加载错误，且不提供预览入口', async () => {
+    const blockedPkg = {
+      name: 'pdf', version: '0.2.11', license: 'Proprietary', license_status: 'blocked',
+      tier: 'core', skills: null, commands: null, mcp: false, ui: false, sha256: null,
+      loadable: false, blocked_reason: 'SKILL.md 与 LICENSE 许可证冲突', load_error: 'blocked by license',
+    }
+    apiMocks.get.mockImplementation((url?: string) => {
+      if (url === '/v1/zcode-plugins') {
+        return Promise.resolve({ data: { data: { packages: [blockedPkg] } } })
+      }
+      return Promise.resolve({ data: { data: [PLUGIN] } })
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // listZcodePlugins 读的是 packages（不是列表接口的 data 数组）
+    expect(apiMocks.get).toHaveBeenCalledWith('/v1/zcode-plugins')
+    const zcodeTab = wrapper.findAll('.ant-tabs-tab').find(t => t.text().includes('ZCode'))
+    expect(zcodeTab).toBeTruthy()
+    await zcodeTab!.trigger('click')
+    await flushPromises()
+
+    const reason = wrapper.find('[data-testid="zcode-blocked-reason"]')
+    expect(reason.exists()).toBe(true)
+    expect(reason.text()).toContain('SKILL.md 与 LICENSE 许可证冲突')
+    expect(wrapper.find('[data-testid="zcode-load-error"]').text()).toContain('blocked by license')
+    const tag = wrapper.find('[data-testid="zcode-license-tag"]')
+    expect(tag.text()).toContain('blocked')
+    expect(tag.classes().some(c => c.includes('red'))).toBe(true)
+    // 不可加载包没有预览按钮
+    const card = reason.element.closest('.plugin-card')
+    expect(card?.querySelector('button')).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('★ 插件列表为空时的「浏览市场」跳到市场并预选 plugin 分类', async () => {
+    await router.push('/')
+    apiMocks.get.mockResolvedValue({ data: { data: [] } })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const browse = wrapper.find('[data-testid="plugins-browse-market"]')
+    expect(browse.exists()).toBe(true)
+    await browse.trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/market')
+    expect(router.currentRoute.value.query).toEqual({ kind: 'plugin' })
     wrapper.unmount()
   })
 })

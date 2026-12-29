@@ -91,8 +91,9 @@ func normalizeProfile(p *im.Profile, fallbackName string) {
 	if p.ReasoningLanguage == "" {
 		p.ReasoningLanguage = "auto"
 	}
+	// 缺省与产品默认（DefaultToolsMode = yolo）一致；合法值校验仍在 validateProfile。
 	if p.ToolsMode == "" {
-		p.ToolsMode = "ask"
+		p.ToolsMode = ModeYOLO
 	}
 	if p.MaxTurns <= 0 {
 		p.MaxTurns = 40

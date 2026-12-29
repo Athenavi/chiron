@@ -150,6 +150,11 @@ class AgentEvent:
     #: 不按产生顺序抵达，没有版本号时表现是面板"倒退一格"然后永远差一格 ——
     #: 而且不报错，只在用户眼里像"卡住了"。
     revision: int = 0
+    #: 宿主 broker 真实完成工作区操作后的效应事件字段（仅 type="host_effect"）。
+    #: 扩展返回的 JSON 文本不携带也不能伪造这些字段，供网关侧做证据归因。
+    effect_kind: str = ""
+    effect_ok: bool = False
+    effect_target: str = ""
 
 
 @dataclass

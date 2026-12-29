@@ -80,14 +80,61 @@ def _selected_plugins() -> list[str]:
         return []
 
 
+def _xerj_scope_key(name: str, tool: Any) -> str:
+    """返回 xerj 查询工具应自动注入的项目作用域参数名（``prefix`` / ``index``）。
+
+    以注册表里的真实参数 schema 为准，而不是硬编码工具名清单：上游新增一个
+    接受 ``prefix`` 的查询工具（如 ``xerj_references``）时自动生效，不会因为
+    清单过期而搜不到自动索引。
+    - ``xerj_map`` 只接受 ``index``（支持通配符），由调用方注入 ``<prefix>-*``；
+    - ``xerj_autoindex_remove`` 虽接受 prefix 但语义是**删除**，绝不能自动注入；
+    - ``xerj_semantic_search`` / ``xerj_vector_search`` / ``xerj_hybrid_search``
+      的 ``index`` 必填且需要具体数据集，不做猜测。
+    """
+    if not name.startswith("xerj_") or name == "xerj_autoindex_remove":
+        return ""
+    parameters = getattr(tool, "parameters", None)
+    props = parameters.get("properties") if isinstance(parameters, dict) else None
+    if not isinstance(props, dict):
+        return ""
+    if "prefix" in props:
+        return "prefix"
+    if name == "xerj_map" and "index" in props:
+        return "index"
+    return ""
+
+
+def _is_device_cua_tool(name: str) -> bool:
+    """cua-driver 是设备桥 / 桌面控制自动注册的通道，不随“选中插件”收窄。
+
+    设备代理工具的名称固定为 ``cua-driver_*``（SOURCE_MCP，隐藏来源），但它不是
+    用户勾选的某个插件，而是当前 client 项目在用户桌面执行桌面控制所必需的通道。
+    若在这里按插件前缀过滤，用户只勾了别的插件时桌面控制会彻底不可达。
+    """
+    if not name.startswith("cua-driver_"):
+        return False
+    tool = registry.get(name)
+    if tool is not None and getattr(tool.handler, "_device_cua_proxy", False):
+        return True
+    try:
+        from app.tools.context import get_project_locator
+
+        return str(get_project_locator().get("provider") or "").strip() == "client"
+    except Exception:  # noqa: BLE001 — 上下文不可用时按未命中处理
+        return False
+
+
 def _allowed(name: str, selected: list[str]) -> bool:
     """能力是否在当前对话的插件选择范围内。
 
     `selected` 为空 ⇒ 不限制（用户没挑 = 全都要）。非空时按 `{server}_{tool}`
     的命名前缀归属判定 —— 与 `_restrict_tools_to_plugins` 同一口径，避免两处
-    对"这个工具属于哪个插件"给出不同答案。
+    对"这个工具属于哪个插件"给出不同答案。设备桥注册的 cua-driver 工具是例外：
+    它不属于任何用户勾选的插件，却是 client 项目桌面控制的唯一通道。
     """
     if not selected:
+        return True
+    if _is_device_cua_tool(name):
         return True
     return any(name.startswith(f"{plugin}_") for plugin in selected)
 
@@ -106,6 +153,9 @@ async def use_capability(
             "count": len(caps),
             "note": (
                 "Pass {'capability': '<name>', 'arguments': {...}} to invoke one. "
+                "Each entry's `parameters` field is the compact JSON Schema for that "
+                "capability — match its property names and nested shapes exactly "
+                "(e.g. arrays of objects must be objects, not strings). "
                 "These are external integrations; built-in tools are called directly. "
                 "If a built-in tool is not in the current tool list, activate it with "
                 "tool_search first, then call it directly on the next turn."
@@ -142,7 +192,32 @@ async def use_capability(
                 c["name"] for c in registry.list_capabilities() if _allowed(c["name"], selected)
             ],
         }
-    return await registry.execute(name, dict(arguments or {}))
+    args = dict(arguments or {})
+    # xerj 本地索引按项目派生 prefix（chiron-<hash>，见 xerj_autoindex）；
+    # 查询工具不传 prefix/index 时默认搜 ax-*，在这里补上当前项目的 prefix，
+    # 否则自动索引建好的数据永远搜不到。
+    #
+    # 注入哪些工具由 `_xerj_scope_key` 按真实 schema 判定：
+    # - 接受 ``prefix`` 的 xerj 查询工具（含 ``xerj_references``）注入当前项目 prefix；
+    # - ``xerj_map`` 只接受 ``index``（支持通配符），注入 ``<prefix>-*``；
+    # - 删除/运维类工具与需要具体数据集的 index 工具不做注入（见 `_xerj_scope_key`）。
+    scope_key = _xerj_scope_key(name, tool)
+    if scope_key and not args.get("prefix") and not args.get("index"):
+        try:
+            from app.config import settings
+
+            if getattr(settings, "xerj_autoindex_enabled", True):
+                from app.tools.sandbox import effective_search_root
+                from app.tools.xerj_autoindex import prefix_for_root
+
+                # 与自动索引同一个根：影子模式下是影子工作区，不是真实项目。
+                root = effective_search_root()
+                prefix = prefix_for_root(str(root)) if root is not None else ""
+                if prefix:
+                    args[scope_key] = f"{prefix}-*" if scope_key == "index" else prefix
+        except Exception:  # noqa: BLE001 — 加默认前缀失败不能让查询本身不可用
+            logger.debug("xerj prefix injection skipped", exc_info=True)
+    return await registry.execute(name, args)
 
 
 registry.register(

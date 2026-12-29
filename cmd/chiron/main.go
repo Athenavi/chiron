@@ -70,6 +70,16 @@ func main() {
 	// 诊断页里"migrations 找不到"的根因往往就是这行没打出来、没人知道它去了哪。
 	logResourceLayout()
 
+	// 桌面本地壳在数据栈启动失败时会以强制降级模式拉起网关：跳过 PG/Redis 连接，
+	// 直接提供健康/诊断/组件管理与前端托管，让「启动中心」页面能打开并展示原因。
+	if forced, reason := forcedDegradedStart(); forced {
+		slog.Warn("gateway forced into degraded mode", "reason", reason)
+		if !serveDegradedAndWait(cfg, api.DegradedInfo{Postgres: reason}) {
+			os.Exit(1)
+		}
+		return
+	}
+
 	// lifecycleCtx 受 OS signal 控制，用于所有后台协程优雅关闭。
 	lifecycleCtx, lifecycleStop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer lifecycleStop()
@@ -110,7 +120,17 @@ func main() {
 	if !pgConnected {
 		// No read replicas or router failed — fall back to single pool
 		if err := db.ConnectPostgres(ctx, cfg.PostgresDSN, cfg.PostgresMaxConn, cfg.PostgresMinConn); err != nil {
-			// 依赖门禁：PostgreSQL 是必需依赖，不可达时拒绝启动（连接串由 scripts/init.py 生成）
+			// 依赖门禁：默认 PostgreSQL 不可达仍拒绝启动（团队/生产 fail-closed）。
+			// DEGRADED_MODE=true（桌面本地栈注入）时改为最小降级服务：保持端口监听并开放
+			// 健康/诊断/组件管理（仅 loopback），其它路径 503 + 原因 —— 核心依赖故障不该
+			// 把界面挡在看不到原因的白屏/连接被拒外。
+			if cfg.DegradedMode {
+				slog.Warn("PostgreSQL unavailable — degraded mode (diagnostics and component control only)", "error", err)
+				if !serveDegradedAndWait(cfg, api.DegradedInfo{Postgres: degradedPostgresReason(err)}) {
+					os.Exit(1)
+				}
+				return
+			}
 			fatalExit("FATAL: PostgreSQL is required but unavailable — refusing to start (check POSTGRES_DSN)", "error", err)
 		}
 		pgConnected = true
@@ -291,8 +311,10 @@ func main() {
 
 	// ── Background Maintenance ──
 	api.StartBlacklistCleaner(lifecycleCtx)
-	// A7/C1 + P0-4: 保留策略清理（turns / usage_events / 分享 / 检查点 CAS；
-	// 每小时一轮，RETENTION_INTERVAL_HOURS 可调）。检查点回收委托引擎 GC。
+	// A7/C1 + P0-4 + OPS-2: 保留策略清理（turns / usage_events / 分享 / 后台作业 /
+	// 媒体行+对象 / 审计表 / 检查点 CAS / 知识库文档+blob / 日志；每小时一轮，
+	// RETENTION_INTERVAL_HOURS 可调）。检查点与知识库/日志回收委托引擎。
+	api.SetRetentionMediaStore(atomicStore)
 	api.StartRetentionCleaner(lifecycleCtx, pythonClient)
 	// P2: 运行时监控分钟级落库（metrics_rollup_minute；PG advisory lock 保证单写者）。
 	api.StartMonitorRollup(lifecycleCtx)

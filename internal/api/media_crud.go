@@ -507,6 +507,19 @@ func (h *MediaHandler) Update(w http.ResponseWriter, r *http.Request) {
 	OK(w, map[string]string{"id": id, "name": newName, "parent_id": newParent})
 }
 
+// mediaAssetObjectKey 由行字段解析对象存储键：file_path 优先，历史没有 file_path
+// 的行回落旧布局 media/u_<userID>/<id[:8]>_<name>（与 assetObjectKey(s) 同口径）。
+func mediaAssetObjectKey(id, name, filePath, userID string) string {
+	if filePath != "" {
+		return filePath
+	}
+	dir := "anonymous"
+	if userID != "" {
+		dir = "u_" + userID
+	}
+	return fmt.Sprintf("media/%s/%s_%s", dir, legacyShortAssetID(id), name)
+}
+
 // assetObjectKey resolves the storage object key for an asset, preferring
 // the persisted file_path column; falls back to legacy name-based key.
 func (h *MediaHandler) assetObjectKey(r *http.Request, id string) (string, error) {
@@ -517,14 +530,7 @@ func (h *MediaHandler) assetObjectKey(r *http.Request, id string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if filePath != "" {
-		return filePath, nil
-	}
-	dir := "anonymous"
-	if userID != "" {
-		dir = "u_" + userID
-	}
-	return fmt.Sprintf("media/%s/%s_%s", dir, legacyShortAssetID(id), fileName), nil
+	return mediaAssetObjectKey(id, fileName, filePath, userID), nil
 }
 
 // assetObjectKeys 批量解析资产对象存储 key（单次查询，修复逐资产 N+1）。
@@ -548,15 +554,7 @@ func (h *MediaHandler) assetObjectKeys(ctx context.Context, ids []string, tenant
 		if err := rows.Scan(&id, &fileName, &filePath, &userID); err != nil {
 			continue
 		}
-		if filePath != "" {
-			keys[id] = filePath
-			continue
-		}
-		dir := "anonymous"
-		if userID != "" {
-			dir = "u_" + userID
-		}
-		keys[id] = fmt.Sprintf("media/%s/%s_%s", dir, legacyShortAssetID(id), fileName)
+		keys[id] = mediaAssetObjectKey(id, fileName, filePath, userID)
 	}
 	return keys, rows.Err()
 }

@@ -99,6 +99,8 @@ _EXTERNAL_TOOLS: frozenset[str] = frozenset({"web_fetch", "web_search", "skill_i
 _PREFIX_LEVELS: tuple[tuple[str, str], ...] = (
     ("browser", EXTERNAL),
     ("computer", EXTERNAL),
+    # cua-driver 内置 MCP 插件工具（`cua-driver_<tool>`）：完整桌面控制 = external。
+    ("cua-driver", EXTERNAL),
     ("web_", EXTERNAL),
     ("mcp_", EXTERNAL),
 )
@@ -148,23 +150,49 @@ def tool_level(name: str, args: dict[str, Any] | None = None) -> str:
         if name in {"execute_python", "run_code"}:
             return DELETE
         dialect = _shell_dialect(name)
+        # 普通空格分隔的简单安全命令走快速正向判定（与完整解析+文本逃逸+内联代码检查等价，
+        # 不命中则回退原路径，fail-closed 语义不变）。
+        if command and _is_plain_safe_simple_command(command):
+            return WRITE
         # 内联代码（`python -c` / `node -e` / `deno eval` / `cmd /c` / `find -exec …`）
         # **永不降级**：它对位的是 `run_code` 那条路径 —— 代码藏在 argv 里，绕过
         # `_SAFE_SIMPLE_EXECUTABLES` 的"只读命令"口径。执行层已按 fail-closed 拒绝，
         # 这里同步把动作级别钉在 DELETE，保证需要人工确认 + 二次校验，而不是
         # 靠"恰好不在安全白名单里"这一个间接原因。
-        if command and _carries_inline_code(command, dialect):
-            return DELETE
-        if command and _is_safe_simple_shell_command(command, dialect=dialect):
-            return WRITE
+        if command:
+            # 一次解析同时供内联代码与安全简单命令判定复用；语法错误按 fail-closed 留在 DELETE。
+            from app.tools.sandbox import parse_shell_program
+
+            try:
+                program = parse_shell_program(command, dialect=dialect)
+            except ValueError:
+                return DELETE
+            if _carries_inline_code(command, dialect, _program=program):
+                return DELETE
+            if _is_safe_simple_shell_command(command, dialect=dialect, _program=program):
+                return WRITE
+            # 受控工具链 / 工作区脚本：按解析后路径确认全在 workspace 内，且源码 /
+            # 离线 / 内联检查与执行准入共用同一判定后，才降为 write。
+            if _is_controlled_workspace_command(command, dialect, _program=program):
+                return WRITE
         return DELETE
     return base
 
 
-def _carries_inline_code(command: str, dialect: str) -> bool:
-    """命令是否携带内联代码（判不出来也按携带处理，见 ``InlineCodeVerdict``）。"""
-    from app.tools.terminal import command_carries_inline_code
+def _is_controlled_workspace_command(
+        command: str, dialect: str, *, _program: Any | None = None
+) -> bool:
+    from app.tools.sandbox import controlled_workspace_command
 
+    return controlled_workspace_command(command, dialect, _program=_program)
+
+
+def _carries_inline_code(command: str, dialect: str, *, _program: Any | None = None) -> bool:
+    """命令是否携带内联代码（判不出来也按携带处理，见 ``InlineCodeVerdict``）。"""
+    from app.tools.terminal import analyse_inline_code, command_carries_inline_code
+
+    if _program is not None:
+        return analyse_inline_code(command, dialect=dialect, _program=_program).carries
     return command_carries_inline_code(command, dialect=dialect)
 
 
@@ -180,7 +208,39 @@ def _shell_dialect(tool_name: str) -> str:
     return "posix"
 
 
-def _is_safe_simple_shell_command(command: str, dialect: str) -> bool:
+_PLAIN_SAFE_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.- \t"
+)
+
+
+def _is_plain_safe_simple_command(command: str) -> bool:
+    """可证明与原完整路径等价的普通安全命令快速判定。
+
+    仅接受纯 ASCII 字母数字、`_ . -` 与空白且全小写的文本：不会含引号、运算符、
+    重定向、赋值、路径分隔符、`$`/反引号/换行等；``split`` 结果就是单条命令的 argv。
+    命中安全可执行名（或版本查询）即可直接降为 ``WRITE``；其余返回 False 回退原路径。
+    """
+    if not command or command != command.lower():
+        return False
+    if any(ch not in _PLAIN_SAFE_CHARS for ch in command):
+        return False
+    argv = tuple(command.split())
+    if not argv:
+        return False
+    exe = argv[0]
+    if exe in _SAFE_SIMPLE_EXECUTABLES:
+        return True
+    if argv in _SAFE_VERSION_ARGV:
+        return True
+    return exe == "git" and len(argv) == 2 and argv[1] in {"status", "log", "diff", "show"}
+
+
+def _is_safe_simple_shell_command(
+        command: str,
+        dialect: str,
+        *,
+        _program: Any | None = None,
+) -> bool:
     from app.tools.sandbox import parse_shell_program, text_escape_reason
 
     # 文本级逃逸（绝对路径 / `..` / 换行 / `$(...)` / 反引号 / UNC…）命中即**不再**降级：
@@ -188,10 +248,13 @@ def _is_safe_simple_shell_command(command: str, dialect: str) -> bool:
     # 分级侧必须同样拒 —— 否则 auto 模式下它们会先被免确认放行。
     if text_escape_reason(command):
         return False
-    try:
-        program = parse_shell_program(command, dialect=dialect)
-    except ValueError:
-        return False
+    if _program is not None:
+        program = _program
+    else:
+        try:
+            program = parse_shell_program(command, dialect=dialect)
+        except ValueError:
+            return False
     if program.operators or program.grouped or program.asynchronous or len(program.commands) != 1:
         return False
     parsed = program.commands[0]
@@ -253,6 +316,27 @@ def requires_second_check(level: str) -> bool:
     给每个写操作都加一道票据校验只会让正常流程变脆。
     """
     return level in {DELETE, EXTERNAL}
+
+
+#: 无论会话模式（包括 yolo）都必须人工确认的工具。
+#: git_commit 在项目绑定会话里会同步影子到真实仓库、提交并用已保存的 Git 凭据推送——
+#: 影响真实远端历史与凭据，不能由全自动模式静默跳过确认。与
+#: internal/api/tool_policy.go 的 alwaysConfirmTools 同构。
+ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"git_commit"})
+
+
+def requires_confirmation_for(tool_name: str, level: str, mode: str) -> bool:
+    """按工具名 + 级别 + 模式判定是否需要人工确认（保留旧函数语义）。"""
+    if tool_name in ALWAYS_CONFIRM_TOOLS:
+        return True
+    return requires_confirmation(level, mode)
+
+
+def requires_second_check_for(tool_name: str, level: str) -> bool:
+    """按工具名 + 级别判定是否需要服务端二次校验（票据绑定）。"""
+    if tool_name in ALWAYS_CONFIRM_TOOLS:
+        return True
+    return requires_second_check(level)
 
 
 # ── 参数归一化与哈希（票据绑定 + 重复检测共用同一份实现）────────────────────

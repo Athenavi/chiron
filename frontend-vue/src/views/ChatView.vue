@@ -16,6 +16,7 @@ import {
 import type { LlmModel, SSEHandle } from '../api'
 import { requestTurnStop, type TurnRef, type TurnStopState } from '../composables/useTurnStop'
 import { getSessionMetrics, getSessionRuntime, putSessionRuntime, type SessionRuntime } from '../api/sessionRuntime'
+import {listCompositions, putSessionComposition, type CompositionEntry} from '../api/compositions'
 import { getProjectVcs, initProjectVcs } from '../api/projectVcs'
 import { listPersonas, type Persona } from '../api/personas'
 import FloatingPanel from '../components/common/FloatingPanel.vue'
@@ -35,7 +36,7 @@ import { fetchComponentsHealth, isComponentUp, type ComponentsHealth } from '../
 import { fetchBrowserRuntimeStatus } from '../api/systemHealth'
 import ChatReferenceDock from '../components/chat/ChatReferenceDock.vue'
 import BrowserViewPanel from '../components/chat/BrowserViewPanel.vue'
-import { browserDockOpen, toggleBrowserDock } from '../components/chat/useBrowserDock'
+import {browserDockOpen, setBrowserDockOpen, toggleBrowserDock} from '../components/chat/useBrowserDock'
 import ZCodeSidebar from '../components/shell/ZCodeSidebar.vue'
 import { useAuthStore } from '../stores/auth'
 import { privateKey } from '../utils/privateStorage'
@@ -63,6 +64,8 @@ import MessageList from '../components/chat/MessageList.vue'
 import MessageItem from '../components/chat/MessageItem.vue'
 import ChatEmptyHero from '../components/chat/ChatEmptyHero.vue'
 import ChatInput from '../components/chat/ChatInput.vue'
+import CollabPanel from '../components/chat/CollabPanel.vue'
+import {useSessionCollaboration} from '../composables/useSessionCollaboration'
 import WorkbenchPanel from '../components/workbench/WorkbenchPanel.vue'
 import { revealInWorkbench, setWorkbenchOpen, toggleWorkbench, workbenchOpen } from '../components/workbench/useWorkbench'
 import { collectAgentWrittenPaths, normalizeForCompare, writePathOfToolCall } from '../components/workbench/agentTouched'
@@ -163,6 +166,17 @@ const topbarSlots = inject<TopbarSlots | null>(TOPBAR_SLOTS, null)
 // 那条只有 36px 高，常驻项只留会话导航与两个视图开关。
 // 菜单项在渲染时求值，故与 themeStore 的初始化顺序无关。
 const toolbarMenuItems = computed(() => [
+  // 顶栏常驻只留高频视图开关；后台任务/轨迹/会话地图/会话内检索并入溢出菜单，
+  // 避免标题栏 36px 右端堆 10+ 个纯图标按钮。
+  {
+    key: 'jobs',
+    label: runningBackgroundJobs.value > 0 ? `${t('chat.jobs_title')} (${runningBackgroundJobs.value})` : t('chat.jobs_title'),
+    icon: () => h(Clock),
+  },
+  {key: 'trajectory', label: t('common.view_past_questions'), icon: () => h(History)},
+  {key: 'map', label: t('chat.open_session_map'), icon: () => h(MapIcon)},
+  {key: 'search', label: t('chat.search_in_this_session_text_and_reasoning'), icon: () => h(Search)},
+  {type: 'divider' as const},
   { key: 'export', label: t('common.export_as_markdown'), icon: () => h(ExportOutlined), disabled: !items.value.length },
   { key: 'save_kb', label: t('knowledge.save_to_knowledge_base'), icon: () => h(CloudUploadOutlined), disabled: !hasSessionContent.value },
   { key: 'save_memory', label: t('common.remember_this'), icon: () => h(DatabaseOutlined), disabled: !hasSessionContent.value },
@@ -291,7 +305,13 @@ function toggleLayout() {
 }
 
 function onToolbarMenu(info: { key: string | number }) {
-  if (info.key === 'export') exportMarkdown()
+  if (info.key === 'jobs') openPanel('jobs')
+  else if (info.key === 'trajectory') openPanel('trajectory')
+  else if (info.key === 'map') synapseMapOpen.value = true
+  else if (info.key === 'search') {
+    if (searchOpen.value) closeSearch()
+    else openSearch()
+  } else if (info.key === 'export') exportMarkdown()
   else if (info.key === 'save_kb') saveToKbOpen.value = true
   else if (info.key === 'save_memory') saveToMemoryOpen.value = true
   else if (info.key === 'save_agent') openSaveAsAgent()
@@ -503,6 +523,19 @@ const {
   activeSession,
 } = storeToRefs(chatSessionStore)
 const refreshActiveProject = chatSessionStore.refreshActiveProject
+
+// 会话协作：只读态以服务端角色为准；SSE collab_changed 到达时刷新当前会话。
+const {
+  state: collabState,
+  config: collabConfig,
+  caps: collabCaps,
+  loading: collabLoading,
+  error: collabError,
+  presence: collabPresence,
+  refresh: refreshCollab,
+  markRevoked: markCollabRevoked,
+} = useSessionCollaboration(() => activeSessionId.value)
+const canCollabSubmit = computed(() => !activeSessionId.value || collabCaps.value.submit)
 
 // 输入区的装配胶水（引用投递 / 附件通道 / `@` 提及 / 失败暂存队列）
 // 实现见 `composables/useComposerBridge.ts`。`chatInputRef` 仍是模板 `ref=` 绑定的那个
@@ -1067,6 +1100,28 @@ function noteTurnWrite(d: Record<string, unknown>): void {
   if (turnWrittenPaths.value.some(p => normalizeForCompare(p) === key)) return
   turnWrittenPaths.value = [...turnWrittenPaths.value, path]
 }
+
+/** 最近一次浏览器工具调用的人类可读动作名（展示在面板底部）。 */
+const browserActionLabel = ref('')
+
+/**
+ * agent 调 browser_* 时自动展开面板。
+ *
+ * 面板默认收起，用户不知道 agent 正在操作什么；反过来 agent 也不会替用户展开。
+ * 结果是“AI 说点过了，但屏幕上什么都没变”。工具调用一到就展开，并让原生视图
+ * attach 出来（引擎那边已经认领了同一个内嵌视图页面）。
+ *
+ * 只响应当前会话的事件：SSE 可能来自用户已经切走的会话。
+ */
+function noteBrowserToolCall(d: Record<string, unknown>, sid?: string): void {
+  const name = String(d.name ?? '')
+  if (!name.startsWith('browser_')) return
+  if (sid && activeSessionId.value && sid !== activeSessionId.value) return
+  setBrowserDockOpen(true)
+  browserActionLabel.value = t('chat.browser_view_action', {
+    action: name.slice('browser_'.length),
+  })
+}
 /**
  * ── SSE 连接**按会话**持有（H59）──
  *
@@ -1130,6 +1185,13 @@ function attachSessionStream(
         options.sinceEventId || sseLastIdBySession.get(sessionId) || '',
       autoReconnect: true,
       heartbeatTimeoutMs: SSE_SILENT_TIMEOUT_MS,
+      onNamedEvent: (event) => {
+        // 服务端排空发出的 `event: server_shutdown`（internal/api/events.go）：已由
+        // openEventStream 重置重连退避按首连速度重连；只提示正看此会话的用户这回是
+        // 服务重启而不是连接故障。
+        if (event !== 'server_shutdown') return
+        if (activeSessionId.value === sessionId) notify.info(t('common.server_restarting'))
+      },
       onLastEventId: (id) => sseLastIdBySession.set(sessionId, id),
     },
   )
@@ -1575,29 +1637,95 @@ function flushPendingInboxWake() {
 function clearPendingInboxWake() {
   currentRun.value.pendingInboxWake = false
 }
+
+// 用户的对话偏好（模式 / 思考档位 / 输出风格 / 语言 / 思考语言）都是**请求级**参数，
+// 不进会话 runtime；但 ChatView 会随路由切换卸载重建，只用组件内 ref 会在切去其它
+// 页面再回来时全部回落到默认值。这里存 localStorage（与 `chiron.chat.persona` 同一层级的
+// 本机偏好），读写失败一律回退默认。
+const CHAT_SETTINGS_KEY = 'chiron.chat.settings.v1'
+const CHAT_MODES = ['normal', 'code'] as const
+const CHAT_OUTPUT_STYLES = ['default', 'concise', 'detailed', 'teaching', 'code'] as const
+const CHAT_LANGUAGES = ['auto', 'zh-CN', 'en-US', 'ar'] as const
+
+interface StoredChatSettings {
+  mode: string
+  effort: string
+  outputStyle: string
+  language: string
+  reasoningLanguage: string
+}
+
+function loadChatSettings(): StoredChatSettings {
+  const fallback: StoredChatSettings = {
+    mode: 'normal',
+    effort: '',
+    outputStyle: 'default',
+    language: 'auto',
+    reasoningLanguage: 'auto',
+  }
+  try {
+    const raw = localStorage.getItem(CHAT_SETTINGS_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<Record<keyof StoredChatSettings, unknown>>
+    const pick = (value: unknown, allowed: readonly string[], dflt: string) => {
+      const text = typeof value === 'string' ? value : ''
+      return allowed.includes(text) ? text : dflt
+    }
+    return {
+      mode: pick(parsed.mode, CHAT_MODES, fallback.mode),
+      effort: normalizeEffort(parsed.effort),
+      outputStyle: pick(parsed.outputStyle, CHAT_OUTPUT_STYLES, fallback.outputStyle),
+      language: pick(parsed.language, CHAT_LANGUAGES, fallback.language),
+      reasoningLanguage: pick(parsed.reasoningLanguage, CHAT_LANGUAGES, fallback.reasoningLanguage),
+    }
+  } catch {
+    return fallback
+  }
+}
+
+const storedChatSettings = loadChatSettings()
+
 // ── 输出控制（差距B）：输出风格 / 语言偏好 ──
 //
 // 与对话模式同一处置：**请求级实时状态**，经 llm_config 随每条消息下发（服务端不存储，
 // 避免"前端选、服务端存储、runtime"三份状态漂移）。取值集合须与
 // `python-engine/app/agent/output_controls.py` 的枚举逐字一致。
-const outputStyle = ref<string>('default')
-const language = ref<string>('auto')
+const outputStyle = ref<string>(storedChatSettings.outputStyle)
+const language = ref<string>(storedChatSettings.language)
 // D2：思考语言 —— 与回复语言分开设置（请求级实时状态，同样随 llm_config 下发）。
-const reasoningLanguage = ref<string>('auto')
+const reasoningLanguage = ref<string>(storedChatSettings.reasoningLanguage)
+
+function persistChatSettings(): void {
+  try {
+    const snapshot: StoredChatSettings = {
+      mode: mode.value === 'code' ? 'code' : 'normal',
+      effort: normalizeEffort(effort.value),
+      outputStyle: outputStyle.value,
+      language: language.value,
+      reasoningLanguage: reasoningLanguage.value,
+    }
+    localStorage.setItem(CHAT_SETTINGS_KEY, JSON.stringify(snapshot))
+  } catch {
+    /* 隐私模式 / 配额满：仅本次会话内生效 */
+  }
+}
 
 function onOutputStyleChange(v: unknown) {
   outputStyle.value = String(v) || 'default'
+  persistChatSettings()
 }
 function onLanguageChange(v: unknown) {
   language.value = String(v) || 'auto'
+  persistChatSettings()
 }
 function onReasoningLanguageChange(v: unknown) {
   reasoningLanguage.value = String(v) || 'auto'
+  persistChatSettings()
 }
 
 /** 默认模式：会话没记（或记了个不认识的值）时回落到它 —— **绝不能沿用上一个会话的模式** */
 const DEFAULT_MODE = 'normal'
-const mode = ref(DEFAULT_MODE)
+const mode = ref(storedChatSettings.mode)
 
 // ── 模型路由：会话 llm_config.model（空 = 后端默认路由） ──
 const llmModel = ref('')
@@ -1616,17 +1744,53 @@ const MODE_PRESETS = computed<Record<string, { temperature: number; note?: strin
 }))
 
 /**
+ * 组合目录（S1 预览）。开关关闭时 `/v1/compositions` 返回 404 → 空数组 → 回落下面的静态选项，
+ * 行为与现状逐字节一致。目录到达后，可选项以服务端解析结果为准（`ok === true`）。
+ */
+const compositionCatalog = ref<CompositionEntry[]>([])
+listCompositions().then(list => {
+  compositionCatalog.value = list
+}).catch(() => {
+  compositionCatalog.value = []
+})
+const compositionSwitchEnabled = computed(() => compositionCatalog.value.length > 0)
+
+/** 旧 `mode` 值 ↔ 组合 id（内置 standard ↔ normal；code ↔ code）。 */
+function compositionIdForMode(m: string): string {
+  return m === 'code' ? 'code' : 'standard'
+}
+
+function modeForCompositionId(id: string): string {
+  return id === 'code' ? 'code' : 'normal'
+}
+
+/**
  * 模式下拉项。`desc` 随选项带出去，由 ChatInput 常驻显示为"本次生效"——
  * 只给一个值、不给差异说明，正是"切了看不出区别"的一半原因。
  *
  * 定义在 MODE_PRESETS 之后：desc 的唯一来源是那张表，不另写一份（会漂移）。
+ * 组合开关开启时以服务端目录为准（内置项仍用本地化标签/说明，避免语言切换后文案不随 locale）。
  */
-const modeOptions = computed(() =>
-  [
+const modeOptions = computed(() => {
+  const builtin = [
     { label: t('common.normal'), value: 'normal' },
     { label: t('common.code_mode'), value: 'code' },
-  ].map(o => ({ ...o, desc: MODE_PRESETS.value[o.value]?.desc || '' })),
-)
+  ]
+  const catalog = compositionCatalog.value.filter(e => e.ok)
+  if (!catalog.length) {
+    return builtin.map(o => ({...o, desc: MODE_PRESETS.value[o.value]?.desc || ''}))
+  }
+  return catalog.map(entry => {
+    const value = modeForCompositionId(entry.id)
+    const known = MODE_PRESETS.value[value]
+    const label = value === 'normal' ? t('common.normal') : value === 'code' ? t('common.code_mode') : (entry.name || entry.id)
+    return {
+      label,
+      value,
+      desc: known?.desc || entry.description || '',
+    }
+  }).filter((o, i, arr) => arr.findIndex(x => x.value === o.value) === i)
+})
 
 /** 构建 llm_config：mode + 对应预设 temperature/max_tokens + 模型路由 model（base 已显式携带的字段优先保留） */
 /**
@@ -1636,11 +1800,12 @@ const modeOptions = computed(() =>
  * 控件在「对话设置」弹层里（ChatInput）；档位顺序/标签与响应归一化由
  * `components/chat/effort.ts` 统一提供，避免两处各写一份后漂移。
  */
-const effort = ref('')
+const effort = ref<string>(storedChatSettings.effort)
 
 /** 思考档位切换：与模型/模式同一套持久化（走 buildLlmConfig → 会话 llm_config） */
 function onEffortChange(v: string) {
   effort.value = normalizeEffort(v)
+  persistChatSettings()
   persistRuntime({})
   notify.info(
     effort.value ? t('chat.reasoning_level_level', { level: effortLabelOf(t, effort.value) }) : t('auth.reasoning_level_reset_to_default'),
@@ -1786,6 +1951,12 @@ function actionableStreamError(raw: string): string {
   if (isProviderAuthError(raw)) {
     return `${t('chat.model_provider_authentication_failed_check_the_provider_and_api_key_in_settings')}（${raw}）`
   }
+  // OpenCode 工作区隐私开关：所选模型只有「训练请求数据」的端点可用，而控制台未开启
+  // “Allow paid endpoints that train on request data” 时上游返回 400。这不是 key 或
+  // 模型名写错，而是 provider 账号侧设置；给一句可行动的中文提示并保留原文。
+  if (/trains on request data|Allow paid endpoints that train on request data/i.test(raw)) {
+    return `${t('chat.model_provider_requires_training_data_opt_in')}（${raw}）`
+  }
   if (/Model is unavailable|\b404\b/i.test(raw)) {
     return `${t('chat.the_selected_model_is_unavailable_pick_another_model')}（${raw}）`
   }
@@ -1824,11 +1995,13 @@ function onModelChange(m: string) {
  * 模式是请求级参数，随下一条消息经 llm_config.mode 下发，"仅影响后续消息"因此是天然
  * 语义；刷新页面则回落默认 normal（不缓存）。
  */
-function onModeChange(raw: string) {
+async function onModeChange(raw: string) {
   // 兼容旧值：minimal 已移除，任何残留的 UI/缓存都不该把会话切到一个不存在的模式。
   const m = raw === 'minimal' ? 'normal' : raw
   if (m === mode.value) return
+  const prev = mode.value
   mode.value = m
+  persistChatSettings()
   const opt = modeOptions.value.find(o => o.value === m)
   const preset = MODE_PRESETS.value[m]
   notify.info(
@@ -1836,6 +2009,18 @@ function onModeChange(raw: string) {
       ? t('chat.switched_to_mode_mode_desc_affects_subsequent_messages_only', { mode: opt?.label || m, desc: preset.desc })
       : t('chat.switched_to_mode_mode_affects_subsequent_messages_only', { mode: opt?.label || m }),
   )
+  // S1：组合开关开启时把选择落到会话（仅空闲会话可切换；忙碌时服务端 409 `composition_locked`）。
+  // 还没有会话（首条消息尚未创建）时只改请求级默认，首轮走旧 mode 兼容路径（内置组合等价）。
+  const sid = unifiedMode.value ? unifiedSessionId.value : activeSessionId.value
+  if (!compositionSwitchEnabled.value || !sid) return
+  try {
+    await putSessionComposition(sid, compositionIdForMode(m))
+  } catch (e) {
+    // 切换失败则回滚本地选择，避免「界面显示已切换、服务端仍是旧组合」。
+    mode.value = prev
+    persistChatSettings()
+    notify.error(describeApiError(e))
+  }
 }
 
 /** 归一化后的 metadata（可能为 JSON 字符串或对象） */
@@ -2272,6 +2457,7 @@ onMounted(loadPluginSurfaces)
 const backgroundJobs = useBackgroundJobs()
 watch(browserDockOpen, (open) => {
   if (open) void refreshBrowserRuntime()
+  else browserActionLabel.value = ''
 })
 
 watch(activeSessionId, (id) => {
@@ -2507,11 +2693,27 @@ function stopTurnTimer() {
   turnStartedAt.value = 0
 }
 
+/**
+ * 只停本地走秒定时器，不动 turnStartedAt。
+ *
+ * 用于组件卸载（用户切到别的页面）：起点属于会话运行态，回合还在跑；如果这里
+ * 把 turnStartedAt 清零，切回来时上下文/耗时都会归零。真正的回合结束才走
+ * stopTurnTimer（它同时清起点）。
+ */
+function pauseTurnTimer() {
+  if (turnTimer) {
+    clearInterval(turnTimer);
+    turnTimer = null
+  }
+}
+
 // 切回一个**仍在跑**的会话时只恢复走秒，不重设起点（起点已随该会话的 runtime 保存）。
+// immediate：从别的页面切回 ChatView 时组件是新挂载的，run state 里已经存着
+// 仍在运行回合的 turnStartedAt；不立即启动时钟的话 elapsedNow 会一直停在挂载时刻。
 watch(turnStartedAt, (started) => {
   if (started > 0) runClock()
   else if (turnTimer) { clearInterval(turnTimer); turnTimer = null }
-})
+}, {immediate: true})
 
 /** 会话缓存键：按账号隔离（localStorage 是浏览器级的，不带账号维度会跨账号残留） */
 const sessionsCacheKey = computed(() => privateKey('chat_sessions', authStore.user?.id))
@@ -2670,11 +2872,19 @@ onMounted(async () => {
   })
   // 统一任务模式不自动切换普通会话；其余保持原有行为。
   // N7：优先恢复当前项目标签上次停留的会话；它已删则退回最近会话。
+  // 恢复顺序：当前活动会话（切走其它页面时 Pinia store 仍记得的会话）→ 当前项目上次
+  // 停留的会话 → 最近会话。**必须 force 重拉**：组件随路由切换重建后 `llmModel` /
+  // 消息区都回到初始值，而 `switchSession` 对同 id 默认直接返回，会导致模型恢复被跳过、
+  // 被列表兜底成第一个模型（用户看到"切回页面后模型和设置被改了"）。
+  const existingSession = (sid: string) => !!sid && sessions.value.some(s => s.id === sid)
   const rememberedSession = projectWorkspace.active ? lastProjectSession(projectWorkspace.active) : ''
-  if (!unifiedMode.value && rememberedSession && sessions.value.some(s => s.id === rememberedSession)) {
-    await switchSession(rememberedSession)
-  } else if (!unifiedMode.value && sessions.value.length > 0) {
-    await switchSession(sessions.value[0].id)
+  const restoreSessionId =
+      (existingSession(activeSessionId.value) ? activeSessionId.value : '')
+      || (existingSession(rememberedSession) ? rememberedSession : '')
+      || sessions.value[0]?.id
+      || ''
+  if (!unifiedMode.value && restoreSessionId) {
+    await switchSession(restoreSessionId, {force: true})
   }
   // 迷你输入框提交（F10 后半）：**等会话恢复完**再发。提前发会在 activeSessionId
   // 仍为空时新建一个会话，与正在恢复的历史会话并存 —— 用户看到的是"多出一个空会话"。
@@ -2700,7 +2910,8 @@ onUnmounted(() => {
   unsubQuickAskText = undefined
   unregisterAuthScopedReset?.()
   unregisterAuthScopedReset = undefined
-  stopTurnTimer()
+  // 只暂停走秒，不清起点：切回来时还要按会话运行态里的墙钟起点继续计时。
+  pauseTurnTimer()
   closeAllSessionStreams()
   disposeSubagentStream()
   if (unifiedDoneTimer) { clearTimeout(unifiedDoneTimer); unifiedDoneTimer = null }
@@ -3264,7 +3475,10 @@ const onSSEMessage = createSseDispatcher({
   runOf,
   onTextChunk,
   onThinkingChunk,
-  onToolCall: noteTurnWrite,
+  onToolCall: (d, sid) => {
+    noteTurnWrite(d)
+    noteBrowserToolCall(d, sid)
+  },
   flushStreamingFlags,
   applyTodos: (sid, todos, revision) => {
     todoPanel.applyEvent(sid, todos as never, revision as never)
@@ -3298,6 +3512,12 @@ const onSSEMessage = createSseDispatcher({
   cacheSnapshot,
   verificationSnapshot,
   pushJobEvent: (sid, event) => backgroundJobs.applyEvent(sid, event),
+  onCollabChanged: (sid) => {
+    if (sid === activeSessionId.value) void refreshCollab()
+  },
+  onCollabRevoked: (sid) => {
+    if (sid === activeSessionId.value) markCollabRevoked()
+  },
   pushSubagentEvent,
   notify,
   offerSetupTour,
@@ -3800,8 +4020,10 @@ function continueGeneration() {
       v-if="browserDockOpen"
       class="browser-view-panel"
       :visible="browserDockOpen"
+      :action-label="browserActionLabel"
       :network-policy="activeNetworkPolicy"
       :unavailable-reason="browserUnavailableReason"
+      :handle-side="layoutSwapped ? 'left' : 'right'"
       @close="toggleBrowserDock()"
     />
     <ChatReferenceDock
@@ -4028,6 +4250,16 @@ function continueGeneration() {
             role="toolbar"
             :aria-label="$t('chat.session_actions')"
           >
+            <CollabPanel
+                :caps="collabCaps"
+                :config="collabConfig"
+                :error="collabError"
+                :loading="collabLoading"
+                :presence="collabPresence"
+                :session-id="activeSessionId"
+                :state="collabState"
+                @changed="refreshCollab"
+            />
             <!-- M21：跨会话待办角标 —— 任何页面都能看到"我还欠哪些答复"，点一下跳过去。
                  M7 的收件箱只在打开那个会话时可见，这条补的正是"不知道哪个会话欠答复"。 -->
             <InteractionBadge
@@ -4108,21 +4340,6 @@ function continueGeneration() {
                 <MenuOutlined />
               </template>
             </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: panelOpen && panelView === 'jobs', 'has-running-jobs': runningBackgroundJobs > 0 }"
-              :title="runningBackgroundJobs > 0 ? `${$t('chat.jobs_title')} (${runningBackgroundJobs})` : $t('chat.jobs_title')"
-              :aria-label="runningBackgroundJobs > 0 ? `${$t('chat.jobs_title')} (${runningBackgroundJobs})` : $t('chat.jobs_title')"
-              :aria-expanded="panelOpen && panelView === 'jobs'"
-              aria-controls="chat-side-panel"
-              @click="openPanel('jobs')"
-            >
-              <template #icon>
-                <Clock />
-              </template>
-            </Button>
             <!-- 插件 UI 面板：没有「内置 + loadable + ui」的包时整颗按钮不渲染 ——
                  入口不该比它打开的内容更永久。 -->
             <Button
@@ -4141,51 +4358,6 @@ function continueGeneration() {
                 <LayoutGrid />
               </template>
             </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: panelOpen && panelView === 'trajectory' }"
-              :title="panelOpen && panelView === 'trajectory' ? $t('common.collapse_trace') : $t('common.view_past_questions')"
-              :aria-label="panelOpen && panelView === 'trajectory' ? $t('common.collapse_trace') : $t('common.view_past_questions')"
-              :aria-expanded="panelOpen && panelView === 'trajectory'"
-              aria-controls="chat-side-panel"
-              @click="openPanel('trajectory')"
-            >
-              <template #icon>
-                <History />
-              </template>
-            </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: synapseMapOpen }"
-              :title="$t('chat.open_session_map')"
-              :aria-label="$t('chat.open_session_map')"
-              @click="synapseMapOpen = true"
-            >
-              <template #icon>
-                <MapIcon />
-              </template>
-            </Button>
-            <Button
-              type="text"
-              size="small"
-              class="toolbar-btn"
-              :class="{ active: searchOpen }"
-              :title="searchOpen ? $t('common.close_search') : $t('chat.search_in_this_session_text_and_reasoning')"
-              :aria-label="searchOpen ? $t('common.close_search') : $t('chat.search_in_this_session_text_and_reasoning')"
-              @click="searchOpen ? closeSearch() : openSearch()"
-            >
-              <template #icon>
-                <Search />
-              </template>
-            </Button>
-            <!-- 用 #overlay + <Menu>，与 ChatSidePanel 里那个**确实可用**的会话菜单保持一致。
-                 此前这里用 :menu="{ items, onClick }"，表现是**点击完全不弹菜单**：
-                 Console 无报错、命中的确实是按钮本身 ⇒ 既不是遮挡也不是渲染异常。
-                 对齐到已验证可用的写法（trigger 用字符串、Button 加 @click.stop、菜单走 #overlay）。 -->
             <Dropdown
               trigger="click"
               placement="bottomRight"
@@ -4452,8 +4624,17 @@ function continueGeneration() {
         @toggle="todoPanel.toggleCollapsed()"
       />
 
+      <Alert
+          v-if="activeSessionId && !canCollabSubmit"
+          :message="$t('settings.collab_readonly')"
+          class="collab-readonly-alert"
+          show-icon
+          type="info"
+      />
+
       <ChatInput
         ref="chatInputRef"
+        :disabled="!canCollabSubmit"
         :loading="loading"
         :elapsed-seconds="turnElapsed"
         :mode="mode"
@@ -4981,7 +5162,14 @@ function continueGeneration() {
    会被编译成 `.chat-layout.is-swapped .side-panel[data-v-父]`，**永不匹配**。
    :deep() 让作用域 id 落在 .chat-layout（父组件自己的元素）上，从而真正命中。 */
 .chat-layout.is-swapped :deep(.side-panel) { order: -1; }
-.chat-layout.is-swapped :deep(.workbench-panel) { order: 2; }
+
+.chat-layout.is-swapped :deep(.workbench-panel) {
+  order: 3;
+}
+
+.chat-layout.is-swapped :deep(.browser-view-panel) {
+  order: 2;
+}
 .chat-layout.is-swapped :deep(.reference-dock) { order: 1; }
 
 /* ZCode 皮肤：左侧栏在左，主会话居中，工作台/参考栏靠右，右侧面板最后。
@@ -4989,6 +5177,7 @@ function continueGeneration() {
 .chat-layout.has-zcode-sidebar :deep(.zcode-sidebar) { order: -1; }
 .chat-layout.has-zcode-sidebar .chat-main { order: 0; }
 .chat-layout.has-zcode-sidebar :deep(.workbench-panel),
+.chat-layout.has-zcode-sidebar :deep(.browser-view-panel),
 .chat-layout.has-zcode-sidebar :deep(.reference-dock),
 .chat-layout.has-zcode-sidebar :deep(.subagent-pane) { order: 2; }
 .chat-layout.has-zcode-sidebar :deep(.side-panel) { order: 3; }
@@ -5005,6 +5194,7 @@ function continueGeneration() {
 
 .chat-layout.has-zcode-sidebar :deep(.side-panel),
 .chat-layout.has-zcode-sidebar :deep(.workbench-panel),
+.chat-layout.has-zcode-sidebar :deep(.browser-view-panel),
 .chat-layout.has-zcode-sidebar :deep(.reference-dock) {
   margin-block: 8px;
   margin-inline-end: 8px;
@@ -5013,6 +5203,11 @@ function continueGeneration() {
   background: var(--bg-page);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
+}
+
+/* 内置浏览器面板的分栏手柄贴在面板外侧，不能被圆角面板的 overflow:hidden 裁掉 */
+.chat-layout.has-zcode-sidebar :deep(.browser-view-panel) {
+  overflow: visible;
 }
 
 @media (max-width: 1024px) {

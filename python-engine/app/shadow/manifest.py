@@ -55,6 +55,16 @@ NOISE_DIRS: frozenset[str] = frozenset(
     }
 )
 
+#: 与 ``NOISE_DIRS`` 配套的**路径前缀**噪声：目录名可能很普通（如 ``pkg``），
+#: 但整个前缀是生成型依赖缓存，不该进入影子清单/差异，也不该被当作项目密钥改动。
+#: 典型：Go 模块缓存 ``go/pkg/mod`` 里有第三方库测试用 ``*.pem``/``*.key``，
+#: 它们不是用户的密钥文件，却会让 ``_dirty_secret_paths`` 误判"Agent 改了密钥"，
+#: 从而拒绝切换 credential policy（shadow has pending edits to secret files）。
+NOISE_PATH_PREFIXES: tuple[str, ...] = (
+    "go/pkg/mod/",
+    "go/pkg/sumdb/",
+)
+
 #: 小型 ignored 配置：影子需要它们才能跑起来，但不进 git 对象库。
 IGNORED_CONFIG_NAMES: frozenset[str] = frozenset(
     {
@@ -161,7 +171,10 @@ def _norm(rel: str) -> str:
 
 
 def is_noise(rel: str) -> bool:
-    parts = [part for part in _norm(rel).split("/") if part]
+    norm = _norm(rel)
+    if any(norm == prefix.rstrip("/") or norm.startswith(prefix) for prefix in NOISE_PATH_PREFIXES):
+        return True
+    parts = [part for part in norm.split("/") if part]
     return any(part in NOISE_DIRS for part in parts)
 
 
@@ -298,7 +311,7 @@ def scan(
             child_rel = f"{rel_dir}/{name}" if rel_dir else name
             if name in {".git", ".chiron"}:
                 continue
-            if name in NOISE_DIRS and child_rel not in tracked_prefixes:
+            if is_noise(child_rel) and child_rel not in tracked_prefixes:
                 continue
             kept_dirs.append(name)
         dirnames[:] = kept_dirs

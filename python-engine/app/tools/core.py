@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,8 @@ GREP_OVER_CAP_DEFAULT = "head"
 #: 刻意用正则而不是语法树：tree-sitter 要额外依赖与编译产物，而这里要的只是
 #: "函数/类/结构体定义大致在哪一行"。正则会漏（多行签名、宏生成的声明）也会多
 #: （字符串里的 `def `），但作为**索引**够用——它只负责指路，内容仍由 `read_file` 给。
+#: 如需更准的骨架，可显式开启 `TREE_SITTER_ENABLED`（见 `app/tools/treesitter.py`）；
+#: 默认仍走这张正则表，`.vue` / `.sql` 在任何情况下都只走正则。
 OUTLINE_PATTERNS: dict[str, str] = {
     ".py": r"^(\s*)(?:async\s+)?(?:def|class)\s+\w+",
     ".js": r"^(\s*)(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w+|^(\s*)(?:export\s+)?const\s+\w+\s*=\s*(?:async\s*)?\(",
@@ -505,8 +508,13 @@ async def grep_files(
     glob: str = "",
     max_results: int = 200,
     offset: int = 0,
+        engine: str = "auto",
 ) -> dict[str, Any]:
     """按正则搜索文件内容（批 B：匹配与读取都经后端；G29：显式超上限契约 + 分页）。
+
+    P2 搜索路由（``engine``）：编码模式下本地工作区默认优先 xerj 项目索引，不可用 /
+    不适用 / 零命中时依次降级 ripgrep → Python grep（``app.tools.grep_router``）；
+    xerj 结果是近似检索（``approximate=True`` / ``exhaustive=False``）。
 
     R1（既有）：匹配下沉到**后端的流式 grep**，不再逐文件 `read(limit=0)` 读全文。
 
@@ -541,6 +549,13 @@ async def grep_files(
     """
     from app.backends.context import get_backend
     from app.tools.context import get_session_id
+    from app.tools.grep_router import (
+        GREP_ENGINES,
+        GrepRoute,
+        is_local_search_backend,
+        resolve_route,
+        search_xerj,
+    )
 
     try:
         # 只做一次语法校验：真正的匹配在后端内进行（逐行流式）。
@@ -548,6 +563,12 @@ async def grep_files(
         re.compile(query)
     except re.error as exc:
         return _grep_failure(f"invalid pattern: {exc}")
+
+    engine_value = (engine or "auto").strip().lower() if isinstance(engine, str) else ""
+    if engine_value not in GREP_ENGINES:
+        return _grep_failure(
+            f"unknown grep engine: {engine!r} (expected one of {', '.join(GREP_ENGINES)})"
+        )
 
     policy, policy_error = resolve_grep_over_cap_policy()
     if policy_error:
@@ -562,39 +583,91 @@ async def grep_files(
     page_size = max(1, int(max_results))
 
     backend = get_backend()
+    route: GrepRoute | None = None
+    if is_local_search_backend(backend):
+        route = resolve_route(
+            engine_value,
+            query=query,
+            root=root or ".",
+            glob=glob,
+            offset=start,
+        )
+
+    # 编码模式优先走 xerj 项目索引；零命中 / 出错 / 超时都降级到 ripgrep 链，
+    # 并把原因写进 fallback_reason（索引过期或没覆盖的文件不能报成「无匹配」）。
+    if route is not None and route.engine == "xerj":
+        xerj_hits, xerj_total, xerj_why = await search_xerj(query, page_size)
+        if xerj_hits:
+            ordered = list(xerj_hits)
+            total = len(ordered)
+            page, next_offset, budget_hit = _slice_page(
+                ordered, start=0, max_results=page_size
+            )
+            result: dict[str, Any] = {
+                "count": len(page),
+                "matches": page,
+                "offset": 0,
+                "next_offset": next_offset,
+                # xerj 是近似检索：不承诺 offset 分页拼接，不给出伪「下一页」。
+                "eof": True,
+                "total": total,
+                "engine": "xerj",
+                "approximate": True,
+                "exhaustive": False,
+                "xerj_total": xerj_total,
+            }
+            clauses = [
+                "结果来自 xerj 项目索引（近似检索，可能不含未索引/被忽略的文件，"
+                '也不保证逐行全集）；需要逐行精确匹配或完整清单时用 engine="ripgrep"'
+            ]
+            if xerj_total > total:
+                clauses.append(
+                    f"索引报告命中约 {xerj_total} 条，本页只返回评分最高的 {len(page)} 条"
+                )
+            if budget_hit:
+                clauses.append(
+                    f'byte budget reached ({GREP_MAX_BYTES} bytes); narrow the query or use engine="ripgrep"'
+                )
+            result["note"] = "; ".join(clauses)
+            if xerj_total > total or budget_hit:
+                result["truncated"] = True
+            return result
+        route = GrepRoute("ripgrep", xerj_why or "xerj_no_results")
+
     # 命中三元组 (path, line_number, line) —— 与 GrepMatch 字段一一对应，
     # 两条路径产出同一种形状，后面的排序/分页/裁剪因此只需写一遍。
     pool: list[tuple[str, int, str]] = []
     mtimes: dict[str, float] = {}
     scan_truncated = False
 
-    if not glob:
-        found = await backend.grep(query, path=root or ".", max_results=GREP_COLLECT_MAX_HITS)
-        if found.error:
-            return _grep_failure(found.error)
-        pool = [(m.path, m.line_number, m.line) for m in found.matches]
-        scan_truncated = found.truncated
+    # 只有路由选中了显式引擎时才传 engine 关键字：legacy（非编码模式默认 / 非本地
+    # 后端）必须保持原来的调用形状与行为，包括不传关键字给测试替身后端。
+    backend_engine = (
+        route.engine if route is not None and route.engine in ("ripgrep", "python") else ""
+    )
+    call_kwargs: dict[str, Any] = {"engine": backend_engine} if backend_engine else {}
+    if glob:
+        # 带 glob 时也必须是一次后端扫描：此前先 glob 出候选，再对每个候选各调一次
+        # backend.grep（ripgrep 模式下就是每个文件 spawn 一个 rg 进程），文件一多
+        # 代码检索慢到不可用。把 glob 下推给后端，由 rg/本地遍历一次过滤完成。
+        found = await backend.grep(
+            query,
+            path=root or ".",
+            max_results=GREP_COLLECT_MAX_HITS,
+            glob=glob,
+            **call_kwargs,
+        )
     else:
-        globbed = await backend.glob(f"**/{glob}", path=root or ".")
-        if globbed.error:
-            return _grep_failure(globbed.error)
-        for candidate in globbed.paths:
-            info = await backend.stat(candidate)
-            if info is None or not info.is_file:
-                continue
-            # glob 路径本来就要 stat 一次：顺手记下 mtime，排序时不必再问一遍。
-            mtimes[candidate] = float(getattr(info, "mtime", 0.0) or 0.0)
-            remaining = GREP_COLLECT_MAX_HITS - len(pool)
-            if remaining <= 0:
-                scan_truncated = True
-                break
-            one = await backend.grep(query, path=candidate, max_results=remaining)
-            if one.error:
-                logger.debug("Cannot grep file %s, skipping", candidate)
-                continue
-            pool.extend((m.path, m.line_number, m.line) for m in one.matches)
-            if one.truncated:
-                scan_truncated = True
+        found = await backend.grep(
+            query,
+            path=root or ".",
+            max_results=GREP_COLLECT_MAX_HITS,
+            **call_kwargs,
+        )
+    if found.error:
+        return _grep_failure(found.error)
+    pool = [(m.path, m.line_number, m.line) for m in found.matches]
+    scan_truncated = found.truncated
 
     await _stat_mtimes(backend, [path_ for path_, _line, _text in pool], mtimes)
     mtime_available = any(value > 0.0 for value in mtimes.values())
@@ -609,7 +682,7 @@ async def grep_files(
     eof = next_offset >= total
     over_cap = total > page_size
 
-    result: dict[str, Any] = {
+    result = {
         "count": len(page),
         "matches": page,
         "offset": start,
@@ -619,8 +692,13 @@ async def grep_files(
     }
     if scan_truncated:
         result["scan_truncated"] = True
+    if route is not None and route.engine in ("ripgrep", "python"):
+        result["engine"] = found.engine or route.engine
+        reasons = [part for part in (route.fallback_reason, found.fallback_reason) if part]
+        if reasons:
+            result["fallback_reason"] = ";".join(dict.fromkeys(reasons))
 
-    clauses: list[str] = []
+    clauses = []
     if over_cap:
         ref = await _store_full_hits(ordered, session_id=get_session_id())
         result["over_cap"] = {
@@ -680,23 +758,21 @@ async def search_files(
 ) -> dict[str, Any]:
     """按文件名模式搜索（批 B：匹配经后端）。
 
-    与 `glob_files` 的区别是**自动递归**（`**/` 前缀）—— 这是既有行为差异，保留。
+    兼容别名：实现委托给 ``glob_files``（自动加 ``**/递归``），让两条历史入口共享
+    同一套沙箱与后端逻辑，不再各自维护一份 glob/stat 循环。模型可见面统一暴露
+    ``glob_files``；本工具保留给旧调用方与旧组合。
     """
-    from app.backends.context import get_backend
+    from app.tools.glob_tools import glob_files
 
-    backend = get_backend()
-    globbed = await backend.glob(f"**/{pattern or '*'}", path=root or ".")
-    if globbed.error:
-        return {"error": globbed.error, "count": 0, "files": []}
-
-    files: list[str] = []
-    for candidate in globbed.paths:
-        info = await backend.stat(candidate)
-        if info is not None and info.is_file:
-            files.append(candidate)
-        if len(files) >= max_results:
-            break
-    return {"count": len(files), "files": files}
+    globbed = await glob_files(
+        f"**/{pattern or '*'}", root=root, max_results=max_results
+    )
+    if "error" in globbed:
+        return globbed
+    return {
+        "count": globbed["count"],
+        "files": [item["path"] for item in globbed["files"]],
+    }
 
 
 async def outline_file(
@@ -708,11 +784,14 @@ async def outline_file(
     再只读那一小段，比"从第 1 行开始一屏一屏翻到目标出现"省下的不只是 token ——
     每翻一屏都是一次工具往返，翻八屏就是八轮，长任务里轮数比 token 更稀缺。
 
-    正则是有意为之的取舍（见 `OUTLINE_PATTERNS` 的说明）：它给的是**索引**，允许漏和
+    默认用正则提取（见 `OUTLINE_PATTERNS` 的说明），它给的是**索引**，允许漏和
     多报；真正的代码仍由 `read_file` 提供。因此结果里明确带上 `fallback` 标记，
-    让模型知道"这个扩展名没有专门规则，骨架可能不完整"，而不是把缺失当成"文件里没有定义"。
+    让模型知道"这个扩展名没有专门规则，骨架可能不完整"，而不是把缺失当成
+    "文件里没有定义"。开启 `TREE_SITTER_ENABLED` 后受支持扩展名改走语法树
+    （`app/tools/treesitter.py`），条目形状与 `fallback` 语义不变。
     """
     from app.backends.context import get_backend
+    from app.tools import treesitter
 
     backend = get_backend()
     # `limit=0` = 读全文：这里**必须**看全文才能找全定义（与 read_file 的分页语义不同，
@@ -721,17 +800,39 @@ async def outline_file(
     if result.error:
         return {"error": result.error, "path": path, "count": 0, "entries": []}
 
-    pattern, fallback = _outline_regex(Path(path).suffix)
-    try:
-        matcher = re.compile(pattern)
-    except re.error as exc:  # pragma: no cover - 表内正则都经过测试覆盖
-        return {"error": f"invalid outline pattern: {exc}", "path": path, "count": 0, "entries": []}
+    suffix = Path(path).suffix
+    outline_lines: list[int] | None = None
+    backend_note = ""
+    if treesitter.is_enabled() and treesitter.supports(suffix):
+        try:
+            outline_lines = treesitter.definition_lines(result.content, suffix)
+        except Exception as exc:  # 缺 grammar / 解析失败：回退正则并注明，不让骨架整体失败
+            logger.warning("tree-sitter outline unavailable, falling back to regex: %s", exc)
+            backend_note = f"tree-sitter unavailable ({type(exc).__name__}); fell back to regex"
+
+    pattern, fallback = _outline_regex(suffix)
+    if outline_lines is not None:
+        fallback = False
+        wanted = set(outline_lines)
+
+        def _hits() -> Iterator[tuple[int, str]]:
+            for number, raw in enumerate(result.content.splitlines(), start=1):
+                if number in wanted:
+                    yield number, raw
+    else:
+        try:
+            matcher = re.compile(pattern)
+        except re.error as exc:  # pragma: no cover - 表内正则都经过测试覆盖
+            return {"error": f"invalid outline pattern: {exc}", "path": path, "count": 0, "entries": []}
+
+        def _hits() -> Iterator[tuple[int, str]]:
+            for number, raw in enumerate(result.content.splitlines(), start=1):
+                if matcher.search(raw):
+                    yield number, raw
 
     entries: list[dict[str, Any]] = []
     truncated = False
-    for number, raw in enumerate(result.content.splitlines(), start=1):
-        if not matcher.search(raw):
-            continue
+    for number, raw in _hits():
         if len(entries) >= max_lines:
             # 命中数超上限：如实报告，否则"骨架只有 400 条"会被误读成"文件只有 400 个定义"。
             truncated = True
@@ -752,6 +853,8 @@ async def outline_file(
         "entries": entries,
         "fallback": fallback,
     }
+    if backend_note:
+        payload["note"] = backend_note
     if truncated:
         payload["truncated"] = True
         payload["note"] = (
@@ -787,13 +890,11 @@ async def execute_python(code: str, timeout: int = 30) -> dict[str, Any]:
     """
     if not code:
         return {"error": "code is required"}
-    import base64
+    from app.tools.code_guard import wrap_execute_python_source
 
-    payload = base64.b64encode(code.encode("utf-8")).decode("ascii")
-    command = (
-        'python -c "import base64;'
-        f"exec(base64.b64decode('{payload}').decode('utf-8'))\""
-    )
+    # 包装格式（base64 + `python -c`）由 code_guard 单一来源定义；sandbox 在静态检查前
+    # 会用同一个模块的 unwrap 还原，检查真实用户代码而不是包装器里的 exec(...)。
+    command = f'python -c "{wrap_execute_python_source(code)}"'
     return await execute_command(command=command, timeout=timeout)
 
 
@@ -892,7 +993,15 @@ registry.register(
         "**Over the cap**: the order is an explicit deployment policy (default keeps the most "
         "recently modified hits; a repo-wide sampling policy is also available). When hits "
         "exceed what one page can carry, the trailer says which policy was applied and gives a "
-        "`result_ref` locator for the complete list (`read_tool_result`)."
+        "`result_ref` locator for the complete list (`read_tool_result`).\n"
+        "**Search engine**: `engine` defaults to `auto`. In code mode on a local workspace, "
+        "`auto` tries the project's xerj index first (only for plain-text queries with default "
+        "`root`/`glob`/`offset` and a ready, clean index), then falls back to ripgrep, then to "
+        "Python regex; results from xerj carry `approximate: true`, `exhaustive: false` and an "
+        "`xerj_total` hint, and may omit unindexed or ignored files. Pass `engine: \"ripgrep\"` "
+        "for an exact exhaustive line scan, or `engine: \"python\"` for the built-in scanner. "
+        "When a fallback happens, `fallback_reason` explains why. Other modes keep the legacy "
+        "backend unless `engine` is given explicitly."
     ),
     parameters={
         "type": "object",
@@ -909,6 +1018,19 @@ registry.register(
                     "Pass the `next_offset` of the previous page to continue."
                 ),
             },
+            "engine": {
+                "type": "string",
+                "enum": ["auto", "xerj", "ripgrep", "python"],
+                "default": "auto",
+                "description": (
+                    "Search backend preference. 'auto' (default): code mode tries the xerj "
+                    "project index first (approximate; needs a ready/clean index and a plain "
+                    "query with default root/glob/offset), then ripgrep, then Python; other "
+                    "modes keep the legacy backend. 'xerj' asks for the index first, 'ripgrep' "
+                    "forces the ripgrep→Python chain, 'python' uses only the Python scanner. "
+                    "Fallbacks are recorded in fallback_reason."
+                ),
+            },
         },
         "required": ["query"],
     },
@@ -919,7 +1041,7 @@ registry.register(
 
 registry.register(
     name="search_files",
-    description="Search files by glob pattern",
+    description="Deprecated alias of glob_files (auto-recursive glob); call glob_files instead.",
     parameters={
         "type": "object",
         "properties": {

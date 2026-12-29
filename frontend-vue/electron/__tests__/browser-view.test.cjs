@@ -272,3 +272,304 @@ test('宿主：setNetworkPolicy 立即影响后续请求判定', () => {
   assert.equal(host.setNetworkPolicy('main', 'offline'), true)
   assert.equal(host.setNetworkPolicy('missing', 'offline'), false)
 })
+
+test('宿主：prepare 在没有窗口时也常驻建视图并加载标记地址', () => {
+  const calls = []
+
+  class FakeView {
+    constructor(opts) {
+      this.opts = opts
+      this.webContents = {
+        id: 9,
+        on: (evt) => calls.push(['on', evt]),
+        setWindowOpenHandler: () => calls.push(['openHandler']),
+        getURL: () => bv.VIEW_MARKER_URL,
+        loadURL: async (url) => {
+          calls.push(['loadURL', url])
+        },
+      }
+    }
+
+    setBackgroundColor() {
+    }
+
+    setBounds() {
+    }
+
+    setVisible() {
+    }
+  }
+
+  // 主窗口还没创建：引擎要先通过 CDP 看到页面，所以这里必须允许 detached。
+  const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => null})
+  const view = host.prepare('main', bv.VIEW_MARKER_URL)
+
+  assert.ok(view, '应创建视图')
+  assert.deepEqual(calls.filter(([k]) => k === 'loadURL'), [['loadURL', bv.VIEW_MARKER_URL]])
+  const state = host.getState('main')
+  assert.equal(state.attached, false, 'prepare 不挂到窗口上')
+  assert.equal(state.url, bv.VIEW_MARKER_URL)
+  assert.ok(view.opts.webPreferences.partition === 'persist:chiron-browser')
+})
+
+test('宿主：导航按钮走 webContents 历史，状态变化会推送', () => {
+  const states = []
+  const hits = {back: 0, forward: 0, reload: 0}
+
+  class FakeView {
+    constructor() {
+      this.webContents = {
+        id: 3,
+        on() {
+        },
+        setWindowOpenHandler() {
+        },
+        getURL: () => 'https://example.com/',
+        navigationHistory: {
+          canGoBack: () => true,
+          canGoForward: () => false,
+          goBack: () => {
+            hits.back += 1
+          },
+          goForward: () => {
+            hits.forward += 1
+          },
+        },
+        reload: () => {
+          hits.reload += 1
+        },
+      }
+    }
+
+    setBackgroundColor() {
+    }
+
+    setBounds() {
+    }
+
+    setVisible() {
+    }
+  }
+
+  const host = bv.createBrowserViewHost(
+      {WebContentsView: FakeView},
+      {getWindow: () => null, onStateChange: (state) => states.push(state)},
+  )
+  host.ensureView('main')
+
+  assert.equal(host.goBack('main'), true)
+  assert.equal(host.goForward('main'), false, '不能前进时不该调用')
+  assert.equal(host.reload('main'), true)
+  assert.deepEqual(hits, {back: 1, forward: 0, reload: 1})
+
+  host.setVisible('main', true)
+  assert.ok(states.some((s) => s.visible === true), '应推送可见状态')
+})
+
+test('isAllowedNavigationUrl：常驻视图的 about:blank 标记也要放行', () => {
+  assert.equal(bv.isAllowedNavigationUrl(bv.VIEW_MARKER_URL), true)
+})
+
+test('宿主：target=_blank / window.open 的 http(s) 链接在当前视图打开', async () => {
+    const loaded = []
+    let openHandler = null
+
+    class FakeView {
+        constructor() {
+            this.webContents = {
+                id: 3,
+                on() {
+                },
+                setWindowOpenHandler: (fn) => {
+                    openHandler = fn
+                },
+                loadURL: async (url) => {
+                    loaded.push(url)
+                },
+                getURL: () => '',
+            }
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+    }
+
+    const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => null})
+    host.ensureView('main')
+    assert.equal(typeof openHandler, 'function')
+
+    assert.deepEqual(openHandler({url: 'https://example.org/path'}), {action: 'deny'})
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(loaded, ['https://example.org/path'])
+
+    assert.deepEqual(openHandler({url: 'file:///C:/secret.txt'}), {action: 'deny'})
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(loaded, ['https://example.org/path'], '非 http(s) 不应在当前视图加载')
+
+    assert.deepEqual(openHandler({url: 'about:blank'}), {action: 'deny'})
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(loaded, ['https://example.org/path'], 'about:blank 不应清空当前页面')
+})
+
+test('宿主：webContents 被销毁后 navigate 会重建视图，不再抛 undefined.loadURL', async () => {
+    const views = []
+
+    class FakeView {
+        constructor() {
+            this.destroyed = false
+            this.listeners = {}
+            const wc = {
+                id: 100 + views.length,
+                on: (evt, fn) => {
+                    (this.listeners[evt] ||= []).push(fn)
+                },
+                setWindowOpenHandler() {
+                },
+                loadURL: async (url) => {
+                    this.loaded = url
+                },
+                getURL: () => this.loaded || '',
+                isDestroyed: () => this.destroyed,
+                close: () => {
+                    this.destroyed = true
+                },
+            }
+            this.webContents = wc
+            views.push(this)
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+
+        setBackgroundColor() {
+        }
+    }
+
+    const win = {
+        isDestroyed: () => false,
+        contentView: {
+            addChildView() {
+            }, removeChildView() {
+            }
+        },
+    }
+    const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => win})
+
+    host.ensureView('main')
+    assert.equal(views.length, 1)
+
+    // 页面自己 window.close()/渲染进程崩溃：WebContents 失效但没有经过 host.destroy()
+    views[0].destroyed = true
+    views[0].webContents = undefined
+
+    const res = await host.navigate('main', 'https://example.com/')
+    assert.equal(res.url, 'https://example.com/')
+    assert.equal(views.length, 2, '死条目应被摘除并重建视图')
+    assert.equal(host.webContentsId('main'), 101)
+})
+
+test('宿主：webContents destroyed 事件会立即清理 hosts 条目', () => {
+    let view
+
+    class FakeView {
+        constructor() {
+            this.listeners = {}
+            const wc = {
+                id: 5,
+                on: (evt, fn) => {
+                    (this.listeners[evt] ||= []).push(fn)
+                },
+                setWindowOpenHandler() {
+                },
+                getURL: () => '',
+                isDestroyed: () => false,
+                close: () => {
+                },
+            }
+            this.webContents = wc
+            view = this
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+    }
+
+    const win = {
+        isDestroyed: () => false,
+        contentView: {
+            addChildView() {
+            }, removeChildView() {
+            }
+        },
+    }
+    const host = bv.createBrowserViewHost({WebContentsView: FakeView}, {getWindow: () => win})
+    host.ensureView('main')
+    assert.equal(host.webContentsId('main'), 5)
+
+    for (const fn of view.listeners.destroyed || []) fn()
+
+    assert.equal(host.getView('main'), null)
+    assert.equal(host.webContentsId('main'), null)
+})
+
+test('宿主：窗口被销毁后 attach 重新绑定新窗口并重新挂载', async () => {
+    class FakeView {
+        constructor() {
+            this.webContents = {
+                id: 9,
+                on() {
+                },
+                setWindowOpenHandler() {
+                },
+                getURL: () => '',
+                isDestroyed: () => false,
+                close: () => {
+                },
+            }
+        }
+
+        setBounds() {
+        }
+
+        setVisible() {
+        }
+    }
+
+    const added = []
+    const oldWin = {
+        isDestroyed: () => true,
+        contentView: {
+            addChildView() {
+            }, removeChildView() {
+            }
+        },
+    }
+    const newWin = {
+        isDestroyed: () => false,
+        contentView: {
+            addChildView: (v) => added.push(v),
+            removeChildView() {
+            },
+        },
+    }
+    let current = oldWin
+    const host = bv.createBrowserViewHost(
+        {WebContentsView: FakeView},
+        {getWindow: () => current},
+    )
+    host.ensureView('main')
+
+    current = newWin
+    await host.attach('main', {x: 0, y: 0, width: 10, height: 10})
+
+    assert.equal(added.length, 1, '新窗口应重新 addChildView')
+})

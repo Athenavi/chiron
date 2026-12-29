@@ -33,6 +33,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from app.gateway.provider import normalize_tool_arguments
+
 logger = logging.getLogger(__name__)
 
 #: 单条消息 content 的**兜底**截断上限。只在归档不可用时使用。
@@ -818,7 +820,25 @@ async def _decode_message_rows(
         return []
 
     await _backfill_tool_call_names(pool, session_id, out)
+    _repair_tool_arguments(out)
     return out
+
+
+def _repair_tool_arguments(messages: list[dict[str, Any]]) -> None:
+    """原地把历史里存的 ``tool_calls[].arguments`` 归一成合法 JSON 字符串。
+
+    存量会话可能残留 ``finish_reason=length`` 截断的半截 JSON 或空串；历史每轮
+    重发给 OpenAI 兼容网关时会解析每条 arguments，非法直接 400 整轮（见
+    ``normalize_tool_arguments``）。在读取处修一次，所有下游（chat/completions、
+    Responses、Anthropic、压缩）看到的都是合法 JSON。
+    """
+    for m in messages:
+        for tc in m.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            tc["arguments"] = normalize_tool_arguments(
+                tc.get("arguments"), call_id=str(tc.get("id") or "")
+            )
 
 
 async def load_messages(

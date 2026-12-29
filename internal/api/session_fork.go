@@ -18,10 +18,11 @@ import (
 
 	"github.com/Athenavi/chiron/internal/auth"
 	"github.com/Athenavi/chiron/internal/session"
+	"github.com/Athenavi/chiron/internal/settings"
 )
 
 // ForkConversationHandler 从既有会话分叉出新会话。
-func ForkConversationHandler(sessionMgr *session.Manager) http.HandlerFunc {
+func ForkConversationHandler(sessionMgr *session.Manager, stores ...*settings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims := auth.GetClaims(r.Context())
 		if claims == nil {
@@ -33,6 +34,17 @@ func ForkConversationHandler(sessionMgr *session.Manager) http.HandlerFunc {
 			BadRequest(w, "session id is required")
 			return
 		}
+		var store *settings.Store
+		if len(stores) > 0 {
+			store = stores[0]
+		}
+		collab, _, ok := authorizeCollab(w, r, sessionMgr, store, sessionID, func(c collabCapabilities) bool {
+			return c.Submit
+		})
+		if !ok {
+			return
+		}
+		ownerID := collab.OwnerID
 		var body struct {
 			// FromIndex：保留前多少条消息（含第 FromIndex 条）。1 表示"只留第一条"。
 			FromIndex int    `json:"from_index"`
@@ -47,7 +59,7 @@ func ForkConversationHandler(sessionMgr *session.Manager) http.HandlerFunc {
 			return
 		}
 
-		newID, copied, err := sessionMgr.ForkSession(r.Context(), sessionID, claims.UserID, body.Title, body.FromIndex)
+		newID, copied, err := sessionMgr.ForkSession(r.Context(), sessionID, ownerID, body.Title, body.FromIndex)
 		if err != nil {
 			slog.Warn("fork conversation failed", "session", sessionID, "error", err)
 			// 分不清"不存在"与"无权限"时一律 400：与只读接口一致，不泄露存在性

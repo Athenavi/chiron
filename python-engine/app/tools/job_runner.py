@@ -50,7 +50,39 @@ def _shell_cmd() -> list[str]:
     return [os.environ.get("SHELL", "/bin/bash"), "-c"]
 
 
-async def _kill_proc(proc: asyncio.subprocess.Process) -> None:
+async def _kill_proc(proc: asyncio.subprocess.Process, job: Any = None) -> None:
+    """终止后台命令的**整棵进程树**。
+
+    Windows 上 `proc.kill()` 只杀 `cmd.exe` 外壳；它拉起的真实命令（python/node/…）
+    仍持有 stdout 管道，`communicate` 会一直等到子进程自然退出 —— 取消看起来
+    “没生效”。`_job` 是 job_runner 给本次命令挂上的 Job Object（KILL_ON_JOB_CLOSE），
+    关掉句柄即回收整棵树；Job 不可用时退回 `taskkill /T`。
+    """
+    if job is not None:
+        try:
+            job.close()
+        except Exception:  # noqa: BLE001
+            pass
+    elif os.name == "nt" and getattr(proc, "pid", None) and proc.returncode is None:
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                from app.isolation import COMMAND_LIMITS, attach_job
+
+                _killer_job = attach_job(killer, COMMAND_LIMITS, label="job_runner:taskkill")
+            except Exception:  # noqa: BLE001
+                _killer_job = None
+            await asyncio.wait_for(killer.wait(), timeout=5)
+            if _killer_job is not None:
+                try:
+                    _killer_job.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
     if proc.returncode is None:
         try:
             proc.kill()
@@ -60,7 +92,7 @@ async def _kill_proc(proc: asyncio.subprocess.Process) -> None:
 
 
 async def _communicate_capped(
-    proc: asyncio.subprocess.Process, limit: int
+        proc: asyncio.subprocess.Process, limit: int, job: Any = None
 ) -> tuple[bytes, bool]:
     """读取 stdout，最多保留 `limit` 字节；超限杀进程并返回 overflowed=True。
 
@@ -90,7 +122,10 @@ async def _communicate_capped(
         chunks.append(chunk)
         total += len(chunk)
     if overflowed:
-        await _kill_proc(proc)
+        if job is None:
+            await _kill_proc(proc)
+        else:
+            await _kill_proc(proc, job)
     try:
         await proc.wait()
     except Exception:  # noqa: BLE001
@@ -98,7 +133,7 @@ async def _communicate_capped(
     return b"".join(chunks), overflowed
 
 
-async def _kill_watcher(redis: Any, job_id: str, proc: asyncio.subprocess.Process) -> None:
+async def _kill_watcher(redis: Any, job_id: str, proc: asyncio.subprocess.Process, job: Any = None) -> None:
     """轮询取消标志；发现后 kill 子进程（Redis 故障则静默退出，命令继续自然执行）。"""
     while True:
         await asyncio.sleep(KILL_POLL_INTERVAL)
@@ -108,52 +143,75 @@ async def _kill_watcher(redis: Any, job_id: str, proc: asyncio.subprocess.Proces
             return
         if v in (b"1", "1", 1):
             logger.info("tool_job kill flag observed, killing process", extra={"job_id": job_id})
-            await _kill_proc(proc)
+            await _kill_proc(proc, job)
             return
+
+
+async def _persist_job(**fields: Any) -> None:
+    """把作业状态/结果同步到 PostgreSQL（best-effort，不阻塞 Redis 路径）。"""
+    try:
+        from app.tools.context import get_session_id, get_tenant_id, get_user_id
+
+        if not fields.get("session_id"):
+            fields["session_id"] = get_session_id() or ""
+        if not fields.get("user_id"):
+            fields["user_id"] = get_user_id() or ""
+        if not fields.get("tenant_id"):
+            fields["tenant_id"] = get_tenant_id() or 0
+    except Exception:  # noqa: BLE001
+        pass
+    from app.tools import job_store
+
+    await job_store.safe_upsert(**fields)
 
 
 async def _write_meta(
     redis: Any, job_id: str, status: str, command: str = "", session_id: str = ""
 ) -> None:
-    if redis is None:
-        return
-    try:
-        mapping: dict[str, str] = {
-            "status": status,
-            "updated_at": str(time.time()),
-        }
-        if command:
-            mapping["command"] = command
-        if session_id:
-            mapping["session_id"] = session_id
-        await redis.hset(meta_key(job_id), mapping=mapping)
-        # created_at 只在第一次写入，避免后续状态更新把它改成"刚创建"。
-        await redis.hsetnx(meta_key(job_id), "created_at", str(time.time()))
-        await redis.expire(meta_key(job_id), JOB_RESULT_TTL)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("tool_job meta write failed: %s", exc)
+    if redis is not None:
+        try:
+            mapping: dict[str, str] = {
+                "status": status,
+                "updated_at": str(time.time()),
+            }
+            if command:
+                mapping["command"] = command
+            if session_id:
+                mapping["session_id"] = session_id
+            await redis.hset(meta_key(job_id), mapping=mapping)
+            # created_at 只在第一次写入，避免后续状态更新把它改成"刚创建"。
+            await redis.hsetnx(meta_key(job_id), "created_at", str(time.time()))
+            await redis.expire(meta_key(job_id), JOB_RESULT_TTL)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tool_job meta write failed: %s", exc)
+    await _persist_job(
+        job_id=job_id, status=status, command=command, session_id=session_id
+    )
 
 
 async def _write_result(redis: Any, job_id: str, status: str, output: str = "", exit_code: int = 0) -> None:
-    if redis is None:
-        return
-    try:
-        await redis.set(
-            result_key(job_id),
-            json.dumps({"job_id": job_id, "status": status, "output": output, "exit_code": exit_code}, ensure_ascii=False),
-            ex=JOB_RESULT_TTL,
-        )
-        await redis.hset(
-            meta_key(job_id),
-            mapping={
-                "status": status,
-                "exit_code": str(exit_code),
-                "updated_at": str(time.time()),
-            },
-        )
-        await redis.delete(kill_key(job_id))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("tool_job result write failed: %s", exc)
+    if redis is not None:
+        try:
+            await redis.set(
+                result_key(job_id),
+                json.dumps({"job_id": job_id, "status": status, "output": output, "exit_code": exit_code},
+                           ensure_ascii=False),
+                ex=JOB_RESULT_TTL,
+            )
+            await redis.hset(
+                meta_key(job_id),
+                mapping={
+                    "status": status,
+                    "exit_code": str(exit_code),
+                    "updated_at": str(time.time()),
+                },
+            )
+            await redis.delete(kill_key(job_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tool_job result write failed: %s", exc)
+    await _persist_job(
+        job_id=job_id, status=status, output=output, exit_code=exit_code
+    )
 
 
 def restore_job_context(payload: dict[str, Any]) -> None:
@@ -278,7 +336,7 @@ async def execute_tool_job(
     _job = attach_job(proc, COMMAND_LIMITS, label="job_runner")
     watcher: asyncio.Task[Any] | None = None
     if redis is not None:
-        watcher = asyncio.create_task(_kill_watcher(redis, job_id, proc))
+        watcher = asyncio.create_task(_kill_watcher(redis, job_id, proc, _job))
 
     status = "completed"
     exit_code = 0
@@ -286,7 +344,7 @@ async def execute_tool_job(
     timed_out = False
     try:
         out_b, overflowed = await asyncio.wait_for(
-            _communicate_capped(proc, JOB_MAX_OUTPUT_BYTES), timeout=timeout
+            _communicate_capped(proc, JOB_MAX_OUTPUT_BYTES, _job), timeout=timeout
         )
         output = out_b.decode("utf-8", errors="replace")
         if overflowed:
@@ -296,9 +354,10 @@ async def execute_tool_job(
                 f"\n[output exceeded {JOB_MAX_OUTPUT_BYTES} bytes; process killed]"
             )
         exit_code = proc.returncode or 0
-        # 被 kill 判定：退出码 <0 且存在取消标志（Redis 可用时）
+        # 被 kill 判定：取消标志存在即取消（Windows 经 Job Object 终止的进程
+        # returncode 可能是 0/正数，不能只靠 POSIX 的负退出码判断）。
         killed = False
-        if exit_code < 0 and redis is not None:
+        if redis is not None:
             try:
                 killed = await redis.get(kill_key(job_id)) in (b"1", "1", 1)
             except Exception:  # noqa: BLE001
@@ -310,12 +369,12 @@ async def execute_tool_job(
     except TimeoutError:
         status = "failed"
         timed_out = True
-        await _kill_proc(proc)
+        await _kill_proc(proc, _job)
         output = f"[timed out after {timeout}s]"
         exit_code = -1
     except asyncio.CancelledError:
         status = "cancelled"
-        await _kill_proc(proc)
+        await _kill_proc(proc, _job)
         # 取消会**向外抛**，尾部的审计写不到 —— 所以在这里先记一笔（取消 ≠ 失败）
         _audit_job(
             command, OUTCOME_CANCELLED, started=started, exit_code=-1, reason="job cancelled"
@@ -324,6 +383,11 @@ async def execute_tool_job(
     finally:
         if watcher is not None:
             watcher.cancel()
+        if _job is not None:
+            try:
+                _job.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     if status == "cancelled":
         await _write_meta(redis, job_id, "cancelled", command, session_id)

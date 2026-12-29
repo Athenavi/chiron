@@ -213,5 +213,14 @@ func (h *AdminHandler) RedisFlushAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("redis flushed", "masters", masters)
+	// keyset 是 DB 权威层的运行镜像：清空 Redis 后立即回填，否则引擎 KeyRing 会一直
+	// configured=0、模型发现也失效，用户只能重启网关才能恢复。
+	if h.cfg != nil {
+		if n, err := HydrateProviderKeysets(r.Context(), h.cfg); err != nil {
+			slog.Warn("llm keysets rehydrate after flush failed", "error", err)
+		} else if n > 0 {
+			slog.Info("llm keysets rehydrated after flush", "providers", n)
+		}
+	}
 	OK(w, map[string]interface{}{"status": "flushed", "masters": masters})
 }

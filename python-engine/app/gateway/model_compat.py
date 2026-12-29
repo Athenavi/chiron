@@ -40,13 +40,18 @@ logger = logging.getLogger(__name__)
 
 #: 订阅套餐**默认**覆盖的模型族（OpenCode Go，按 2026-11 的套餐清单归纳为前缀）。
 #: 用前缀而不是精确 id：`glm-5.3` / `glm-5.3-flash` 这类小版本变化很频繁。
+#:
+#: ⚠ DeepSeek 只能写版本化前缀 `deepseek-v`，**不能**写成宽泛的 `deepseek`：
+#: `deepseek-chat` / `deepseek-reasoner` 是 DeepSeek 直连 API 的模型名，套餐里没有，
+#: 发过去会得到 400（"Model deepseek-chat isn't included in OpenCode Go"）。
+#: 套餐里的是 `deepseek-v4.1-flash` / `deepseek-v4-pro` 这类版本化模型。
 DEFAULT_PLAN_ALLOWLIST: dict[str, tuple[str, ...]] = {
     "opencode-go": (
         "glm",
         "kimi",
         "qwen",
         "minimax",
-        "deepseek",
+        "deepseek-v",
         "grok",
         "gpt-oss",
         "gpt-5",

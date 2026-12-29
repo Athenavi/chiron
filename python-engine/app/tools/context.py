@@ -83,7 +83,7 @@ def get_project() -> str:
 
 
 def get_project_locator() -> dict[str, str]:
-    """当前项目的身份快照（S0：id/provider/device_id/root/root_key）。
+    """当前项目的身份快照（id/provider/device_id/root/root_key）。
 
     与 `get_project()` 的区别：`project` 是**记忆隔离键**（字符串 workspace id），
     这里描述的是**文件身份**（哪个 provider、哪台设备、规范化路径键）。远程/多设备
@@ -116,6 +116,25 @@ def get_plugin_names() -> list[str]:
 def get_gateway() -> Any:
     """当前运行的 GatewayRouter 引用（子 agent 委派需要）。"""
     return get_tool_context("gateway", None)
+
+
+#: 平台固定附加到工具面的交互/发现工具：不依赖组合白名单，也不受组合上限裁掉。
+PLATFORM_TOOL_NAMES: frozenset[str] = frozenset({"tool_search", "ask_user"})
+
+
+def get_tool_ceiling() -> frozenset[str] | None:
+    """当前组合的工具面硬上限；没有组合生效时返回 ``None``。
+
+    ``None`` 与空集语义不同：``None`` = 不设上限（历史路径，行为不变）；
+    空集 = 组合一个工具都不允许（只剩平台固定工具）。由 ``AgentRuntime.run``
+    在组合准入通过后写入，``tool_search`` 与 ``_get_core_tools`` 读取。
+    """
+    raw = (_current_context.get() or {}).get("composition_tool_ceiling")
+    if raw is None:
+        return None
+    if isinstance(raw, (set, frozenset, list, tuple)):
+        return frozenset(str(name) for name in raw if name)
+    return None
 
 
 def get_activated_tools() -> set[str]:
@@ -204,15 +223,20 @@ def tool_call_scope(tool_call_id: str, *, span_id: str = "") -> Iterator[None]:
         merged["tool_call_id"] = tool_call_id
     if span_id:
         merged["tool_span_id"] = span_id
-    _current_context.set(merged)
+    token = _current_context.set(merged)
     try:
         yield
     finally:
-        # 只回滚身份键：工具在作用域内写下的其它键必须留下（见 docstring）。
-        current = dict(_current_context.get() or {})
-        for key, prev in (("tool_call_id", prev_call), ("tool_span_id", prev_span)):
-            if prev is _missing:
-                current.pop(key, None)
-            else:
-                current[key] = prev
-        _current_context.set(current)
+        # 快速路径：作用域内没有再次 set 时，直接 reset 回进入前的同一份映射，免去
+        # 退出时的整表复制；语义与下面的精确恢复完全一致。
+        if _current_context.get() is merged:
+            _current_context.reset(token)
+        else:
+            # 只回滚身份键：工具在作用域内写下的其它键必须留下（见 docstring）。
+            current = dict(_current_context.get() or {})
+            for key, prev in (("tool_call_id", prev_call), ("tool_span_id", prev_span)):
+                if prev is _missing:
+                    current.pop(key, None)
+                else:
+                    current[key] = prev
+            _current_context.set(current)

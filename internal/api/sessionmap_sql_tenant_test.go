@@ -36,7 +36,7 @@ func TestSmTenantStringIsNotEncodableAsSmallint(t *testing.T) {
 func TestSessionMapSQLTenantParamsAreSmallint(t *testing.T) {
 	cases := map[string][]string{
 		"project_files.go": {
-			"wsID, smTenantID(claims), claims.UserID",
+			"wsID, smTenantID(claims)",
 		},
 		"checkpoint_diff.go": {
 			"cid, smTenantID(claims), claims.UserID",
@@ -48,7 +48,7 @@ func TestSessionMapSQLTenantParamsAreSmallint(t *testing.T) {
 			"id, smTenantID(claims), claims.UserID",
 		},
 		"file_refs.go": {
-			"sessionID, smTenantID(claims), claims.UserID",
+			"sessionID, smTenantID(claims)",
 		},
 		"project_checkpoints.go": {
 			"args := []interface{}{wsID, smTenantID(claims), claims.UserID}",

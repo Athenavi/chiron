@@ -507,6 +507,15 @@ type PythonEvent struct {
 	// 任何一段漏字段都只在最后一段表现为"某个字段莫名其妙没了"。
 	Revision int `json:"revision,omitempty"`
 
+	// EffectKind / EffectOK / EffectTarget：`host_effect` 事件上的宿主 broker 效应。
+	//
+	// 只在宿主 broker 真正完成（或明确失败）一次经授权的 workspace 操作后发出；扩展
+	// 返回的 JSON、工具名与输入路径都不能产生它。网关据此喂 evidence.Collector 的
+	// 宿主效应入口，让进程外扩展工具的改动进入 agentgoal 判定（不按工具名猜测）。
+	EffectKind   string `json:"effect_kind,omitempty"`
+	EffectOK     bool   `json:"effect_ok,omitempty"`
+	EffectTarget string `json:"effect_target,omitempty"`
+
 	// ── 子 Agent 进度事件（type 前缀 "subagent."，见 python-engine/app/agent/event_sink.py）──
 	// 这些字段让前端能按 run_id 建树、并按 depth/parent_run_id 还原层级；
 	// 主对话事件不带这些字段（omitempty 保证不污染既有帧）。

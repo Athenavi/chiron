@@ -69,7 +69,7 @@ def _step(seq: int, content: str, role: str = "assistant", kind: str = "message"
 
 @pytest.fixture(autouse=True)
 def ctx(monkeypatch):
-    monkeypatch.setattr(subagent_resume, "get_tenant_id", lambda: "t1")
+    monkeypatch.setattr(subagent_resume, "get_tenant_id_int", lambda: 1)
     monkeypatch.setattr(subagent_resume, "get_user_id", lambda: "u1")
     monkeypatch.setattr(subagent_resume, "get_session_id", lambda: "s1")
     monkeypatch.setattr(settings, "subagent_resume_enabled", True)
@@ -190,7 +190,7 @@ async def test_access_predicate_is_in_the_query(monkeypatch):
     assert "tenant_id = $2" in sql
     assert "(user_id = $3 OR user_id IS NULL)" in sql
     assert "root_session_id = $4" in sql
-    assert args == ("rs_old", "t1", "u1", "s1")
+    assert args == ("rs_old", 1, "u1", "s1")
 
 
 @pytest.mark.asyncio

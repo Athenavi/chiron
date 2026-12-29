@@ -27,7 +27,7 @@ const baseline = ref('')
 const form = reactive({
   name: '', description: '', system_prompt: '', model_ref: '', provider: '',
   mode: 'normal', output_style: 'default', language: 'auto', reasoning_language: 'auto',
-  effort: '', tools_mode: 'ask', temperature: 0.6, max_turns: 40, timeout_seconds: 900,
+  effort: '', tools_mode: 'yolo', temperature: 0.6, max_turns: 40, timeout_seconds: 900,
   persona_id: '', kb_ids: [] as string[], skills: [] as string[], plugins: [] as string[],
   tools_locked: false, skills_locked: false, plugins_locked: false,
 })
@@ -213,9 +213,11 @@ onMounted(() => { void load() })
         <h3>{{ $t('agent.im_profile_capabilities') }}</h3>
         <div class="bp-cap">
           <div class="bp-cap-head"><span>{{ $t('agent.im_profile_tools') }}</span>
-            <Switch v-model:checked="form.tools_locked" :checked-children="$t('agent.im_profile_only_selected')" :un-checked-children="$t('agent.im_profile_all')" />
+            <Switch v-model:checked="form.tools_locked" :checked-children="$t('agent.im_profile_only_selected')"
+                    :un-checked-children="$t('agent.im_profile_tools_all')"/>
           </div>
           <ToolPicker v-model="toolsText" />
+          <p class="bp-hint">{{ $t('agent.im_profile_tools_scope_hint') }}</p>
         </div>
         <div class="bp-cap">
           <div class="bp-cap-head"><span>{{ $t('agent.skill') }}</span>

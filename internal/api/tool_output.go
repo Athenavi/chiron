@@ -50,10 +50,7 @@ func (h *ConversationHandler) ToolOutput(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	sess, err := h.sessionMgr.GetSession(r.Context(), sessionID)
-	if err != nil || sess.UserID != claims.UserID {
-		// 会话不存在与不归你所有，对外必须不可区分。
-		NotFound(w, "tool call not found")
+	if _, _, ok := h.authorizeViewer(w, r, sessionID); !ok {
 		return
 	}
 

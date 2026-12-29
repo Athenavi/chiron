@@ -97,10 +97,11 @@ async def test_memory_remember_and_recall():
 
 
 @pytest.mark.asyncio
-async def test_pm_fallback_without_gateway():
+async def test_pm_without_gateway_reports_explicit_error():
+    """无 LLM 网关时明确报错，不返回伪造的 PRD 文本（与 skill_generate 同口径）。"""
     res = await registry.execute("prd_generate", {"description": "A simple todo app"})
-    assert "output" in res
-    assert "A simple todo app" in res["output"]
+    assert "output" not in res
+    assert "no LLM gateway bound" in res.get("error", "")
 
 
 @pytest.mark.asyncio

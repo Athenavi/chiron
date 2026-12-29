@@ -26,14 +26,21 @@ logger = logging.getLogger(__name__)
 ENV_PUBKEY = "CHIRON_COMPONENT_PUBKEY"
 #: 构建期签名私钥（Ed25519 seed 或 PKCS8 DER 的 base64）。
 ENV_SIGNING_KEY = "CHIRON_COMPONENT_SIGNING_KEY"
+#: 自动更新发布私钥（PKCS8 DER 的 base64）：未配置 CHIRON_COMPONENT_SIGNING_KEY 时复用同一发布信任根。
+ENV_FALLBACK_SIGNING_KEY = "CHIRON_UPDATE_SIGNING_KEY"
+
+#: 内嵌的组件发布公钥（Ed25519 SPKI DER base64），与自动更新发布公钥同一把
+#: （frontend-vue/electron/update-pubkey.cjs）。私钥只存在于发布构建环境，不进仓库。
+EMBEDDED_PUBKEY = "MCowBQYDK2VwAyEAmf5GJZyIvGnxCJNjwapR9GRu3CivgmqDu5HQbjbBxuc="
 
 #: 参与签名的字段（按此顺序、此集合做规范化）。刻意**排除** `signature` 自身。
 _SIGNED_KEYS = ("name", "version", "entry", "files", "sha256", "args", "health")
 
 
 def embedded_public_key() -> str:
-    """内嵌/环境提供的 Ed25519 公钥（SPKI DER 的 base64）。空串表示未配置。"""
-    return str(os.environ.get(ENV_PUBKEY, "")).strip()
+    """发布者公钥（SPKI DER 的 base64）：环境变量覆盖优先，否则用内嵌发布公钥。"""
+    override = str(os.environ.get(ENV_PUBKEY, "")).strip()
+    return override or EMBEDDED_PUBKEY
 
 
 def canonical_payload(payload: Mapping[str, Any]) -> bytes:
@@ -98,8 +105,10 @@ def manifest_fingerprint(payload: Mapping[str, Any]) -> str:
 
 
 def signing_key_b64() -> str:
-    """构建期签名私钥（base64）。空串表示未配置。"""
-    return str(os.environ.get(ENV_SIGNING_KEY, "")).strip()
+    """构建期签名私钥（base64）。未配置组件专用私钥时回退到更新发布私钥。"""
+    return str(
+        os.environ.get(ENV_SIGNING_KEY, "") or os.environ.get(ENV_FALLBACK_SIGNING_KEY, "")
+    ).strip()
 
 
 def sign_payload(payload: Mapping[str, Any], private_key_b64: str = "") -> dict[str, Any]:

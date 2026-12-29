@@ -18,6 +18,8 @@ export default {
   // الطلب
   invalid_request: 'تم رفض الطلب. يرجى المراجعة والمحاولة مرة أخرى.',
   session_busy: 'لا يزال الرد السابق قيد التنفيذ. انتظر انتهاءه أو أصلح الجلسة ثم أعد المحاولة.',
+  composition_locked: 'الجلسة قيد التشغيل. بدّل التكوين بعد انتهاء الدور الحالي.',
+  composition_invalid: 'التكوين المحدد غير صالح. تحقق من إعداداته ثم أعد المحاولة.',
   session_busy_repair: 'إصلاح الجلسة',
   session_busy_auto_recover: 'يُستعاد تلقائيًا خلال ~{n} دقيقة',
   session_busy_auto_recover_in: 'يُستعاد تلقائيًا بعد {time}',
@@ -53,6 +55,9 @@ export default {
   git_credential_not_found: 'بيانات الاعتماد غير موجودة أو غير متاحة',
   git_credential_host_mismatch: 'مضيف بيانات الاعتماد لا يطابق المستودع البعيد؛ اختر بيانات مطابقة',
   git_credential_kind_unsupported: 'نوع بيانات الاعتماد لا يطابق بروتوكول المستودع البعيد',
+  git_credential_required: 'يجب اختيار بيانات اعتماد Git محفوظة قبل الالتزام والدفع',
+  git_commit_failed: 'فشل التجهيز أو الالتزام؛ تحقق من حالة المستودع ثم أعد المحاولة',
+  git_nothing_to_commit: 'لا توجد تغييرات للالتزام بها',
   git_credential_project_forbidden: 'بيانات الاعتماد هذه غير مرتبطة بالمشروع الحالي',
   git_credential_host_key_unavailable: 'تعذر جلب أو التحقق من مفتاح مضيف SSH؛ تحقق من الوصول أو استخدم HTTPS',
   git_detached_head: 'أنت حاليًا في detached HEAD؛ انتقل إلى فرع أولاً',
@@ -74,6 +79,9 @@ export default {
   service_unavailable: 'الخدمة غير متاحة مؤقتًا. يرجى المحاولة لاحقًا.',
   internal_error: 'حدث خطأ من جانبنا. يرجى المحاولة لاحقًا.',
   request_failed: 'فشل الطلب. يرجى المحاولة لاحقًا.',
+    // إدارة المكوّنات المحلية: يجب أن تفشل الكتابة بأمان عندما لا تتوفر قناة تحكم
+    // سطح المكتب (الوضع الجماعي) أو يتعذّر الوصول إليها — دون الإيحاء بأن العملية نجحت.
+  component_control_unavailable: 'تعذّر التحكم في المكوّنات المحلية: قناة تحكم سطح المكتب غير مهيأة أو غير قابلة للوصول. أدر المكوّنات المحلية من تطبيق Chiron لسطح المكتب، أو تأكد من أنه يعمل ثم أعد المحاولة.',
   error: "## خطأ",
   messagelist_render_error_fell_back_to_full_static_render: "[MessageList] خطأ في العرض، تم الرجوع إلى عرض ثابت كامل",
   messagelist_windowing_failed_repeatedly_fell_back_to_full_render: "[MessageList] فشل تغطية النوافذ المتكرر، تم الرجوع إلى العرض الكامل",
