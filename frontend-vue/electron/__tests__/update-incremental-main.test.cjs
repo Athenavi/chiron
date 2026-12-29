@@ -88,8 +88,9 @@ test('检查更新：两条路径都机会性挂增量信息，验签/schema 不
     assert.match(fetchBlock, /if \(!verified\.ok\)[\s\S]*?continue/)
     assert.match(
         fetchBlock,
-        /validateFilesManifest\(parsed,\s*\{\s*platform: 'win32',\s*arch: 'x64',\s*version\s*\}\)/,
+        /validateFilesManifest\(parsed,\s*\{[^}]*platform: 'win32'[^}]*arch: 'x64'[^}]*version[^}]*\}\)/,
     )
+    assert.match(fetchBlock, /validateFilesManifest\(parsed,\s*\{[^}]*releaseTag: tag[^}]*\}\)/)
     assert.match(fetchBlock, /if \(!validated\.ok\)[\s\S]*?continue/)
 
     const attachBlock = sliceBetween(mainSource, 'async function attachIncrementalInfo', 'async function loadIncrementalSource')
@@ -110,17 +111,24 @@ test('增量流程顺序：基线→扫描→计划→Range→校验→apply.jso
         'buildApplyPlan({',
         'writeApplyPlan(applyPlan)',
         'fs.promises.copyFile(updaterSource, updaterDst)',
-        'spawn(updaterDst,',
         "job.state = 'launching'",
+        'const child = spawn(',
         'app.quit()',
     ])
     // updater 不能从安装目录就地运行（会被自己替换），必须复制到版本目录再拉起。
     assert.ok(block.includes("const updaterSrc = path.join(process.resourcesPath, UPDATER_EXE_NAME)"))
-    assert.ok(block.includes("const updaterDst = path.join(incrementalManifestDir(job.version), UPDATER_EXE_NAME)"))
+    assert.ok(block.includes("`chiron-updater-${process.pid}-${Date.now()}.exe`"), 'updater 副本必须使用唯一文件名')
     assert.ok(block.includes('detached: true'))
     assert.ok(block.includes("--plan"))
     assert.ok(block.includes('updaterSource = stagedUpdater'), '目标版本自带的 updater 在计划内时必须优先使用 staged 副本')
     assert.ok(block.includes('launchArgs: process.argv.slice(1)'), '重启时必须保留原进程启动参数')
+    // P2-4/P2-5：准备与拉起失败必须回退完整安装包；launching 必须在 spawn 之前落盘。
+    assert.ok(block.includes("return fallback('apply-plan')"), 'apply 计划/复制 updater 失败必须回退完整包')
+    assert.ok(block.includes("return fallback('updater-spawn')"), 'spawn updater 失败必须回退完整包')
+    const launchIdx = block.indexOf("job.state = 'launching'")
+    const persistIdx = block.indexOf('await persistUpdateJob(true)', launchIdx)
+    const spawnIdx = block.indexOf('const child = spawn(', launchIdx)
+    assert.ok(launchIdx >= 0 && persistIdx > launchIdx && spawnIdx > persistIdx, '必须先持久化 launching 再 spawn updater')
 })
 
 test('Range 缓存写满也要校验内容指纹；解压/条目/Range 错误清理缓存后提示重试', () => {
@@ -257,7 +265,7 @@ test('落盘清单使用前重新验签，清单版本必须与任务版本一�
     assert.ok(sourceBlock.includes('verifySignature(raw, sigText, updatePublicKey())'))
     assert.match(sourceBlock, /if \(!verified\.ok\)[\s\S]*?return null/)
     assert.ok(sourceBlock.includes('incrementalTagMatchesVersion(tag, version)'))
-    assert.match(sourceBlock, /version,\s*\}\)/)
+    assert.match(sourceBlock, /version,\s*releaseTag: tag,\s*\}\)/)
 })
 
 test('前端类型、VersionPanel 文案与三语 key 同步', () => {
@@ -330,7 +338,8 @@ test('P2 修复：状态原子持久化、启动恢复与清理、探测负缓�
     // 缺陷 8/启动恢复：whenReady 立即恢复任务，后台清扫旧版本目录并保留活动任务版本。
     assert.ok(mainSource.includes('void loadUpdateJob().catch('), 'whenReady 启动即恢复上次更新任务')
     const cleanupBlock = sliceBetween(mainSource, 'function scheduleUpdateDirsCleanup()', 'async function loadUpdateJob()')
-    assert.ok(cleanupBlock.includes('pruneStaleUpdateDirs(updateRootDir(), keep)'))
+    assert.ok(cleanupBlock.includes('pruneStaleUpdateDirs(updateRootDir(), keep, {'))
+    assert.ok(cleanupBlock.includes('minAgeMs: 10 * 60 * 1000'))
     assert.ok(cleanupBlock.includes('if (updateJob && isSafeVersionSegment(updateJob.version)) keep.push(updateJob.version)'))
     assert.ok(cleanupBlock.includes('updateDirsCleanupStarted'))
 
@@ -366,4 +375,93 @@ test('P2 修复：状态原子持久化、启动恢复与清理、探测负缓�
     assert.ok(full.includes('job.installerSize = job.total'))
     const freshBlock = sliceBetween(mainSource, 'function newUpdateJobFromLatest()', 'async function sha512File')
     assert.ok(freshBlock.includes('installerSize: Number(file.size) || 0'))
+})
+
+test('P3 加固：重启按钮/IPC、hash cache 原子写、tag 交叉校验、owned 基线恢复、清理跳过近期目录', () => {
+    // applied 终态可一键重启：主进程 IPC（受信任来源校验）+ preload + 渲染层按钮 + 三语 key。
+    const relaunchBlock = sliceBetween(mainSource, "ipcMain.handle('desktop:relaunch-app'", "ipcMain.handle(")
+    assert.ok(relaunchBlock.includes('assertTrustedSender(event)'))
+    assert.ok(relaunchBlock.includes('app.relaunch()'))
+    assert.ok(relaunchBlock.includes('app.exit(0)'))
+    assert.ok(read('frontend-vue/electron/preload.cjs').includes("relaunchApp: () => ipcRenderer.invoke('desktop:relaunch-app')"))
+    assert.ok(deviceSource.includes('relaunchApp?: () => Promise<{ ok?: boolean; message?: string }>'))
+    assert.ok(deviceSource.includes('async function relaunchApp()'))
+    assert.ok(panelSource.includes('@click="restart"'))
+    assert.ok(panelSource.includes('v-if="jobApplied"'))
+    for (const lang of ['zh-CN', 'en-US', 'ar']) {
+        assert.ok(read(`frontend-vue/src/locales/${lang}/settings.ts`).includes('version_update_restart'), lang)
+    }
+
+    // hash cache 原子写：不得再拼固定 .tmp + 裸 rename。
+    const hashCacheBlock = sliceBetween(mainSource, 'async function saveIncrementalHashCache', 'async function')
+    assert.ok(hashCacheBlock.includes('writeFileAtomic(file,'))
+    assert.equal(hashCacheBlock.includes('${file}.tmp'), false)
+
+    // tag 与清单版本交叉校验 + owned:false 回查官方清单重建基线。
+    const releaseListBlock = sliceBetween(mainSource, 'async function checkUpdateViaReleaseList', 'async function checkAppUpdate')
+    assert.ok(releaseListBlock.includes('incrementalTagMatchesVersion(String(release.tag'))
+    const tryBlock = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
+    assert.ok(tryBlock.includes('recoverOwnedBaselineFromOfficial('))
+    const recoverBlock = sliceBetween(mainSource, 'async function recoverOwnedBaselineFromOfficial', 'async function tryIncrementalUpdate')
+    assert.ok(recoverBlock.includes('verifySignature(raw, sigText, updatePublicKey())'))
+    assert.ok(recoverBlock.includes('validateFilesManifest('))
+    assert.ok(recoverBlock.includes('owned: true'))
+    assert.ok(recoverBlock.includes('writeInstalledBaseline('))
+
+    // 启动清理跳过近期/活跃目录。
+    assert.ok(mainSource.includes('minAgeMs: 10 * 60 * 1000'))
+})
+
+test('P4 加固：陈旧 lock 时效、公钥覆盖门禁、install-root 绑定、重定向白名单与全量下载网络续传重试', () => {
+    // updater.lock 时效窗口：startedAt 过期即清理，不因 PID 复用锁死启动。
+    const lockBlock = sliceBetween(mainSource, 'async function readActiveUpdaterLock', 'async function handleActiveUpdaterOnBoot')
+    assert.ok(lockBlock.includes('UPDATER_LOCK_STALE_MS'))
+    assert.ok(lockBlock.includes('Date.parse(parsed.startedAt)'))
+    assert.ok(lockBlock.includes('清理陈旧的 updater.lock'))
+    assert.ok(mainSource.includes('const UPDATER_LOCK_STALE_MS = 30 * 60 * 1000'))
+
+    // 打包环境默认忽略 CHIRON_UPDATE_PUBKEY 覆盖。
+    const keyBlock = sliceBetween(mainSource, 'function updatePublicKey()', 'function incrementalEnabled()')
+    assert.ok(keyBlock.includes('CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE'))
+    assert.ok(keyBlock.includes('app.isPackaged'))
+
+    // apply.json 的 installRoot 与启动器传入目录绑定。
+    const spawnBlock = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
+    assert.ok(spawnBlock.includes("'--install-root', installRoot"))
+
+    // 重定向后的最终响应域名白名单，每个 net.fetch 响应都要校验。
+    assert.ok(mainSource.includes('TRUSTED_UPDATE_HOSTS'))
+    for (const host of ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']) {
+        assert.ok(mainSource.includes(`'${host}'`), host)
+    }
+    const checks = (mainSource.match(/^\s*assertTrustedUpdateResponse\(res\)/gm) || []).length
+    assert.ok(checks >= 5, `每个 net.fetch 响应都需校验最终域名，当前 ${checks} 处`)
+
+    // 全量下载瞬时网络错误：1 秒退避、保留 .part 续传、空闲超时不重试。
+    const full = sliceBetween(mainSource, 'async function runFullUpdateJob(job)', 'async function startUpdateInstall')
+    assert.ok(full.includes('retryPause()'))
+    assert.ok(full.includes('refreshStart()'))
+    assert.ok(full.includes('attempt < 2'))
+    assert.ok(full.includes('controller.signal.aborted'))
+    assert.ok(full.includes('安装包下载网络错误'))
+    assert.ok(full.includes('安装包下载中断'))
+
+    // owned 基线恢复：候选 tag 覆盖 lastUpdate.tag + V/v/裸版本号，并并发探测。
+    const recoverBlock = sliceBetween(mainSource, 'async function recoverOwnedBaselineFromOfficial', 'async function tryIncrementalUpdate')
+    assert.ok(recoverBlock.includes('candidateTags.push(`V${version}`, `v${version}`, String(version))'))
+    assert.ok(recoverBlock.includes('await Promise.all('))
+})
+
+test('P5 加固：apply.json 哈希经命令行绑定给更新器，磁盘预检查询失败留痕但不阻断', () => {
+    const spawnBlock = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
+    assert.ok(spawnBlock.includes("'--plan-sha256', applyPlanSHA256"))
+    assert.ok(spawnBlock.includes("createHash('sha256')"))
+    assert.ok(spawnBlock.includes('readFile(applyPlan.applyPath)'))
+
+    const goSource = read('cmd/chiron-updater/main.go')
+    assert.ok(goSource.includes('expectedPlanSHA256'))
+    assert.ok(goSource.includes('"plan-sha256"'))
+    assert.ok(goSource.includes('apply plan hash mismatch'))
+    assert.ok(goSource.includes('disk space check skipped'))
+    assert.equal(goSource.includes('_ = path'), false)
 })

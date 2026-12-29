@@ -267,6 +267,40 @@ node --test frontend-vue/electron/__tests__/update-signing.test.cjs
 —— 必须先发一版带新公钥、但用旧私钥签名的版本，让用户升级后再轮换私钥；
 已经安装的旧版（没有内嵌公钥）只能手动安装一次带此功能的新版本。
 
+## 9.1 增量更新清单（files.json）与回退
+
+桌面端（仅 Windows x64 打包版）在完整安装包之外，还会机会性使用文件级增量更新：
+
+- 发布资产：每个 Release 额外上传 `files.json`（schema 1）与 `files.json.sig`（同一把 Ed25519 私钥签名）；
+  归档分片为 `Chiron-<version>-win-x64.files-*.zip`。
+- 清单内容：`version` / `platform` / `arch` / `archives`（name、size）与 `files`
+  （`path`、`size`、`sha256`、`archive`、`offset`、`csize`、`method`）。`offset`/`csize` 指向归档内
+  **压缩数据**的字节区间，客户端按合并后的区间发 HTTP Range 请求，再 `inflateRaw` 解压并校验 sha256。
+- 可选绑定字段（向后兼容旧清单）：
+    - `releaseTag`：清单所属的 Release tag（`<version>` / `v<version>` / `V<version>`），
+      客户端要求与候选 tag 和清单 `version` 一致，防止复用/移动 tag 时把别的版本资产当成本次清单；
+    - `baseVersion`：清单基于哪个已安装版本构建，与当前运行版本不一致时客户端拒绝增量、回退完整包。
+- 生成方式（构建流水线已自动传入 `--tag`）：
+
+  ```bash
+  node scripts/build-file-manifest.mjs --dir frontend-vue/release --version "$VERSION" --tag "$TAG"
+  # 可选：--base-version <上一版本>，让清单只对特定基线生效
+  ```
+
+- 本地基线：只有 `chiron-updater.exe` 按已验签清单写下的 `owned: true` 基线才用于生成删除列表。
+  刚用完整安装包升级或首次运行时，客户端会回查**当前运行版本**官方已验签的 `files.json` 重建
+  `owned: true` 基线；取不到/验签失败则本次增量不可用，直接走完整安装包。
+- 失败语义：验签失败、版本/平台/架构不符、下载区间校验失败、磁盘空间不足、安装目录不可写、
+  文件被占用重试超时（约 14.5 秒）、更新器未留下结果等**任何**增量失败都会回退完整安装包，
+  绝不阻塞完整更新流程，绝不在校验失败时继续应用。
+- 回退与排障开关：`CHIRON_INCREMENTAL_DISABLED=1` 关闭增量；`CHIRON_INCREMENTAL_MAX_RATIO` 调整最大
+  差异比例；`CHIRON_UPDATE_CHANNEL` / `CHIRON_UPDATE_WITHDRAWN` / `CHIRON_UPDATE_PIN` 由主进程环境变量
+  控制渠道、撤回与钉版（不接受渲染层输入）；`CHIRON_UPDATE_PUBKEY` 仅在非打包环境或显式设置
+  `CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE=1` 时生效。
+- 发布约束：tag 必须与 `package.json` 版本对应（`V<version>` / `v<version>` / `<version>`）；已发布
+  tag 与其资产不得覆盖或替换（客户端会缓存 `files.meta.json`、按 sha256 校验 Range 缓存），
+  撤回应通过 `CHIRON_UPDATE_WITHDRAWN` 或删除该 Release，而不是重传同名资产。
+
 ## 10 市场信任根（H51）
 
 市场外部源 manifest 的签名验证使用**内置发布者信任根**：`internal/market/trust_root.go`

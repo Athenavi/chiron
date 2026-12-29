@@ -156,6 +156,8 @@ export interface ChironDesktopHost {
   checkUpdate?: () => Promise<UpdateCheckResult>
   installUpdate?: () => Promise<UpdateInstallResult>
   getUpdateStatus?: () => Promise<UpdateJobStatus>
+    /** 重启整个应用（增量更新落在 applied 终态后，让新文件生效）。 */
+    relaunchApp?: () => Promise<{ ok?: boolean; message?: string }>
   /** 团队挂载依赖（rclone/WinFsp）状态与按需安装；仅桌面主进程支持。 */
   getMountDepsStatus?: () => Promise<MountDepsStatus>
   installMountDep?: (name: MountDepName) => Promise<MountDepInstallResult>
@@ -1037,6 +1039,19 @@ export const useDeviceStore = defineStore('device', () => {
     }
   }
 
+    async function relaunchApp(): Promise<{ ok?: boolean; message?: string }> {
+        const host = desktopHost()
+        if (!host || typeof host.relaunchApp !== 'function') {
+            return {ok: false, message: 'desktop shell does not expose relaunchApp'}
+        }
+        try {
+            const result = await host.relaunchApp()
+            return result && typeof result === 'object' ? result : {ok: true}
+        } catch (err) {
+            return {ok: false, message: (err as Error)?.message || String(err)}
+        }
+    }
+
   /**
    * 重启本地后端（不改开关、只让已保存的配置生效）。
    *
@@ -1156,6 +1171,7 @@ export const useDeviceStore = defineStore('device', () => {
     checkUpdate,
     installUpdate,
     getUpdateStatus,
+      relaunchApp,
     getMountDepsStatus,
     installMountDep,
   }

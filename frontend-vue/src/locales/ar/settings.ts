@@ -234,6 +234,7 @@ export default {
   version_update_paused: "توقف التنزيل مؤقتًا؛ يمكن المتابعة من حيث توقف.",
   version_update_resume: "متابعة التنزيل",
     version_update_applied: "الملفات المحلية مطابقة للإصدار الهدف — أعد تشغيل التطبيق للتطبيق.",
+    version_update_restart: "إعادة التشغيل الآن",
   version_update_progress_in: "{downloaded} / {total}",
     version_incremental_available: "تنزيل تزايدي متاح",
     version_incremental_hint: "تحديث تزايدي — يلزم تنزيل حوالي {size} فقط",

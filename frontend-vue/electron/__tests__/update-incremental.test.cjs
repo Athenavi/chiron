@@ -746,7 +746,15 @@ test('buildApplyPlan：归一化字段、过滤重复/非法路径、原子写�
             launchExe: path.join(installRoot, 'Chiron.exe'),
             launchArgs: ['--dev', 7, '', '--mode=local', 'bad\u0000arg'],
             files: [{path: 'resources/a.txt', size: 3, sha256: sha.toUpperCase()}],
-            deleteList: ['resources/old.txt', 'resources/old.txt', 'resources/a.txt'],
+            deleteList: [
+                'resources/old.txt',
+                'resources/old.txt',
+                'resources/a.txt',
+                'resources/app-update.yml',
+                'resources/install-files.json',
+                'Uninstall Chiron.exe',
+                'Thumbs.db',
+            ],
             allFiles: ['resources/a.txt', 'resources/fixed.txt', 'resources/a.txt'],
         })
         assert.equal(plan.files[0].sha256, sha)
@@ -1050,4 +1058,131 @@ test('pruneStaleUpdateDirs：只清理旧版本目录，保留活动版本、非
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true})
     }
+})
+
+test('pruneStaleUpdateDirs：minAgeMs 跳过近期目录，活跃 updater.lock 对应的版本目录始终保留', async () => {
+    const tmp = makeTemp('chiron-prune-recent-')
+    try {
+        const updates = path.join(tmp, 'updates')
+        const oldDir = path.join(updates, '1.261227.1')
+        const recentDir = path.join(updates, '1.261228.1')
+        const lockedDir = path.join(updates, '1.261228.2')
+        for (const dir of [oldDir, recentDir, lockedDir]) {
+            fs.mkdirSync(path.join(dir, 'ranges'), {recursive: true})
+            fs.writeFileSync(path.join(dir, 'ranges', 'a.bin'), 'x')
+        }
+        const old = new Date(Date.now() - 60 * 60 * 1000)
+        fs.utimesSync(path.join(oldDir, 'ranges', 'a.bin'), old, old)
+        fs.utimesSync(path.join(oldDir, 'ranges'), old, old)
+        fs.utimesSync(oldDir, old, old)
+        fs.writeFileSync(
+            path.join(updates, 'updater.lock'),
+            JSON.stringify({pid: process.pid + 999999, version: '1.261228.1'}),
+        )
+        fs.utimesSync(lockedDir, old, old)
+
+        // 死 pid 的 lock 不生效：近期目录因 minAgeMs 跳过，旧目录照常删除。
+        const removed1 = await inc.pruneStaleUpdateDirs(updates, [], {minAgeMs: 10 * 60 * 1000})
+        assert.deepEqual(removed1, ['1.261227.1'])
+        assert.equal(fs.existsSync(recentDir), true)
+        assert.equal(fs.existsSync(lockedDir), true)
+
+        // 活跃 pid 的 lock：即使目录很旧也保留。
+        fs.writeFileSync(
+            path.join(updates, 'updater.lock'),
+            JSON.stringify({pid: process.pid, version: '1.261228.2'}),
+        )
+        // process.pid 被跳过（=== 当前进程），改用当前进程的父进程 pid 模拟存活外部更新器。
+        fs.writeFileSync(
+            path.join(updates, 'updater.lock'),
+            JSON.stringify({pid: process.ppid, version: '1.261228.2'}),
+        )
+        const recentOld = new Date(Date.now() - 60 * 60 * 1000)
+        fs.utimesSync(recentDir, recentOld, recentOld)
+        const removed2 = await inc.pruneStaleUpdateDirs(updates, [], {minAgeMs: 10 * 60 * 1000})
+        assert.deepEqual(removed2, [])
+        assert.equal(fs.existsSync(lockedDir), true)
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('writeInstalledBaseline：原子写入 owned 基线并可被 readInstalledBaseline 读回', async () => {
+    const tmp = makeTemp('chiron-baseline-write-')
+    try {
+        const baselinePath = path.join(tmp, 'updates', 'installed-files.json')
+        const installRoot = path.join(tmp, 'install')
+        const payload = await inc.writeInstalledBaseline({
+            baselinePath,
+            installRoot,
+            version: '0.1.261229.01',
+            owned: true,
+            files: [
+                'Chiron.exe',
+                'resources/app.asar',
+                'Chiron.exe',
+                'resources/app-update.yml',
+                'resources/install-files.json',
+                'Uninstall Chiron.exe',
+                'Thumbs.db',
+            ],
+        })
+        assert.deepEqual(payload.files, ['Chiron.exe', 'resources/app.asar'])
+        const read = await inc.readInstalledBaseline(baselinePath)
+        assert.ok(read)
+        assert.equal(read.owned, true)
+        assert.equal(read.version, '0.1.261229.01')
+        assert.deepEqual(read.files, ['Chiron.exe', 'resources/app.asar'])
+        await assert.rejects(() =>
+            inc.writeInstalledBaseline({baselinePath, installRoot, version: '../bad', owned: true, files: []}),
+        )
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('validateFilesManifest：releaseTag/baseVersion 可选绑定与不一致拒绝', async () => {
+    const tmp = makeTemp('chiron-inc-tagbind-')
+    try {
+        const root = path.join(tmp, 'new')
+        writeTree(root, {'Chiron.exe': Buffer.from('launcher')})
+        const {manifest} = await buildManifestFromTree(tmp, root, '1.2.3')
+        assert.equal(manifest.releaseTag, undefined)
+        assert.equal(manifest.baseVersion, undefined)
+
+        const tagged = {...manifest, releaseTag: 'V1.2.3', baseVersion: '1.2.2'}
+        const ok = inc.validateFilesManifest(tagged, {version: '1.2.3', releaseTag: 'V1.2.3', baseVersion: '1.2.2'})
+        assert.equal(ok.ok, true, JSON.stringify(ok.errors))
+        assert.equal(ok.manifest.releaseTag, 'V1.2.3')
+        assert.equal(ok.manifest.baseVersion, '1.2.2')
+
+        const badTag = inc.validateFilesManifest(tagged, {version: '1.2.3', releaseTag: 'v1.2.3'})
+        assert.equal(badTag.ok, false)
+        assert.ok(badTag.errors.includes('release-tag-mismatch'))
+
+        const badBase = inc.validateFilesManifest(tagged, {version: '1.2.3', baseVersion: '1.2.0'})
+        assert.equal(badBase.ok, false)
+        assert.ok(badBase.errors.includes('base-version-mismatch'))
+
+        const invalid = inc.validateFilesManifest({...manifest, releaseTag: '../x'}, {version: '1.2.3'})
+        assert.equal(invalid.ok, false)
+        assert.ok(invalid.errors.includes('release-tag'))
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('重试退避序列：Go 更新器 fsRetryDelays 与 JS DEFAULT_RENAME_RETRY_DELAYS_MS 一致且窗口足够长', () => {
+    const goSource = fs.readFileSync(path.resolve(__dirname, '../../../cmd/chiron-updater/retry.go'), 'utf8')
+    const block = goSource.slice(goSource.indexOf('var fsRetryDelays'), goSource.indexOf('}', goSource.indexOf('var fsRetryDelays')))
+    const goMs = []
+    for (const line of block.split('\n')) {
+        const m = line.match(/(?:(\d+)\s*\*\s*)?time\.(Millisecond|Second)/)
+        if (!m) continue
+        goMs.push(Number(m[1] || 1) * (m[2] === 'Second' ? 1000 : 1))
+    }
+    const jsMs = inc.DEFAULT_RENAME_RETRY_DELAYS_MS
+    assert.deepEqual(jsMs, goMs)
+    const totalMs = jsMs.reduce((a, b) => a + b, 0)
+    assert.ok(totalMs >= 10000, `重试窗口应 ≥ 10 秒，实际 ${totalMs}ms`)
 })

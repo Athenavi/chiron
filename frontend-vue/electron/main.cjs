@@ -153,6 +153,7 @@ const {
     filterStagedFiles,
     verifyStagedFiles,
     ensureInstalledFilesBaseline,
+    writeInstalledBaseline,
     installedFilesPath,
     buildApplyPlan,
     writeApplyPlan,
@@ -3311,6 +3312,9 @@ const UPDATE_REPO = process.env.CHIRON_UPDATE_REPO || 'Athenavi/chiron'
 const UPDATE_MANIFEST_URL = `https://github.com/${UPDATE_REPO}/releases/latest/download/latest.yml`
 const UPDATE_HTTP_TIMEOUT_MS = 15000
 const UPDATE_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000
+// 下载空闲超时：只要持续有字节到达就续期，单次超过该阈值无数据才中止。
+// 取代原先"整次下载共享 30 分钟总时限"（慢速大文件会被误杀，且下载完仍占着定时器）。
+const UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS = 60 * 1000
 
 /** 最近一次检查结果（下载阶段复用，避免信任渲染层回传的 URL）。 */
 let lastUpdate = null
@@ -3318,6 +3322,40 @@ let lastUpdate = null
 let updateJob = null
 let updateTask = null
 let updateJobSavedAt = 0
+
+/**
+ * 更新流程允许的最终响应主机：初始 URL 只指向 github.com / api.github.com，
+ * GitHub Release 资产会 302 到下列 GitHub CDN 域名。跟随重定向后如果最终主机
+ * 不在白名单里，拒绝使用响应体（防止被重定向到非信任端点供给清单/安装包）。
+ */
+const TRUSTED_UPDATE_HOSTS = new Set([
+    'github.com',
+    'api.github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+])
+
+function assertTrustedUpdateResponse(res) {
+    const raw = typeof res?.url === 'string' ? res.url : ''
+    // 测试桩 / 部分环境不暴露最终 URL：此时保持原有行为（初始 URL 已由调用方限定）。
+    if (!raw) return
+    let host = ''
+    try {
+        host = new URL(raw).hostname.toLowerCase()
+    } catch {
+        host = ''
+    }
+    if (TRUSTED_UPDATE_HOSTS.has(host)) return
+    try {
+        res?.body?.cancel?.()
+    } catch {
+        // ignore
+    }
+    const err = new Error(`更新请求被重定向到不受信任的主机（${host || raw}），已拒绝`)
+    err.reason = 'untrusted-redirect'
+    throw err
+}
 
 async function httpsGetBuffer(url, _redirects = 5, timeoutMs = UPDATE_HTTP_TIMEOUT_MS) {
   // 走 Electron 的 net（Chromium 网络栈）：它使用**系统证书库与系统代理**。
@@ -3331,6 +3369,7 @@ async function httpsGetBuffer(url, _redirects = 5, timeoutMs = UPDATE_HTTP_TIMEO
       signal: controller.signal,
       headers: { 'User-Agent': `Chiron/${app.getVersion()}` },
     })
+      assertTrustedUpdateResponse(res)
     if (!res.ok) {
       const error = new Error(`HTTP ${res.status}`)
       // 状态码要带出去：404 与其他网络失败对用户的含义完全不同
@@ -3356,6 +3395,7 @@ async function probeInstallerSize(url) {
             signal: controller.signal,
             headers: {'User-Agent': `Chiron/${app.getVersion()}`},
         })
+        assertTrustedUpdateResponse(res)
         if (!res.ok) return 0
         const size = Number(res.headers.get('content-length') || 0)
         return Number.isFinite(size) && size > 0 ? Math.floor(size) : 0
@@ -3398,9 +3438,21 @@ const INCREMENTAL_SIGNATURE_FILE = 'files.json.sig'
 const INCREMENTAL_META_FILE = 'files.meta.json'
 const INCREMENTAL_HASH_CACHE_FILE = 'hash-cache.json'
 const UPDATER_EXE_NAME = 'chiron-updater.exe'
+const UPDATER_LOCK_FILE = 'updater.lock'
+// updater.lock 的时效窗口：正常更新器通常几十秒内结束（等待旧进程 ≤60s + 替换）。
+// 更新器被强杀会残留 lock，PID 被系统复用给无关进程后，若只看 pid 存活会导致
+// 用户每次启动 Chiron 都被误判为「正在完成更新」并退出。超过窗口即视为陈旧并清理。
+const UPDATER_LOCK_STALE_MS = 30 * 60 * 1000
 
 function updatePublicKey() {
-    return String(process.env.CHIRON_UPDATE_PUBKEY || '').trim() || UPDATE_PUBKEY
+    const override = String(process.env.CHIRON_UPDATE_PUBKEY || '').trim()
+    if (!override) return UPDATE_PUBKEY
+    // 环境变量覆盖只用于开发/测试与密钥轮换：正式打包环境下默认忽略，
+    // 必须显式设置 CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE=1 才生效。
+    // 否则快捷方式/启动器注入环境变量就能让验签恒通过，绕过整套签名门禁。
+    if (!app.isPackaged || process.env.CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE === '1') return override
+    logMain('warn', '已忽略 CHIRON_UPDATE_PUBKEY：打包环境需显式设置 CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE=1')
+    return UPDATE_PUBKEY
 }
 
 /** 增量更新只在打包后的 Windows x64 上启用；CHIRON_INCREMENTAL_DISABLED=1 可整体关闭。 */
@@ -3521,7 +3573,7 @@ async function fetchIncrementalManifest(version) {
         } catch {
             continue
         }
-        const validated = validateFilesManifest(parsed, {platform: 'win32', arch: 'x64', version})
+        const validated = validateFilesManifest(parsed, {platform: 'win32', arch: 'x64', version, releaseTag: tag})
         if (!validated.ok) {
             logMain('warn', `增量清单不合法（${validated.errors.slice(0, 5).join(', ')}），本次不提供增量更新`)
             continue
@@ -3575,6 +3627,7 @@ async function loadIncrementalSource(version) {
             platform: 'win32',
             arch: 'x64',
             version,
+            releaseTag: tag,
         })
         if (!validated.ok) return null
         return {tag, manifest: validated.manifest}
@@ -3615,13 +3668,12 @@ async function loadIncrementalHashCache() {
 
 async function saveIncrementalHashCache(cache) {
     try {
-        await fs.promises.mkdir(updateRootDir(), {recursive: true})
         const file = path.join(updateRootDir(), INCREMENTAL_HASH_CACHE_FILE)
-        const tmp = `${file}.tmp`
         const entries = {}
         for (const [rel, value] of cache) entries[rel] = value
-        await fs.promises.writeFile(tmp, JSON.stringify({schema: 1, entries}), 'utf8')
-        await fs.promises.rename(tmp, file)
+        // 统一走原子写（唯一临时名 + rename 重试）：并发保存不会争抢同一个 `.tmp`，
+        // 写一半崩溃也不会留下被截断的 JSON 让下次启动丢掉全部缓存。
+        await writeFileAtomic(file, JSON.stringify({schema: 1, entries}))
     } catch (err) {
         logMain('warn', `hash cache persist failed: ${err?.message || err}`)
     }
@@ -3705,6 +3757,14 @@ async function checkUpdateViaReleaseList(current) {
                 lastError = {
                     reason: 'manifest-invalid',
                     message: `更新清单不合法（${validated.errors.join(', ')}）。请到发布页手动下载：https://github.com/${UPDATE_REPO}/releases`,
+                }
+                continue
+            }
+            // tag 与清单版本交叉校验：防止候选顺序错误（如移动/复用 tag）把别的版本清单当成这一版。
+            if (!incrementalTagMatchesVersion(String(release.tag || ''), validated.manifest.version)) {
+                lastError = {
+                    reason: 'manifest-invalid',
+                    message: `发布 ${release.tag} 的清单版本（${validated.manifest.version}）与 tag 不一致，已忽略。请到发布页手动下载：https://github.com/${UPDATE_REPO}/releases`,
                 }
                 continue
             }
@@ -3842,12 +3902,84 @@ async function loadUpdateJobFromDisk() {
               parsed.state = 'error'
               parsed.reason = 'relaunch'
               parsed.message = `更新已应用，但未能自动重启到 ${parsed.version}：${outcome.relaunchError || '请手动重启应用'}`
+          } else if (!outcome) {
+              // 更新器被终止/崩溃/被安全软件拦截，没有留下 result.json 或 OK/FAILED 日志：
+              // 不能停在 paused 让用户误以为还可以"继续下载"，给出可重试的明确错误。
+              parsed.state = 'error'
+              parsed.reason = 'updater'
+              parsed.message = '上次更新未完成：更新程序没有留下结果（可能被安全软件拦截或异常退出），请重试'
           }
       }
     updateJob = parsed
   } catch {
     /* 没有历史任务 */
   }
+}
+
+/** 探测 pid 是否仍在运行（Windows 下 process.kill(pid, 0) 也可用）。 */
+function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try {
+        process.kill(pid, 0)
+        return true
+    } catch (err) {
+        return err?.code === 'EPERM'
+    }
+}
+
+/** 读取 updates/updater.lock；只有记录里的 pid 仍存活且不是自己时才视为活跃更新器。 */
+async function readActiveUpdaterLock() {
+    const lockPath = path.join(updateRootDir(), UPDATER_LOCK_FILE)
+    try {
+        const raw = await fs.promises.readFile(lockPath, 'utf8')
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return null
+        const pid = Number(parsed.pid)
+        const startedAt = typeof parsed.startedAt === 'string' ? Date.parse(parsed.startedAt) : NaN
+        if (Number.isFinite(startedAt) && Date.now() - startedAt > UPDATER_LOCK_STALE_MS) {
+            // 更新器早已结束（被强杀/崩溃残留）：清掉陈旧 lock，即使 pid 现在被复用也不误判。
+            logMain('warn', `清理陈旧的 updater.lock（startedAt=${parsed.startedAt} pid=${pid}）`)
+            await fs.promises.rm(lockPath, {force: true}).catch(() => {
+            })
+            return null
+        }
+        if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
+        if (!isProcessAlive(pid)) {
+            // 更新器已退出但没有清理 lock：顺手删掉，避免后续 PID 复用时误判。
+            await fs.promises.rm(lockPath, {force: true}).catch(() => {
+            })
+            return null
+        }
+        return {pid, version: typeof parsed.version === 'string' ? parsed.version : ''}
+    } catch {
+        return null
+    }
+}
+
+/**
+ * 启动前检查是否有正在运行的 chiron-updater。
+ *
+ * 更新器与主进程不能同时操作安装目录：新启动的 Chiron 会锁住安装目录里的 exe，
+ * 更新器替换/重启都会失败回滚。发现活跃更新器时提示用户并退出，让更新器完成并自动重启。
+ * 返回 true 表示调用方应立即停止后续启动流程（进程即将退出）。
+ */
+async function handleActiveUpdaterOnBoot() {
+    const lock = await readActiveUpdaterLock()
+    if (!lock) return false
+    logMain('warn', `检测到正在运行的更新器（pid=${lock.pid} version=${lock.version}），本次启动退出让更新器完成`)
+    try {
+        dialog.showMessageBoxSync({
+            type: 'info',
+            title: 'Chiron 正在完成更新',
+            message: `Chiron 正在应用更新${lock.version ? `（${lock.version}）` : ''}，请稍候。`,
+            detail: '更新完成后 Chiron 会自动重新打开；如果未自动打开，请稍后手动启动。',
+            buttons: ['好'],
+        })
+    } catch {
+        // 无桌面环境：直接退出
+    }
+    app.exit(0)
+    return true
 }
 
 let updateJobLoadPromise = null
@@ -3866,7 +3998,10 @@ function scheduleUpdateDirsCleanup() {
             if (!updateJob) await loadUpdateJob()
             const keep = []
             if (updateJob && isSafeVersionSegment(updateJob.version)) keep.push(updateJob.version)
-            const removed = await pruneStaleUpdateDirs(updateRootDir(), keep)
+            const removed = await pruneStaleUpdateDirs(updateRootDir(), keep, {
+                // 10 分钟内仍有写入的目录（刚中断/正在续传的任务缓存）本轮跳过，避免与活动写盘竞争。
+                minAgeMs: 10 * 60 * 1000,
+            })
             if (removed.length) logMain('info', `已清理旧更新目录：${removed.join(', ')}`)
         } catch (err) {
             logMain('warn', `清理旧更新目录失败：${err?.message || err}`)
@@ -3951,6 +4086,7 @@ async function fetchInstallerSignature(job) {
             signal: controller.signal,
             headers: {'User-Agent': `Chiron/${app.getVersion()}`},
         })
+        assertTrustedUpdateResponse(res)
         if (!res.ok) {
             throw Object.assign(
                 new Error(`安装包签名文件不可用（HTTP ${res.status}），已拒绝启动`),
@@ -3993,6 +4129,23 @@ async function clearIncrementalArtifacts(version) {
     for (const name of ['staging', 'ranges']) {
         await fs.promises.rm(path.join(dir, name), {recursive: true, force: true}).catch(() => {
         })
+    }
+}
+
+/**
+ * 探测安装目录当前用户是否可写（写一个临时探针文件后立刻删除）。
+ * 不可写时增量替换必然失败，用于提前回退完整安装包（由 NSIS 请求提权）。
+ */
+async function isInstallRootWritable(installRoot) {
+    const probe = path.join(installRoot, `.chiron-write-probe-${process.pid}-${Date.now()}`)
+    try {
+        const handle = await fs.promises.open(probe, 'wx')
+        await handle.close()
+        await fs.promises.rm(probe, {force: true}).catch(() => {
+        })
+        return true
+    } catch {
+        return false
     }
 }
 
@@ -4044,6 +4197,7 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
             Range: `bytes=${from}-${end}`,
         },
     })
+    assertTrustedUpdateResponse(res)
     if (res.status !== 206 && res.status !== 200) {
         const err = new Error(`HTTP ${res.status}`)
         err.status = res.status
@@ -4095,6 +4249,66 @@ async function downloadArchiveRange({url, rangePath, archiveSize, start, end, si
 }
 
 /**
+ * 完整安装包升级或首次运行后，本地基线只是目录扫描产物（owned:false），不能用来推断
+ * 删除列表。这里回查**当前运行版本**官方发布中已验签的 files.json：清单列出了该版本
+ * 官方安装的全部文件，可据此重建 owned:true 基线，让下一次增量更新仍可用。
+ * 验签/校验失败或取不到任何候选时返回 null（调用方回退完整安装包），绝不把未验签的数据当基线。
+ */
+async function recoverOwnedBaselineFromOfficial({installRoot, baselinePath, version}) {
+    if (!isSafeVersionSegment(version)) return null
+    const candidateTags = []
+    if (lastUpdate && lastUpdate.version === version && lastUpdate.tag) candidateTags.push(String(lastUpdate.tag))
+    candidateTags.push(`V${version}`, `v${version}`, String(version))
+    const tags = [...new Set(candidateTags)]
+    // 并发探测所有候选（与 fetchIncrementalManifest 同一口径：含已知 tag 与裸版本号），
+    // 再按候选顺序验签挑选；避免串行 6s 超时在最坏情况下把回退拖到十几秒。
+    const probed = await Promise.all(
+        tags.map(async (tag) => {
+            try {
+                const [raw, sigBuf] = await Promise.all([
+                    httpsGetBuffer(incrementalReleaseUrl(tag, INCREMENTAL_MANIFEST_FILE), 5, INCREMENTAL_PROBE_TIMEOUT_MS),
+                    httpsGetBuffer(incrementalReleaseUrl(tag, INCREMENTAL_SIGNATURE_FILE), 5, INCREMENTAL_PROBE_TIMEOUT_MS),
+                ])
+                return {tag, raw, sigText: sigBuf.toString('utf8')}
+            } catch {
+                return null
+            }
+        }),
+    )
+    for (const item of probed) {
+        if (!item) continue
+        const {tag, raw, sigText} = item
+        try {
+            if (!decodeSignatureBase64(sigText)) continue
+            const verified = verifySignature(raw, sigText, updatePublicKey())
+            if (!verified.ok) {
+                logMain('warn', `官方清单验签失败（${tag}: ${verified.reason}），不恢复基线`)
+                continue
+            }
+            const validated = validateFilesManifest(JSON.parse(raw.toString('utf8')), {
+                platform: 'win32',
+                arch: 'x64',
+                version,
+                releaseTag: tag,
+            })
+            if (!validated.ok) continue
+            const payload = await writeInstalledBaseline({
+                baselinePath,
+                installRoot,
+                version,
+                owned: true,
+                files: validated.manifest.files.map((f) => f.path),
+            })
+            logMain('info', `已从官方清单恢复已安装基线：tag=${tag} files=${payload.files.length}`)
+            return {written: true, count: payload.files.length, files: payload.files, owned: true}
+        } catch {
+            // 该候选解析/写入失败：继续下一个
+        }
+    }
+    return null
+}
+
+/**
  * 尝试按文件级增量完成本次更新。
  *
  * 返回 'done'：已交给 updater 并退出、已就绪、或已写明 error，不再走完整逻辑；
@@ -4105,6 +4319,8 @@ async function tryIncrementalUpdate(job) {
         job.mode = 'full'
         job.fallbackReason = reason
         job.incremental = null
+        // 已在 launching 阶段失败（如拉起 updater 失败）时先退回可重试状态再走完整包。
+        if (job.state === 'launching') job.state = 'downloading'
         logMain('info', `增量更新回退完整安装包：version=${job.version} reason=${reason}`)
         await persistUpdateJob(true)
         return 'fallback'
@@ -4129,10 +4345,23 @@ async function tryIncrementalUpdate(job) {
         updaterOk = false
     }
     if (!updaterOk) return fallback('updater-missing')
+    if (!(await isInstallRootWritable(installRoot))) {
+        // 安装目录不可写（例如装到 Program Files 且未提权）：增量替换必然 EPERM 回滚，
+        // 提前回退完整安装包，由 NSIS 安装器自行请求 UAC 提权。
+        logMain('warn', `安装目录不可写（可能需要管理员权限）：${installRoot}，回退完整安装包`)
+        return fallback('install-readonly')
+    }
 
     const source = await loadIncrementalSource(job.version)
     if (!source) return fallback('no-manifest')
     const {tag, manifest} = source
+    if (manifest.baseVersion && manifest.baseVersion !== app.getVersion()) {
+        logMain(
+            'info',
+            `增量清单绑定的基线版本为 ${manifest.baseVersion}，当前运行 ${app.getVersion()}，回退完整安装包`,
+        )
+        return fallback('base-version')
+    }
 
     job.state = 'verifying'
     job.message = '正在比对本地文件…'
@@ -4151,7 +4380,17 @@ async function tryIncrementalUpdate(job) {
     }
     // 只有 updater 按上一版本已验签清单写下的 `owned: true` 基线，才能用来推断
     // "新版本不再包含的旧文件"。目录扫描产物（全量升级后的首次运行、旧格式基线）
-    // 会把用户文件、运行期缓存也算进去，据此生成删除列表会误删数据 —— 直接回退完整包。
+    // 会把用户文件、运行期缓存也算进去，据此生成删除列表会误删数据。
+    // 但"刚用完整安装包升级过"正是增量最需要的场景：先试着从当前版本的官方已验签清单
+    // 重建 owned 基线，取不到/验签失败才回退完整包。
+    if (!baseline || baseline.owned !== true) {
+        const baselinePath = installedFilesPath(updateRootDir())
+        baseline = await recoverOwnedBaselineFromOfficial({
+            installRoot,
+            baselinePath,
+            version: app.getVersion(),
+        })
+    }
     if (!baseline || baseline.owned !== true) {
         logMain('info', `没有可信的上一版本文件清单（owned=${Boolean(baseline?.owned)}），回退完整安装包`)
         return fallback('no-baseline')
@@ -4266,9 +4505,15 @@ async function tryIncrementalUpdate(job) {
     await persistUpdateJob(true)
 
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), UPDATE_DOWNLOAD_TIMEOUT_MS)
+    let timer = null
+    const resetIdleTimer = () => {
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => controller.abort(), UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS)
+    }
+    resetIdleTimer()
     try {
         for (const group of rangePlan.ranges) {
+            resetIdleTimer()
             // 是否复用缓存由 downloadArchiveRange 内部按内容指纹决定（写满的文件也要校验）。
             await downloadArchiveRange({
                 url: incrementalReleaseUrl(tag, group.archive),
@@ -4279,9 +4524,15 @@ async function tryIncrementalUpdate(job) {
                 signal: controller.signal,
                 onBytes: (n) => {
                     job.downloaded += n
+                    resetIdleTimer()
                     void persistUpdateJob()
                 },
             })
+        }
+        // 下载阶段结束：后面的解压/校验是本地磁盘操作，不应被下载空闲超时中止。
+        if (timer) {
+            clearTimeout(timer)
+            timer = null
         }
 
         // 空文件在归档里没有压缩数据：直接在 staging 建空文件（同样先落 .part 再原子替换，
@@ -4333,7 +4584,7 @@ async function tryIncrementalUpdate(job) {
         if (controller.signal.aborted || err?.name === 'AbortError') {
             job.state = 'error'
             job.reason = 'download'
-            job.message = '增量下载超时，请重试'
+            job.message = `增量下载超时（${Math.round(UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS / 1000)} 秒无数据），请检查网络后重试`
         } else if (isIncrementalChecksumError(err)) {
             await clearIncrementalArtifacts(job.version)
             job.state = 'error'
@@ -4358,7 +4609,12 @@ async function tryIncrementalUpdate(job) {
 
     // 校验通过：写 apply.json、把 updater 复制到版本目录（运行中的 exe 不能被覆盖）、
     // 拉起它后退出应用；替换/回滚/重启由 chiron-updater 独立完成。
-    const updaterDst = path.join(incrementalManifestDir(job.version), UPDATER_EXE_NAME)
+    // 目标副本用唯一名字：上一次失败/中断遗留的 updater 进程若仍占用旧文件，固定名会导致
+    // 之后每次重试都在 copyFile 处失败（而完整安装包路径其实可用）。
+    const updaterDst = path.join(
+        incrementalManifestDir(job.version),
+        `chiron-updater-${process.pid}-${Date.now()}.exe`,
+    )
     // 目标版本自带的新 chiron-updater.exe 若已在本次计划里（并已通过 verifyStagedFiles 校验），
     // 优先用新版 updater 执行本次替换/回滚/重启；清单里没有它时才用当前版本自带的兜底。
     let updaterSource = updaterSrc
@@ -4387,39 +4643,57 @@ async function tryIncrementalUpdate(job) {
             deleteList: plan.deleteList,
             allFiles: manifest.files.map((f) => f.path),
         })
+    } catch (err) {
+        logMain('warn', `增量 apply 计划生成失败：${err?.message || err}，回退完整安装包`)
+        return fallback('apply-plan')
+    }
+    let applyPlanSHA256 = ''
+    try {
         await writeApplyPlan(applyPlan)
+        // apply.json 没有独立签名：把写出后的 sha256 经命令行绑定给更新器，
+        // 防止计划文件在 spawn 之后被替换或篡改。
+        applyPlanSHA256 = crypto
+            .createHash('sha256')
+            .update(await fs.promises.readFile(applyPlan.applyPath))
+            .digest('hex')
         await fs.promises.copyFile(updaterSource, updaterDst)
     } catch (err) {
-        job.state = 'error'
-        job.reason = 'apply-plan'
-        job.message = `准备应用更新失败：${err?.message || err}`
-        await persistUpdateJob(true)
-        return 'done'
+        // 准备阶段失败（磁盘满/被杀软拦截/文件占用）不能卡死更新：改走完整安装包。
+        logMain('warn', `增量准备应用文件失败：${err?.message || err}，回退完整安装包`)
+        await fs.promises.rm(applyPlan.applyPath, {force: true}).catch(() => {
+        })
+        return fallback('apply-plan')
     }
 
+    // 先落盘 launching 再拉起 updater：即使进程在 spawn 与持久化之间被杀，
+    // 重启后也能识别"上次已交棒"并消费 updater 的终态结果，而不是停留在 downloading/verifying。
+    job.state = 'launching'
+    job.message = ''
+    job.reason = ''
+    await persistUpdateJob(true)
     try {
-        const child = spawn(updaterDst, ['--plan', applyPlan.applyPath], {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
-        })
+        const child = spawn(
+            updaterDst,
+            ['--plan', applyPlan.applyPath, '--install-root', installRoot, '--plan-sha256', applyPlanSHA256],
+            {
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: true,
+            },
+        )
         await new Promise((resolve, reject) => {
             child.once('error', reject)
             child.once('spawn', resolve)
         })
         child.unref()
     } catch (err) {
-        job.state = 'error'
-        job.reason = 'updater-spawn'
-        job.message = `无法启动更新程序：${err?.message || err}`
-        await persistUpdateJob(true)
-        return 'done'
+        // 被杀软拦截或二进制损坏时拉起失败：清理副本并回退完整安装包。
+        logMain('warn', `无法启动更新程序：${err?.message || err}，回退完整安装包`)
+        await fs.promises.rm(updaterDst, {force: true}).catch(() => {
+        })
+        return fallback('updater-spawn')
     }
 
-    job.state = 'launching'
-    job.message = ''
-    job.reason = ''
-    await persistUpdateJob(true)
     logMain(
         'info',
         `增量更新已交给 chiron-updater：version=${job.version} files=${plan.download.length} delete=${plan.deleteList.length}`,
@@ -4474,7 +4748,7 @@ async function runFullUpdateJob(job) {
       buffer: bytes,
       manifest: { file: { sha512: job.sha512 } },
       installerSignature: job.signature || '',
-        publicKey: String(process.env.CHIRON_UPDATE_PUBKEY || '').trim() || UPDATE_PUBKEY,
+        publicKey: updatePublicKey(),
     })
     if (!gate.ok) {
       job.state = 'error'
@@ -4525,70 +4799,157 @@ async function runFullUpdateJob(job) {
   job.state = 'downloading'
   await persistUpdateJob(true)
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), UPDATE_DOWNLOAD_TIMEOUT_MS)
   let handle = null
+    let controller = null
+    let timer = null
+    const resetIdleTimer = () => {
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => controller?.abort(), UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS)
+    }
   try {
-    const headers = { 'User-Agent': `Chiron/${app.getVersion()}` }
-    if (start > 0) headers.Range = `bytes=${start}-`
-    const res = await net.fetch(job.url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers,
-    })
-    if (!res.ok && res.status !== 416) {
-      const err = new Error(`HTTP ${res.status}`)
-      err.status = res.status
-      throw err
-    }
-
-    if (res.status === 416 && start > 0) {
-      // 服务端认为偏移已到头：按已下载完成处理，走校验。
-      job.downloaded = start
-      job.total = start
-    } else {
-      const append = res.status === 206 && start > 0
-      if (!append) {
-        start = 0
-        job.downloaded = 0
+      // 最多两次：首次 + 校验失败后自动从头重下一次（网络截断/内容变动）。
+      // retryPause/refreshStart 供网络异常时的短退避续传重试使用。
+      const retryPause = () => new Promise((resolve) => setTimeout(resolve, 1000))
+      const refreshStart = async () => {
+          try {
+              start = (await fs.promises.stat(part)).size
+          } catch {
+              start = 0
+          }
+          job.downloaded = start
       }
-      const range = res.headers.get('content-range') || ''
-      const rangeTotal = Number((range.match(/\/(\d+)$/) || [])[1] || 0)
-      const len = Number(res.headers.get('content-length') || 0)
-      job.total = rangeTotal || (len > 0 ? start + len : 0)
+      for (let attempt = 1; ; attempt += 1) {
+          controller = new AbortController()
+          resetIdleTimer()
+          const headers = {'User-Agent': `Chiron/${app.getVersion()}`}
+          if (start > 0) headers.Range = `bytes=${start}-`
+          let res
+          try {
+              res = await net.fetch(job.url, {
+                  redirect: 'follow',
+                  signal: controller.signal,
+                  headers,
+              })
+          } catch (err) {
+              // 瞬时网络错误（DNS 抖动/连接被重置）：保留 .part 自动续传重试一次；
+              // 空闲超时（已 abort）不在此列，避免用户等待时间翻倍。
+              const aborted = controller.signal.aborted || err?.name === 'AbortError'
+              if (!aborted && attempt < 2) {
+                  logMain('warn', `安装包下载网络错误（attempt ${attempt}）：${err?.message || err}，1 秒后续传重试`)
+                  await retryPause()
+                  await refreshStart()
+                  if (timer) clearTimeout(timer)
+                  continue
+              }
+              throw err
+          }
+          assertTrustedUpdateResponse(res)
+          if (!res.ok && res.status !== 416) {
+              const err = new Error(`HTTP ${res.status}`)
+              err.status = res.status
+              throw err
+          }
+
+          if (res.status === 416 && start > 0) {
+              // 服务端认为偏移已到头：按已下载完成处理，走校验。
+              job.downloaded = start
+              job.total = start
+          } else {
+              let append = res.status === 206 && start > 0
+              if (append) {
+                  // 续传必须确认服务端返回的区间起点正是本地已落盘的偏移：
+                  // 否则把错位字节追加进 .part 只会得到坏包。
+                  const contentRange = (res.headers.get('content-range') || '').trim()
+                  const matched = contentRange.match(/^bytes\s+(\d+)-/i)
+                  if (!matched || Number(matched[1]) !== start) {
+                      const expectedStart = start
+                      await res.body?.cancel?.().catch(() => {
+                      })
+                      await fs.promises.rm(part, {force: true}).catch(() => {
+                      })
+                      start = 0
+                      job.downloaded = 0
+                      if (attempt < 3) continue
+                      throw Object.assign(
+                          new Error(`续传区间不匹配（期望从 ${expectedStart} 开始，服务端：${contentRange || '缺少 Content-Range'}）`),
+                          {reason: 'download'},
+                      )
+                  }
+              }
+              if (!append) {
+                  start = 0
+                  job.downloaded = 0
+              }
+              const range = res.headers.get('content-range') || ''
+              const rangeTotal = Number((range.match(/\/(\d+)$/) || [])[1] || 0)
+              const len = Number(res.headers.get('content-length') || 0)
+              job.total = rangeTotal || (len > 0 ? start + len : 0)
         if (job.total > 0) job.installerSize = job.total
-      handle = await fs.promises.open(part, append ? 'a' : 'w')
-      const reader = res.body?.getReader()
-      if (!reader) throw new Error('download stream unavailable')
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (value && value.byteLength) {
-          await handle.write(value)
-          job.downloaded += value.byteLength
-          await persistUpdateJob()
-        }
-      }
-    }
-    if (handle) {
-      await handle.close()
-      handle = null
-    }
+              handle = await fs.promises.open(part, append ? 'a' : 'w')
+              const reader = res.body?.getReader()
+              if (!reader) throw new Error('download stream unavailable')
+              try {
+                  for (; ;) {
+                      const {done, value} = await reader.read()
+                      if (done) break
+                      if (value && value.byteLength) {
+                          await handle.write(value)
+                          job.downloaded += value.byteLength
+                          resetIdleTimer()
+                          await persistUpdateJob()
+                      }
+                  }
+              } catch (streamErr) {
+                  if (handle) {
+                      await handle.close().catch(() => {
+                      })
+                      handle = null
+                  }
+                  const aborted = controller.signal.aborted || streamErr?.name === 'AbortError'
+                  if (!aborted && attempt < 2) {
+                      logMain('warn', `安装包下载中断（attempt ${attempt}）：${streamErr?.message || streamErr}，1 秒后续传重试`)
+                      await retryPause()
+                      await refreshStart()
+                      if (timer) clearTimeout(timer)
+                      continue
+                  }
+                  throw streamErr
+              }
+          }
+          if (handle) {
+              await handle.close()
+              handle = null
+          }
 
-    job.state = 'verifying'
-    await persistUpdateJob(true)
-    if (job.sha512) {
-      const actual = await sha512File(part)
-      if (actual !== job.sha512) {
-        // 校验失败不能保留坏包，否则下次续传只会再次失败。
-        await fs.promises.rm(part, { force: true }).catch(() => {})
-        job.downloaded = 0
-        job.total = 0
-        throw Object.assign(new Error('安装包校验失败（SHA-512 不一致），已删除并拒绝执行'), {
-          reason: 'checksum',
-        })
+          job.state = 'verifying'
+          await persistUpdateJob(true)
+          // 本地校验不受下载空闲超时约束。
+          if (timer) {
+              clearTimeout(timer)
+              timer = null
+          }
+          if (job.sha512) {
+              const actual = await sha512File(part)
+              if (actual !== job.sha512) {
+                  // 校验失败不能保留坏包，否则下次续传只会再次失败；先自动从头重下一次。
+                  await fs.promises.rm(part, {force: true}).catch(() => {
+                  })
+                  job.downloaded = 0
+                  job.total = 0
+                  start = 0
+                  if (attempt < 2) {
+                      logMain('warn', `安装包校验失败（attempt ${attempt}），自动从头重新下载`)
+                      job.state = 'downloading'
+                      await persistUpdateJob(true)
+                      continue
+                  }
+                  throw Object.assign(new Error('安装包校验失败（SHA-512 不一致），已删除并拒绝执行'), {
+                      reason: 'checksum',
+                  })
+              }
+          }
+          break
       }
-    }
       await renameWithRetry(part, final)
     job.state = 'launching'
     await persistUpdateJob(true)
@@ -4596,8 +4957,13 @@ async function runFullUpdateJob(job) {
   } catch (err) {
     if (handle) await handle.close().catch(() => {})
     job.state = 'error'
-    job.message = err?.message || String(err)
-    job.reason = err?.reason || 'download'
+      if (controller?.signal.aborted || err?.name === 'AbortError') {
+          job.message = `下载超时（${Math.round(UPDATE_DOWNLOAD_IDLE_TIMEOUT_MS / 1000)} 秒无数据），请检查网络后重试`
+          job.reason = 'download'
+      } else {
+          job.message = err?.message || String(err)
+          job.reason = err?.reason || 'download'
+      }
     await persistUpdateJob(true)
   } finally {
     clearTimeout(timer)
@@ -4614,6 +4980,15 @@ async function startUpdateInstall() {
   if (!updateJob || !validUpdateJob(updateJob)) {
     return { ok: false, reason: 'no-update', message: '请先检查更新' }
   }
+    if (updateJob.state === 'launching') {
+        // 已交棒 updater：重复点击只会再拉起一个 updater 或让替换半途失败。
+        return {
+            ok: true,
+            started: false,
+            status: updateJobSnapshot(),
+            message: '更新正在应用，请稍候（应用会自动重启）',
+        }
+    }
     if (updateJob.state === 'applied') {
         // 增量计划判定本地文件已与目标版本一致：不再触发下载，尤其不能落入完整包下载。
         return {
@@ -4739,6 +5114,8 @@ if (!gotLock) {
     if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
 
       // 启动即恢复上次更新任务，并在后台清扫旧 updates/<version> 目录（保留未完成任务）。
+      // 先确认没有正在运行的 chiron-updater：否则当前进程会锁住安装目录，和更新器互相踩。
+      if (await handleActiveUpdaterOnBoot()) return
       void loadUpdateJob().catch(() => {
       })
 
@@ -5854,6 +6231,16 @@ if (!gotLock) {
       await loadUpdateJob()
       return updateJobSnapshot()
     })
+      ipcMain.handle('desktop:relaunch-app', async event => {
+          assertTrustedSender(event)
+          // applied 状态（本地文件已与目标版本一致）需要整体重启进程才会加载新文件。
+          // 先回包，再延迟触发重启，避免 invoke 的响应还没发出去进程就退了。
+          setTimeout(() => {
+              app.relaunch()
+              app.exit(0)
+          }, 100)
+          return {ok: true}
+      })
 
     // 设备文件桥：只在 cloud 模式启动（local 模式本机即执行端，不需要隧道）。
       // readToken 是 token-store.readToken(expectedOrigin)：device-fs.cjs 连接时会把

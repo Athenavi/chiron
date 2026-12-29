@@ -230,6 +230,7 @@ export default {
   version_update_paused: "下载已暂停，可继续从断点续传。",
   version_update_resume: "继续下载",
     version_update_applied: "本地文件已与目标版本一致，重启应用后生效",
+    version_update_restart: "立即重启",
   version_update_progress_in: "{downloaded} / {total}",
     version_incremental_available: "支持增量下载",
     version_incremental_hint: "增量更新，仅需下载约 {size}",

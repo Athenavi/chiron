@@ -267,10 +267,10 @@ func TestRunAppliesUpdateAndWritesBaseline(t *testing.T) {
 	}
 
 	checks := map[string]string{
-		"Chiron.exe":             "exe-v2",
-		"resources/a.txt":        "new-a",
-		"resources/new/b.txt":    "new-b",
-		"resources/same.txt":     "same",
+		"Chiron.exe":          "exe-v2",
+		"resources/a.txt":     "new-a",
+		"resources/new/b.txt": "new-b",
+		"resources/same.txt":  "same",
 	}
 	for rel, want := range checks {
 		if got := readFile(t, filepath.Join(installRoot, filepath.FromSlash(rel))); got != want {
@@ -600,5 +600,194 @@ func TestRunReportsRelaunchErrorAsSuccess(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(installRoot, "Chiron.exe")); got != "still not a real executable" {
 		t.Errorf("Chiron.exe 应已替换，got %q", got)
+	}
+}
+
+func TestRunInsufficientDiskSpaceLeavesInstallDirUntouched(t *testing.T) {
+	installRoot, updateRoot, versionDir := newCase(t)
+	staging := filepath.Join(versionDir, "staging")
+	writeFile(t, filepath.Join(installRoot, "Chiron.exe"), "old")
+	entry := stageFile(t, staging, "Chiron.exe", "new-content")
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		LaunchExe:   filepath.Join(installRoot, "Chiron.exe"),
+		Files:       []fileEntry{entry},
+		AllFiles:    []string{"Chiron.exe"},
+	})
+	prev := diskFree
+	t.Cleanup(func() { diskFree = prev })
+	diskFree = func(string) (uint64, error) { return 1024, nil }
+
+	if code := run(planPath, runOptions{}); code == 0 {
+		t.Fatalf("磁盘空间不足时必须失败退出")
+	}
+	if got := readFile(t, filepath.Join(installRoot, "Chiron.exe")); got != "old" {
+		t.Fatalf("空间不足时不得触碰安装目录，got %q", got)
+	}
+	res := readResult(t, versionDir)
+	if res.OK || res.RolledBack || !strings.Contains(res.Error, "insufficient disk space") {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(versionDir, "backup")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("空间不足时不应创建 backup 目录")
+	}
+	if _, err := os.Stat(filepath.Join(updateRoot, updaterLockName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("updater.lock 应在退出时清理")
+	}
+}
+
+func TestReplaceTargetReplacesExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "Chiron.exe")
+	tmp := filepath.Join(dir, "Chiron.exe.tmp")
+	writeFile(t, target, "old-binary")
+	writeFile(t, tmp, "new-binary")
+
+	if err := replaceTarget(tmp, target); err != nil {
+		t.Fatalf("replaceTarget existing: %v", err)
+	}
+	if got := readFile(t, target); got != "new-binary" {
+		t.Fatalf("target = %q, want new-binary", got)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tmp 应已被替换掉")
+	}
+
+	// 目标不存在：退化为创建（首次安装该文件）。
+	fresh := filepath.Join(dir, "resources", "app.asar")
+	writeFile(t, filepath.Join(dir, "resources", "app.asar.tmp"), "asar-bytes")
+	if err := replaceTarget(filepath.Join(dir, "resources", "app.asar.tmp"), fresh); err != nil {
+		t.Fatalf("replaceTarget missing target: %v", err)
+	}
+	if got := readFile(t, fresh); got != "asar-bytes" {
+		t.Fatalf("fresh = %q, want asar-bytes", got)
+	}
+}
+
+func TestFSRetryWindowIsLongEnough(t *testing.T) {
+	var total time.Duration
+	for _, d := range fsRetryDelays {
+		total += d
+	}
+	if total < 10*time.Second {
+		t.Fatalf("重试窗口 %v 太短（应与 JS 侧一致，≥10s）", total)
+	}
+}
+
+func TestSameInstallRoot(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "Chiron")
+	if !sameInstallRoot(root, root+string(filepath.Separator)) {
+		t.Fatal("尾部分隔符不同的同一目录应视为一致")
+	}
+	if sameInstallRoot(root, filepath.Join(tmp, "Chiron2")) {
+		t.Fatal("不同目录不应视为一致")
+	}
+	if runtime.GOOS == "windows" && !sameInstallRoot(root, strings.ToLower(root)) {
+		t.Fatal("Windows 下目录比较应大小写不敏感")
+	}
+}
+
+func TestRunRejectsMismatchedExpectedInstallRoot(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "old-a")
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{stageFile(t, stagingDir, "a.txt", "new-a")}
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		Files:       files,
+		AllFiles:    []string{"a.txt"},
+	})
+	other := filepath.Join(t.TempDir(), "elsewhere")
+	if code := run(planPath, runOptions{waitTimeout: time.Second, expectedInstallRoot: other}); code != 1 {
+		t.Fatalf("run exit=%d, want 1", code)
+	}
+	res := readResult(t, versionDir)
+	if res.OK || !strings.Contains(res.Error, "install root mismatch") {
+		t.Errorf("result 不符: %+v", res)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "old-a" {
+		t.Errorf("安装目录不应被修改: %q", got)
+	}
+}
+
+func TestRunAcceptsMatchingExpectedInstallRoot(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "old-a")
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{stageFile(t, stagingDir, "a.txt", "new-a")}
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		Files:       files,
+		AllFiles:    []string{"a.txt"},
+	})
+	if code := run(planPath, runOptions{waitTimeout: time.Second, expectedInstallRoot: installRoot + string(filepath.Separator)}); code != 0 {
+		t.Fatalf("run exit=%d, want 0", code)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "new-a" {
+		t.Errorf("a.txt = %q, want new-a", got)
+	}
+}
+
+func TestRunRejectsMismatchedPlanSHA256(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "old-a")
+	stagingDir := filepath.Join(versionDir, "staging")
+	files := []fileEntry{stageFile(t, stagingDir, "a.txt", "new-a")}
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		Files:       files,
+		AllFiles:    []string{"a.txt"},
+	})
+	sha, err := fileSHA256(planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := strings.Repeat("0", len(sha))
+	if code := run(planPath, runOptions{waitTimeout: time.Second, expectedPlanSHA256: wrong}); code != 1 {
+		t.Fatalf("run exit=%d, want 1", code)
+	}
+	res := readResult(t, versionDir)
+	if res.OK || !strings.Contains(res.Error, "apply plan hash mismatch") {
+		t.Errorf("result 不符: %+v", res)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "old-a" {
+		t.Errorf("安装目录不应被修改: %q", got)
+	}
+	// 正确的哈希应当放行并完成应用。
+	if code := run(planPath, runOptions{waitTimeout: time.Second, expectedPlanSHA256: sha}); code != 0 {
+		t.Fatalf("matching plan sha256 should succeed, exit=%d", code)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "new-a" {
+		t.Errorf("a.txt = %q, want new-a", got)
+	}
+}
+
+func TestRunProceedsWhenDiskFreeUnavailable(t *testing.T) {
+	installRoot, _, versionDir := newCase(t)
+	writeFile(t, filepath.Join(installRoot, "a.txt"), "old-a")
+	stagingDir := filepath.Join(versionDir, "staging")
+	entry := stageFile(t, stagingDir, "a.txt", "new-a")
+	planPath := writePlanFile(t, versionDir, applyPlan{
+		Version:     "1.2.3",
+		InstallRoot: installRoot,
+		Files:       []fileEntry{entry},
+		AllFiles:    []string{"a.txt"},
+	})
+	prev := diskFree
+	t.Cleanup(func() { diskFree = prev })
+	diskFree = func(string) (uint64, error) { return 0, errors.New("disk free unavailable") }
+	if code := run(planPath, runOptions{waitTimeout: time.Second}); code != 0 {
+		t.Fatalf("磁盘空间查询失败不应阻断更新，exit=%d", code)
+	}
+	if got := readFile(t, filepath.Join(installRoot, "a.txt")); got != "new-a" {
+		t.Errorf("a.txt = %q, want new-a", got)
+	}
+	if logText := readFile(t, filepath.Join(versionDir, logFileName)); !strings.Contains(logText, "disk space check skipped") {
+		t.Errorf("updater.log 应记录跳过磁盘检查: %s", logText)
 	}
 }

@@ -23,6 +23,7 @@ const device = useDeviceStore()
 const info = ref<AppInfo | null>(null)
 const checking = ref(false)
 const installing = ref(false)
+const restarting = ref(false)
 const result = ref<UpdateCheckResult | null>(null)
 const checkedOnce = ref(false)
 // 后台升级任务由主进程持有；这里只订阅进度，关掉/重开设置页不会中断下载。
@@ -67,6 +68,11 @@ const INCREMENTAL_FALLBACK_SHOWN = new Set([
   'plan-failed',
   'updater-missing',
   'launcher-missing',
+  'install-readonly',
+  'updater-copy',
+  'updater-spawn',
+  'apply-plan',
+  'base-version',
 ])
 const incrementalHint = computed(() => {
   const j = job.value
@@ -164,6 +170,20 @@ async function install() {
     installing.value = false
   }
 }
+
+/** applied 终态：文件已落盘，重启进程让新版本生效。 */
+async function restart() {
+  if (restarting.value) return
+  restarting.value = true
+  try {
+    const res = await device.relaunchApp?.()
+    if (res && res.ok === false) {
+      message.error(res.message || t('settings.version_install_failed'))
+    }
+  } finally {
+    restarting.value = false
+  }
+}
 </script>
 
 <template>
@@ -215,6 +235,17 @@ async function install() {
             <CloudDownloadOutlined />
           </template>
           {{ jobPaused ? $t('settings.version_update_resume') : $t('settings.version_install') }}
+        </Button>
+        <Button
+            v-if="jobApplied"
+            type="primary"
+            :loading="restarting"
+            @click="restart"
+        >
+          <template #icon>
+            <ReloadOutlined/>
+          </template>
+          {{ $t('settings.version_update_restart') }}
         </Button>
       </div>
 

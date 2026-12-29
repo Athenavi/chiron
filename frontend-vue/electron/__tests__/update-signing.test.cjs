@@ -97,6 +97,19 @@ test('main.cjs：安装器启动前下载 .sig 并用内嵌公钥校验', () => 
     assert.match(src, /fetchInstallerSignature\(job\)/)
     assert.match(
         src,
-        /publicKey:\s*String\(process\.env\.CHIRON_UPDATE_PUBKEY \|\| ''\)\.trim\(\) \|\| UPDATE_PUBKEY/,
+        /publicKey:\s*updatePublicKey\(\)/,
     )
+    // 环境变量覆盖公钥在打包环境默认无效（需显式 CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE=1）。
+    const pubkeyBlock = src.slice(src.indexOf('function updatePublicKey()'), src.indexOf('function incrementalEnabled()'))
+    assert.ok(pubkeyBlock.includes("process.env.CHIRON_UPDATE_ALLOW_PUBKEY_OVERRIDE === '1'"))
+    assert.ok(pubkeyBlock.includes('!app.isPackaged'))
+})
+
+test('desktop.yml：tag 发布必须配置 WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD 证书', () => {
+    const wf = fs.readFileSync(
+        path.resolve(__dirname, '..', '..', '..', '.github', 'workflows', 'desktop.yml'),
+        'utf8',
+    )
+    assert.ok(wf.includes('Require code signing certificate for tagged releases'))
+    assert.ok(wf.includes("github.ref_type == 'tag' && (env.WIN_CSC_LINK == '' || env.WIN_CSC_KEY_PASSWORD == '')"))
 })

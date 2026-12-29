@@ -312,6 +312,21 @@ export async function buildFileManifest(options = {}) {
     const rootDir = path.resolve(String(options.rootDir || path.join(releaseDir, 'win-unpacked')))
     const version = String(options.version || '')
     if (!isSafeVersion(version)) throw new Error(`非法版本号：${version || '(空)'}`)
+    // 可选绑定字段：releaseTag 把清单绑定到具体 Release tag，baseVersion 绑定基线版本。
+    // 两者为空时不写入清单（向后兼容旧格式）；写入时必须合法。
+    const releaseTag = options.releaseTag ? String(options.releaseTag).trim() : ''
+    if (releaseTag) {
+        if (!/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/.test(releaseTag)) {
+            throw new Error(`非法 releaseTag：${releaseTag}`)
+        }
+        if (releaseTag !== version && releaseTag !== `v${version}` && releaseTag !== `V${version}`) {
+            throw new Error(`releaseTag（${releaseTag}）与版本号（${version}）不匹配`)
+        }
+    }
+    const baseVersion = options.baseVersion ? String(options.baseVersion).trim() : ''
+    if (baseVersion && !isSafeVersion(baseVersion)) {
+        throw new Error(`非法 baseVersion：${baseVersion}`)
+    }
     const shardBytes =
         Number.isFinite(options.shardBytes) && options.shardBytes > 0
             ? Math.floor(options.shardBytes)
@@ -386,6 +401,8 @@ export async function buildFileManifest(options = {}) {
         fileCount: files.length,
         archives,
         files,
+        ...(releaseTag ? {releaseTag} : {}),
+        ...(baseVersion ? {baseVersion} : {}),
     }
     const manifestPath = path.join(releaseDir, FILES_MANIFEST_NAME)
     const tmpPath = `${manifestPath}.tmp`
@@ -396,13 +413,15 @@ export async function buildFileManifest(options = {}) {
 
 function usage() {
     return [
-        'Usage: node scripts/build-file-manifest.mjs --dir <release-dir> [--root <win-unpacked>] [--version <ver>] [--shard-size <bytes>]',
+        'Usage: node scripts/build-file-manifest.mjs --dir <release-dir> [--root <win-unpacked>] [--version <ver>] [--tag <release-tag>] [--base-version <ver>] [--shard-size <bytes>]',
         '  默认 version 取 <release-dir>/latest.yml 的 version，其次取 <release-dir>/../package.json。',
+        '  --tag 可选：写入清单 releaseTag 字段并与 version 交叉校验（V<ver>/v<ver>/<ver>）。',
+        '  --base-version 可选：写入清单 baseVersion，客户端只在当前版本匹配时套用该清单。',
     ].join('\n')
 }
 
 export function parseArgs(argv) {
-    const out = {dir: '', root: '', version: '', shardSize: 0, help: false}
+    const out = {dir: '', root: '', version: '', tag: '', baseVersion: '', shardSize: 0, help: false}
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i]
         if (arg === '--dir') {
@@ -413,6 +432,12 @@ export function parseArgs(argv) {
             i += 1
         } else if (arg === '--version') {
             out.version = argv[i + 1] || ''
+            i += 1
+        } else if (arg === '--tag') {
+            out.tag = argv[i + 1] || ''
+            i += 1
+        } else if (arg === '--base-version') {
+            out.baseVersion = argv[i + 1] || ''
             i += 1
         } else if (arg === '--shard-size') {
             out.shardSize = Number(argv[i + 1] || 0)
@@ -446,6 +471,8 @@ export async function main(argv = process.argv.slice(2)) {
         releaseDir,
         rootDir: options.root || undefined,
         version,
+        releaseTag: options.tag || undefined,
+        baseVersion: options.baseVersion || undefined,
         shardBytes: options.shardSize || undefined,
         log: (msg) => console.log(msg),
     })

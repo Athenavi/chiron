@@ -230,6 +230,7 @@ export default {
   version_update_paused: "Download paused; it can resume from where it stopped.",
   version_update_resume: "Resume download",
     version_update_applied: "Local files already match the target version — restart the app to apply.",
+    version_update_restart: "Restart now",
   version_update_progress_in: "{downloaded} / {total}",
     version_incremental_available: "Incremental download available",
     version_incremental_hint: "Incremental update — only about {size} to download",

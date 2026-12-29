@@ -30,7 +30,11 @@ func waitForProcessExit(pid int, timeout time.Duration) error {
 			if errors.Is(err, syscall.Errno(errorInvalidParamWin)) {
 				return nil
 			}
-			// ACCESS_DENIED 等：不能确认进程已退出，继续轮询到超时
+			if errors.Is(err, syscall.Errno(errAccessDeniedWin)) {
+				// 权限不足无法打开进程：既不能确认它已经退出，也不该空等满 60 秒超时。
+				return errors.New("wait-access-denied")
+			}
+			// 其他临时错误：继续轮询到超时
 		} else {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {

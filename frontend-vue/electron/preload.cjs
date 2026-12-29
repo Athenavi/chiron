@@ -358,6 +358,7 @@ contextBridge.exposeInMainWorld('chironDesktop', {
   checkUpdate: () => ipcRenderer.invoke('desktop:check-update'),
   installUpdate: () => ipcRenderer.invoke('desktop:install-update'),
   getUpdateStatus: () => ipcRenderer.invoke('desktop:update-status'),
+    relaunchApp: () => ipcRenderer.invoke('desktop:relaunch-app'),
 
   /**
    * 复制文本（主进程通道，`utils/clipboard.ts` 的降级路径）。

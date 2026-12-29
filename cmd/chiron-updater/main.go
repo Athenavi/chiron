@@ -23,17 +23,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	resultFileName = "result.json"
-	logFileName    = "updater.log"
-	baselineName   = "installed-files.json"
-	maxPlanBytes   = 64 << 20
-	defaultWaitMs  = 60000
+	resultFileName  = "result.json"
+	logFileName     = "updater.log"
+	baselineName    = "installed-files.json"
+	updaterLockName = "updater.lock"
+	maxPlanBytes    = 64 << 20
+	defaultWaitMs   = 60000
 	// postExitSettle 是旧进程退出后给子进程/杀软释放句柄的短宽限（见 run）。
 	postExitSettle = 300 * time.Millisecond
 )
@@ -70,9 +72,9 @@ type updateResult struct {
 }
 
 type baselineDoc struct {
-	Schema      int      `json:"schema"`
-	Version     string   `json:"version"`
-	InstallRoot string   `json:"installRoot"`
+	Schema      int    `json:"schema"`
+	Version     string `json:"version"`
+	InstallRoot string `json:"installRoot"`
 	// Owned=true 表示 Files 来自已验签发布清单的 allFiles（可作删除依据）；
 	// 客户端扫描得到的基线永远是 Owned=false。
 	Owned     bool     `json:"owned"`
@@ -80,28 +82,66 @@ type baselineDoc struct {
 	UpdatedAt string   `json:"updatedAt"`
 }
 
+// updaterLockDoc 写到 updates/updater.lock，供主进程启动时检测是否有更新器正在运行。
+type updaterLockDoc struct {
+	PID       int    `json:"pid"`
+	Version   string `json:"version"`
+	StartedAt string `json:"startedAt"`
+}
+
 type runOptions struct {
 	waitTimeout time.Duration
 	relaunch    bool
 	// settleDelay 是主进程退出后的额外宽限，测试默认 0，生产由 main() 传入 postExitSettle。
 	settleDelay time.Duration
+	// expectedInstallRoot 是启动器通过命令行传入的当前安装目录；非空时强制与
+	// apply.json 的 installRoot 一致，防止被篡改的计划把文件写到任意目录。
+	expectedInstallRoot string
+	// expectedPlanSHA256 是启动器写盘后算出的 apply.json 文件哈希；非空时在解析前
+	// 核对，防止计划文件在 spawn 之后被替换。apply.json 本身没有独立签名。
+	expectedPlanSHA256 string
 }
 
 func main() {
 	planPath := flag.String("plan", "", "path to apply.json")
+	installRoot := flag.String("install-root", "", "expected install root directory (bound by the launcher)")
+	planSHA256 := flag.String("plan-sha256", "", "expected sha256 of the apply plan file (bound by the launcher)")
 	waitMs := flag.Int("wait-timeout-ms", defaultWaitMs, "milliseconds to wait for the running app to exit")
 	noRelaunch := flag.Bool("no-relaunch", false, "do not restart the app after a successful update")
 	flag.Parse()
 	if strings.TrimSpace(*planPath) == "" {
-		fmt.Fprintln(os.Stderr, "usage: chiron-updater --plan <apply.json> [--wait-timeout-ms 60000] [--no-relaunch]")
+		fmt.Fprintln(os.Stderr, "usage: chiron-updater --plan <apply.json> [--install-root <dir>] [--plan-sha256 <hex>] [--wait-timeout-ms 60000] [--no-relaunch]")
 		os.Exit(2)
 	}
 	wait := time.Duration(*waitMs) * time.Millisecond
 	if wait < 0 {
 		wait = 0
 	}
-	os.Exit(run(*planPath, runOptions{waitTimeout: wait, relaunch: !*noRelaunch, settleDelay: postExitSettle}))
+	os.Exit(run(*planPath, runOptions{
+		waitTimeout:         wait,
+		relaunch:            !*noRelaunch,
+		settleDelay:         postExitSettle,
+		expectedInstallRoot: *installRoot,
+		expectedPlanSHA256:  *planSHA256,
+	}))
 }
+
+// sameInstallRoot 比较两个安装目录路径；Windows 下大小写不敏感。
+func sameInstallRoot(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	cleanA, cleanB := filepath.Clean(absA), filepath.Clean(absB)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(cleanA, cleanB)
+	}
+	return cleanA == cleanB
+}
+
+// diskFree 在测试里可替换，用于模拟磁盘空间不足。
+var diskFree = availableDiskSpace
 
 func run(planPath string, opts runOptions) int {
 	absPlan, err := filepath.Abs(planPath)
@@ -131,9 +171,35 @@ func run(planPath string, opts runOptions) int {
 		return 1
 	}
 
+	// 单实例互斥：同一时刻只允许一个 updater 替换安装目录，避免两个实例互相覆盖/回滚。
+	// 拿不到锁说明已有更新器在运行：不写 result.json、不触碰安装目录，直接退出。
+	instanceLock, lockErr := acquireUpdaterInstanceLock()
+	if lockErr != nil {
+		fmt.Fprintf(os.Stderr, "chiron-updater: %v\n", lockErr)
+		return 3
+	}
+	defer instanceLock.Release()
+
+	// apply.json 没有独立签名：启动器把写出后的文件 sha256 经命令行传入，
+	// 更新器在解析前核对，防止计划文件在 spawn 之后被替换或篡改。
+	if want := strings.ToLower(strings.TrimSpace(opts.expectedPlanSHA256)); want != "" {
+		got, err := fileSHA256(absPlan)
+		if err != nil {
+			return writeFail(updateResult{Error: fmt.Sprintf("hash apply plan: %v", err)})
+		}
+		if got != want {
+			return writeFail(updateResult{Error: fmt.Sprintf("apply plan hash mismatch: got %s, want %s", got, want)})
+		}
+	}
+
 	plan, err := readPlan(absPlan)
 	if err != nil {
 		return writeFail(updateResult{Error: err.Error()})
+	}
+	// 计划文件与 staging 同在 userData 下，可能被同权限的本地程序篡改；
+	// installRoot 必须与启动器通过命令行传入的当前安装目录一致，否则拒绝执行。
+	if want := strings.TrimSpace(opts.expectedInstallRoot); want != "" && !sameInstallRoot(plan.InstallRoot, want) {
+		return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("install root mismatch: apply plan %q != expected %q", plan.InstallRoot, want)})
 	}
 	logf("start version=%s pid=%d root=%s files=%d delete=%d", plan.Version, plan.PID, plan.InstallRoot, len(plan.Files), len(plan.Delete))
 
@@ -154,6 +220,20 @@ func run(planPath string, opts runOptions) int {
 	workDir := filepath.Join(versionDir, "work")
 	updateRoot := filepath.Dir(versionDir)
 	baselinePath := filepath.Join(updateRoot, baselineName)
+	// 活跃更新器标记：主进程启动时读取，发现存活的上一个更新器就提示并退出，
+	// 而不是自己锁住安装目录里的 exe 让更新器替换失败。
+	lockPath := filepath.Join(updateRoot, updaterLockName)
+	if lerr := writeJSONAtomic(lockPath, updaterLockDoc{
+		PID:       os.Getpid(),
+		Version:   plan.Version,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}); lerr != nil {
+		logf("WARN cannot write updater lock: %v", lerr)
+	} else {
+		defer func() {
+			_ = os.Remove(lockPath)
+		}()
+	}
 
 	// 1) staging 预校验：任何缺失/尺寸或 sha256 不符都在触碰安装目录之前中止。
 	stageAbs := make(map[string]string, len(plan.Files))
@@ -169,20 +249,14 @@ func run(planPath string, opts runOptions) int {
 	}
 	logf("staging verified")
 
-	// 2) 准备备份目录
-	for _, dir := range []string{workDir, backupDir} {
-		if err := retryTransient(func() error { return os.RemoveAll(dir) }); err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("clean %s: %v", dir, err)})
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("mkdir %s: %v", dir, err)})
-		}
-	}
-
-	// 3) 备份将被替换或删除的文件（记录哪些原本存在，供回滚与"新增文件"判断）
+	// 1.5) 磁盘空间预检：备份、替换临时副本与回滚恢复都需要额外空间。
+	// 磁盘写满会让回滚也失败（RolledBack=false），留下半新半旧的安装目录，所以必须在
+	// 触碰安装目录之前就拒绝。
 	backupTargets := make([]string, 0, len(plan.Files)+len(plan.Delete))
 	seenTarget := make(map[string]bool, len(plan.Files)+len(plan.Delete))
+	newSizeByPath := make(map[string]int64, len(plan.Files))
 	for _, f := range plan.Files {
+		newSizeByPath[f.Path] = f.Size
 		if !seenTarget[f.Path] {
 			seenTarget[f.Path] = true
 			backupTargets = append(backupTargets, f.Path)
@@ -194,6 +268,66 @@ func run(planPath string, opts runOptions) int {
 			backupTargets = append(backupTargets, rel)
 		}
 	}
+	var maxWrite, maxBackup, growth, backupBytes int64
+	for _, size := range newSizeByPath {
+		if size > maxWrite {
+			maxWrite = size
+		}
+	}
+	for _, rel := range backupTargets {
+		target, err := resolveUnder(plan.InstallRoot, rel)
+		if err != nil {
+			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("backup %s: %v", rel, err)})
+		}
+		st, err := os.Lstat(target)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		backupBytes += st.Size()
+		if st.Size() > maxBackup {
+			maxBackup = st.Size()
+		}
+		if newSize, ok := newSizeByPath[rel]; ok && newSize > st.Size() {
+			growth += newSize - st.Size()
+		}
+	}
+	withHeadroom := func(n int64) int64 {
+		headroom := int64(64 << 20)
+		if n/10 > headroom {
+			headroom = n / 10
+		}
+		return n + headroom
+	}
+	// 安装卷：替换阶段峰值是"已增长的部分 + 当前文件临时副本"。
+	installNeed := withHeadroom(growth + maxWrite)
+	if free, err := diskFree(plan.InstallRoot); err != nil {
+		// 查询失败不阻断更新（fail-open），但必须留痕便于排查。
+		logf("disk space check skipped on install volume: %v", err)
+	} else if uint64(installNeed) > free {
+		return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf(
+			"insufficient disk space on install volume: need about %d bytes, free %d bytes", installNeed, free)})
+	}
+	// 更新卷：存放 backup（旧文件总大小），回滚恢复时还要再写一份最大旧文件的临时副本。
+	updateNeed := withHeadroom(backupBytes + maxBackup)
+	if free, err := diskFree(versionDir); err != nil {
+		logf("disk space check skipped on update volume: %v", err)
+	} else if uint64(updateNeed) > free {
+		return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf(
+			"insufficient disk space on update volume: need about %d bytes, free %d bytes", updateNeed, free)})
+	}
+	logf("disk space ok installNeed=%d updateNeed=%d", installNeed, updateNeed)
+
+	// 2) 准备备份目录
+	for _, dir := range []string{workDir, backupDir} {
+		if err := retryTransient(func() error { return os.RemoveAll(dir) }); err != nil {
+			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("clean %s: %v", dir, err)})
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return writeFail(updateResult{Version: plan.Version, Error: fmt.Sprintf("mkdir %s: %v", dir, err)})
+		}
+	}
+
+	// 3) 备份将被替换或删除的文件（记录哪些原本存在，供回滚与"新增文件"判断）
 	existed := make(map[string]bool, len(backupTargets))
 	for _, rel := range backupTargets {
 		target, err := resolveUnder(plan.InstallRoot, rel)
@@ -459,7 +593,7 @@ func replaceFile(stagePath, target string, f fileEntry) error {
 	if err := verifyFile(tmp, f.Size, f.SHA256); err != nil {
 		return err
 	}
-	if err := retryTransient(func() error { return os.Rename(tmp, target) }); err != nil {
+	if err := retryTransient(func() error { return replaceTarget(tmp, target) }); err != nil {
 		return err
 	}
 	keepTmp = true
@@ -535,7 +669,7 @@ func restoreFile(backupPath, target string) error {
 	if err := verifyFile(tmp, st.Size(), wantSha); err != nil {
 		return err
 	}
-	if err := retryTransient(func() error { return os.Rename(tmp, target) }); err != nil {
+	if err := retryTransient(func() error { return replaceTarget(tmp, target) }); err != nil {
 		return err
 	}
 	done = true
@@ -682,7 +816,41 @@ func resolveUnder(root, rel string) (string, error) {
 	if !isInside(rootAbs, target) {
 		return "", fmt.Errorf("path escapes root %q", rel)
 	}
+	if err := checkNoReparsePoints(rootAbs, target); err != nil {
+		return "", err
+	}
 	return target, nil
+}
+
+// checkNoReparsePoints 逐级检查 target 相对 root 的每一级（含已存在的目标本身）：
+// 任何一级是符号链接/junction 等重解析点都拒绝，避免路径解析被重定向到 root 之外。
+// 不存在的路径段视为正常（目标文件可能尚未创建，后面的段也不可能存在）。
+func checkNoReparsePoints(rootAbs, target string) error {
+	rel, err := filepath.Rel(rootAbs, target)
+	if err != nil {
+		return err
+	}
+	if rel == "." || rel == "" {
+		return nil
+	}
+	current := rootAbs
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		st, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 || st.Mode()&os.ModeIrregular != 0 {
+			return fmt.Errorf("path contains reparse point: %s", filepath.ToSlash(rel))
+		}
+	}
+	return nil
 }
 
 // isSafeRelPath 与 JS 侧 update-incremental.cjs 的规则保持一致。

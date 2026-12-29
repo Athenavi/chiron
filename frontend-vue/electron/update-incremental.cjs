@@ -131,6 +131,28 @@ function validateFilesManifest(input, options = {}) {
     if (input.platform !== platform) fail('platform')
     if (input.arch !== arch) fail('arch')
 
+    // 可选绑定字段（schema 1 向后兼容）：releaseTag 表示该清单属于哪个 Release tag，
+    // 客户端用候选 tag 交叉校验，防止把同版本号的其它 tag 资产当成本次发布的清单；
+    // baseVersion 表示清单基于哪个已安装版本构建，与当前版本不符时不得套用。
+    let releaseTag = ''
+    if (input.releaseTag !== undefined && input.releaseTag !== null) {
+        if (typeof input.releaseTag !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/.test(input.releaseTag)) {
+            fail('release-tag')
+        } else {
+            releaseTag = input.releaseTag
+            if (options.releaseTag && releaseTag !== options.releaseTag) fail('release-tag-mismatch')
+        }
+    }
+    let baseVersion = ''
+    if (input.baseVersion !== undefined && input.baseVersion !== null) {
+        if (!isValidVersionString(input.baseVersion) || !isSafeVersionSegment(input.baseVersion)) {
+            fail('base-version')
+        } else {
+            baseVersion = input.baseVersion
+            if (options.baseVersion && baseVersion !== options.baseVersion) fail('base-version-mismatch')
+        }
+    }
+
     const archives = []
     const archiveSizes = new Map()
     if (!Array.isArray(input.archives) || input.archives.length === 0) {
@@ -234,6 +256,8 @@ function validateFilesManifest(input, options = {}) {
             fileCount: files.length,
             archives,
             files,
+            ...(releaseTag ? {releaseTag} : {}),
+            ...(baseVersion ? {baseVersion} : {}),
         },
     }
 }
@@ -262,13 +286,20 @@ async function scanInstallFiles({installRoot, manifest, hashCache} = {}) {
         const abs = resolveUnder(rootAbs, entry.path)
         let stat
         try {
-            stat = await fsp.stat(abs)
+            // lstat 不跟随符号链接/junction：链接可能指向安装目录之外，
+            // 不能把"链接目标内容一致"误判成本地文件已一致。
+            stat = await fsp.lstat(abs)
         } catch {
             status.set(entry.path, {exists: false, same: false})
             continue
         }
-        if (!stat.isFile() || stat.size !== entry.size) {
-            status.set(entry.path, {exists: stat.isFile(), same: false, size: stat.size, mtimeMs: stat.mtimeMs})
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== entry.size) {
+            status.set(entry.path, {
+                exists: stat.isFile() && !stat.isSymbolicLink(),
+                same: false,
+                size: stat.size,
+                mtimeMs: stat.mtimeMs,
+            })
             continue
         }
         const cached = previous.get(entry.path)
@@ -436,7 +467,8 @@ function planRangeDownloads({
 // 搜索索引或尚未释放的旧句柄会短暂拦住操作，表现为 EPERM/EBUSY/EACCES。这类锁通常在一两秒内
 // 释放，按退避序列重试即可，不应把整次更新直接判失败。
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
-const DEFAULT_RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1000, 1000]
+// 与 Go 更新器 fsRetryDelays 保持同一序列（合计约 14.5 秒），覆盖杀软/索引短暂持锁。
+const DEFAULT_RENAME_RETRY_DELAYS_MS = [100, 200, 400, 800, 1000, 1500, 2000, 2000, 2000, 2000, 2000]
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms))
@@ -732,6 +764,29 @@ async function ensureInstalledFilesBaseline({installRoot, baselinePath, version}
 }
 
 /**
+ * 原子写入安装基线（installed-files.json）。供"从官方已验签清单恢复 owned 基线"等外部流程使用，
+ * 文件列表去重/排序并保持 owned 语义（只有官方清单来源才允许 owned=true）。
+ */
+async function writeInstalledBaseline({baselinePath, installRoot, version, owned, files} = {}) {
+    if (typeof baselinePath !== 'string' || !baselinePath) throw new Error('baselinePath-required')
+    if (!isSafeVersionSegment(version)) throw new Error('version-invalid')
+    if (!installRoot || !path.isAbsolute(String(installRoot))) throw new Error('installRoot-invalid')
+    const list = [...new Set((Array.isArray(files) ? files : []).filter(isSafeRelativePath))].filter(
+        (rel) => !isBaselineExcluded(rel),
+    ).sort()
+    const payload = {
+        schema: BASELINE_SCHEMA,
+        version,
+        installRoot: path.resolve(String(installRoot)),
+        owned: owned === true,
+        files: list,
+        updatedAt: new Date().toISOString(),
+    }
+    await writeFileAtomic(baselinePath, JSON.stringify(payload))
+    return payload
+}
+
+/**
  * 组装交给 `chiron-updater.exe` 的执行计划（apply.json）。只做字段归一化与路径校验；
  * 不落盘，调用方用 `writeApplyPlan` 原子写入。
  */
@@ -767,6 +822,9 @@ function buildApplyPlan(input = {}) {
     for (const rel of deleteList) {
         if (!isSafeRelativePath(rel)) throw new Error(`unsafe-delete-path:${rel}`)
         if (fileSet.has(rel) || deleteSeen.has(rel)) continue
+        // 安装器自身维护的文件（app-update.yml / install-files.json / 卸载器）不属于旧版本文件，
+        // 即使它们出现在旧基线里也不能交给 updater 删除。
+        if (isBaselineExcluded(rel)) continue
         deleteSeen.add(rel)
         cleanDelete.push(rel)
     }
@@ -839,14 +897,36 @@ async function writeApplyPlan(plan) {
  * 只删名字同时满足 isSafeVersionSegment + isValidVersionString 的**子目录**；
  * 顶层文件（state.json / installed-files.json / hash-cache.json）与未知目录一律不动。
  * 删除失败的目录（仍被占用）忽略，等下次启动再清。
+ *
+ * `options.minAgeMs`（默认 0）：目录树里最近还有写入（文件/目录 mtime 距今小于该值）的目录本轮跳过，
+ * 避免和刚中断/正在续传的下载任务争抢文件。正在运行的更新器（updates/updater.lock 的 pid 仍存活）
+ * 使用的版本目录无论新旧都跳过。
  */
-async function pruneStaleUpdateDirs(updateRootDir, keepVersions = []) {
+async function pruneStaleUpdateDirs(updateRootDir, keepVersions = [], options = {}) {
     if (typeof updateRootDir !== 'string' || !updateRootDir) return []
     const keep = new Set(
         (Array.isArray(keepVersions) ? keepVersions : []).filter(
             (v) => isSafeVersionSegment(v) && isValidVersionString(v),
         ),
     )
+    const minAgeMs = Number.isFinite(options.minAgeMs) && options.minAgeMs > 0 ? options.minAgeMs : 0
+    let activeUpdaterVersion = ''
+    try {
+        const lock = JSON.parse(await fsp.readFile(path.join(updateRootDir, 'updater.lock'), 'utf8'))
+        const pid = Number(lock?.pid)
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+            let alive = false
+            try {
+                process.kill(pid, 0)
+                alive = true
+            } catch (err) {
+                alive = err?.code === 'EPERM'
+            }
+            if (alive && typeof lock?.version === 'string') activeUpdaterVersion = lock.version
+        }
+    } catch {
+        // 没有 lock 文件：没有正在应用的更新器
+    }
     let entries
     try {
         entries = await fsp.readdir(updateRootDir, {withFileTypes: true})
@@ -858,14 +938,36 @@ async function pruneStaleUpdateDirs(updateRootDir, keepVersions = []) {
         if (!entry.isDirectory()) continue
         if (!isSafeVersionSegment(entry.name) || !isValidVersionString(entry.name)) continue
         if (keep.has(entry.name)) continue
+        if (activeUpdaterVersion && entry.name === activeUpdaterVersion) continue
+        const dirAbs = path.join(updateRootDir, entry.name)
+        if (minAgeMs > 0 && Date.now() - (await latestMtimeMs(dirAbs)) < minAgeMs) continue
         try {
-            await fsp.rm(path.join(updateRootDir, entry.name), {recursive: true, force: true})
+            await fsp.rm(dirAbs, {recursive: true, force: true})
             removed.push(entry.name)
         } catch {
             // 占用/权限：本次跳过，下次启动再试
         }
     }
     return removed
+}
+
+/** 目录树里最新的 mtime（含目录与文件）；都读不到返回 0。 */
+async function latestMtimeMs(root) {
+    let latest = 0
+    const stack = [root]
+    while (stack.length) {
+        const current = stack.pop()
+        const st = await fsp.stat(current).catch(() => null)
+        if (!st) continue
+        if (st.mtimeMs > latest) latest = st.mtimeMs
+        if (!st.isDirectory()) continue
+        const items = await fsp.readdir(current, {withFileTypes: true}).catch(() => [])
+        for (const item of items) {
+            if (item.isSymbolicLink()) continue
+            stack.push(path.join(current, item.name))
+        }
+    }
+    return latest
 }
 
 function versionDirFor(updateRootDir, version) {
@@ -943,6 +1045,7 @@ module.exports = {
     DEFAULT_MAX_RATIO,
     DEFAULT_RANGE_GAP,
     DEFAULT_WHOLE_ARCHIVE_RATIO,
+    DEFAULT_RENAME_RETRY_DELAYS_MS,
     INSTALLED_FILES_NAME,
     isSafeRelativePath,
     isSafeVersionSegment,
@@ -971,6 +1074,7 @@ module.exports = {
     listInstallFiles,
     readInstalledBaseline,
     ensureInstalledFilesBaseline,
+    writeInstalledBaseline,
     buildApplyPlan,
     writeApplyPlan,
     writeFileAtomic,

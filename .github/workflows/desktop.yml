@@ -13,8 +13,10 @@
 # 这样安装包文件名、app 内 version、Release 标题三者一致；发布成功后
 # sync-version job 再把该版本提交回默认分支，让仓库里的版本号跟上 Release。
 #
-# 签名与公证不在本工作流内完成（需要 Apple Developer 证书与 Windows EV 证书）。
-# 未配置证书时 electron-builder 产出未签名包 —— 可自用，不可公开分发。
+# Authenticode 代码签名通过 WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD secrets 注入
+# electron-builder（见 Prepare code signing certificate）。tag 发布（正式 Release）
+# 必须配置证书：缺 secret 时构建直接失败，拒绝产出未签名安装包；workflow_dispatch
+# 仍允许未签名包，仅供自用，不可公开分发。
 name: Desktop
 
 on:
@@ -34,7 +36,8 @@ jobs:
     name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     # `if:` 读不到 secrets，只能读 env —— 所以两个 secret 先在这里暴露一次。
-    # 没配置 secret 的仓库里它们是空串，签名相关的 step 会整体跳过（不配也能出包）。
+    # 没配置 secret 时它们是空串：workflow_dispatch 的自用构建会跳过签名步骤；
+    # tag 发布由下面 Require code signing certificate 步骤直接拒绝（fail-closed）。
     env:
       WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
       WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
@@ -55,6 +58,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      # 正式发布（push tag）必须配置 Authenticode 证书：未签名安装包会在用户机器上
+      # 触发 SmartScreen 红屏、企业环境直接拒装。workflow_dispatch 的自用构建仍允许未签名。
+      - name: Require code signing certificate for tagged releases
+        if: ${{ github.ref_type == 'tag' && (env.WIN_CSC_LINK == '' || env.WIN_CSC_KEY_PASSWORD == '') }}
+        shell: bash
+        run: |
+          echo "::error::tag 发布必须配置 WIN_CSC_LINK 与 WIN_CSC_KEY_PASSWORD secrets，拒绝产出未签名安装包"
+          exit 1
 
       # 从 tag 推出版本号；手动触发时留空，保持 package.json 原值
       - name: Derive version from tag
@@ -324,11 +336,15 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           set -euo pipefail
           args=(--dir frontend-vue/release)
           if [[ -n "$VERSION" ]]; then
             args+=(--version "$VERSION")
+          fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            args+=(--tag "$RELEASE_TAG")
           fi
           node scripts/build-file-manifest.mjs "${args[@]}"
 

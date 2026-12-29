@@ -230,3 +230,12 @@ test('main.cjs：validUpdateJob 接受 /releases/latest/download 的稳定版安
     assert.ok(body.includes('releases/download/'))
     assert.ok(body.includes('releases/latest/download/'))
 })
+
+test('混合版本格式：三段/四段按 (YYMMDD, 当日序号) 排序，无日期段退回标准 semver', () => {
+    assert.equal(compareVersions('V0.1.261229.01', 'V1.261228.1'), 1, '四段较新日期 > 三段较旧日期')
+    assert.equal(compareVersions('1.261228.1', 'V0.1.261229.01'), -1)
+    assert.equal(compareVersions('1.261229.2', '1.261229.1'), 1, '同一天按序号比较')
+    assert.equal(compareVersions('0.1.261229.01', '0.1.261229.1'), 0, '前导零序号等价')
+    assert.equal(compareVersions('1.261229.1', '1.261229.1'), 0)
+    assert.equal(compareVersions('2.0.0', '1.261229.1'), 1, '纯 semver（无 YYMMDD 段）退回标准 semver')
+})
