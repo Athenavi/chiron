@@ -1,0 +1,941 @@
+//! Agent 回合执行：把持久化的会话消息交给 `chiron-engine` 的 `AgentRuntime`，并把回合、
+//! 运行事件与新消息落库、发布到 [`crate::EventBus`]。
+//!
+//! # 流程
+//!
+//! 1. 路由校验 Bearer + `chat:write` 与空 JSON 请求体后调用 `execute_turn`；
+//! 2. 以当前 `AuthUser` 作用域读取会话消息（`try_list_messages`），至少需要一条 `user` 消息；
+//! 3. 生成 `turn_...` id，以 `running` 建回合（`try_create_turn`）；
+//! 4. 把历史映射为 [`ProviderMessage`]（见下），在独立任务中调用 `AgentRuntime::run_turn`：
+//!    空工具注册表 + [`FailClosedApprovalGate`]，内部消费 mpsc 事件；回合超时通过
+//!    `CancelHandle` 取消，因此超时也会正常收尾；
+//! 5. 运行结束后（成功、Provider 失败、超时取消）：逐条落 `run_events`
+//!    （`kind` = 事件类型，`payload` = 事件 JSON 对象；`append_event_for` 作用域写入），
+//!    每条成功落库后再以 [`EventScope::for_session`] 发布同一 JSON；然后把本回合新生成的
+//!    assistant / tool 消息逐条写入；最后 `finish_turn_for` 写入终态与用量。
+//!
+//! # 历史映射与限制
+//!
+//! - `user` → `ProviderMessage::User`；`assistant` → `Assistant { tool_calls: [] }`；
+//!   `system` → `System`；`tool` → `Tool { tool_call_id: 消息 id, is_error: false }`。
+//!   网关消息表不保存 `tool_calls`、工具调用关联与错误标记，因此历史里 assistant 的工具
+//!   调用信息为空、工具结果按非错误处理；空正文 assistant 与未知角色被跳过（不记录正文）。
+//! - 本轮只接入文本对话：工具注册表为空，审批门恒拒绝；模型即使返回工具调用也只会得到
+//!   `unknown tool` 错误结果并多走一步。没有 HTTP 流式输出，运行事件只在回合结束后统一
+//!   发布；没有取消路由，`cancelled` 只由网关回合超时触发。
+//! - 失败/取消的回合不把“正在失败的那一步”的半截 assistant 文本落成消息（它仍出现在
+//!   `text` 运行事件里）；已完成工具步产生的 assistant(tool_calls) 与 tool 消息会落库。
+//!
+//! # 事务与错误边界
+//!
+//! 每条消息、事件与回合状态各自是 store 的独立事务，跨表没有单一事务。回合创建后所有
+//! 退出路径（含执行任务 panic/被取消）都会尽力执行 `try_finish_turn`；只有 `finish_turn_for`
+//! 自身失败（存储整体不可用）才可能留下 `running` 回合，此时只记录不含敏感内容的服务端
+//! 错误日志。事件落库失败后不再
+//! 落库/发布后续事件，消息落库失败后停止追加后续消息，但仍会尝试把回合标为 `failed`；
+//! 任一存储失败都让请求返回 500。回合在独立 tokio 任务里执行，请求连接中断不会打断执行，
+//! 回合仍会跑完并落库；进程被强制终止时可能留下 `running` 回合（本轮不做重启恢复）。
+//!
+//! # 脱敏
+//!
+//! 失败文案与 `error` 事件在落库/发布前统一经 [`sanitize_error_text`]：替换已注册密钥
+//! （[`AgentService::with_redacted_secret`]）、`Bearer <token>`、`sk-...` 形态的 token 与
+//! `api_key=...` 之类的赋值，再截断到 [`AGENT_ERROR_MAX_BYTES`]。其他事件的序列化 JSON 只做
+//! 已注册密钥的精确替换。
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use chiron_engine::{
+    AgentRuntime, ApprovalError, ApprovalFuture, ApprovalGate, ApprovalRequest, CancelHandle,
+    EventType, Provider, ProviderMessage, RunEvent, ToolRegistry, TurnRequest, TurnStatus, Usage,
+};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tracing::{error, warn};
+
+use crate::AppState;
+use crate::auth::AuthUser;
+use crate::config::{
+    AGENT_APPROVAL_UNAVAILABLE_MESSAGE, AGENT_ERROR_MAX_BYTES, AGENT_EVENT_CHANNEL_CAPACITY,
+    AGENT_FAILED_FALLBACK_MESSAGE, AGENT_REDACTED_VALUE, AGENT_RUNTIME_FAILURE_MESSAGE,
+    AGENT_STORAGE_FAILURE_MESSAGE, AGENT_TURN_TIMED_OUT_MESSAGE, MESSAGE_ROLE_ASSISTANT,
+    MESSAGE_ROLE_SYSTEM, MESSAGE_ROLE_TOOL, MESSAGE_ROLE_USER, MIN_REDACTED_SECRET_BYTES,
+    MIN_SK_TOKEN_SUFFIX_CHARS, TURN_ID_PREFIX,
+};
+use crate::events::EventScope;
+use crate::id::prefixed_id;
+use crate::session::{
+    AgentMessageRole, MessageOutcome, MessageRecord, TurnFinish, TurnTerminalStatus,
+};
+
+/// 可注入 [`AppState`] 的 Agent 服务：一个 Provider、回合模型名与需要脱敏的密钥。
+///
+/// `Debug` 不输出 Provider 细节或任何密钥。
+pub struct AgentService {
+    provider: Arc<dyn Provider>,
+    model: Option<String>,
+    redacted_secrets: Vec<String>,
+}
+
+impl AgentService {
+    /// 用 Provider 构造；模型名与脱敏密钥为空。
+    pub fn new(provider: Arc<dyn Provider>) -> Self {
+        Self {
+            provider,
+            model: None,
+            redacted_secrets: Vec::new(),
+        }
+    }
+
+    /// 设置写入 `turns.model` 的模型名（空白视为未设置）。
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        let model = model.into();
+        let trimmed = model.trim();
+        self.model = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
+    }
+
+    /// 注册一个需要在错误文案与事件中精确替换为 `[REDACTED]` 的密钥；空串被忽略。
+    ///
+    /// 短于 [`MIN_REDACTED_SECRET_BYTES`] 的串不会参与精确替换（避免误伤正常文案），
+    /// 仍会由 [`sanitize_error_text`] 的模式规则处理常见 token 形态。
+    pub fn with_redacted_secret(mut self, secret: impl Into<String>) -> Self {
+        let secret = secret.into();
+        if !secret.is_empty() && !self.redacted_secrets.contains(&secret) {
+            self.redacted_secrets.push(secret);
+        }
+        self
+    }
+
+    /// 底层 Provider。
+    pub fn provider(&self) -> &Arc<dyn Provider> {
+        &self.provider
+    }
+
+    /// 写入 `turns.model` 的模型名。
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    fn secrets(&self) -> &[String] {
+        &self.redacted_secrets
+    }
+}
+
+impl fmt::Debug for AgentService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentService")
+            .field("provider", &"<provider>")
+            .field("model", &self.model)
+            .field("redacted_secrets", &self.redacted_secrets.len())
+            .finish()
+    }
+}
+
+/// 恒拒绝的审批门：本轮没有工具审批 UI，任何审批请求都以错误结束（fail-closed）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FailClosedApprovalGate;
+
+impl ApprovalGate for FailClosedApprovalGate {
+    fn request_approval(&self, _request: ApprovalRequest) -> ApprovalFuture<'_> {
+        Box::pin(async { Err(ApprovalError::new(AGENT_APPROVAL_UNAVAILABLE_MESSAGE)) })
+    }
+}
+
+/// `POST {sessions_path}/{id}/turns` 成功响应的 `data`（字段为 snake_case）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TurnResponse {
+    /// 回合 id（`turn_...`）。
+    pub turn_id: String,
+    /// 终态：`completed` / `failed` / `cancelled`。
+    pub status: TurnTerminalStatus,
+    /// 本回合新生成并按落库顺序排列的 assistant / tool 消息。
+    pub messages: Vec<MessageRecord>,
+    /// 本回合累计输入 token 数。
+    pub input_tokens: u64,
+    /// 本回合累计输出 token 数。
+    pub output_tokens: u64,
+    /// 失败/超时取消时的脱敏、截断文案；正常完成为 `None`。
+    pub error: Option<String>,
+}
+
+/// 回合执行对路由暴露的失败类别（决定 HTTP 状态码）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnFailure {
+    /// 会话不存在或不在当前用户/租户范围内（404）。
+    SessionNotFound,
+    /// 会话没有任何 `user` 消息（400）。
+    NoUserMessage,
+    /// 未注入 Agent 服务（503）。
+    AgentUnavailable,
+    /// 存储失败或执行任务异常（500）。
+    StorageUnavailable,
+}
+
+/// 执行一个回合：校验会话与历史、建回合、调用运行时、落库并返回对外结果。
+///
+/// 仅当 [`AppState`] 由 SQLite 持久化状态构造且注入了 Provider 时才可用；会话与消息始终
+/// 按 `user` 的 `id` + `tenant_id` 作用域读写。
+pub(crate) async fn execute_turn(
+    state: &AppState,
+    user: &AuthUser,
+    session_id: &str,
+) -> Result<TurnResponse, TurnFailure> {
+    let store = state.session_store();
+    let history = match store.try_list_messages(user, session_id) {
+        MessageOutcome::Ok(list) => list.items,
+        MessageOutcome::NotFound => return Err(TurnFailure::SessionNotFound),
+        MessageOutcome::Unavailable => return Err(TurnFailure::StorageUnavailable),
+    };
+    // 没有 user 消息的会话（例如只有 system/assistant 记录）不构成一次对话回合。
+    if !history
+        .iter()
+        .any(|message| message.role == MESSAGE_ROLE_USER)
+    {
+        return Err(TurnFailure::NoUserMessage);
+    }
+    let Some(agent) = state.agent().cloned() else {
+        return Err(TurnFailure::AgentUnavailable);
+    };
+    let turn_id = prefixed_id(TURN_ID_PREFIX);
+    match store.try_create_turn(user, session_id, &turn_id, agent.model()) {
+        MessageOutcome::Ok(()) => {}
+        MessageOutcome::NotFound => return Err(TurnFailure::SessionNotFound),
+        MessageOutcome::Unavailable => return Err(TurnFailure::StorageUnavailable),
+    }
+
+    let provider_messages = provider_messages_from_history(&history);
+    let history_len = provider_messages.len();
+    let failure_turn_id = turn_id.clone();
+    let task = TurnTask {
+        state: state.clone(),
+        user: user.clone(),
+        session_id: session_id.to_owned(),
+        turn_id,
+        agent,
+        provider_messages,
+        history_len,
+    };
+    // 在独立任务里跑完整个回合与落库：HTTP 处理器被丢弃（连接中断/超时）时回合仍会收尾，
+    // 不会把 running 回合留在库里。
+    match tokio::spawn(task.run()).await {
+        Ok(result) => result,
+        Err(error) => {
+            error!(%error, "agent turn task failed");
+            // 任务 panic/被取消时也尽力把回合收成 failed，避免留下 running 回合。
+            let finish = TurnFinish {
+                status: TurnTerminalStatus::Failed,
+                error: Some(AGENT_RUNTIME_FAILURE_MESSAGE),
+                input_tokens: 0,
+                output_tokens: 0,
+            };
+            match state
+                .session_store()
+                .try_finish_turn(user, session_id, &failure_turn_id, &finish)
+            {
+                MessageOutcome::Ok(()) => {}
+                MessageOutcome::NotFound | MessageOutcome::Unavailable => {
+                    error!(
+                        turn_id = %failure_turn_id,
+                        "failed to mark an interrupted turn as failed"
+                    );
+                }
+            }
+            Err(TurnFailure::StorageUnavailable)
+        }
+    }
+}
+
+struct TurnTask {
+    state: AppState,
+    user: AuthUser,
+    session_id: String,
+    turn_id: String,
+    agent: Arc<AgentService>,
+    provider_messages: Vec<ProviderMessage>,
+    history_len: usize,
+}
+
+impl TurnTask {
+    async fn run(self) -> Result<TurnResponse, TurnFailure> {
+        let Self {
+            state,
+            user,
+            session_id,
+            turn_id,
+            agent,
+            provider_messages,
+            history_len,
+        } = self;
+
+        let cancel = CancelHandle::new();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let timer = {
+            let cancel = cancel.clone();
+            let timed_out = Arc::clone(&timed_out);
+            let timeout = state.config().turn_timeout;
+            tokio::spawn(async move {
+                tokio::time::sleep(timeout).await;
+                timed_out.store(true, Ordering::SeqCst);
+                cancel.cancel();
+            })
+        };
+
+        let runtime = AgentRuntime::new(
+            Arc::clone(agent.provider()),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(FailClosedApprovalGate),
+        );
+        let (events_tx, mut events_rx) = mpsc::channel::<RunEvent>(AGENT_EVENT_CHANNEL_CAPACITY);
+        let session_for_run = session_id.clone();
+        let turn_for_run = turn_id.clone();
+        let run = async move {
+            runtime
+                .run_turn(
+                    TurnRequest {
+                        session_id: session_for_run,
+                        turn_id: turn_for_run,
+                        messages: provider_messages,
+                    },
+                    &events_tx,
+                    &cancel,
+                )
+                .await
+        };
+        let collect = async move {
+            let mut events = Vec::new();
+            while let Some(event) = events_rx.recv().await {
+                events.push(event);
+            }
+            events
+        };
+        let (outcome, events) = tokio::join!(run, collect);
+        timer.abort();
+
+        let (status, usage, error_text, new_messages) = match outcome {
+            Ok(outcome) => {
+                let status = match outcome.status {
+                    TurnStatus::Completed => TurnTerminalStatus::Completed,
+                    TurnStatus::Failed => TurnTerminalStatus::Failed,
+                    TurnStatus::Cancelled => TurnTerminalStatus::Cancelled,
+                };
+                let error_text = match status {
+                    TurnTerminalStatus::Completed => None,
+                    TurnTerminalStatus::Failed => Some(sanitize_error_text(
+                        outcome
+                            .error
+                            .as_ref()
+                            .map_or(AGENT_FAILED_FALLBACK_MESSAGE, |payload| {
+                                payload.message.as_str()
+                            }),
+                        agent.secrets(),
+                    )),
+                    TurnTerminalStatus::Cancelled => timed_out
+                        .load(Ordering::SeqCst)
+                        .then(|| AGENT_TURN_TIMED_OUT_MESSAGE.to_owned()),
+                };
+                let new_messages = new_turn_messages(status, &outcome.messages, history_len);
+                (status, outcome.usage, error_text, new_messages)
+            }
+            Err(error) => {
+                error!(%error, "agent runtime could not deliver turn events");
+                (
+                    TurnTerminalStatus::Failed,
+                    Usage::default(),
+                    Some(AGENT_RUNTIME_FAILURE_MESSAGE.to_owned()),
+                    Vec::new(),
+                )
+            }
+        };
+
+        let store = state.session_store();
+        let secrets = agent.secrets();
+        let mut storage_failed = false;
+
+        // 运行事件：先落库（作用域写入，带 turn_id），成功后再发布到事件总线。
+        for event in events {
+            let event = sanitize_run_event(event, secrets);
+            let kind = event.r#type.as_str().to_owned();
+            // 先转成 `Value` 再序列化：对象键顺序与 store 落库时的再序列化一致，事件总线
+            // 负载与 `run_events.payload` 因此逐字节相同。
+            let payload = match serde_json::to_value(&event)
+                .and_then(|value| serde_json::to_string(&value))
+            {
+                Ok(payload) => redact_registered_secrets(&payload, secrets),
+                Err(error) => {
+                    error!(%error, turn_id = %turn_id, "failed to serialize run event");
+                    storage_failed = true;
+                    break;
+                }
+            };
+            match store.try_append_run_event(&user, &session_id, &turn_id, &kind, &payload) {
+                MessageOutcome::Ok(()) => {
+                    state
+                        .event_bus()
+                        .publish(EventScope::for_session(&user, &session_id), payload);
+                }
+                MessageOutcome::NotFound | MessageOutcome::Unavailable => {
+                    error!(turn_id = %turn_id, "failed to persist run event");
+                    storage_failed = true;
+                    break;
+                }
+            }
+        }
+
+        // 新生成的 assistant / tool 消息按运行时顺序逐条落库，seq 由存储层分配。
+        let mut persisted_messages = Vec::new();
+        for message in new_messages {
+            let (role, content) = match message {
+                ProviderMessage::Assistant { content, .. } => {
+                    (AgentMessageRole::Assistant, content)
+                }
+                ProviderMessage::Tool { content, .. } => (AgentMessageRole::Tool, content),
+                _ => continue,
+            };
+            match store.try_append_agent_message(&user, &session_id, role, &content) {
+                MessageOutcome::Ok(record) => persisted_messages.push(record),
+                MessageOutcome::NotFound | MessageOutcome::Unavailable => {
+                    error!(turn_id = %turn_id, "failed to persist turn message");
+                    storage_failed = true;
+                    break;
+                }
+            }
+        }
+
+        // 兜底：任何中途失败都把回合标成 failed；正常路径写入真实终态。
+        let final_status = if storage_failed {
+            TurnTerminalStatus::Failed
+        } else {
+            status
+        };
+        let final_error = if storage_failed {
+            Some(AGENT_STORAGE_FAILURE_MESSAGE.to_owned())
+        } else {
+            error_text
+        };
+        let finish = TurnFinish {
+            status: final_status,
+            error: final_error.as_deref(),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+        };
+        match store.try_finish_turn(&user, &session_id, &turn_id, &finish) {
+            MessageOutcome::Ok(()) => {}
+            MessageOutcome::NotFound | MessageOutcome::Unavailable => {
+                error!(turn_id = %turn_id, "failed to finish turn");
+                return Err(TurnFailure::StorageUnavailable);
+            }
+        }
+        if storage_failed {
+            return Err(TurnFailure::StorageUnavailable);
+        }
+
+        Ok(TurnResponse {
+            turn_id,
+            status: final_status,
+            messages: persisted_messages,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            error: final_error,
+        })
+    }
+}
+
+/// 把持久化历史映射为 Provider 消息。
+///
+/// 只接受 `user` / `assistant` / `system` / `tool` 四种角色；消息表不保存 assistant 的
+/// `tool_calls`，因此映射为空；工具消息以消息 id 充当 `tool_call_id` 且 `is_error = false`。
+/// 空正文的 assistant 与未知角色被跳过（避免把空/未知内容当成正常上下文）。
+fn provider_messages_from_history(history: &[MessageRecord]) -> Vec<ProviderMessage> {
+    let mut messages = Vec::with_capacity(history.len());
+    for message in history {
+        match message.role.as_str() {
+            MESSAGE_ROLE_USER => messages.push(ProviderMessage::User(message.content.clone())),
+            MESSAGE_ROLE_ASSISTANT => {
+                if message.content.is_empty() {
+                    warn!(
+                        seq = message.seq,
+                        "skipping empty assistant message in provider history"
+                    );
+                    continue;
+                }
+                messages.push(ProviderMessage::Assistant {
+                    content: message.content.clone(),
+                    tool_calls: Vec::new(),
+                });
+            }
+            MESSAGE_ROLE_SYSTEM => messages.push(ProviderMessage::System(message.content.clone())),
+            MESSAGE_ROLE_TOOL => messages.push(ProviderMessage::Tool {
+                tool_call_id: message.id.clone(),
+                content: message.content.clone(),
+                is_error: false,
+            }),
+            _ => warn!(
+                seq = message.seq,
+                "skipping message with unsupported role in provider history"
+            ),
+        }
+    }
+    messages
+}
+
+/// 本回合新生成的消息（跳过运行时回传的初始上下文）。
+///
+/// 失败/取消时，如果最后一条是当前失败步骤产生的 assistant 文本（无 `tool_calls`），
+/// 则把它视为未完成输出而不落成消息；已完成的工具步消息与失败步骤之后的工具消息保留。
+fn new_turn_messages(
+    status: TurnTerminalStatus,
+    messages: &[ProviderMessage],
+    history_len: usize,
+) -> Vec<ProviderMessage> {
+    let mut generated = messages
+        .get(history_len..)
+        .map(<[ProviderMessage]>::to_vec)
+        .unwrap_or_default();
+    let drops_partial_assistant = status != TurnTerminalStatus::Completed
+        && matches!(
+            generated.last(),
+            Some(ProviderMessage::Assistant { tool_calls, .. }) if tool_calls.is_empty()
+        );
+    if drops_partial_assistant {
+        generated.pop();
+    }
+    generated
+}
+
+/// 脱敏并截断一段失败文案：优先替换已注册密钥，再替换 `Bearer <token>`、`sk-...` 形态的
+/// token 与 `api_key=...` 形式的赋值，最后按 UTF-8 字符边界截断到 [`AGENT_ERROR_MAX_BYTES`]。
+pub fn sanitize_error_text(raw: &str, secrets: &[String]) -> String {
+    let redacted = redact_registered_secrets(raw, secrets);
+    let redacted = redact_bearer_tokens(&redacted);
+    let redacted = redact_sk_tokens(&redacted);
+    let redacted = redact_api_key_assignments(&redacted);
+    truncate_redacted(redacted.trim(), AGENT_ERROR_MAX_BYTES)
+}
+
+/// 只做已注册密钥的精确替换（其他内容保持不变）。
+fn redact_registered_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if secret.len() >= MIN_REDACTED_SECRET_BYTES && out.contains(secret.as_str()) {
+            out = out.replace(secret.as_str(), AGENT_REDACTED_VALUE);
+        }
+    }
+    out
+}
+
+/// 把 `Bearer <token>` 里的 token 替换为占位符（大小写不敏感匹配 `Bearer`）。
+fn redact_bearer_tokens(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut search = 0;
+    while search < lower.len() {
+        let Some(offset) = lower[search..].find("bearer") else {
+            break;
+        };
+        let start = search + offset;
+        let after = start + "bearer".len();
+        let boundary_before = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        let mut token_start = after;
+        while let Some(ch) = text[token_start..].chars().next() {
+            if ch.is_whitespace() {
+                token_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let separated = token_start > after;
+        let token_end = token_start
+            + text[token_start..]
+                .chars()
+                .take_while(|ch| !ch.is_whitespace())
+                .map(char::len_utf8)
+                .sum::<usize>();
+        if boundary_before && separated && token_end > token_start {
+            out.push_str(&text[cursor..token_start]);
+            out.push_str(AGENT_REDACTED_VALUE);
+            cursor = token_end;
+            search = token_end;
+        } else {
+            search = after;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// 把独立的 `sk-` 形态 token（如 `sk-proj-...`）替换为占位符。
+fn redact_sk_tokens(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let boundary_before =
+            index == 0 || !(chars[index - 1].is_ascii_alphanumeric() || chars[index - 1] == '_');
+        let is_sk_token = chars[index].eq_ignore_ascii_case(&'s')
+            && chars
+                .get(index + 1)
+                .is_some_and(|ch| ch.eq_ignore_ascii_case(&'k'))
+            && chars.get(index + 2) == Some(&'-');
+        if boundary_before && is_sk_token {
+            let mut end = index + 3;
+            while end < chars.len()
+                && (chars[end].is_ascii_alphanumeric() || matches!(chars[end], '-' | '_'))
+            {
+                end += 1;
+            }
+            if end - (index + 3) >= MIN_SK_TOKEN_SUFFIX_CHARS {
+                out.push_str(AGENT_REDACTED_VALUE);
+                index = end;
+                continue;
+            }
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
+/// 把 `api_key=...` / `api-key: ...` / `"apikey": "..."` 形式的值替换为占位符。
+fn redact_api_key_assignments(text: &str) -> String {
+    const NEEDLES: [&str; 4] = ["api_key", "api-key", "apikey", "x-api-key"];
+    const SEPARATORS: &[u8] = b"=:";
+
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut search = 0;
+    while search < lower.len() {
+        let hit = NEEDLES
+            .iter()
+            .filter_map(|needle| {
+                lower[search..]
+                    .find(needle)
+                    .map(|offset| (search + offset, needle.len()))
+            })
+            .min_by_key(|(start, _)| *start);
+        let Some((start, needle_len)) = hit else {
+            break;
+        };
+        let mut pos = skip_ascii_whitespace(bytes, start + needle_len);
+        let opening_quote = matches!(bytes.get(pos), Some(b'"' | b'\'')).then(|| bytes[pos]);
+        if opening_quote.is_some() {
+            pos += 1;
+            pos = skip_ascii_whitespace(bytes, pos);
+        }
+        if !bytes.get(pos).is_some_and(|byte| SEPARATORS.contains(byte)) {
+            search = start + needle_len;
+            continue;
+        }
+        pos = skip_ascii_whitespace(bytes, pos + 1);
+        let closing_quote = match opening_quote {
+            Some(quote) if bytes.get(pos) == Some(&quote) => {
+                pos += 1;
+                pos = skip_ascii_whitespace(bytes, pos);
+                Some(quote)
+            }
+            _ => None,
+        };
+        let value_quote = match closing_quote {
+            Some(_) => None,
+            None => matches!(bytes.get(pos), Some(b'"' | b'\'')).then(|| bytes[pos]),
+        };
+        if value_quote.is_some() {
+            pos += 1;
+        }
+        let value_start = pos;
+        let value_end = match value_quote {
+            Some(quote) => bytes[value_start..]
+                .iter()
+                .position(|byte| *byte == quote)
+                .map_or(bytes.len(), |offset| value_start + offset),
+            None => {
+                let mut end = value_start;
+                while end < bytes.len() {
+                    let byte = bytes[end];
+                    if byte.is_ascii_whitespace()
+                        || matches!(byte, b',' | b';' | b'}' | b')' | b'"' | b'\'')
+                    {
+                        break;
+                    }
+                    end += 1;
+                }
+                end
+            }
+        };
+        if value_end > value_start {
+            out.push_str(&text[cursor..value_start]);
+            out.push_str(AGENT_REDACTED_VALUE);
+            cursor = value_end;
+            search = value_end;
+        } else {
+            search = start + needle_len;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn skip_ascii_whitespace(bytes: &[u8], mut pos: usize) -> usize {
+    while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    pos
+}
+
+/// 按 UTF-8 字符边界截断到 `max_bytes` 字节，截断时追加 `...`。
+fn truncate_redacted(text: &str, max_bytes: usize) -> String {
+    const ELLIPSIS: &str = "...";
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let limit = max_bytes.saturating_sub(ELLIPSIS.len());
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        let next = index + ch.len_utf8();
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    format!("{}{ELLIPSIS}", &text[..end])
+}
+
+/// 对 `error` 事件的 `content` 与 `error.message` 做与失败文案相同的脱敏/截断。
+fn sanitize_run_event(mut event: RunEvent, secrets: &[String]) -> RunEvent {
+    if event.r#type != EventType::Error {
+        return event;
+    }
+    if let Some(content) = event
+        .data
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        let sanitized = sanitize_error_text(&content, secrets);
+        event
+            .data
+            .insert("content".to_owned(), Value::String(sanitized));
+    }
+    if let Some(error) = event.data.get_mut("error").and_then(Value::as_object_mut)
+        && let Some(message) = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    {
+        let sanitized = sanitize_error_text(&message, secrets);
+        error.insert("message".to_owned(), Value::String(sanitized));
+    }
+    event
+}
+
+#[cfg(test)]
+mod tests {
+    use chiron_engine::{MockProvider, MockStep, ToolCall};
+    use serde_json::json;
+
+    use super::*;
+
+    fn message(id: &str, seq: i64, role: &str, content: &str) -> MessageRecord {
+        MessageRecord {
+            id: id.to_owned(),
+            session_id: "sess_1".to_owned(),
+            seq,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            created_at: "2023-11-14T22:13:20Z".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn fail_closed_gate_rejects_every_approval() {
+        let gate = FailClosedApprovalGate;
+        let request = ApprovalRequest {
+            session_id: "sess_1".to_owned(),
+            call: ToolCall::new("call_1", "shell", "{}"),
+        };
+        let error = gate
+            .request_approval(request)
+            .await
+            .expect_err("approval must be denied");
+        assert_eq!(error.message, AGENT_APPROVAL_UNAVAILABLE_MESSAGE);
+    }
+
+    #[test]
+    fn history_mapping_covers_known_roles_and_skips_unknown_ones() {
+        let history = [
+            message("sys", 1, "system", "be brief"),
+            message("u1", 2, "user", "hello"),
+            message("a1", 3, "assistant", "hi"),
+            message("a2", 4, "assistant", ""),
+            message("t1", 5, "tool", "{\"error\":\"x\"}"),
+            message("x1", 6, "developer", "ignored"),
+        ];
+        let mapped = provider_messages_from_history(&history);
+        assert_eq!(
+            mapped,
+            vec![
+                ProviderMessage::System("be brief".to_owned()),
+                ProviderMessage::User("hello".to_owned()),
+                ProviderMessage::Assistant {
+                    content: "hi".to_owned(),
+                    tool_calls: Vec::new(),
+                },
+                ProviderMessage::Tool {
+                    tool_call_id: "t1".to_owned(),
+                    content: "{\"error\":\"x\"}".to_owned(),
+                    is_error: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_turns_drop_only_the_trailing_partial_assistant() {
+        let history = vec![ProviderMessage::User("hi".to_owned())];
+        let partial = ProviderMessage::Assistant {
+            content: "half".to_owned(),
+            tool_calls: Vec::new(),
+        };
+        let completed = ProviderMessage::Assistant {
+            content: "done".to_owned(),
+            tool_calls: Vec::new(),
+        };
+        let tool_step = vec![
+            ProviderMessage::Assistant {
+                content: String::new(),
+                tool_calls: vec![ToolCall::new("c1", "shell", "{}")],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "c1".to_owned(),
+                content: "{\"error\":\"unknown tool: shell\"}".to_owned(),
+                is_error: true,
+            },
+        ];
+
+        let mut messages = history.clone();
+        messages.push(partial.clone());
+        assert_eq!(
+            new_turn_messages(TurnTerminalStatus::Completed, &messages, 1),
+            vec![partial.clone()]
+        );
+        assert!(
+            new_turn_messages(TurnTerminalStatus::Failed, &messages, 1).is_empty(),
+            "partial assistant text must not become a failed-turn message"
+        );
+        assert!(
+            new_turn_messages(TurnTerminalStatus::Cancelled, &messages, 1).is_empty(),
+            "partial assistant text must not become a cancelled-turn message"
+        );
+
+        let mut with_tool = history.clone();
+        with_tool.extend(tool_step.iter().cloned());
+        with_tool.push(partial);
+        assert_eq!(
+            new_turn_messages(TurnTerminalStatus::Failed, &with_tool, 1),
+            tool_step
+        );
+
+        let mut done_then_failed = history;
+        done_then_failed.push(completed);
+        // 失败/取消终态下，末尾无 tool_calls 的 assistant 一律视为当前失败步骤的半截输出。
+        assert!(new_turn_messages(TurnTerminalStatus::Failed, &done_then_failed, 1).is_empty());
+    }
+
+    #[test]
+    fn error_sanitizer_redacts_registered_and_pattern_secrets() {
+        let secrets = vec!["plain-secret-value".to_owned()];
+        let long_tail = "x".repeat(4096);
+        let raw = format!(
+            "provider rejected sk-test-supersecret-123456, Bearer tok.abc.def, api_key=topsecretvalue, plain-secret-value {long_tail}"
+        );
+        let sanitized = sanitize_error_text(&raw, &secrets);
+        assert!(!sanitized.contains("sk-test-supersecret-123456"));
+        assert!(!sanitized.contains("tok.abc.def"));
+        assert!(!sanitized.contains("topsecretvalue"));
+        assert!(!sanitized.contains("plain-secret-value"));
+        assert!(sanitized.contains(AGENT_REDACTED_VALUE));
+        assert!(sanitized.len() <= AGENT_ERROR_MAX_BYTES);
+        assert!(sanitized.ends_with("..."));
+    }
+
+    #[test]
+    fn error_sanitizer_handles_json_style_assignments_and_leaves_normal_text() {
+        let sanitized =
+            sanitize_error_text(r#"{"api_key": "sk-json-secret-999", "detail": "bad"}"#, &[]);
+        assert!(!sanitized.contains("sk-json-secret-999"));
+        assert!(sanitized.contains("\"detail\": \"bad\""));
+        assert_eq!(
+            sanitize_error_text("upstream unavailable", &[]),
+            "upstream unavailable"
+        );
+    }
+
+    #[test]
+    fn error_event_sanitizer_scrubs_content_and_error_message() {
+        let event = RunEvent::new(
+            EventType::Error,
+            json!({
+                "content": "failed with sk-live-secret-123456",
+                "error": { "message": "failed with sk-live-secret-123456", "code": "provider_error" },
+            })
+            .as_object()
+            .cloned()
+            .expect("object"),
+        );
+        let sanitized = sanitize_run_event(event, &[]);
+        let encoded = serde_json::to_string(&sanitized).expect("serialize");
+        assert!(!encoded.contains("sk-live-secret-123456"));
+        assert_eq!(
+            sanitized.data_field("content").and_then(Value::as_str),
+            Some("failed with [REDACTED]")
+        );
+        assert_eq!(
+            sanitized
+                .data_field("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Value::as_str),
+            Some("failed with [REDACTED]")
+        );
+    }
+
+    #[test]
+    fn agent_service_debug_never_prints_the_secret() {
+        let provider = Arc::new(MockProvider::new(Vec::<MockStep>::new()));
+        let service = AgentService::new(provider)
+            .with_model("mock-model")
+            .with_redacted_secret("sk-debug-secret-123");
+        let debug = format!("{service:?}");
+        assert!(debug.contains("mock-model"));
+        assert!(!debug.contains("sk-debug-secret-123"));
+        assert_eq!(service.model(), Some("mock-model"));
+    }
+
+    #[test]
+    fn provider_events_and_usage_flow_through_new_turn_messages() {
+        // 纯函数边界测试：Completed 状态保留全部新消息（与运行时输出一致）。
+        let history = [ProviderMessage::User("hi".to_owned())];
+        let messages = vec![
+            ProviderMessage::User("hi".to_owned()),
+            ProviderMessage::Assistant {
+                content: "hello".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            new_turn_messages(TurnTerminalStatus::Completed, &messages, history.len()),
+            vec![ProviderMessage::Assistant {
+                content: "hello".to_owned(),
+                tool_calls: Vec::new(),
+            }]
+        );
+    }
+}

@@ -12,6 +12,7 @@ path = "src/main.rs"
 axum = "0.8"
 chiron-client = { path = "../chiron-client" }
 chiron-contract = { path = "../chiron-contract" }
+chiron-engine = { path = "../chiron-engine" }
 chiron-gateway = { path = "../chiron-gateway" }
 chiron-platform = { path = "../chiron-platform" }
 chiron-store = { path = "../chiron-store" }

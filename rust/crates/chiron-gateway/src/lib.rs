@@ -10,6 +10,11 @@
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
 //! - `GET|POST /v1/sessions/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条 `role=user`
 //!   消息（只接受 `{"content":"..."}`，空/超长 400，未知或他人会话 404，存储失败 500）；
+//! - `POST /v1/sessions/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（请求体只接受
+//!   `{}`），需要 `chat:write`；成功返回 200 与回合结果（Provider 失败也是 200 + `failed`
+//!   回合），未注入 Agent/Provider 时 503，没有 `user` 消息 400，未知或他人会话 404；
+//!   Agent 注入见 [`AppState::with_provider`] / [`AppState::with_agent`]（仅 SQLite 持久化
+//!   状态生效）；
 //!   会话与消息资源都需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，
 //!   并且只操作当前认证用户 `id` + `tenant_id` 范围内的记录；
 //! - 未匹配路由：JSON 404。
@@ -20,6 +25,7 @@
 //! [`EventScope`] 发布事件（不存在缺省作用域），或替换 [`auth::AuthStore`] /
 //! [`session::SessionStore`] 的实现（例如换成 `chiron-store` 的 SQLite 版本）。
 
+pub mod agent;
 pub mod auth;
 pub mod config;
 pub mod error;
@@ -33,6 +39,9 @@ pub mod sqlite;
 
 use std::sync::Arc;
 
+use chiron_engine::Provider;
+
+pub use agent::{AgentService, FailClosedApprovalGate, TurnResponse};
 pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
 pub use config::Config;
 pub use error::{ConfigError, GatewayError};
@@ -46,16 +55,20 @@ pub use session::{
 };
 pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 
-/// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储。
+/// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储 + 可选 Agent 服务。
 ///
 /// `Clone` 很廉价：[`EventBus`] 按值克隆但共享同一个 broadcast 通道，两个存储用 [`Arc`]
 /// 共享，因此调用方可以在路由之外持有总线、以显式作用域发布事件，或注入自定义存储实现。
+/// Agent 服务同样用 [`Arc`] 共享，只能注入由 [`AppState::with_sqlite_store`] 构造的持久化
+/// 状态。
 #[derive(Clone)]
 pub struct AppState {
     config: Config,
     events: EventBus,
     auth: Arc<dyn AuthStore>,
     sessions: Arc<dyn SessionStore>,
+    agent: Option<Arc<AgentService>>,
+    sqlite_backed: bool,
 }
 
 impl Default for AppState {
@@ -72,6 +85,8 @@ impl AppState {
             config,
             auth: Arc::new(InMemoryAuthStore::new()),
             sessions: Arc::new(InMemorySessionStore::new()),
+            agent: None,
+            sqlite_backed: false,
         }
     }
 
@@ -88,7 +103,9 @@ impl AppState {
         let events = EventBus::new(config::SSE_BROADCAST_CAPACITY);
         let auth: Arc<dyn AuthStore> = Arc::new(SqliteAuthStore::new(Arc::clone(&store)));
         let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
-        Self::with_services(config, events, auth, sessions)
+        let mut state = Self::with_services(config, events, auth, sessions);
+        state.sqlite_backed = true;
+        state
     }
 
     /// 用注入的总线与存储构造状态（测试或替换持久化实现时使用）。
@@ -103,7 +120,47 @@ impl AppState {
             events,
             auth,
             sessions,
+            agent: None,
+            sqlite_backed: false,
         }
+    }
+
+    /// 注入 Agent 服务，返回新的状态。
+    ///
+    /// 只有由 [`AppState::with_sqlite_store`] 构造的持久化状态会启用注入的服务；内存状态与
+    /// 其他自定义 [`SessionStore`] 状态会忽略注入并记录一条警告，`turns` 路由因此返回 503。
+    /// `AgentService` 的 `Debug` 不输出 Provider 细节或密钥。
+    pub fn with_agent(mut self, agent: AgentService) -> Self {
+        if self.sqlite_backed {
+            self.agent = Some(Arc::new(agent));
+        } else {
+            tracing::warn!(
+                "agent service requires a SQLite-backed session store; injection ignored"
+            );
+        }
+        self
+    }
+
+    /// 用 Provider 注入 Agent 服务（模型名可为 `None`，仅用于 `turns.model`）。
+    ///
+    /// 等价于 `with_agent(AgentService::new(provider).with_model(...))`，与
+    /// [`AppState::with_agent`] 一样只在 SQLite 持久化状态上生效。
+    pub fn with_provider(self, provider: Arc<dyn Provider>, model: Option<String>) -> Self {
+        let mut agent = AgentService::new(provider);
+        if let Some(model) = model {
+            agent = agent.with_model(model);
+        }
+        self.with_agent(agent)
+    }
+
+    /// 已注入的 Agent 服务；未注入或状态不是 SQLite 持久化状态时为 `None`。
+    pub fn agent(&self) -> Option<&Arc<AgentService>> {
+        self.agent.as_ref()
+    }
+
+    /// Agent 服务是否已注入并可用。
+    pub fn has_agent(&self) -> bool {
+        self.agent.is_some()
     }
 
     /// 替换认证存储，返回新的状态（配置、总线与另一份存储保持不变）。

@@ -209,6 +209,14 @@ pub enum Msg {
     ChatSendFailed,
     /// 对话：正在发送消息。
     ChatSending,
+    /// 对话：正在生成回复。
+    ChatGenerating,
+    /// 对话：回复失败。
+    ChatReplyFailed,
+    /// 对话：回复已取消。
+    ChatReplyCancelled,
+    /// 对话：重试回复。
+    ChatRetryReply,
     /// 对话：用户消息角色。
     ChatRoleUser,
     /// 对话：助手消息角色。
@@ -290,6 +298,10 @@ impl Msg {
         Self::ChatMessagesLoadFailed,
         Self::ChatSendFailed,
         Self::ChatSending,
+        Self::ChatGenerating,
+        Self::ChatReplyFailed,
+        Self::ChatReplyCancelled,
+        Self::ChatRetryReply,
         Self::ChatRoleUser,
         Self::ChatRoleAssistant,
         Self::ChatRoleTool,
@@ -366,6 +378,10 @@ impl Msg {
             Self::ChatMessagesLoadFailed => "chat.messages_load_failed",
             Self::ChatSendFailed => "chat.send_failed",
             Self::ChatSending => "chat.sending",
+            Self::ChatGenerating => "chat.generating",
+            Self::ChatReplyFailed => "chat.reply_failed",
+            Self::ChatReplyCancelled => "chat.reply_cancelled",
+            Self::ChatRetryReply => "chat.retry_reply",
             Self::ChatRoleUser => "chat.role_user",
             Self::ChatRoleAssistant => "chat.role_assistant",
             Self::ChatRoleTool => "chat.role_tool",
@@ -451,6 +467,10 @@ const TABLE_ZH: Table = &[
     ("chat.messages_load_failed", "加载消息失败"),
     ("chat.send_failed", "发送失败"),
     ("chat.sending", "正在发送…"),
+    ("chat.generating", "正在生成回复…"),
+    ("chat.reply_failed", "回复失败"),
+    ("chat.reply_cancelled", "回复已取消"),
+    ("chat.retry_reply", "重试回复"),
     ("chat.role_user", "你"),
     ("chat.role_assistant", "助手"),
     ("chat.role_tool", "工具"),
@@ -534,6 +554,10 @@ const TABLE_EN: Table = &[
     ("chat.messages_load_failed", "Couldn't load messages"),
     ("chat.send_failed", "Couldn't send the message"),
     ("chat.sending", "Sending…"),
+    ("chat.generating", "Generating a reply…"),
+    ("chat.reply_failed", "Reply failed"),
+    ("chat.reply_cancelled", "Reply cancelled"),
+    ("chat.retry_reply", "Retry reply"),
     ("chat.role_user", "You"),
     ("chat.role_assistant", "Assistant"),
     ("chat.role_tool", "Tool"),
@@ -615,6 +639,10 @@ const TABLE_AR: Table = &[
     ("chat.messages_load_failed", "تعذّر تحميل الرسائل"),
     ("chat.send_failed", "تعذّر إرسال الرسالة"),
     ("chat.sending", "جارٍ الإرسال…"),
+    ("chat.generating", "جارٍ إنشاء الرد…"),
+    ("chat.reply_failed", "فشل الرد"),
+    ("chat.reply_cancelled", "أُلغي الرد"),
+    ("chat.retry_reply", "إعادة محاولة الرد"),
     ("chat.role_user", "أنت"),
     ("chat.role_assistant", "المساعد"),
     ("chat.role_tool", "أداة"),
@@ -709,7 +737,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 71, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 75, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

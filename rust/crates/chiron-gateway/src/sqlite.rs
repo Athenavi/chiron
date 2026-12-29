@@ -14,9 +14,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use chiron_store::{
-    Message as StoreMessage, NewAuthToken, NewMessage as StoreNewMessage,
-    NewSession as StoreNewSession, NewUser as StoreNewUser, Session as StoreSession,
-    SessionScope as StoreSessionScope, SqliteStore, StoreError, User as StoreUser,
+    Message as StoreMessage, NewAuthToken, NewEvent as StoreNewEvent,
+    NewMessage as StoreNewMessage, NewSession as StoreNewSession, NewTurn as StoreNewTurn,
+    NewUser as StoreNewUser, Session as StoreSession, SessionScope as StoreSessionScope,
+    SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome, User as StoreUser,
 };
 
 use crate::auth::{
@@ -29,8 +30,9 @@ use crate::config::{
 };
 use crate::id::{prefixed_id, random_hex};
 use crate::session::{
-    MessageList, MessageOutcome, MessageRecord, NewSession, SessionPage, SessionRecord,
-    SessionStore, normalize_title, now_rfc3339, rfc3339_utc,
+    AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession, SessionPage,
+    SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus, normalize_title, now_rfc3339,
+    rfc3339_utc,
 };
 
 /// 使用 [`SqliteStore`] 的认证存储。
@@ -356,6 +358,119 @@ impl SessionStore for SqliteSessionStore {
             }
         }
     }
+
+    fn try_append_agent_message(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        role: AgentMessageRole,
+        content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        match self.store.append_message_for(
+            &store_scope(user),
+            session_id,
+            StoreNewMessage::new(role.as_str(), content).with_id(prefixed_id(MESSAGE_ID_PREFIX)),
+        ) {
+            Ok(message) => MessageOutcome::Ok(message_record_from_store(message)),
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to append agent message");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_create_turn(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        turn_id: &str,
+        model: Option<&str>,
+    ) -> MessageOutcome<()> {
+        let mut new_turn = StoreNewTurn::new().with_id(turn_id);
+        if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+            new_turn = new_turn.with_model(model);
+        }
+        match self
+            .store
+            .create_turn_for(&store_scope(user), session_id, new_turn)
+        {
+            Ok(_) => MessageOutcome::Ok(()),
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to create turn");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_finish_turn(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        turn_id: &str,
+        finish: &TurnFinish<'_>,
+    ) -> MessageOutcome<()> {
+        let mut outcome = match finish.status {
+            TurnTerminalStatus::Completed => StoreTurnOutcome::completed(),
+            TurnTerminalStatus::Failed => StoreTurnOutcome::failed(
+                finish
+                    .error
+                    .unwrap_or(crate::config::AGENT_FAILED_FALLBACK_MESSAGE),
+            ),
+            TurnTerminalStatus::Cancelled => StoreTurnOutcome::cancelled(),
+        };
+        if finish.status == TurnTerminalStatus::Cancelled {
+            outcome.error = finish.error.map(str::to_owned);
+        }
+        let outcome = outcome.with_tokens(
+            token_count_to_i64(finish.input_tokens),
+            token_count_to_i64(finish.output_tokens),
+        );
+        match self
+            .store
+            .finish_turn_for(&store_scope(user), session_id, turn_id, outcome)
+        {
+            Ok(_) => MessageOutcome::Ok(()),
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to finish turn");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_append_run_event(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        turn_id: &str,
+        kind: &str,
+        payload: &str,
+    ) -> MessageOutcome<()> {
+        // 事件负载在网关内由 RunEvent 序列化而来；无法解析说明内部调用有误，按不可用拒绝。
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(payload) else {
+            tracing::error!("sqlite session store: refusing to persist a non-JSON run event");
+            return MessageOutcome::Unavailable;
+        };
+        let new_event = StoreNewEvent::new(session_id, kind, payload).with_turn_id(turn_id);
+        match self.store.append_event_for(&store_scope(user), new_event) {
+            Ok(_) => MessageOutcome::Ok(()),
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to append run event");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
 }
 
 /// 把已认证用户映射为存储层归属范围；空用户 id / 非正租户由存储层校验并拒绝。
@@ -443,6 +558,11 @@ fn session_title(raw: &str) -> String {
 fn ms_to_rfc3339(ms: i64) -> String {
     let seconds = u64::try_from(ms.max(0) / 1000).unwrap_or(0);
     rfc3339_utc(seconds)
+}
+
+/// token 计数转为存储列的 `i64`；超出范围按最大值饱和，不产生负数。
+fn token_count_to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

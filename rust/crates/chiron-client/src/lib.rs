@@ -14,13 +14,19 @@
 //! Public data types are reused from `chiron-contract` ([`AuthUser`], [`SessionSummary`],
 //! [`SessionListResponse`], [`CreateSessionRequest`]) and re-exported here so UI crates do
 //! not need a direct dependency on the contract crate. Message DTOs ([`MessageSummary`],
-//! [`MessageListResponse`]) are owned by this crate and re-exported from the crate root.
+//! [`MessageListResponse`]) and the turn DTO ([`TurnResult`]) are owned by this crate and
+//! re-exported from the crate root.
 //! The client speaks the gateway's current wire format internally:
 //! `{ "success": true, "data": ... }` envelopes, the contract login body (its `email`
 //! field carries the identifier, which the gateway resolves as email or username), and
 //! `items`/RFC 3339 session and message records. Bare contract-shaped payloads (camelCase
 //! fields and millisecond timestamps) are accepted as well, which keeps the client usable
 //! while the gateway converges on the contract DTOs.
+//!
+//! `POST /v1/sessions/{id}/turns` starts one agent turn for the stored transcript and
+//! returns a [`TurnResult`] containing the assistant/tool messages the turn produced. It is
+//! a blocking request (no SSE streaming yet), so a long turn holds the response until it
+//! reaches a terminal state.
 //!
 //! Security properties of the transport:
 //!
@@ -65,7 +71,9 @@ mod wasm;
 
 pub use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
 
-pub use crate::client::{ChironClient, EventStream, MessageListResponse, MessageSummary};
+pub use crate::client::{
+    ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult,
+};
 pub use crate::config::{
     ClientConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_SSE_RECONNECT_DELAY,

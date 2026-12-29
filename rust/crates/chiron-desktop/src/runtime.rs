@@ -11,6 +11,8 @@ use chiron_store::SqliteStore;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
+use crate::agent::AgentMode;
+
 /// 本地 SQLite 数据库文件名。
 pub const STORE_FILE_NAME: &str = "chiron.db";
 
@@ -150,6 +152,13 @@ pub struct ServiceRuntime {
 impl ServiceRuntime {
     /// 在后台线程启动本地服务并立即返回；就绪结果通过日志与 [`ServiceStatus`] 暴露。
     pub fn start(data_dir: impl AsRef<Path>) -> Result<Self, ServiceError> {
+        Self::start_with_agent(data_dir, crate::agent::load())
+    }
+
+    fn start_with_agent(
+        data_dir: impl AsRef<Path>,
+        agent_mode: AgentMode,
+    ) -> Result<Self, ServiceError> {
         let data_dir = data_dir.as_ref().to_path_buf();
         let status = ServiceStatus {
             state: Arc::new(ServiceState::new()),
@@ -161,7 +170,9 @@ impl ServiceRuntime {
         let thread = thread::Builder::new()
             .name(SERVICE_THREAD_NAME.to_owned())
             .spawn(move || {
-                if let Err(error) = run_service(&worker_dir, shutdown_rx, &worker_status) {
+                if let Err(error) =
+                    run_service(&worker_dir, agent_mode, shutdown_rx, &worker_status)
+                {
                     error!(
                         data_dir = %worker_dir.display(),
                         %error,
@@ -209,6 +220,7 @@ impl Drop for ServiceRuntime {
 
 fn run_service(
     data_dir: &Path,
+    agent_mode: AgentMode,
     mut shutdown: watch::Receiver<bool>,
     status: &ServiceStatus,
 ) -> Result<(), ServiceError> {
@@ -243,7 +255,7 @@ fn run_service(
         };
         // 认证 / 会话存储与运行时迁移共用同一个 SqliteStore；网关只持有它的 Arc 克隆。
         let state = chiron_gateway::AppState::with_sqlite_store(gateway_config, Arc::clone(&store));
-        let router = chiron_gateway::router(state);
+        let router = chiron_gateway::router(apply_agent_mode(state, agent_mode));
         status.state.set_ready(ServiceInfo {
             gateway_addr,
             schema_version,
@@ -279,6 +291,46 @@ fn run_service(
         info!(%gateway_addr, "embedded gateway stopped");
         result.map_err(ServiceError::Io)
     })
+}
+
+/// 把启动时解析出的 Agent 配置接到网关状态上。
+///
+/// 未配置或 Provider 初始化失败时保持服务可用（`turns` 返回 503），只记录不含密钥的日志。
+fn apply_agent_mode(
+    state: chiron_gateway::AppState,
+    agent_mode: AgentMode,
+) -> chiron_gateway::AppState {
+    match agent_mode {
+        AgentMode::Disabled(reason) => {
+            info!(
+                %reason,
+                "agent not enabled: POST /v1/sessions/{{id}}/turns will return 503"
+            );
+            state
+        }
+        AgentMode::Enabled(config) => match config.build_provider() {
+            Ok(provider) => {
+                info!(
+                    model = %config.model(),
+                    base_url = %config.base_url(),
+                    "agent enabled with an OpenAI-compatible provider"
+                );
+                state.with_agent(
+                    chiron_gateway::AgentService::new(Arc::new(provider))
+                        .with_model(config.model())
+                        // 让网关在错误文案/事件中精确替换该密钥（engine 自身也会脱敏）。
+                        .with_redacted_secret(config.api_key_for_redaction()),
+                )
+            }
+            Err(error) => {
+                warn!(
+                    %error,
+                    "agent not enabled: provider initialization failed; turns will return 503"
+                );
+                state
+            }
+        },
+    }
 }
 
 /// 用标准库 TCP 客户端探测 `/healthz`，确认返回 200 且状态为 ok。
@@ -870,6 +922,62 @@ mod tests {
             0
         );
         drop(store);
+        fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
+        dir.close().expect("cleanup temporary directory");
+    }
+
+    #[test]
+    fn runtime_without_agent_provider_reports_503_for_turns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let mut runtime = ServiceRuntime::start_with_agent(
+            &data_dir,
+            AgentMode::Disabled("test: no provider".to_owned()),
+        )
+        .expect("start local service");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("service becomes ready");
+        let (status, body) =
+            http_request(info.gateway_addr, "POST", "/v1/auth/session", None, None);
+        assert_eq!(status, 200, "{body}");
+        let auth: serde_json::Value = serde_json::from_str(&body).expect("auth json");
+        let token = auth["data"]["token"].as_str().expect("token").to_owned();
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "POST",
+            "/v1/sessions",
+            Some(&token),
+            Some(r#"{"title":"agent disabled"}"#),
+        );
+        assert_eq!(status, 201, "{body}");
+        let session: serde_json::Value = serde_json::from_str(&body).expect("session json");
+        let session_id = session["data"]["id"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "POST",
+            &format!("/v1/sessions/{session_id}/messages"),
+            Some(&token),
+            Some(r#"{"content":"hello"}"#),
+        );
+        assert_eq!(status, 201, "{body}");
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "POST",
+            &format!("/v1/sessions/{session_id}/turns"),
+            Some(&token),
+            Some("{}"),
+        );
+        assert_eq!(status, 503, "{body}");
+        let error: serde_json::Value = serde_json::from_str(&body).expect("error json");
+        assert_eq!(error["success"], false);
+        assert_eq!(error["code"], "service_unavailable");
+
+        runtime.shutdown();
         fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
         dir.close().expect("cleanup temporary directory");
     }

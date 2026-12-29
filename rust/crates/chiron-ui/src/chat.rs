@@ -1,14 +1,16 @@
 //! Chat 页的会话状态机与 `chiron-client` 异步结果映射。
 //!
 //! 本模块不依赖 gpui：[`AppShell`](crate::AppShell) 只负责把 `hydrate` /
-//! `create_session` / `list_messages` / `send_message` 返回的 future 交给 `cx.spawn`，
-//! 完成后在 UI 线程用 `this.update` 把结果写入 [`ChatState`]。因此会话加载、空列表、
-//! 失败重试、新建与选中、消息转录与发送都能在无窗口测试中完整覆盖，也不会在 `render`
-//! 中重复发请求。每次会话切换都会推进内部代数，旧请求的结果由
-//! [`ChatState::apply_message_load`] / [`ChatState::apply_send`] 丢弃。
+//! `create_session` / `list_messages` / `send_message` / `run_turn` 返回的 future 交给
+//! `cx.spawn`，完成后在 UI 线程用 `this.update` 把结果写入 [`ChatState`]。因此会话加载、
+//! 空列表、失败重试、新建与选中、消息转录、发送与自动回复都能在无窗口测试中完整覆盖，
+//! 也不会在 `render` 中重复发请求。每次会话切换都会推进内部代数，旧请求的结果由
+//! [`ChatState::apply_message_load`] / [`ChatState::apply_send`] /
+//! [`ChatState::apply_turn`] 丢弃。
 
 use chiron_client::{
     AuthUser, ChironClient, ClientError, CreateSessionRequest, MessageSummary, SessionSummary,
+    TurnResult,
 };
 
 use crate::i18n::Msg;
@@ -45,6 +47,52 @@ impl ChatFailure {
             Self::Unauthenticated => Msg::ChatAuthRequired,
             Self::Unsupported => Msg::ChatUnavailable,
             Self::Other => fallback,
+        }
+    }
+}
+
+/// 自动回复（`run_turn`）失败时面向界面的错误分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyFailure {
+    /// 未登录、登录已失效或本地没有会话令牌。
+    Unauthenticated,
+    /// 当前运行环境没有可用的传输。
+    Unsupported,
+    /// 回合以 `failed` 结束、携带 `error`，或网关/传输返回其他错误（含 503）。
+    Failed,
+    /// 回合被服务端取消（`status = "cancelled"`）。
+    Cancelled,
+}
+
+impl ReplyFailure {
+    /// 把 `run_turn` 的客户端错误归类为回复失败类别。
+    pub fn from_client_error(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(_) => Self::Unauthenticated,
+            ClientError::Unsupported(_) => Self::Unsupported,
+            _ => Self::Failed,
+        }
+    }
+
+    /// 从回合结果中提取失败类别；`completed` 且无 `error` 时返回 `None`。
+    pub fn from_turn(result: &TurnResult) -> Option<Self> {
+        if result.error.is_some() {
+            return Some(Self::Failed);
+        }
+        match result.status.as_str() {
+            "completed" => None,
+            "cancelled" => Some(Self::Cancelled),
+            _ => Some(Self::Failed),
+        }
+    }
+
+    /// 该回复错误对应的本地化文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::Unauthenticated => Msg::ChatAuthRequired,
+            Self::Unsupported => Msg::ChatUnavailable,
+            Self::Failed => Msg::ChatReplyFailed,
+            Self::Cancelled => Msg::ChatReplyCancelled,
         }
     }
 }
@@ -166,6 +214,20 @@ impl SendRequest {
     }
 }
 
+/// 一次自动回复请求的防陈旧令牌。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnRequest {
+    session_id: String,
+    epoch: u64,
+}
+
+impl TurnRequest {
+    /// 该请求所属的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
 /// Chat 页的纯状态：当前用户、会话列表、选中项、转录、输入与新建/刷新进度。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatState {
@@ -179,6 +241,8 @@ pub struct ChatState {
     message_phase: MessagePhase,
     send_error: Option<ChatFailure>,
     sending: bool,
+    reply_error: Option<ReplyFailure>,
+    generating: bool,
     draft: String,
     epoch: u64,
 }
@@ -253,6 +317,16 @@ impl ChatState {
         self.sending
     }
 
+    /// 最近一次自动回复失败的分类；开始新的发送/回复或切换会话时清除。
+    pub fn reply_error(&self) -> Option<ReplyFailure> {
+        self.reply_error
+    }
+
+    /// 是否正在等待 `run_turn` 完成（正在生成回复）。
+    pub fn is_generating(&self) -> bool {
+        self.generating
+    }
+
     /// 输入区的当前文本；真实输入组件通过 `set_draft` 与之同步，便于无窗口测试。
     pub fn draft(&self) -> &str {
         &self.draft
@@ -267,18 +341,21 @@ impl ChatState {
     pub fn can_send(&self) -> bool {
         self.phase == ChatPhase::Ready
             && !self.sending
+            && !self.generating
             && matches!(self.message_phase, MessagePhase::Ready)
             && self.selected.is_some()
             && !self.draft.trim().is_empty()
     }
 
-    /// 使当前转录失效：推进会话代数、清空消息、取消发送中标记与待重试错误。
+    /// 使当前转录失效：推进会话代数、清空消息、取消发送/回复中标记与待重试错误。
     fn invalidate_messages(&mut self, phase: MessagePhase) {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
         self.message_phase = phase;
         self.sending = false;
+        self.generating = false;
         self.send_error = None;
+        self.reply_error = None;
     }
 
     /// 按 id 合并一条消息：已存在则替换，否则追加，避免发送/加载结果重复显示。
@@ -291,6 +368,21 @@ impl ChatState {
             Some(existing) => *existing = message,
             None => self.messages.push(message),
         }
+    }
+
+    /// 合并本回合返回的消息：只接受当前会话的记录，按 id 去重并按 `seq` 稳定排序。
+    fn merge_turn_messages(
+        &mut self,
+        session_id: &str,
+        messages: impl IntoIterator<Item = MessageSummary>,
+    ) {
+        for message in messages {
+            if message.session_id != session_id {
+                continue;
+            }
+            self.upsert_message(message);
+        }
+        self.messages.sort_by_key(|message| message.seq);
     }
 
     /// 进入加载态并清除上一轮操作错误；在结果到达前保留已有数据。
@@ -406,7 +498,9 @@ impl ChatState {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
         self.sending = false;
+        self.generating = false;
         self.send_error = None;
+        self.reply_error = None;
         if self.phase != ChatPhase::Ready {
             self.message_phase = MessagePhase::Idle;
             return None;
@@ -462,6 +556,7 @@ impl ChatState {
         let content = self.draft.trim().to_owned();
         self.sending = true;
         self.send_error = None;
+        self.reply_error = None;
         Some(SendRequest {
             session_id,
             content,
@@ -473,7 +568,8 @@ impl ChatState {
     ///
     /// 成功后按 id 去重追加服务端返回的消息，并在输入区仍是刚发送的内容时清空输入；
     /// 失败时保留输入内容并记录可本地化的错误，等待用户重试。这里只消费服务端返回的
-    /// 用户消息，不会伪造助手回复。
+    /// 用户消息，不会伪造助手回复；自动回复由随后的 [`begin_turn`](Self::begin_turn)
+    /// 启动，发送失败时不应调用它。
     pub fn apply_send(
         &mut self,
         request: &SendRequest,
@@ -496,6 +592,66 @@ impl ChatState {
             }
             Err(failure) => {
                 self.send_error = Some(failure);
+            }
+        }
+        true
+    }
+
+    /// 开始一次自动回复：仅当列表/消息已就绪、已选中会话且没有发送/回复进行中时返回令牌。
+    ///
+    /// 发送成功后由界面调用；回复期间 [`can_send`](Self::can_send) 为假，重复调用返回
+    /// `None`，因此同一回合不会被重复触发。开始时会清除上一次回复错误。
+    pub fn begin_turn(&mut self) -> Option<TurnRequest> {
+        if self.phase != ChatPhase::Ready
+            || self.sending
+            || self.generating
+            || !matches!(self.message_phase, MessagePhase::Ready)
+        {
+            return None;
+        }
+        let session_id = self.selected.clone()?;
+        self.reply_error = None;
+        self.generating = true;
+        Some(TurnRequest {
+            session_id,
+            epoch: self.epoch,
+        })
+    }
+
+    /// 重试上一次失败的回复：仅在存在回复错误时返回令牌。
+    ///
+    /// 只重新调用 `run_turn`，不会再次发送用户消息；开始重试时清除旧错误，重试期间
+    /// 重复调用返回 `None`。
+    pub fn begin_reply_retry(&mut self) -> Option<TurnRequest> {
+        self.reply_error?;
+        self.begin_turn()
+    }
+
+    /// 应用一次回复结果；令牌已过期（切换会话、重新加载等）或会话不匹配时忽略并返回
+    /// `false`。
+    ///
+    /// 成功（`completed` 且无 `error`）时按 id 去重、按 `seq` 排序合并本回合的
+    /// assistant/tool 消息并清除回复错误；失败或取消时保留已有转录并设置本地化错误。
+    /// 这里不会再次发送用户消息，也不会改动输入草稿。
+    pub fn apply_turn(
+        &mut self,
+        request: &TurnRequest,
+        outcome: Result<TurnResult, ReplyFailure>,
+    ) -> bool {
+        if request.epoch != self.epoch
+            || self.selected.as_deref() != Some(request.session_id.as_str())
+            || !self.generating
+        {
+            return false;
+        }
+        self.generating = false;
+        match outcome {
+            Ok(result) => {
+                self.reply_error = ReplyFailure::from_turn(&result);
+                self.merge_turn_messages(&request.session_id, result.messages);
+            }
+            Err(failure) => {
+                self.reply_error = Some(failure);
             }
         }
         true
@@ -573,6 +729,17 @@ pub(crate) async fn send_message(
         .send_message(session_id, content)
         .await
         .map_err(|error| ChatFailure::from_client_error(&error))
+}
+
+/// 执行一次 Agent 回合；错误只保留可本地化的回复错误分类。
+pub(crate) async fn run_turn(
+    client: &dyn ChironClient,
+    session_id: &str,
+) -> Result<TurnResult, ReplyFailure> {
+    client
+        .run_turn(session_id)
+        .await
+        .map_err(|error| ReplyFailure::from_client_error(&error))
 }
 
 /// 把消息角色映射为本地化标签；未知角色返回 `None`，由界面原样显示角色文本。
@@ -692,6 +859,25 @@ mod tests {
         }
     }
 
+    fn turn_result(status: &str, messages: Vec<MessageSummary>, error: Option<&str>) -> TurnResult {
+        TurnResult {
+            turn_id: "turn_test".to_owned(),
+            status: status.to_owned(),
+            messages,
+            input_tokens: 12,
+            output_tokens: 34,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn http_status(status: u16) -> ClientError {
+        ClientError::HttpStatus {
+            status,
+            code: None,
+            message: None,
+        }
+    }
+
     fn http_error() -> ClientError {
         ClientError::HttpStatus {
             status: 500,
@@ -720,12 +906,14 @@ mod tests {
         create_result: Result<SessionSummary, ClientError>,
         messages_result: Result<Vec<MessageSummary>, ClientError>,
         send_result: Result<MessageSummary, ClientError>,
+        turn_result: Result<TurnResult, ClientError>,
         bootstrap_calls: u32,
         current_session_calls: u32,
         list_calls: u32,
         create_calls: u32,
         messages_calls: Vec<String>,
         send_calls: Vec<(String, String)>,
+        turn_calls: Vec<String>,
     }
 
     impl Default for FakeState {
@@ -755,12 +943,28 @@ mod tests {
                     "Follow-up",
                     1_700_000_100_000,
                 )),
+                turn_result: Ok(TurnResult {
+                    turn_id: "turn_1".to_owned(),
+                    status: "completed".to_owned(),
+                    messages: vec![message(
+                        "msg_reply",
+                        "sess_1",
+                        4,
+                        "assistant",
+                        "Auto reply",
+                        1_700_000_200_000,
+                    )],
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    error: None,
+                }),
                 bootstrap_calls: 0,
                 current_session_calls: 0,
                 list_calls: 0,
                 create_calls: 0,
                 messages_calls: Vec::new(),
                 send_calls: Vec::new(),
+                turn_calls: Vec::new(),
             }
         }
     }
@@ -871,6 +1075,13 @@ mod tests {
                     .send_calls
                     .push((session_id.to_owned(), content.to_owned()));
                 state.send_result.clone()
+            })
+        }
+
+        async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError> {
+            self.write(|state| {
+                state.turn_calls.push(session_id.to_owned());
+                state.turn_result.clone()
             })
         }
 
@@ -1867,5 +2078,621 @@ mod tests {
         assert!(state.begin_send().is_none());
         assert_eq!(state.draft(), "hello");
         assert!(state.messages().is_empty());
+    }
+
+    #[test]
+    fn send_success_then_turn_success_appends_orders_dedupes_and_clears_the_draft() {
+        let fake = FakeClient::new(|state| {
+            state.turn_result = Ok(TurnResult {
+                turn_id: "turn_1".to_owned(),
+                status: "completed".to_owned(),
+                messages: vec![
+                    message(
+                        "msg_5",
+                        "sess_1",
+                        5,
+                        "tool",
+                        "tool output",
+                        1_700_000_300_000,
+                    ),
+                    message(
+                        "msg_4",
+                        "sess_1",
+                        4,
+                        "assistant",
+                        "Auto reply",
+                        1_700_000_200_000,
+                    ),
+                    message(
+                        "msg_2",
+                        "sess_1",
+                        2,
+                        "assistant",
+                        "Hi there (refreshed)",
+                        1_700_000_010_000,
+                    ),
+                    message(
+                        "msg_other",
+                        "sess_2",
+                        6,
+                        "assistant",
+                        "wrong session",
+                        1_700_000_400_000,
+                    ),
+                ],
+                input_tokens: 12,
+                output_tokens: 34,
+                error: None,
+            });
+        });
+        let mut state = loaded_state();
+        state.set_draft("  Follow-up  ");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(&send, block_on(send_message(&fake, "sess_1", "Follow-up")),));
+        assert_eq!(state.draft(), "", "发送成功清空草稿");
+        assert_eq!(state.send_error(), None);
+        assert_eq!(state.reply_error(), None);
+        assert!(!state.is_generating());
+
+        let turn = state.begin_turn().expect("自动回复令牌");
+        assert_eq!(turn.session_id(), "sess_1");
+        assert!(state.is_generating());
+        assert!(!state.is_sending());
+        assert!(!state.can_send());
+        state.set_draft("next question");
+        assert!(!state.can_send(), "生成期间不得再次发送");
+        assert!(state.begin_send().is_none(), "生成期间不得重复发送");
+        assert!(state.begin_turn().is_none(), "生成期间不得重复触发");
+        assert!(
+            state.begin_reply_retry().is_none(),
+            "没有回复错误时不能重试"
+        );
+
+        let outcome = block_on(run_turn(&fake, "sess_1"));
+        assert!(state.apply_turn(&turn, outcome));
+        assert!(!state.is_generating());
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.send_error(), None);
+        assert_eq!(state.draft(), "next question", "回复结果不改动已输入的草稿");
+
+        let ids: Vec<&str> = state
+            .messages()
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["msg_1", "msg_2", "msg_new", "msg_4", "msg_5"]);
+        assert_eq!(state.messages()[1].content, "Hi there (refreshed)");
+        assert_eq!(state.messages()[2].role, "user");
+        assert_eq!(state.messages()[3].role, "assistant");
+        assert_eq!(state.messages()[3].content, "Auto reply");
+        assert_eq!(state.messages()[4].role, "tool");
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.id == "msg_2")
+                .count(),
+            1,
+            "相同 id 的消息必须替换而不是重复追加"
+        );
+        assert!(
+            state
+                .messages()
+                .iter()
+                .all(|message| message.session_id == "sess_1"),
+            "其他会话的消息不得进入当前转录"
+        );
+        assert!(state.can_send(), "回复完成后可以发送下一条");
+
+        // 同一个回合令牌不能重复落地。
+        assert!(!state.apply_turn(
+            &turn,
+            Ok(turn_result(
+                "completed",
+                vec![message(
+                    "msg_6",
+                    "sess_1",
+                    6,
+                    "assistant",
+                    "again",
+                    1_700_000_500_000,
+                )],
+                None
+            )),
+        ));
+        assert_eq!(state.messages().len(), 5);
+
+        fake.read(|state| {
+            assert_eq!(
+                state.send_calls,
+                vec![("sess_1".to_owned(), "Follow-up".to_owned())]
+            );
+            assert_eq!(state.turn_calls, vec!["sess_1".to_owned()]);
+            assert!(state.messages_calls.is_empty(), "合并回合消息无需重拉列表");
+        });
+    }
+
+    #[test]
+    fn failed_completed_with_error_and_cancelled_turns_keep_the_user_message() {
+        use crate::i18n::{Lang, tr};
+
+        for (status, error, expected, key) in [
+            ("failed", None, ReplyFailure::Failed, Msg::ChatReplyFailed),
+            (
+                "failed",
+                Some("provider down"),
+                ReplyFailure::Failed,
+                Msg::ChatReplyFailed,
+            ),
+            (
+                "completed",
+                Some("partial failure"),
+                ReplyFailure::Failed,
+                Msg::ChatReplyFailed,
+            ),
+            (
+                "cancelled",
+                None,
+                ReplyFailure::Cancelled,
+                Msg::ChatReplyCancelled,
+            ),
+        ] {
+            let mut state = loaded_state();
+            state.set_draft("Follow-up");
+            let send = state.begin_send().expect("发送令牌");
+            assert!(state.apply_send(
+                &send,
+                Ok(message(
+                    "msg_new",
+                    "sess_1",
+                    3,
+                    "user",
+                    "Follow-up",
+                    1_700_000_100_000,
+                )),
+            ));
+            let turn = state.begin_turn().expect("自动回复令牌");
+            assert!(state.apply_turn(&turn, Ok(turn_result(status, Vec::new(), error))));
+            assert!(!state.is_generating(), "{status}/{error:?}");
+            assert_eq!(state.reply_error(), Some(expected), "{status}/{error:?}");
+            assert_eq!(state.reply_error().map(ReplyFailure::message), Some(key));
+            for lang in Lang::ALL {
+                assert!(!tr(*lang, key).is_empty());
+            }
+            assert_eq!(state.draft(), "", "发送成功后草稿保持清空");
+            assert_eq!(state.messages().len(), 3, "保留已发送的 user 消息");
+            assert_eq!(state.messages()[2].id, "msg_new");
+            assert_eq!(state.messages()[2].role, "user");
+            assert_eq!(state.send_error(), None);
+            assert_eq!(state.message_phase(), &MessagePhase::Ready);
+
+            // 失败后仍可输入并发送新消息；新发送会清除旧的回复错误。
+            state.set_draft("Another");
+            assert!(state.can_send());
+            let resend = state.begin_send().expect("失败后仍可发送新消息");
+            assert_eq!(state.reply_error(), None);
+            assert!(state.apply_send(
+                &resend,
+                Ok(message(
+                    "msg_more",
+                    "sess_1",
+                    4,
+                    "user",
+                    "Another",
+                    1_700_000_200_000,
+                )),
+            ));
+            assert!(state.begin_turn().is_some());
+        }
+    }
+
+    #[test]
+    fn reply_retry_only_repeats_run_turn_and_clears_the_error_on_success() {
+        let fake = FakeClient::new(|state| {
+            state.turn_result = Err(http_status(503));
+        });
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(&send, block_on(send_message(&fake, "sess_1", "Follow-up")),));
+        let turn = state.begin_turn().expect("自动回复令牌");
+        let outcome = block_on(run_turn(&fake, "sess_1"));
+        assert_eq!(outcome, Err(ReplyFailure::Failed));
+        assert!(state.apply_turn(&turn, outcome));
+        assert_eq!(state.reply_error(), Some(ReplyFailure::Failed));
+        assert_eq!(
+            state.reply_error().map(ReplyFailure::message),
+            Some(Msg::ChatReplyFailed)
+        );
+        assert_eq!(state.messages().len(), 3, "保持发送成功的 user 消息");
+        assert_eq!(state.messages()[2].id, "msg_new");
+        assert_eq!(state.draft(), "");
+
+        fake.write(|state| {
+            state.turn_result = Ok(TurnResult {
+                turn_id: "turn_2".to_owned(),
+                status: "completed".to_owned(),
+                messages: vec![message(
+                    "msg_4",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "Recovered",
+                    1_700_000_200_000,
+                )],
+                input_tokens: 5,
+                output_tokens: 6,
+                error: None,
+            });
+        });
+        let retry = state.begin_reply_retry().expect("重试回复令牌");
+        assert_eq!(retry.session_id(), "sess_1");
+        assert!(state.is_generating());
+        assert_eq!(state.reply_error(), None);
+        assert!(state.begin_send().is_none(), "重试期间不得发送新消息");
+        assert!(state.begin_turn().is_none(), "重试期间不得重复触发");
+        assert!(state.begin_reply_retry().is_none(), "重试期间不得重复重试");
+
+        let outcome = block_on(run_turn(&fake, "sess_1"));
+        assert!(state.apply_turn(&retry, outcome));
+        assert!(!state.is_generating());
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.messages().len(), 4);
+        assert_eq!(state.messages()[3].id, "msg_4");
+        assert_eq!(state.messages()[3].role, "assistant");
+        assert_eq!(state.messages()[3].content, "Recovered");
+        fake.read(|state| {
+            assert_eq!(state.send_calls.len(), 1, "重试回复不得重复发送 user 消息");
+            assert_eq!(
+                state.turn_calls,
+                vec!["sess_1".to_owned(), "sess_1".to_owned()]
+            );
+            assert!(state.messages_calls.is_empty());
+        });
+
+        // 重试成功后没有回复错误，不能再次重试。
+        assert!(state.begin_reply_retry().is_none());
+    }
+
+    #[test]
+    fn run_turn_future_maps_401_unsupported_and_other_errors() {
+        use crate::i18n::{Lang, tr};
+
+        let cases: [(ClientError, ReplyFailure, Msg); 4] = [
+            (
+                ClientError::Unauthenticated("expired".to_owned()),
+                ReplyFailure::Unauthenticated,
+                Msg::ChatAuthRequired,
+            ),
+            (
+                ClientError::Unsupported("none".to_owned()),
+                ReplyFailure::Unsupported,
+                Msg::ChatUnavailable,
+            ),
+            (http_status(503), ReplyFailure::Failed, Msg::ChatReplyFailed),
+            (
+                ClientError::InvalidResponse("bad".to_owned()),
+                ReplyFailure::Failed,
+                Msg::ChatReplyFailed,
+            ),
+        ];
+        for (error, expected, key) in cases {
+            assert_eq!(ReplyFailure::from_client_error(&error), expected);
+            assert_eq!(expected.message(), key);
+            for lang in Lang::ALL {
+                assert!(!tr(*lang, key).is_empty());
+            }
+            let fake = FakeClient::new(|state| state.turn_result = Err(error));
+            assert_eq!(block_on(run_turn(&fake, "sess_1")), Err(expected));
+            fake.read(|state| {
+                assert_eq!(state.turn_calls, vec!["sess_1".to_owned()]);
+                assert!(state.send_calls.is_empty());
+            });
+        }
+
+        assert_eq!(
+            ReplyFailure::from_turn(&turn_result("completed", Vec::new(), None)),
+            None
+        );
+        assert_eq!(
+            ReplyFailure::from_turn(&turn_result("completed", Vec::new(), Some("error"))),
+            Some(ReplyFailure::Failed)
+        );
+        assert_eq!(
+            ReplyFailure::from_turn(&turn_result("failed", Vec::new(), None)),
+            Some(ReplyFailure::Failed)
+        );
+        assert_eq!(
+            ReplyFailure::from_turn(&turn_result("cancelled", Vec::new(), None)),
+            Some(ReplyFailure::Cancelled)
+        );
+    }
+
+    #[test]
+    fn reply_client_failures_keep_the_transcript_and_localized_error() {
+        for (error, expected, key) in [
+            (
+                ClientError::Unauthenticated("expired".to_owned()),
+                ReplyFailure::Unauthenticated,
+                Msg::ChatAuthRequired,
+            ),
+            (
+                ClientError::Unsupported("none".to_owned()),
+                ReplyFailure::Unsupported,
+                Msg::ChatUnavailable,
+            ),
+            (http_status(503), ReplyFailure::Failed, Msg::ChatReplyFailed),
+            (
+                ClientError::HttpStatus {
+                    status: 500,
+                    code: None,
+                    message: None,
+                },
+                ReplyFailure::Failed,
+                Msg::ChatReplyFailed,
+            ),
+        ] {
+            let mut state = loaded_state();
+            state.set_draft("Follow-up");
+            let send = state.begin_send().expect("发送令牌");
+            assert!(state.apply_send(
+                &send,
+                Ok(message(
+                    "msg_new",
+                    "sess_1",
+                    3,
+                    "user",
+                    "Follow-up",
+                    1_700_000_100_000,
+                )),
+            ));
+            let turn = state.begin_turn().expect("自动回复令牌");
+            assert!(state.apply_turn(&turn, Err(ReplyFailure::from_client_error(&error))));
+            assert_eq!(state.reply_error(), Some(expected));
+            assert_eq!(state.reply_error().map(ReplyFailure::message), Some(key));
+            assert_eq!(state.messages().len(), 3);
+            assert_eq!(state.messages()[2].id, "msg_new");
+            assert_eq!(state.draft(), "");
+            assert!(!state.is_generating());
+            assert!(state.begin_reply_retry().is_some(), "失败后提供重试回复");
+        }
+    }
+
+    #[test]
+    fn switching_sessions_and_new_or_reloaded_transcripts_discard_stale_turns() {
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "msg_new",
+                "sess_1",
+                3,
+                "user",
+                "Follow-up",
+                1_700_000_100_000,
+            )),
+        ));
+        let stale = state.begin_turn().expect("自动回复令牌");
+        assert!(state.is_generating());
+
+        assert!(state.select("sess_2"));
+        assert!(!state.is_generating());
+        assert_eq!(state.reply_error(), None);
+        assert!(state.messages().is_empty());
+        assert!(!state.apply_turn(
+            &stale,
+            Ok(turn_result(
+                "completed",
+                vec![message(
+                    "late",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "late",
+                    1_700_000_200_000,
+                )],
+                None
+            )),
+        ));
+        assert!(state.messages().is_empty(), "过期回复不能写入新选中的会话");
+        assert_eq!(state.reply_error(), None);
+
+        // 同一会话内重新加载消息会推进代数，旧回合结果同样丢弃。
+        let load = state.begin_message_load().expect("加载 sess_2");
+        assert!(state.apply_message_load(
+            &load,
+            Ok(vec![message(
+                "n1",
+                "sess_2",
+                1,
+                "user",
+                "hello",
+                1_700_000_300_000,
+            )]),
+        ));
+        state.set_draft("Next");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "n2",
+                "sess_2",
+                2,
+                "user",
+                "Next",
+                1_700_000_400_000,
+            )),
+        ));
+        let stale = state.begin_turn().expect("自动回复令牌");
+        let reload = state.begin_message_load().expect("重新加载");
+        assert!(!state.is_generating());
+        assert!(!state.apply_turn(
+            &stale,
+            Ok(turn_result(
+                "completed",
+                vec![message(
+                    "late2",
+                    "sess_2",
+                    3,
+                    "assistant",
+                    "late",
+                    1_700_000_500_000,
+                )],
+                None
+            )),
+        ));
+        assert!(state.messages().is_empty());
+        let fresh = vec![
+            message("n1", "sess_2", 1, "user", "hello", 1_700_000_300_000),
+            message("n2", "sess_2", 2, "user", "Next", 1_700_000_400_000),
+        ];
+        assert!(state.apply_message_load(&reload, Ok(fresh.clone())));
+        assert_eq!(state.messages(), fresh.as_slice());
+
+        // 新建会话。
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "msg_new",
+                "sess_1",
+                3,
+                "user",
+                "Follow-up",
+                1_700_000_100_000,
+            )),
+        ));
+        let stale = state.begin_turn().expect("自动回复令牌");
+        assert!(state.begin_create());
+        state.apply_create(CreateOutcome::Created {
+            summary: session("sess_new", "New chat", 1_700_000_600_000),
+            refreshed: Err(ChatFailure::Other),
+        });
+        assert!(!state.is_generating());
+        assert!(!state.apply_turn(
+            &stale,
+            Ok(turn_result(
+                "completed",
+                vec![message(
+                    "late3",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "late",
+                    1_700_000_700_000,
+                )],
+                None
+            )),
+        ));
+        assert!(state.messages().is_empty());
+
+        // 重新 hydration 同样推进代数。
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "msg_new",
+                "sess_1",
+                3,
+                "user",
+                "Follow-up",
+                1_700_000_100_000,
+            )),
+        ));
+        let stale = state.begin_turn().expect("自动回复令牌");
+        state.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: vec![session("sess_1", "First chat", 1_700_000_000_000)],
+        });
+        assert!(!state.is_generating());
+        assert!(!state.apply_turn(
+            &stale,
+            Ok(turn_result(
+                "completed",
+                vec![message(
+                    "late4",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "late",
+                    1_700_000_800_000,
+                )],
+                None
+            )),
+        ));
+        assert!(state.messages().is_empty());
+    }
+
+    #[test]
+    fn send_failure_keeps_the_draft_and_never_calls_run_turn() {
+        let fake = FakeClient::new(|state| {
+            state.send_result = Err(http_status(503));
+        });
+        let mut state = loaded_state();
+        state.set_draft("  Follow-up  ");
+        let send = state.begin_send().expect("发送令牌");
+        let outcome = block_on(send_message(&fake, "sess_1", "Follow-up"));
+        assert_eq!(outcome, Err(ChatFailure::Other));
+        assert!(state.apply_send(&send, outcome));
+        assert!(!state.is_sending());
+        assert_eq!(state.send_error(), Some(ChatFailure::Other));
+        assert_eq!(state.draft(), "  Follow-up  ", "发送失败保留草稿");
+        assert!(!state.is_generating());
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.messages().len(), 2, "发送失败不追加消息");
+        assert!(
+            state.begin_reply_retry().is_none(),
+            "发送失败没有回复可重试"
+        );
+        fake.read(|state| {
+            assert_eq!(
+                state.send_calls,
+                vec![("sess_1".to_owned(), "Follow-up".to_owned())]
+            );
+            assert!(state.turn_calls.is_empty(), "发送失败不得触发 run_turn");
+            assert!(state.messages_calls.is_empty());
+        });
+
+        // 失败后重试发送仍然走原路径。
+        assert!(state.can_send());
+        let retry = state.begin_send().expect("重试发送令牌");
+        assert_eq!(retry.content(), "Follow-up");
+        assert_eq!(state.send_error(), None);
+        assert_eq!(state.draft(), "  Follow-up  ");
+    }
+
+    #[test]
+    fn begin_turn_requires_ready_messages_and_a_selection() {
+        let mut state = ChatState::new();
+        assert!(state.begin_turn().is_none());
+        assert!(state.begin_reply_retry().is_none());
+        assert!(!state.is_generating());
+
+        let mut state = ready_state();
+        assert!(state.begin_turn().is_none(), "消息仍在加载时不能开始回复");
+        assert!(!state.is_generating());
+
+        let request = state.begin_message_load().expect("加载令牌");
+        assert!(state.apply_message_load(&request, Ok(Vec::new())));
+        let turn = state.begin_turn().expect("消息就绪后可回复");
+        assert_eq!(turn.session_id(), "sess_1");
+        assert!(state.is_generating());
+        assert!(state.apply_turn(&turn, Ok(turn_result("completed", Vec::new(), None))));
+        assert!(!state.is_generating());
+        assert_eq!(state.reply_error(), None);
+
+        let mut empty = ChatState::loading();
+        empty.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: Vec::new(),
+        });
+        assert!(empty.begin_turn().is_none());
+        assert!(!empty.is_generating());
     }
 }

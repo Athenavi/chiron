@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::client::{MessageListResponse, MessageSummary};
+use crate::client::{MessageListResponse, MessageSummary, TurnResult};
 use crate::config::ClientConfig;
 use crate::error::ClientError;
 
@@ -240,6 +240,11 @@ pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url 
     config.endpoint(&["v1", "sessions", session_id, "messages"])
 }
 
+/// Endpoint URL for starting a turn (`/v1/sessions/{id}/turns`, id percent-encoded).
+pub(crate) fn turns_endpoint(config: &ClientConfig, session_id: &str) -> Url {
+    config.endpoint(&["v1", "sessions", session_id, "turns"])
+}
+
 /// Endpoint URL for a paginated session list (`/v1/sessions?limit=&offset=`).
 pub(crate) fn sessions_page_endpoint(config: &ClientConfig, limit: u32, offset: u32) -> Url {
     let mut url = config.endpoint(&SESSIONS_PATH);
@@ -289,6 +294,15 @@ struct SendMessageBody<'a> {
 /// JSON body for appending a user message (`{"content":"..."}`).
 pub(crate) fn send_message_body(content: &str) -> Result<Vec<u8>, ClientError> {
     serialize_request_body(&SendMessageBody { content })
+}
+
+/// Body of `POST /v1/sessions/{id}/turns`; the gateway rejects unknown fields.
+#[derive(Serialize)]
+struct RunTurnBody {}
+
+/// JSON body for starting a turn (`{}`).
+pub(crate) fn run_turn_body() -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&RunTurnBody {})
 }
 
 /// Decode a gateway JSON body without echoing its contents on failure.
@@ -715,6 +729,10 @@ fn invalid_message_list() -> ClientError {
     ClientError::InvalidResponse("message list response does not match the contract".to_owned())
 }
 
+fn invalid_turn() -> ClientError {
+    ClientError::InvalidResponse("turn response does not match the contract".to_owned())
+}
+
 /// Remove the optional gateway `{ "success": true, "data": ... }` envelope.
 fn unwrap_envelope(value: Value) -> Result<Value, ClientError> {
     match value.get("success").and_then(Value::as_bool) {
@@ -812,6 +830,55 @@ pub(crate) fn parse_message_list(value: Value) -> Result<MessageListResponse, Cl
         None => messages.len(),
     };
     Ok(MessageListResponse { messages, total })
+}
+
+/// A turn record returned by `POST /v1/sessions/{id}/turns`.
+///
+/// The gateway sends snake_case fields and RFC 3339 message timestamps; camelCase aliases
+/// let the client also read its own serialized [`TurnResult`] as a bare payload.
+#[derive(Deserialize)]
+struct WireTurn {
+    #[serde(rename = "turn_id", alias = "turnId")]
+    turn_id: String,
+    status: String,
+    #[serde(default)]
+    messages: Vec<WireMessage>,
+    #[serde(default, rename = "input_tokens", alias = "inputTokens")]
+    input_tokens: u64,
+    #[serde(default, rename = "output_tokens", alias = "outputTokens")]
+    output_tokens: u64,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Parse a turn result from the gateway envelope or a bare camelCase payload.
+///
+/// Only the three terminal statuses (`completed`, `failed`, `cancelled`) are accepted.
+/// Failure detail is redacted with the same token-pattern sanitizer as gateway error
+/// messages; an empty detail is treated as absent.
+pub(crate) fn parse_turn_result(value: Value) -> Result<TurnResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let wire: WireTurn = serde_json::from_value(payload).map_err(|_| invalid_turn())?;
+    if !matches!(wire.status.as_str(), "completed" | "failed" | "cancelled") {
+        return Err(invalid_turn());
+    }
+    let messages = wire
+        .messages
+        .into_iter()
+        .map(WireMessage::into_summary)
+        .collect::<Result<Vec<_>, _>>()?;
+    let error = wire
+        .error
+        .map(|raw| sanitize_server_message(&raw, &[]))
+        .filter(|message| !message.is_empty());
+    Ok(TurnResult {
+        turn_id: wire.turn_id,
+        status: wire.status,
+        messages,
+        input_tokens: wire.input_tokens,
+        output_tokens: wire.output_tokens,
+        error,
+    })
 }
 
 /// Parse an RFC 3339 instant with second or up to nanosecond fractional precision.
@@ -1439,6 +1506,10 @@ mod tests {
             "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d/messages"
         );
         assert_eq!(
+            turns_endpoint(&config, "sess/a b?c#d").as_str(),
+            "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d/turns"
+        );
+        assert_eq!(
             sessions_page_endpoint(&config, 20, 40).as_str(),
             "https://gateway.example.test/api/v1/sessions?limit=20&offset=40"
         );
@@ -1474,6 +1545,12 @@ mod tests {
             serde_json::from_slice(&send_message_body(content).expect("send message body"))
                 .expect("json");
         assert_eq!(body, serde_json::json!({ "content": content }));
+
+        assert_eq!(
+            serde_json::from_slice::<Value>(&run_turn_body().expect("run turn body"))
+                .expect("json"),
+            serde_json::json!({})
+        );
     }
 
     #[test]
@@ -1676,5 +1753,187 @@ mod tests {
             parse_json_body(br#"{"success":true}"#).expect("json"),
             serde_json::json!({ "success": true })
         );
+    }
+
+    #[test]
+    fn parses_completed_failed_and_cancelled_turns() {
+        let completed = serde_json::json!({
+            "success": true,
+            "data": {
+                "turn_id": "turn_1",
+                "status": "completed",
+                "messages": [
+                    {
+                        "id": "msg_3",
+                        "session_id": "sess_1",
+                        "seq": 3,
+                        "role": "assistant",
+                        "content": "Done <b>now</b>",
+                        "created_at": "2024-02-29T00:00:01.250Z"
+                    },
+                    {
+                        "id": "msg_4",
+                        "session_id": "sess_1",
+                        "seq": 4,
+                        "role": "tool",
+                        "content": "tool output",
+                        "created_at": "2024-02-29T00:00:02Z"
+                    }
+                ],
+                "input_tokens": 120,
+                "output_tokens": 45,
+                "error": null
+            }
+        });
+        let turn = parse_turn_result(completed).expect("completed turn");
+        assert_eq!(turn.turn_id, "turn_1");
+        assert_eq!(turn.status, "completed");
+        assert_eq!(turn.input_tokens, 120);
+        assert_eq!(turn.output_tokens, 45);
+        assert_eq!(turn.error, None);
+        assert_eq!(turn.messages.len(), 2);
+        assert_eq!(turn.messages[0].id, "msg_3");
+        assert_eq!(turn.messages[0].role, "assistant");
+        assert_eq!(turn.messages[0].content, "Done <b>now</b>");
+        assert_eq!(turn.messages[0].created_at, 1_709_164_801_250);
+        assert_eq!(turn.messages[1].id, "msg_4");
+        assert_eq!(turn.messages[1].role, "tool");
+        assert_eq!(turn.messages[1].created_at, 1_709_164_802_000);
+
+        let failed = parse_turn_result(serde_json::json!({
+            "success": true,
+            "data": {
+                "turn_id": "turn_2",
+                "status": "failed",
+                "messages": [],
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "error": "provider returned 500"
+            }
+        }))
+        .expect("failed turn");
+        assert_eq!(failed.status, "failed");
+        assert_eq!(failed.error.as_deref(), Some("provider returned 500"));
+        assert!(failed.messages.is_empty());
+
+        let cancelled = parse_turn_result(serde_json::json!({
+            "success": true,
+            "data": {
+                "turn_id": "turn_3",
+                "status": "cancelled",
+                "messages": [],
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "error": null
+            }
+        }))
+        .expect("cancelled turn");
+        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(cancelled.error, None);
+
+        // Omitted optional fields default: no messages, zero tokens, no error.
+        let minimal = parse_turn_result(serde_json::json!({
+            "turn_id": "turn_4",
+            "status": "completed"
+        }))
+        .expect("minimal bare turn");
+        assert!(minimal.messages.is_empty());
+        assert_eq!(minimal.input_tokens, 0);
+        assert_eq!(minimal.output_tokens, 0);
+        assert_eq!(minimal.error, None);
+
+        // The camelCase shape of the public DTO is accepted and round-trips.
+        let dto = TurnResult {
+            turn_id: "turn_5".to_owned(),
+            status: "completed".to_owned(),
+            messages: vec![MessageSummary {
+                id: "msg_5".to_owned(),
+                session_id: "sess_2".to_owned(),
+                seq: 5,
+                role: "assistant".to_owned(),
+                content: "hello".to_owned(),
+                created_at: 42,
+            }],
+            input_tokens: 1,
+            output_tokens: 2,
+            error: Some("note".to_owned()),
+        };
+        let value = serde_json::to_value(&dto).expect("serialize turn");
+        assert_eq!(value["turnId"], "turn_5");
+        assert_eq!(value["inputTokens"], 1);
+        assert_eq!(value["outputTokens"], 2);
+        assert_eq!(value["messages"][0]["sessionId"], "sess_2");
+        assert_eq!(value["messages"][0]["createdAt"], 42);
+        assert_eq!(value["error"], "note");
+        assert_eq!(parse_turn_result(value).expect("bare camelCase turn"), dto);
+    }
+
+    #[test]
+    fn rejects_malformed_turn_payloads_and_redacts_the_error_field() {
+        for (payload, expected) in [
+            (
+                serde_json::json!({ "success": true, "data": {} }),
+                "turn response does not match the contract",
+            ),
+            (
+                serde_json::json!({ "turn_id": "t", "status": "running" }),
+                "turn response does not match the contract",
+            ),
+            (
+                serde_json::json!({ "turn_id": "t", "status": "completed", "input_tokens": -1 }),
+                "turn response does not match the contract",
+            ),
+            (
+                serde_json::json!({
+                    "turn_id": "t",
+                    "status": "completed",
+                    "messages": [{
+                        "id": "m",
+                        "session_id": "s",
+                        "seq": 1,
+                        "role": "assistant",
+                        "content": "x",
+                        "created_at": "not-a-date"
+                    }]
+                }),
+                "message timestamp is not a valid RFC 3339 instant",
+            ),
+            (
+                serde_json::json!({ "success": true }),
+                "gateway success envelope is missing `data`",
+            ),
+            (
+                serde_json::json!({ "success": false, "data": {} }),
+                "gateway reported `success: false` with a success HTTP status",
+            ),
+        ] {
+            let error = parse_turn_result(payload).expect_err(expected);
+            assert!(
+                matches!(&error, ClientError::InvalidResponse(message) if message == expected),
+                "unexpected error: {error}"
+            );
+        }
+
+        let secret = "chiron_turn_secret_0123456789";
+        let turn = parse_turn_result(serde_json::json!({
+            "turn_id": "t",
+            "status": "failed",
+            "error": format!("provider rejected key sk-live-ABCDEF0123456789 for token {secret} password=hunter2"),
+            "extra": secret
+        }))
+        .expect("turn with redacted error");
+        let error = turn.error.expect("error detail");
+        assert!(!error.contains(secret), "{error}");
+        assert!(!error.contains("sk-live-ABCDEF0123456789"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+        assert!(error.contains(REDACTED), "{error}");
+
+        let empty = parse_turn_result(serde_json::json!({
+            "turn_id": "t",
+            "status": "failed",
+            "error": "   "
+        }))
+        .expect("blank error");
+        assert_eq!(empty.error, None);
     }
 }

@@ -14,8 +14,8 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::chat::{
-    self, ChatFailure, ChatPhase, ChatState, MessagePhase, format_session_time, message_role_label,
-    user_display_name,
+    self, ChatFailure, ChatPhase, ChatState, MessagePhase, ReplyFailure, TurnRequest,
+    format_session_time, message_role_label, user_display_name,
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
@@ -326,7 +326,7 @@ impl AppShell {
         .detach();
     }
 
-    /// 发送当前输入；只调用 `send_message`，成功后由下一次渲染清空真实输入组件。
+    /// 发送当前输入；成功后自动启动一次 `run_turn`，并在下一次渲染清空真实输入组件。
     fn start_send(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
@@ -346,6 +346,51 @@ impl AppShell {
                     if shell.chat.draft().is_empty() {
                         shell.pending_input_clear = true;
                     }
+                    shell.chat_scroll.scroll_to_bottom();
+                    // 发送成功才启动回复；发送失败保留草稿且不会触发 run_turn。
+                    shell.start_turn(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 为当前会话启动一次自动回复；重复触发由 [`ChatState::begin_turn`] 的令牌守卫拒绝。
+    fn start_turn(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_turn() else {
+            return;
+        };
+        self.spawn_turn(client, request, cx);
+    }
+
+    /// 重试失败的回复：只再次调用 `run_turn`，不会重发用户消息。
+    fn on_retry_reply(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_reply_retry() else {
+            return;
+        };
+        self.spawn_turn(client, request, cx);
+    }
+
+    /// 派发 `run_turn`；响应由 [`ChatState::apply_turn`] 的会话/代数守卫决定是否落地。
+    fn spawn_turn(
+        &mut self,
+        client: Arc<dyn ChironClient>,
+        request: TurnRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let session_id = request.session_id().to_owned();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::run_turn(client.as_ref(), &session_id).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.chat.apply_turn(&request, outcome) {
                     shell.chat_scroll.scroll_to_bottom();
                 }
                 cx.notify();
@@ -1205,6 +1250,12 @@ impl AppShell {
                 .into_any_element(),
         );
         blocks.push(self.chat_transcript(cx));
+        if self.chat.is_generating() {
+            blocks.push(self.chat_generating_row().into_any_element());
+        }
+        if let Some(failure) = self.chat.reply_error() {
+            blocks.push(self.chat_reply_error(failure, cx).into_any_element());
+        }
         if let Some(failure) = self.chat.send_error() {
             blocks.push(self.chat_send_error(failure, cx).into_any_element());
         }
@@ -1403,14 +1454,58 @@ impl AppShell {
             ))
     }
 
+    /// 自动回复进行中的状态行。
+    fn chat_generating_row(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .id("chat-generating")
+            .accessibility_id("chat-generating")
+            .w_full()
+            .text_size(px(FONT_SIZE_SM))
+            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+            .child(tr(lang, Msg::ChatGenerating))
+    }
+
+    /// 自动回复失败提示与“重试回复”按钮；重试只再次调用 `run_turn`，不重发用户消息。
+    fn chat_reply_error(&self, failure: ReplyFailure, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .id("chat-reply-error")
+            .accessibility_id("chat-reply-error")
+            .flex_row_dir(cx)
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .text_size(px(FONT_SIZE_SM))
+                    .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                    .child(tr(lang, failure.message())),
+            )
+            .child(self.chat_text_button(
+                "chat-reply-retry",
+                tr(lang, Msg::ChatRetryReply),
+                true,
+                Self::on_retry_reply,
+                cx,
+            ))
+    }
+
     /// 底部真实输入区：gpui-component Textarea + 发送按钮。
     fn chat_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let lang = self.lang;
         let sending = self.chat.is_sending();
+        let generating = self.chat.is_generating();
         let enabled = self.chat.can_send();
         let placeholder = tr(lang, Msg::ChatPlaceholder);
-        let label = if sending {
+        let label = if generating {
+            tr(lang, Msg::ChatGenerating)
+        } else if sending {
             tr(lang, Msg::ChatSending)
         } else {
             tr(lang, Msg::Send)
@@ -1431,6 +1526,8 @@ impl AppShell {
                 this.child(
                     Textarea::new(&input)
                         .w_full()
+                        // 发送请求期间禁用输入；回复生成期间仍可继续编辑下一条草稿，
+                        // 发送按钮由 can_send() 禁用，状态机也会拒绝重复发送。
                         .disabled(sending)
                         .accessibility_id("chat-input")
                         .aria_label(placeholder),
@@ -2084,7 +2181,7 @@ mod tests {
     use async_trait::async_trait;
     use chiron_client::{
         AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream,
-        SessionListResponse, SessionSummary,
+        SessionListResponse, SessionSummary, TurnResult,
     };
 
     use super::{AppShell, NAV_ITEMS, chat, color_rgba, color_u32};
@@ -2175,6 +2272,10 @@ mod tests {
             _session_id: &str,
             _content: &str,
         ) -> Result<chiron_client::MessageSummary, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn run_turn(&self, _session_id: &str) -> Result<TurnResult, ClientError> {
             Err(unsupported())
         }
 

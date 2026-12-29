@@ -39,6 +39,15 @@ pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 15;
 /// 默认请求超时。
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(DEFAULT_REQUEST_TIMEOUT_SECS);
 
+/// 默认 Agent 回合超时（秒）。
+///
+/// 回合在模型流式输出期间可能远超普通请求超时，因此单独配置：到点后运行时取消，
+/// 回合以 `cancelled` 终态落库（不会留下 `running` 回合）。
+pub const DEFAULT_TURN_TIMEOUT_SECS: u64 = 300;
+
+/// 默认 Agent 回合超时。
+pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS);
+
 /// 默认 SSE 心跳间隔（秒）。
 pub const DEFAULT_SSE_HEARTBEAT_INTERVAL_SECS: u64 = 15;
 
@@ -48,6 +57,15 @@ pub const DEFAULT_SSE_HEARTBEAT_INTERVAL: Duration =
 
 /// 广播通道容量：每个 SSE 订阅者最多积压这么多未读事件。
 pub const SSE_BROADCAST_CAPACITY: usize = 256;
+
+/// 单回合运行事件通道容量（仅用于运行时到持久化收集器之间的背压）。
+pub const AGENT_EVENT_CHANNEL_CAPACITY: usize = 64;
+
+/// Agent 回合失败文案落库/返回前的最大字节数。
+pub const AGENT_ERROR_MAX_BYTES: usize = 1024;
+
+/// 需要精确脱敏的密钥最小长度；更短的串容易误伤正常文案，只做模式脱敏。
+pub const MIN_REDACTED_SECRET_BYTES: usize = 4;
 
 /// SSE 心跳间隔的下限，避免 0 间隔把 runtime 打满。
 pub const SSE_HEARTBEAT_MIN_INTERVAL: Duration = Duration::from_millis(1);
@@ -82,6 +100,8 @@ pub const ENV_BIND_ADDR: &str = "CHIRON_GATEWAY_BIND_ADDR";
 pub const ENV_MAX_BODY_BYTES: &str = "CHIRON_GATEWAY_MAX_BODY_BYTES";
 /// 请求超时环境变量，单位秒，必须大于 0。
 pub const ENV_REQUEST_TIMEOUT_SECS: &str = "CHIRON_GATEWAY_REQUEST_TIMEOUT_SECS";
+/// Agent 回合超时环境变量，单位秒，必须大于 0。
+pub const ENV_TURN_TIMEOUT_SECS: &str = "CHIRON_GATEWAY_TURN_TIMEOUT_SECS";
 /// SSE 心跳间隔环境变量，单位秒，必须大于 0。
 pub const ENV_SSE_HEARTBEAT_SECS: &str = "CHIRON_GATEWAY_SSE_HEARTBEAT_SECS";
 /// CORS 允许来源环境变量，逗号分隔；不设置即不启用 CORS。
@@ -132,6 +152,8 @@ pub const ERROR_MESSAGE_INVALID_PAGINATION: &str =
 pub const ERROR_MESSAGE_INVALID_TITLE: &str = "title is invalid";
 /// 400 文案：消息正文缺失、为空白或超出长度上限。
 pub const ERROR_MESSAGE_INVALID_MESSAGE_CONTENT: &str = "message content is invalid";
+/// 400 文案：回合请求的会话还没有任何 `user` 消息。
+pub const ERROR_MESSAGE_NO_USER_MESSAGE: &str = "session has no user message";
 
 /// 401 错误码。
 pub const ERROR_CODE_UNAUTHORIZED: &str = "unauthorized";
@@ -154,6 +176,44 @@ pub const ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS: &str = "insufficient permissio
 pub const ERROR_CODE_INTERNAL: &str = "internal_error";
 /// 500 文案：存储暂时不可用（不携带内部错误细节）。
 pub const ERROR_MESSAGE_INTERNAL: &str = "internal server error";
+
+/// 503 错误码：Agent 服务未配置或不可用（沿用旧网关的 `service_unavailable`）。
+pub const ERROR_CODE_AGENT_UNAVAILABLE: &str = "service_unavailable";
+/// 503 文案：未注入 Provider/Agent 服务。
+pub const ERROR_MESSAGE_AGENT_UNAVAILABLE: &str = "agent service is not configured";
+
+// ---------------------------------------------------------------------------
+// Agent 回合
+// ---------------------------------------------------------------------------
+
+/// 回合 id 前缀。
+pub const TURN_ID_PREFIX: &str = "turn_";
+/// 助手消息角色（只由服务端内部写入）。
+pub const MESSAGE_ROLE_ASSISTANT: &str = "assistant";
+/// 工具结果消息角色（只由服务端内部写入）。
+pub const MESSAGE_ROLE_TOOL: &str = "tool";
+/// 系统消息角色（只用于把历史映射给 Provider）。
+pub const MESSAGE_ROLE_SYSTEM: &str = "system";
+/// 回合状态：正常完成。
+pub const TURN_STATUS_COMPLETED: &str = "completed";
+/// 回合状态：失败（Provider 失败、流中断等）。
+pub const TURN_STATUS_FAILED: &str = "failed";
+/// 回合状态：取消（含回合超时）。
+pub const TURN_STATUS_CANCELLED: &str = "cancelled";
+/// 回合失败且运行时没有给出文案时的兜底。
+pub const AGENT_FAILED_FALLBACK_MESSAGE: &str = "agent turn failed";
+/// 运行时事件通道关闭（内部错误）时的回合错误文案。
+pub const AGENT_RUNTIME_FAILURE_MESSAGE: &str = "agent runtime failed";
+/// 回合超过 [`DEFAULT_TURN_TIMEOUT`] 被取消时的错误文案。
+pub const AGENT_TURN_TIMED_OUT_MESSAGE: &str = "turn timed out";
+/// 回合输出持久化失败时写入 `turns.error` 的固定文案。
+pub const AGENT_STORAGE_FAILURE_MESSAGE: &str = "failed to persist turn output";
+/// 审批门 fail-closed 的拒绝理由（本轮没有工具与审批 UI）。
+pub const AGENT_APPROVAL_UNAVAILABLE_MESSAGE: &str = "tool approval is not available";
+/// 密钥脱敏占位符。
+pub const AGENT_REDACTED_VALUE: &str = "[REDACTED]";
+/// 识别 `sk-...` 形态 token 时，`sk-` 之后至少需要的字符数。
+pub const MIN_SK_TOKEN_SUFFIX_CHARS: usize = 3;
 
 // ---------------------------------------------------------------------------
 // 认证与会话
@@ -247,6 +307,8 @@ pub struct Config {
     pub max_body_bytes: usize,
     /// 请求超时。
     pub request_timeout: Duration,
+    /// Agent 回合超时；到点通过运行时取消并以 `cancelled` 落库。
+    pub turn_timeout: Duration,
     /// SSE 心跳间隔。
     pub sse_heartbeat_interval: Duration,
     /// CORS 允许来源；为空表示不安装 CORS 层。
@@ -269,6 +331,7 @@ impl Default for Config {
             bind_addr: DEFAULT_BIND_ADDR,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            turn_timeout: DEFAULT_TURN_TIMEOUT,
             sse_heartbeat_interval: DEFAULT_SSE_HEARTBEAT_INTERVAL,
             cors_origins: Vec::new(),
             health_path: DEFAULT_HEALTH_PATH.to_owned(),
@@ -324,6 +387,11 @@ impl Config {
         if let Some(raw) = read(&lookup, ENV_REQUEST_TIMEOUT_SECS)? {
             config.request_timeout =
                 Duration::from_secs(parse_positive_seconds(ENV_REQUEST_TIMEOUT_SECS, &raw)?);
+        }
+
+        if let Some(raw) = read(&lookup, ENV_TURN_TIMEOUT_SECS)? {
+            config.turn_timeout =
+                Duration::from_secs(parse_positive_seconds(ENV_TURN_TIMEOUT_SECS, &raw)?);
         }
 
         if let Some(raw) = read(&lookup, ENV_SSE_HEARTBEAT_SECS)? {
@@ -475,6 +543,7 @@ mod tests {
         assert_eq!(config.bind_addr.port(), DEFAULT_BIND_PORT);
         assert_eq!(config.max_body_bytes, DEFAULT_MAX_BODY_BYTES);
         assert_eq!(config.request_timeout, DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(config.turn_timeout, DEFAULT_TURN_TIMEOUT);
         assert_eq!(
             config.sse_heartbeat_interval,
             DEFAULT_SSE_HEARTBEAT_INTERVAL
@@ -499,6 +568,7 @@ mod tests {
             (ENV_BIND_ADDR, "0.0.0.0:9000"),
             (ENV_MAX_BODY_BYTES, "1024"),
             (ENV_REQUEST_TIMEOUT_SECS, "3"),
+            (ENV_TURN_TIMEOUT_SECS, "42"),
             (ENV_SSE_HEARTBEAT_SECS, "2"),
             (ENV_CORS_ORIGINS, "https://a.example, https://b.example"),
             (ENV_HEALTH_PATH, "healthz"),
@@ -512,6 +582,7 @@ mod tests {
         assert_eq!(config.bind_addr, "0.0.0.0:9000".parse().expect("addr"));
         assert_eq!(config.max_body_bytes, 1024);
         assert_eq!(config.request_timeout, Duration::from_secs(3));
+        assert_eq!(config.turn_timeout, Duration::from_secs(42));
         assert_eq!(config.sse_heartbeat_interval, Duration::from_secs(2));
         assert_eq!(
             config.cors_origins,
@@ -537,6 +608,8 @@ mod tests {
             (ENV_MAX_BODY_BYTES, "10MiB"),
             (ENV_REQUEST_TIMEOUT_SECS, "0"),
             (ENV_REQUEST_TIMEOUT_SECS, "1.5"),
+            (ENV_TURN_TIMEOUT_SECS, "0"),
+            (ENV_TURN_TIMEOUT_SECS, "nope"),
             (ENV_SSE_HEARTBEAT_SECS, "abc"),
             (ENV_HEALTH_PATH, "   "),
             (ENV_CORS_ORIGINS, "https://a.example,bad origin"),

@@ -5,8 +5,9 @@
 //!
 //! 所有操作（会话与消息）都按已认证 [`AuthUser`] 的 `id` + `tenant_id` 作用域隔离；跨用户/
 //! 跨租户的读写返回 `None`/`false` 或 [`MessageOutcome::NotFound`]（路由按 404 处理），存储
-//! 本身不提供未作用域入口。消息只能以 `role=user` 追加，`assistant` / `tool` 等角色留给
-//! 后续引擎写入。
+//! 本身不提供未作用域入口。`user` 消息只能经 [`SessionStore::try_append_user_message`] 追加；
+//! `assistant` / `tool` 消息只能由 Agent 回合经 [`SessionStore::try_append_agent_message`]
+//! 内部写入，HTTP 入口不暴露这些角色。
 //!
 //! 时间戳使用 RFC 3339 UTC 字符串（秒精度），不引入 `chrono` 依赖。
 
@@ -94,6 +95,61 @@ pub enum MessageOutcome<T> {
     Unavailable,
 }
 
+/// 回合终态（与 `turns.status` 列及回合响应 `status` 的取值一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnTerminalStatus {
+    /// 正常完成。
+    Completed,
+    /// 失败（Provider 失败、流中断等）。
+    Failed,
+    /// 被取消（含回合超时）。
+    Cancelled,
+}
+
+impl TurnTerminalStatus {
+    /// 落库与响应使用的字符串。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => crate::config::TURN_STATUS_COMPLETED,
+            Self::Failed => crate::config::TURN_STATUS_FAILED,
+            Self::Cancelled => crate::config::TURN_STATUS_CANCELLED,
+        }
+    }
+}
+
+/// 由 Agent 运行时内部写入的消息角色；HTTP 入口不能直接选择这些角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentMessageRole {
+    /// `assistant`。
+    Assistant,
+    /// `tool`。
+    Tool,
+}
+
+impl AgentMessageRole {
+    /// 落库使用的角色字符串。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Assistant => crate::config::MESSAGE_ROLE_ASSISTANT,
+            Self::Tool => crate::config::MESSAGE_ROLE_TOOL,
+        }
+    }
+}
+
+/// [`SessionStore::try_finish_turn`] 的终态、错误与 token 用量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnFinish<'a> {
+    /// 回合终态。
+    pub status: TurnTerminalStatus,
+    /// 失败/取消时的文案（已由调用方脱敏与截断）。
+    pub error: Option<&'a str>,
+    /// 输入 token 数。
+    pub input_tokens: u64,
+    /// 输出 token 数。
+    pub output_tokens: u64,
+}
+
 /// 会话存储（按已认证用户作用域隔离）。
 ///
 /// 实现必须线程安全（会被 [`crate::AppState`] 放进 `Arc` 并在多个请求间共享），并且只读写
@@ -145,6 +201,62 @@ pub trait SessionStore: Send + Sync {
         _session_id: &str,
         _content: &str,
     ) -> MessageOutcome<MessageRecord> {
+        MessageOutcome::Unavailable
+    }
+    /// 以当前用户/租户身份向会话追加一条内部角色（`assistant` / `tool`）消息。
+    ///
+    /// 只供 Agent 回合写入，不接受 `user` 角色（`user` 消息只走
+    /// [`SessionStore::try_append_user_message`]）。实现必须在事务内分配会话内递增 `seq`、
+    /// 刷新会话 `updated_at`，并像其他消息方法一样校验归属。默认返回
+    /// [`MessageOutcome::Unavailable`]；SQLite 适配器实现该能力。
+    fn try_append_agent_message(
+        &self,
+        _user: &AuthUser,
+        _session_id: &str,
+        _role: AgentMessageRole,
+        _content: &str,
+    ) -> MessageOutcome<MessageRecord> {
+        MessageOutcome::Unavailable
+    }
+    /// 在当前用户/租户的会话下新建一个 `running` 回合，使用调用方给定的回合 id。
+    ///
+    /// 回合 id 需与运行时事件 id 前缀一致。会话不存在或不属于当前范围返回
+    /// [`MessageOutcome::NotFound`]；默认返回 [`MessageOutcome::Unavailable`]。
+    fn try_create_turn(
+        &self,
+        _user: &AuthUser,
+        _session_id: &str,
+        _turn_id: &str,
+        _model: Option<&str>,
+    ) -> MessageOutcome<()> {
+        MessageOutcome::Unavailable
+    }
+    /// 把当前用户/租户会话下的回合置为终态，写入错误文案与 token 用量。
+    ///
+    /// 回合不属于该会话或会话不在当前范围内返回 [`MessageOutcome::NotFound`]；默认返回
+    /// [`MessageOutcome::Unavailable`]。
+    fn try_finish_turn(
+        &self,
+        _user: &AuthUser,
+        _session_id: &str,
+        _turn_id: &str,
+        _finish: &TurnFinish<'_>,
+    ) -> MessageOutcome<()> {
+        MessageOutcome::Unavailable
+    }
+    /// 为当前用户/租户的会话与回合追加一条运行事件。
+    ///
+    /// `kind` 为事件类型（如 `text` / `done`），`payload` 必须是合法 JSON 文本（序列化后的
+    /// 事件）；会话或回合不属于当前范围返回 [`MessageOutcome::NotFound`]；默认返回
+    /// [`MessageOutcome::Unavailable`]。
+    fn try_append_run_event(
+        &self,
+        _user: &AuthUser,
+        _session_id: &str,
+        _turn_id: &str,
+        _kind: &str,
+        _payload: &str,
+    ) -> MessageOutcome<()> {
         MessageOutcome::Unavailable
     }
 }
@@ -804,6 +916,32 @@ mod tests {
         );
         assert_eq!(
             store.try_append_user_message(&alice, "sess_any", "hi"),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
+            store.try_append_agent_message(&alice, "sess_any", AgentMessageRole::Assistant, "hi"),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
+            store.try_create_turn(&alice, "sess_any", "turn_any", None),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
+            store.try_finish_turn(
+                &alice,
+                "sess_any",
+                "turn_any",
+                &TurnFinish {
+                    status: TurnTerminalStatus::Completed,
+                    error: None,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                },
+            ),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
+            store.try_append_run_event(&alice, "sess_any", "turn_any", "done", "{}"),
             MessageOutcome::Unavailable
         );
     }

@@ -12,12 +12,13 @@ use reqwest::{Client, Method, Response};
 use serde_json::Value;
 use url::Url;
 
-use crate::client::{ChironClient, EventStream, MessageListResponse, MessageSummary};
+use crate::client::{ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult};
 use crate::config::ClientConfig;
 use crate::error::{ClientError, TransportErrorKind};
 use crate::protocol::{
     self, AuthState, RequestAuth, Token, parse_auth_payload, parse_json_body, parse_message,
-    parse_message_list, parse_session, parse_session_list, sanitize_server_message,
+    parse_message_list, parse_session, parse_session_list, parse_turn_result,
+    sanitize_server_message,
 };
 
 /// Native HTTP transport implementing [`ChironClient`] with `reqwest`.
@@ -327,6 +328,20 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_message(value)
+    }
+
+    async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError> {
+        let body = protocol::run_turn_body()?;
+        let value = self
+            .send_json(
+                Method::POST,
+                protocol::turns_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_turn_result(value)
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {

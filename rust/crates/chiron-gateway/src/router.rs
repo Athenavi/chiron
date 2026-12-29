@@ -8,6 +8,9 @@
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
 //! - `GET|POST {sessions_path}/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条
 //!   `role=user` 消息，权限要求同上；空/非法/超长正文 400，未知或他人会话 404，存储不可用 500；
+//! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个文本 Agent 回合；请求体
+//!   只接受 `{}`，需要 `chat:write`；成功 200（Provider 失败也是 200 + `failed` 回合），
+//!   没有 `user` 消息 400，未知或他人会话 404，未注入 Agent/Provider 503，存储故障 500；
 //! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；只转发当前
 //!   认证用户可见作用域的事件（同租户共享 / 本人 / 本人会话），可用可选 `?session_id=`
 //!   把会话级事件收窄到单个会话。
@@ -22,7 +25,9 @@
 //! 安全相关中间件：
 //! - [`RequestBodyLimitLayer`]：限制流式请求体大小；
 //! - 中间件 `enforce_content_length`：在读体之前按 `Content-Length` 直接拒绝超大请求（413）；
-//! - [`TimeoutLayer`]：限制有限响应的处理时长（**不**套在 SSE 长连接上，否则事件流会被切断）；
+//! - [`TimeoutLayer`]：限制普通有限响应的处理时长（**不**套在 SSE 长连接上，否则事件流会被
+//!   切断；也不套在 `turns` 上，回合改由 `config.turn_timeout` 在内部取消并落库，避免连接
+//!   超时被切断后留下 `running` 回合）；
 //! - [`TraceLayer`]：只记录 method / path（不含请求头，因此不会打印 `Authorization`）与状态码、耗时；
 //! - CORS：仅当 `config.cors_origins` 非空时才安装。
 //!
@@ -42,7 +47,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -53,17 +58,20 @@ use tower_http::trace::TraceLayer;
 use tracing::warn;
 
 use crate::AppState;
+use crate::agent::{TurnFailure, execute_turn};
 use crate::auth::AuthUser;
 use crate::config::{
-    AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE, ERROR_CODE_BAD_REQUEST,
-    ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
-    ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
-    ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INTERNAL,
-    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_MESSAGE_CONTENT,
-    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
-    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
-    ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
-    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
+    AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE,
+    ERROR_CODE_AGENT_UNAVAILABLE, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
+    ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
+    ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_AGENT_UNAVAILABLE, ERROR_MESSAGE_BAD_CONTENT_LENGTH,
+    ERROR_MESSAGE_CREDENTIALS_REQUIRED, ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
+    ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_CREDENTIALS,
+    ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_PAGINATION,
+    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
+    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NO_USER_MESSAGE,
+    ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED,
+    HEALTH_STATUS_OK, MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
@@ -84,6 +92,7 @@ pub fn router(state: AppState) -> Router {
     let sessions_path = normalize_path(&state.config().sessions_path);
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
     let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
+    let session_turns_path = format!("{}/{{id}}/turns", sessions_path.trim_end_matches('/'));
     let cors_origins = state.config().cors_origins.clone();
 
     // 有限响应的接口：套超时层与 Content-Length 预检。
@@ -107,12 +116,19 @@ pub fn router(state: AppState) -> Router {
         ))
         .with_state(state.clone());
 
+    // 回合路由不套普通请求超时：LLM 回合可能远超 15s。超时由 execute_turn 内部的
+    // CancelHandle（config.turn_timeout）处理，确保超时也能把回合落成 cancelled。
+    let turns_router = Router::new()
+        .route(&session_turns_path, post(create_turn))
+        .with_state(state.clone());
+
     // SSE 长连接：不套 TimeoutLayer，否则瀑布式事件流会被整体超时切断。
     let sse_router = Router::new()
         .route(&normalize_path(&state.config().events_path), get(events))
         .with_state(state);
 
     let mut app = api_router
+        .merge(turns_router)
         .merge(sse_router)
         .fallback(not_found)
         .layer(RequestBodyLimitLayer::new(max_body_bytes))
@@ -744,6 +760,88 @@ async fn create_message(
         MessageOutcome::Ok(message) => success_json(StatusCode::CREATED, message),
         MessageOutcome::NotFound => session_not_found(),
         MessageOutcome::Unavailable => internal_error(),
+    }
+}
+
+/// 400 `bad_request`：会话还没有任何 `user` 消息，不能发起回合。
+fn user_message_required() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_NO_USER_MESSAGE,
+    )
+}
+
+/// 503 `service_unavailable`：状态里没有注入 Agent/Provider。
+fn agent_unavailable() -> Response {
+    error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ERROR_CODE_AGENT_UNAVAILABLE,
+        ERROR_MESSAGE_AGENT_UNAVAILABLE,
+    )
+}
+
+/// 读取并校验“只接受空 JSON 对象”的请求体：空体、`null`、非法 JSON、数组或带字段的对象
+/// 都是 400；超过 `max_body_bytes` 为 413。与 [`read_json_body`] 不同，这里不接受空体。
+async fn require_empty_object_body(
+    request: Request,
+    max_body_bytes: usize,
+) -> Result<(), Response> {
+    let bytes = to_bytes(request.into_body(), max_body_bytes)
+        .await
+        .map_err(|_| {
+            error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ERROR_CODE_PAYLOAD_TOO_LARGE,
+                ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+            )
+        })?;
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) if map.is_empty() => Ok(()),
+        _ => Err(invalid_request_body()),
+    }
+}
+
+/// `POST /v1/sessions/{id}/turns`：对会话已持久化的消息执行一个文本 Agent 回合。
+///
+/// 请求体只接受空 JSON 对象 `{}`（空体、`null`、数组、带字段对象或非法 JSON 均为 400）。
+/// 本接口**不追加** user 消息，直接使用该会话已落库的消息，因此至少需要一条 `user` 消息
+/// （否则 400）。回合使用注入的 Provider（见 [`AppState::with_provider`]），空工具注册表与
+/// fail-closed 审批门；未注入时 503。
+///
+/// 回合在独立任务里执行（请求连接中断不打断落库）；Provider 失败、流中断或回合超时都会
+/// 以 200 返回终态回合：`failed` 带脱敏/截断的 `error`，超时取消为 `cancelled`；只有存储
+/// 故障或内部任务异常才返回 500。`data.messages` 只包含本回合新生成的 assistant / tool
+/// 消息（按落库顺序）。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"turn_id","status","messages","input_tokens","output_tokens","error"}}`；
+/// - 400 `bad_request`：请求体不是 `{}`，或会话没有任何 `user` 消息；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：会话不存在或不属于当前用户/租户；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储不可用（不携带内部错误细节）；
+/// - 503 `service_unavailable`：未注入 Agent/Provider。
+async fn create_turn(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
+        return response;
+    }
+    match execute_turn(&state, &user, &id).await {
+        Ok(turn) => success_json(StatusCode::OK, turn),
+        Err(TurnFailure::SessionNotFound) => session_not_found(),
+        Err(TurnFailure::NoUserMessage) => user_message_required(),
+        Err(TurnFailure::AgentUnavailable) => agent_unavailable(),
+        Err(TurnFailure::StorageUnavailable) => internal_error(),
     }
 }
 

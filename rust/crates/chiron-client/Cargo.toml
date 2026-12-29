@@ -44,7 +44,9 @@ web-sys = { version = "0.3", features = [
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum = "0.8"
+chiron-engine = { path = "../chiron-engine" }
 chiron-gateway = { path = "../chiron-gateway" }
+chiron-store = { path = "../chiron-store" }
 tokio = { version = "1", features = [
     "io-util",
     "macros",

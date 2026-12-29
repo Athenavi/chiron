@@ -1,12 +1,15 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, CreateSessionRequest, HttpChironClient,
 };
+use chiron_engine::{MockProvider, MockStep, ProviderEvent, Usage};
 use chiron_gateway::{AppState, EventScope, router};
+use chiron_store::SqliteStore;
 use futures_util::StreamExt;
 use tokio::sync::oneshot;
 
@@ -96,6 +99,33 @@ async fn client_and_gateway_round_trip_auth_sessions_and_sse() {
     assert_eq!(transcript.total, 2);
     assert_eq!(transcript.messages, vec![first, second]);
 
+    // The gateway exposes POST /v1/sessions/{id}/turns. This default in-memory AppState has
+    // no agent/provider attached, so a turn reports the documented 503; that still exercises
+    // the real route, `{}` body, bearer auth, and error mapping without faking assistant
+    // output. The full send -> completed turn -> transcript flow needs a SQLite-backed
+    // AppState with a provided provider (covered by gateway-side tests).
+    let unavailable = client
+        .run_turn(&created.id)
+        .await
+        .expect_err("a turn without a configured provider");
+    assert!(
+        matches!(unavailable, ClientError::HttpStatus { status: 503, .. }),
+        "{unavailable}"
+    );
+    assert!(
+        client.is_authenticated(),
+        "a 503 from turns must not clear the token"
+    );
+    let missing_turn = client
+        .run_turn("sess_missing")
+        .await
+        .expect_err("a turn for a missing session");
+    assert!(
+        matches!(missing_turn, ClientError::HttpStatus { status: 404, .. }),
+        "{missing_turn}"
+    );
+    assert!(client.is_authenticated());
+
     let missing = client
         .list_messages("sess_missing")
         .await
@@ -136,6 +166,93 @@ async fn client_and_gateway_round_trip_auth_sessions_and_sse() {
         client.list_sessions(20, 0).await,
         Err(ClientError::Unauthenticated(_))
     ));
+
+    let _ = shutdown_tx.send(());
+    server.await.expect("join gateway task");
+}
+
+#[tokio::test]
+async fn client_runs_a_real_gateway_turn_and_reads_the_assistant_message_back() {
+    let store = SqliteStore::open_in_memory().expect("open in-memory sqlite store");
+    store.migrate().expect("migrate in-memory sqlite store");
+    let step: MockStep = Ok(vec![
+        ProviderEvent::TextDelta("Hello from the mock provider".to_owned()),
+        ProviderEvent::Finished {
+            finish_reason: Some("stop".to_owned()),
+            usage: Usage {
+                input_tokens: 11,
+                output_tokens: 7,
+            },
+        },
+    ]);
+    let state = AppState::with_sqlite_store(Default::default(), Arc::new(store)).with_provider(
+        Arc::new(MockProvider::new(vec![step])),
+        Some("mock-model".to_owned()),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test gateway");
+    let addr = listener.local_addr().expect("gateway address");
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .expect("serve test gateway");
+    });
+
+    let config = ClientConfig::new(&format!("http://{addr}")).expect("valid gateway URL");
+    let client = HttpChironClient::new(config).expect("client initializes");
+    let owner = client
+        .bootstrap_local()
+        .await
+        .expect("local owner bootstrap");
+    assert_eq!(owner.email, "owner@chiron.local");
+
+    let created = client
+        .create_session(&CreateSessionRequest::new("turn smoke"))
+        .await
+        .expect("create session");
+    let sent = client
+        .send_message(&created.id, "hello")
+        .await
+        .expect("send user message");
+    assert_eq!(sent.seq, 1);
+    assert_eq!(sent.role, "user");
+
+    let turn = client
+        .run_turn(&created.id)
+        .await
+        .expect("completed gateway turn");
+    assert!(turn.turn_id.starts_with("turn_"), "{}", turn.turn_id);
+    assert_eq!(turn.status, "completed");
+    assert_eq!(turn.input_tokens, 11);
+    assert_eq!(turn.output_tokens, 7);
+    assert_eq!(turn.error, None);
+    assert_eq!(turn.messages.len(), 1);
+    let assistant = &turn.messages[0];
+    assert_eq!(assistant.session_id, created.id);
+    assert_eq!(assistant.seq, 2);
+    assert_eq!(assistant.role, "assistant");
+    assert_eq!(assistant.content, "Hello from the mock provider");
+    assert!(
+        assistant.created_at > 0,
+        "gateway RFC 3339 timestamps convert to Unix milliseconds"
+    );
+
+    let transcript = client
+        .list_messages(&created.id)
+        .await
+        .expect("read transcript after the turn");
+    assert_eq!(transcript.total, 2);
+    assert_eq!(transcript.messages, vec![sent.clone(), assistant.clone()]);
+
+    client.logout().await.expect("logout");
+    assert!(!client.is_authenticated());
 
     let _ = shutdown_tx.send(());
     server.await.expect("join gateway task");
