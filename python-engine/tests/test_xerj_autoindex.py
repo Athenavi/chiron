@@ -143,6 +143,13 @@ def test_schedule_dedupes_inflight_and_after_success(tmp_path, monkeypatch):
     assert calls == [root_s]
 
 
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return bool(predicate())
+
+
 def test_mark_dirty_demotes_indexed_root_and_reschedules(tmp_path, monkeypatch):
     root = tmp_path / "proj"
     root.mkdir()
@@ -163,10 +170,41 @@ def test_mark_dirty_demotes_indexed_root_and_reschedules(tmp_path, monkeypatch):
     xa._indexed.add(key)
     assert xa.is_index_ready(root_s) is True
     assert xa.mark_dirty(root_s) is True
-    assert done.wait(2)
+    assert done.wait(5)
+    # 等 worker 收尾（finally 里才决定是否重排），否则断言会与后台重排竞态。
+    assert _wait_until(lambda: key not in xa._inflight)
     assert calls == [root_s]
     assert xa.is_index_ready(root_s) is False
-    assert key in xa._dirty
+    assert key not in xa._dirty
+
+
+def test_mark_dirty_during_build_reschedules_once(tmp_path, monkeypatch):
+    root = tmp_path / "proj"
+    root.mkdir()
+    root_s = str(root.resolve())
+    key = xa._state_key(root_s)
+    calls: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_run(root_arg, key_arg, *, epoch=None):
+        calls.append(root_arg)
+        if len(calls) == 1:
+            started.set()
+            release.wait(5)
+
+    monkeypatch.setattr(xa, "_run_autoindex", fake_run)
+    xa._indexed.add(key)
+    assert xa.mark_dirty(root_s) is True
+    assert started.wait(5)
+    # 第一轮构建进行中又发生写入：worker 正在跑，本次只标脏、不再起线程。
+    assert xa.mark_dirty(root_s) is False
+    release.set()
+    assert _wait_until(lambda: len(calls) == 2)
+    assert _wait_until(lambda: key not in xa._inflight)
+    # 恰好补跑一次且不会无限重排。
+    assert calls == [root_s, root_s]
+    assert key not in xa._dirty
 
 
 def test_forget_root_clears_index_state_even_after_dir_removed(tmp_path):

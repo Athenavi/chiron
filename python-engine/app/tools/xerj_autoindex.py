@@ -290,7 +290,6 @@ def _run_autoindex(root: str, key: str, *, epoch: int | None = None) -> None:
         _dirty.discard(key)
     try:
         exe = _xerj_command()
-        exe = _xerj_command()
         if not exe:
             logger.info("xerj autoindex 跳过：未找到 xerj 可执行文件（root=%s）", root)
             _remember_failure(key)
@@ -393,6 +392,11 @@ def maybe_schedule_autoindex(project_root: str, *, force: bool = False) -> bool:
         epoch = _epoch.get(key, 0)
 
     def _worker() -> None:
+        # 本次构建即将开始：清掉此前累积的 dirty（这次构建覆盖调用时刻的磁盘状态）。
+        # 在 worker 入口清，而不是只依赖 _run_autoindex 入口清，保证 finally 的重排
+        # 判定不依赖被调用实现（测试替身/未来替换）是否执行了清理，避免无限重排。
+        with _lock:
+            _dirty.discard(key)
         try:
             _run_autoindex(root, key, epoch=epoch)
         finally:
