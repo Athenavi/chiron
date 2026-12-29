@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chiron-platform = { path = "../chiron-platform" }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = [
     "stream",

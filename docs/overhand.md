@@ -11,7 +11,7 @@
 - Rust workspace 共 10 个 crate：`chiron-contract`、`chiron-client`、`chiron-cli`、`chiron-desktop`、
   `chiron-engine`、`chiron-gateway`、`chiron-platform`、`chiron-store`、`chiron-ui`、`chiron-web`。
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
-- 已完成十三批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit 与停止按钮的 Chat）、桌面组合根
+- 已完成十四批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
@@ -24,18 +24,19 @@
   真实 headless smoke、第 10 个 crate `chiron-cli`（serve/migrate/health + `--web-dir` 原生托管
   chiron-web dist）、`reasoning_content/reasoning`→thinking 流式事件与 Chat 思考过程卡、
   最新 release + 真实 CLI 网关 + 本地 OpenAI stub 的 Chrome/Edge 端到端 streaming 验证、
-  旧栈 54 文件失效文档引用 B1 清理。
+  旧栈 54 文件失效文档引用 B1 清理、工作区工具下沉引擎并由桌面/CLI `--workspace` 共用、
+  Chat Token 用量展示。
   **这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
 
 ## 2. 关键入口
 
-- 生命周期与配置：`rust/crates/chiron-desktop/src/{main.rs,runtime.rs,config.rs,agent.rs,tools.rs}`。
+- 生命周期与配置：`rust/crates/chiron-desktop/src/{main.rs,runtime.rs,config.rs,agent.rs}`。
 - 网关：`rust/crates/chiron-gateway/src/{router.rs,agent.rs,auth.rs,sqlite.rs,session.rs,rbac.rs,events.rs}`。
 - 存储：`rust/crates/chiron-store/src/{migrations.rs,schema.sql,schema_v2.sql,store.rs,model.rs}`。
 - 客户端：`rust/crates/chiron-client/src/{lib.rs,client.rs,http.rs,native_sse.rs,config.rs,error.rs}`。
-- 引擎：`rust/crates/chiron-engine/src/{provider.rs,tool.rs,runtime.rs,openai.rs,client.rs,sse.rs}`。
+- 引擎：`rust/crates/chiron-engine/src/{provider.rs,tool.rs,workspace.rs,runtime.rs,openai.rs,client.rs,sse.rs}`。
 - UI/Web：`rust/crates/chiron-ui/src/{shell.rs,theme.rs,tokens.rs,i18n.rs}`、
   `rust/crates/chiron-web/src/lib.rs`、`rust/crates/chiron-web/web/index.html`。
 - 契约快照与提取：`contracts/*.json`、`scripts/extract_contracts.py`。
@@ -71,17 +72,18 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    fetch 流式 SSE（不依赖 EventSource）。令牌轮换/登录限流、
    旧 bcrypt 兼容与登录后升级 Argon2、未知用户 dummy Argon2 尚未实现。
 2. **引擎到产品链路**：文本回合执行已接网关/客户端/Chat，会话 SSE 已实时推送 text/工具/审批事件；
-   工具注册已接桌面受限工作区三工具（list/read/write）；审批 approve/reject/edit 路由与 Chat 的
+   受限工作区三工具（list/read/write）已下沉 `chiron-engine::workspace`，桌面与 CLI `--workspace`
+   共用；审批 approve/reject/edit 路由与 Chat 的
    approve/reject/edit/停止交互已具备；工具调用历史持久化/回放、同会话 409 串行化、启动 running
    恢复已实现；真实 OpenAiCompatibleProvider 经网关/审批/错误路径已用本地 SSE stub 端到端测试；
-   已有 thinking 增量与 Chat 过程展示（不落库），仍缺 usage 展示、更多生产工具（shell/Git/网络）、
+   已有 thinking 增量与 Chat 过程展示（不落库）以及最终 Token 用量展示，仍缺更多生产工具（shell/Git/网络）、
    审批票据/active 占用的跨进程协调；
    Provider 配置目前只有桌面环境变量，凭据持久化/设置页未落地；真实外部 LLM 未测试；重试、断流恢复、
    压缩/预算/持久化尚未接线。
 3. **桌面/UI**：桌面与 Web 入口均已注入真实 `HttpChironClient`（失败时降级）；Chat 已能加载/显示
    消息、发送后自动生成回合、按 SSE text 增量流式显示并由最终响应校准，展示临时工具卡、
-   审批批准/拒绝/编辑并支持停止按钮；桌面具备受限工作区工具；已有可折叠 thinking 过程卡；
-   但无 usage 展示、Markdown/附件；长 assistant 消息换行/流式 thinking 已在最新 release 的
+   审批批准/拒绝/编辑并支持停止按钮；桌面具备受限工作区工具；已有可折叠 thinking 过程卡与
+   最终 Token 用量；但无 Markdown/附件；长 assistant 消息换行/流式 thinking 已在最新 release 的
    Chrome/Edge 验证，真实桌面窗口视觉/IME 未验收；
    Chat 默认 HTTP 超时 30s，可能短于网关 300s 回合超时；
    桌面在窗口打开前
@@ -91,11 +93,14 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 4. **Web/客户端**：Chrome/Edge 的真实全链路 smoke 已通过（最新 release wasm 24.126MiB，真实
    `chiron-cli serve --web-dir` 同源托管 + 本地 OpenAI stub）：bootstrap/会话/messages/run_turn/
    SSE text+thinking/最终回复/长消息换行均验证；尚未在浏览器验证工具卡/审批/edit/取消/失败重连；
+   最新 Token 用量展示尚未在该 release 中复验，CLI `--workspace` 与桌面工具共用后的浏览器
+   工具/审批路径也待下一轮验证；
    WebGL2 回退、Firefox/Safari、真实桌面浏览器交互/IME/RTL/高 DPR、长时性能未测；探索性运行曾见
    账号头短暂空白但正式 Chrome/Edge 重跑未复现，原因未定位。
 5. **CLI**：`chiron-cli` 已有 serve/migrate/health + `--web-dir` 同源静态托管（回环默认、非回环
    显式开关、SQLite、可选 OpenAI 文本 provider、Ctrl-C 关闭；API 优先、SPA fallback、安全头/路径
-   穿越防护）；仍缺 start/stop/status/import-legacy/守护进程化，且不注册桌面工作区工具，
+   穿越防护）+ `--workspace` 复用引擎工具集（本地 stub 的 write_file 审批 E2E 已通过）；仍缺
+   start/stop/status/import-legacy/守护进程化，
    非回环部署受本地引导闸门限制，web 根内符号链接视为可信部署内容。
 6. **旧栈清理**：B1 第一批已完成 54 个文件的失效文档引用清理（该批路径零残留，仅注释/帮助文案，
    Go/Python/编码/门禁验证通过）；其余冗余注释、无引用死代码与 B2–B7 业务删除仍按 PRD §11 门禁推进。

@@ -1495,6 +1495,7 @@ impl AppShell {
     /// 选中会话的详情：标题、可滚动转录、发送错误与真实输入区。
     fn chat_session_detail(&self, session: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let lang = self.lang;
         let mut blocks: Vec<AnyElement> = Vec::new();
         blocks.push(
             div()
@@ -1521,6 +1522,28 @@ impl AppShell {
                 }))
                 .into_any_element(),
         );
+        if let Some(usage) = self.chat.usage() {
+            let text = usage.label(lang);
+            blocks.push(
+                div()
+                    .id("chat-usage")
+                    .accessibility_id("chat.usage")
+                    .aria_label(text.clone())
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        wrap_text_block(
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(theme.muted))),
+                            LINE_HEIGHT_SNUG,
+                        )
+                        .child(text),
+                    )
+                    .into_any_element(),
+            );
+        }
         blocks.push(self.chat_transcript(cx));
         if let Some(failure) = self.chat.reply_error() {
             blocks.push(self.chat_reply_error(failure, cx).into_any_element());

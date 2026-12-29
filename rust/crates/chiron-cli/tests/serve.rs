@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chiron_cli::{AgentMode, CliError, ServerOptions, agent_mode_from_lookup, bind, check_health};
@@ -26,6 +28,7 @@ fn disabled_agent() -> AgentMode {
 fn server_options(dir: &TempDir, agent: AgentMode) -> ServerOptions {
     ServerOptions {
         data_dir: dir.path().to_path_buf(),
+        workspace: None,
         web_dir: None,
         bind: "127.0.0.1:0".parse().expect("valid loopback address"),
         allow_non_loopback: false,
@@ -190,6 +193,251 @@ fn spawn_raw_http(status: &'static str, body: &'static str) -> SocketAddr {
         }
     });
     addr
+}
+
+// ---------------------------------------------------------------------------
+// 本地 OpenAI-compatible SSE stub（只绑定回环地址，供 CLI workspace 工具 E2E）
+// ---------------------------------------------------------------------------
+
+const STUB_API_KEY: &str = "sk-cli-workspace-e2e-secret";
+const STUB_MODEL: &str = "cli-test-model";
+const STUB_TOOL_CALL_ID: &str = "call_cli_ws_1";
+
+fn sse_frame(payload: Value) -> String {
+    format!(
+        "data: {}\n\n",
+        serde_json::to_string(&payload).expect("serialize SSE frame")
+    )
+}
+
+fn stub_chunk(delta: Value, finish_reason: Option<&str>) -> String {
+    sse_frame(json!({
+        "id": "chatcmpl-cli-stub",
+        "object": "chat.completion.chunk",
+        "model": STUB_MODEL,
+        "choices": [{
+            "index": 0,
+            "delta": delta,
+            "finish_reason": finish_reason,
+        }],
+    }))
+}
+
+fn stub_usage() -> String {
+    sse_frame(json!({
+        "id": "chatcmpl-cli-stub",
+        "object": "chat.completion.chunk",
+        "model": STUB_MODEL,
+        "choices": [],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
+    }))
+}
+
+/// 第一次上游响应：一个完整参数的工具调用 + 结束 + usage + `[DONE]`。
+fn tool_call_sse(name: &str, arguments: &str) -> String {
+    let mut body = stub_chunk(
+        json!({
+            "role": "assistant",
+            "tool_calls": [{
+                "index": 0,
+                "id": STUB_TOOL_CALL_ID,
+                "type": "function",
+                "function": {"name": name, "arguments": ""},
+            }],
+        }),
+        None,
+    );
+    body.push_str(&stub_chunk(
+        json!({
+            "tool_calls": [{
+                "index": 0,
+                "function": {"arguments": arguments},
+            }],
+        }),
+        None,
+    ));
+    body.push_str(&stub_chunk(json!({}), Some("tool_calls")));
+    body.push_str(&stub_usage());
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+/// 最终回复：文本增量 + 结束 + usage + `[DONE]`。
+fn text_sse(text: &str) -> String {
+    let mut body = stub_chunk(json!({"role": "assistant", "content": text}), None);
+    body.push_str(&stub_chunk(json!({}), Some("stop")));
+    body.push_str(&stub_usage());
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+fn read_http_request_body(stream: &mut std::net::TcpStream) -> Option<String> {
+    use std::io::Read;
+
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+        if buffer.len() > 1024 * 1024 {
+            return None;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]);
+    let content_length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buffer.len() < header_end + content_length {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let end = (header_end + content_length).min(buffer.len());
+    Some(String::from_utf8_lossy(&buffer[header_end..end]).into_owned())
+}
+
+struct OpenAiStub {
+    base_url: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OpenAiStub {
+    /// 按顺序为每次 Chat Completions 请求返回一个完整 SSE 响应，并记录请求 JSON。
+    fn spawn(responses: Vec<String>) -> Self {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind OpenAI stub");
+        listener
+            .set_nonblocking(true)
+            .expect("stub listener must be nonblocking");
+        let addr = listener.local_addr().expect("stub listener address");
+        let requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_requests = Arc::clone(&requests);
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            let mut responses = responses.into_iter();
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        let Some(body) = read_http_request_body(&mut stream) else {
+                            continue;
+                        };
+                        let request: Value = match serde_json::from_str(&body) {
+                            Ok(request) => request,
+                            Err(error) => panic!("stub request must be JSON: {error}: {body}"),
+                        };
+                        thread_requests
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(request);
+                        let Some(response) = responses.next() else {
+                            break;
+                        };
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
+                            response.len()
+                        );
+                        if stream.write_all(reply.as_bytes()).is_err() || stream.flush().is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            base_url: format!("http://{addr}/v1"),
+            requests,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl Drop for OpenAiStub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn agent_for_stub(stub: &OpenAiStub) -> AgentMode {
+    let env: HashMap<&str, String> = HashMap::from([
+        ("CHIRON_OPENAI_API_KEY", STUB_API_KEY.to_owned()),
+        ("CHIRON_OPENAI_MODEL", STUB_MODEL.to_owned()),
+        ("CHIRON_OPENAI_BASE_URL", stub.base_url.clone()),
+    ]);
+    let agent = agent_mode_from_lookup(|key| env.get(key).cloned());
+    assert!(
+        agent.is_enabled(),
+        "stub env must enable the agent: {}",
+        agent.disabled_reason().unwrap_or_default()
+    );
+    agent
+}
+
+/// 引导本地 owner、创建会话并追加一条 user 消息，返回 `(token, session_id)`。
+async fn authenticated_session(
+    client: &reqwest::Client,
+    base: &str,
+    title: &str,
+    prompt: &str,
+) -> (String, String) {
+    let token = bootstrap_token(client, base).await;
+    let created = client
+        .post(format!("{base}/v1/sessions"))
+        .bearer_auth(&token)
+        .json(&json!({"title": title}))
+        .send()
+        .await
+        .expect("create session request");
+    assert_eq!(created.status(), 201);
+    let created = read_json(created).await;
+    let session_id = created["data"]["id"]
+        .as_str()
+        .expect("session id string")
+        .to_owned();
+    let message = client
+        .post(format!("{base}/v1/sessions/{session_id}/messages"))
+        .bearer_auth(&token)
+        .json(&json!({"content": prompt}))
+        .send()
+        .await
+        .expect("create message request");
+    assert_eq!(message.status(), 201);
+    (token, session_id)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -391,6 +639,304 @@ async fn enabled_agent_is_injected_and_provider_failure_is_a_failed_turn_not_503
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_workspace_tools_run_tool_call_approval_write_and_final_reply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace_dir = dir.path().join("explicit-workspace");
+    std::fs::create_dir(&workspace_dir).expect("create explicit workspace");
+    let stub = OpenAiStub::spawn(vec![
+        tool_call_sse(
+            "write_file",
+            r#"{"path":"notes/from-cli.txt","content":"written by cli workspace tool"}"#,
+        ),
+        text_sse("CLI workspace tool finished."),
+    ]);
+    let mut options = server_options(&dir, agent_for_stub(&stub));
+    options.workspace = Some(workspace_dir.clone());
+
+    let gateway = bind(&options)
+        .await
+        .expect("bind gateway with workspace tools");
+    let canonical_workspace =
+        std::fs::canonicalize(&workspace_dir).expect("canonicalize explicit workspace");
+    assert_eq!(gateway.workspace_dir(), Some(canonical_workspace.as_path()));
+    assert!(
+        gateway.workspace_tools_enabled(),
+        "workspace tools must be injected when the agent is enabled"
+    );
+    let server = start(gateway).await;
+    let base = format!("http://{}", server.addr);
+    let client = http_client();
+    let (token, session_id) = authenticated_session(
+        &client,
+        &base,
+        "cli workspace tool turn",
+        "write a note into the workspace",
+    )
+    .await;
+
+    // 回合在审批前保持阻塞；后台等待响应，随后反复尝试审批路由直到票据就绪。
+    let turn_client = client.clone();
+    let turn_base = base.clone();
+    let turn_token = token.clone();
+    let turn_session = session_id.clone();
+    let turn_task = tokio::spawn(async move {
+        let response = turn_client
+            .post(format!("{turn_base}/v1/sessions/{turn_session}/turns"))
+            .bearer_auth(&turn_token)
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("turn request");
+        let status = response.status();
+        (status, read_json(response).await)
+    });
+
+    let approval_url = format!("{base}/v1/sessions/{session_id}/approvals/{STUB_TOOL_CALL_ID}");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut approved = false;
+    while tokio::time::Instant::now() < deadline {
+        let response = client
+            .post(&approval_url)
+            .bearer_auth(&token)
+            .json(&json!({"decision": "approve", "reason": "cli workspace e2e"}))
+            .send()
+            .await
+            .expect("approval request");
+        if response.status() == 200 {
+            let body = read_json(response).await;
+            assert_eq!(body, json!({"success": true, "data": {"accepted": true}}));
+            approved = true;
+            break;
+        }
+        assert_eq!(
+            response.status(),
+            404,
+            "an approval may only be missing until the turn asks for it"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        approved,
+        "the write_file approval ticket never became pending"
+    );
+
+    let (status, body) = tokio::time::timeout(WAIT, turn_task)
+        .await
+        .expect("turn must finish after approval")
+        .expect("turn task must not panic");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["success"], json!(true), "{body}");
+    let data = &body["data"];
+    assert_eq!(data["status"], json!("completed"), "{body}");
+    let messages = data["messages"].as_array().expect("turn messages");
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("\"path\":\"notes/from-cli.txt\""))
+        }),
+        "the approved write_file result must be returned to the model: {body}"
+    );
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "assistant" && message["content"] == "CLI workspace tool finished."
+        }),
+        "the final assistant reply must be persisted and returned: {body}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace_dir.join("notes/from-cli.txt"))
+            .expect("approved write_file must create the file inside the workspace"),
+        "written by cli workspace tool"
+    );
+
+    let requests = stub.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "a tool call turn must make exactly two upstream model requests"
+    );
+    for request in &requests {
+        let tools = request["tools"]
+            .as_array()
+            .expect("the CLI must send the engine workspace tool definitions");
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["list_files", "read_file", "write_file"]);
+        assert!(
+            !request.to_string().contains(STUB_API_KEY),
+            "the API key must not be serialized into the provider request body"
+        );
+    }
+    assert_eq!(
+        requests[0]["messages"],
+        json!([{"role": "user", "content": "write a note into the workspace"}])
+    );
+    let second_messages = requests[1]["messages"]
+        .as_array()
+        .expect("second request messages");
+    assert!(
+        second_messages.iter().any(|message| {
+            message["role"] == "assistant"
+                && message["content"] == ""
+                && message["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty())
+        }),
+        "second request must replay the assistant tool call: {}",
+        requests[1]
+    );
+    assert!(
+        second_messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("\"path\":\"notes/from-cli.txt\""))
+        }),
+        "second request must carry the executed tool result: {}",
+        requests[1]
+    );
+
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enabled_agent_without_workspace_has_no_tools_and_creates_no_default_workspace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stub = OpenAiStub::spawn(vec![text_sse("plain CLI reply")]);
+    let options = server_options(&dir, agent_for_stub(&stub));
+
+    let gateway = bind(&options)
+        .await
+        .expect("bind gateway without workspace");
+    assert!(gateway.agent_enabled(), "the provider is enabled");
+    assert!(
+        !gateway.workspace_tools_enabled(),
+        "without --workspace the agent must have no workspace tools"
+    );
+    assert_eq!(gateway.workspace_dir(), None);
+    let server = start(gateway).await;
+    let base = format!("http://{}", server.addr);
+    let client = http_client();
+    let (token, session_id) =
+        authenticated_session(&client, &base, "cli text only turn", "hello without tools").await;
+
+    let response = client
+        .post(format!("{base}/v1/sessions/{session_id}/turns"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("turn request");
+    assert_eq!(response.status(), 200);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["status"], json!("completed"), "{body}");
+    let messages = body["data"]["messages"].as_array().expect("turn messages");
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "assistant" && message["content"] == "plain CLI reply"
+        }),
+        "{body}"
+    );
+    assert!(
+        !options.data_dir.join("workspace").exists(),
+        "the CLI must not silently use the desktop default workspace"
+    );
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].get("tools").is_none(),
+        "without --workspace the provider request must not carry tools: {}",
+        requests[0]
+    );
+
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_is_validated_and_canonicalized_without_injecting_tools_when_agent_is_disabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace_dir = dir.path().join("explicit-workspace");
+    std::fs::create_dir(&workspace_dir).expect("create explicit workspace");
+    let mut options = server_options(&dir, disabled_agent());
+    options.workspace = Some(workspace_dir.clone());
+
+    let gateway = bind(&options)
+        .await
+        .expect("a valid workspace is accepted even when the agent is disabled");
+    let canonical_workspace =
+        std::fs::canonicalize(&workspace_dir).expect("canonicalize explicit workspace");
+    assert_eq!(gateway.workspace_dir(), Some(canonical_workspace.as_path()));
+    assert!(!gateway.agent_enabled());
+    assert!(
+        !gateway.workspace_tools_enabled(),
+        "no tools may be injected without an enabled agent"
+    );
+}
+
+#[tokio::test]
+async fn bind_rejects_invalid_workspace_before_binding_or_creating_the_data_dir() {
+    let parent = tempfile::tempdir().expect("tempdir");
+    let file = parent.path().join("workspace-file");
+    std::fs::write(&file, b"not a workspace").expect("write blocking file");
+    let root = std::env::temp_dir()
+        .ancestors()
+        .last()
+        .expect("temp dir has a filesystem root")
+        .to_path_buf();
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy loopback port");
+    let bind_addr: SocketAddr = format!("127.0.0.1:{}", occupied.local_addr().unwrap().port())
+        .parse()
+        .expect("loopback bind address");
+
+    let cases = [
+        (
+            parent.path().join("missing"),
+            "workspace directory does not exist",
+        ),
+        (file, "not a directory"),
+        (root, "filesystem root"),
+    ];
+    for (index, (workspace, needle)) in cases.into_iter().enumerate() {
+        let data_dir = parent.path().join(format!("never-created-{index}"));
+        let options = ServerOptions {
+            data_dir: data_dir.clone(),
+            workspace: Some(workspace.clone()),
+            web_dir: None,
+            bind: bind_addr,
+            allow_non_loopback: false,
+            agent: disabled_agent(),
+        };
+        let error = bind(&options)
+            .await
+            .err()
+            .expect("an invalid workspace must be refused");
+        assert!(
+            matches!(error, CliError::Usage(_)),
+            "{workspace:?}: {error:?}"
+        );
+        assert_eq!(error.exit_code(), 2, "{workspace:?}");
+        let message = error.to_string();
+        assert!(message.contains("--workspace"), "{message}");
+        assert!(message.contains(needle), "{message}");
+        assert!(
+            !message.contains("failed to bind"),
+            "workspace validation must happen before binding: {message}"
+        );
+        assert!(
+            !message.contains(&workspace.to_string_lossy().into_owned()),
+            "workspace errors must not echo the absolute path: {message}"
+        );
+        assert!(
+            !data_dir.exists(),
+            "an invalid workspace must not create the data directory or database"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_signal_stops_the_server_and_closes_the_listener() {
     let dir = tempfile::tempdir().expect("tempdir");
     let gateway = bind(&server_options(&dir, disabled_agent()))
@@ -433,6 +979,7 @@ async fn bind_rejects_non_loopback_before_touching_the_filesystem() {
     let data_dir = dir.path().join("never-created");
     let options = ServerOptions {
         data_dir: data_dir.clone(),
+        workspace: None,
         web_dir: None,
         bind: "0.0.0.0:0".parse().expect("valid non-loopback address"),
         allow_non_loopback: false,
@@ -558,6 +1105,7 @@ async fn bind_rejects_invalid_web_dir_before_creating_the_data_dir() {
         let data_dir = parent.path().join(format!("never-created-{position}"));
         let options = ServerOptions {
             data_dir: data_dir.clone(),
+            workspace: None,
             web_dir: Some(web_dir.clone()),
             bind: "127.0.0.1:0".parse().expect("loopback address"),
             allow_non_loopback: false,

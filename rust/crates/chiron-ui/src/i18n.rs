@@ -281,6 +281,12 @@ pub enum Msg {
     ChatStopNoActiveTurn,
     /// 对话：停止回合失败——登录失效。
     ChatStopUnauthenticated,
+    /// 对话：最近一次回合的 token 用量标签。
+    ChatUsage,
+    /// 对话：用量中的输入 token 标签。
+    ChatUsageInput,
+    /// 对话：用量中的输出 token 标签。
+    ChatUsageOutput,
     /// 首页：最近会话分组。
     HomeRecentSessions,
 }
@@ -390,6 +396,9 @@ impl Msg {
         Self::ChatStopFailed,
         Self::ChatStopNoActiveTurn,
         Self::ChatStopUnauthenticated,
+        Self::ChatUsage,
+        Self::ChatUsageInput,
+        Self::ChatUsageOutput,
         Self::HomeRecentSessions,
     ];
 
@@ -498,6 +507,9 @@ impl Msg {
             Self::ChatStopFailed => "chat.stop_failed",
             Self::ChatStopNoActiveTurn => "chat.stop_no_active_turn",
             Self::ChatStopUnauthenticated => "chat.stop_unauthenticated",
+            Self::ChatUsage => "chat.usage",
+            Self::ChatUsageInput => "chat.usage_input",
+            Self::ChatUsageOutput => "chat.usage_output",
             Self::HomeRecentSessions => "home.recent_sessions",
         }
     }
@@ -624,6 +636,9 @@ const TABLE_ZH: Table = &[
         "chat.stop_unauthenticated",
         "登录已失效，请重新登录后再停止",
     ),
+    ("chat.usage", "Token 用量"),
+    ("chat.usage_input", "输入"),
+    ("chat.usage_output", "输出"),
     ("home.recent_sessions", "最近会话"),
 ];
 
@@ -760,6 +775,9 @@ const TABLE_EN: Table = &[
         "chat.stop_unauthenticated",
         "Your session expired; sign in again to stop",
     ),
+    ("chat.usage", "Token usage"),
+    ("chat.usage_input", "Input"),
+    ("chat.usage_output", "Output"),
     ("home.recent_sessions", "Recent conversations"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
@@ -888,6 +906,9 @@ const TABLE_AR: Table = &[
         "chat.stop_unauthenticated",
         "انتهت الجلسة؛ سجّل الدخول مجددًا للإيقاف",
     ),
+    ("chat.usage", "استخدام الرموز"),
+    ("chat.usage_input", "الإدخال"),
+    ("chat.usage_output", "الإخراج"),
     ("home.recent_sessions", "أحدث المحادثات"),
 ];
 
@@ -978,7 +999,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 103, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 106, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

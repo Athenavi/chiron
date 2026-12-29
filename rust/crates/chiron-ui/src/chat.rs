@@ -20,7 +20,8 @@
 //! 草稿（含思考草稿）、临时工具卡只在生成期间可见：`run_turn` 的最终响应落地时一律清空；
 //! 成功用持久化消息按 id 去重、按 `seq` 排序替换草稿（持久化的 tool 消息不会与临时卡片重复，
 //! 思考草稿不写入持久化转录）；失败、取消或客户端错误（含 503）会丢弃半截草稿并保留现有
-//! “重试回复”路径。审批通过
+//! “重试回复”路径。最终 `TurnResult` 的 token 用量单独保存在 [`ChatState::usage`]，流式
+//! `usage` 事件不参与统计，开始新回合或切换/新建/重新加载会话时清空。审批通过
 //! [`ChatState::begin_approval`] / [`ChatState::apply_approval`] 提交并只推进审批交互状态；
 //! 编辑审批参数通过 [`ChatState::begin_edit`] 带入原参数、[`ChatState::begin_edit_approval`]
 //! 在本地校验 JSON object 后提交 `edit` 决定，失败保留草稿可重试。
@@ -37,7 +38,7 @@ use chiron_client::{
 use futures_util::StreamExt;
 use futures_util::future::{self, Either};
 
-use crate::i18n::Msg;
+use crate::i18n::{Lang, Msg, tr};
 
 /// 网关 `GET /v1/sessions` 允许的最大单页条数（1..=100）。
 const SESSION_PAGE_LIMIT: u32 = 100;
@@ -519,6 +520,29 @@ impl TurnRequest {
     }
 }
 
+/// 一次最终 `run_turn` 响应报告的 token 用量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenUsage {
+    /// 本轮消耗的提示（输入）token 数。
+    pub input_tokens: u64,
+    /// 本轮生成的补全（输出）token 数。
+    pub output_tokens: u64,
+}
+
+impl TokenUsage {
+    /// 当前语言下的展示文本，包含输入/输出标签与实际数字。
+    pub fn label(&self, lang: Lang) -> String {
+        format!(
+            "{}: {} {} / {} {}",
+            tr(lang, Msg::ChatUsage),
+            self.input_tokens,
+            tr(lang, Msg::ChatUsageInput),
+            self.output_tokens,
+            tr(lang, Msg::ChatUsageOutput),
+        )
+    }
+}
+
 /// 单个流式通道（assistant `text` 或 `thinking`）的乱序归约缓冲。
 ///
 /// 带 `seq` 的增量按序号排序并忽略重复 `seq`；非空事件 `id` 在本通道内去重；缺少 `seq`
@@ -839,6 +863,7 @@ pub struct ChatState {
     sending: bool,
     reply_error: Option<ReplyFailure>,
     generating: bool,
+    usage: Option<TokenUsage>,
     draft: String,
     streaming: StreamingDraft,
     tools: StreamingTools,
@@ -941,6 +966,15 @@ impl ChatState {
         self.generating
     }
 
+    /// 最近一次最终 `run_turn` 响应报告的 token 用量。
+    ///
+    /// 终态 `TurnResult`（`completed` / `failed` / `cancelled`，包括零用量）落地时保存；
+    /// 客户端错误、开始新回合/重试、切换/新建/重新加载会话与 hydration 后为 `None`。
+    /// 生成期间不读取 SSE `usage` 事件，避免把半截或重复的流式统计当作最终用量。
+    pub fn usage(&self) -> Option<&TokenUsage> {
+        self.usage.as_ref()
+    }
+
     /// 当前生成回合的流式 assistant 草稿文本。
     ///
     /// 生成期间即使首个 token 尚未到达也返回 `Some("")`，用于渲染带“正在生成”状态的草稿
@@ -1017,6 +1051,7 @@ impl ChatState {
     fn invalidate_messages(&mut self, phase: MessagePhase) {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
+        self.usage = None;
         self.clear_turn_transients();
         self.message_phase = phase;
         self.sending = false;
@@ -1164,6 +1199,7 @@ impl ChatState {
     pub fn begin_message_load(&mut self) -> Option<MessageLoadRequest> {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
+        self.usage = None;
         self.clear_turn_transients();
         self.sending = false;
         self.generating = false;
@@ -1279,6 +1315,7 @@ impl ChatState {
         }
         let session_id = self.selected.clone()?;
         self.reply_error = None;
+        self.usage = None;
         self.turn_serial = self.turn_serial.wrapping_add(1);
         self.clear_turn_transients();
         self.generating = true;
@@ -1654,6 +1691,10 @@ impl ChatState {
     /// assistant/tool 消息并清除回复错误与流式草稿；失败、取消或客户端错误时保留已有
     /// 转录并设置本地化错误，同时丢弃半截流式草稿（不把未持久化的内容伪装成消息），保留
     /// “重试回复”入口。这里不会再次发送用户消息，也不会改动输入草稿。
+    ///
+    /// 任何带 `TurnResult` 的终态（`completed` / `failed` / `cancelled`，包括带 `error` 的
+    /// `completed` 或零用量）都保存响应中的 `input_tokens` / `output_tokens`，且不写入消息
+    /// 内容；`Err` 没有权威的最终响应，用量保持为空。
     pub fn apply_turn(
         &mut self,
         request: &TurnRequest,
@@ -1667,10 +1708,15 @@ impl ChatState {
         match outcome {
             Ok(result) => {
                 self.reply_error = ReplyFailure::from_turn(&result);
+                self.usage = Some(TokenUsage {
+                    input_tokens: result.input_tokens,
+                    output_tokens: result.output_tokens,
+                });
                 self.merge_turn_messages(&request.session_id, result.messages);
             }
             Err(failure) => {
                 self.reply_error = Some(failure);
+                self.usage = None;
             }
         }
         true
@@ -1958,6 +2004,22 @@ mod tests {
             messages,
             input_tokens: 12,
             output_tokens: 34,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn usage_turn_result(
+        status: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        error: Option<&str>,
+    ) -> TurnResult {
+        TurnResult {
+            turn_id: "turn_usage".to_owned(),
+            status: status.to_owned(),
+            messages: Vec::new(),
+            input_tokens,
+            output_tokens,
             error: error.map(str::to_owned),
         }
     }
@@ -2264,6 +2326,7 @@ mod tests {
         assert!(state.user().is_none());
         assert!(state.sessions().is_empty());
         assert_eq!(state.selected_id(), None);
+        assert_eq!(state.usage(), None);
         assert!(!state.is_creating());
         assert_eq!(state.action_error(), None);
         assert!(!state.begin_create());
@@ -2772,6 +2835,7 @@ mod tests {
         assert_eq!(static_shell.chat_state().phase(), &ChatPhase::Static);
         assert!(static_shell.chat_state().sessions().is_empty());
         assert!(static_shell.chat_state().user().is_none());
+        assert_eq!(static_shell.chat_state().usage(), None);
 
         let shell = AppShell::with_client(
             ThemeName::ChironDark,
@@ -2784,6 +2848,7 @@ mod tests {
         assert_eq!(shell.chat_state().message_phase(), &MessagePhase::Idle);
         assert!(shell.chat_state().messages().is_empty());
         assert!(!shell.chat_state().is_sending());
+        assert_eq!(shell.chat_state().usage(), None);
     }
 
     fn loaded_state() -> ChatState {
@@ -5894,5 +5959,282 @@ mod tests {
         assert!(!state.apply_cancel(&cancel, Ok(())));
         assert!(state.apply_message_load(&reload, Ok(Vec::new())));
         assert!(state.tool_cards().is_empty());
+    }
+
+    fn state_with_usage(input_tokens: u64, output_tokens: u64) -> ChatState {
+        let mut state = loaded_state();
+        let turn = state.begin_turn().expect("开始回合");
+        assert!(state.apply_turn(
+            &turn,
+            Ok(usage_turn_result(
+                "completed",
+                input_tokens,
+                output_tokens,
+                None
+            )),
+        ));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens,
+                output_tokens
+            })
+        );
+        state
+    }
+
+    #[test]
+    fn completed_turn_saves_final_usage_without_touching_messages() {
+        let fake = FakeClient::new(|state| {
+            state.turn_result = Ok(TurnResult {
+                turn_id: "turn_usage".to_owned(),
+                status: "completed".to_owned(),
+                messages: vec![message(
+                    "msg_reply",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "Auto reply",
+                    1_700_000_200_000,
+                )],
+                input_tokens: 137,
+                output_tokens: 421,
+                error: None,
+            });
+        });
+        let (mut state, turn) = generating_state();
+        assert_eq!(state.usage(), None, "生成期间不显示上一回合或半截用量");
+        let before = state.messages().to_vec();
+
+        let outcome = block_on(run_turn(&fake, "sess_1"));
+        assert!(state.apply_turn(&turn, outcome));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 137,
+                output_tokens: 421
+            })
+        );
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(&state.messages()[..before.len()], &before[..]);
+        let reply = state.messages().last().expect("最终回复");
+        assert_eq!(reply.id, "msg_reply");
+        assert_eq!(reply.content, "Auto reply");
+        assert!(
+            state.messages().iter().all(|message| {
+                !message.content.contains("137")
+                    && !message.content.contains("421")
+                    && !message.content.contains("Token")
+            }),
+            "用量只保存在独立状态，不追加到消息内容"
+        );
+    }
+
+    #[test]
+    fn completed_turn_with_zero_usage_is_still_saved() {
+        let mut state = loaded_state();
+        let turn = state.begin_turn().expect("开始回合");
+        assert!(state.apply_turn(&turn, Ok(usage_turn_result("completed", 0, 0, None)),));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 0,
+                output_tokens: 0
+            })
+        );
+        assert_eq!(
+            state.usage().expect("零用量仍应存在").label(Lang::EnUs),
+            "Token usage: 0 Input / 0 Output"
+        );
+    }
+
+    #[test]
+    fn terminal_turn_results_keep_reported_usage_and_client_errors_leave_none() {
+        for (status, error, expected_reply, input_tokens, output_tokens) in [
+            (
+                "failed",
+                Some("provider down"),
+                Some(ReplyFailure::Failed),
+                7,
+                8,
+            ),
+            ("failed", None, Some(ReplyFailure::Failed), 9, 10),
+            ("cancelled", None, Some(ReplyFailure::Cancelled), 11, 12),
+            (
+                "completed",
+                Some("error after partial output"),
+                Some(ReplyFailure::Failed),
+                13,
+                14,
+            ),
+        ] {
+            let mut state = loaded_state();
+            let turn = state.begin_turn().expect("开始回合");
+            assert!(state.apply_turn(
+                &turn,
+                Ok(usage_turn_result(
+                    status,
+                    input_tokens,
+                    output_tokens,
+                    error
+                )),
+            ));
+            assert_eq!(state.reply_error(), expected_reply, "{status}/{error:?}");
+            assert_eq!(
+                state.usage(),
+                Some(&TokenUsage {
+                    input_tokens,
+                    output_tokens
+                }),
+                "{status}/{error:?} 的最终响应用量应保留"
+            );
+        }
+
+        let mut state = state_with_usage(137, 421);
+        let turn = state.begin_turn().expect("新回合");
+        assert_eq!(state.usage(), None);
+        assert!(state.apply_turn(&turn, Err(ReplyFailure::Failed)));
+        assert_eq!(state.usage(), None, "客户端错误没有权威用量");
+        assert_eq!(state.reply_error(), Some(ReplyFailure::Failed));
+    }
+
+    #[test]
+    fn sse_usage_events_are_ignored_until_the_final_turn_response() {
+        let (mut state, turn) = generating_state();
+        assert!(!state.apply_stream_event(
+            &turn,
+            &raw_event(
+                r#"{"id":"turn_1:usage","seq":1,"type":"usage","data":{"input_tokens":999,"output_tokens":888}}"#,
+            ),
+        ));
+        assert_eq!(state.usage(), None);
+        assert!(state.is_generating());
+        assert_eq!(state.reply_error(), None);
+        assert_eq!(state.messages().len(), 3);
+
+        assert!(state.apply_turn(&turn, Ok(usage_turn_result("completed", 137, 421, None)),));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 137,
+                output_tokens: 421
+            }),
+            "权威数字来自最终 TurnResult 而不是 SSE usage"
+        );
+    }
+
+    #[test]
+    fn new_turn_and_retry_clear_previous_usage_until_a_new_final_result_arrives() {
+        let mut state = state_with_usage(137, 421);
+        let turn = state.begin_turn().expect("新回合");
+        assert_eq!(state.usage(), None, "新 run_turn 开始后旧用量立即清除");
+        assert!(state.apply_turn(&turn, Ok(usage_turn_result("completed", 5, 6, None)),));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 5,
+                output_tokens: 6
+            })
+        );
+
+        let failed = state.begin_turn().expect("失败回合");
+        assert_eq!(state.usage(), None);
+        assert!(state.apply_turn(
+            &failed,
+            Ok(usage_turn_result("failed", 9, 10, Some("provider down"))),
+        ));
+        assert_eq!(state.reply_error(), Some(ReplyFailure::Failed));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 9,
+                output_tokens: 10
+            })
+        );
+
+        let retry = state.begin_reply_retry().expect("重试回复");
+        assert_eq!(state.usage(), None, "重试开始后失败回合的已保存用量清除");
+        assert!(state.apply_turn(&retry, Ok(usage_turn_result("completed", 7, 8, None)),));
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 7,
+                output_tokens: 8
+            })
+        );
+
+        assert!(
+            !state.apply_turn(&turn, Ok(usage_turn_result("completed", 137, 421, None)),),
+            "旧回合的迟到结果不得覆盖新回合用量"
+        );
+        assert_eq!(
+            state.usage(),
+            Some(&TokenUsage {
+                input_tokens: 7,
+                output_tokens: 8
+            })
+        );
+    }
+
+    #[test]
+    fn usage_clears_on_session_switch_create_hydration_and_reload() {
+        let mut state = state_with_usage(137, 421);
+        assert!(state.select("sess_2"));
+        assert_eq!(state.usage(), None, "切换会话清除用量");
+
+        let mut state = state_with_usage(137, 421);
+        assert!(state.begin_create());
+        state.apply_create(CreateOutcome::Created {
+            summary: session("sess_new", "New chat", 1_700_000_600_000),
+            refreshed: Ok(vec![session("sess_new", "New chat", 1_700_000_600_000)]),
+        });
+        assert_eq!(state.selected_id(), Some("sess_new"));
+        assert_eq!(state.usage(), None, "新建会话成功并切换后清除用量");
+
+        let mut state = state_with_usage(137, 421);
+        state.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: vec![session("sess_1", "First chat", 1_700_000_000_000)],
+        });
+        assert_eq!(state.usage(), None, "hydration 成功清除用量");
+
+        let mut state = state_with_usage(137, 421);
+        state.apply_hydration(HydrationOutcome::Failed {
+            user: Some(owner()),
+            failure: ChatFailure::Other,
+        });
+        assert_eq!(state.usage(), None, "hydration 失败清除用量");
+
+        let mut state = state_with_usage(137, 421);
+        state.begin_hydration();
+        assert_eq!(state.usage(), None, "重新 hydration 开始时清除用量");
+
+        let mut state = state_with_usage(137, 421);
+        let reload = state.begin_message_load().expect("重新加载");
+        assert_eq!(state.usage(), None, "重新加载消息开始时清除用量");
+        assert!(state.apply_message_load(&reload, Ok(Vec::new())));
+        assert_eq!(state.usage(), None);
+    }
+
+    #[test]
+    fn usage_label_is_localized_and_contains_actual_input_and_output_numbers() {
+        let usage = TokenUsage {
+            input_tokens: 137,
+            output_tokens: 421,
+        };
+        assert_eq!(usage.label(Lang::ZhCn), "Token 用量: 137 输入 / 421 输出");
+        assert_eq!(
+            usage.label(Lang::EnUs),
+            "Token usage: 137 Input / 421 Output"
+        );
+        assert_eq!(
+            usage.label(Lang::Ar),
+            "استخدام الرموز: 137 الإدخال / 421 الإخراج"
+        );
+        for lang in Lang::ALL {
+            let label = usage.label(*lang);
+            assert!(label.contains(&usage.input_tokens.to_string()));
+            assert!(label.contains(&usage.output_tokens.to_string()));
+        }
     }
 }

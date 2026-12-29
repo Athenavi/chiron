@@ -7,13 +7,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chiron_engine::ProviderError;
+use chiron_engine::{ProviderError, workspace};
 use chiron_store::SqliteStore;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::agent::{AgentMode, OpenAiEnvConfig};
-use crate::tools;
 
 /// 本地 SQLite 数据库文件名。
 pub const STORE_FILE_NAME: &str = "chiron.db";
@@ -319,12 +318,12 @@ fn run_service(
 fn prepare_agent_workspace(
     data_dir: &Path,
     workspace_override: Option<&Path>,
-) -> Option<Arc<tools::Workspace>> {
+) -> Option<Arc<workspace::Workspace>> {
     let env_override = match workspace_override {
         Some(path) => Some(path.as_os_str().to_os_string()),
-        None => tools::workspace_root_override_from_env(),
+        None => workspace::workspace_root_override_from_env(),
     };
-    match tools::prepare_workspace(data_dir, env_override.as_deref()) {
+    match workspace::prepare_workspace(data_dir, env_override.as_deref()) {
         Ok(workspace) => {
             info!(
                 workspace = %workspace.root().display(),
@@ -350,7 +349,7 @@ fn prepare_agent_workspace(
 fn apply_agent_mode(
     state: chiron_gateway::AppState,
     agent_mode: AgentMode,
-    agent_workspace: Option<Arc<tools::Workspace>>,
+    agent_workspace: Option<Arc<workspace::Workspace>>,
 ) -> chiron_gateway::AppState {
     match agent_mode {
         AgentMode::Disabled(reason) => {
@@ -385,7 +384,7 @@ fn apply_agent_mode(
 /// `AgentService::with_tools` 注入，否则保持空表。
 fn build_agent_service(
     config: &OpenAiEnvConfig,
-    agent_workspace: Option<Arc<tools::Workspace>>,
+    agent_workspace: Option<Arc<workspace::Workspace>>,
 ) -> Result<chiron_gateway::AgentService, ProviderError> {
     let provider = config.build_provider()?;
     let mut service = chiron_gateway::AgentService::new(Arc::new(provider))
@@ -393,7 +392,7 @@ fn build_agent_service(
         // 让网关在错误文案/事件中精确替换该密钥（engine 自身也会脱敏）。
         .with_redacted_secret(config.api_key_for_redaction());
     if let Some(workspace) = agent_workspace {
-        service = service.with_tools(tools::tool_registry(workspace));
+        service = service.with_tools(workspace::tool_registry(workspace));
     }
     Ok(service)
 }
@@ -1066,7 +1065,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
         let workspace =
-            Arc::new(crate::tools::prepare_workspace(&data_dir, None).expect("prepare workspace"));
+            Arc::new(workspace::prepare_workspace(&data_dir, None).expect("prepare workspace"));
         let store = Arc::new(
             SqliteStore::open(data_dir.join(STORE_FILE_NAME)).expect("open temporary store"),
         );
@@ -1096,9 +1095,9 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                crate::tools::LIST_FILES_TOOL,
-                crate::tools::READ_FILE_TOOL,
-                crate::tools::WRITE_FILE_TOOL,
+                workspace::LIST_FILES_TOOL,
+                workspace::READ_FILE_TOOL,
+                workspace::WRITE_FILE_TOOL,
             ],
             "enabled agent must hold exactly the workspace tools"
         );

@@ -41,6 +41,11 @@ impl ProviderSettings {
         &self.model
     }
 
+    /// 交给网关做错误文案精确脱敏的密钥；调用方不得记录或回显。
+    pub(crate) fn api_key_for_redaction(&self) -> &str {
+        &self.api_key
+    }
+
     /// 生成 `chiron-engine` 的 Provider 配置（不发起网络请求）。
     pub fn engine_config(&self) -> OpenAiCompatibleConfig {
         OpenAiCompatibleConfig::new(
@@ -200,6 +205,7 @@ mod tests {
         };
         assert_eq!(settings.base_url(), DEFAULT_BASE_URL);
         assert_eq!(settings.model(), "gpt-test");
+        assert_eq!(settings.api_key_for_redaction(), SECRET);
         let engine_config = settings.engine_config();
         assert_eq!(
             engine_config.endpoint(),

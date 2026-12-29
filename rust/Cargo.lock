@@ -1070,6 +1070,7 @@ dependencies = [
 name = "chiron-engine"
 version = "0.1.0"
 dependencies = [
+ "chiron-platform",
  "futures-util",
  "reqwest",
  "serde",

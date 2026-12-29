@@ -1,7 +1,9 @@
-//! 桌面 Agent 的本地工作区工具：`list_files`、`read_file` 与 `write_file`。
+//! 引擎内置的受限工作区工具：`list_files`、`read_file` 与 `write_file`。
 //!
-//! 工作区根由 [`prepare_workspace`] 解析并创建：`CHIRON_WORKSPACE_ROOT` 优先，否则为
-//! `<data_dir>/workspace`。所有路径参数都必须是相对路径，先由 `chiron-platform` 的
+//! 桌面与 CLI 共用这一套实现，不复制工具代码。桌面工作区根由 [`prepare_workspace`]
+//! 解析并创建：`CHIRON_WORKSPACE_ROOT` 优先，否则为 `<data_dir>/workspace`；CLI 用
+//! [`Workspace::open_existing`] 校验用户显式提供的现有目录，不创建默认目录。
+//! 所有路径参数都必须是相对路径，先由 `chiron-platform` 的
 //! `safe_join` 做词法守卫（拒绝绝对路径、`..`、NUL、Windows 保留名等），再 canonicalize
 //! 实际落点并确认仍在已规范化的工作区根内，因此符号链接/目录联接无法把访问带出根目录。
 //! 工具输出与错误只包含工作区相对路径，不包含宿主机绝对路径。
@@ -16,27 +18,28 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use chiron_engine::{Tool, ToolDefinition, ToolError, ToolFuture, ToolRegistry};
 use chiron_platform::PlatformError;
 use chiron_platform::paths::{atomic_write, is_within, safe_join};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::{Tool, ToolDefinition, ToolError, ToolFuture, ToolRegistry};
+
 /// 覆盖工作区根目录的环境变量名。
-pub(crate) const WORKSPACE_ROOT_ENV: &str = "CHIRON_WORKSPACE_ROOT";
+pub const WORKSPACE_ROOT_ENV: &str = "CHIRON_WORKSPACE_ROOT";
 /// 未设置覆盖时，数据目录下的工作区目录名。
-pub(crate) const WORKSPACE_DIR_NAME: &str = "workspace";
+pub const WORKSPACE_DIR_NAME: &str = "workspace";
 /// 只读目录列举工具名。
-pub(crate) const LIST_FILES_TOOL: &str = "list_files";
+pub const LIST_FILES_TOOL: &str = "list_files";
 /// 只读文本读取工具名。
-pub(crate) const READ_FILE_TOOL: &str = "read_file";
+pub const READ_FILE_TOOL: &str = "read_file";
 /// 需要审批的文本写入工具名。
-pub(crate) const WRITE_FILE_TOOL: &str = "write_file";
+pub const WRITE_FILE_TOOL: &str = "write_file";
 
 /// `read_file` 允许的最大文件字节数（512 KiB）。
-pub(crate) const READ_FILE_MAX_BYTES: usize = 512 * 1024;
+pub const READ_FILE_MAX_BYTES: usize = 512 * 1024;
 /// `write_file` 允许的最大内容字节数（256 KiB）。
-pub(crate) const WRITE_FILE_MAX_BYTES: usize = 256 * 1024;
+pub const WRITE_FILE_MAX_BYTES: usize = 256 * 1024;
 
 const LIST_DEFAULT_DEPTH: u64 = 1;
 const LIST_MAX_DEPTH: u64 = 3;
@@ -46,10 +49,13 @@ const LIST_MAX_RESULT_BYTES: usize = 32 * 1024;
 
 /// 工作区初始化失败原因；不包含工作区路径或文件内容。
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum WorkspaceError {
+pub enum WorkspaceError {
     /// 数据目录为空，无法派生默认工作区。
     #[error("data directory is empty")]
     EmptyDataDir,
+    /// 显式提供的工作区目录不存在。
+    #[error("workspace directory does not exist")]
+    NotFound,
     /// 显式提供的工作区根不是绝对路径。
     #[error("workspace root must be an absolute path")]
     RelativeRoot,
@@ -69,13 +75,13 @@ pub(crate) enum WorkspaceError {
 
 /// 已创建并 canonicalize 的工作区根目录。
 #[derive(Debug)]
-pub(crate) struct Workspace {
+pub struct Workspace {
     root: PathBuf,
 }
 
 impl Workspace {
     /// 创建工作区目录（若不存在）并返回以真实路径为根的 [`Workspace`]。
-    pub(crate) fn prepare(root: &Path) -> Result<Self, WorkspaceError> {
+    pub fn prepare(root: &Path) -> Result<Self, WorkspaceError> {
         if root.as_os_str().is_empty() {
             return Err(WorkspaceError::EmptyDataDir);
         }
@@ -98,8 +104,36 @@ impl Workspace {
         Ok(Self { root })
     }
 
+    /// 校验一个已存在的目录并返回以真实路径为根的 [`Workspace`]。
+    ///
+    /// 不创建任何目录或文件。目录必须存在、可 canonicalize、确实是目录，且不能是文件系统
+    /// 根目录；失败原因不含绝对路径或文件内容。CLI 的 `--workspace` 与任何需要复用现有
+    /// 目录的调用方都应使用本方法，而不是会创建缺失目录的 [`Workspace::prepare`]。
+    pub fn open_existing(root: &Path) -> Result<Self, WorkspaceError> {
+        if root.as_os_str().is_empty() {
+            return Err(WorkspaceError::EmptyDataDir);
+        }
+        match fs::metadata(root) {
+            Ok(metadata) if !metadata.is_dir() => return Err(WorkspaceError::NotADirectory),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(WorkspaceError::NotFound);
+            }
+            Err(error) => return Err(WorkspaceError::Resolve(error)),
+        }
+        let root = fs::canonicalize(root).map_err(WorkspaceError::Resolve)?;
+        let metadata = fs::metadata(&root).map_err(WorkspaceError::Resolve)?;
+        if !metadata.is_dir() {
+            return Err(WorkspaceError::NotADirectory);
+        }
+        if root.parent().is_none() || root.file_name().is_none() {
+            return Err(WorkspaceError::FilesystemRoot);
+        }
+        Ok(Self { root })
+    }
+
     /// 规范化后的工作区根目录（绝对路径）。
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 
@@ -312,7 +346,7 @@ impl Workspace {
 }
 
 /// 解析工作区候选根目录（环境值优先，其次 `<data_dir>/workspace`），不创建目录。
-pub(crate) fn resolve_workspace_path(
+pub fn resolve_workspace_path(
     data_dir: &Path,
     env_override: Option<&OsStr>,
 ) -> Result<PathBuf, WorkspaceError> {
@@ -338,7 +372,7 @@ pub(crate) fn resolve_workspace_path(
 }
 
 /// 解析并创建工作区目录；`env_override` 是已读取的环境变量值，空白值视为未设置。
-pub(crate) fn prepare_workspace(
+pub fn prepare_workspace(
     data_dir: &Path,
     env_override: Option<&OsStr>,
 ) -> Result<Workspace, WorkspaceError> {
@@ -347,12 +381,12 @@ pub(crate) fn prepare_workspace(
 }
 
 /// 进程环境中的工作区覆盖值；空/空白值视为未设置。
-pub(crate) fn workspace_root_override_from_env() -> Option<OsString> {
+pub fn workspace_root_override_from_env() -> Option<OsString> {
     env::var_os(WORKSPACE_ROOT_ENV).filter(|value| !value.to_string_lossy().trim().is_empty())
 }
 
 /// 构造只包含三个工作区工具的注册表；只有 `write_file` 需要审批。
-pub(crate) fn tool_registry(workspace: Arc<Workspace>) -> Arc<ToolRegistry> {
+pub fn tool_registry(workspace: Arc<Workspace>) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     registry
         .register(
@@ -752,16 +786,56 @@ fn escape_error(action: &str, rel: &str, subject: &str) -> ToolError {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-    use chiron_engine::{
+    use tokio::sync::mpsc;
+
+    use crate::{
         AgentRuntime, ApprovalDecision, ApprovalFuture, ApprovalGate, ApprovalRequest,
         CancelHandle, EventType, MockProvider, MockStep, ProviderEvent, ProviderMessage, RunEvent,
         ToolApproval, ToolCall, TurnOutcome, TurnRequest, TurnStatus, Usage,
     };
-    use tokio::sync::mpsc;
 
     use super::*;
+
+    /// 仅测试使用的临时目录，避免为 engine 引入新的 dev-dependency。
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn tempdir() -> io::Result<TempDir> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        for _ in 0..64 {
+            let name = format!(
+                "chiron-engine-workspace-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = base.join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(TempDir { path }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a unique test directory",
+        ))
+    }
 
     fn args(value: Value) -> Map<String, Value> {
         match value {
@@ -770,8 +844,8 @@ mod tests {
         }
     }
 
-    fn prepared_workspace() -> (tempfile::TempDir, Arc<Workspace>) {
-        let dir = tempfile::tempdir().expect("create temp dir");
+    fn prepared_workspace() -> (TempDir, Arc<Workspace>) {
+        let dir = tempdir().expect("create temp dir");
         let data_dir = dir.path().join("data");
         let workspace = prepare_workspace(&data_dir, None).expect("prepare temp workspace");
         assert!(workspace.root().is_absolute());
@@ -992,7 +1066,7 @@ mod tests {
 
     #[test]
     fn symlinks_and_junctions_cannot_escape_the_workspace() {
-        let dir = tempfile::tempdir().expect("create temp dir");
+        let dir = tempdir().expect("create temp dir");
         let data_dir = dir.path().join("data");
         let workspace =
             Arc::new(prepare_workspace(&data_dir, None).expect("prepare temp workspace"));
@@ -1540,7 +1614,7 @@ mod tests {
 
     #[test]
     fn workspace_resolution_uses_env_override_or_data_dir_default() {
-        let dir = tempfile::tempdir().expect("create temp dir");
+        let dir = tempdir().expect("create temp dir");
         let data_dir = dir.path().join("data");
         let default_root = resolve_workspace_path(&data_dir, None).expect("resolve default");
         assert_eq!(default_root, data_dir.join(WORKSPACE_DIR_NAME));
@@ -1577,7 +1651,7 @@ mod tests {
 
     #[test]
     fn workspace_initialization_fails_closed_without_leaking_paths_or_contents() {
-        let dir = tempfile::tempdir().expect("create temp dir");
+        let dir = tempdir().expect("create temp dir");
         let data_dir = dir.path().join("data");
 
         let error = prepare_workspace(&data_dir, Some(OsStr::new("relative-workspace")))
@@ -1619,5 +1693,54 @@ mod tests {
             .expect_err("an override pointing at a file must fail");
         assert!(matches!(error, WorkspaceError::NotADirectory));
         assert!(override_is_file.is_file());
+    }
+
+    #[test]
+    fn open_existing_validates_without_creating_and_canonicalizes() {
+        let dir = tempdir().expect("create temp dir");
+
+        let missing = dir.path().join("missing-workspace");
+        let error = Workspace::open_existing(&missing).expect_err("missing directory must fail");
+        assert!(matches!(error, WorkspaceError::NotFound), "{error:?}");
+        assert!(
+            !missing.exists(),
+            "opening an existing workspace must not create the directory"
+        );
+
+        let file = dir.path().join("workspace-file");
+        fs::write(&file, b"FILE-SECRET-CONTENT").expect("write file");
+        let error = Workspace::open_existing(&file).expect_err("file must not be a workspace");
+        assert!(matches!(error, WorkspaceError::NotADirectory), "{error:?}");
+        let text = error.to_string();
+        assert!(!text.contains("FILE-SECRET-CONTENT"), "{text}");
+        assert!(
+            !text.contains(&dir.path().to_string_lossy().into_owned()),
+            "{text}"
+        );
+        assert!(file.is_file());
+
+        let filesystem_root = std::env::temp_dir()
+            .ancestors()
+            .last()
+            .expect("temp dir has a filesystem root")
+            .to_path_buf();
+        let error = Workspace::open_existing(&filesystem_root)
+            .expect_err("a filesystem root must be rejected as a workspace");
+        assert!(matches!(error, WorkspaceError::FilesystemRoot), "{error:?}");
+
+        assert!(matches!(
+            Workspace::open_existing(Path::new("")),
+            Err(WorkspaceError::EmptyDataDir)
+        ));
+
+        let existing = dir.path().join("existing-workspace");
+        fs::create_dir(&existing).expect("create existing workspace");
+        let workspace = Workspace::open_existing(&existing.join(".")).expect("open existing dir");
+        assert_eq!(workspace.root(), fs::canonicalize(&existing).unwrap());
+        assert!(workspace.root().is_absolute());
+        assert!(
+            !dir.path().join("workspace").exists(),
+            "opening an explicit directory must not create a default workspace"
+        );
     }
 }

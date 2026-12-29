@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chiron_gateway::{AppState, Config};
+use chiron_engine::workspace::{self, Workspace};
+use chiron_gateway::{AgentService, AppState, Config};
 use chiron_store::SqliteStore;
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -46,6 +47,12 @@ pub fn validate_bind(bind: SocketAddr, allow_non_loopback: bool) -> Result<(), C
 pub struct ServerOptions {
     /// 数据目录；数据库位于 `<data_dir>/chiron.db`。
     pub data_dir: PathBuf,
+    /// 可选的现有工作区目录（`--workspace`）。
+    ///
+    /// 在 `bind` 中、绑定端口与打开数据库之前校验并 canonicalize；非法路径返回
+    /// [`CliError::Usage`]（退出码 2）且不产生磁盘/端口副作用。Agent 启用时把它构造的
+    /// engine 工具注册表注入 `AgentService::with_tools`；未提供时保持无工具行为。
+    pub workspace: Option<PathBuf>,
     /// 可选的 `chiron-web` dist 目录；`None` 时只提供网关 API。
     ///
     /// 目录与 `<web_dir>/index.html` 在 `bind` 中、绑定端口与打开数据库之前校验；
@@ -64,6 +71,7 @@ impl ServerOptions {
     pub fn from_serve(options: &ServeOptions, agent: AgentMode) -> Self {
         Self {
             data_dir: options.data_dir.clone(),
+            workspace: options.workspace.clone(),
             web_dir: options.web_dir.clone(),
             bind: options.bind,
             allow_non_loopback: options.allow_non_loopback,
@@ -95,6 +103,8 @@ pub struct Gateway {
     database_path: PathBuf,
     web: Option<crate::web::WebRoot>,
     agent_enabled: bool,
+    workspace_dir: Option<PathBuf>,
+    workspace_tools_enabled: bool,
 }
 
 impl Gateway {
@@ -116,6 +126,16 @@ impl Gateway {
     /// 是否已注入可用的 Agent；`false` 时 `/v1/sessions/{id}/turns` 返回 503。
     pub fn agent_enabled(&self) -> bool {
         self.agent_enabled
+    }
+
+    /// 已校验并 canonicalize 的工作区目录；未提供 `--workspace` 时为 `None`。
+    pub fn workspace_dir(&self) -> Option<&Path> {
+        self.workspace_dir.as_deref()
+    }
+
+    /// 工作区工具是否已注入 Agent；未提供 `--workspace` 或 Agent 未启用时为 `false`。
+    pub fn workspace_tools_enabled(&self) -> bool {
+        self.workspace_tools_enabled
     }
 
     /// 运行网关直到 `shutdown` 完成，然后优雅关闭。
@@ -188,21 +208,35 @@ impl Gateway {
 ///
 /// 顺序与安全约束：
 /// 1. 先做回环校验（未授权的非回环地址在产生任何文件/端口副作用前被拒绝）；
-/// 2. 配置了 `web_dir` 时先校验目录与可读的 `index.html`（非法目录在产生任何副作用前以
+/// 2. 配置了 `--workspace` 时用 engine 的 [`Workspace::open_existing`] 校验现有目录并
+///    canonicalize（不创建目录）；非法路径在产生任何文件/端口副作用前以用法错误拒绝；
+/// 3. 配置了 `web_dir` 时先校验目录与可读的 `index.html`（非法目录在产生任何副作用前以
 ///    用法错误拒绝）；
-/// 3. 先绑定端口，端口冲突时不会创建/迁移数据库；
-/// 4. `SqliteStore::open` 自动创建目录并迁移；
-/// 5. `AppState::with_sqlite_store` 是启动恢复入口：把遗留的 `running` 回合标记为 `failed`
+/// 4. 先绑定端口，端口冲突时不会创建/迁移数据库；
+/// 5. `SqliteStore::open` 自动创建目录并迁移；
+/// 6. `AppState::with_sqlite_store` 是启动恢复入口：把遗留的 `running` 回合标记为 `failed`
 ///    （原因见 `chiron_gateway::config::TURN_RECOVERY_REASON`），不会续跑旧回合。同一数据库
 ///    上只应在启动时构造一次；
-/// 6. Agent 启用时用 `chiron-engine` 的 `OpenAiCompatibleProvider` 构造 Provider，经
-///    `AppState::with_provider` 注入（模型名用于 `turns.model`）；禁用时记录原因并保持
-///    `turns` 返回 503。CLI 不注册任何桌面工作区工具（工具注册表为空），因此启用后只有
-///    文本对话；审批、取消等路由照常存在，但没有工具调用时不会产生审批票据。
+/// 7. Agent 启用时用 `chiron-engine` 的 `OpenAiCompatibleProvider` 构造 Provider，装入
+///    [`AgentService`] 并设置模型名与精确脱敏密钥；只有同时提供 `--workspace` 时才用
+///    engine 的 [`workspace::tool_registry`] 构造注册表并通过 `with_tools` 注入。禁用时记录
+///    原因并保持 `turns` 返回 503，已校验的工作区只用于日志观察、不注入工具。
 ///
 /// 返回的 [`Gateway`] 尚未开始处理请求；调用 [`Gateway::serve`] 启动。
 pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
     validate_bind(options.bind, options.allow_non_loopback)?;
+
+    let workspace = match &options.workspace {
+        Some(dir) => match Workspace::open_existing(dir) {
+            Ok(workspace) => Some(Arc::new(workspace)),
+            Err(error) => {
+                return Err(CliError::usage(format!(
+                    "invalid value for '--workspace': {error}"
+                )));
+            }
+        },
+        None => None,
+    };
 
     let web = match &options.web_dir {
         Some(dir) => {
@@ -238,28 +272,57 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
     };
     let state = AppState::with_sqlite_store(config, Arc::new(store));
 
-    let (state, agent_enabled) = match &options.agent {
+    let workspace_dir = workspace
+        .as_ref()
+        .map(|workspace| workspace.root().to_path_buf());
+    let (state, agent_enabled, workspace_tools_enabled) = match &options.agent {
         AgentMode::Enabled(settings) => {
             let provider = settings.build_provider().map_err(|error| {
                 CliError::runtime(format!(
                     "failed to build the OpenAI-compatible provider: {error}"
                 ))
             })?;
-            info!(
-                model = %settings.model(),
-                "OpenAI-compatible agent enabled (desktop workspace tools are not registered)"
-            );
-            (
-                state.with_provider(Arc::new(provider), Some(settings.model().to_owned())),
-                true,
-            )
+            let mut agent = AgentService::new(Arc::new(provider))
+                .with_model(settings.model().to_owned())
+                .with_redacted_secret(settings.api_key_for_redaction());
+            let registry = workspace
+                .as_ref()
+                .map(|workspace| workspace::tool_registry(Arc::clone(workspace)));
+            let tool_count = registry
+                .as_ref()
+                .map_or(0, |registry| registry.definitions().len());
+            if let Some(registry) = registry {
+                agent = agent.with_tools(registry);
+            }
+            match &workspace {
+                Some(workspace) => info!(
+                    model = %settings.model(),
+                    workspace = %workspace.root().display(),
+                    workspace_tools = true,
+                    tool_count,
+                    "OpenAI-compatible agent enabled with workspace tools"
+                ),
+                None => info!(
+                    model = %settings.model(),
+                    workspace_tools = false,
+                    "OpenAI-compatible agent enabled without workspace tools"
+                ),
+            }
+            (state.with_agent(agent), true, tool_count > 0)
         }
         AgentMode::Disabled(reason) => {
+            if let Some(workspace) = &workspace {
+                info!(
+                    workspace = %workspace.root().display(),
+                    workspace_tools = false,
+                    "workspace validated; workspace tools disabled because the agent is not enabled"
+                );
+            }
             warn!(
                 reason = %reason,
                 "agent disabled; POST /v1/sessions/{{id}}/turns will return 503"
             );
-            (state, false)
+            (state, false, false)
         }
     };
 
@@ -270,6 +333,8 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
         database_path,
         web,
         agent_enabled,
+        workspace_dir,
+        workspace_tools_enabled,
     })
 }
 
@@ -289,20 +354,26 @@ where
     let database_path = gateway.database_path().to_path_buf();
     let web_dir = gateway.web_dir().map(Path::to_path_buf);
     let agent_enabled = gateway.agent_enabled();
+    let workspace_dir = gateway.workspace_dir().map(Path::to_path_buf);
+    let workspace_tools_enabled = gateway.workspace_tools_enabled();
     info!(
         %local_addr,
-        workspace = %options.data_dir.display(),
+        data_dir = %options.data_dir.display(),
+        workspace = workspace_dir.as_ref().map(|path| path.display().to_string()).as_deref().unwrap_or("-"),
         database = %database_path.display(),
         web_dir = web_dir.as_ref().map(|path| path.display().to_string()).as_deref().unwrap_or("-"),
         agent_enabled,
+        workspace_tools_enabled,
         "chiron gateway listening"
     );
     gateway.serve(shutdown).await?;
     info!(
         %local_addr,
-        workspace = %options.data_dir.display(),
+        data_dir = %options.data_dir.display(),
+        workspace = workspace_dir.as_ref().map(|path| path.display().to_string()).as_deref().unwrap_or("-"),
         database = %database_path.display(),
         web_dir = web_dir.as_ref().map(|path| path.display().to_string()).as_deref().unwrap_or("-"),
+        workspace_tools_enabled,
         "chiron gateway stopped"
     );
     Ok(ServeReport {

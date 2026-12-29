@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成十三批 M1/M2 垂直切片（详见 §1.1）。
+并完成十四批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -98,13 +98,15 @@
   另增 `cancel_turn`（POST `/v1/sessions/{id}/cancel`）与
   `respond_approval`（POST `/v1/sessions/{id}/approvals/{tool_call_id}`，本地校验
   approve/reject/edit）；native/wasm 通过共享协议构造 URL/body，401/错误/脱敏沿用现有链路。
-- **CLI**：新增第 10 个 crate `chiron-cli`：`serve --data-dir <DIR> [--bind ADDR] [--web-dir <DIR>]`
+- **CLI**：新增第 10 个 crate `chiron-cli`：`serve --data-dir <DIR> [--bind ADDR] [--web-dir <DIR>] [--workspace <DIR>]`
   （默认回环、非回环需显式 `--allow-non-loopback`，SQLite + 全部网关路由、OpenAI 环境变量可选、
   Ctrl-C 优雅关闭）；`--web-dir` 时由同一回环源托管 chiron-web dist（API 优先、SPA fallback、
   正确 MIME、安全响应头/no-cache、路径穿越防护，非法目录在绑定/建库前拒绝）。`migrate --data-dir`
   （幂等打印 schema version）、`health [--url]`
   （校验 `/healthz` JSON，失败 exit 1）；严格手写参数解析，无配置/密钥落盘，serve 启动恢复
-  running 回合；`migrate` 只迁移不恢复。CLI 暂不注册桌面工作区工具，仅文本回合；测试 27→35。
+  running 回合；`migrate` 只迁移不恢复。`--workspace` 复用引擎共享工具注册表（见下）并在绑定/建库
+  前校验；Provider 启用+workspace 时支持工具调用/审批；测试 35→41（含本地 OpenAI stub 经真实
+  CLI bind/路由完成 write_file 审批→写入→第二轮回放→最终回复的 E2E）。
 - **界面与桌面**：`AppShell` 支持 16 项导航、主题/语言切换、RTL、命令面板与页面骨架；
   桌面入口已替换 hello 占位，串起配置目录、单实例锁、SQLite store、仅回环的内嵌网关和优雅关闭。
   `AppShell::with_client` 可注入 `Arc<dyn ChironClient>`：Chat 页异步 hydration 用户与会话列表，
@@ -126,15 +128,20 @@
   Chat 现独立归约并展示 `type=="thinking"` 的 `data.content`：与 text 同样按 seq/id 去重排序，
   流式期间在 assistant 气泡上方显示可折叠“思考过程”卡（默认展开、真实点击开关、长文本换行），
   不写入消息；最终/失败/取消/切换会话时清空。UI 测试 124→129，三语 key 100→103。
+  Chat 还从最终 `TurnResult` 保存/展示当前会话 Token 用量（input/output，completed/failed/cancelled
+  均以最终响应为准，SSE usage 不提前显示；新回合/重试/切换/新建/hydration/重载清空），增加
+  `chat.usage*` 三语 key（103→106）；UI 测试 129→136。
   桌面入口已等待内嵌 SQLite/回环监听就绪（上限 10s，不等待外部网络）后创建真实
   `HttpChironClient` 并注入窗口；失败记录明确日志并降级静态壳。桌面支持 `CHIRON_OPENAI_API_KEY`/
   `CHIRON_OPENAI_MODEL`/可选 `CHIRON_OPENAI_BASE_URL` 和超时环境变量注入真实
   `OpenAiCompatibleProvider`；缺失时启动继续但 turns 返回 503，密钥不进 config.json/日志。
-  桌面还注入受限工作区工具集：`CHIRON_WORKSPACE_ROOT`（默认 `<data_dir>/workspace`）下
+  受限工作区工具实现已下沉到 `chiron-engine::workspace`（桌面删除重复 tools.rs，桌面/CLI 共用同一
+  Workspace/ToolRegistry；保留全部路径/大小/审批守卫，桌面单测 13 个迁入 engine，engine 测试 100→114、
+  desktop 35→22）。桌面通过 `CHIRON_WORKSPACE_ROOT`（默认 `<data_dir>/workspace`）注入
   `list_files`/`read_file`（只读、免审批）与 `write_file`（requires_approval=true、原子写）；
   路径经 safe_join + canonicalize 防越界/symlink/junction，读取≤512KiB、写≤256KiB、列表限深度/条目/32KiB；
   工作区不可用时禁用工具但服务启动，不提供 shell/网络/删除工具。
-  CLI `serve` 可选注入 OpenAI 环境变量文本 Provider（无工作区工具），`health`/`migrate` 提供运维入口。
+  CLI `serve --workspace` 可复用同一工具集，未给时保持无工具；`health`/`migrate` 提供运维入口。
 - **Web/wasm**：`chiron-web` 已接到真实的 gpui WebPlatform 启动链路，用同一套 `chiron-ui::AppShell`
   打开窗口，嵌入 IBM Plex Sans 与 CJK 回退字体；HTML 显示加载/失败状态，构建脚本与绑定名同步。
   Chrome 153 与 Edge 159 的 headless CDP smoke 已实际加载并渲染 AppShell（WebGPU，无脚本错误/404），
@@ -167,7 +174,7 @@
   移除/替换了已删除的 architecture/plan/ops-runbook/release-signing/desktop-local-contracts 文档引用，
   现仓库非 docs/reports 中该批路径零残留；仅注释/帮助文本变化，`go build -mod=mod ./...`、Python
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 653 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 667 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
   `cargo check -p chiron-client --target wasm32-unknown-unknown` 通过；
@@ -175,7 +182,7 @@
   `scripts/extract_contracts.py --check` 与 `scripts/check_ci_gates.py` 通过；
   旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
 - **尚未达到 M1/M2 出口**：Chat 已支持 text 增量、工具/审批/停止、edit 参数编辑与桌面受限工作区
-  工具、thinking 过程展示，但尚无 usage 可视化、生产级更多工具（shell/Git/网络等未做）、Markdown/附件；
+  工具、thinking 过程展示与最终 Token 用量，但尚无生产级更多工具（shell/Git/网络等未做）、Markdown/附件；
   thinking 不落库；长消息换行/流式 thinking 已在最新 release 的 Chrome/Edge 验证，但尚未在真实桌面
   窗口做视觉/IME 验收；审批票据/active 占用仅进程内不跨进程协调；
   旧回合 metadata 缺失时有损回退；回合 HTTP 响应仍阻塞完成，SSE 终态以最终响应为准。
@@ -184,8 +191,9 @@
   Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息与 run_turn/SSE text+thinking/长消息换行
   （最新 release 24.126MiB），但尚未在浏览器验证工具卡/审批/edit/取消/失败重连；一次探索性运行曾见
   账号头短暂空白、正式 Chrome/Edge 重跑未复现，原因未定位；CLI 已用 `--web-dir` 原生托管 dist，
+  并通过 `--workspace` 复用引擎工具集（本地 OpenAI stub 经真实 CLI 的 write_file 审批 E2E 已过），
   但仅实现 serve/migrate/health
-  （无 start/stop/status/import-legacy，且不注册工作区工具；根内符号链接视为可信部署内容），
+  （无 start/stop/status/import-legacy；根内符号链接视为可信部署内容），
   非回环部署受本地引导闸门限制；Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
 
 ---

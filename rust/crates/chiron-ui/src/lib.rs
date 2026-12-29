@@ -23,7 +23,7 @@ pub mod tokens;
 pub use chat::{
     ApprovalDecision, ApprovalEditError, ApprovalFailure, ApprovalRequest, CancelFailure,
     CancelRequest, ChatActionError, ChatFailure, ChatPhase, ChatState, CreateOutcome,
-    HydrationOutcome, MessageLoadRequest, MessagePhase, ReplyFailure, SendRequest,
+    HydrationOutcome, MessageLoadRequest, MessagePhase, ReplyFailure, SendRequest, TokenUsage,
     ToolApprovalState, ToolCallCard, ToolCallStatus, TurnRequest,
 };
 pub use i18n::{Lang, Msg, tr, tr_key};

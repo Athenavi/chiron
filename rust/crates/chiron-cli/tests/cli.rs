@@ -26,6 +26,7 @@ fn disabled_agent() -> AgentMode {
 fn options(data_dir: std::path::PathBuf) -> ServerOptions {
     ServerOptions {
         data_dir,
+        workspace: None,
         web_dir: None,
         bind: "127.0.0.1:0".parse().expect("valid loopback address"),
         allow_non_loopback: false,
@@ -46,7 +47,9 @@ async fn help_and_version_exit_zero() {
     for needle in [
         "Usage:",
         "chiron-cli serve --data-dir <DIR>",
+        "--workspace",
         "--web-dir",
+        "write_file",
         "chiron-cli migrate --data-dir <DIR>",
         "chiron-cli health [--url <URL>]",
         "--allow-non-loopback",
@@ -150,6 +153,14 @@ async fn invalid_invocations_exit_with_code_two_and_never_touch_the_data_dir() {
             "option '--web-dir' requires a value",
         ),
         (
+            vec!["serve", "--data-dir", data_arg, "--workspace"],
+            "option '--workspace' requires a value",
+        ),
+        (
+            vec!["serve", "--data-dir", data_arg, "--workspace="],
+            "non-empty value",
+        ),
+        (
             vec!["serve", "--data-dir", data_arg, "--web-dir="],
             "non-empty value",
         ),
@@ -215,6 +226,86 @@ async fn invalid_invocations_exit_with_code_two_and_never_touch_the_data_dir() {
         "failed invocations must not create the data directory: {}",
         never_created.display()
     );
+}
+
+#[tokio::test]
+async fn invalid_workspace_exits_two_before_binding_or_creating_the_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let never_created = dir.path().join("never-created");
+    let data_arg = never_created.to_str().expect("UTF-8 temp path");
+    let missing = dir.path().join("missing-workspace");
+    let file = dir.path().join("workspace-file");
+    std::fs::write(&file, b"not a workspace").expect("write blocking file");
+    let root = std::env::temp_dir()
+        .ancestors()
+        .last()
+        .expect("temp dir has a filesystem root")
+        .to_path_buf();
+
+    // 占住一个回环端口：如果 CLI 先绑定端口再校验工作区，就会得到退出码 1 的绑定错误；
+    // 这里必须始终是退出码 2 的工作区用法错误，且数据目录/数据库没有被创建。
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy loopback port");
+    let bind_arg = occupied
+        .local_addr()
+        .expect("occupied listener address")
+        .to_string();
+
+    let cases = [
+        (missing.clone(), "workspace directory does not exist"),
+        (file.clone(), "not a directory"),
+        (root, "filesystem root"),
+    ];
+    for (workspace, needle) in cases {
+        let workspace_arg = workspace.to_str().expect("UTF-8 workspace path");
+        let output = run_cli(&[
+            "serve",
+            "--data-dir",
+            data_arg,
+            "--workspace",
+            workspace_arg,
+            "--bind",
+            &bind_arg,
+        ])
+        .await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "invalid workspace must be a usage error; stderr: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{stderr}");
+        assert!(stderr.contains("chiron-cli: error:"), "{stderr}");
+        assert!(stderr.contains("--workspace"), "{stderr}");
+        assert!(stderr.contains(needle), "expected {needle:?}: {stderr}");
+        assert!(!stderr.contains("failed to bind"), "{stderr}");
+        assert!(
+            stderr.contains("Try 'chiron-cli --help' for usage."),
+            "{stderr}"
+        );
+        assert!(
+            !never_created.exists(),
+            "invalid workspace must not create the data dir or database"
+        );
+    }
+
+    // `--workspace=...` 走同一校验路径；内联值与空格形式都不能绕过。
+    let inline = format!("--workspace={}", missing.display());
+    let output = run_cli(&[
+        "serve",
+        "--data-dir",
+        data_arg,
+        &inline,
+        "--bind",
+        &bind_arg,
+    ])
+    .await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("workspace directory does not exist"),
+        "{stderr}"
+    );
+    assert!(!never_created.exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
