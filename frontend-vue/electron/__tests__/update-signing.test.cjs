@@ -134,5 +134,5 @@ test('desktop.yml：自签证书仅在 runner 上临时信任根，CA 证书不�
     assert.ok(wf.includes('CHIRON_CODESIGN_CERT'))
     // Verify 之前把自签根导入一次性 runner 的用户根存储（不改 signtool /pa 策略）
     assert.ok(wf.includes('Trust self-signed code signing certificate'))
-    assert.ok(wf.includes('Cert:\\CurrentUser\\Root'))
+    assert.ok(wf.includes('StoreLocation]::CurrentUser'))
 })

@@ -384,6 +384,8 @@ jobs:
       # 自签证书的根不在 runner 的受信任根里，signtool verify /pa 会因「根不受信任」
       # 失败。先把它临时导入当前用户的 Root 存储；CA 证书不会写 CHIRON_CODESIGN_CERT，
       # 所以本 step 对正式证书是空操作。runner 是一次性的，不会影响别的构建。
+      # 用 .NET X509Store 写入用户根存储：Import-Certificate 会弹安全警告对话框，
+      # 在无交互 runner 上会一直挂着。X509Store 直接落库，不弹窗。
       - name: Trust self-signed code signing certificate
         if: ${{ env.WIN_CSC_LINK != '' }}
         shell: pwsh
@@ -392,7 +394,15 @@ jobs:
             Write-Host "no self-signed certificate to trust (CA-issued certificate)"
             exit 0
           }
-          Import-Certificate -FilePath $env:CHIRON_CODESIGN_CERT -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CHIRON_CODESIGN_CERT)
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+            'Root', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+          $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+          try {
+            $store.Add($cert)
+          } finally {
+            $store.Close()
+          }
           Write-Host "trusted self-signed certificate for this runner: $env:CHIRON_CODESIGN_CERT"
 
       - name: Verify installer signature
