@@ -4,7 +4,7 @@
  * 形态：双模式桌面壳。渲染层始终是已构建的前端（dist/），后端按模式分流：
  *   local —— 本机后端（embedded-postgres + 本地 API，由 components.cjs 负责拉起）
  *   cloud —— 已废除（当前版本与云端服务端不兼容），不再说明
- * 契约见 docs/desktop-local/contracts.md：config.json 是模式真相，两个模式各用一个
+ * config.json 是模式真相，两个模式各用一个
  * Electron session partition，切换模式时清掉离开模式的会话数据并重启。
  *
  * 为什么选 Electron 而不是 Tauri/Wails：本仓样式对现代 CSS 是硬依赖

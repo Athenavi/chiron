@@ -13,7 +13,7 @@
 4. **计费口径** —— 云端片段推理**只记 usage、不扣 credits**：唯一的副作用是
    ``desktop:infer:usage:{tenant}:{date}`` 这个 Hash，不写 ``credit_transactions`` /
    ``billing_records``、不 import db/billing；本地模式（``desktop-local``）不计费；
-   ``dtk_`` 结算未启用。口径见 ``docs/desktop-local/contracts.md``。
+   ``dtk_`` 结算未启用。
 
 全部用 mock gateway + ASGITransport 发真实 HTTP 请求（与 ``test_tools_service_api.py``
 同型）：本文件不碰网络、不花钱、不需要真实 provider key。
@@ -549,7 +549,7 @@ async def test_inference_still_works_without_redis() -> None:
     assert resp.json()["content"] == "压好的两行"
 
 
-# ── 计费口径：只记 usage，不扣 credits，不碰任何账本（contracts.md） ──
+# ── 计费口径：只记 usage，不扣 credits，不碰任何账本 ──
 
 
 def _desktop_infer_tail(key: str) -> str:

@@ -19,7 +19,7 @@
     CI: desktop.yml detects a self-signed cert (Subject == Issuer), exports its public
     part and imports it into the runner's CurrentUser\Root store so that
     `signtool verify /pa` passes. This does NOT remove SmartScreen warnings on end
-    user machines; see docs/release-signing.md (path D).
+    user machines.
 
 .PARAMETER OutDir
     Output directory. Default: %USERPROFILE%\.chiron\codesign

@@ -1,7 +1,7 @@
 """按本次运行的 ``project_locator`` 绑定桌面设备能力（浏览器 / cua-driver）。
 
-远程模式下 ``browser_*`` 与 ``cua-driver_*`` 只能在用户桌面上执行（见
-``docs/desktop-local/contracts.md`` §1.1 第 7 条）。绑定的输入是 Go 网关注入的
+远程模式下 ``browser_*`` 与 ``cua-driver_*`` 只能在用户桌面上执行。
+绑定的输入是 Go 网关注入的
 ``context.project_locator``；所有会执行工具的入口（SSE 主循环、统一链路
 ``submit_task`` / SubAgent、TaskRouter 子任务）都必须调用同一个函数 —— 漏掉
 任何一个，那条链路上的 client 项目就会悄悄落到服务端自己的 Playwright /
@@ -23,7 +23,7 @@ def desktop_local_allowed() -> bool:
     """本进程是否与用户桌面同机（Electron local-stack 注入 ``CHIRON_DESKTOP_LOCAL=1``）。
 
     只有这种形态允许直接拉起本机浏览器 / ``cua-driver``。远程/服务端引擎里两者都
-    必须经设备桥在用户桌面上执行（``docs/desktop-local/contracts.md`` §1.1 第 7 条）；
+    必须经设备桥在用户桌面上执行；
     默认关闭（fail-closed）。
     """
     raw = (os.getenv("CHIRON_DESKTOP_LOCAL") or "").strip().lower()

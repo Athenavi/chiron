@@ -486,7 +486,7 @@ func NewGatewayRouter(
 		}
 		// 身份与工作台上下文：JWT claims 覆盖透传身份，按服务端会话归属注入
 		// project_locator / root_path 等（客户端自报字段不采信）；client 项目镜像
-		// 失败明确拒绝（503），不静默退回服务端本地工具。见 contracts.md §1.3。
+		// 失败明确拒绝（503），不静默退回服务端本地工具。
 		sessionID, _ := body["session_id"].(string)
 		if sessionID == "" {
 			sessionID, _ = body["sessionId"].(string)

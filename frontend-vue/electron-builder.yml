@@ -45,7 +45,7 @@ asar: true
 npmRebuild: false
 
 # 本地模式的可选组件（core / pageindex / langextract）放到 resources/components/，
-# 由主进程按需拉起（见 docs/desktop-local/contracts.md）。
+# 由主进程按需拉起（见 frontend-vue/electron/components.cjs）。
 #
 # 用 `from: .` + glob 过滤而不是 `from: components`：组件目录平时并不存在
 # （二进制由 W4 的 components.cjs 在应用内下载，不进仓库）。两种写法今天都出得来
@@ -259,7 +259,7 @@ win:
   #
   # 不签名的代价不是"少一道保险"，而是**装不上**：未签名的 NSIS 安装包在 Windows 上
   # 触发 SmartScreen 红屏（"Windows 已保护你的电脑"），企业环境直接按策略拒装 ——
-  # 而 Chiron 的定位正是"可私有化部署"。见 `docs/release-signing.md`。
+  # 而 Chiron 的定位正是"可私有化部署"。
   #
   # 三个容易写错、写错就不报错只在运行时才暴露的点：
   #

@@ -54,7 +54,7 @@ def _load_scripted(suite: str) -> dict[str, dict[str, Any]]:
     """加载替身脚本（`suites/<suite>.scripted.json`；多个套件按顺序合并）。
 
     脚本声明"每条任务发什么事件、落什么文件" —— 它验证的是 **runner / 断言 / 报告链路**，
-    而不是 agent 的能力（后者必须用真实模型跑）。README 里对此有明确说明。
+    而不是 agent 的能力（后者必须用真实模型跑）。
     """
     scripts: dict[str, dict[str, Any]] = {}
     for name in [s.strip() for s in str(suite).split(",") if s.strip()]:

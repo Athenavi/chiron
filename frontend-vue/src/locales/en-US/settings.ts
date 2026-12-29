@@ -55,7 +55,7 @@ export default {
   tab_business: "Business configuration",
   tab_connections: "Connections & secrets",
   tab_ops: "Ops snippets",
-  // ── Run mode (local / cloud): device-level setting, see docs/desktop-local/contracts.md ──
+  // ── Run mode (local / cloud): device-level setting ──
   run_mode: "Run mode",
   run_mode_current: "Current mode: {mode}",
   run_mode_local: "Local",

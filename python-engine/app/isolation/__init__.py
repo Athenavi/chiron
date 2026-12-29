@@ -25,7 +25,7 @@
 
 `resolve_level()` 在"请求的档位不可用"时**不会**悄悄退回 `none` —— 它会返回实际
 生效的档位并在 `IsolationDecision.reasons` 里说明原因，同时由调用方决定是告警还是
-拒绝执行。这与 README 承诺的"不偷偷回退"是一致的：降级必须**可见**。
+拒绝执行。这与"不偷偷回退"的约定是一致的：降级必须**可见**。
 
 要显式允许降级，设 `SANDBOX_ISOLATION_ALLOW_DOWNGRADE=true`（单机开发用）。
 """
@@ -673,7 +673,7 @@ def require_or_raise(decision: IsolationDecision) -> None:
     * `below_floor` 且**未**由用户选择：本机拿不出底线档位（如 Low IL 不可设置），
       或配置里写了低档位却没经确认就被抬升后仍缺机制。拒绝，且**不看**
       `allow_downgrade` —— 那个开关的语义是"接受稍弱"，不是"接受没有"。
-      这种"谁都没同意"的降级正是 README 里「沙箱不可用时拒绝启动，不偷偷回退」
+      这种"谁都没同意"的降级正是「沙箱不可用时拒绝启动，不偷偷回退」
       要挡的情况。
     * 普通 `degraded` 且未允许：`low_il → job` 这类，可经配置放行。
     """

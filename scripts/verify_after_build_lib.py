@@ -84,7 +84,7 @@ APP_DIR_NAME = (
     or "gh_Athenavi_chiron"
 )
 
-#: 本地模式的数据子目录（contracts.md）与状态文件名。
+#: 本地模式的数据子目录与状态文件名。
 LOCAL_DIR_NAME = "local"
 STATE_FILENAME = "runtime-state.json"
 
@@ -596,7 +596,7 @@ def judge_isolation(result: HttpResult, require_restricted: bool = True) -> Chec
             title=title,
             status=FAIL,
             detail=f"响应缺 effective/requested：{preview(json.dumps(data, ensure_ascii=False) if data is not None else 'null', 200)}",
-            hint="网关透传的引擎响应形状变了（契约见 docs/desktop-local/contracts.md）；先确认引擎版本与网关一致",
+            hint="网关透传的引擎响应形状变了；先确认引擎版本与网关一致",
         )
 
     requested = str(data.get("requested"))

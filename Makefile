@@ -35,9 +35,8 @@ dev:
 
 # ── 开发环境 ──
 # 仓库没有独立的 dev compose；只起本地 PG/Redis 可复用集成测试带的这两个服务。
-# 完整步骤（venv、APP_SECRET、迁移、前端）见 README「快速开始（源码开发）」。
 dev-up:
-	@echo "本地开发依赖：README「快速开始（源码开发）」"
+	@echo "本地开发依赖服务：PG/Redis（见下方命令）"
 	@echo "只起 PG/Redis: docker compose -f docker-compose.integration.yml up -d postgres redis"
 	@echo "  PostgreSQL: postgresql://chiron:chiron@127.0.0.1:15432/chiron"
 	@echo "  Redis:      127.0.0.1:16379"

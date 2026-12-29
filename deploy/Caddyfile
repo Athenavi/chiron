@@ -3,12 +3,12 @@
 {$CHIRON_DOMAIN} {
 	encode zstd gzip
 
-	# 上传上限：与 docs/ops-runbook.md 第 8 节的 nginx 要点（client_max_body_size 70m）对齐。
+	# 上传上限：与 frontend-vue/nginx.conf 的 client_max_body_size 70m 对齐。
 	request_body {
 		max_size 70MB
 	}
 
-	# SSE 不缓冲 + 放宽读写超时；与 runbook 第 8 节的 Caddyfile 同口径。
+	# SSE 不缓冲 + 放宽读写超时；与 frontend-vue/nginx.conf 的 `/v1/` 段（proxy_buffering off、600s 超时）对齐。
 	reverse_proxy gateway:8080 {
 		flush_interval -1
 		transport http {

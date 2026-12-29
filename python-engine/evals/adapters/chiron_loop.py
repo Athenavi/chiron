@@ -14,7 +14,7 @@
 3. **步数口径一致**：`steps` = `llm_call` span 数（模型往返轮数），工具调用数另计；
    `final_text` 只含 `text` 事件的正文（`reasoning_content` 不进最终回答）。
 
-用法（需要模型密钥；见 README 的 E3 说明）：
+用法（需要模型密钥）：
 
 ```bash
 python -m evals.adapters.chiron_loop --suite smoke --tier smoke \\
@@ -288,7 +288,7 @@ async def run_loop_events(
                     tools=tools or None,
             ):
                 # 首 token 延迟：第一个非空的模型输出 chunk（正文/工具调用/思考）到达时刻。
-                # 两侧适配器都按这个口径计 TTFT（见 README 的 E3 可观测说明）。
+                # 两侧适配器都按这个口径计 TTFT。
                 if ttft_ms is None and (
                         chunk.content
                         or chunk.tool_calls

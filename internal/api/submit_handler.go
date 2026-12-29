@@ -749,7 +749,7 @@ func (h *SubmitHandler) submitOnce(ctx context.Context, userID, sessionID, conte
 	pythonReq["llm_config"] = llmConfig
 	// 项目/人格/隔离上下文：与统一链路共用 buildTurnWorkbenchContext；只按服务端
 	// 会话归属写入 root_path / project / project_locator（客户端自报字段覆盖/删除），
-	// workspace_mode / isolation 每轮必下发；未归组会话清掉 project。见 contracts.md §1.3。
+	// workspace_mode / isolation 每轮必下发；未归组会话清掉 project。
 	projectClaims := auth.GetClaims(ctx)
 	workbenchCtx, turnCtx, ctxErr := buildTurnWorkbenchContext(ctx, projectClaims, sessionID, workbenchCtx)
 	if ctxErr != nil {

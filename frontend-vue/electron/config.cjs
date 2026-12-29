@@ -6,7 +6,7 @@
  * 不放仓库、不进安装包。
  *
  * 双模式（local / cloud）的设备级设置只在这里落盘：`config.json` 是唯一真相，
- * 渲染进程的 localStorage 只是镜像（见 docs/desktop-local/contracts.md）。
+ * 渲染进程的 localStorage 只是镜像。
  *
  * 纯 Node 环境（electron/tests 下的单测）没有 Electron 运行时：
  * 那里 `require('electron')` 返回的是二进制路径（甚至直接抛错），所以本文件

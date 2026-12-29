@@ -82,7 +82,7 @@ func TestDesktopInferHandlerRequiresTenant(t *testing.T) {
 	}
 }
 
-// ── 计费口径：代理路径不触发任何扣费（contracts.md） ────────────────────
+// ── 计费口径：代理路径不触发任何扣费 ────────────────────
 
 // TestDesktopInferProxyForwardsVerbatim 跑一遍**真实代理路径**（httptest 当引擎），
 // 盯住计费口径的前置条件：
@@ -153,7 +153,7 @@ func TestDesktopInferHandlerHasNoBillingCalls(t *testing.T) {
 		"billing_records",     // 企业成本中心明细表
 	} {
 		if strings.Contains(code, banned) {
-			t.Errorf("desktop_infer.go 出现了 %q：片段推理只记 usage、不扣 credits（contracts.md）；"+
+			t.Errorf("desktop_infer.go 出现了 %q：片段推理只记 usage、不扣 credits；"+
 				"要接线请先改口径与用例", banned)
 		}
 	}

@@ -102,7 +102,7 @@ def find_redis_binary(settings: Settings) -> Path | None:
     """按 ``配置目录 → 内置目录 → PATH`` 找 ``redis-server``。
 
     顺序的理由：显式配置永远最高；内置目录是本仓库/安装包自带的那份（可脱离系统
-    环境独立运行，见 ``docs/desktop-local/``）；PATH 兜底开发者自己的 scoop/brew。
+    环境独立运行）；PATH 兜底开发者自己的 scoop/brew。
     """
     name = "redis-server.exe" if os.name == "nt" else "redis-server"
     if settings.redis_bin_dir:

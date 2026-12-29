@@ -2,7 +2,7 @@
 
 ## 为什么需要它
 
-`evals/README.md` 已经写清了怎么做对标，但那是**三条命令 + 若干前置**：装依赖、起栈、配 key、
+对标流程是**三条命令 + 若干前置**：装依赖、起栈、配 key、
 跑两侧、再 compare。任何一步缺失，结果就不成立 —— 而"结果不成立"最危险的表现是**跑出一份
 看起来正常的报告**（例如 Chiron 侧根本没起来、报告里全是失败，却被读成"对手更强"）。
 
@@ -16,7 +16,7 @@
     python -m evals.reproduce --model gpt-4o-mini --out-dir out    # 端到端（跑两侧 + 对照）
     python -m evals.reproduce --compare a.json b.json              # 已有报告，只对照
 
-## 两条硬约束（与 README 一致）
+## 两条硬约束
 
 * **替身（`--submit scripted`）只验证链路、不代表能力** ⇒ 本脚本**不接受**它作为对标输入；
 * deepagents 侧依赖（langchain / langgraph）**不在主依赖清单** ⇒ 缺失时提示装到**独立环境**，

@@ -59,7 +59,7 @@ export default {
   tab_business: "إعدادات الأعمال",
   tab_connections: "الاتصالات والمفاتيح",
   tab_ops: "مقتطفات التشغيل",
-  // ── وضع التشغيل (محلي / سحابي): إعداد على مستوى الجهاز، انظر docs/desktop-local/contracts.md ──
+  // ── وضع التشغيل (محلي / سحابي): إعداد على مستوى الجهاز ──
   run_mode: "وضع التشغيل",
   run_mode_current: "الوضع الحالي: {mode}",
   run_mode_local: "محلي",

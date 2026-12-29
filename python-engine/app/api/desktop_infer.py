@@ -30,7 +30,7 @@
 用量：成功的请求把 token 数累加到 ``desktop:infer:usage:{tenant}:{date}``（Redis Hash，
 按 UTC 日期分桶，TTL 40 天）。**这里不写 credits** —— credits 的商业口径与计价表在 Go
 网管的 billing 链（``internal/api/submit_handler.go`` 的 biller）里，引擎自己兼一份只
-会导致重复扣费；本键只做用量对账与后续自动计费的输入（见 contracts.md）。
+会导致重复扣费；本键只做用量对账与后续自动计费的输入。
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ class DesktopInferMessage(BaseModel):
 
 
 class DesktopInferRequest(BaseModel):
-    """片段推理请求。字段与渲染进程约定一致（见 docs/desktop-local/contracts.md）。"""
+    """片段推理请求。字段与渲染进程约定一致。"""
 
     model: str = Field(min_length=1, max_length=200)
     messages: list[DesktopInferMessage] = Field(min_length=1, max_length=200)

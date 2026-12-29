@@ -58,8 +58,7 @@ class VolumeInfo:
     #: "none" | "block-clone"（ReFS 同卷）| "reflink"（btrfs/xfs）| "clonefile"（APFS）
     cow: str = "none"
     #: 本机是否具备 ProjFS（Windows "Projected File System" 可选功能）。
-    #: 具备 ≠ 已实现：我们只探测能力，provider 还没做（门禁与决策见
-    #: `docs/desktop-local/contracts.md`）。
+    #: 具备 ≠ 已实现：我们只探测能力，provider 还没做。
     projfs: bool = False
     notes: list[str] = field(default_factory=list)
 

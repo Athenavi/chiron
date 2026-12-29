@@ -12,7 +12,7 @@ package api
 //	   透传（ForwardRequest 是流式的，2M 字符的片段不会被整个读进内存，也不会被
 //	   panic 时的 body dump 带出来）。
 //
-// 计费口径（契约见 docs/desktop-local/contracts.md；三条先于实现写死）：
+// 计费口径（三条先于实现写死）：
 //
 //	1. 本地模式不计费 —— 本地后端（desktop-local）与本地 provider 的推理不产生云端成本，
 //	   不写 credits，也不写 `desktop:infer:usage:*`（那是云端对账账本，混进本地用量会让
@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	// desktopInferPath 引擎侧路径（契约见 docs/desktop-local/contracts.md）。
+	// desktopInferPath 引擎侧路径。
 	desktopInferPath = "/v1/desktop/infer"
 
 	// desktopInferMaxBodyBytes 请求体上限（16 MiB）。业务上限是引擎侧的 messages

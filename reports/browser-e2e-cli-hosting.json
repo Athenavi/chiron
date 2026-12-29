@@ -1,0 +1,144 @@
+{
+  "at": "2026-12-29T23:05:32.497Z",
+  "base": "http://127.0.0.1:50270",
+  "staticChecks": [
+    {
+      "method": "GET",
+      "path": "/",
+      "status": 200,
+      "headers": {
+        "accept-ranges": "bytes",
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT",
+        "last-modified": "Tue, 29 Dec 2026 18:19:47 GMT",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "bodyBytes": 3988,
+      "bodySha256": "eb72efda4a15c7eee3d585c1b61d65d7f42b27e843a1cd1690e0994537a757c8",
+      "bodyPreview": "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=devic"
+    },
+    {
+      "method": "GET",
+      "path": "/chiron_web.js",
+      "status": 200,
+      "headers": {
+        "accept-ranges": "bytes",
+        "cache-control": "no-cache",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT",
+        "last-modified": "Tue, 29 Dec 2026 22:52:33 GMT",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "bodyBytes": 176091,
+      "bodySha256": "ad4f353b4e2d6fc9410dcc4b9c46c88c8f0621203c66d6c6e1d859fd9a5569c3",
+      "bodyPreview": "export class IntoUnderlyingByteSource {\n    __destroy_into_raw() {\n        const ptr = this.__wbg_ptr;\n        this.__wb"
+    },
+    {
+      "method": "HEAD",
+      "path": "/chiron_web_bg.wasm",
+      "status": 200,
+      "headers": {
+        "accept-ranges": "bytes",
+        "cache-control": "no-cache",
+        "connection": "close",
+        "content-length": "25298065",
+        "content-type": "application/wasm",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT",
+        "last-modified": "Tue, 29 Dec 2026 22:52:33 GMT",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "bodyBytes": 0,
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bodyPreview": ""
+    },
+    {
+      "method": "GET",
+      "path": "/some/spa/route",
+      "status": 200,
+      "headers": {
+        "accept-ranges": "bytes",
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT",
+        "last-modified": "Tue, 29 Dec 2026 18:19:47 GMT",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "bodyBytes": 3988,
+      "bodySha256": "eb72efda4a15c7eee3d585c1b61d65d7f42b27e843a1cd1690e0994537a757c8",
+      "bodyPreview": "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=devic"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/nope",
+      "status": 404,
+      "headers": {
+        "content-length": "96",
+        "content-type": "application/json",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT"
+      },
+      "bodyBytes": 96,
+      "bodySha256": "7322d4fec150337ac7daa98136750f8d221760944f98c7794da17eff9acda355",
+      "bodyPreview": "{\"success\":false,\"code\":\"not_found\",\"error\":\"resource not found\",\"message\":\"resource not found\"}"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "status": 200,
+      "headers": {
+        "content-length": "15",
+        "content-type": "application/json",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT"
+      },
+      "bodyBytes": 15,
+      "bodySha256": "a29ee2b15c494311c52521766e44af56a3ad2248e7a8ab465e5206463c13d288",
+      "bodyPreview": "{\"status\":\"ok\"}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/sessions",
+      "status": 401,
+      "headers": {
+        "content-length": "109",
+        "content-type": "application/json",
+        "date": "Tue, 29 Dec 2026 23:05:32 GMT"
+      },
+      "bodyBytes": 109,
+      "bodySha256": "e203f9588f18fddbfe7f2333094e9592984a56235afe130df42d7ce309653294",
+      "bodyPreview": "{\"success\":false,\"code\":\"unauthorized\",\"error\":\"authentication required\",\"message\":\"authentication required\"}"
+    }
+  ],
+  "bootstrap": {
+    "status": 200,
+    "contentType": "application/json",
+    "tokenReceivedInMemory": true,
+    "topLevelKeys": [
+      "success",
+      "data"
+    ]
+  },
+  "authenticatedSessions": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "data": {
+        "items": [],
+        "total": 0,
+        "limit": 20,
+        "offset": 0
+      }
+    }
+  },
+  "expectedIndexSha256": "eb72efda4a15c7eee3d585c1b61d65d7f42b27e843a1cd1690e0994537a757c8"
+}

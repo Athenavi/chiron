@@ -998,7 +998,7 @@ class ServiceManager:
         targets = services or list(SERVICES.keys())
 
         # gateway 依赖编译产物 chiron.exe；缺失或源码比产物新时自动构建
-        # （README: start 自动构建 Go；避免启动过期版本导致修复未生效）
+        # （start 自动构建 Go；避免启动过期版本导致修复未生效）
         if "gateway" in targets:
             exe_path = Path(SERVICES["gateway"]["cmd"][0])
             if gateway_needs_rebuild(exe_path):

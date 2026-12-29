@@ -251,7 +251,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   /**
-   * 本地会话：`POST /v1/auth/session` 换本地用户 + 设备 token（contracts.md）。
+   * 本地会话：`POST /v1/auth/session` 换本地用户 + 设备 token。
    *
    * 幂等：已有 user + token 时直接返回 true。失败**不抛错** —— 本地后端可能还没
    * 启动完（首启 / 重启窗口），把启动流程拖死在 token 初始化里不值得；

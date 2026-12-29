@@ -2,7 +2,7 @@
  * Chiron Desktop — preload
  *
  * 只暴露只读信息与明确的几个动作，不暴露 require / 任意 ipc 通道。
- * 页面通过 `window.chironDesktop` 读取（契约见 docs/desktop-local/contracts.md）。
+ * 页面通过 `window.chironDesktop` 读取。
  */
 const { contextBridge, ipcRenderer } = require('electron')
 const shared = require('./shared.cjs')

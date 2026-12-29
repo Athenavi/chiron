@@ -210,7 +210,7 @@ def adapt(env: dict[str, str]) -> list[str]:
 
     # ③ sandbox：后端是 service 且服务不可达 ⇒ **不再自动退回进程内**。
     #
-    # 这里曾经是 `env["SANDBOX_BACKEND"] = "local"`。它让 README 的「沙箱不可用时
+    # 这里曾经是 `env["SANDBOX_BACKEND"] = "local"`。它让「沙箱不可用时
     # 拒绝启动，不偷偷回退」彻底失真：`run.py start` 一路绿灯，引擎却带着
     # `SANDBOX_BACKEND=local` 起在进程内（实测见 logs/python-engine.stderr.log 首行），
     # 而真正的门禁 `_apply_sandbox_service_branch()` 因为读到 `local` 直接恒等返回、

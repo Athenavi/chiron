@@ -1,7 +1,7 @@
 /**
  * Chiron Desktop — 运行模式切换
  *
- * 契约（docs/desktop-local/contracts.md）：
+ * 契约：
  *   切模式只清「离开模式」的 cookie / localStorage / IndexedDB / CacheStorage /
  *   Service Worker / HTTP 缓存 / token；**默认不删** userData/local/**；
  *   切换后必须重启应用，避免两个后端并存。

@@ -508,7 +508,7 @@ func InjectSessionRuntime(w http.ResponseWriter, r *http.Request, body map[strin
 	}
 	// 工作台上下文：与 SSE 链路共用 buildTurnWorkbenchContext；client 项目镜像
 	// 失败明确拒绝本轮（503）。即使没有 session_id 也必须注入 isolation /
-	// workspace_mode，否则引擎回落默认策略（允许联网）。见 contracts.md §1.3。
+	// workspace_mode，否则引擎回落默认策略（允许联网）。
 	ctxMap, _ := body["context"].(map[string]interface{})
 	wb, _, ctxErr := buildTurnWorkbenchContext(r.Context(), claims, sessionID, ctxMap)
 	if ctxErr != nil {

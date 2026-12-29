@@ -1,0 +1,1944 @@
+{
+  "label": "edge-21da9e1",
+  "startedAt": "2026-12-29T23:06:30.117Z",
+  "finishedAt": "2026-12-29T23:06:48.309Z",
+  "url": "http://127.0.0.1:26047/",
+  "browserExe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "browserName": "msedge.exe",
+  "browserVersion": "Edg/159.0.4402.78",
+  "browserExitCode": 0,
+  "browserClosedByUs": true,
+  "messageSent": "请用本地 stub 完成一次流式验证，并展示 thinking 与长消息换行。",
+  "consoleEvents": [
+    {
+      "at": "2026-12-29T23:06:31.005Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+    },
+    {
+      "at": "2026-12-29T23:06:31.008Z",
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:26047/"
+    },
+    {
+      "at": "2026-12-29T23:06:31.262Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+    },
+    {
+      "at": "2026-12-29T23:06:31.262Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+    },
+    {
+      "at": "2026-12-29T23:06:31.283Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-29T23:06:31.283Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-29T23:06:31.284Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-29T23:06:31.284Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-29T23:06:31.284Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    }
+  ],
+  "exceptionEvents": [],
+  "logEntries": [
+    {
+      "at": "2026-12-29T23:06:31.216Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:26047/chiron_web.js"
+    }
+  ],
+  "requests": [
+    {
+      "requestId": "9C68A8DD3DCF70197453775F564F209D",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "resourceType": "Document",
+      "startedAt": 1798585590697,
+      "cdpTimestamp": 74877.453551,
+      "cdpWallTime": 1798585590.696581,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "authorizationTokenFingerprint": null,
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/html",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "responseType": "Document",
+      "responseAt": 1798585590706,
+      "responseCdpTimestamp": null,
+      "dataBytes": 3988,
+      "encodedBytes": 0,
+      "dataEvents": 1,
+      "finishedAt": 1798585590736,
+      "outcome": "finished",
+      "encodedDataLength": 4270,
+      "finishedCdpTimestamp": 74877.460103,
+      "startedRelativeToEnterMs": -5865,
+      "responseRelativeToEnterMs": -5856,
+      "finishedRelativeToEnterMs": -5826
+    },
+    {
+      "requestId": "42800.2",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/chiron_web.js",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "resourceType": "Script",
+      "startedAt": 1798585590737,
+      "cdpTimestamp": 74877.474715,
+      "cdpWallTime": 1798585590.717813,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "authorizationTokenFingerprint": null,
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/javascript",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "x-frame-options": "DENY"
+      },
+      "responseType": "Script",
+      "responseAt": 1798585590739,
+      "responseCdpTimestamp": null,
+      "dataBytes": 176091,
+      "encodedBytes": 176091,
+      "dataEvents": 4,
+      "finishedAt": 1798585590740,
+      "outcome": "finished",
+      "encodedDataLength": 176381,
+      "finishedCdpTimestamp": 74877.481433,
+      "startedRelativeToEnterMs": -5825,
+      "responseRelativeToEnterMs": -5823,
+      "finishedRelativeToEnterMs": -5822
+    },
+    {
+      "requestId": "42800.3",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/chiron_web_bg.wasm",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "resourceType": "Fetch",
+      "startedAt": 1798585590740,
+      "cdpTimestamp": 74877.489098,
+      "cdpWallTime": 1798585590.732419,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "authorizationTokenFingerprint": null,
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/wasm",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "25298065",
+        "content-type": "application/wasm",
+        "x-frame-options": "DENY"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585590742,
+      "responseCdpTimestamp": null,
+      "dataBytes": 25298065,
+      "encodedBytes": 25298065,
+      "dataEvents": 727,
+      "finishedAt": 1798585590986,
+      "outcome": "finished",
+      "encodedDataLength": 25298358,
+      "finishedCdpTimestamp": 74877.73733,
+      "startedRelativeToEnterMs": -5822,
+      "responseRelativeToEnterMs": -5820,
+      "finishedRelativeToEnterMs": -5576
+    },
+    {
+      "requestId": "42800.4",
+      "method": "POST",
+      "url": "http://127.0.0.1:26047/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "resourceType": "Fetch",
+      "startedAt": 1798585591411,
+      "cdpTimestamp": 74878.166598,
+      "cdpWallTime": 1798585591.409676,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "authorizationTokenFingerprint": null,
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "302"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585591415,
+      "responseCdpTimestamp": null,
+      "dataBytes": 302,
+      "encodedBytes": 302,
+      "dataEvents": 1,
+      "finishedAt": 1798585591416,
+      "outcome": "finished",
+      "encodedDataLength": 411,
+      "finishedCdpTimestamp": 74878.171028,
+      "startedRelativeToEnterMs": -5151,
+      "responseRelativeToEnterMs": -5147,
+      "finishedRelativeToEnterMs": -5146
+    },
+    {
+      "requestId": "42800.5",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": 1798585591418,
+      "cdpTimestamp": 74878.174761,
+      "cdpWallTime": 1798585591.41781,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "69"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585591421,
+      "responseCdpTimestamp": null,
+      "dataBytes": 69,
+      "encodedBytes": 69,
+      "dataEvents": 1,
+      "finishedAt": 1798585591421,
+      "outcome": "finished",
+      "encodedDataLength": 177,
+      "finishedCdpTimestamp": 74878.177416,
+      "startedRelativeToEnterMs": -5144,
+      "responseRelativeToEnterMs": -5141,
+      "finishedRelativeToEnterMs": -5141
+    },
+    {
+      "requestId": "42800.6",
+      "method": "POST",
+      "url": "http://127.0.0.1:26047/v1/sessions",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions",
+      "resourceType": "Fetch",
+      "startedAt": 1798585594317,
+      "cdpTimestamp": 74881.073574,
+      "cdpWallTime": 1798585594.316663,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": "{\"title\":\"\"}",
+      "postDataTruncated": false,
+      "status": 201,
+      "statusText": "Created",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "164"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585594321,
+      "responseCdpTimestamp": null,
+      "dataBytes": 164,
+      "encodedBytes": 164,
+      "dataEvents": 1,
+      "finishedAt": 1798585594321,
+      "outcome": "finished",
+      "encodedDataLength": 278,
+      "finishedCdpTimestamp": 74881.077494,
+      "startedRelativeToEnterMs": -2245,
+      "responseRelativeToEnterMs": -2241,
+      "finishedRelativeToEnterMs": -2241
+    },
+    {
+      "requestId": "42800.7",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": 1798585594322,
+      "cdpTimestamp": 74881.079363,
+      "cdpWallTime": 1798585594.322408,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "209"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585594325,
+      "responseCdpTimestamp": null,
+      "dataBytes": 209,
+      "encodedBytes": 209,
+      "dataEvents": 1,
+      "finishedAt": 1798585594325,
+      "outcome": "finished",
+      "encodedDataLength": 318,
+      "finishedCdpTimestamp": 74881.081957,
+      "startedRelativeToEnterMs": -2240,
+      "responseRelativeToEnterMs": -2237,
+      "finishedRelativeToEnterMs": -2237
+    },
+    {
+      "requestId": "42800.8",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "pathname": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "pathWithQuery": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "resourceType": "Fetch",
+      "startedAt": 1798585594327,
+      "cdpTimestamp": 74881.08363,
+      "cdpWallTime": 1798585594.326682,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "46"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585594357,
+      "responseCdpTimestamp": null,
+      "dataBytes": 46,
+      "encodedBytes": 46,
+      "dataEvents": 1,
+      "finishedAt": 1798585594357,
+      "outcome": "finished",
+      "encodedDataLength": 154,
+      "finishedCdpTimestamp": 74881.08547,
+      "startedRelativeToEnterMs": -2235,
+      "responseRelativeToEnterMs": -2205,
+      "finishedRelativeToEnterMs": -2205
+    },
+    {
+      "requestId": "42800.9",
+      "method": "POST",
+      "url": "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "pathname": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "pathWithQuery": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "resourceType": "Fetch",
+      "startedAt": 1798585596572,
+      "cdpTimestamp": 74883.328044,
+      "cdpWallTime": 1798585596.571129,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": "{\"content\":\"请用本地 stub 完成一次流式验证，并展示 thinking 与长消息换行。\"}",
+      "postDataTruncated": false,
+      "status": 201,
+      "statusText": "Created",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "278"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585596574,
+      "responseCdpTimestamp": null,
+      "dataBytes": 278,
+      "encodedBytes": 278,
+      "dataEvents": 1,
+      "finishedAt": 1798585596574,
+      "outcome": "finished",
+      "encodedDataLength": 392,
+      "finishedCdpTimestamp": 74883.330862,
+      "startedRelativeToEnterMs": 10,
+      "responseRelativeToEnterMs": 12,
+      "finishedRelativeToEnterMs": 12
+    },
+    {
+      "requestId": "42800.10",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+      "pathname": "/v1/events",
+      "pathWithQuery": "/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+      "resourceType": "Fetch",
+      "startedAt": 1798585596577,
+      "cdpTimestamp": 74883.33311,
+      "cdpWallTime": 1798585596.576171,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": null,
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/event-stream",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "transfer-encoding": "chunked",
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585596589,
+      "responseCdpTimestamp": null,
+      "dataBytes": 3770,
+      "encodedBytes": 3874,
+      "dataEvents": 16,
+      "failedAt": 1798585603528,
+      "outcome": "failed",
+      "errorText": "net::ERR_ABORTED",
+      "canceled": true,
+      "blockedReason": null,
+      "failureType": "Fetch",
+      "startedRelativeToEnterMs": 15,
+      "responseRelativeToEnterMs": 27,
+      "finishedRelativeToEnterMs": null
+    },
+    {
+      "requestId": "42800.11",
+      "method": "POST",
+      "url": "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns",
+      "pathname": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns",
+      "pathWithQuery": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns",
+      "resourceType": "Fetch",
+      "startedAt": 1798585596593,
+      "cdpTimestamp": 74883.349056,
+      "cdpWallTime": 1798585596.592126,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationTokenFingerprint": "8d88344517d02ccb",
+      "secretFoundInUrl": false,
+      "postData": "{}",
+      "postDataTruncated": false,
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/json",
+      "protocol": "http/1.1",
+      "fromDiskCache": false,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "1345"
+      },
+      "responseType": "Fetch",
+      "responseAt": 1798585603528,
+      "responseCdpTimestamp": null,
+      "dataBytes": 1345,
+      "encodedBytes": 1345,
+      "dataEvents": 1,
+      "finishedAt": 1798585603528,
+      "outcome": "finished",
+      "encodedDataLength": 1455,
+      "finishedCdpTimestamp": 74890.24764,
+      "startedRelativeToEnterMs": 31,
+      "responseRelativeToEnterMs": 6966,
+      "finishedRelativeToEnterMs": 6966
+    }
+  ],
+  "loadingFailures": [
+    {
+      "requestId": "42800.10",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+      "pathname": "/v1/events",
+      "errorText": "net::ERR_ABORTED",
+      "canceled": true,
+      "blockedReason": null,
+      "failureType": "Fetch",
+      "failedAt": "2026-12-29T23:06:43.528Z",
+      "relativeToTurnResponseMs": 0
+    }
+  ],
+  "capturedBodies": [
+    {
+      "requestId": "42800.5",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "status": 200,
+      "reason": "loadingFinished",
+      "bodyBytes": 69,
+      "encodedChars": 69,
+      "base64Encoded": false,
+      "file": "raw/edge-21da9e1-42800.5-GET-_v1_sessions.txt",
+      "secretFoundInBody": false
+    },
+    {
+      "requestId": "42800.6",
+      "method": "POST",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions",
+      "status": 201,
+      "reason": "loadingFinished",
+      "bodyBytes": 164,
+      "encodedChars": 164,
+      "base64Encoded": false,
+      "file": "raw/edge-21da9e1-42800.6-POST-_v1_sessions.txt",
+      "secretFoundInBody": false
+    },
+    {
+      "requestId": "42800.7",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "status": 200,
+      "reason": "loadingFinished",
+      "bodyBytes": 209,
+      "encodedChars": 209,
+      "base64Encoded": false,
+      "file": "raw/edge-21da9e1-42800.7-GET-_v1_sessions.txt",
+      "secretFoundInBody": false
+    },
+    {
+      "requestId": "42800.8",
+      "method": "GET",
+      "pathname": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "pathWithQuery": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "status": 200,
+      "reason": "loadingFinished",
+      "bodyBytes": 46,
+      "encodedChars": 46,
+      "base64Encoded": false,
+      "file": "raw/edge-21da9e1-42800.8-GET-_v1_sessions_sess_1c90b0c71e01e2a691722b8782a5207d_messages.txt",
+      "secretFoundInBody": false
+    },
+    {
+      "requestId": "42800.9",
+      "method": "POST",
+      "pathname": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "pathWithQuery": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+      "status": 201,
+      "reason": "loadingFinished",
+      "bodyBytes": 278,
+      "encodedChars": 232,
+      "base64Encoded": false,
+      "file": "raw/edge-21da9e1-42800.9-POST-_v1_sessions_sess_1c90b0c71e01e2a691722b8782a5207d_messages.txt",
+      "secretFoundInBody": false
+    },
+    {
+      "requestId": "42800.11",
+      "method": "POST",
+      "pathname": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns",
+      "pathWithQuery": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns",
+      "status": 200,
+      "reason": "loadingFinished",
+      "bodyBytes": 1345,
+      "encodedChars": 981,
+      "base64Encoded": false,
+      "file": "raw/edge-21da9e1-42800.11-POST-_v1_sessions_sess_1c90b0c71e01e2a691722b8782a5207d_turns.txt",
+      "secretFoundInBody": false,
+      "turn": {
+        "success": true,
+        "status": "completed",
+        "turnId": "turn_abc4aaec26728c713c5be42c9f276cc4",
+        "error": null,
+        "inputTokens": 137,
+        "outputTokens": 421,
+        "messageCount": 1,
+        "messages": [
+          {
+            "id": "msg_d7b0ae0cbff5cf946956e6284499c58b",
+            "role": "assistant",
+            "seq": 2,
+            "contentChars": 638,
+            "contentPreview": "端到端验证回复（本地 stub，无外网请求）。\n\n第一段：thinking 流式草稿与正文草稿相互独立；这里包含中文、English words、JSON 引号 \"example\"、反斜杠 \\ 以及换行。\n第二段（长连续文本换行检查）：连续无空格长文本自动换行验证LongMessageWrapWithCjkAndAsc",
+            "containsThinkingWord": false
+          }
+        ]
+      }
+    }
+  ],
+  "responseCaptures": [
+    {
+      "requestId": "42800.10",
+      "method": "GET",
+      "url": "http://127.0.0.1:26047/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+      "reason": "loadingFailed",
+      "error": "Error: Network.getResponseBody: No data found for resource with given identifier",
+      "at": "2026-12-29T23:06:43.530Z"
+    }
+  ],
+  "timeline": {
+    "navigateRequestedAt": "2026-12-29T23:06:30.680Z",
+    "canvasDetectedAt": "2026-12-29T23:06:31.143Z",
+    "readyCheck": {
+      "canvas": 1,
+      "paragraphs": 0,
+      "status": "loaded"
+    },
+    "chatClick": {
+      "x": 70,
+      "y": 107,
+      "at": "2026-12-29T23:06:33.352Z"
+    },
+    "newSessionClick": {
+      "x": 492,
+      "y": 138,
+      "at": "2026-12-29T23:06:34.306Z"
+    },
+    "newSessionRequestAt": "2026-12-29T23:06:34.317Z",
+    "chatSessionReadyAt": "2026-12-29T23:06:35.612Z",
+    "inputClick": {
+      "x": 776,
+      "y": 669,
+      "at": "2026-12-29T23:06:35.646Z"
+    },
+    "insertText": {
+      "chars": 39,
+      "at": "2026-12-29T23:06:36.020Z"
+    },
+    "enter": {
+      "key": "Enter",
+      "method": "CDP rawKeyDown/keyUp",
+      "at": "2026-12-29T23:06:36.562Z",
+      "epochMs": 1798585596562
+    },
+    "sendRequestObservedAt": "2026-12-29T23:06:36.619Z",
+    "sendRequestStartedAt": "2026-12-29T23:06:36.572Z",
+    "turnRequestAt": "2026-12-29T23:06:36.593Z",
+    "finalCaptureAt": "2026-12-29T23:06:47.735Z"
+  },
+  "screenshots": {
+    "home": {
+      "file": "home.png",
+      "bytes": 33722
+    },
+    "chat": {
+      "file": "chat.png",
+      "bytes": 36255
+    },
+    "chatSession": {
+      "file": "chat-session.png",
+      "bytes": 47131
+    },
+    "typed": {
+      "file": "typed.png",
+      "bytes": 52518
+    },
+    "final": {
+      "file": "final.png",
+      "bytes": 151501
+    }
+  },
+  "timelineScreenshots": [
+    {
+      "index": 1,
+      "relativeToEnterMs": 8,
+      "at": "2026-12-29T23:06:36.619Z",
+      "file": "frame-01-t00008ms.png",
+      "bytes": 57497
+    },
+    {
+      "index": 2,
+      "relativeToEnterMs": 205,
+      "at": "2026-12-29T23:06:36.806Z",
+      "file": "frame-02-t00205ms.png",
+      "bytes": 68476
+    },
+    {
+      "index": 3,
+      "relativeToEnterMs": 393,
+      "at": "2026-12-29T23:06:36.987Z",
+      "file": "frame-03-t00393ms.png",
+      "bytes": 68465
+    },
+    {
+      "index": 4,
+      "relativeToEnterMs": 578,
+      "at": "2026-12-29T23:06:37.174Z",
+      "file": "frame-04-t00578ms.png",
+      "bytes": 80435
+    },
+    {
+      "index": 5,
+      "relativeToEnterMs": 765,
+      "at": "2026-12-29T23:06:37.368Z",
+      "file": "frame-05-t00765ms.png",
+      "bytes": 80435
+    },
+    {
+      "index": 6,
+      "relativeToEnterMs": 951,
+      "at": "2026-12-29T23:06:37.557Z",
+      "file": "frame-06-t00951ms.png",
+      "bytes": 91782
+    },
+    {
+      "index": 7,
+      "relativeToEnterMs": 1137,
+      "at": "2026-12-29T23:06:37.742Z",
+      "file": "frame-07-t01137ms.png",
+      "bytes": 91782
+    },
+    {
+      "index": 8,
+      "relativeToEnterMs": 1325,
+      "at": "2026-12-29T23:06:37.927Z",
+      "file": "frame-08-t01325ms.png",
+      "bytes": 91782
+    },
+    {
+      "index": 9,
+      "relativeToEnterMs": 1510,
+      "at": "2026-12-29T23:06:38.118Z",
+      "file": "frame-09-t01510ms.png",
+      "bytes": 99604
+    },
+    {
+      "index": 10,
+      "relativeToEnterMs": 1696,
+      "at": "2026-12-29T23:06:38.301Z",
+      "file": "frame-10-t01696ms.png",
+      "bytes": 99604
+    },
+    {
+      "index": 11,
+      "relativeToEnterMs": 1883,
+      "at": "2026-12-29T23:06:38.491Z",
+      "file": "frame-11-t01883ms.png",
+      "bytes": 108687
+    },
+    {
+      "index": 12,
+      "relativeToEnterMs": 2070,
+      "at": "2026-12-29T23:06:38.672Z",
+      "file": "frame-12-t02070ms.png",
+      "bytes": 108687
+    },
+    {
+      "index": 13,
+      "relativeToEnterMs": 2255,
+      "at": "2026-12-29T23:06:38.865Z",
+      "file": "frame-13-t02255ms.png",
+      "bytes": 108687
+    },
+    {
+      "index": 14,
+      "relativeToEnterMs": 2443,
+      "at": "2026-12-29T23:06:39.045Z",
+      "file": "frame-14-t02443ms.png",
+      "bytes": 114633
+    },
+    {
+      "index": 15,
+      "relativeToEnterMs": 2630,
+      "at": "2026-12-29T23:06:39.239Z",
+      "file": "frame-15-t02630ms.png",
+      "bytes": 114633
+    },
+    {
+      "index": 16,
+      "relativeToEnterMs": 2830,
+      "at": "2026-12-29T23:06:39.443Z",
+      "file": "frame-16-t02830ms.png",
+      "bytes": 123961
+    },
+    {
+      "index": 17,
+      "relativeToEnterMs": 3034,
+      "at": "2026-12-29T23:06:39.642Z",
+      "file": "frame-17-t03034ms.png",
+      "bytes": 123972
+    },
+    {
+      "index": 18,
+      "relativeToEnterMs": 3223,
+      "at": "2026-12-29T23:06:39.824Z",
+      "file": "frame-18-t03223ms.png",
+      "bytes": 135939
+    },
+    {
+      "index": 19,
+      "relativeToEnterMs": 3410,
+      "at": "2026-12-29T23:06:40.020Z",
+      "file": "frame-19-t03410ms.png",
+      "bytes": 135928
+    },
+    {
+      "index": 20,
+      "relativeToEnterMs": 3613,
+      "at": "2026-12-29T23:06:40.223Z",
+      "file": "frame-20-t03613ms.png",
+      "bytes": 147340
+    },
+    {
+      "index": 21,
+      "relativeToEnterMs": 3815,
+      "at": "2026-12-29T23:06:40.446Z",
+      "file": "frame-21-t03815ms.png",
+      "bytes": 156102
+    },
+    {
+      "index": 22,
+      "relativeToEnterMs": 4035,
+      "at": "2026-12-29T23:06:40.662Z",
+      "file": "frame-22-t04035ms.png",
+      "bytes": 156114
+    },
+    {
+      "index": 23,
+      "relativeToEnterMs": 4252,
+      "at": "2026-12-29T23:06:40.872Z",
+      "file": "frame-23-t04252ms.png",
+      "bytes": 164645
+    },
+    {
+      "index": 24,
+      "relativeToEnterMs": 4455,
+      "at": "2026-12-29T23:06:41.075Z",
+      "file": "frame-24-t04455ms.png",
+      "bytes": 164635
+    },
+    {
+      "index": 25,
+      "relativeToEnterMs": 4660,
+      "at": "2026-12-29T23:06:41.277Z",
+      "file": "frame-25-t04660ms.png",
+      "bytes": 173420
+    },
+    {
+      "index": 26,
+      "relativeToEnterMs": 4864,
+      "at": "2026-12-29T23:06:41.480Z",
+      "file": "frame-26-t04864ms.png",
+      "bytes": 173420
+    },
+    {
+      "index": 27,
+      "relativeToEnterMs": 5067,
+      "at": "2026-12-29T23:06:41.678Z",
+      "file": "frame-27-t05067ms.png",
+      "bytes": 162205
+    },
+    {
+      "index": 28,
+      "relativeToEnterMs": 5267,
+      "at": "2026-12-29T23:06:41.908Z",
+      "file": "frame-28-t05267ms.png",
+      "bytes": 162205
+    },
+    {
+      "index": 29,
+      "relativeToEnterMs": 5498,
+      "at": "2026-12-29T23:06:42.117Z",
+      "file": "frame-29-t05498ms.png",
+      "bytes": 171864
+    },
+    {
+      "index": 30,
+      "relativeToEnterMs": 5701,
+      "at": "2026-12-29T23:06:42.320Z",
+      "file": "frame-30-t05701ms.png",
+      "bytes": 171864
+    },
+    {
+      "index": 31,
+      "relativeToEnterMs": 5902,
+      "at": "2026-12-29T23:06:42.525Z",
+      "file": "frame-31-t05902ms.png",
+      "bytes": 171864
+    },
+    {
+      "index": 32,
+      "relativeToEnterMs": 6105,
+      "at": "2026-12-29T23:06:42.723Z",
+      "file": "frame-32-t06105ms.png",
+      "bytes": 171875
+    },
+    {
+      "index": 33,
+      "relativeToEnterMs": 6307,
+      "at": "2026-12-29T23:06:42.923Z",
+      "file": "frame-33-t06307ms.png",
+      "bytes": 171875
+    },
+    {
+      "index": 34,
+      "relativeToEnterMs": 6507,
+      "at": "2026-12-29T23:06:43.122Z",
+      "file": "frame-34-t06507ms.png",
+      "bytes": 171864
+    },
+    {
+      "index": 35,
+      "relativeToEnterMs": 6706,
+      "at": "2026-12-29T23:06:43.320Z",
+      "file": "frame-35-t06706ms.png",
+      "bytes": 171864
+    },
+    {
+      "index": 36,
+      "relativeToEnterMs": 6907,
+      "at": "2026-12-29T23:06:43.527Z",
+      "file": "frame-36-t06907ms.png",
+      "bytes": 171864
+    },
+    {
+      "index": 37,
+      "relativeToEnterMs": 7110,
+      "at": "2026-12-29T23:06:43.738Z",
+      "file": "frame-37-t07110ms.png",
+      "bytes": 151501
+    },
+    {
+      "index": 38,
+      "relativeToEnterMs": 7329,
+      "at": "2026-12-29T23:06:43.936Z",
+      "file": "frame-38-t07329ms.png",
+      "bytes": 151501
+    },
+    {
+      "index": 39,
+      "relativeToEnterMs": 7517,
+      "at": "2026-12-29T23:06:44.123Z",
+      "file": "frame-39-t07517ms.png",
+      "bytes": 151501
+    },
+    {
+      "index": 40,
+      "relativeToEnterMs": 7705,
+      "at": "2026-12-29T23:06:44.318Z",
+      "file": "frame-40-t07705ms.png",
+      "bytes": 151491
+    },
+    {
+      "index": 41,
+      "relativeToEnterMs": 7896,
+      "at": "2026-12-29T23:06:44.507Z",
+      "file": "frame-41-t07896ms.png",
+      "bytes": 151491
+    },
+    {
+      "index": 42,
+      "relativeToEnterMs": 8100,
+      "at": "2026-12-29T23:06:44.714Z",
+      "file": "frame-42-t08100ms.png",
+      "bytes": 151501
+    },
+    {
+      "index": 43,
+      "relativeToEnterMs": 8304,
+      "at": "2026-12-29T23:06:44.915Z",
+      "file": "frame-43-t08304ms.png",
+      "bytes": 151501
+    },
+    {
+      "index": 44,
+      "relativeToEnterMs": 8507,
+      "at": "2026-12-29T23:06:45.123Z",
+      "file": "frame-44-t08507ms.png",
+      "bytes": 151501
+    },
+    {
+      "index": 45,
+      "relativeToEnterMs": 8710,
+      "at": "2026-12-29T23:06:45.327Z",
+      "file": "frame-45-t08710ms.png",
+      "bytes": 151491
+    },
+    {
+      "index": 46,
+      "relativeToEnterMs": 8913,
+      "at": "2026-12-29T23:06:45.530Z",
+      "file": "frame-46-t08913ms.png",
+      "bytes": 151491
+    },
+    {
+      "index": 47,
+      "relativeToEnterMs": 9115,
+      "at": "2026-12-29T23:06:45.732Z",
+      "file": "frame-47-t09115ms.png",
+      "bytes": 151501
+    }
+  ],
+  "probes": {
+    "home": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:26047/",
+      "origin": "http://127.0.0.1:26047",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "devicePixelRatio": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1410,
+        "height": 805,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "activeElement": {
+        "tag": "TEXTAREA",
+        "type": "",
+        "ariaLabel": "",
+        "valueLength": 0,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 7,
+          "height": 7
+        }
+      },
+      "localStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "sessionStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "cookie": {
+        "length": 0,
+        "leakedTokenLabels": [],
+        "secretFound": false,
+        "value": ""
+      },
+      "resourceUrls": [
+        "http://127.0.0.1:26047/chiron_web.js",
+        "http://127.0.0.1:26047/chiron_web_bg.wasm",
+        "http://127.0.0.1:26047/v1/auth/session",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0"
+      ],
+      "hook": {
+        "errors": [],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [],
+        "focusEvents": []
+      },
+      "leakedTokenLabelsInUrl": [],
+      "leakedTokenLabelsInResourceUrls": [],
+      "secretInUrl": false,
+      "secretInResourceUrls": false
+    },
+    "chat": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:26047/",
+      "origin": "http://127.0.0.1:26047",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "devicePixelRatio": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1410,
+        "height": 805,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "activeElement": {
+        "tag": "TEXTAREA",
+        "type": "",
+        "ariaLabel": "",
+        "valueLength": 0,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 7,
+          "height": 7
+        }
+      },
+      "localStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "sessionStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "cookie": {
+        "length": 0,
+        "leakedTokenLabels": [],
+        "secretFound": false,
+        "value": ""
+      },
+      "resourceUrls": [
+        "http://127.0.0.1:26047/chiron_web.js",
+        "http://127.0.0.1:26047/chiron_web_bg.wasm",
+        "http://127.0.0.1:26047/v1/auth/session",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0"
+      ],
+      "hook": {
+        "errors": [],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [],
+        "focusEvents": [
+          {
+            "type": "focusin",
+            "target": "TEXTAREA",
+            "ariaLabel": "",
+            "at": "2026-12-29T23:06:33.354Z"
+          }
+        ]
+      },
+      "leakedTokenLabelsInUrl": [],
+      "leakedTokenLabelsInResourceUrls": [],
+      "secretInUrl": false,
+      "secretInResourceUrls": false
+    },
+    "afterNewSession": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:26047/",
+      "origin": "http://127.0.0.1:26047",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "devicePixelRatio": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1410,
+        "height": 805,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "activeElement": {
+        "tag": "TEXTAREA",
+        "type": "",
+        "ariaLabel": "",
+        "valueLength": 0,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 7,
+          "height": 7
+        }
+      },
+      "localStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "sessionStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "cookie": {
+        "length": 0,
+        "leakedTokenLabels": [],
+        "secretFound": false,
+        "value": ""
+      },
+      "resourceUrls": [
+        "http://127.0.0.1:26047/chiron_web.js",
+        "http://127.0.0.1:26047/chiron_web_bg.wasm",
+        "http://127.0.0.1:26047/v1/auth/session",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages"
+      ],
+      "hook": {
+        "errors": [],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [],
+        "focusEvents": [
+          {
+            "type": "focusin",
+            "target": "TEXTAREA",
+            "ariaLabel": "",
+            "at": "2026-12-29T23:06:33.354Z"
+          }
+        ]
+      },
+      "leakedTokenLabelsInUrl": [],
+      "leakedTokenLabelsInResourceUrls": [],
+      "secretInUrl": false,
+      "secretInResourceUrls": false
+    },
+    "beforeInsert": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:26047/",
+      "origin": "http://127.0.0.1:26047",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "devicePixelRatio": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1410,
+        "height": 805,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "activeElement": {
+        "tag": "TEXTAREA",
+        "type": "",
+        "ariaLabel": "",
+        "valueLength": 0,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 7,
+          "height": 7
+        }
+      },
+      "localStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "sessionStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "cookie": {
+        "length": 0,
+        "leakedTokenLabels": [],
+        "secretFound": false,
+        "value": ""
+      },
+      "resourceUrls": [
+        "http://127.0.0.1:26047/chiron_web.js",
+        "http://127.0.0.1:26047/chiron_web_bg.wasm",
+        "http://127.0.0.1:26047/v1/auth/session",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages"
+      ],
+      "hook": {
+        "errors": [],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [],
+        "focusEvents": [
+          {
+            "type": "focusin",
+            "target": "TEXTAREA",
+            "ariaLabel": "",
+            "at": "2026-12-29T23:06:33.354Z"
+          }
+        ]
+      },
+      "leakedTokenLabelsInUrl": [],
+      "leakedTokenLabelsInResourceUrls": [],
+      "secretInUrl": false,
+      "secretInResourceUrls": false
+    },
+    "typed": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:26047/",
+      "origin": "http://127.0.0.1:26047",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "devicePixelRatio": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1410,
+        "height": 805,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "activeElement": {
+        "tag": "TEXTAREA",
+        "type": "",
+        "ariaLabel": "",
+        "valueLength": 39,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 7,
+          "height": 7
+        }
+      },
+      "localStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "sessionStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "cookie": {
+        "length": 0,
+        "leakedTokenLabels": [],
+        "secretFound": false,
+        "value": ""
+      },
+      "resourceUrls": [
+        "http://127.0.0.1:26047/chiron_web.js",
+        "http://127.0.0.1:26047/chiron_web_bg.wasm",
+        "http://127.0.0.1:26047/v1/auth/session",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages"
+      ],
+      "hook": {
+        "errors": [],
+        "rejections": [],
+        "inputEvents": [
+          {
+            "type": "insertText",
+            "dataChars": 39,
+            "target": "TEXTAREA",
+            "valueLength": 39,
+            "at": "2026-12-29T23:06:36.024Z"
+          }
+        ],
+        "keydowns": [],
+        "focusEvents": [
+          {
+            "type": "focusin",
+            "target": "TEXTAREA",
+            "ariaLabel": "",
+            "at": "2026-12-29T23:06:33.354Z"
+          }
+        ]
+      },
+      "leakedTokenLabelsInUrl": [],
+      "leakedTokenLabelsInResourceUrls": [],
+      "secretInUrl": false,
+      "secretInResourceUrls": false
+    },
+    "final": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:26047/",
+      "origin": "http://127.0.0.1:26047",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "devicePixelRatio": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1410,
+        "height": 805,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "activeElement": {
+        "tag": "TEXTAREA",
+        "type": "",
+        "ariaLabel": "",
+        "valueLength": 39,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 7,
+          "height": 7
+        }
+      },
+      "localStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "sessionStorage": {
+        "error": null,
+        "keys": [],
+        "leakedTokenLabels": [],
+        "secretFoundInValues": false,
+        "valuesLengths": []
+      },
+      "cookie": {
+        "length": 0,
+        "leakedTokenLabels": [],
+        "secretFound": false,
+        "value": ""
+      },
+      "resourceUrls": [
+        "http://127.0.0.1:26047/chiron_web.js",
+        "http://127.0.0.1:26047/chiron_web_bg.wasm",
+        "http://127.0.0.1:26047/v1/auth/session",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions",
+        "http://127.0.0.1:26047/v1/sessions?limit=100&offset=0",
+        "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+        "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+        "http://127.0.0.1:26047/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+        "http://127.0.0.1:26047/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns"
+      ],
+      "hook": {
+        "errors": [],
+        "rejections": [],
+        "inputEvents": [
+          {
+            "type": "insertText",
+            "dataChars": 39,
+            "target": "TEXTAREA",
+            "valueLength": 39,
+            "at": "2026-12-29T23:06:36.024Z"
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "target": "TEXTAREA",
+            "shiftKey": false,
+            "ctrlKey": false,
+            "metaKey": false,
+            "at": "2026-12-29T23:06:36.564Z"
+          }
+        ],
+        "focusEvents": [
+          {
+            "type": "focusin",
+            "target": "TEXTAREA",
+            "ariaLabel": "",
+            "at": "2026-12-29T23:06:33.354Z"
+          }
+        ]
+      },
+      "leakedTokenLabelsInUrl": [],
+      "leakedTokenLabelsInResourceUrls": [],
+      "secretInUrl": false,
+      "secretInResourceUrls": false
+    }
+  },
+  "checks": {
+    "consoleEventTypes": {
+      "info": 4,
+      "warning": 5
+    },
+    "consoleErrorCount": 0,
+    "exceptionCount": 0,
+    "logLevelCounts": {
+      "warning": 1
+    },
+    "logErrorCount": 0,
+    "http404Count": 0,
+    "httpErrorCount": 0,
+    "loadingFailureCount": 1,
+    "abnormalLoadingFailureCount": 0,
+    "protectedRequestCount": 7,
+    "protectedRequestsAllBearerAndSameToken": true,
+    "protectedRequestTokenFingerprintCount": 1,
+    "messageContentMatchesInsertedText": true,
+    "sseResponseDataEvents": 16,
+    "sseResponseDataBytes": 3770,
+    "sseTapEventCount": null,
+    "sseTapEventTypeCounts": {},
+    "gatewayTokenCapturedInMemoryOnly": true,
+    "authTokenCapture": {
+      "attempted": true,
+      "captured": true,
+      "tokenLength": 71,
+      "rawBodyCapturedInMemoryOnly": true,
+      "error": null,
+      "reason": "loadingFinished"
+    },
+    "tokenLeaks": [],
+    "gatewayTokenLeaks": [],
+    "stubApiKeyLeaks": [],
+    "hookWindowErrors": 0,
+    "hookUnhandledRejections": 0
+  },
+  "errors": [],
+  "cleanup": {
+    "profileRemoved": true,
+    "error": null
+  },
+  "viewport": {
+    "width": 1410,
+    "height": 805
+  },
+  "sseTap": {
+    "requestId": "42800.10",
+    "mode": "Network.streamResourceContent + IO.read",
+    "bytes": 0,
+    "chunkCount": 0,
+    "eof": false,
+    "error": null,
+    "startedRelativeToEnterMs": 27,
+    "completedRelativeToEnterMs": 32,
+    "captureFile": null
+  },
+  "browserStderrTail": [
+    "[41756:29692:1230/070630.322:ERROR:components\\named_mojo_ipc_server\\named_mojo_server_endpoint_connector_win.cc:200] Failed to claim pipe name plugin_browser_pipe_Default_; another process may already own it: 拒绝访问。 (0x5)",
+    "DevTools listening on ws://127.0.0.1:57532/devtools/browser/6774ef9c-7e75-4ddc-b867-055ac8e55265",
+    "[41756:38816:1230/070630.516:ERROR:chrome\\browser\\importer\\edge_china_browsers\\edge_qqbrowser_importer_utils_win.cc:165] QQBrowser user data path not found."
+  ],
+  "networkSummary": {
+    "totalRequests": 11,
+    "responses": [
+      {
+        "method": "GET",
+        "path": "/",
+        "status": 200,
+        "mimeType": "text/html",
+        "outcome": "finished",
+        "authorizationPresent": null,
+        "authorizationScheme": null,
+        "authorizationTokenFingerprint": null,
+        "responseHeaders": {
+          "cache-control": "no-cache",
+          "content-length": "3988",
+          "content-type": "text/html",
+          "referrer-policy": "no-referrer",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/chiron_web.js",
+        "status": 200,
+        "mimeType": "text/javascript",
+        "outcome": "finished",
+        "authorizationPresent": null,
+        "authorizationScheme": null,
+        "authorizationTokenFingerprint": null,
+        "responseHeaders": {
+          "cache-control": "no-cache",
+          "referrer-policy": "no-referrer",
+          "x-content-type-options": "nosniff",
+          "content-length": "176091",
+          "content-type": "text/javascript",
+          "x-frame-options": "DENY"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/chiron_web_bg.wasm",
+        "status": 200,
+        "mimeType": "application/wasm",
+        "outcome": "finished",
+        "authorizationPresent": null,
+        "authorizationScheme": null,
+        "authorizationTokenFingerprint": null,
+        "responseHeaders": {
+          "cache-control": "no-cache",
+          "referrer-policy": "no-referrer",
+          "x-content-type-options": "nosniff",
+          "content-length": "25298065",
+          "content-type": "application/wasm",
+          "x-frame-options": "DENY"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/auth/session",
+        "status": 200,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": null,
+        "authorizationScheme": null,
+        "authorizationTokenFingerprint": null,
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "302"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/sessions?limit=100&offset=0",
+        "status": 200,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "69"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/sessions",
+        "status": 201,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "164"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/sessions?limit=100&offset=0",
+        "status": 200,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "209"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+        "status": 200,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "46"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/messages",
+        "status": 201,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "278"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+        "status": 200,
+        "mimeType": "text/event-stream",
+        "outcome": "failed",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "transfer-encoding": "chunked",
+          "cache-control": "no-cache",
+          "content-type": "text/event-stream"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/sessions/sess_1c90b0c71e01e2a691722b8782a5207d/turns",
+        "status": 200,
+        "mimeType": "application/json",
+        "outcome": "finished",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationTokenFingerprint": "8d88344517d02ccb",
+        "responseHeaders": {
+          "content-type": "application/json",
+          "content-length": "1345"
+        }
+      }
+    ],
+    "loadingFailures": [
+      {
+        "requestId": "42800.10",
+        "method": "GET",
+        "url": "http://127.0.0.1:26047/v1/events?session_id=sess_1c90b0c71e01e2a691722b8782a5207d",
+        "pathname": "/v1/events",
+        "errorText": "net::ERR_ABORTED",
+        "canceled": true,
+        "blockedReason": null,
+        "failureType": "Fetch",
+        "failedAt": "2026-12-29T23:06:43.528Z",
+        "relativeToTurnResponseMs": 0
+      }
+    ],
+    "abnormalLoadingFailures": [],
+    "httpErrors": [],
+    "notFound": [],
+    "sseRequestId": "42800.10",
+    "sseStatus": 200,
+    "sseMimeType": "text/event-stream",
+    "sseOutcome": "failed",
+    "sseDataReceivedEvents": 16,
+    "sseDataReceivedBytes": 3770,
+    "sseAbortedAtRelativeToTurnResponseMs": 0,
+    "sseBodyCaptureNote": "CDP getResponseBody is unavailable after the client aborts the SSE fetch; the passive streamResourceContent tap captured only the initial ready frame. Event consumption is evidenced by network dataReceived plus the stub chunk log and browser screenshots.",
+    "sseCaptureMode": null,
+    "sseTapEventCount": null,
+    "sseTapEventTypeCounts": {},
+    "sseTapEvents": null,
+    "sseTap": {
+      "requestId": "42800.10",
+      "mode": "Network.streamResourceContent + IO.read",
+      "bytes": 0,
+      "chunkCount": 0,
+      "eof": false,
+      "error": null,
+      "startedRelativeToEnterMs": 27,
+      "completedRelativeToEnterMs": 32,
+      "captureFile": null
+    },
+    "turnResponse": {
+      "success": true,
+      "status": "completed",
+      "turnId": "turn_abc4aaec26728c713c5be42c9f276cc4",
+      "error": null,
+      "inputTokens": 137,
+      "outputTokens": 421,
+      "messageCount": 1,
+      "messages": [
+        {
+          "id": "msg_d7b0ae0cbff5cf946956e6284499c58b",
+          "role": "assistant",
+          "seq": 2,
+          "contentChars": 638,
+          "contentPreview": "端到端验证回复（本地 stub，无外网请求）。\n\n第一段：thinking 流式草稿与正文草稿相互独立；这里包含中文、English words、JSON 引号 \"example\"、反斜杠 \\ 以及换行。\n第二段（长连续文本换行检查）：连续无空格长文本自动换行验证LongMessageWrapWithCjkAndAsc",
+          "containsThinkingWord": false
+        }
+      ]
+    }
+  },
+  "redactionReplacements": 0
+}

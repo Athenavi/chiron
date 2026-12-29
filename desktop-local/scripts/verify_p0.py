@@ -107,7 +107,7 @@ def dir_size_bytes(path: Path) -> int:
 
 def _print_header(data_dir: Path) -> None:
     print("=" * 78)
-    print("Chiron 本地 core — P0 存储验证（docs/desktop-local/contracts.md）")
+    print("Chiron 本地 core — P0 存储验证")
     print(f"数据目录: {data_dir}")
     print("=" * 78)
 

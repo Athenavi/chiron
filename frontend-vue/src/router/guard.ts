@@ -14,7 +14,7 @@ import { WELCOME_ENTRY_PATHS, shouldAutoEnterWelcome } from '../api/welcomeStatu
  * localStorage.role（可被用户篡改为 owner）。每次进入 admin 页都向后端拉权威身份，
  * 防止伪 admin 借守卫放行敏感管理接口。
  *
- * 双模式（docs/desktop-local/contracts.md）：本地模式的服务端就是同一个 Go 网关，
+ * 双模式：本地模式的服务端就是同一个 Go 网关，
  * 只是运行位置在本机，身份由 `POST /v1/auth/session` 免口令下发（真实 user + 真实
  * JWT，见 internal/api/auth_local_session.go）。因此**判定逻辑与云端共用同一条路径**，
  * 差别只有两点：

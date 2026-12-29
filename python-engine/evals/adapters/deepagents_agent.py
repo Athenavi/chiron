@@ -15,7 +15,7 @@
 3. **步数口径对齐**：Chiron 侧的 `steps` = `llm_call` span 数（模型调用回合数），这里取
    **AIMessage 的数量** —— 两者都是"模型往返轮数"。若改用工具调用数，两边就不可比了。
 
-用法（需先装依赖并配模型密钥；见 README 的 E3 说明）：
+用法（需先装依赖并配模型密钥）：
 
 ```bash
 python -m evals.adapters.deepagents_agent --suite full --tier full \\

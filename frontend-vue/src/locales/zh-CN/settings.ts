@@ -55,7 +55,7 @@ export default {
   tab_business: "业务配置",
   tab_connections: "连接与密钥",
   tab_ops: "运维片段",
-  // ── 运行模式（local / cloud）：设备级设置，切换代价见 docs/desktop-local/contracts.md ──
+  // ── 运行模式（local / cloud）：设备级设置 ──
   run_mode: "运行模式",
   run_mode_current: "当前模式：{mode}",
   run_mode_local: "本地",
@@ -137,7 +137,7 @@ export default {
   shortcut_conflict: "该组合已被「{name}」占用",
   shortcut_not_customizable: "此快捷键不可修改",
 
-  // ── 运行模式（local / cloud）：设备级设置，切换代价见 docs/desktop-local/contracts.md ──
+  // ── 运行模式（local / cloud）：设备级设置 ──
   run_mode_local_hint: "本地模式：内置数据库、网关与引擎都在本机运行，数据不出本机。需要连接局域网或公网服务时，点「打开连接设置」填写服务地址。",
   // ── 运行状态：远程模式下"谁在跑 agent / 工具与文件在哪 / 现在通不通" ──
   run_status_title: "运行状态",

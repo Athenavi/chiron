@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成十二批 M1/M2 垂直切片（详见 §1.1）。
+并完成十三批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -150,13 +150,23 @@
   最新 UI/client 的 release 重建也已完成：wasm 24.067MiB（较上一轮 18.716MiB +28.6%），
   Chrome 153/Edge 159 无网关降级路径继续通过；另用临时同源代理 + 真实 gateway/SQLite（预置会话与
   user/assistant/tool 消息，无 provider）验证 bootstrap/sessions/messages 全 200、Home 最近会话与
-  Chat 真实转录可见，报告见 `reports/wasm-release-v2-smoke.md`。尚未在浏览器验证 run_turn/SSE/
-  工具卡/审批/取消；同时发现长 assistant 消息在 Chat 中被单行裁切（待修）。
+  Chat 真实转录可见，报告见 `reports/wasm-release-v2-smoke.md`。该轮尚未在浏览器验证 run_turn/SSE/
+  工具卡/审批/取消；同时发现长 assistant 消息在 Chat 中被单行裁切（随后修复）。
+  随后用最新 release（wasm **24.126MiB**，增量构建 11.92s）与 `chiron-cli serve --web-dir` 原生
+  同源托管完成 Chrome 153/Edge 159 的真实全链路 smoke：真实网关 + 本地 OpenAI-compatible stub
+  （5 段 reasoning_content + 9 段 content 延迟流）→ 点击新建会话/输入/发送 → SSE thinking/text →
+  run_turn 最终 638 字符 assistant（不含 thinking）；长无空格文本折成多行完整可见，0 console.error/
+  exception/404，token 不进 storage/cookie/URL。报告见 `reports/browser-e2e-cli-smoke.md`；浏览器端
+  工具调用/审批/edit/取消与失败重连仍未在此 smoke 覆盖（由 native 集成/状态单测覆盖）。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
 - **冗余清理**：删除只扫描已删除 docs/README 且无引用的 `scripts/doc_value_sweep.py`；修复
   `desktop-local/pyproject.toml` 的悬空 readme 字段、工具健康自检与几处失效文档引用。
+  旧栈 B1 第一批引用清理完成：54 个 Go/Python/Electron/Vue/脚本/部署文件中的注释、说明与帮助文案
+  移除/替换了已删除的 architecture/plan/ops-runbook/release-signing/desktop-local-contracts 文档引用，
+  现仓库非 docs/reports 中该批路径零残留；仅注释/帮助文本变化，`go build -mod=mod ./...`、Python
+  `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
 - **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 653 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
@@ -166,13 +176,15 @@
   旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
 - **尚未达到 M1/M2 出口**：Chat 已支持 text 增量、工具/审批/停止、edit 参数编辑与桌面受限工作区
   工具、thinking 过程展示，但尚无 usage 可视化、生产级更多工具（shell/Git/网络等未做）、Markdown/附件；
-  thinking 不落库；长消息换行/thinking 卡片尚未在最新浏览器/真实窗口复验；审批票据/active 占用仅进程内不跨进程协调；
+  thinking 不落库；长消息换行/流式 thinking 已在最新 release 的 Chrome/Edge 验证，但尚未在真实桌面
+  窗口做视觉/IME 验收；审批票据/active 占用仅进程内不跨进程协调；
   旧回合 metadata 缺失时有损回退；回合 HTTP 响应仍阻塞完成，SSE 终态以最终响应为准。
   Chat 默认 30s 请求超时小于网关 300s 回合超时，长回合需显式调大或改流式。
   尚未用真实外部 LLM 端点测试，只有本地 OpenAI SSE stub 经真实 provider/gateway 的端到端测试；
-  Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息成功路径，但尚未在浏览器验证 run_turn/
-  SSE/工具卡/审批/取消/thinking；最新 UI 换行/edit/thinking 改动后的 release wasm 未重新构建
-  （上次 24.067MiB）；CLI 已用 `--web-dir` 原生托管 dist，但仅实现 serve/migrate/health
+  Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息与 run_turn/SSE text+thinking/长消息换行
+  （最新 release 24.126MiB），但尚未在浏览器验证工具卡/审批/edit/取消/失败重连；一次探索性运行曾见
+  账号头短暂空白、正式 Chrome/Edge 重跑未复现，原因未定位；CLI 已用 `--web-dir` 原生托管 dist，
+  但仅实现 serve/migrate/health
   （无 start/stop/status/import-legacy，且不注册工作区工具；根内符号链接视为可信部署内容），
   非回环部署受本地引导闸门限制；Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
 

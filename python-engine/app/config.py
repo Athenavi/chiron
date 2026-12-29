@@ -450,7 +450,7 @@ class Settings(BaseSettings):
     #: 关闭设 ``XERJ_AUTOINDEX_ENABLED=false``。
     xerj_autoindex_enabled: bool = True
     #: 是否允许隔离档位**降级**后继续执行（默认 False = fail-closed）。
-    #: 本机缺机制时，宁可拒绝执行也不静默退回未隔离状态 —— 与 README 的
+    #: 本机缺机制时，宁可拒绝执行也不静默退回未隔离状态 —— 与
     #: 「沙箱不可用时拒绝启动，不偷偷回退」保持一致。单机开发可设 true。
     sandbox_isolation_allow_downgrade: bool = False
 

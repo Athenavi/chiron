@@ -5,7 +5,7 @@
  * 它只连 `127.0.0.1:<随机端口>`，带一次性 token 调 `POST /infer`，
  * 由主进程决定走本地 Ollama、用户自配的 OpenAI 兼容端点，还是云端（501 占位）。
  *
- * 硬约束（contracts.md）：
+ * 硬约束：
  *   - 只绑 127.0.0.1，随机端口；token 每次 startProxy 重新生成，stop 后即失效，
  *     不写 config.json、不落盘。
  *   - 只透传必要字段（model / messages / 少量采样参数），其它字段一律丢弃。

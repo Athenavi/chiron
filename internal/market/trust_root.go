@@ -9,7 +9,7 @@ import "strings"
 // 公钥（frontend-vue/electron/update-pubkey.cjs，Ed25519 SPKI DER base64）；这里存的是
 // 去掉 12 字节 SPKI 前缀后的 raw 32 字节 base64，与 MARKET_TRUSTED_KEYS 格式一致。
 //
-// 轮换流程见 docs/release-signing.md「市场信任根」：新旧 key_id 先并存发客户端，
+// 轮换流程：新旧 key_id 先并存发客户端，
 // 发布端再切换签名 key，等旧客户端淘汰后才移除旧公钥。运营方可用 MARKET_TRUSTED_KEYS
 // 覆盖同名 key_id（吊销/替换为无效值让解析跳过它）或追加新的信任根。
 

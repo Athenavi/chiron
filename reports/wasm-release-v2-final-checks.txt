@@ -1,4 +1,4 @@
-﻿test: exit=0 wall_s=2.62 log=wasm-release-v2-test-final.log
+test: exit=0 wall_s=2.62 log=wasm-release-v2-test-final.log
 check-wasm: exit=0 wall_s=0.86 log=wasm-release-v2-check-wasm-final.log
 clippy-native: exit=0 wall_s=1.31 log=wasm-release-v2-clippy-native.log
 clippy-wasm: exit=0 wall_s=3.27 log=wasm-release-v2-clippy-wasm.log

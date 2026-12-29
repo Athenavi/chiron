@@ -11,7 +11,7 @@
 - Rust workspace 共 10 个 crate：`chiron-contract`、`chiron-client`、`chiron-cli`、`chiron-desktop`、
   `chiron-engine`、`chiron-gateway`、`chiron-platform`、`chiron-store`、`chiron-ui`、`chiron-web`。
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
-- 已完成十二批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit 与停止按钮的 Chat）、桌面组合根
+- 已完成十三批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit 与停止按钮的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
@@ -22,7 +22,9 @@
   引擎 AgentRuntime 与 OpenAI-compatible 流式
   Provider、真实 provider 经网关的本地 stub 端到端测试、wasm 应用壳及 Chrome/Edge 的 dev/release
   真实 headless smoke、第 10 个 crate `chiron-cli`（serve/migrate/health + `--web-dir` 原生托管
-  chiron-web dist）、`reasoning_content/reasoning`→thinking 流式事件与 Chat 思考过程卡。
+  chiron-web dist）、`reasoning_content/reasoning`→thinking 流式事件与 Chat 思考过程卡、
+  最新 release + 真实 CLI 网关 + 本地 OpenAI stub 的 Chrome/Edge 端到端 streaming 验证、
+  旧栈 54 文件失效文档引用 B1 清理。
   **这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
@@ -79,21 +81,24 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 3. **桌面/UI**：桌面与 Web 入口均已注入真实 `HttpChironClient`（失败时降级）；Chat 已能加载/显示
    消息、发送后自动生成回合、按 SSE text 增量流式显示并由最终响应校准，展示临时工具卡、
    审批批准/拒绝/编辑并支持停止按钮；桌面具备受限工作区工具；已有可折叠 thinking 过程卡；
-   但无 usage 展示、Markdown/附件；长 assistant 消息换行/thinking 卡尚未在最新浏览器/真实窗口复验；
+   但无 usage 展示、Markdown/附件；长 assistant 消息换行/流式 thinking 已在最新 release 的
+   Chrome/Edge 验证，真实桌面窗口视觉/IME 未验收；
    Chat 默认 HTTP 超时 30s，可能短于网关 300s 回合超时；
    桌面在窗口打开前
    最多等待本地服务就绪 10s（不等待外部网络），启动失败仅日志降级、无窗口内错误提示；
    真实窗口、托盘、快捷键、
    DPAPI/Windows Hello、自动更新、IME/高 DPI/RTL 未做人工验收。
-4. **Web/客户端**：Chrome/Edge 的 AppShell headless smoke 已通过，最新 release wasm 24.067MiB，
-   无网关降级与真实网关同源 bootstrap/会话/消息成功路径均已验证（含 Home 最近会话与 Chat 转录）；
-   尚未在浏览器验证 run_turn/SSE 流式/工具卡/审批/取消；WebGL2 回退、Firefox/Safari、真实桌面浏览器
-   交互/IME/RTL/高 DPR、长时性能未测；最新换行/edit 改动后的 release wasm 未重建。
+4. **Web/客户端**：Chrome/Edge 的真实全链路 smoke 已通过（最新 release wasm 24.126MiB，真实
+   `chiron-cli serve --web-dir` 同源托管 + 本地 OpenAI stub）：bootstrap/会话/messages/run_turn/
+   SSE text+thinking/最终回复/长消息换行均验证；尚未在浏览器验证工具卡/审批/edit/取消/失败重连；
+   WebGL2 回退、Firefox/Safari、真实桌面浏览器交互/IME/RTL/高 DPR、长时性能未测；探索性运行曾见
+   账号头短暂空白但正式 Chrome/Edge 重跑未复现，原因未定位。
 5. **CLI**：`chiron-cli` 已有 serve/migrate/health + `--web-dir` 同源静态托管（回环默认、非回环
    显式开关、SQLite、可选 OpenAI 文本 provider、Ctrl-C 关闭；API 优先、SPA fallback、安全头/路径
    穿越防护）；仍缺 start/stop/status/import-legacy/守护进程化，且不注册桌面工作区工具，
    非回环部署受本地引导闸门限制，web 根内符号链接视为可信部署内容。
-6. **旧栈清理**：按 PRD §11 门禁和删除批次（B0/B1 已在做，B2–B7 仍待 parity）推进，不能提前删除。
+6. **旧栈清理**：B1 第一批已完成 54 个文件的失效文档引用清理（该批路径零残留，仅注释/帮助文案，
+   Go/Python/编码/门禁验证通过）；其余冗余注释、无引用死代码与 B2–B7 业务删除仍按 PRD §11 门禁推进。
 
 ## 5. 环境注意
 

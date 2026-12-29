@@ -1,4 +1,4 @@
-﻿chiron-web release wasm rebuild evidence
+chiron-web release wasm rebuild evidence
 Date: 2026-12-30 (Asia/Shanghai)
 Inputs: branch gpui-kit, HEAD 9db4217ce40df89b587b66c949e0c335c7006fd759bdb2716f369a16f7c2f44a
 Input snapshot: git status --porcelain empty at 06:00:19 and 06:02:03; chiron-client/chiron-ui/chiron-web aggregate hashes identical before/after.

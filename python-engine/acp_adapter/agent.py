@@ -146,7 +146,7 @@ class ChironACPAgent(_ACPBase):  # type: ignore[misc]  # SDK 未安装时基类�
         require_sdk()
         from acp import LoadSessionResponse
 
-        # 历史消息的端点与分页形状需要一次联调确认（见 README 的"待联调"一节）；
+        # 历史消息的端点与分页形状需要一次联调确认；
         # 这里明确返回"成功但无回放"，而不是假装把历史都灌进去了。
         logger.info("ACP load_session: session=%s（拉历史，不承诺事件回放）", session_id)
         return LoadSessionResponse()
@@ -231,7 +231,7 @@ class ChironACPAgent(_ACPBase):  # type: ignore[misc]  # SDK 未安装时基类�
             # 真正的 permission 请求要走 SDK 的 client 回调（请求方向是 agent→client）。
             # 首次联调时接上；在那之前**不假装**已经问过了 —— 只记日志。
             logger.warning(
-                "ACP permission 请求尚未接线（tool=%s call=%s）—— 见 README 的待联调一节",
+                "ACP permission 请求尚未接线（tool=%s call=%s）",
                 update.tool,
                 update.call_id,
             )

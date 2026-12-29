@@ -1,7 +1,7 @@
 /**
  * 设备级运行模式（`local` / `cloud`）store。
  *
- * 契约（docs/desktop-local/contracts.md）：
+ * 契约：
  *   · 模式的**真相在主进程** `userData/config.json`，经 preload 的 `window.chironDesktop`
  *     暴露（`mode` 属性 + `getDeviceSettings()` / `setMode()` / `restart()`）；
  *   · 渲染进程 `localStorage` 只做**镜像**（`chiron.device.mode`）—— 用于 preload 尚未
@@ -23,7 +23,7 @@ import { t } from '../i18n'
 /** 模式取值：`local` = 数据与模型都在本机；`cloud` = 连接云端/团队服务 */
 export type ChironMode = 'local' | 'cloud'
 
-/** preload 契约 `DeviceSettings`（字段顺序与含义见 contracts.md） */
+/** preload 契约 `DeviceSettings` */
 export interface DeviceSettings {
   mode: ChironMode
   apiUrl: string
@@ -705,7 +705,7 @@ export const useDeviceStore = defineStore('device', () => {
    * 只把"要不要同时删除本地数据"这一个选择透传给主进程 —— 清理哪些内容（cookie /
    * localStorage / IndexedDB / CacheStorage / Service Worker / HTTP 缓存 / token）
    * 由主进程按契约执行，渲染进程**不**自行删除用户数据（误删 `userData/local/**`
-   * 是不可逆的，见 contracts.md）。
+   * 是不可逆的）。
    *
    * 抛错语义：外壳不支持、主进程拒绝时直接抛给调用方（界面据此提示），
    * 不静默吞掉 —— 否则用户以为切了，重启后又回到原模式。
