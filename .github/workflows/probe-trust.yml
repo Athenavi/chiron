@@ -33,7 +33,7 @@ jobs:
             Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw 'signtool.exe not found on runner' }
           Write-Host "signtool: $($signtool.FullName)"
-          & $signtool.FullName sign /f $pfx /p $env:WIN_CSC_KEY_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $env:PROBE_EXE
+          & $signtool.FullName sign /f $pfx /p $env:WIN_CSC_KEY_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $exe
           if ($LASTEXITCODE -ne 0) { throw "signtool sign failed: $LASTEXITCODE" }
           $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, $env:WIN_CSC_KEY_PASSWORD)
           $cer = Join-Path $env:RUNNER_TEMP 'probe.cer'
