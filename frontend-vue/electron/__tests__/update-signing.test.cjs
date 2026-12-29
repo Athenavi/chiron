@@ -123,3 +123,16 @@ test('desktop.yml：tag 发布必须配置 WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD �
     assert.ok(wf.includes('Require code signing certificate for tagged releases'))
     assert.ok(wf.includes("github.ref_type == 'tag' && (env.WIN_CSC_LINK == '' || env.WIN_CSC_KEY_PASSWORD == '')"))
 })
+
+test('desktop.yml：自签证书仅在 runner 上临时信任根，CA 证书不触发信任步骤', () => {
+    const wf = fs.readFileSync(
+        path.resolve(__dirname, '..', '..', '..', '.github', 'workflows', 'desktop.yml'),
+        'utf8',
+    )
+    // Prepare 识别自签（Subject == Issuer）并导出公钥证书
+    assert.ok(wf.includes('$cert.Subject -eq $cert.Issuer'))
+    assert.ok(wf.includes('CHIRON_CODESIGN_CERT'))
+    // Verify 之前把自签根导入一次性 runner 的用户根存储（不改 signtool /pa 策略）
+    assert.ok(wf.includes('Trust self-signed code signing certificate'))
+    assert.ok(wf.includes('Cert:\\CurrentUser\\Root'))
+})

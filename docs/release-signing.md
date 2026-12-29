@@ -16,14 +16,16 @@ macOS 公证与 Linux 签名不在范围内（见 `frontend-vue/electron-builder
 
 | 类型 | 私钥位置 | 签发周期 | SmartScreen | 适合谁 |
 | --- | --- | --- | --- | --- |
-| 自签名 | 自己生成，本机 | 自己定 | **无效**，与未签名一样红屏 | 内部测试机、验证签名流程本身 |
+| 自签名 | 自己生成，本机（或 GitHub secret） | 自己定（脚本默认 3 年） | **不能消除红屏**；用户导入 `.cer` 后安装才显示可信发布者 | 没有 CA 证书 / 不提交实名信息时的流程验证与内部分发（第 3 节路径 D） |
 | OV（Organization Validation） | `.pfx` 文件，可导入 CI | 1–3 年 | **需要累积声誉**：新证书前几百次下载仍可能弹红屏，之后转绿 | 公开分发但预算有限 |
 | EV（Extended Validation） | 硬件令牌 / HSM，**不能导出成 .pfx** | 1–3 年 | **立即绿屏**，无需累积声誉 | 企业客户、要卖给人的商业发行 |
 
 三个容易踩的误区：
 
-1. **自签名不能消除红屏。** 它能验证的是「签名流程通了」，不是「用户能装」。
-   拿它当发版方案等于没做。
+1. **自签名不能消除红屏。** 它保证的是「安装包完整、由持有该私钥的人签发」以及
+   「签名流程通了」，不是「陌生用户能装」：终端用户要手动导入公钥证书
+   （第 3 节路径 D），SmartScreen 仍可能警告。面向公众发版要彻底解决安装体验，
+   仍需 OV/EV。
 2. **OV 不是「签了就不弹」。** 声誉绑定证书，换证书要从头累积 —— 所以 OV 证书
    到期前要提前续，别等过期重签，那等于把声誉清零。
 3. **EV 的私钥拿不到文件。** 它在 U 盾/HSM 里，CI 上要么接云签名服务
@@ -57,7 +59,7 @@ PR 与本地构建全红。
     Set-Clipboard
 ```
 
-## 3 三条启用路径
+## 3 四条启用路径
 
 ### 路径 A：环境变量 + `.pfx`（推荐，CI 用）
 
@@ -98,6 +100,63 @@ win:
 插着令牌的机器上构建。CI 想走 EV，通常要接云签名服务，那就换 `win.azureSignOptions`
 而不是本节 —— 注意 `signtoolOptions` 与 `azureSignOptions` **互斥**，同时写会
 默认走 Azure。
+
+### 路径 D：自签名证书（没有 CA 证书时的 CI 全绿方案）
+
+不想购买 / 申请 CA 证书、也不想提交任何个人或组织身份信息时使用。证书主体是
+`CN=Chiron Self-Signed Code Signing`，不含任何个人资料；私钥只在本机与 GitHub
+secrets 里。
+
+1. 在仓库根生成（PowerShell 5.1 自带 `PKI` 模块；输出默认在
+   `%USERPROFILE%\.chiron\codesign\`）：
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/new-codesign-cert.ps1
+   ```
+
+   产物：
+   - `chiron-selfsigned.pfx`：私钥 + 证书，**不要提交、注意备份**；
+   - `chiron-selfsigned.cer`：公钥证书，分发给需要信任发布者的机器；
+   - `password.txt`：pfx 密码，**不要提交**；`README.txt`：指纹与有效期。
+   默认有效期 3 年；轮换用 `-Force`。
+
+2. 提交 secrets（本机已 `gh auth login`，在仓库目录执行；Git Bash）：
+
+   ```bash
+   base64 -w0 ~/.chiron/codesign/chiron-selfsigned.pfx | gh secret set WIN_CSC_LINK -R Athenavi/chiron
+   tr -d '\r\n' < ~/.chiron/codesign/password.txt | gh secret set WIN_CSC_KEY_PASSWORD -R Athenavi/chiron
+   ```
+
+3. CI 行为（`.github/workflows/desktop.yml` 已实现）：
+   - `Prepare code signing certificate` 读证书后判断 `Subject == Issuer` —— 是自签
+     时把公钥证书导出到 `$RUNNER_TEMP\codesign-selfsigned.cer` 并写入
+     `GITHUB_ENV` 的 `CHIRON_CODESIGN_CERT`；正式 CA 证书不写（`Subject != Issuer`），
+     现有行为不变。
+   - `Trust self-signed code signing certificate` 在验签前把该公钥证书导入
+     **runner 当前用户的** `Cert:\CurrentUser\Root`（一次性 runner，job 结束即失效；
+     不需要管理员权限，也不影响其它机器），于是 `Verify installer signature` 的
+     `signtool verify /pa` 与 `sign-windows.ps1 -Mode Verify` 仍按最严格的链校验通过，
+     没有放宽验签策略。
+   - tag 发布的 `Require code signing certificate for tagged releases` 门禁照旧：
+     缺 `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` 依然拒绝出包。
+
+4. 让终端用户信任（可选；否则安装包仍显示「未知发布者」）。普通用户 PowerShell：
+
+   ```powershell
+   Import-Certificate -FilePath .\chiron-selfsigned.cer -CertStoreLocation Cert:\CurrentUser\Root
+   ```
+
+   全机生效需要管理员 + `Cert:\LocalMachine\Root`。
+
+**必须如实告知下载者的局限**：
+
+- 自签证书**不能消除 SmartScreen 红屏**（没有公开信誉，也未经 CA 验证发布者身份）。
+  它只保证「安装包确实由持有该私钥的人签发、打包后未被篡改」，适合内部工具、
+  自用发布、以及让签名 / 验签流程在 CI 里真正跑通。
+- 私钥与 `password.txt` 泄漏 = 别人可冒名签发安装包；`~/.chiron/codesign/` 不要入库、
+  不要传公开网盘。
+- 证书到期（默认 3 年）：已签名安装包带 RFC 3161 时间戳，到期后仍可验证；但**新的**
+  构建需要重新生成证书并轮换两个 secrets，再重新分发 `.cer`。
 
 ## 4 无证书时的行为
 
@@ -178,6 +237,13 @@ win:
 `frontend-vue/release/*.exe` 定位产物，**不需要** `working-directory`。
 它需要 `signtool.exe`：`windows-latest` 镜像自带 Windows SDK，PATH 里就有；
 找不到时脚本会以退出码 2 报「环境不可用」（而不是含糊地说验签失败）。
+
+走路径 D 的自签证书时，`Prepare code signing certificate` 会额外导出公钥证书并写入
+`GITHUB_ENV` 的 `CHIRON_CODESIGN_CERT`；yml 在 `Verify installer signature` 之前
+插入 `Trust self-signed code signing certificate`（条件同样是
+`if: ${{ env.WIN_CSC_LINK != '' }}`，没有该变量时直接空操作），把公钥证书导入
+runner 当前用户的 `Cert:\CurrentUser\Root`。这一步只对自签证书生效，正式 CA 证书
+不会设置 `CHIRON_CODESIGN_CERT`，验签策略仍是 `signtool verify /pa`。
 
 还没拿到证书时，可以先只加 `Verify installer signature` 并带上
 `continue-on-error: true` 观察一段时间：它会持续告诉你产物是否未签名，

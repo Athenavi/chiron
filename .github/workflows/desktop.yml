@@ -17,6 +17,9 @@
 # electron-builder（见 Prepare code signing certificate）。tag 发布（正式 Release）
 # 必须配置证书：缺 secret 时构建直接失败，拒绝产出未签名安装包；workflow_dispatch
 # 仍允许未签名包，仅供自用，不可公开分发。
+# 没有 CA 证书时可用自签名证书（scripts/new-codesign-cert.ps1 生成，不涉个人身份）：
+# 它能跑通签名与验签（自签根仅在 runner 上临时信任），但终端安装时仍会看到
+# SmartScreen 警告，详见 docs/release-signing.md「路径 D」。
 name: Desktop
 
 on:
@@ -295,6 +298,9 @@ jobs:
       # （ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED），「跳过签名」会变成「构建硬失败」。
       # 未配置 secret 时 WIN_CSC_LINK 是空串，本 step 与下面的验签整体跳过 —— 不配
       # 证书也能出包（产物未签名，仅供自用，见 docs/release-signing.md）。
+      # 自签证书（scripts/new-codesign-cert.ps1 生成；见文档路径 D）：Subject == Issuer
+      # 时额外导出公钥证书到 RUNNER_TEMP 并写进 GITHUB_ENV，供下面临时信任自签根；
+      # 正式 CA 证书不触发，行为与之前一致。
       - name: Prepare code signing certificate
         if: ${{ env.WIN_CSC_LINK != '' }}
         shell: pwsh
@@ -303,14 +309,28 @@ jobs:
           # 本地/自建 runner 可能直接给路径（sign-windows.ps1 两种形态都认）；
           # 只有 base64 才需要落成文件。这里保持两种形态一致，免得换了形态就红。
           if (Test-Path -LiteralPath $link -PathType Leaf) {
-            Write-Host "WIN_CSC_LINK is already a certificate file: $link"
-            exit 0
+            $pfx = $link
+            Write-Host "WIN_CSC_LINK is already a certificate file: $pfx"
+          } else {
+            $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($link.Trim()))
+            # 写回 GITHUB_ENV 覆盖 job 级的 base64 值：后续步骤只认这一个真实路径。
+            "WIN_CSC_LINK=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "certificate written to $pfx"
           }
-          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($link.Trim()))
-          # 写回 GITHUB_ENV 覆盖 job 级的 base64 值：后续步骤只认这一个真实路径。
-          "WIN_CSC_LINK=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "certificate written to $pfx"
+          # 不导出私钥、不落证书存储：只读公钥部分，供自签场景的验签信任步骤用。
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $pfx, $env:WIN_CSC_KEY_PASSWORD,
+            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+          if ($cert.Subject -eq $cert.Issuer) {
+            $cer = Join-Path $env:RUNNER_TEMP 'codesign-selfsigned.cer'
+            [IO.File]::WriteAllBytes($cer, $cert.Export(
+              [System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+            "CHIRON_CODESIGN_CERT=$cer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "self-signed certificate detected: public certificate exported to $cer"
+          } else {
+            Write-Host "CA-issued certificate detected (issuer: $($cert.Issuer))"
+          }
 
       # 缓存 Electron / electron-builder 下载的工具与 zip，避免每次发布重新拉取。
       - name: Cache Electron downloads
@@ -361,6 +381,20 @@ jobs:
       # 或时间戳缺失。没有证书时必然红，所以与 Prepare 同一个 if 守卫。
       # 为什么放在 Package 之后：必须验的是 electron-builder 实际产出的字节；
       # 脚本内部按 frontend-vue/release/*.exe 定位，所以不需要 working-directory。
+      # 自签证书的根不在 runner 的受信任根里，signtool verify /pa 会因「根不受信任」
+      # 失败。先把它临时导入当前用户的 Root 存储；CA 证书不会写 CHIRON_CODESIGN_CERT，
+      # 所以本 step 对正式证书是空操作。runner 是一次性的，不会影响别的构建。
+      - name: Trust self-signed code signing certificate
+        if: ${{ env.WIN_CSC_LINK != '' }}
+        shell: pwsh
+        run: |
+          if (-not $env:CHIRON_CODESIGN_CERT) {
+            Write-Host "no self-signed certificate to trust (CA-issued certificate)"
+            exit 0
+          }
+          Import-Certificate -FilePath $env:CHIRON_CODESIGN_CERT -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+          Write-Host "trusted self-signed certificate for this runner: $env:CHIRON_CODESIGN_CERT"
+
       - name: Verify installer signature
         if: ${{ env.WIN_CSC_LINK != '' }}
         shell: pwsh
