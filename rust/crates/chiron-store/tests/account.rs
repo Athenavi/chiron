@@ -40,7 +40,7 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
     let path = dir.join("chiron.db");
     {
         let store = SqliteStore::open(&path).expect("open store");
-        assert_eq!(SCHEMA_VERSION, 2);
+        assert_eq!(SCHEMA_VERSION, 3);
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
         for _ in 0..3 {
             assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);
@@ -298,6 +298,166 @@ fn accounts_tokens_and_settings_persist_across_reopen() {
         Some(json!("zh-CN"))
     );
 
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v2_database_upgrades_to_v3_with_gateway_user_defaults() {
+    const V1_SCHEMA: &str = include_str!("../src/schema.sql");
+    const V2_SCHEMA: &str = include_str!("../src/schema_v2.sql");
+    let dir = temp_dir("v2-upgrade");
+    let path = dir.join("chiron.db");
+    {
+        let conn = Connection::open(&path).expect("create v2 db");
+        conn.execute_batch(V1_SCHEMA).expect("apply v1 schema");
+        conn.execute_batch(V2_SCHEMA).expect("apply v2 schema");
+        conn.execute_batch(
+            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+                 VALUES ('legacy', 'legacy@example.com', 'legacy', '$argon2id$legacy', 100, 200);
+             PRAGMA user_version = 2;",
+        )
+        .expect("seed v2 rows");
+    }
+
+    let store = SqliteStore::open(&path).expect("upgrade on open");
+    assert_eq!(store.schema_version().expect("version"), 3);
+    let user = store
+        .get_user("legacy")
+        .expect("get upgraded user")
+        .expect("legacy user exists");
+    assert_eq!(user.email, "legacy@example.com");
+    assert_eq!(user.username, "legacy");
+    assert_eq!(user.name, "legacy@example.com");
+    assert_eq!(user.nickname, "legacy@example.com");
+    assert_eq!(user.role, "member");
+    assert_eq!(user.tenant_id, 1);
+    assert!(!user.must_change_password);
+    assert!(user.password_set());
+    assert_eq!(user.password_hash.as_deref(), Some("$argon2id$legacy"));
+    assert_eq!(
+        store
+            .find_user_by_email("LEGACY@example.com")
+            .expect("find by email")
+            .map(|user| user.id),
+        Some("legacy".to_owned())
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gateway_user_fields_roundtrip_update_and_persist() {
+    let dir = temp_dir("gateway-fields");
+    let path = dir.join("chiron.db");
+    let user_id;
+    {
+        let store = SqliteStore::open(&path).expect("open store");
+        let created = store
+            .create_user(
+                NewUser::new(" Alice@Example.com ", "Alice")
+                    .with_name("Alice Cooper")
+                    .with_nickname("Ali")
+                    .with_role("admin")
+                    .with_tenant_id(7)
+                    .with_must_change_password(true)
+                    .with_password_hash("$argon2id$opaque"),
+            )
+            .expect("create user");
+        assert_eq!(created.email, "alice@example.com");
+        assert_eq!(created.username, "alice");
+        assert_eq!(created.name, "Alice Cooper");
+        assert_eq!(created.nickname, "Ali");
+        assert_eq!(created.role, "admin");
+        assert_eq!(created.tenant_id, 7);
+        assert!(created.must_change_password);
+        assert!(created.password_set());
+        user_id = created.id.clone();
+
+        let defaults = store
+            .create_user(NewUser::new("bob@example.com", ""))
+            .expect("create default user");
+        assert_eq!(defaults.name, "bob@example.com");
+        assert_eq!(defaults.nickname, "bob@example.com");
+        assert_eq!(defaults.role, "member");
+        assert_eq!(defaults.tenant_id, 1);
+        assert!(!defaults.must_change_password);
+        assert!(!defaults.password_set());
+
+        let only_username = store
+            .create_user(NewUser::new("", "Carol").with_password_hash("hash"))
+            .expect("create username-only user");
+        assert_eq!(only_username.name, "carol");
+        assert_eq!(only_username.nickname, "carol");
+        assert!(only_username.password_set());
+
+        assert!(matches!(
+            store.create_user(NewUser::new("x@example.com", "").with_tenant_id(0)),
+            Err(StoreError::InvalidInput(_))
+        ));
+
+        let updated = store
+            .update_user(
+                &created.id,
+                UserUpdate::new()
+                    .with_name("Alice Updated")
+                    .with_role("owner")
+                    .with_tenant_id(9)
+                    .with_must_change_password(false),
+            )
+            .expect("update gateway fields");
+        assert_eq!(updated.name, "Alice Updated");
+        assert_eq!(updated.nickname, "Ali");
+        assert_eq!(updated.role, "owner");
+        assert_eq!(updated.tenant_id, 9);
+        assert!(!updated.must_change_password);
+        assert_eq!(updated.password_hash.as_deref(), Some("$argon2id$opaque"));
+        assert!(updated.password_set());
+
+        assert!(matches!(
+            store.update_user(&created.id, UserUpdate::new().with_tenant_id(0)),
+            Err(StoreError::InvalidInput(_))
+        ));
+        assert_eq!(
+            store
+                .find_user_by_email("ALICE@EXAMPLE.COM")
+                .expect("find by email")
+                .map(|user| user.id),
+            Some(created.id.clone())
+        );
+        assert_eq!(
+            store
+                .find_user_by_email("alice")
+                .expect("username is not email"),
+            None
+        );
+
+        // 用户名可以长得像别人的邮箱，但 find_user_by_email 只认邮箱列。
+        let impostor = store
+            .create_user(NewUser::new("", "alice@example.com"))
+            .expect("username-only impostor");
+        assert_ne!(impostor.id, created.id);
+        assert_eq!(
+            store
+                .find_user_by_email("alice@example.com")
+                .expect("email owner still wins")
+                .map(|user| user.id),
+            Some(created.id.clone())
+        );
+    }
+
+    let store = SqliteStore::open(&path).expect("reopen store");
+    let user = store
+        .get_user(&user_id)
+        .expect("get persisted user")
+        .expect("user exists");
+    assert_eq!(user.name, "Alice Updated");
+    assert_eq!(user.nickname, "Ali");
+    assert_eq!(user.role, "owner");
+    assert_eq!(user.tenant_id, 9);
+    assert!(!user.must_change_password);
+    assert!(user.password_set());
+    assert_eq!(user.password_hash.as_deref(), Some("$argon2id$opaque"));
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

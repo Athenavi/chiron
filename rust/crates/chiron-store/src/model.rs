@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 新建用户未指定角色时使用的默认角色。
+pub const DEFAULT_USER_ROLE: &str = "member";
+/// 新建用户未指定租户时使用的默认租户 id。
+pub const DEFAULT_USER_TENANT_ID: i64 = 1;
+
 /// 会话元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -326,6 +331,16 @@ pub struct User {
     pub email: String,
     /// 规范化后的用户名（小写；可为空串）。
     pub username: String,
+    /// 显示名（写入时 trim；空值回落到邮箱，邮箱为空时回落到用户名）。
+    pub name: String,
+    /// 昵称（写入时 trim；空值回落到显示名）。
+    pub nickname: String,
+    /// 角色（`owner` / `admin` / `member` 等；空值回落 [`DEFAULT_USER_ROLE`]）。
+    pub role: String,
+    /// 租户 id（默认 [`DEFAULT_USER_TENANT_ID`]）。
+    pub tenant_id: i64,
+    /// 下次登录是否必须先修改口令。
+    pub must_change_password: bool,
     /// 不透明口令哈希；`None` 表示该账号不可用口令登录。
     pub password_hash: Option<String>,
     /// 创建时间（Unix 毫秒）。
@@ -334,8 +349,15 @@ pub struct User {
     pub updated_at: i64,
 }
 
+impl User {
+    /// 是否已设置口令（由 [`User::password_hash`] 是否存在推导，不单独落库）。
+    pub fn password_set(&self) -> bool {
+        self.password_hash.is_some()
+    }
+}
+
 /// [`crate::SqliteStore::create_user`] 的输入。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewUser {
     /// 指定 id；`None` 时由 [`crate::new_id`] 生成。
     pub id: Option<String>,
@@ -343,8 +365,34 @@ pub struct NewUser {
     pub email: String,
     /// 用户名；写入前 trim 并转小写。
     pub username: String,
+    /// 显示名；空值回落到邮箱，邮箱为空时回落到用户名。
+    pub name: String,
+    /// 昵称；空值回落到显示名。
+    pub nickname: String,
+    /// 角色；空值回落到 [`DEFAULT_USER_ROLE`]。
+    pub role: String,
+    /// 租户 id，必须大于 0。
+    pub tenant_id: i64,
+    /// 下次登录是否必须先修改口令。
+    pub must_change_password: bool,
     /// 不透明口令哈希；`None` 表示不可口令登录，`Some` 时不能为空白串。
     pub password_hash: Option<String>,
+}
+
+impl Default for NewUser {
+    fn default() -> Self {
+        Self {
+            id: None,
+            email: String::new(),
+            username: String::new(),
+            name: String::new(),
+            nickname: String::new(),
+            role: DEFAULT_USER_ROLE.to_owned(),
+            tenant_id: DEFAULT_USER_TENANT_ID,
+            must_change_password: false,
+            password_hash: None,
+        }
+    }
 }
 
 impl NewUser {
@@ -352,16 +400,45 @@ impl NewUser {
     /// [`crate::StoreError::InvalidInput`]。
     pub fn new(email: impl Into<String>, username: impl Into<String>) -> Self {
         Self {
-            id: None,
             email: email.into(),
             username: username.into(),
-            password_hash: None,
+            ..Self::default()
         }
     }
 
     /// 指定用户 id。
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// 设置显示名。
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// 设置昵称。
+    pub fn with_nickname(mut self, nickname: impl Into<String>) -> Self {
+        self.nickname = nickname.into();
+        self
+    }
+
+    /// 设置角色。
+    pub fn with_role(mut self, role: impl Into<String>) -> Self {
+        self.role = role.into();
+        self
+    }
+
+    /// 设置租户 id。
+    pub fn with_tenant_id(mut self, tenant_id: i64) -> Self {
+        self.tenant_id = tenant_id;
+        self
+    }
+
+    /// 设置下次登录是否必须先修改口令。
+    pub fn with_must_change_password(mut self, must_change_password: bool) -> Self {
+        self.must_change_password = must_change_password;
         self
     }
 
@@ -379,6 +456,16 @@ pub struct UserUpdate {
     pub email: Option<String>,
     /// 新用户名；会重新规范化，`Some("")` 表示清除用户名。
     pub username: Option<String>,
+    /// 新显示名；`None` 保持原值，`Some("")` 回落到（更新后的）邮箱或用户名。
+    pub name: Option<String>,
+    /// 新昵称；`None` 保持原值，`Some("")` 回落到（更新后的）显示名。
+    pub nickname: Option<String>,
+    /// 新角色；`None` 保持原值，空串回落到 [`DEFAULT_USER_ROLE`]。
+    pub role: Option<String>,
+    /// 新租户 id，必须大于 0。
+    pub tenant_id: Option<i64>,
+    /// 下次登录是否必须先修改口令；`None` 保持原值。
+    pub must_change_password: Option<bool>,
     /// 新口令哈希：外层 `None` 保持原值，`Some(None)` 清除口令（账号改为不可口令登录），
     /// `Some(Some(hash))` 写入新的不透明哈希。
     pub password_hash: Option<Option<String>>,
@@ -399,6 +486,36 @@ impl UserUpdate {
     /// 更新用户名（`""` 表示清除）。
     pub fn with_username(mut self, username: impl Into<String>) -> Self {
         self.username = Some(username.into());
+        self
+    }
+
+    /// 更新显示名（`""` 回落到邮箱或用户名）。
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// 更新昵称（`""` 回落到显示名）。
+    pub fn with_nickname(mut self, nickname: impl Into<String>) -> Self {
+        self.nickname = Some(nickname.into());
+        self
+    }
+
+    /// 更新角色（空串回落到 [`DEFAULT_USER_ROLE`]）。
+    pub fn with_role(mut self, role: impl Into<String>) -> Self {
+        self.role = Some(role.into());
+        self
+    }
+
+    /// 更新租户 id。
+    pub fn with_tenant_id(mut self, tenant_id: i64) -> Self {
+        self.tenant_id = Some(tenant_id);
+        self
+    }
+
+    /// 更新“下次登录是否必须先修改口令”。
+    pub fn with_must_change_password(mut self, must_change_password: bool) -> Self {
+        self.must_change_password = Some(must_change_password);
         self
     }
 

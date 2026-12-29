@@ -2,7 +2,7 @@
 //!
 //! 角色与权限点对齐旧 Go `internal/auth/jwt.go` 的 `RolePermissions`：
 //! `owner` / `admin` 拥有全部权限，`user` 拥有对话读写与工具执行权限；
-//! 网关既有的 [`ROLE_MEMBER`](crate::config::ROLE_MEMBER) 与旧 `user` 等价。
+//! 网关既有的 [`ROLE_MEMBER`] 与旧 `user` 等价。
 //! 另外提供只读角色 `readonly`（仅 `chat:read`）。未知角色默认没有任何权限（fail-closed）。
 //!
 //! 这里只做“角色 → 权限集合”的静态映射，不实现每用户自定义策略引擎。

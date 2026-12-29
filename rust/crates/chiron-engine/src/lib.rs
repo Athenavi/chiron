@@ -13,6 +13,9 @@
 //! - [`terminal`]：[`TerminalEvent`] / [`TerminalType`] / [`TerminalTracker`]（`terminal` 族）。
 //! - [`approval`]：[`ToolApproval`] / [`ApprovalDecision`] / [`ApprovalArguments`]（`tool_approval` 族）。
 //! - [`provider`]：流式 [`Provider`] 抽象、请求/消息/事件/用量类型与确定性 [`MockProvider`]。
+//! - [`openai`]：[`OpenAiCompatibleProvider`] / [`OpenAiCompatibleConfig`] / [`ApiKey`]：
+//!   OpenAI-compatible Chat Completions 流式 Provider（SSE 文本增量、工具调用分片拼装、
+//!   用量与错误映射，Bearer 鉴权密钥不进入 Debug/错误文案）。
 //! - [`tool`]：[`Tool`] / [`ToolDefinition`] / [`ToolRegistry`]：注册、定义与执行。
 //! - [`runtime`]：[`AgentRuntime`] 回合循环（流式文本 → 工具调用 → 审批 → 回灌续跑 → 唯一终态）
 //!   及 `run_event` 字段映射说明。
@@ -43,6 +46,7 @@ pub mod config;
 pub mod error;
 pub mod error_payload;
 pub mod event;
+pub mod openai;
 pub mod provider;
 pub mod runtime;
 pub mod sse;
@@ -54,6 +58,7 @@ pub use client::{CancelHandle, SseClient, SseClientConfig, SseClientError, SseEv
 pub use error::EngineError;
 pub use error_payload::ErrorPayload;
 pub use event::{EventType, RunEvent, ensure_event_size};
+pub use openai::{ApiKey, OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 pub use provider::{
     MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture,
     ProviderMessage, ProviderRequest, ProviderStream, ToolCall, Usage,

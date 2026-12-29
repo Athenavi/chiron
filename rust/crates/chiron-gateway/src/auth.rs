@@ -1,8 +1,8 @@
 //! 认证与会话令牌存储抽象。
 //!
 //! 最小闭环：用户记录 + 口令校验 + 不透明会话令牌。默认实现是进程内内存存储
-//! （[`InMemoryAuthStore`]），供本地模式与测试使用；后续由 `chiron-store` 的持久化实现
-//! 替换同一个 [`AuthStore`] trait，路由与处理器无需改动。
+//! （[`InMemoryAuthStore`]），供本地模式与测试使用；桌面持久化实现
+//! [`crate::SqliteAuthStore`] 通过同一个 [`AuthStore`] trait 接入，路由与处理器无需改动。
 //!
 //! 安全边界：
 //! - 口令使用 Argon2id（v0x13，参数集中在 [`crate::config`]）哈希，每个口令独立随机盐，
@@ -98,6 +98,12 @@ impl NewUser {
 pub trait AuthStore: Send + Sync {
     /// 幂等地返回本地 owner 账号（不存在则创建），对齐旧 Go `ensureLocalOwner`。
     fn ensure_local_owner(&self) -> AuthUser;
+    /// 可失败的本地 owner 引导；默认委托给 [`AuthStore::ensure_local_owner`]。
+    ///
+    /// 持久化实现返回 `None` 表示存储不可用，调用方应拒绝请求而不是绕过持久化。
+    fn try_ensure_local_owner(&self) -> Option<AuthUser> {
+        Some(self.ensure_local_owner())
+    }
     /// 按 id 查询用户。
     fn find_by_id(&self, id: &str) -> Option<AuthUser>;
     /// 按邮箱或用户名查询用户（大小写不敏感）。
@@ -108,6 +114,12 @@ pub trait AuthStore: Send + Sync {
     fn create_user(&self, user: NewUser) -> Option<AuthUser>;
     /// 为用户签发不透明会话令牌；实现必须用 CSPRNG 生成并只保存摘要。
     fn issue_token(&self, user: &AuthUser) -> String;
+    /// 可失败的令牌签发；默认委托给 [`AuthStore::issue_token`]。
+    ///
+    /// 持久化实现返回 `None` 表示令牌未落库，调用方应拒绝请求。
+    fn try_issue_token(&self, user: &AuthUser) -> Option<String> {
+        Some(self.issue_token(user))
+    }
     /// 解析令牌对应的用户；令牌无效或已吊销返回 `None`。
     fn resolve_token(&self, token: &str) -> Option<AuthUser>;
     /// 吊销令牌；返回它此前是否存在。
@@ -336,7 +348,7 @@ impl Inner {
 }
 
 /// 用 Argon2id 哈希口令并返回 PHC 字符串；盐由操作系统 CSPRNG 为每个口令独立生成。
-fn hash_password(password: &str) -> Option<String> {
+pub(crate) fn hash_password(password: &str) -> Option<String> {
     let mut salt = [0u8; PASSWORD_SALT_BYTES];
     getrandom::fill(&mut salt).ok()?;
     let salt = SaltString::encode_b64(&salt).ok()?;
@@ -355,7 +367,7 @@ fn hash_password(password: &str) -> Option<String> {
 }
 
 /// 校验口令与 PHC 字符串；参数从哈希串读取，比较由库以恒定时间完成。
-fn verify_password_hash(password_hash: &str, password: &str) -> bool {
+pub(crate) fn verify_password_hash(password_hash: &str, password: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(password_hash) else {
         return false;
     };
@@ -365,7 +377,7 @@ fn verify_password_hash(password_hash: &str, password: &str) -> bool {
 }
 
 /// 令牌摘要（SHA-256，十六进制）；存储层只保存它，不保存明文令牌。
-fn token_digest(token: &str) -> String {
+pub(crate) fn token_digest(token: &str) -> String {
     hex_encode(Sha256::digest(token.as_bytes()).as_slice())
 }
 

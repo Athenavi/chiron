@@ -1041,12 +1041,15 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "chiron-store",
  "futures-util",
  "getrandom 0.3.4",
  "http-body-util",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tower",
@@ -1089,8 +1092,9 @@ dependencies = [
 name = "chiron-web"
 version = "0.1.0"
 dependencies = [
- "console_error_panic_hook",
+ "chiron-ui",
  "gpui-kit",
+ "log",
  "wasm-bindgen",
 ]
 

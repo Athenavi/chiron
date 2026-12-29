@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-gpui-kit = { workspace = true }
+# 不启用默认 features：其中的 web-threads 需要 nightly，会破坏 stable wasm32 构建。
+# 桌面端由 chiron-desktop 自己的 gpui-kit 依赖启用默认 features。
+gpui-kit = { workspace = true, default-features = false, features = ["gpui-pre", "component", "assets"] }
 serde = { workspace = true }
 
 [dev-dependencies]

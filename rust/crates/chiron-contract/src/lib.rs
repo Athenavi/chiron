@@ -49,25 +49,25 @@ pub const SSE_FAMILIES_JSON: &str = include_str!("../../../../contracts/sse-fami
 pub const CONTRACT_INDEX_JSON: &str = include_str!("../../../../contracts/contract-index.json");
 
 /// `http-routes.json` 的路由条目总数（等于 `contract-index.json` 的 `http_routes`）。
-pub const EXPECTED_ROUTE_COUNT: usize = 496;
+pub const EXPECTED_ROUTE_COUNT: usize = 522;
 /// 其中 `path` 以 `/v1` 开头的条目数。
 ///
-/// 实测契约里是 486 条（496 − 10）：非 `/v1` 的是 9 条根级路由（`/health`、`/ready`、
+/// 实测契约里是 512 条（522 − 10）：非 `/v1` 的是 9 条根级路由（`/health`、`/ready`、
 /// `/metrics`、`/docs/`、`/events`、`/search`、`/submit`、`/cancel`、`/media/s/{assetID}`）
-/// 与 `/ws/device-fs`。任务书里的 475 与真实数据不符，这里以真实数据为准。
-pub const EXPECTED_V1_ROUTE_COUNT: usize = 486;
+/// 与 `/ws/device-fs`。
+pub const EXPECTED_V1_ROUTE_COUNT: usize = 512;
 /// `frontend-api-paths.json` 的前端路径总数。
-pub const EXPECTED_FRONTEND_API_PATH_COUNT: usize = 192;
+pub const EXPECTED_FRONTEND_API_PATH_COUNT: usize = 197;
 /// 前端路径中无法在 `http-routes.json` 找到对应路由的条数（见
 /// [`ContractBundle::unmatched_frontend_paths`]）。
 ///
 /// 现有差异全部来自两类原因：提取时模板字符串被截断（`/v1/xxx/${encodeURIComponent`），
 /// 或该路径只由旧 `ent` 后端 / 前端自身提供。
-pub const EXPECTED_UNMATCHED_FRONTEND_PATH_COUNT: usize = 29;
+pub const EXPECTED_UNMATCHED_FRONTEND_PATH_COUNT: usize = 30;
 /// `desktop-ipc.json` 的 desktop 频道总数。
-pub const EXPECTED_DESKTOP_CHANNEL_COUNT: usize = 54;
+pub const EXPECTED_DESKTOP_CHANNEL_COUNT: usize = 65;
 /// desktop 频道中未映射到 preload 方法名（`method: null`）的条数。
-pub const EXPECTED_UNMAPPED_DESKTOP_CHANNEL_COUNT: usize = 23;
+pub const EXPECTED_UNMAPPED_DESKTOP_CHANNEL_COUNT: usize = 28;
 
 const SSE_FAMILY_NAMES: [&str; 7] = [
     "checkpoint",

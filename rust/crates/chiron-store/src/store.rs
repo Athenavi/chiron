@@ -11,8 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, 
 use crate::error::{StoreError, StoreResult};
 use crate::migrations;
 use crate::model::{
-    AuthToken, Message, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn, NewUser, RunEvent,
-    Session, Setting, Turn, TurnOutcome, TurnStatus, User, UserUpdate,
+    AuthToken, DEFAULT_USER_ROLE, Message, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn,
+    NewUser, RunEvent, Session, Setting, Turn, TurnOutcome, TurnStatus, User, UserUpdate,
 };
 
 const SELECT_SESSION_SQL: &str =
@@ -22,6 +22,13 @@ const LIST_SESSIONS_SQL: &str = "SELECT id, title, model, created_at, updated_at
      WHERE (?1 OR archived = 0)
      ORDER BY updated_at DESC, id DESC
      LIMIT ?2 OFFSET ?3";
+const LIST_SESSIONS_BY_CREATED_SQL: &str =
+    "SELECT id, title, model, created_at, updated_at, archived
+     FROM sessions
+     WHERE (?1 OR archived = 0)
+     ORDER BY created_at DESC, rowid DESC
+     LIMIT ?2 OFFSET ?3";
+const COUNT_SESSIONS_SQL: &str = "SELECT COUNT(*) FROM sessions WHERE (?1 OR archived = 0)";
 const LIST_MESSAGES_SQL: &str = "SELECT id, session_id, seq, role, content, created_at, metadata
      FROM messages
      WHERE session_id = ?1
@@ -39,15 +46,23 @@ const LIST_EVENTS_AFTER_SQL: &str = "SELECT id, session_id, turn_id, kind, paylo
      WHERE session_id = ?1 AND id > ?2
      ORDER BY id ASC
      LIMIT ?3";
-const SELECT_USER_SQL: &str =
-    "SELECT id, email, username, password_hash, created_at, updated_at FROM users WHERE id = ?1";
+const SELECT_USER_SQL: &str = "SELECT id, email, username, name, nickname, role, tenant_id,
+            must_change_password, password_hash, created_at, updated_at
+     FROM users WHERE id = ?1";
 const FIND_USER_BY_IDENTIFIER_SQL: &str =
-    "SELECT id, email, username, password_hash, created_at, updated_at
+    "SELECT id, email, username, name, nickname, role, tenant_id,
+            must_change_password, password_hash, created_at, updated_at
      FROM users
      WHERE email = ?1 OR username = ?1
      ORDER BY CASE WHEN email = ?1 THEN 0 ELSE 1 END, created_at ASC, id ASC
      LIMIT 1";
-const LIST_USERS_SQL: &str = "SELECT id, email, username, password_hash, created_at, updated_at
+const FIND_USER_BY_EMAIL_SQL: &str = "SELECT id, email, username, name, nickname, role, tenant_id,
+            must_change_password, password_hash, created_at, updated_at
+     FROM users
+     WHERE email = ?1 AND email <> ''
+     LIMIT 1";
+const LIST_USERS_SQL: &str = "SELECT id, email, username, name, nickname, role, tenant_id,
+            must_change_password, password_hash, created_at, updated_at
      FROM users
      ORDER BY created_at ASC, id ASC
      LIMIT ?1 OFFSET ?2";
@@ -193,6 +208,44 @@ impl SqliteStore {
             params![include_archived, limit, offset],
             session_from_row,
         )
+    }
+
+    /// 按创建时间倒序分页列出会话（同毫秒按插入顺序倒序），供网关会话列表使用。
+    ///
+    /// 参数与 [`SqliteStore::list_sessions`] 相同：`limit` 传 `-1` 表示不限条数，`offset` 非负。
+    pub fn list_sessions_by_created(
+        &self,
+        include_archived: bool,
+        limit: i64,
+        offset: i64,
+    ) -> StoreResult<Vec<Session>> {
+        if limit < -1 {
+            return Err(StoreError::InvalidInput(format!(
+                "limit must be >= -1, got {limit}"
+            )));
+        }
+        if offset < 0 {
+            return Err(StoreError::InvalidInput(format!(
+                "offset must be >= 0, got {offset}"
+            )));
+        }
+        let conn = self.lock()?;
+        query_all(
+            &conn,
+            LIST_SESSIONS_BY_CREATED_SQL,
+            params![include_archived, limit, offset],
+            session_from_row,
+        )
+    }
+
+    /// 统计会话总数；`include_archived` 为 `false` 时只统计未归档会话。
+    pub fn count_sessions(&self, include_archived: bool) -> StoreResult<usize> {
+        let conn = self.lock()?;
+        let count: i64 = conn.query_row(COUNT_SESSIONS_SQL, params![include_archived], |row| {
+            row.get(0)
+        })?;
+        usize::try_from(count)
+            .map_err(|_| StoreError::InvalidInput(format!("invalid session count: {count}")))
     }
 
     /// 修改会话标题并刷新 `updated_at`；返回更新后的会话。
@@ -490,23 +543,44 @@ impl SqliteStore {
                 "password_hash must not be blank".to_owned(),
             ));
         }
+        if new.tenant_id <= 0 {
+            return Err(StoreError::InvalidInput(format!(
+                "tenant_id must be positive, got {}",
+                new.tenant_id
+            )));
+        }
+        let name = normalize_display_name(&new.name, &email, &username);
+        let nickname = normalize_nickname(&new.nickname, &name);
+        let role = normalize_role(&new.role);
         let now = now_ms();
         let user = User {
             id,
             email,
             username,
+            name,
+            nickname,
+            role,
+            tenant_id: new.tenant_id,
+            must_change_password: new.must_change_password,
             password_hash: new.password_hash,
             created_at: now,
             updated_at: now,
         };
         let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO users
+                (id, email, username, name, nickname, role, tenant_id, must_change_password,
+                 password_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 user.id,
                 user.email,
                 user.username,
+                user.name,
+                user.nickname,
+                user.role,
+                user.tenant_id,
+                user.must_change_password,
                 user.password_hash,
                 user.created_at,
                 user.updated_at,
@@ -534,6 +608,24 @@ impl SqliteStore {
         query_one(
             &conn,
             FIND_USER_BY_IDENTIFIER_SQL,
+            params![needle],
+            user_from_row,
+        )
+    }
+
+    /// 按规范化后的邮箱精确查询用户（大小写不敏感）；空邮箱或不存在返回 `None`。
+    ///
+    /// 与 [`SqliteStore::find_user_by_identifier`] 不同，本方法不会回退匹配用户名，
+    /// 因此可用于“只认邮箱”的本地 owner 查找。
+    pub fn find_user_by_email(&self, email: &str) -> StoreResult<Option<User>> {
+        let needle = normalize_identifier(email);
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock()?;
+        query_one(
+            &conn,
+            FIND_USER_BY_EMAIL_SQL,
             params![needle],
             user_from_row,
         )
@@ -571,32 +663,77 @@ impl SqliteStore {
                 "password_hash must not be blank".to_owned(),
             ));
         }
+        if let Some(tenant_id) = update.tenant_id
+            && tenant_id <= 0
+        {
+            return Err(StoreError::InvalidInput(format!(
+                "tenant_id must be positive, got {tenant_id}"
+            )));
+        }
         let conn = self.lock()?;
         let existing = query_one(&conn, SELECT_USER_SQL, params![id], user_from_row)?
             .ok_or_else(|| StoreError::not_found("user", id))?;
         let email = update
             .email
-            .map_or(existing.email, |email| normalize_identifier(&email));
-        let username = update.username.map_or(existing.username, |username| {
-            normalize_identifier(&username)
-        });
+            .map_or(existing.email.clone(), |email| normalize_identifier(&email));
+        let username = update
+            .username
+            .map_or(existing.username.clone(), |username| {
+                normalize_identifier(&username)
+            });
         if email.is_empty() && username.is_empty() {
             return Err(StoreError::InvalidInput(
                 "user must have an email or a username".to_owned(),
             ));
         }
+        let name = match update.name {
+            Some(name) => normalize_display_name(&name, &email, &username),
+            None if existing.name.trim().is_empty() => {
+                normalize_display_name("", &email, &username)
+            }
+            None => existing.name,
+        };
+        let nickname = match update.nickname {
+            Some(nickname) => normalize_nickname(&nickname, &name),
+            None if existing.nickname.trim().is_empty() => name.clone(),
+            None => existing.nickname,
+        };
+        let role = update
+            .role
+            .map_or(existing.role, |role| normalize_role(&role));
+        let tenant_id = update.tenant_id.unwrap_or(existing.tenant_id);
+        let must_change_password = update
+            .must_change_password
+            .unwrap_or(existing.must_change_password);
         let password_hash = update.password_hash.unwrap_or(existing.password_hash);
         let updated_at = now_ms();
         conn.execute(
             "UPDATE users
-             SET email = ?2, username = ?3, password_hash = ?4, updated_at = ?5
+             SET email = ?2, username = ?3, name = ?4, nickname = ?5, role = ?6,
+                 tenant_id = ?7, must_change_password = ?8, password_hash = ?9, updated_at = ?10
              WHERE id = ?1",
-            params![id, email, username, password_hash, updated_at],
+            params![
+                id,
+                email,
+                username,
+                name,
+                nickname,
+                role,
+                tenant_id,
+                must_change_password,
+                password_hash,
+                updated_at,
+            ],
         )?;
         Ok(User {
             id: existing.id,
             email,
             username,
+            name,
+            nickname,
+            role,
+            tenant_id,
+            must_change_password,
             password_hash,
             created_at: existing.created_at,
             updated_at,
@@ -850,9 +987,14 @@ fn user_from_row(row: &Row<'_>) -> rusqlite::Result<User> {
         id: row.get(0)?,
         email: row.get(1)?,
         username: row.get(2)?,
-        password_hash: row.get(3)?,
-        created_at: row.get(4)?,
-        updated_at: row.get(5)?,
+        name: row.get(3)?,
+        nickname: row.get(4)?,
+        role: row.get(5)?,
+        tenant_id: row.get(6)?,
+        must_change_password: row.get::<_, i64>(7)? != 0,
+        password_hash: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 
@@ -883,6 +1025,39 @@ fn setting_from_parts((key, json, updated_at): RawSetting) -> StoreResult<Settin
 /// 规范化登录标识：去掉首尾空白并转为小写（Unicode 感知）。
 fn normalize_identifier(raw: &str) -> String {
     raw.trim().to_lowercase()
+}
+
+/// 规范化显示名：trim 后为空时回落到邮箱，邮箱也为空时回落到用户名。
+fn normalize_display_name(raw: &str, email: &str, username: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    if !email.is_empty() {
+        email.to_owned()
+    } else {
+        username.to_owned()
+    }
+}
+
+/// 规范化昵称：trim 后为空时回落到显示名。
+fn normalize_nickname(raw: &str, name: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        name.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// 规范化角色：trim 后为空时回落到默认角色。
+fn normalize_role(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_USER_ROLE.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// 当前 Unix 时间戳（毫秒）；系统时钟早于 epoch 时返回 0。

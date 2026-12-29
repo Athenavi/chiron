@@ -1,7 +1,7 @@
 //! 基于独占 lock 文件的单实例守卫。
 //!
 //! 桌面端只允许一个进程持有某个实例名的锁（例如 `chiron-desktop`）。实现只用标准库：
-//! 用 [`OpenOptions::create_new(true)`] 原子创建 `<dir>/<name>.lock`，成功后写入持有者
+//! 用 `OpenOptions::create_new` 原子创建 `<dir>/<name>.lock`，成功后写入持有者
 //! 的 PID 与时间戳，[`SingleInstanceGuard`] 被 drop 时删除该文件。
 //!
 //! 崩溃残留：进程异常退出时 lock 文件会留下，此时后续进程看到的是“已被占用”。

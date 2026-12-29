@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 8 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成首批 M1/M2 垂直切片（详见 §1.1）。
+并完成两批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -42,21 +42,31 @@
   `chiron-platform` / `chiron-store` / `chiron-ui` / `chiron-web` 共 8 个 crate；
   `gpui-kit` 固定 `=1.2.0`。
 - **引擎**：新增流式 Provider 抽象与 MockProvider、工具注册表、审批门、最大步数/取消控制的
-  `AgentRuntime`；回合输出复用 `run_event` 契约并保证唯一终态，含 10 个无网络运行时测试。
-  同时修复了既有的 SSE 残行诊断计数。
+  `AgentRuntime`；回合输出复用 `run_event` 契约并保证唯一终态。另落地 OpenAI-compatible
+  Chat Completions 真实流式 Provider（SSE 文本/工具调用分片拼装、usage、错误/超时映射、
+  API key 脱敏与 fail-closed），用本地 TCP stub 覆盖 10 项集成测试；同时修复既有的 SSE 残行诊断计数。
 - **网关**：口令改为 Argon2id + OS 随机盐，令牌与资源 id 改用 OS CSPRNG，令牌表只存 SHA-256 摘要；
   `/v1/sessions` 全部接入 Bearer 鉴权与最小 RBAC（`rbac` 模块），新增 401/403/吊销回归测试。
-- **存储**：SQLite schema 升到 v2，新增用户（含不透明口令哈希）、令牌摘要、JSON 设置表与 API；
-  v1 数据库可事务化升级且保留原四类数据，迁移/回滚/过期/级联均有用例。
+- **存储与持久化闭环**：SQLite schema 升到 v3，除会话/消息/回合/运行事件外持久化用户、令牌摘要、
+  JSON 设置及网关用户字段；v1/v2 数据库可事务化升级且保留原数据。网关新增 SQLite 版
+  AuthStore/SessionStore，认证路由与存储故障 fail-closed；桌面内嵌服务已共用同一个 SQLite store，
+  并以跨重启测试验证 owner、令牌、会话与口令登录继续有效。
 - **界面与桌面**：`AppShell` 支持 16 项导航、主题/语言切换、RTL、命令面板与页面骨架；
-  桌面入口已替换 hello 占位，串起配置目录、单实例锁、SQLite 迁移、仅回环的内嵌网关和优雅关闭。
+  桌面入口已替换 hello 占位，串起配置目录、单实例锁、SQLite store、仅回环的内嵌网关和优雅关闭。
+- **Web/wasm**：`chiron-web` 已接到真实的 gpui WebPlatform 启动链路，用同一套 `chiron-ui::AppShell`
+  打开窗口，嵌入 IBM Plex Sans 与 CJK 回退字体；HTML 显示加载/失败状态，构建脚本与绑定名同步。
+  wasm 链接及 wasm-bindgen 产物生成已验证，浏览器运行时 smoke 尚未执行。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 290 passed / 0 failed；
+- **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
+  （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 318 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
-  `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过。
-- **尚未达到 M1/M2 出口**：真实网络 Provider 适配器、网关接入 SQLite 认证/会话存储（当前仍为内存实现）、
-  SSE 鉴权、会话 owner/tenant 隔离、UI 业务页面真实数据接线、Web wasm 应用启动与真实窗口/IME 人工验收
-  仍未完成。
+  `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 通过；
+  `scripts/extract_contracts.py --check` 与 `scripts/check_ci_gates.py` 通过；
+  旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
+- **尚未达到 M1/M2 出口**：SSE 鉴权与租户/用户级会话隔离、Provider 到网关/UI 的业务接线、
+  UI 业务页面真实数据、浏览器 runtime smoke、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
 
 ---
 

@@ -1,8 +1,8 @@
 {
   "counts": {
-    "desktop_ipc": 54,
-    "frontend_api_paths": 192,
-    "http_routes": 496,
+    "desktop_ipc": 65,
+    "frontend_api_paths": 197,
+    "http_routes": 522,
     "sse_families": 7
   },
   "generated_by": "scripts/extract_contracts.py",

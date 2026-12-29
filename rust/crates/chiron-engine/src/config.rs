@@ -299,3 +299,79 @@ pub const ERR_PROVIDER_FAILED: &str = "provider failed";
 pub const ERR_MOCK_SCRIPT_EXHAUSTED: &str = "mock provider script exhausted";
 /// 回合取消时为未执行工具调用补位的错误工具消息。
 pub const ERR_TOOL_CALL_CANCELLED: &str = "tool call cancelled";
+
+// ---------------------------------------------------------------------------
+// OpenAI-compatible Chat Completions Provider（`crate::openai`）
+// ---------------------------------------------------------------------------
+
+/// Chat Completions 端点路径。
+pub const OPENAI_CHAT_COMPLETIONS_PATH: &str = "/chat/completions";
+/// Provider 请求体的 `Content-Type`。
+pub const OPENAI_JSON_MEDIA_TYPE: &str = "application/json";
+/// SSE 流正常结束标记。
+pub const OPENAI_SSE_DONE: &str = "[DONE]";
+/// 工具调用没有给出参数时使用的空 JSON 对象文本。
+pub const OPENAI_EMPTY_TOOL_ARGUMENTS: &str = "{}";
+/// Provider 的 `User-Agent`。
+pub const OPENAI_USER_AGENT: &str = concat!("chiron-engine/", env!("CARGO_PKG_VERSION"));
+
+/// 建连（TCP + TLS）超时（毫秒）。
+pub const OPENAI_CONNECT_TIMEOUT_MS: u64 = 10_000;
+/// 等待响应头的超时（毫秒）；不限制流式正文的总时长。
+pub const OPENAI_RESPONSE_TIMEOUT_MS: u64 = 60_000;
+/// 流式正文相邻两个数据块之间的最大空闲时间（毫秒）。
+pub const OPENAI_IDLE_TIMEOUT_MS: u64 = 120_000;
+/// HTTP 连接池空闲连接存活时间（毫秒）。
+pub const OPENAI_POOL_IDLE_TIMEOUT_MS: u64 = 90_000;
+/// 每个 host 的最大空闲连接数。
+pub const OPENAI_POOL_MAX_IDLE_PER_HOST: usize = 8;
+/// 读取非 2xx 错误响应体的字节上限。
+pub const OPENAI_ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
+/// 读取非 2xx 错误响应体的超时（毫秒）。
+pub const OPENAI_ERROR_BODY_TIMEOUT_MS: u64 = 5_000;
+/// 错误文案中上游细节的最大字节数。
+pub const PROVIDER_ERROR_DETAIL_MAX_BYTES: usize = 512;
+/// 密钥脱敏后的占位符。
+pub const REDACTED_VALUE: &str = "[REDACTED]";
+/// 上游流内错误对象中表示可重试的 `type` / `code` 片段（大小写不敏感）。
+pub const OPENAI_RETRYABLE_ERROR_MARKERS: [&str; 5] = [
+    "rate_limit",
+    "server_error",
+    "overloaded",
+    "timeout",
+    "unavailable",
+];
+
+/// Provider 配置非法。
+pub const CODE_PROVIDER_INVALID_CONFIG: &str = "provider_invalid_config";
+/// Provider 端点返回非 2xx 状态。
+pub const CODE_PROVIDER_HTTP_STATUS: &str = "provider_http_status";
+/// Provider 传输层失败（连接、发送、读取正文）。
+pub const CODE_PROVIDER_TRANSPORT: &str = "provider_transport";
+/// Provider 请求超时（响应头、流空闲）。
+pub const CODE_PROVIDER_TIMEOUT: &str = "provider_timeout";
+/// Provider 返回了非法或不完整的响应。
+pub const CODE_PROVIDER_RESPONSE_INVALID: &str = "provider_response_invalid";
+/// Provider 在流内报告了上游错误。
+pub const CODE_PROVIDER_STREAM_ERROR: &str = "provider_stream_error";
+
+/// Provider 配置非法的错误前缀。
+pub const ERR_PROVIDER_INVALID_CONFIG: &str = "invalid OpenAI-compatible provider configuration";
+/// 非 2xx 状态错误前缀。
+pub const ERR_PROVIDER_HTTP_STATUS: &str = "provider endpoint returned an error status";
+/// 传输层错误前缀。
+pub const ERR_PROVIDER_TRANSPORT: &str = "provider transport failure";
+/// 超时错误前缀。
+pub const ERR_PROVIDER_TIMEOUT: &str = "provider timed out";
+/// 非法响应错误前缀。
+pub const ERR_PROVIDER_RESPONSE_INVALID: &str = "invalid provider response";
+/// SSE `data` 不是合法 JSON。
+pub const ERR_PROVIDER_RESPONSE_JSON: &str = "provider stream returned malformed JSON";
+/// 流内 JSON 缺少 `choices`。
+pub const ERR_PROVIDER_MISSING_CHOICES: &str = "provider stream chunk is missing choices";
+/// 流不符合 SSE 协议（超限或非法 UTF-8）。
+pub const ERR_PROVIDER_SSE_PARSE: &str = "provider stream is not valid SSE";
+/// 工具调用缺少必要字段。
+pub const ERR_PROVIDER_TOOL_CALL_INVALID: &str = "provider stream returned an invalid tool call";
+/// 流内上游错误对象前缀。
+pub const ERR_PROVIDER_UPSTREAM_ERROR: &str = "provider stream reported an error";

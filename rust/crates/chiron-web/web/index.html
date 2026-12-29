@@ -3,66 +3,84 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <!-- 与 src/config.rs 的 PAGE_TITLE 保持一致 -->
-    <title>Chiron · gpui-kit 1.0.0 (web)</title>
+    <title>Chiron Web</title>
     <style>
+      /* gpui_platform_web 会动态创建 canvas 元素并直接追加到 body；页面不预置 canvas，
+         canvas 的 display/尺寸/触摸行为由平台内联样式与 ResizeObserver 管理。
+         这里只保证 body 铺满视口且不滚动，让平台的 width/height: 100% 生效。 */
       html,
       body {
-        margin: 0;
+        width: 100%;
         height: 100%;
+        margin: 0;
+        padding: 0;
         overflow: hidden;
         background: #101014;
         color: #e6e6e6;
         font-family: system-ui, "Segoe UI", sans-serif;
       }
-      #chiron-root {
-        display: flex;
-        height: 100%;
-        width: 100%;
-      }
-      #chiron-canvas {
-        display: block;
-        flex: 1 1 auto;
-        width: 100%;
-        height: 100%;
-      }
       #chiron-status {
         position: fixed;
         left: 12px;
         bottom: 12px;
+        z-index: 2;
+        max-width: calc(100% - 24px);
         padding: 4px 8px;
         border-radius: 6px;
-        background: rgba(0, 0, 0, 0.55);
+        background: rgba(0, 0, 0, 0.62);
+        color: #e6e6e6;
         font-size: 12px;
+        line-height: 1.4;
         pointer-events: none;
+      }
+      #chiron-status[data-state="error"] {
+        background: rgba(90, 16, 16, 0.88);
+        color: #ffd7d7;
+      }
+      /* 图形初始化失败时，gpui_platform_web 会向 body 追加 <p>。这里只提供可读样式，
+         不在页面里实现或伪造任何图形降级。 */
+      body > p {
+        position: relative;
+        z-index: 1;
+        margin: 0;
+        padding: 24px;
+        color: #ffd7d7;
+        font-size: 14px;
+        line-height: 1.6;
+        overflow-wrap: anywhere;
       }
     </style>
   </head>
   <body>
-    <!-- 元素 id 与 src/config.rs 的 ROOT_ELEMENT_ID / CANVAS_ELEMENT_ID /
-         STATUS_ELEMENT_ID 一一对应；构建脚本把本文件从 web/ 拷到 dist/。 -->
-    <div id="chiron-root">
-      <canvas id="chiron-canvas"></canvas>
-    </div>
-    <output id="chiron-status"></output>
+    <!-- 状态元素 id 与 src/config.rs 的 STATUS_ELEMENT_ID 一致；初始文案保证脚本未执行时也有提示。 -->
+    <output id="chiron-status" data-state="loading">[chiron-web] loading…</output>
 
     <script type="module">
-      // 产物名来自 src/config.rs 的 WASM_ARTIFACT_STEM（chiron_web），
+      // 产物名来自 src/config.rs 的 WASM_BINDING_FILE（chiron_web.js），
       // 由 scripts/build-wasm.ps1 里的 $WasmArtifactStem 生成。
-      import init from "./chiron_web.js";
-
       const LOG_PREFIX = "[chiron-web]"; // 与 src/config.rs 的 LOG_PREFIX 一致
       const status = document.getElementById("chiron-status");
 
-      status.textContent = `${LOG_PREFIX} loading`;
+      function setStatus(state, message) {
+        status.dataset.state = state;
+        status.textContent = `${LOG_PREFIX} ${message}`;
+      }
+
+      setStatus("loading", "loading…");
 
       try {
+        // 动态 import 让 JS/wasm 下载与实例化失败也能进入 catch，而不是留下空白页。
+        const { default: init } = await import("./chiron_web.js");
         await init();
-        status.textContent = `${LOG_PREFIX} ready`;
+        // wasm 入口已加载；图形初始化（含 WebGPU → WebGL2 回退）由 gpui_platform_web
+        // 负责，失败时平台会自行把错误 <p> 追加到 body（上面的样式保证其可见）。
+        setStatus("loaded", "wasm loaded; initializing browser graphics…");
       } catch (err) {
-        status.textContent = `${LOG_PREFIX} failed: ${err}`;
+        const detail = err instanceof Error ? err.message : String(err);
+        setStatus("error", `failed: ${detail}`);
         console.error(LOG_PREFIX, err);
-        throw err;
       }
     </script>
   </body>

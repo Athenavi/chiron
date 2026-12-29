@@ -1,6 +1,6 @@
 //! HTTP 路由索引：在 `contracts/http-routes.json` 之上提供查询。
 //!
-//! 496 条路由全部编译进二进制，查询用线性扫描即可（每条只比较几段字符串），
+//! 522 条路由全部编译进二进制，查询用线性扫描即可（每条只比较几段字符串），
 //! 因此 [`ContractBundle`] 不额外保存索引结构。
 
 use crate::validate::normalize_route_path;

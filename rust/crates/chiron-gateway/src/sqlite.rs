@@ -1,0 +1,379 @@
+//! `chiron-store::SqliteStore` 适配器：把网关的认证与会话存储 trait 落到同一份 SQLite 数据库。
+//!
+//! - [`SqliteAuthStore`]：用户记录、Argon2id 口令校验、SHA-256 令牌摘要与 TTL；
+//! - [`SqliteSessionStore`]：网关会话写入 `sessions` 表，毫秒时间戳映射为 RFC 3339；
+//! - 两者都只共享调用方注入的 `Arc<SqliteStore>`，不自行打开数据库，也不缓存认证状态。
+//!
+//! 持久化错误一律 fail-closed：可失败的 `try_*` 方法返回 `None`，路由据此返回统一 500；
+//! 旧的非 fallible trait 方法返回空/不可用哨兵值，绝不绕过存储放行。
+
+use std::fmt;
+use std::sync::Arc;
+
+use chiron_store::{
+    NewAuthToken, NewSession as StoreNewSession, NewUser as StoreNewUser, Session as StoreSession,
+    SqliteStore, StoreError, User as StoreUser,
+};
+
+use crate::auth::{
+    AuthStore, AuthUser, NewUser, hash_password, token_digest, verify_password_hash,
+};
+use crate::config::{
+    AUTH_TOKEN_PREFIX, AUTH_TOKEN_RANDOM_BYTES, AUTH_TOKEN_TTL, DEFAULT_TENANT_ID,
+    LOCAL_OWNER_EMAIL, LOCAL_OWNER_NAME, ROLE_MEMBER, ROLE_OWNER, SESSION_ID_PREFIX,
+    SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
+};
+use crate::id::{prefixed_id, random_hex};
+use crate::session::{
+    NewSession, SessionPage, SessionRecord, SessionStore, normalize_title, now_rfc3339, rfc3339_utc,
+};
+
+/// 使用 [`SqliteStore`] 的认证存储。
+#[derive(Clone)]
+pub struct SqliteAuthStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqliteAuthStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteAuthStore").finish_non_exhaustive()
+    }
+}
+
+impl SqliteAuthStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+
+    fn try_ensure_local_owner_inner(&self) -> Result<AuthUser, StoreError> {
+        // 本地 owner 只按邮箱识别，用户名与 owner 邮箱相同不能冒充。
+        if let Some(user) = self.store.find_user_by_email(LOCAL_OWNER_EMAIL)? {
+            return Ok(auth_user_from_store(user));
+        }
+        let new_user = StoreNewUser::new(LOCAL_OWNER_EMAIL, "")
+            .with_id(prefixed_id(USER_ID_PREFIX))
+            .with_name(LOCAL_OWNER_NAME)
+            .with_role(ROLE_OWNER)
+            .with_tenant_id(DEFAULT_TENANT_ID);
+        match self.store.create_user(new_user) {
+            Ok(user) => Ok(auth_user_from_store(user)),
+            // 并发首次引导：另一个线程/进程可能在我们查询与插入之间建好了 owner。
+            // 唯一索引会拒绝重复邮箱，这里重读即可；仍找不到则保留原始错误。
+            Err(create_error) => match self.store.find_user_by_email(LOCAL_OWNER_EMAIL) {
+                Ok(Some(existing)) => Ok(auth_user_from_store(existing)),
+                _ => Err(create_error),
+            },
+        }
+    }
+}
+
+impl AuthStore for SqliteAuthStore {
+    fn ensure_local_owner(&self) -> AuthUser {
+        self.try_ensure_local_owner().unwrap_or_else(|| AuthUser {
+            id: String::new(),
+            email: LOCAL_OWNER_EMAIL.to_owned(),
+            username: String::new(),
+            name: LOCAL_OWNER_NAME.to_owned(),
+            nickname: LOCAL_OWNER_NAME.to_owned(),
+            role: ROLE_OWNER.to_owned(),
+            tenant_id: DEFAULT_TENANT_ID,
+            password_set: false,
+            must_change_password: false,
+        })
+    }
+
+    fn try_ensure_local_owner(&self) -> Option<AuthUser> {
+        match self.try_ensure_local_owner_inner() {
+            Ok(user) => Some(user),
+            Err(error) => {
+                tracing::error!(%error, "sqlite auth store: failed to ensure local owner");
+                None
+            }
+        }
+    }
+
+    fn find_by_id(&self, id: &str) -> Option<AuthUser> {
+        self.store
+            .get_user(id)
+            .ok()
+            .flatten()
+            .map(auth_user_from_store)
+    }
+
+    fn find_by_identifier(&self, identifier: &str) -> Option<AuthUser> {
+        self.store
+            .find_user_by_identifier(identifier)
+            .ok()
+            .flatten()
+            .map(auth_user_from_store)
+    }
+
+    fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
+        let user = self
+            .store
+            .find_user_by_identifier(identifier)
+            .ok()
+            .flatten()?;
+        let password_hash = user.password_hash.as_deref()?;
+        verify_password_hash(password_hash, password).then(|| auth_user_from_store(user))
+    }
+
+    fn create_user(&self, user: NewUser) -> Option<AuthUser> {
+        let email = user.email.trim().to_ascii_lowercase();
+        let username = user.username.trim().to_ascii_lowercase();
+        if email.is_empty() && username.is_empty() {
+            return None;
+        }
+        // 口令哈希失败（熵源或参数异常）时拒绝建号，而不是创建“未设口令”的账号。
+        let password_hash = match user.password.as_deref() {
+            Some(password) => Some(hash_password(password)?),
+            None => None,
+        };
+        let name = if user.name.trim().is_empty() {
+            email.clone()
+        } else {
+            user.name.trim().to_owned()
+        };
+        let role = if user.role.trim().is_empty() {
+            ROLE_MEMBER.to_owned()
+        } else {
+            user.role.trim().to_owned()
+        };
+        let mut new_user = StoreNewUser::new(email, username)
+            .with_id(prefixed_id(USER_ID_PREFIX))
+            .with_name(name)
+            .with_role(role)
+            .with_tenant_id(DEFAULT_TENANT_ID);
+        if let Some(password_hash) = password_hash {
+            new_user = new_user.with_password_hash(password_hash);
+        }
+        self.store
+            .create_user(new_user)
+            .ok()
+            .map(auth_user_from_store)
+    }
+
+    fn issue_token(&self, user: &AuthUser) -> String {
+        self.try_issue_token(user).unwrap_or_default()
+    }
+
+    fn try_issue_token(&self, user: &AuthUser) -> Option<String> {
+        let token = format!("{AUTH_TOKEN_PREFIX}{}", random_hex(AUTH_TOKEN_RANDOM_BYTES));
+        let ttl_ms = i64::try_from(AUTH_TOKEN_TTL.as_millis()).unwrap_or(i64::MAX);
+        let expires_at = chiron_store::now_ms().saturating_add(ttl_ms);
+        match self.store.issue_token(NewAuthToken::new(
+            &user.id,
+            token_digest(&token),
+            expires_at,
+        )) {
+            Ok(_) => Some(token),
+            Err(error) => {
+                tracing::error!(%error, "sqlite auth store: failed to issue token");
+                None
+            }
+        }
+    }
+
+    fn resolve_token(&self, token: &str) -> Option<AuthUser> {
+        if token.trim().is_empty() {
+            return None;
+        }
+        let record = self
+            .store
+            .find_valid_token(&token_digest(token), chiron_store::now_ms())
+            .ok()
+            .flatten()?;
+        self.store
+            .get_user(&record.user_id)
+            .ok()
+            .flatten()
+            .map(auth_user_from_store)
+    }
+
+    fn revoke_token(&self, token: &str) -> bool {
+        if token.trim().is_empty() {
+            return false;
+        }
+        self.store
+            .revoke_token(&token_digest(token))
+            .unwrap_or(false)
+    }
+}
+
+/// 使用 [`SqliteStore`] 的会话存储。
+#[derive(Clone)]
+pub struct SqliteSessionStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqliteSessionStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteSessionStore").finish_non_exhaustive()
+    }
+}
+
+impl SqliteSessionStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+}
+
+impl SessionStore for SqliteSessionStore {
+    fn list(&self, limit: usize, offset: usize) -> SessionPage {
+        self.try_list(limit, offset).unwrap_or(SessionPage {
+            items: Vec::new(),
+            total: 0,
+            limit,
+            offset,
+        })
+    }
+
+    fn try_list(&self, limit: usize, offset: usize) -> Option<SessionPage> {
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
+        let total = self.store.count_sessions(true).ok()?;
+        let sessions = self
+            .store
+            .list_sessions_by_created(true, limit_i64, offset_i64)
+            .ok()?;
+        Some(SessionPage {
+            items: sessions
+                .into_iter()
+                .map(session_record_from_store)
+                .collect(),
+            total,
+            limit,
+            offset,
+        })
+    }
+
+    fn create(&self, input: NewSession) -> SessionRecord {
+        match self.try_create(input.clone()) {
+            Some(record) => record,
+            None => {
+                let timestamp = now_rfc3339();
+                SessionRecord {
+                    id: String::new(),
+                    title: session_title(&input.title),
+                    created_at: timestamp.clone(),
+                    updated_at: timestamp,
+                }
+            }
+        }
+    }
+
+    fn try_create(&self, input: NewSession) -> Option<SessionRecord> {
+        let title = session_title(&input.title);
+        let new_session = StoreNewSession::new(title).with_id(prefixed_id(SESSION_ID_PREFIX));
+        self.store
+            .create_session(new_session)
+            .ok()
+            .map(session_record_from_store)
+    }
+
+    fn get(&self, id: &str) -> Option<SessionRecord> {
+        self.store
+            .get_session(id)
+            .ok()
+            .flatten()
+            .map(session_record_from_store)
+    }
+
+    fn delete(&self, id: &str) -> bool {
+        self.store.delete_session(id).unwrap_or(false)
+    }
+}
+
+/// SQLite 用户记录 → 网关对外用户视图；口令哈希只用于推导 `password_set`，不进入响应。
+fn auth_user_from_store(user: StoreUser) -> AuthUser {
+    let StoreUser {
+        id,
+        email,
+        username,
+        name,
+        nickname,
+        role,
+        tenant_id,
+        must_change_password,
+        password_hash,
+        ..
+    } = user;
+    let name = if name.trim().is_empty() {
+        if !email.is_empty() {
+            email.clone()
+        } else {
+            username.clone()
+        }
+    } else {
+        name
+    };
+    let nickname = if nickname.trim().is_empty() {
+        name.clone()
+    } else {
+        nickname
+    };
+    let role = if role.trim().is_empty() {
+        ROLE_MEMBER.to_owned()
+    } else {
+        role
+    };
+    AuthUser {
+        id,
+        email,
+        username,
+        name,
+        nickname,
+        role,
+        tenant_id,
+        password_set: password_hash.is_some(),
+        must_change_password,
+    }
+}
+
+/// SQLite 会话记录 → 网关会话视图：毫秒时间戳映射为 RFC 3339 UTC（秒精度）。
+fn session_record_from_store(session: StoreSession) -> SessionRecord {
+    SessionRecord {
+        id: session.id,
+        title: session.title,
+        created_at: ms_to_rfc3339(session.created_at),
+        updated_at: ms_to_rfc3339(session.updated_at),
+    }
+}
+
+/// 与内存实现一致的标题兜底：合法标题直接使用，超长标题截断到上限。
+fn session_title(raw: &str) -> String {
+    match normalize_title(raw) {
+        Some(title) => title,
+        None => raw.trim().chars().take(SESSION_TITLE_MAX_CHARS).collect(),
+    }
+}
+
+/// Unix 毫秒 → RFC 3339 UTC 字符串；负值或溢出按 epoch / 最大值安全处理。
+fn ms_to_rfc3339(ms: i64) -> String {
+    let seconds = u64::try_from(ms.max(0) / 1000).unwrap_or(0);
+    rfc3339_utc(seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn milliseconds_map_to_rfc3339_seconds() {
+        assert_eq!(ms_to_rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(ms_to_rfc3339(1_700_000_000_999), "2023-11-14T22:13:20Z");
+        assert_eq!(ms_to_rfc3339(-1), "1970-01-01T00:00:00Z");
+    }
+}

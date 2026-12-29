@@ -3,8 +3,9 @@
 //! 提供的能力（路径均可通过 [`config`] 配置）：
 //! - `GET /healthz`：健康检查，返回 `{"status":"ok"}`；
 //! - `GET /v1/events`：SSE 事件流，先发 `ready`，随后按配置间隔发心跳，并转发 broadcast 总线事件；
-//! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（内存实现，见 [`auth`]）；
-//! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（内存实现，见 [`session`]）；
+//! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（默认内存实现，见 [`auth`]；
+//!   桌面端通过 [`AppState::with_sqlite_store`] 使用 SQLite 持久化）；
+//! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
 //!   会话资源需要有效 Bearer 令牌，并按 [`rbac`] 校验 `chat:read` / `chat:write` 权限；
 //! - 未匹配路由：JSON 404。
 //!
@@ -23,6 +24,7 @@ pub mod rbac;
 pub mod router;
 pub mod server;
 pub mod session;
+pub mod sqlite;
 
 use std::sync::Arc;
 
@@ -33,6 +35,7 @@ pub use events::EventBus;
 pub use router::router;
 pub use server::{init_tracing, serve};
 pub use session::{InMemorySessionStore, SessionRecord, SessionStore};
+pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 
 /// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储。
 ///
@@ -66,6 +69,17 @@ impl AppState {
     /// 借用配置构造默认状态，便于沿用 `&Config` 形态的调用点。
     pub fn from_config(config: &Config) -> Self {
         Self::new(config.clone())
+    }
+
+    /// 用调用方注入的 SQLite 存储构造持久化状态：认证与会话存储共享同一个 [`chiron_store::SqliteStore`]。
+    ///
+    /// `store` 应已由调用方打开并完成迁移；本方法不另行打开数据库。状态及其路由释放后，
+    /// 最后一个 `Arc<SqliteStore>` 释放即关闭数据库连接。
+    pub fn with_sqlite_store(config: Config, store: Arc<chiron_store::SqliteStore>) -> Self {
+        let events = EventBus::new(config::SSE_BROADCAST_CAPACITY);
+        let auth: Arc<dyn AuthStore> = Arc::new(SqliteAuthStore::new(Arc::clone(&store)));
+        let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
+        Self::with_services(config, events, auth, sessions)
     }
 
     /// 用注入的总线与存储构造状态（测试或替换持久化实现时使用）。

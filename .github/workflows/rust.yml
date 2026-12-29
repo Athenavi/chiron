@@ -37,5 +37,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
       - name: WebAssembly check
         run: cargo check -p chiron-web --target wasm32-unknown-unknown

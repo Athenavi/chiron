@@ -1,54 +1,195 @@
-//! Chiron 的 web/wasm 入口与构建骨架。
+//! Chiron 的 Web（wasm32）应用入口与构建骨架。
 //!
-//! 这个 crate 有两种用法：
+//! - wasm32 目标下，`#[wasm_bindgen(start)]` 的 `wasm_entry` 在模块实例化时
+//!   自动执行：安装 panic hook 与浏览器控制台日志，再启动 gpui-kit 的 Web 平台；
+//! - 非 wasm 目标仍可把本 crate 当普通库使用，仅 [`boot`] 初始化 gpui-kit。
 //!
-//! - 桌面/其他平台把它当普通库用，调用 [`boot`] 初始化 gpui-kit 的各个层；
-//! - wasm32 目标下，`#[wasm_bindgen(start)]` 的 [`wasm_entry`] 会在模块实例化时
-//!   自动执行，先安装 panic hook，再交给 gpui-kit。
-//!
-//! 所有页面标题、DOM 元素 id、构建输出目录名、日志前缀等硬编码都集中在
-//! [`config`] 模块。
+//! 页面标题、状态元素 id、构建输出目录名、日志前缀等跨文件字符串集中在 [`config`]。
+//! 渲染用的 canvas 由 `gpui_platform_web` 创建并追加到 `document.body`，页面只负责
+//! 全视口布局与加载状态提示。
 
 pub mod config;
 
-use gpui_kit::*;
+#[cfg(any(target_arch = "wasm32", test))]
+use chiron_ui::{AppShell, Lang, ThemeName};
+use gpui_kit::App;
 
-/// 初始化 gpui-kit 的各个层（base / component / assets）。
+/// 初始应用壳配置，独立于平台入口以便在原生测试中验证构造决策。
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShellSeed {
+    pub(crate) theme: ThemeName,
+    pub(crate) lang: Lang,
+}
+
+/// Web 入口与桌面端保持一致的初始壳：Chiron Dark + 简体中文。
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const SHELL_SEED: ShellSeed = ShellSeed {
+    theme: ThemeName::ChironDark,
+    lang: Lang::ZhCn,
+};
+
+/// 按初始配置创建 `chiron-ui` 的应用壳。
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn shell_from_seed(seed: ShellSeed) -> AppShell {
+    AppShell::new(seed.theme, seed.lang)
+}
+
+/// 初始化 gpui-kit 的各个层（base / component / assets 中已启用的部分）。
 ///
-/// 必须在使用任何组件或打开窗口之前调用一次。桌面端与后续的 wasm 入口共用。
+/// 必须在打开窗口前调用；非 wasm 的库调用方与 wasm 入口共用。
 pub fn boot(cx: &mut App) {
     gpui_kit::init(cx);
 }
 
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::borrow::Cow;
+    use std::rc::Rc;
+
+    use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+    use gpui_kit::{App, AppContext as _, TaskExt as _, TitlebarOptions, WindowOptions};
+
+    use super::{SHELL_SEED, boot, config, shell_from_seed};
+
+    // IBM Plex Sans 是 WebTextSystem 的 system_font_fallback 名称，也是 gpui_kit 的默认
+    // 字体族名。网页平台初始字体库为空，必须在打开窗口前注入字体。字体按 SIL OFL 1.1
+    // 随 crate 分发，许可文本见 assets/fonts/OFL.txt。
+    const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
+    const FONT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
+
+    /// 构造与 `gpui_kit::application()` 相同的 WebPlatform 启动路径。
+    ///
+    /// 唯一区别是显式选择 `EmojiAndCjk` Canvas 回退：gpui-kit 默认的 `Emoji` 策略不会
+    /// 为简体中文 AppShell 中的汉字做回退，页面会显示缺字。
+    pub(super) fn application() -> gpui_kit::Application {
+        let platform = WebPlatform::new_with_backend_and_font_fallback(
+            false,
+            WebBackendPreference::Auto,
+            CanvasFontFallback::EmojiAndCjk,
+        );
+        gpui_kit::Application::with_platform(Rc::new(platform))
+    }
+
+    fn register_fonts(cx: &App) {
+        cx.text_system()
+            .add_fonts(vec![
+                Cow::Borrowed(FONT_REGULAR),
+                Cow::Borrowed(FONT_SEMIBOLD),
+            ])
+            .expect("embedded IBM Plex Sans fonts must load");
+    }
+
+    fn window_options() -> WindowOptions {
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some(config::PAGE_TITLE.into()),
+                ..TitlebarOptions::default()
+            }),
+            ..WindowOptions::default()
+        }
+    }
+
+    pub(super) fn run() {
+        application()
+            .with_assets(gpui_kit::assets::Assets::default())
+            .run(|cx| {
+                register_fonts(cx);
+                boot(cx);
+                chiron_ui::init(cx);
+                gpui_kit::open_window(window_options(), cx, |_, cx| {
+                    cx.new(|_| shell_from_seed(SHELL_SEED))
+                })
+                .detach_and_log_err(cx);
+            });
+    }
+}
+
 /// 浏览器 (wasm32) 入口：`wasm-bindgen` 生成的 start 函数。
 ///
-/// 目前只做两件不依赖 gpui-kit 未确认 API 的最小动作：
-///
-/// 1. `console_error_panic_hook::set_once()`，让 Rust panic 在浏览器控制台
-///    显示可读的堆栈信息；
-/// 2. 打一行统一前缀的启动日志（经 std 的 wasm sink，当前为 no-op）。
-///
-/// **限制 / 待接线**：gpui-kit 1.0.0 在 wasm 上的应用启动路径未在本仓库内确认
-/// （`gpui_kit::application().with_assets(...).run(...)` 是桌面端用法；web 侧
-/// 后端由 `gpui_kit::web`（`gpui_platform_web`）提供，是否需要单独的初始化入口
-/// 还没有验证）。因此这里故意不调用 `application()` / `open_window()`：
-/// 若在未验证的情况下接上，会让整个 wasm 构建失败。确定 API 后，在此处加上
-/// `with_assets(...).run(|cx| { boot(cx); open_window(...) })` 即可，
-/// [`boot`] 已经是为复用准备的。
-///
-/// 另外注意：若依赖链上的 web 后端自带 `#[wasm_bindgen(start)]`，本函数会与它
-/// 产生重复 start；届时需要去掉本函数的 `start` 属性，改为在页面里显式调用
-/// 导出的入口。
+/// `gpui_kit::platform::web_init()` 会安装 `console_error_panic_hook` 并把 `log`
+/// 接到浏览器控制台；随后启动 Web 平台、初始化组件与 `chiron-ui` 快捷键并打开窗口。
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn wasm_entry() {
-    console_error_panic_hook::set_once();
-    // 目前只落到 std 的 wasm sink（浏览器控制台看不到）；接上 `web_sys::console`
-    // 或 gpui-kit 的日志器后这行就会真正可见。
-    println!(
-        "{}{}: {}",
+    gpui_kit::platform::web_init();
+    log::info!(
+        "{} {}: {}",
         config::LOG_PREFIX,
         config::APP_NAME,
         config::BOOT_LOG_MESSAGE
     );
+    web::run();
+}
+
+#[cfg(test)]
+mod tests {
+    use chiron_ui::{Lang, Msg, ThemeName};
+
+    use super::{SHELL_SEED, ShellSeed, config, shell_from_seed};
+
+    const PAGE: &str = include_str!("../web/index.html");
+    const BUILD_SCRIPT: &str = include_str!("../scripts/build-wasm.ps1");
+
+    #[test]
+    fn initial_shell_uses_chiron_dark_and_simplified_chinese() {
+        assert_eq!(
+            SHELL_SEED,
+            ShellSeed {
+                theme: ThemeName::ChironDark,
+                lang: Lang::ZhCn,
+            }
+        );
+        let shell = shell_from_seed(SHELL_SEED);
+        assert_eq!(shell.active(), Msg::NavHome);
+        assert_eq!(shell.theme().name, ThemeName::ChironDark);
+        assert!(shell.theme().is_dark());
+        assert_eq!(shell.lang(), Lang::ZhCn);
+    }
+
+    #[test]
+    fn index_page_matches_runtime_configuration() {
+        assert!(PAGE.contains(&format!("<title>{}</title>", config::PAGE_TITLE)));
+        assert!(PAGE.contains(&format!("id=\"{}\"", config::STATUS_ELEMENT_ID)));
+        assert!(PAGE.contains(&format!("\"{}\"", config::LOG_PREFIX)));
+        assert!(PAGE.contains(&format!("import(\"./{}\")", config::WASM_BINDING_FILE)));
+        assert_eq!(
+            config::WASM_BINDING_FILE,
+            format!("{}.js", config::WASM_ARTIFACT_STEM)
+        );
+        assert!(!PAGE.contains("gpui-kit 1.0.0"));
+    }
+
+    #[test]
+    fn page_leaves_canvas_ownership_and_failure_notice_to_platform() {
+        // gpui_platform_web 自己创建 canvas 并追加到 body；页面不得预置 canvas 或旧容器。
+        assert!(!PAGE.contains("<canvas"));
+        assert!(!PAGE.contains("chiron-canvas"));
+        assert!(!PAGE.contains("chiron-root"));
+        // 平台把 canvas 尺寸设为视口的 100%，body 必须铺满且不能产生滚动条。
+        assert!(PAGE.contains("height: 100%"));
+        assert!(PAGE.contains("overflow: hidden"));
+        // 平台在图形不可用时向 body 追加 <p>；页面只给它可读样式。
+        assert!(PAGE.contains("body > p"));
+        assert!(!PAGE.contains("getContext"));
+        assert!(!PAGE.contains("createElement(\"canvas\")"));
+    }
+
+    #[test]
+    fn page_reports_wasm_load_failures_before_platform_graphics_start() {
+        assert!(PAGE.contains("data-state=\"loading\""));
+        assert!(PAGE.contains("await import(\"./"));
+        assert!(PAGE.contains("} catch (err)"));
+        assert!(PAGE.contains("initializing browser graphics"));
+    }
+
+    #[test]
+    fn build_script_uses_same_names_as_runtime_config() {
+        assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::WASM_TARGET)));
+        assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::WASM_ARTIFACT_STEM)));
+        assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::BUILD_OUTPUT_DIR_NAME)));
+        assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::INDEX_PAGE_RELATIVE_PATH)));
+        assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::LOG_PREFIX)));
+        assert!(!BUILD_SCRIPT.contains("gpui-wasm-spike"));
+    }
 }

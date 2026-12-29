@@ -11,13 +11,53 @@
   },
   {
     "call": "invoke",
+    "channel": "desktop:browser-view-back",
+    "method": "back"
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-close-tab",
+    "method": null
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-create-tab",
+    "method": null
+  },
+  {
+    "call": "invoke",
     "channel": "desktop:browser-view-detach",
     "method": "detach"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:browser-view-forward",
+    "method": "forward"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:browser-view-get-state",
+    "method": "getState"
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:browser-view-list-tabs",
+    "method": "listTabs"
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-navigate",
+    "method": null
   },
   {
     "call": null,
     "channel": "desktop:browser-view-network-policy",
     "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:browser-view-reload",
+    "method": "reload"
   },
   {
     "call": null,
@@ -30,9 +70,19 @@
     "method": null
   },
   {
+    "call": null,
+    "channel": "desktop:browser-view-state",
+    "method": null
+  },
+  {
     "call": "invoke",
     "channel": "desktop:browser-view-status",
     "method": "status"
+  },
+  {
+    "call": null,
+    "channel": "desktop:browser-view-switch-tab",
+    "method": null
   },
   {
     "call": "invoke",
@@ -168,6 +218,11 @@
     "call": null,
     "channel": "desktop:regenerate-recovery-codes",
     "method": null
+  },
+  {
+    "call": "invoke",
+    "channel": "desktop:relaunch-app",
+    "method": "relaunchApp"
   },
   {
     "call": "invoke",

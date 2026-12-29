@@ -10,7 +10,7 @@
 //!
 //! 安全相关中间件：
 //! - [`RequestBodyLimitLayer`]：限制流式请求体大小；
-//! - 中间件 [`enforce_content_length`]：在读体之前按 `Content-Length` 直接拒绝超大请求（413）；
+//! - 中间件 `enforce_content_length`：在读体之前按 `Content-Length` 直接拒绝超大请求（413）；
 //! - [`TimeoutLayer`]：限制有限响应的处理时长（**不**套在 SSE 长连接上，否则事件流会被切断）；
 //! - [`TraceLayer`]：只记录 method / path（不含请求头，因此不会打印 `Authorization`）与状态码、耗时；
 //! - CORS：仅当 `config.cors_origins` 非空时才安装。
@@ -47,11 +47,12 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::config::{
     AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE, ERROR_CODE_BAD_REQUEST,
-    ERROR_CODE_FORBIDDEN, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
+    ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
     ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
-    ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INVALID_CREDENTIALS,
-    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
-    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
+    ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INTERNAL,
+    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_PAGINATION,
+    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
+    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
     ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
     MAX_SESSION_LIST_LIMIT, normalize_path,
 };
@@ -297,6 +298,15 @@ fn session_not_found() -> Response {
     )
 }
 
+/// 500 `internal_error`：存储暂时不可用；只返回固定文案，不携带底层错误细节。
+fn internal_error() -> Response {
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        ERROR_CODE_INTERNAL,
+        ERROR_MESSAGE_INTERNAL,
+    )
+}
+
 /// 取连接来源地址：优先 `ConnectInfo`（`serve` 安装），其次 axum 测试用的 `MockConnectInfo`。
 ///
 /// **只看连接来源，不看任何转发头**：`X-Forwarded-For` 由客户端自填，采信它等于把闸门
@@ -363,8 +373,10 @@ fn require_permission(
 
 /// 签发会话令牌，返回 `{"success":true,"data":{"token","user"}}`。
 fn issue_session(state: &AppState, user: AuthUser) -> Response {
-    let token = state.auth_store().issue_token(&user);
-    success_json(StatusCode::OK, AuthSessionPayload { token, user })
+    match state.auth_store().try_issue_token(&user) {
+        Some(token) => success_json(StatusCode::OK, AuthSessionPayload { token, user }),
+        None => internal_error(),
+    }
 }
 
 /// 本地 owner 免口令引导：开关关闭 401，来源不是本机 403。
@@ -383,7 +395,9 @@ fn local_bootstrap_session(state: &AppState, peer: Option<IpAddr>) -> Response {
             ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
         );
     }
-    let user = state.auth_store().ensure_local_owner();
+    let Some(user) = state.auth_store().try_ensure_local_owner() else {
+        return internal_error();
+    };
     issue_session(state, user)
 }
 
@@ -518,7 +532,10 @@ async fn list_sessions(
         Ok(pagination) => pagination,
         Err(response) => return response,
     };
-    success_json(StatusCode::OK, state.session_store().list(limit, offset))
+    match state.session_store().try_list(limit, offset) {
+        Some(page) => success_json(StatusCode::OK, page),
+        None => internal_error(),
+    }
 }
 
 /// `POST /v1/sessions`：创建会话。
@@ -559,8 +576,10 @@ async fn create_session(
             );
         }
     };
-    let record = state.session_store().create(NewSession { title });
-    success_json(StatusCode::CREATED, record)
+    match state.session_store().try_create(NewSession { title }) {
+        Some(record) => success_json(StatusCode::CREATED, record),
+        None => internal_error(),
+    }
 }
 
 /// `GET /v1/sessions/{id}`：读取会话。

@@ -3,22 +3,22 @@
 //! 这里列出的是「同一份事实出现在多个文件里」的那些字符串：
 //! `web/index.html`（页面标题、DOM 元素 id）、`scripts/build-wasm.ps1`
 //! （构建输出目录名、wasm 产物文件名、页面路径）以及 Rust 侧日志前缀。
-//! 修改时必须三处同步：本文件、`web/index.html`、`scripts/build-wasm.ps1`。
+//! 修改时必须同步：本文件、`web/index.html`、`scripts/build-wasm.ps1`。
+//!
+//! 注意：渲染用的 `<canvas>` 由 `gpui_platform_web` 动态创建并追加到
+//! `document.body`，页面不提供静态 canvas，也不存在对应的元素 id。
 
 /// 应用名，用于日志前缀拼接。
 pub const APP_NAME: &str = "Chiron";
 
 /// 浏览器标签页标题，必须与 `web/index.html` 的 `<title>` 一致。
-pub const PAGE_TITLE: &str = "Chiron · gpui-kit 1.0.0 (web)";
-
-/// 承载 wasm 画布的容器元素 id，对应 `web/index.html` 中的 `#chiron-root`。
-pub const ROOT_ELEMENT_ID: &str = "chiron-root";
-
-/// 渲染用 canvas 元素 id，对应 `web/index.html` 中的 `#chiron-canvas`。
-pub const CANVAS_ELEMENT_ID: &str = "chiron-canvas";
+pub const PAGE_TITLE: &str = "Chiron Web";
 
 /// 启动状态提示元素 id，对应 `web/index.html` 中的 `#chiron-status`。
 pub const STATUS_ELEMENT_ID: &str = "chiron-status";
+
+/// 浏览器加载的 wasm-bindgen JS 绑定文件，对应 `web/index.html` 中的动态 import。
+pub const WASM_BINDING_FILE: &str = "chiron_web.js";
 
 /// 构建输出目录名（相对 crate 根目录），脚本中为 `dist`。
 pub const BUILD_OUTPUT_DIR_NAME: &str = "dist";
@@ -38,4 +38,4 @@ pub const WASM_TARGET: &str = "wasm32-unknown-unknown";
 pub const LOG_PREFIX: &str = "[chiron-web]";
 
 /// wasm 入口启动完成后的日志内容（与 [`LOG_PREFIX`] 一起使用）。
-pub const BOOT_LOG_MESSAGE: &str = "wasm 入口已启动";
+pub const BOOT_LOG_MESSAGE: &str = "wasm 入口启动，准备加载 Chiron AppShell";

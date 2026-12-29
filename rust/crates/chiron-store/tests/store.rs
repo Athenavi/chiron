@@ -734,7 +734,75 @@ fn new_id_is_unique_and_time_prefixed() {
 }
 
 #[test]
-fn schema_version_is_two() {
+fn session_count_and_created_order_are_exact() {
+    let store = new_store();
+    let first = store
+        .create_session(NewSession::new("first"))
+        .expect("create first");
+    thread::sleep(TICK);
+    let second = store
+        .create_session(NewSession::new("second"))
+        .expect("create second");
+    thread::sleep(TICK);
+    let third = store
+        .create_session(NewSession::new("third"))
+        .expect("create third");
+
+    assert_eq!(store.count_sessions(false).expect("count active"), 3);
+    assert_eq!(store.count_sessions(true).expect("count all"), 3);
+
+    // 更新 first 会改变按 updated_at 的排序，但按创建时间的列表仍以创建先后为准。
+    thread::sleep(TICK);
+    store
+        .rename_session(&first.id, "first renamed")
+        .expect("rename first");
+    let by_updated = store.list_sessions(false, -1, 0).expect("by updated");
+    assert_eq!(by_updated[0].id, first.id);
+    let by_created = store
+        .list_sessions_by_created(false, -1, 0)
+        .expect("by created");
+    assert_eq!(
+        by_created
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![third.id.as_str(), second.id.as_str(), first.id.as_str()]
+    );
+    let page = store
+        .list_sessions_by_created(false, 2, 1)
+        .expect("created page");
+    assert_eq!(
+        page.iter()
+            .map(|session| session.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![second.id.as_str(), first.id.as_str()]
+    );
+
+    // 归档会话默认不计入，include_archived 时重新计入。
+    store
+        .archive_session(&second.id, true)
+        .expect("archive second");
+    assert_eq!(store.count_sessions(false).expect("count active"), 2);
+    assert_eq!(store.count_sessions(true).expect("count all"), 3);
+    assert_eq!(
+        store
+            .list_sessions_by_created(false, -1, 0)
+            .expect("active by created")
+            .len(),
+        2
+    );
+    assert!(matches!(
+        store.list_sessions_by_created(false, -2, 0),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.list_sessions_by_created(false, 1, -1),
+        Err(StoreError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn schema_version_is_three() {
     // 迁移脚本与 PRAGMA 字面量须与常量保持一致
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
 }

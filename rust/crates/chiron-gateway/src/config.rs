@@ -142,6 +142,11 @@ pub const ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN: &str =
 /// 403 文案：已认证但角色缺少所需权限。
 pub const ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS: &str = "insufficient permissions";
 
+/// 500 错误码。
+pub const ERROR_CODE_INTERNAL: &str = "internal_error";
+/// 500 文案：存储暂时不可用（不携带内部错误细节）。
+pub const ERROR_MESSAGE_INTERNAL: &str = "internal server error";
+
 // ---------------------------------------------------------------------------
 // 认证与会话
 // ---------------------------------------------------------------------------
@@ -166,6 +171,10 @@ pub const DEFAULT_TENANT_ID: i64 = 1;
 pub const AUTH_TOKEN_PREFIX: &str = "chiron_";
 /// 会话令牌随机字节数（十六进制编码后 64 个字符）。
 pub const AUTH_TOKEN_RANDOM_BYTES: usize = 32;
+/// 会话令牌有效期（秒）；持久化适配器签发的令牌在此之后失效。
+pub const AUTH_TOKEN_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+/// 会话令牌有效期。
+pub const AUTH_TOKEN_TTL: Duration = Duration::from_secs(AUTH_TOKEN_TTL_SECS);
 /// 资源 id 的随机字节数（128 位）。
 pub const RESOURCE_ID_RANDOM_BYTES: usize = 16;
 /// 用户 id 前缀。

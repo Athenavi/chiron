@@ -8,6 +8,21 @@ Keep this file in sync with `go.mod`, `python-engine/requirements.txt`,
 lists change. The authoritative license text for each component is the one shipped
 with that component; the links below point at the upstream projects.
 
+## Rust workspace (GPUI)
+
+Crates under `rust/` are MIT, matching the root `LICENSE`. Third-party Rust crates
+are recorded in `rust/Cargo.lock`; the UI-facing dependencies distributed in the
+desktop and wasm builds are:
+
+| Component | Version | License | Notes |
+| --- | --- | --- | --- |
+| `gpui-kit` | 1.2.0 | Apache-2.0 | Pinned runtime/UI toolkit; includes `gpui`, `gpui-base`, `gpui-component`, `gpui-platform` and renderer crates |
+| `gpui-kit-assets` | 1.2.0 | Apache-2.0 | Embeds Lucide 1.43.0 icons (ISC; Feather-derived icons under MIT); upstream attribution in the crate's `LICENSE-LUCIDE` |
+| IBM Plex Sans Regular/SemiBold | static TTF | SIL OFL 1.1 | Shipped in `rust/crates/chiron-web/assets/fonts/`; full license text in `rust/crates/chiron-web/assets/fonts/OFL.txt` |
+
+Before a public release, run `cargo deny`/`cargo audit` over `rust/Cargo.lock` and
+fold any additional transitive licenses into this section.
+
 ## Go modules
 
 The Go build statically links these modules. All are MIT / BSD / Apache-2.0; no

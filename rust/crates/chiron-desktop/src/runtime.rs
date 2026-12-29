@@ -213,7 +213,7 @@ fn run_service(
         .build()?;
 
     runtime.block_on(async move {
-        let store = SqliteStore::open(&database_path)?;
+        let store = Arc::new(SqliteStore::open(&database_path)?);
         let schema_version = store.migrate()?;
         info!(
             database = %database_path.display(),
@@ -234,7 +234,9 @@ fn run_service(
             bind_addr: gateway_addr,
             ..chiron_gateway::Config::default()
         };
-        let router = chiron_gateway::router(chiron_gateway::AppState::from_config(&gateway_config));
+        // 认证 / 会话存储与运行时迁移共用同一个 SqliteStore；网关只持有它的 Arc 克隆。
+        let state = chiron_gateway::AppState::with_sqlite_store(gateway_config, Arc::clone(&store));
+        let router = chiron_gateway::router(state);
         status.state.set_ready(ServiceInfo {
             gateway_addr,
             schema_version,
@@ -265,6 +267,7 @@ fn run_service(
             }
         };
 
+        // server 结束或被丢弃后，路由及其存储 Arc 都已释放；这里释放最后一个引用并关闭数据库。
         drop(store);
         info!(%gateway_addr, "embedded gateway stopped");
         result.map_err(ServiceError::Io)
@@ -323,6 +326,148 @@ mod tests {
             TcpStream::connect_timeout(&info.gateway_addr, Duration::from_millis(200)).is_err(),
             "gateway listener must be closed after shutdown"
         );
+        fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
+        dir.close().expect("cleanup temporary directory");
+    }
+
+    /// 发一个最小 HTTP/1.1 请求（`Connection: close`），返回状态码与响应体文本。
+    fn http_request(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, String) {
+        let mut stream =
+            TcpStream::connect_timeout(&addr, HEALTH_PROBE_TIMEOUT).expect("connect gateway");
+        stream
+            .set_read_timeout(Some(HEALTH_PROBE_TIMEOUT))
+            .expect("set read timeout");
+        stream
+            .set_write_timeout(Some(HEALTH_PROBE_TIMEOUT))
+            .expect("set write timeout");
+        let mut request =
+            format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+        if let Some(token) = bearer {
+            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(body) = body {
+            request.push_str("Content-Type: application/json\r\n");
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str("\r\n");
+        if let Some(body) = body {
+            request.push_str(body);
+        }
+        stream
+            .write_all(request.as_bytes())
+            .expect("write gateway request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .expect("read gateway response");
+        let (head, body) = response
+            .split_once("\r\n\r\n")
+            .expect("http response must contain headers");
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|raw| raw.parse::<u16>().ok())
+            .expect("http response must contain a status code");
+        (status, body.to_owned())
+    }
+
+    #[test]
+    fn runtime_persists_owner_token_and_sessions_across_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("start first runtime");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("first runtime becomes ready");
+        let (status, body) =
+            http_request(info.gateway_addr, "POST", "/v1/auth/session", None, None);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("auth json");
+        let owner_id = body["data"]["user"]["id"]
+            .as_str()
+            .expect("owner id")
+            .to_owned();
+        let token = body["data"]["token"].as_str().expect("token").to_owned();
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "POST",
+            "/v1/sessions",
+            Some(&token),
+            Some(r#"{"title":"desktop persisted"}"#),
+        );
+        assert_eq!(status, 201, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("session json");
+        let session_id = body["data"]["id"].as_str().expect("session id").to_owned();
+        runtime.shutdown();
+        drop(runtime);
+
+        // 用同一个数据目录重启：内嵌网关必须重新接上同一份 SQLite 数据。
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("start second runtime");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("second runtime becomes ready");
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "GET",
+            "/v1/auth/session",
+            Some(&token),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("auth json");
+        assert_eq!(body["data"]["user"]["id"], owner_id.as_str());
+
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "GET",
+            &format!("/v1/sessions/{session_id}"),
+            Some(&token),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let session: serde_json::Value = serde_json::from_str(&body).expect("session json");
+        assert_eq!(session["data"]["title"], "desktop persisted");
+
+        let (status, body) =
+            http_request(info.gateway_addr, "GET", "/v1/sessions", Some(&token), None);
+        assert_eq!(status, 200, "{body}");
+        let page: serde_json::Value = serde_json::from_str(&body).expect("page json");
+        assert_eq!(page["data"]["total"], 1);
+
+        let (status, body) =
+            http_request(info.gateway_addr, "POST", "/v1/auth/session", None, None);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("auth json");
+        assert_eq!(
+            body["data"]["user"]["id"],
+            owner_id.as_str(),
+            "restart must reuse the existing owner"
+        );
+        runtime.shutdown();
+        drop(runtime);
+
+        // 运行时退出后数据库可再次打开，且 owner 与会话各只有一份。
+        let store = SqliteStore::open(data_dir.join(STORE_FILE_NAME)).expect("open closed store");
+        let users = store.list_users(-1, 0).expect("list users");
+        assert_eq!(
+            users
+                .iter()
+                .filter(|user| user.email == chiron_gateway::config::LOCAL_OWNER_EMAIL)
+                .count(),
+            1
+        );
+        assert_eq!(store.count_sessions(true).expect("count sessions"), 1);
+        drop(store);
         fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
         dir.close().expect("cleanup temporary directory");
     }

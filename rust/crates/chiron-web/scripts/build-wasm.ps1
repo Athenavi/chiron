@@ -15,11 +15,8 @@
     powershell -File scripts/build-wasm.ps1 -BuildProfile dev
 
 .NOTES
-    输出目录默认 $env:CARGO_TARGET_DIR（未设置时用 rust/target）。
-    任务约定的构建目录为 /tmp/gpui-wasm-spike/target：
-      CARGO_TARGET_DIR=/tmp/gpui-wasm-spike/target cargo check -p chiron-web --target wasm32-unknown-unknown
-    注意：在 PowerShell 里 CARGO_TARGET_DIR 必须是 Windows 路径（如 D:\tmp\gpui-wasm-spike\target），
-    Git Bash 的 /tmp 写法只在 bash 里有效。
+    Cargo 产物写到 target 目录（默认 rust/target，可由 CARGO_TARGET_DIR 覆盖），
+    wasm-bindgen 再把 JS 绑定、wasm 与页面输出到本 crate 的 dist/。
 #>
 [CmdletBinding()]
 param(
@@ -63,7 +60,7 @@ function Write-Log([string]$Message) {
 }
 
 if ($EnableWebThreads) {
-    throw 'web-threads 未启用（本骨架只用稳定工具链 + wasm32-unknown-unknown）。'
+    throw 'web-threads 未启用（chiron-web 只使用稳定工具链 + wasm32-unknown-unknown）。'
 }
 
 # --- 1. 构建 wasm 产物 ------------------------------------------------------

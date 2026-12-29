@@ -1,7 +1,7 @@
 //! 对话会话存储抽象。
 //!
-//! 最小闭环：进程内存储（[`InMemorySessionStore`]）；后续由 `chiron-store` 的 SQLite
-//! 实现替换同一个 [`SessionStore`] trait，路由与处理器无需改动。
+//! 最小闭环：进程内存储（[`InMemorySessionStore`]）；桌面持久化实现
+//! [`crate::SqliteSessionStore`] 通过同一个 [`SessionStore`] trait 接入，路由与处理器无需改动。
 //!
 //! 时间戳使用 RFC 3339 UTC 字符串（秒精度），不引入 `chrono` 依赖。
 
@@ -52,8 +52,20 @@ pub struct SessionPage {
 pub trait SessionStore: Send + Sync {
     /// 按创建时间倒序分页列出会话。
     fn list(&self, limit: usize, offset: usize) -> SessionPage;
+    /// 可失败的会话列表；默认委托给 [`SessionStore::list`]。
+    ///
+    /// 持久化实现返回 `None` 表示存储不可用，调用方应拒绝请求而不是返回空列表。
+    fn try_list(&self, limit: usize, offset: usize) -> Option<SessionPage> {
+        Some(self.list(limit, offset))
+    }
     /// 创建会话并返回落库后的记录。
     fn create(&self, input: NewSession) -> SessionRecord;
+    /// 可失败的会话创建；默认委托给 [`SessionStore::create`]。
+    ///
+    /// 持久化实现返回 `None` 表示会话未落库，调用方应拒绝请求。
+    fn try_create(&self, input: NewSession) -> Option<SessionRecord> {
+        Some(self.create(input))
+    }
     /// 按 id 查询会话。
     fn get(&self, id: &str) -> Option<SessionRecord>;
     /// 删除会话；返回它此前是否存在。
@@ -145,7 +157,7 @@ pub fn normalize_title(raw: &str) -> Option<String> {
 }
 
 /// 当前时间（RFC 3339 UTC，秒精度）。
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
