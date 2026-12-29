@@ -10,14 +10,16 @@
 //!   `role=user` 消息，权限要求同上；空/非法/超长正文 400，未知或他人会话 404，存储不可用 500；
 //! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（使用注入的
 //!   Provider 与工具注册表）；请求体只接受 `{}`，需要 `chat:write`；成功 200（Provider 失败
-//!   也是 200 + `failed` 回合），没有 `user` 消息 400，未知或他人会话 404，未注入
-//!   Agent/Provider 503，存储故障 500；回合运行期间，运行事件逐条落库后立即以会话级作用域
-//!   发布（SSE 可实时消费），HTTP 响应仍是阻塞式、在回合结束后返回；
+//!   也是 200 + `failed` 回合），没有 `user` 消息 400，未知或他人会话 404，同一
+//!   `(tenant, user, session)` 已有 active 回合 409 `turn_conflict`，未注入 Agent/Provider 503，
+//!   存储故障 500；回合运行期间，运行事件逐条落库后立即以会话级作用域发布（SSE 可实时消费），
+//!   HTTP 响应仍是阻塞式、在回合结束后返回；
 //! - `POST {sessions_path}/{id}/approvals/{tool_call_id}`：交付一个工具审批决定
 //!   （`approve` / `reject` / `edit`），请求体只接受 `decision`、可选 `arguments` 与可选
 //!   `reason`；需要 `chat:write`；只有当前用户 + 租户 + 会话下的未决票据可决定，成功 200
 //!   `{"accepted":true}`，其他（含已消费/不存在/不属于自己）一律 404，非法请求体 400；
-//! - `POST {sessions_path}/{id}/cancel`：取消当前用户 + 租户 + 会话下最新注册的 active 回合；
+//! - `POST {sessions_path}/{id}/cancel`：取消当前用户 + 租户 + 会话下的 active 回合（同一
+//!   作用域同时最多一个）；
 //!   请求体只接受 `{}`，需要 `chat:write`；有活动回合 200 `{"cancelled":true}`，否则 404；
 //! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；只转发当前
 //!   认证用户可见作用域的事件（同租户共享 / 本人 / 本人会话），可用可选 `?session_id=`
@@ -73,14 +75,15 @@ use crate::config::{
     AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE,
     ERROR_CODE_AGENT_UNAVAILABLE, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
     ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
-    ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_AGENT_UNAVAILABLE, ERROR_MESSAGE_BAD_CONTENT_LENGTH,
-    ERROR_MESSAGE_CREDENTIALS_REQUIRED, ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
-    ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_CREDENTIALS,
-    ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_PAGINATION,
-    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
-    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NO_USER_MESSAGE,
-    ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED,
-    HEALTH_STATUS_OK, MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
+    ERROR_CODE_TURN_CONFLICT, ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_AGENT_UNAVAILABLE,
+    ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
+    ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INTERNAL,
+    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_MESSAGE_CONTENT,
+    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
+    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
+    ERROR_MESSAGE_NO_USER_MESSAGE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+    ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
+    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
@@ -835,6 +838,15 @@ fn agent_unavailable() -> Response {
     )
 }
 
+/// 409 `turn_conflict`：同一 `(tenant, user, session)` 已有 active 回合；不含任何内部状态。
+fn turn_conflict() -> Response {
+    error_response(
+        StatusCode::CONFLICT,
+        ERROR_CODE_TURN_CONFLICT,
+        ERROR_MESSAGE_TURN_CONFLICT,
+    )
+}
+
 /// 读取并校验“只接受空 JSON 对象”的请求体：空体、`null`、非法 JSON、数组或带字段的对象
 /// 都是 400；超过 `max_body_bytes` 为 413。与 [`read_json_body`] 不同，这里不接受空体。
 async fn require_empty_object_body(
@@ -865,6 +877,10 @@ async fn require_empty_object_body(
 /// `POST .../approvals/{tool_call_id}` 决定，运行中的回合通过 `POST .../cancel` 取消。
 /// 未注入 Agent/Provider 时 503。
 ///
+/// 同一 `(tenant, user, session)` 同时只允许一个 active（含正在收尾落库的）回合；已有回合时
+/// 新请求返回 409 `turn_conflict`，不创建回合、不写消息/事件、不调用 Provider。不同用户、
+/// 租户或会话的回合互不阻塞；原回合结束（完成/失败/取消/存储失败/任务异常）后占用会被释放。
+///
 /// 回合在独立任务里执行（请求连接中断不打断落库）；Provider 失败、流中断或回合超时都会
 /// 以 200 返回终态回合：`failed` 带脱敏/截断的 `error`，超时取消为 `cancelled`；只有存储
 /// 故障或内部任务异常才返回 500。`data.messages` 只包含本回合新生成的 assistant / tool
@@ -881,6 +897,8 @@ async fn require_empty_object_body(
 /// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
 /// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
 /// - 404 `not_found`：会话不存在或不属于当前用户/租户；
+/// - 409 `turn_conflict`：同一会话已有 active 回合（错误体为统一的 `success` / `code` /
+///   `error` / `message` 形状，不携带回合 id 等内部状态）；
 /// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
 /// - 500 `internal_error`：存储不可用（不携带内部错误细节）；
 /// - 503 `service_unavailable`：未注入 Agent/Provider。
@@ -901,6 +919,7 @@ async fn create_turn(
         Ok(turn) => success_json(StatusCode::OK, turn),
         Err(TurnFailure::SessionNotFound) => session_not_found(),
         Err(TurnFailure::NoUserMessage) => user_message_required(),
+        Err(TurnFailure::TurnConflict) => turn_conflict(),
         Err(TurnFailure::AgentUnavailable) => agent_unavailable(),
         Err(TurnFailure::StorageUnavailable) => internal_error(),
     }
@@ -969,14 +988,14 @@ async fn decide_turn_approval(
     }
 }
 
-/// `POST {sessions_path}/{id}/cancel`：取消当前用户在该会话下最新注册的 active 回合。
+/// `POST {sessions_path}/{id}/cancel`：取消当前用户在该会话下的 active 回合。
 ///
 /// 需要有效 Bearer 与 `chat:write`；请求体只接受空 JSON 对象 `{}`（空体、`null`、数组、
 /// 带字段对象或非法 JSON 均为 400）。只在当前认证用户的租户 + 用户 id + 会话 id 范围内查找
 /// 仍在运行的回合并触发其 `CancelHandle`；被取消的回合仍由 `turns` 请求正常收尾为
 /// `cancelled`（`run_events` 含 `cancelled` 终态，`turns` 落 `cancelled`，审批票据与 active
-/// 登记被清理）。同一用户同一会话并发多个回合时只取消最新注册的一个；回合结束并清理后
-/// 再次调用返回 404。
+/// 登记被清理）。同一用户同一会话同时最多只有一个 active 回合（并发的新回合请求返回 409），
+/// 因此命中的就是该作用域唯一的 active 回合；回合结束并清理后再次调用返回 404。
 ///
 /// 状态码：
 /// - 200：`{"success":true,"data":{"cancelled":true}}`（已向活动回合发出取消信号）；

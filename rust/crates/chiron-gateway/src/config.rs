@@ -182,6 +182,11 @@ pub const ERROR_CODE_AGENT_UNAVAILABLE: &str = "service_unavailable";
 /// 503 文案：未注入 Provider/Agent 服务。
 pub const ERROR_MESSAGE_AGENT_UNAVAILABLE: &str = "agent service is not configured";
 
+/// 409 错误码：同一会话已有 active 回合，新的回合请求被拒绝。
+pub const ERROR_CODE_TURN_CONFLICT: &str = "turn_conflict";
+/// 409 文案：同一会话同时只允许一个 active 回合。
+pub const ERROR_MESSAGE_TURN_CONFLICT: &str = "a turn is already running for this session";
+
 // ---------------------------------------------------------------------------
 // Agent 回合
 // ---------------------------------------------------------------------------
@@ -202,6 +207,8 @@ pub const TURN_STATUS_FAILED: &str = "failed";
 pub const TURN_STATUS_CANCELLED: &str = "cancelled";
 /// 回合失败且运行时没有给出文案时的兜底。
 pub const AGENT_FAILED_FALLBACK_MESSAGE: &str = "agent turn failed";
+/// 启动恢复时写入遗留 `running` 回合 `turns.error` 的固定文案。
+pub const TURN_RECOVERY_REASON: &str = "turn interrupted by process restart";
 /// 运行时事件通道关闭（内部错误）时的回合错误文案。
 pub const AGENT_RUNTIME_FAILURE_MESSAGE: &str = "agent runtime failed";
 /// 回合超过 [`DEFAULT_TURN_TIMEOUT`] 被取消时的错误文案。

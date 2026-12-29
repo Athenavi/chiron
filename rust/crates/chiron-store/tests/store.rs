@@ -573,6 +573,220 @@ fn turn_lifecycle_states_and_listing() {
 }
 
 #[test]
+fn recover_running_turns_fails_only_running_rows_and_is_idempotent() {
+    let store = new_store();
+    let session = store
+        .create_session(new_session("recovery"))
+        .expect("create session");
+    let other_session = store
+        .create_session(new_session("recovery other"))
+        .expect("create other session");
+    store
+        .append_message_for(&scope(), &session.id, NewMessage::new("user", "keep me"))
+        .expect("append message");
+
+    let running_a = store
+        .create_turn_for(
+            &scope(),
+            &session.id,
+            NewTurn::new()
+                .with_id("turn_running_a")
+                .with_model("model-a"),
+        )
+        .expect("create running a");
+    let running_b = store
+        .create_turn_for(
+            &scope(),
+            &other_session.id,
+            NewTurn::new().with_id("turn_running_b"),
+        )
+        .expect("create running b");
+    let completed = store
+        .create_turn_for(
+            &scope(),
+            &session.id,
+            NewTurn::new().with_id("turn_completed"),
+        )
+        .expect("create completed turn");
+    let completed = store
+        .finish_turn_for(
+            &scope(),
+            &session.id,
+            &completed.id,
+            TurnOutcome::completed().with_tokens(10, 5),
+        )
+        .expect("finish completed turn");
+    thread::sleep(TICK);
+    let cancelled = store
+        .create_turn_for(
+            &scope(),
+            &session.id,
+            NewTurn::new().with_id("turn_cancelled"),
+        )
+        .expect("create cancelled turn");
+    let cancelled = store
+        .finish_turn_for(
+            &scope(),
+            &session.id,
+            &cancelled.id,
+            TurnOutcome::cancelled(),
+        )
+        .expect("finish cancelled turn");
+    let failed = store
+        .create_turn_for(&scope(), &session.id, NewTurn::new().with_id("turn_failed"))
+        .expect("create failed turn");
+    let failed = store
+        .finish_turn_for(
+            &scope(),
+            &session.id,
+            &failed.id,
+            TurnOutcome::failed("provider timeout"),
+        )
+        .expect("finish failed turn");
+
+    let recovered = store
+        .recover_running_turns("process restart")
+        .expect("recover running turns");
+    assert_eq!(recovered, 2);
+    for (expected, session_id) in [(&running_a, &session.id), (&running_b, &other_session.id)] {
+        let turn = store
+            .get_turn_for(&scope(), session_id, &expected.id)
+            .expect("get recovered turn");
+        assert_eq!(turn.id, expected.id);
+        assert_eq!(turn.status, TurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("process restart"));
+        assert!(turn.finished_at.is_some());
+        assert_eq!(turn.started_at, expected.started_at);
+        assert_eq!(&turn.session_id, session_id);
+        assert_eq!(turn.model, expected.model);
+        assert_eq!(turn.input_tokens, None);
+        assert_eq!(turn.output_tokens, None);
+    }
+
+    // 已处于终态的回合保持原样（包括错误文案、时间与 token 用量）。
+    assert_eq!(
+        store
+            .get_turn_for(&scope(), &session.id, &completed.id)
+            .expect("get completed turn"),
+        completed
+    );
+    assert_eq!(
+        store
+            .get_turn_for(&scope(), &session.id, &cancelled.id)
+            .expect("get cancelled turn"),
+        cancelled
+    );
+    assert_eq!(
+        store
+            .get_turn_for(&scope(), &session.id, &failed.id)
+            .expect("get failed turn"),
+        failed
+    );
+
+    // 归属关联不受影响：原作用域仍可读到会话、消息与回合，其他作用域仍不可见。
+    assert!(
+        store
+            .get_session_scoped(&scope(), &session.id)
+            .expect("get scoped session")
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .list_messages_for(&scope(), &session.id)
+            .expect("messages after recovery")[0]
+            .content,
+        "keep me"
+    );
+    let other_scope = SessionScope::new("other-owner", TENANT_ID);
+    assert!(
+        store
+            .get_session_scoped(&other_scope, &session.id)
+            .expect("get session in other scope")
+            .is_none()
+    );
+    assert!(matches!(
+        store.list_turns_for(&other_scope, &session.id),
+        Err(StoreError::NotFound { .. })
+    ));
+
+    // 重复调用幂等：不再匹配任何 running 行，也不改写已恢复回合。
+    let recovered_snapshot = store
+        .get_turn_for(&scope(), &session.id, &running_a.id)
+        .expect("get recovered turn snapshot");
+    assert_eq!(
+        store
+            .recover_running_turns("another restart")
+            .expect("second recovery"),
+        0
+    );
+    assert_eq!(
+        store
+            .recover_running_turns("another restart")
+            .expect("third recovery"),
+        0
+    );
+    assert_eq!(
+        store
+            .get_turn_for(&scope(), &session.id, &running_a.id)
+            .expect("get recovered turn after replay"),
+        recovered_snapshot
+    );
+}
+
+#[test]
+fn recovered_running_turns_stay_failed_across_reopen() {
+    let dir = temp_dir("recovery-reopen");
+    let path = dir.join("chiron.db");
+    let (session_id, turn_id) = {
+        let store = SqliteStore::open(&path).expect("open file store");
+        store.migrate().expect("migrate file store");
+        let session = store
+            .create_session(new_session("reopen recovery"))
+            .expect("create session");
+        let turn = store
+            .create_turn_for(
+                &scope(),
+                &session.id,
+                NewTurn::new().with_id("turn_reopened"),
+            )
+            .expect("create running turn");
+        assert_eq!(turn.status, TurnStatus::Running);
+        (session.id, turn.id)
+    };
+
+    {
+        let reopened = SqliteStore::open(&path).expect("reopen file store");
+        reopened.migrate().expect("migrate reopened store");
+        assert_eq!(
+            reopened
+                .get_turn_for(&scope(), &session_id, &turn_id)
+                .expect("running turn after reopen")
+                .status,
+            TurnStatus::Running,
+            "opening the store must not auto-recover running turns"
+        );
+        assert_eq!(
+            reopened
+                .recover_running_turns("process crashed")
+                .expect("recover after reopen"),
+            1
+        );
+    }
+
+    let reopened = SqliteStore::open(&path).expect("open file store again");
+    let turn = reopened
+        .get_turn_for(&scope(), &session_id, &turn_id)
+        .expect("recovered turn after second reopen");
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(turn.error.as_deref(), Some("process crashed"));
+    assert!(turn.finished_at.is_some());
+    assert_eq!(turn.session_id, session_id);
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 #[allow(deprecated)]
 fn rejects_blank_inputs_and_duplicate_ids() {
     let store = new_store();

@@ -12,6 +12,9 @@
 //! - 会话包含属主与租户归属（schema v4）；会话 `_scoped` 与消息 / 回合 / 运行事件 `_for`
 //!   作用域 API 都只读写同时匹配属主与租户的记录，迁移前没有归属的旧会话对所有作用域不可见，
 //!   旧数据仍由未作用域的兼容 API（已标记 `deprecated`）保留；
+//! - 消息的 `metadata`（JSON 文本）由上层按需读写，store 不解释其内容；
+//! - 遗留 `running` 回合不会自动恢复：[`SqliteStore::recover_running_turns`] 是显式的维护 API，
+//!   [`SqliteStore::open`] 与迁移都不会调用它；
 //! - Rust 字段为 `snake_case`，`serde` 输出 `camelCase` 以对齐旧 HTTP/IPC API。
 //!
 //! ```

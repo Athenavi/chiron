@@ -9,6 +9,10 @@
 //! `assistant` / `tool` 消息只能由 Agent 回合经 [`SessionStore::try_append_agent_message`]
 //! 内部写入，HTTP 入口不暴露这些角色。
 //!
+//! 消息的内部 `metadata`（Agent 历史回放所需的工具调用/结果信息）只经
+//! [`SessionStore::try_list_agent_messages`] / [`SessionStore::try_append_agent_message_with_metadata`]
+//! 读写；对外 [`MessageRecord`]、[`SessionStore::try_list_messages`] 与 HTTP 响应都不携带它。
+//!
 //! 时间戳使用 RFC 3339 UTC 字符串（秒精度），不引入 `chrono` 依赖。
 
 use std::sync::{Mutex, MutexGuard};
@@ -73,6 +77,36 @@ pub struct MessageRecord {
     pub content: String,
     /// 创建时间（RFC 3339 UTC）。
     pub created_at: String,
+}
+
+/// Agent 历史回放使用的内部消息视图：在对外消息字段之外附带原始 `metadata`。
+///
+/// 只用于网关内部与 [`SessionStore`] 实现之间传递；`metadata` 是 `messages.metadata` 列的
+/// 原始 JSON 文本，不会出现在 [`MessageRecord`] 或任何 HTTP 响应中。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMessageRecord {
+    /// 消息 id（旧工具消息缺失元数据时用作 `tool_call_id` 回退）。
+    pub id: String,
+    /// 会话内单调递增序号（从 1 开始）。
+    pub seq: i64,
+    /// 消息角色。
+    pub role: String,
+    /// 消息正文。
+    pub content: String,
+    /// 内部元数据（JSON 文本）；旧消息或未写入时为 `None`。
+    pub metadata: Option<String>,
+}
+
+impl From<MessageRecord> for AgentMessageRecord {
+    fn from(record: MessageRecord) -> Self {
+        Self {
+            id: record.id,
+            seq: record.seq,
+            role: record.role,
+            content: record.content,
+            metadata: None,
+        }
+    }
 }
 
 /// 一个会话的全部消息，按 `seq` 升序排列。
@@ -190,6 +224,28 @@ pub trait SessionStore: Send + Sync {
     ) -> MessageOutcome<MessageList> {
         MessageOutcome::Unavailable
     }
+    /// 供 Agent 历史回放读取当前用户/租户某个会话的消息（含内部 `metadata`）。
+    ///
+    /// 只在网关内部使用；对外消息接口仍走 [`SessionStore::try_list_messages`] 与
+    /// [`MessageRecord`]，不会泄露 `metadata`。默认实现委托 [`SessionStore::try_list_messages`]
+    /// 并把 `metadata` 视为缺失（`None`），以兼容只实现旧消息方法的存储；SQLite 适配器直接
+    /// 读取 `messages.metadata`。作用域语义与 [`SessionStore::try_list_messages`] 相同。
+    fn try_list_agent_messages(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+    ) -> MessageOutcome<Vec<AgentMessageRecord>> {
+        match self.try_list_messages(user, session_id) {
+            MessageOutcome::Ok(list) => MessageOutcome::Ok(
+                list.items
+                    .into_iter()
+                    .map(AgentMessageRecord::from)
+                    .collect(),
+            ),
+            MessageOutcome::NotFound => MessageOutcome::NotFound,
+            MessageOutcome::Unavailable => MessageOutcome::Unavailable,
+        }
+    }
     /// 以当前用户/租户身份向会话追加一条 `role=user` 消息，并刷新会话 `updated_at`。
     ///
     /// `content` 由调用方校验后原样保存；同一会话内 `seq` 单调递增。默认返回
@@ -217,6 +273,21 @@ pub trait SessionStore: Send + Sync {
         _content: &str,
     ) -> MessageOutcome<MessageRecord> {
         MessageOutcome::Unavailable
+    }
+    /// 与 [`SessionStore::try_append_agent_message`] 相同，但附带写入 `messages.metadata`。
+    ///
+    /// `metadata` 是 Agent 历史回放用的内部 JSON 文本（不进入 [`MessageRecord`] 或 HTTP
+    /// 响应）；`None` 时不写元数据。默认实现忽略 `metadata` 并委托旧方法，以兼容未实现该
+    /// 能力的存储；SQLite 适配器把它写入 `messages.metadata`。
+    fn try_append_agent_message_with_metadata(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        role: AgentMessageRole,
+        content: &str,
+        _metadata: Option<&str>,
+    ) -> MessageOutcome<MessageRecord> {
+        self.try_append_agent_message(user, session_id, role, content)
     }
     /// 在当前用户/租户的会话下新建一个 `running` 回合，使用调用方给定的回合 id。
     ///
@@ -915,11 +986,25 @@ mod tests {
             MessageOutcome::Unavailable
         );
         assert_eq!(
+            store.try_list_agent_messages(&alice, "sess_any"),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
             store.try_append_user_message(&alice, "sess_any", "hi"),
             MessageOutcome::Unavailable
         );
         assert_eq!(
             store.try_append_agent_message(&alice, "sess_any", AgentMessageRole::Assistant, "hi"),
+            MessageOutcome::Unavailable
+        );
+        assert_eq!(
+            store.try_append_agent_message_with_metadata(
+                &alice,
+                "sess_any",
+                AgentMessageRole::Assistant,
+                "hi",
+                Some("{}"),
+            ),
             MessageOutcome::Unavailable
         );
         assert_eq!(
@@ -942,6 +1027,47 @@ mod tests {
         );
         assert_eq!(
             store.try_append_run_event(&alice, "sess_any", "turn_any", "done", "{}"),
+            MessageOutcome::Unavailable
+        );
+    }
+
+    #[test]
+    fn agent_history_default_methods_delegate_without_metadata() {
+        let store = InMemorySessionStore::new();
+        let alice = user("alice", 1);
+        let session = store.create(
+            &alice,
+            NewSession {
+                title: "defaults".to_owned(),
+            },
+        );
+        let MessageOutcome::Ok(first) = store.try_append_user_message(&alice, &session.id, "hello")
+        else {
+            panic!("append message");
+        };
+        assert_eq!(
+            store.try_list_agent_messages(&alice, &session.id),
+            MessageOutcome::Ok(vec![AgentMessageRecord {
+                id: first.id,
+                seq: first.seq,
+                role: first.role,
+                content: first.content,
+                metadata: None,
+            }])
+        );
+        assert_eq!(
+            store.try_list_agent_messages(&alice, "sess_missing"),
+            MessageOutcome::NotFound
+        );
+        // InMemory 不实现内部角色写入，带 metadata 的默认方法沿旧路径返回 Unavailable。
+        assert_eq!(
+            store.try_append_agent_message_with_metadata(
+                &alice,
+                &session.id,
+                AgentMessageRole::Tool,
+                "output",
+                Some(r#"{"tool_call_id":"call_1","is_error":false}"#),
+            ),
             MessageOutcome::Unavailable
         );
     }

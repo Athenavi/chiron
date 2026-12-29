@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成九批 M1/M2 垂直切片（详见 §1.1）。
+并完成十批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -65,6 +65,10 @@
   回合超时默认 300s，可配；仅 SQLite 状态可注入 Agent。运行期间事件改为实时 drain：
   每条事件先持久化成功再立即发布（seq 顺序），持久化失败则取消 runtime 并 fail-closed；
   HTTP 响应仍为阻塞 JSON，但会话 SSE 可在请求仍挂起时收到 text 增量；新增可控 Provider/闸门测试。
+  同一 `(tenant,user,session)` 现只允许一个 active/收尾中的回合，并发请求返回 409 `turn_conflict`；
+  assistant.tool_calls 与 tool.tool_call_id/is_error 写入 messages.metadata 并在历史回放时恢复（旧数据/
+  非法 metadata 有损回退）；`SqliteStore::recover_running_turns` 在 `AppState::with_sqlite_store`
+  构造时把遗留 running 回合标 failed（幂等，带 finished_at/error）。
 - **存储与持久化闭环**：SQLite schema 升到 v4，除会话/消息/回合/运行事件外持久化用户、令牌摘要、
   JSON 设置及网关用户字段；会话新增 owner/tenant 归属与数据库写入触发器，v1–v3 数据库可事务化升级，
   旧会话保持保留但对 HTTP 层 fail-closed 不可见。网关新增 SQLite 版
@@ -107,6 +111,10 @@
   `HttpChironClient` 并注入窗口；失败记录明确日志并降级静态壳。桌面支持 `CHIRON_OPENAI_API_KEY`/
   `CHIRON_OPENAI_MODEL`/可选 `CHIRON_OPENAI_BASE_URL` 和超时环境变量注入真实
   `OpenAiCompatibleProvider`；缺失时启动继续但 turns 返回 503，密钥不进 config.json/日志。
+  桌面还注入受限工作区工具集：`CHIRON_WORKSPACE_ROOT`（默认 `<data_dir>/workspace`）下
+  `list_files`/`read_file`（只读、免审批）与 `write_file`（requires_approval=true、原子写）；
+  路径经 safe_join + canonicalize 防越界/symlink/junction，读取≤512KiB、写≤256KiB、列表限深度/条目/32KiB；
+  工作区不可用时禁用工具但服务启动，不提供 shell/网络/删除工具。
 - **Web/wasm**：`chiron-web` 已接到真实的 gpui WebPlatform 启动链路，用同一套 `chiron-ui::AppShell`
   打开窗口，嵌入 IBM Plex Sans 与 CJK 回退字体；HTML 显示加载/失败状态，构建脚本与绑定名同步。
   Chrome 153 与 Edge 159 的 headless CDP smoke 已实际加载并渲染 AppShell（WebGPU，无脚本错误/404），
@@ -119,26 +127,32 @@
   读取/配置/客户端构造失败时记录告警并退回静态壳。Chrome headless 在无网关静态服务器下验证 Home
   正常、Chat 显示本地化加载失败+重试、3 个资源 200、无 console 异常、无 storage/cookie token 写入；
   报告见 `reports/web-client-injection-smoke.md`。该 smoke 未连接真实网关，成功登录/会话/消息/SSE 未在浏览器实测。
+  最新 UI/client 的 release 重建也已完成：wasm 24.067MiB（较上一轮 18.716MiB +28.6%），
+  Chrome 153/Edge 159 无网关降级路径继续通过；另用临时同源代理 + 真实 gateway/SQLite（预置会话与
+  user/assistant/tool 消息，无 provider）验证 bootstrap/sessions/messages 全 200、Home 最近会话与
+  Chat 真实转录可见，报告见 `reports/wasm-release-v2-smoke.md`。尚未在浏览器验证 run_turn/SSE/
+  工具卡/审批/取消；同时发现长 assistant 消息在 Chat 中被单行裁切（待修）。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
 - **冗余清理**：删除只扫描已删除 docs/README 且无引用的 `scripts/doc_value_sweep.py`；修复
   `desktop-local/pyproject.toml` 的悬空 readme 字段、工具健康自检与几处失效文档引用。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 566 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 596 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
   `cargo check -p chiron-client --target wasm32-unknown-unknown` 通过；
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 通过；
   `scripts/extract_contracts.py --check` 与 `scripts/check_ci_gates.py` 通过；
   旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
-- **尚未达到 M1/M2 出口**：Chat 已支持 text 增量与工具/审批/停止交互，但尚无编辑工具参数（edit）
-  UI、thinking/usage 可视化、工具调用历史（tool_calls）持久化、生产工具集、Markdown/附件、
-  同会话回合串行化与重启恢复；审批票据/active 回合仅进程内，重启丢失；取消只命中最新 active；
+- **尚未达到 M1/M2 出口**：Chat 已支持 text 增量、工具/审批/停止与桌面受限工作区工具，但尚无
+  edit 参数 UI、thinking/usage 可视化、生产级更多工具（shell/Git/网络等未做）、Markdown/附件、
+  长消息换行显示；审批票据/active 占用仅进程内不跨进程协调；旧回合 metadata 缺失时有损回退；
   回合 HTTP 响应仍阻塞完成，SSE 终态以最终响应为准。
   Chat 默认 30s 请求超时小于网关 300s 回合超时，长回合需显式调大或改流式。
-  尚未用真实外部 LLM 端点测试，只有本地 MockProvider/OpenAI-compatible stub；Web 浏览器端尚未连接
-  真实网关验证成功登录/会话/消息/SSE，最新 UI/client 改动后的 release wasm 也未重新构建；
-  release 进一步体积优化、Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
+  尚未用真实外部 LLM 端点测试，只有本地 MockProvider/OpenAI-compatible stub；Web 浏览器端已用真实
+  网关验证同源 bootstrap/会话/消息成功路径，但尚未在浏览器验证 run_turn/SSE/工具卡/审批/取消；
+  release 进一步体积优化（最新 24.067MiB）、Firefox/Safari、真实窗口/IME/高 DPI 人工验收、
+  旧栈分批删除仍未完成。
 
 ---
 

@@ -943,6 +943,35 @@ impl SqliteStore {
         query_all(&conn, LIST_TURNS_SQL, params![session_id], turn_from_row)
     }
 
+    /// 启动恢复用的维护 API：在单个事务内把所有遗留的 `running` 回合标记为 `failed`。
+    ///
+    /// 受影响的回合写入 `status = 'failed'`、`finished_at = 当前时间` 与 `error = reason`，
+    /// 其余列（`session_id`、`model`、token 用量等）保持不变，因此会话与属主关联不受影响。
+    /// 本方法按设计全局生效（不是作用域 API），但只更新 `turns`，不触碰会话、消息或运行事件，
+    /// 普通查询的作用域约束也保持不变。已处于 `completed` / `failed` / `cancelled` 的行不受
+    /// 影响；重复调用幂等，第二次及以后返回 `0`。
+    ///
+    /// [`SqliteStore::open`] 与迁移不会自动调用本方法；调用方应在进程启动、尚无本进程回合
+    /// 运行时显式调用（网关在 `chiron-gateway` 的 `AppState::with_sqlite_store` 中调用）。
+    pub fn recover_running_turns(&self, reason: &str) -> StoreResult<usize> {
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE turns
+             SET status = ?1, finished_at = ?2, error = ?3
+             WHERE status = ?4",
+            params![
+                TurnStatus::Failed.as_str(),
+                now,
+                reason,
+                TurnStatus::Running.as_str()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     // -------------------------------------------------------------- run events
 
     /// 追加一条运行事件，返回带自增 id 的事件。负载序列化为 JSON 文本落库。

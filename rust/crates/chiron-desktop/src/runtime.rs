@@ -2,16 +2,18 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use chiron_engine::ProviderError;
 use chiron_store::SqliteStore;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::agent::AgentMode;
+use crate::agent::{AgentMode, OpenAiEnvConfig};
+use crate::tools;
 
 /// 本地 SQLite 数据库文件名。
 pub const STORE_FILE_NAME: &str = "chiron.db";
@@ -159,6 +161,16 @@ impl ServiceRuntime {
         data_dir: impl AsRef<Path>,
         agent_mode: AgentMode,
     ) -> Result<Self, ServiceError> {
+        Self::start_with_agent_and_workspace(data_dir, agent_mode, None)
+    }
+
+    /// 与 [`ServiceRuntime::start`] 相同，但允许测试显式指定工作区根目录，避免依赖进程环境
+    /// 或写入真实 appdata 下的工作区。
+    fn start_with_agent_and_workspace(
+        data_dir: impl AsRef<Path>,
+        agent_mode: AgentMode,
+        workspace_override: Option<PathBuf>,
+    ) -> Result<Self, ServiceError> {
         let data_dir = data_dir.as_ref().to_path_buf();
         let status = ServiceStatus {
             state: Arc::new(ServiceState::new()),
@@ -167,12 +179,17 @@ impl ServiceRuntime {
 
         let worker_status = status.clone();
         let worker_dir = data_dir.clone();
+        let worker_workspace = workspace_override;
         let thread = thread::Builder::new()
             .name(SERVICE_THREAD_NAME.to_owned())
             .spawn(move || {
-                if let Err(error) =
-                    run_service(&worker_dir, agent_mode, shutdown_rx, &worker_status)
-                {
+                if let Err(error) = run_service(
+                    &worker_dir,
+                    agent_mode,
+                    worker_workspace,
+                    shutdown_rx,
+                    &worker_status,
+                ) {
                     error!(
                         data_dir = %worker_dir.display(),
                         %error,
@@ -221,10 +238,12 @@ impl Drop for ServiceRuntime {
 fn run_service(
     data_dir: &Path,
     agent_mode: AgentMode,
+    workspace_override: Option<PathBuf>,
     mut shutdown: watch::Receiver<bool>,
     status: &ServiceStatus,
 ) -> Result<(), ServiceError> {
     let database_path = data_dir.join(STORE_FILE_NAME);
+    let agent_workspace = prepare_agent_workspace(data_dir, workspace_override.as_deref());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(SERVICE_WORKER_THREADS)
         .thread_name("chiron-gateway")
@@ -255,7 +274,7 @@ fn run_service(
         };
         // 认证 / 会话存储与运行时迁移共用同一个 SqliteStore；网关只持有它的 Arc 克隆。
         let state = chiron_gateway::AppState::with_sqlite_store(gateway_config, Arc::clone(&store));
-        let router = chiron_gateway::router(apply_agent_mode(state, agent_mode));
+        let router = chiron_gateway::router(apply_agent_mode(state, agent_mode, agent_workspace));
         status.state.set_ready(ServiceInfo {
             gateway_addr,
             schema_version,
@@ -293,12 +312,45 @@ fn run_service(
     })
 }
 
+/// 解析并创建工作区；失败时只记录原因并返回 `None`，服务继续启动。
+///
+/// 成功日志只包含规范化后的工作区路径，不记录文件内容或密钥。`workspace_override` 仅由测试
+/// 显式提供；生产启动使用 `CHIRON_WORKSPACE_ROOT`，未设置时回退到 `<data_dir>/workspace`。
+fn prepare_agent_workspace(
+    data_dir: &Path,
+    workspace_override: Option<&Path>,
+) -> Option<Arc<tools::Workspace>> {
+    let env_override = match workspace_override {
+        Some(path) => Some(path.as_os_str().to_os_string()),
+        None => tools::workspace_root_override_from_env(),
+    };
+    match tools::prepare_workspace(data_dir, env_override.as_deref()) {
+        Ok(workspace) => {
+            info!(
+                workspace = %workspace.root().display(),
+                "local agent workspace ready"
+            );
+            Some(Arc::new(workspace))
+        }
+        Err(error) => {
+            warn!(
+                %error,
+                "local agent workspace unavailable; agent file tools are disabled"
+            );
+            None
+        }
+    }
+}
+
 /// 把启动时解析出的 Agent 配置接到网关状态上。
 ///
-/// 未配置或 Provider 初始化失败时保持服务可用（`turns` 返回 503），只记录不含密钥的日志。
+/// Provider 未配置或初始化失败时保持服务可用（`turns` 返回 503），只记录不含密钥的日志。
+/// Provider 可用但工作区不可用时仍启用 Agent，只是不注入任何工具（模型看不到文件工具定义，
+/// 普通对话继续可用）。
 fn apply_agent_mode(
     state: chiron_gateway::AppState,
     agent_mode: AgentMode,
+    agent_workspace: Option<Arc<tools::Workspace>>,
 ) -> chiron_gateway::AppState {
     match agent_mode {
         AgentMode::Disabled(reason) => {
@@ -308,19 +360,15 @@ fn apply_agent_mode(
             );
             state
         }
-        AgentMode::Enabled(config) => match config.build_provider() {
-            Ok(provider) => {
+        AgentMode::Enabled(config) => match build_agent_service(&config, agent_workspace) {
+            Ok(service) => {
                 info!(
                     model = %config.model(),
                     base_url = %config.base_url(),
+                    workspace_tool_count = service.tools().definitions().len(),
                     "agent enabled with an OpenAI-compatible provider"
                 );
-                state.with_agent(
-                    chiron_gateway::AgentService::new(Arc::new(provider))
-                        .with_model(config.model())
-                        // 让网关在错误文案/事件中精确替换该密钥（engine 自身也会脱敏）。
-                        .with_redacted_secret(config.api_key_for_redaction()),
-                )
+                state.with_agent(service)
             }
             Err(error) => {
                 warn!(
@@ -331,6 +379,23 @@ fn apply_agent_mode(
             }
         },
     }
+}
+
+/// 构造 Agent 服务；Provider 启用且工作区可用时创建工具注册表并通过
+/// `AgentService::with_tools` 注入，否则保持空表。
+fn build_agent_service(
+    config: &OpenAiEnvConfig,
+    agent_workspace: Option<Arc<tools::Workspace>>,
+) -> Result<chiron_gateway::AgentService, ProviderError> {
+    let provider = config.build_provider()?;
+    let mut service = chiron_gateway::AgentService::new(Arc::new(provider))
+        .with_model(config.model())
+        // 让网关在错误文案/事件中精确替换该密钥（engine 自身也会脱敏）。
+        .with_redacted_secret(config.api_key_for_redaction());
+    if let Some(workspace) = agent_workspace {
+        service = service.with_tools(tools::tool_registry(workspace));
+    }
+    Ok(service)
 }
 
 /// 用标准库 TCP 客户端探测 `/healthz`，确认返回 200 且状态为 ok。
@@ -980,5 +1045,114 @@ mod tests {
         runtime.shutdown();
         fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
         dir.close().expect("cleanup temporary directory");
+    }
+
+    fn enabled_agent_mode() -> AgentMode {
+        let mode = crate::agent::mode_from_lookup(|key| match key {
+            crate::agent::OPENAI_API_KEY_ENV => Some("sk-desktop-workspace-test-secret".to_owned()),
+            crate::agent::OPENAI_MODEL_ENV => Some("gpt-test".to_owned()),
+            crate::agent::OPENAI_BASE_URL_ENV => Some("https://gateway.example.test/v1".to_owned()),
+            _ => None,
+        });
+        assert!(
+            matches!(&mode, AgentMode::Enabled(_)),
+            "test provider environment must enable the agent"
+        );
+        mode
+    }
+
+    #[tokio::test]
+    async fn enabled_agent_gets_workspace_tools_and_unavailable_workspace_leaves_it_untooled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let workspace =
+            Arc::new(crate::tools::prepare_workspace(&data_dir, None).expect("prepare workspace"));
+        let store = Arc::new(
+            SqliteStore::open(data_dir.join(STORE_FILE_NAME)).expect("open temporary store"),
+        );
+        store.migrate().expect("migrate temporary store");
+        let state =
+            chiron_gateway::AppState::with_sqlite_store(chiron_gateway::Config::default(), store);
+
+        let disabled = apply_agent_mode(
+            state.clone(),
+            AgentMode::Disabled("test: no provider".to_owned()),
+            Some(Arc::clone(&workspace)),
+        );
+        assert!(
+            disabled.agent().is_none(),
+            "disabled provider must not install an agent or tools"
+        );
+
+        let with_tools = apply_agent_mode(state.clone(), enabled_agent_mode(), Some(workspace));
+        let agent = with_tools
+            .agent()
+            .expect("enabled provider installs the agent");
+        let definitions = agent.tools().definitions();
+        let names: Vec<&str> = definitions
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                crate::tools::LIST_FILES_TOOL,
+                crate::tools::READ_FILE_TOOL,
+                crate::tools::WRITE_FILE_TOOL,
+            ],
+            "enabled agent must hold exactly the workspace tools"
+        );
+
+        let without_tools = apply_agent_mode(state, enabled_agent_mode(), None);
+        let agent = without_tools
+            .agent()
+            .expect("provider stays enabled when the workspace is unavailable");
+        assert!(
+            agent.tools().definitions().is_empty(),
+            "unavailable workspace must leave the agent without any tools"
+        );
+    }
+
+    #[test]
+    fn service_stays_up_when_workspace_is_unusable_and_creates_explicit_override() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let blocked_workspace = dir.path().join("blocked-workspace");
+        fs::write(&blocked_workspace, b"not a directory").expect("write blocking file");
+
+        let mut runtime = ServiceRuntime::start_with_agent_and_workspace(
+            &data_dir,
+            enabled_agent_mode(),
+            Some(blocked_workspace.clone()),
+        )
+        .expect("service thread starts");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("service becomes ready even when the workspace is unusable");
+        probe_health(info.gateway_addr).expect("health check passes");
+        runtime.shutdown();
+        assert!(
+            blocked_workspace.is_file(),
+            "workspace initialization must not replace the blocking file"
+        );
+
+        let usable = dir.path().join("usable-workspace");
+        let mut runtime = ServiceRuntime::start_with_agent_and_workspace(
+            &data_dir,
+            AgentMode::Disabled("test: no provider".to_owned()),
+            Some(usable.clone()),
+        )
+        .expect("restart service");
+        runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("restarted service becomes ready");
+        assert!(
+            usable.is_dir(),
+            "an explicit workspace root must be created at startup"
+        );
+        runtime.shutdown();
+        fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
     }
 }

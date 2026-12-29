@@ -4,9 +4,13 @@
 //! # 流程
 //!
 //! 1. 路由校验 Bearer + `chat:write` 与空 JSON 请求体后调用 `execute_turn`；
-//! 2. 以当前 `AuthUser` 作用域读取会话消息（`try_list_messages`），至少需要一条 `user` 消息；
-//! 3. 生成 `turn_...` id，以 `running` 建回合（`try_create_turn`）；
-//! 4. 把历史映射为 [`ProviderMessage`]（见下），登记本回合的 active 记录与回合专属审批门，
+//! 2. 以当前 `AuthUser` 作用域读取会话消息（`try_list_agent_messages`，含内部 `metadata`），
+//!    至少需要一条 `user` 消息；
+//! 3. 原子占用 `(tenant, user, session)` 并登记本回合的 active 记录与回合专属审批门；同一
+//!    作用域已有 active（或正在收尾落库）的回合时返回 409 `turn_conflict`，不建回合、不写
+//!    消息/事件、不调用 Provider；
+//! 4. 生成 `turn_...` id，以 `running` 建回合（`try_create_turn`），把历史映射为
+//!    [`ProviderMessage`]（见下），
 //!    在独立任务中**并发**运行 `AgentRuntime::run_turn`（使用 [`AgentService`] 注入的
 //!    [`ToolRegistry`]，默认空表）与事件消费者：运行时把事件发进 mpsc 通道，回合超时与
 //!    `POST {sessions_path}/{id}/cancel` 共用同一个 `CancelHandle`，因此都能正常收尾；
@@ -15,15 +19,25 @@
 //!    作用域写入），成功落库后立即以 [`EventScope::for_session`] 发布同一 JSON；因此订阅者
 //!    可在 HTTP 回合请求尚未返回时收到 `text`、`approval` 等增量事件；
 //! 6. 运行与事件消费都结束后（成功、Provider 失败、超时/用户取消）：先撤回本回合的 active
-//!    登记与未决审批票据，再把本回合新生成的 assistant / tool 消息逐条写入；最后
-//!    `finish_turn_for` 写入终态与用量，再返回响应。
+//!    登记与未决审批票据（取消路由从此不再命中本回合），再把本回合新生成的 assistant / tool
+//!    消息连同内部 metadata 逐条写入；最后 `finish_turn_for` 写入终态与用量，登记守卫 drop
+//!    释放会话占用，再返回响应。
 //!
-//! # 历史映射与限制
+//! # 历史映射与有损兼容边界
 //!
-//! - `user` → `ProviderMessage::User`；`assistant` → `Assistant { tool_calls: [] }`；
-//!   `system` → `System`；`tool` → `Tool { tool_call_id: 消息 id, is_error: false }`。
-//!   网关消息表不保存 `tool_calls`、工具调用关联与错误标记，因此历史里 assistant 的工具
-//!   调用信息为空、工具结果按非错误处理；空正文 assistant 与未知角色被跳过（不记录正文）。
+//! - `user` → `ProviderMessage::User`；`system` → `System`。
+//! - `assistant` 的 `messages.metadata` 形如
+//!   `{"tool_calls":[{"id":"...","name":"...","arguments":"..."}]}`（字段与引擎 `ToolCall`
+//!   对齐），映射为 `Assistant { content, tool_calls }`；没有工具调用时不写 metadata。
+//! - `tool` 的 `messages.metadata` 形如 `{"tool_call_id":"...","is_error":true}`，映射为
+//!   `Tool { tool_call_id, is_error }`；metadata 只存在 `messages.metadata` 列，不进入
+//!   [`MessageRecord`] 或任何 HTTP 响应。
+//! - **有损回退**：旧消息（metadata 缺失/为空）或 metadata 非法时，assistant 的 `tool_calls`
+//!   回退为空（即使正文非空），tool 的 `tool_call_id` 回退为消息 id、`is_error` 回退为
+//!   `false`；非法 metadata 会记录一条不含正文/参数/元数据内容的 warn，不 panic、不阻塞
+//!   普通对话。旧数据无法恢复原始调用 id 与错误标记，模型可能看到没有对应 assistant
+//!   工具调用的工具结果，这是兼容旧消息表的已知损失。
+//! - 空正文且无 tool_calls 的 assistant 与未知角色被跳过（不记录正文）。
 //! - 失败/取消的回合不把“正在失败的那一步”的半截 assistant 文本落成消息（它仍出现在
 //!   `text` 运行事件里）；已完成工具步产生的 assistant(tool_calls) 与 tool 消息会落库。
 //!
@@ -40,17 +54,21 @@
 //!   `POST .../approvals/{tool_call_id}` 交付决定。票据单次消费，已消费或已清理的票据再次
 //!   提交一律按不存在处理。回合结束、取消或失败时由票据守卫与回合清理移除未决票据，不会
 //!   泄漏给下一个回合。
-//! - 同一作用域同一 `tool_call_id` 只允许一张未决票据：并发回合复用同一调用 id 时，后到的
-//!   审批请求以 `approval unavailable` 工具错误结束，不会覆盖前一张票据。
-//! - `POST .../cancel` 按当前用户 + 租户 + 会话查找登记表中**最新注册**的 active 回合并触发
-//!   其 `CancelHandle`。同一会话并发多个回合时只取消最新一个（明确限制），更早的回合需要
-//!   等它结束后再取消；旧回合的清理按登记 token 精确移除，不会误删或取消新回合的登记与
-//!   票据。运行时结束（完成/失败/取消）后、落库终态前就撤回 active 登记与未决票据。
+//! - 同一作用域同一 `tool_call_id` 只允许一张未决票据：同会话已有 active 回合时新回合在
+//!   创建前即被 409 拒绝，不会出现并发回合复用调用 id 的情况；票据登记仍保留去重保护。
+//! - 同一 `(tenant, user, session)` 同时最多只有一个 active 回合；不同用户、租户或会话互不
+//!   阻塞。`POST .../cancel` 按当前用户 + 租户 + 会话查找登记表中的 active 回合（即该作用域
+//!   唯一的一个）并触发其 `CancelHandle`。运行时结束（完成/失败/取消）后、落库终态前就撤回
+//!   active 登记与未决票据，因此取消路由不会在终态确定后仍报告 `cancelled`；会话占用则保持
+//!   到消息/回合落库结束或任务异常退出（守卫 drop）才释放，避免收尾期间启动第二个回合。
+//!   清理按登记 token 精确匹配，不会误删其他回合的登记与票据。
 //! - `approve` 按原参数执行，`edit` 用编辑后的完整参数对象执行，`reject` 不执行并把拒绝理由
 //!   回灌模型；这三个决定都由 `AgentRuntime` 生成对应的 `tool_result` 事件。取消等待审批的
 //!   回合会丢弃审批 Future、清理票据，并以 `cancelled` 事件终止。
 //! - active 登记与审批票据只在进程内（[`AgentService`] 的登记表）保存，不落库；进程重启后
-//!   未决审批与取消能力丢失（与现有不做重启恢复的 `running` 回合限制一致）。
+//!   未决审批与取消能力丢失；遗留的 `running` 回合由网关启动时
+//!   [`AppState::with_sqlite_store`] 调用 `SqliteStore::recover_running_turns` 标记为
+//!   `failed`（不自动续跑），此后该会话可以正常发起新回合。
 //!
 //! # 事务与错误边界
 //!
@@ -62,8 +80,8 @@
 //! 事件不会发布。消息落库失败后停止追加后续消息，但仍会尝试把回合标为 `failed`；任一
 //! 存储失败都让请求返回 500。事件消费者与 runtime 并发运行（避免 mpsc 背压死锁），并在
 //! 响应返回前与 runtime 一起结束，事件不会在响应完成后补发。回合在独立 tokio 任务里执行，
-//! 请求连接中断不会打断执行，回合仍会跑完并落库；进程被强制终止时可能留下 `running` 回合
-//! （本轮不做重启恢复）。
+//! 请求连接中断不会打断执行，回合仍会跑完并落库；进程被强制终止时可能留下 `running` 回合，
+//! 由下次构造 [`AppState::with_sqlite_store`] 时的启动恢复统一收敛为 `failed`（见上）。
 //!
 //! # 脱敏
 //!
@@ -72,7 +90,7 @@
 //! `api_key=...` 之类的赋值，再截断到 [`AGENT_ERROR_MAX_BYTES`]。其他事件的序列化 JSON 只做
 //! 已注册密钥的精确替换。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -80,9 +98,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chiron_engine::{
     AgentRuntime, ApprovalArguments, ApprovalDecision, ApprovalError, ApprovalFuture, ApprovalGate,
     ApprovalRequest, CancelHandle, EventType, Provider, ProviderMessage, RunEvent, ToolApproval,
-    ToolRegistry, TurnRequest, TurnStatus, Usage,
+    ToolCall, ToolRegistry, TurnRequest, TurnStatus, Usage,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, warn};
@@ -100,7 +118,8 @@ use crate::config::{
 use crate::events::EventScope;
 use crate::id::prefixed_id;
 use crate::session::{
-    AgentMessageRole, MessageOutcome, MessageRecord, TurnFinish, TurnTerminalStatus,
+    AgentMessageRecord, AgentMessageRole, MessageOutcome, MessageRecord, TurnFinish,
+    TurnTerminalStatus,
 };
 
 /// 可注入 [`AppState`] 的 Agent 服务：一个 Provider、工具注册表、回合模型名与需要脱敏的密钥。
@@ -203,10 +222,11 @@ impl AgentService {
         self.turns.deliver(&key, approval)
     }
 
-    /// 取消当前用户在 `session_id` 下最新注册且仍在运行的回合。
+    /// 取消当前用户在 `session_id` 下的 active 回合。
     ///
     /// 只按登记查找并触发其 `CancelHandle`；没有活动回合（或回合已结束并清理）返回 `false`。
-    /// 同一用户同一会话并发多个回合时只取消最新注册的一个，更早的回合不受影响。
+    /// 同一用户同一会话同时最多只有一个 active 回合（新的并发回合请求返回 409），因此这里
+    /// 命中的就是该作用域唯一的 active 回合；其他用户/租户/会话的回合受理不受影响。
     pub fn cancel_latest_turn(&self, user: &AuthUser, session_id: &str) -> bool {
         self.turns
             .cancel_latest(&TurnScope::new(user.tenant_id, &user.id, session_id))
@@ -216,24 +236,28 @@ impl AgentService {
         &self.redacted_secrets
     }
 
-    /// 为一个新回合登记 active 记录并创建只属于该回合的审批门。
+    /// 尝试为一个新回合登记 active 记录并创建只属于该回合的审批门。
     ///
     /// 返回的登记守卫在离开作用域时兜底清理；调用方在运行时结束后应显式调用
-    /// [`TurnRegistration::finish`] 以尽早撤回登记与未决票据。
+    /// [`TurnRegistration::finish`] 以尽早撤回登记与未决票据，并在落库收尾结束后释放登记
+    /// 守卫（drop）以解除会话占用。
+    ///
+    /// 同一 `(tenant_id, user_id, session_id)` 已有 active 或正在收尾落库的回合时返回 `None`；
+    /// 调用方据此返回 409，且不创建回合、不写消息/事件、不调用 Provider。
     fn begin_turn(
         &self,
         user: &AuthUser,
         session_id: &str,
         cancel: CancelHandle,
-    ) -> (TurnRegistration, Arc<dyn ApprovalGate>) {
+    ) -> Option<(TurnRegistration, Arc<dyn ApprovalGate>)> {
         let scope = TurnScope::new(user.tenant_id, &user.id, session_id);
-        let registration = self.turns.register_turn(scope.clone(), cancel);
+        let registration = self.turns.try_register_turn(scope.clone(), cancel)?;
         let gate: Arc<dyn ApprovalGate> = Arc::new(TurnApprovalGate {
             registry: Arc::clone(&self.turns),
             turn: registration.token(),
             scope,
         });
-        (registration, gate)
+        Some((registration, gate))
     }
 }
 
@@ -314,6 +338,8 @@ struct ActiveTurn {
 struct TurnRegistryState {
     next_token: u64,
     active: Vec<ActiveTurn>,
+    /// 已被回合占用的作用域：从建回合前一直保留到消息/回合落库收尾结束（登记守卫 drop）。
+    occupied: HashSet<TurnScope>,
     pending: HashMap<ApprovalKey, PendingApproval>,
 }
 
@@ -338,21 +364,32 @@ impl TurnRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 登记一个新的 active 回合（token 单调递增，作为“最新”的排序依据）。
-    fn register_turn(self: &Arc<Self>, scope: TurnScope, cancel: CancelHandle) -> TurnRegistration {
+    /// 原子占用作用域并登记一个新的 active 回合（token 单调递增，用于精确清理）。
+    ///
+    /// 同一作用域已有回合（active 或正在收尾落库）时不登记，返回 `None`。
+    fn try_register_turn(
+        self: &Arc<Self>,
+        scope: TurnScope,
+        cancel: CancelHandle,
+    ) -> Option<TurnRegistration> {
         let mut state = self.lock();
+        if state.occupied.contains(&scope) {
+            return None;
+        }
+        state.occupied.insert(scope.clone());
         let token = state.next_token.wrapping_add(1);
         state.next_token = token;
         state.active.push(ActiveTurn {
             token,
-            scope,
+            scope: scope.clone(),
             cancel,
         });
         drop(state);
-        TurnRegistration {
+        Some(TurnRegistration {
             registry: Arc::clone(self),
             token,
-        }
+            scope,
+        })
     }
 
     /// 为一回合的某个工具调用同步登记审批等待者；已有同键票据或回合已不 active 时失败。
@@ -398,6 +435,14 @@ impl TurnRegistry {
         state.pending.retain(|_, pending| pending.turn != token);
     }
 
+    /// 收回一个回合的 active 登记、未决票据与会话占用（按 token 精确匹配，幂等）。
+    fn release_turn(&self, token: u64, scope: &TurnScope) {
+        let mut state = self.lock();
+        state.active.retain(|entry| entry.token != token);
+        state.pending.retain(|_, pending| pending.turn != token);
+        state.occupied.remove(scope);
+    }
+
     /// 取出并消费票据，把决定送给等待者；票据不存在或等待者已退出时返回 `false`。
     fn deliver(&self, key: &ApprovalKey, approval: ToolApproval) -> bool {
         let sender = {
@@ -432,10 +477,12 @@ impl TurnRegistry {
     }
 }
 
-/// 一个回合的登记守卫：显式 [`TurnRegistration::finish`] 或 `Drop` 时撤回 active 与票据。
+/// 一个回合的登记守卫：显式 [`TurnRegistration::finish`] 撤回 active 与票据，`Drop` 额外
+/// 释放会话占用。
 struct TurnRegistration {
     registry: Arc<TurnRegistry>,
     token: u64,
+    scope: TurnScope,
 }
 
 impl TurnRegistration {
@@ -443,7 +490,9 @@ impl TurnRegistration {
         self.token
     }
 
-    /// 立即撤回本回合的 active 登记与该回合名下的未决票据；重复调用与随后的 `Drop` 都无副作用。
+    /// 撤回本回合的 active 登记与该回合名下的未决票据；重复调用与随后的 `Drop` 都无副作用。
+    ///
+    /// 会话占用仍然保留到登记的 guard 被 drop，确保落库收尾期间同一会话不能启动新回合。
     fn finish(&self) {
         self.registry.remove_turn(self.token);
     }
@@ -451,7 +500,7 @@ impl TurnRegistration {
 
 impl Drop for TurnRegistration {
     fn drop(&mut self) {
-        self.finish();
+        self.registry.release_turn(self.token, &self.scope);
     }
 }
 
@@ -531,6 +580,8 @@ pub(crate) enum TurnFailure {
     SessionNotFound,
     /// 会话没有任何 `user` 消息（400）。
     NoUserMessage,
+    /// 同一 `(tenant, user, session)` 已有 active（或正在收尾）的回合（409）。
+    TurnConflict,
     /// 未注入 Agent 服务（503）。
     AgentUnavailable,
     /// 存储失败或执行任务异常（500）。
@@ -547,8 +598,8 @@ pub(crate) async fn execute_turn(
     session_id: &str,
 ) -> Result<TurnResponse, TurnFailure> {
     let store = state.session_store();
-    let history = match store.try_list_messages(user, session_id) {
-        MessageOutcome::Ok(list) => list.items,
+    let history = match store.try_list_agent_messages(user, session_id) {
+        MessageOutcome::Ok(list) => list,
         MessageOutcome::NotFound => return Err(TurnFailure::SessionNotFound),
         MessageOutcome::Unavailable => return Err(TurnFailure::StorageUnavailable),
     };
@@ -562,9 +613,18 @@ pub(crate) async fn execute_turn(
     let Some(agent) = state.agent().cloned() else {
         return Err(TurnFailure::AgentUnavailable);
     };
+    // 原子占用会话（active 登记 + 会话占用）：已有 active 或收尾中的回合时立即 409，不创建
+    // 回合、不写消息/事件、不调用 Provider。后续任何提前返回都会 drop 守卫并释放占用。
+    let cancel = CancelHandle::new();
+    let Some((turn_registration, approval_gate)) =
+        agent.begin_turn(user, session_id, cancel.clone())
+    else {
+        return Err(TurnFailure::TurnConflict);
+    };
     let turn_id = prefixed_id(TURN_ID_PREFIX);
     match store.try_create_turn(user, session_id, &turn_id, agent.model()) {
         MessageOutcome::Ok(()) => {}
+        // 登记守卫随函数返回被 drop，释放会话占用。
         MessageOutcome::NotFound => return Err(TurnFailure::SessionNotFound),
         MessageOutcome::Unavailable => return Err(TurnFailure::StorageUnavailable),
     }
@@ -580,6 +640,9 @@ pub(crate) async fn execute_turn(
         agent,
         provider_messages,
         history_len,
+        cancel,
+        turn_registration,
+        approval_gate,
     };
     // 在独立任务里跑完整个回合与落库：HTTP 处理器被丢弃（连接中断/超时）时回合仍会收尾，
     // 不会把 running 回合留在库里。
@@ -619,6 +682,9 @@ struct TurnTask {
     agent: Arc<AgentService>,
     provider_messages: Vec<ProviderMessage>,
     history_len: usize,
+    cancel: CancelHandle,
+    turn_registration: TurnRegistration,
+    approval_gate: Arc<dyn ApprovalGate>,
 }
 
 impl TurnTask {
@@ -631,13 +697,11 @@ impl TurnTask {
             agent,
             provider_messages,
             history_len,
+            cancel,
+            turn_registration,
+            approval_gate,
         } = self;
 
-        let cancel = CancelHandle::new();
-        // 先登记 active 回合（审批门与取消路由都靠它）；守卫在 `finish()` 或提前退出
-        // （含 panic 展开）时清理登记与未决票据。
-        let (turn_registration, approval_gate) =
-            agent.begin_turn(&user, &session_id, cancel.clone());
         let timed_out = Arc::new(AtomicBool::new(false));
         let timer = {
             let cancel = cancel.clone();
@@ -772,9 +836,11 @@ impl TurnTask {
 
         let mut storage_failed = event_storage_failed;
 
-        // 新生成的 assistant / tool 消息按运行时顺序逐条落库，seq 由存储层分配。
+        // 新生成的 assistant / tool 消息按运行时顺序逐条落库（附带回放用 metadata），
+        // seq 由存储层分配。
         let mut persisted_messages = Vec::new();
         for message in new_messages {
+            let metadata = provider_message_metadata(&message);
             let (role, content) = match message {
                 ProviderMessage::Assistant { content, .. } => {
                     (AgentMessageRole::Assistant, content)
@@ -782,7 +848,13 @@ impl TurnTask {
                 ProviderMessage::Tool { content, .. } => (AgentMessageRole::Tool, content),
                 _ => continue,
             };
-            match store.try_append_agent_message(&user, &session_id, role, &content) {
+            match store.try_append_agent_message_with_metadata(
+                &user,
+                &session_id,
+                role,
+                &content,
+                metadata.as_deref(),
+            ) {
                 MessageOutcome::Ok(record) => persisted_messages.push(record),
                 MessageOutcome::NotFound | MessageOutcome::Unavailable => {
                     error!(turn_id = %turn_id, "failed to persist turn message");
@@ -831,19 +903,120 @@ impl TurnTask {
     }
 }
 
-/// 把持久化历史映射为 Provider 消息。
+/// `messages.metadata` 中 assistant 工具调用的落库形态（字段名与引擎 `ToolCall` 对齐）。
+#[derive(Debug, Serialize, Deserialize)]
+struct AssistantToolCallsMetadata {
+    tool_calls: Vec<StoredToolCall>,
+}
+
+/// 单条落库的工具调用；字段与 `chiron_engine::ToolCall` 的公开字段同名。
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// `messages.metadata` 中工具结果消息的落库形态。
+#[derive(Debug, Serialize, Deserialize)]
+struct ToolResultMetadata {
+    tool_call_id: String,
+    is_error: bool,
+}
+
+/// 生成一条运行时消息要写入 `messages.metadata` 的 JSON 文本。
 ///
-/// 只接受 `user` / `assistant` / `system` / `tool` 四种角色；消息表不保存 assistant 的
-/// `tool_calls`，因此映射为空；工具消息以消息 id 充当 `tool_call_id` 且 `is_error = false`。
-/// 空正文的 assistant 与未知角色被跳过（避免把空/未知内容当成正常上下文）。
-fn provider_messages_from_history(history: &[MessageRecord]) -> Vec<ProviderMessage> {
+/// 只有带工具调用的 assistant（`tool_calls`：`id` / `name` / `arguments`）与 tool 消息
+/// （`tool_call_id` / `is_error`）会写入元数据；普通 user / assistant / system 消息与没有
+/// 工具调用的 assistant 返回 `None`，不写空对象或无效元数据。序列化失败（理论上不会发生）
+/// 按 `None` 处理，不 panic。
+fn provider_message_metadata(message: &ProviderMessage) -> Option<String> {
+    match message {
+        ProviderMessage::Assistant { tool_calls, .. } if !tool_calls.is_empty() => {
+            let metadata = AssistantToolCallsMetadata {
+                tool_calls: tool_calls
+                    .iter()
+                    .map(|call| StoredToolCall {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                    })
+                    .collect(),
+            };
+            serde_json::to_string(&metadata).ok()
+        }
+        ProviderMessage::Tool {
+            tool_call_id,
+            is_error,
+            ..
+        } => serde_json::to_string(&ToolResultMetadata {
+            tool_call_id: tool_call_id.clone(),
+            is_error: *is_error,
+        })
+        .ok(),
+        _ => None,
+    }
+}
+
+/// 解析 assistant 的工具调用元数据；缺失/空白/非法时返回 `None`（调用方 warn 并回退）。
+fn parse_assistant_tool_calls(message: &AgentMessageRecord) -> Option<Vec<ToolCall>> {
+    let raw = message
+        .metadata
+        .as_deref()
+        .filter(|raw| !raw.trim().is_empty())?;
+    let metadata = serde_json::from_str::<AssistantToolCallsMetadata>(raw).ok()?;
+    metadata
+        .tool_calls
+        .into_iter()
+        .map(|call| {
+            (!call.id.trim().is_empty() && !call.name.trim().is_empty())
+                .then(|| ToolCall::new(call.id, call.name, call.arguments))
+        })
+        .collect()
+}
+
+/// 解析 tool 消息的调用 id 与错误标记；缺失/空白时返回 `None`（调用方回退消息 id 与非错误）。
+fn parse_tool_result(message: &AgentMessageRecord) -> Option<(String, bool)> {
+    let raw = message
+        .metadata
+        .as_deref()
+        .filter(|raw| !raw.trim().is_empty())?;
+    let metadata = serde_json::from_str::<ToolResultMetadata>(raw).ok()?;
+    (!metadata.tool_call_id.trim().is_empty()).then_some((metadata.tool_call_id, metadata.is_error))
+}
+
+/// 把持久化历史（含内部 metadata）映射为 Provider 消息。
+///
+/// 映射与有损回退规则见模块文档：assistant 恢复 `tool_calls`（`id` / `name` / `arguments`），
+/// tool 恢复 `tool_call_id` / `is_error`；旧消息（无 metadata）安全回退为空 `tool_calls`、
+/// 消息 id 作为 `tool_call_id`、`is_error = false`；非法 metadata 记录不含正文/参数/元数据
+/// 内容的 warn 后按同样的安全默认值处理。空正文且无工具调用的 assistant 与未知角色被跳过。
+fn provider_messages_from_history(history: &[AgentMessageRecord]) -> Vec<ProviderMessage> {
     let mut messages = Vec::with_capacity(history.len());
     for message in history {
         match message.role.as_str() {
             MESSAGE_ROLE_USER => messages.push(ProviderMessage::User(message.content.clone())),
             MESSAGE_ROLE_ASSISTANT => {
-                if message.content.is_empty() {
+                let tool_calls = match parse_assistant_tool_calls(message) {
+                    Some(tool_calls) => tool_calls,
+                    None => {
+                        if message
+                            .metadata
+                            .as_deref()
+                            .is_some_and(|raw| !raw.trim().is_empty())
+                        {
+                            warn!(
+                                message_id = %message.id,
+                                seq = message.seq,
+                                "ignoring invalid assistant metadata in provider history"
+                            );
+                        }
+                        Vec::new()
+                    }
+                };
+                if message.content.is_empty() && tool_calls.is_empty() {
                     warn!(
+                        message_id = %message.id,
                         seq = message.seq,
                         "skipping empty assistant message in provider history"
                     );
@@ -851,16 +1024,36 @@ fn provider_messages_from_history(history: &[MessageRecord]) -> Vec<ProviderMess
                 }
                 messages.push(ProviderMessage::Assistant {
                     content: message.content.clone(),
-                    tool_calls: Vec::new(),
+                    tool_calls,
                 });
             }
             MESSAGE_ROLE_SYSTEM => messages.push(ProviderMessage::System(message.content.clone())),
-            MESSAGE_ROLE_TOOL => messages.push(ProviderMessage::Tool {
-                tool_call_id: message.id.clone(),
-                content: message.content.clone(),
-                is_error: false,
-            }),
+            MESSAGE_ROLE_TOOL => {
+                let (tool_call_id, is_error) = match parse_tool_result(message) {
+                    Some(fields) => fields,
+                    None => {
+                        if message
+                            .metadata
+                            .as_deref()
+                            .is_some_and(|raw| !raw.trim().is_empty())
+                        {
+                            warn!(
+                                message_id = %message.id,
+                                seq = message.seq,
+                                "ignoring invalid tool metadata in provider history"
+                            );
+                        }
+                        (message.id.clone(), false)
+                    }
+                };
+                messages.push(ProviderMessage::Tool {
+                    tool_call_id,
+                    content: message.content.clone(),
+                    is_error,
+                });
+            }
             _ => warn!(
+                message_id = %message.id,
                 seq = message.seq,
                 "skipping message with unsupported role in provider history"
             ),
@@ -1176,14 +1369,26 @@ mod tests {
         }
     }
 
-    fn message(id: &str, seq: i64, role: &str, content: &str) -> MessageRecord {
-        MessageRecord {
+    fn message(id: &str, seq: i64, role: &str, content: &str) -> AgentMessageRecord {
+        AgentMessageRecord {
             id: id.to_owned(),
-            session_id: "sess_1".to_owned(),
             seq,
             role: role.to_owned(),
             content: content.to_owned(),
-            created_at: "2023-11-14T22:13:20Z".to_owned(),
+            metadata: None,
+        }
+    }
+
+    fn message_with_metadata(
+        id: &str,
+        seq: i64,
+        role: &str,
+        content: &str,
+        metadata: &str,
+    ) -> AgentMessageRecord {
+        AgentMessageRecord {
+            metadata: Some(metadata.to_owned()),
+            ..message(id, seq, role, content)
         }
     }
 
@@ -1227,6 +1432,145 @@ mod tests {
                     is_error: false,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn history_replays_tool_calls_and_tool_result_metadata() {
+        let history = [
+            message("u1", 1, "user", "run the tool"),
+            message_with_metadata(
+                "a1",
+                2,
+                "assistant",
+                "",
+                r#"{"tool_calls":[{"id":"call_1","name":"guarded","arguments":"{\"value\":\"original\"}"}]}"#,
+            ),
+            message_with_metadata(
+                "t1",
+                3,
+                "tool",
+                "guarded result",
+                r#"{"tool_call_id":"call_1","is_error":true}"#,
+            ),
+            message_with_metadata("a2", 4, "assistant", "done", r#"{"tool_calls":[]}"#),
+        ];
+        assert_eq!(
+            provider_messages_from_history(&history),
+            vec![
+                ProviderMessage::User("run the tool".to_owned()),
+                ProviderMessage::Assistant {
+                    content: String::new(),
+                    tool_calls: vec![ToolCall::new(
+                        "call_1",
+                        "guarded",
+                        r#"{"value":"original"}"#,
+                    )],
+                },
+                ProviderMessage::Tool {
+                    tool_call_id: "call_1".to_owned(),
+                    content: "guarded result".to_owned(),
+                    is_error: true,
+                },
+                ProviderMessage::Assistant {
+                    content: "done".to_owned(),
+                    tool_calls: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_tool_metadata_falls_back_without_panicking_or_using_content() {
+        let history = [
+            message_with_metadata("a1", 1, "assistant", "keep me", "not-json"),
+            message_with_metadata("t1", 2, "tool", "tool output", r#"{"tool_call_id":7}"#),
+            message_with_metadata(
+                "a2",
+                3,
+                "assistant",
+                "partial calls",
+                r#"{"tool_calls":[{"id":"ok","name":"echo","arguments":"{}"},{"id":"","name":"bad","arguments":"{}"}]}"#,
+            ),
+            message_with_metadata(
+                "t2",
+                4,
+                "tool",
+                "second output",
+                r#"{"tool_call_id":"","is_error":true}"#,
+            ),
+            message_with_metadata("a3", 5, "assistant", "", r#"{"tool_calls":[]}"#),
+        ];
+        assert_eq!(
+            provider_messages_from_history(&history),
+            vec![
+                ProviderMessage::Assistant {
+                    content: "keep me".to_owned(),
+                    tool_calls: Vec::new(),
+                },
+                ProviderMessage::Tool {
+                    tool_call_id: "t1".to_owned(),
+                    content: "tool output".to_owned(),
+                    is_error: false,
+                },
+                ProviderMessage::Assistant {
+                    content: "partial calls".to_owned(),
+                    tool_calls: Vec::new(),
+                },
+                ProviderMessage::Tool {
+                    tool_call_id: "t2".to_owned(),
+                    content: "second output".to_owned(),
+                    is_error: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_serialization_only_covers_tool_flow() {
+        let assistant_with_calls = ProviderMessage::Assistant {
+            content: String::new(),
+            tool_calls: vec![
+                ToolCall::new("call_1", "guarded", r#"{"value":"original"}"#),
+                ToolCall::new("call_2", "echo", "{}"),
+            ],
+        };
+        let encoded = provider_message_metadata(&assistant_with_calls).expect("assistant metadata");
+        assert_eq!(
+            serde_json::from_str::<Value>(&encoded).expect("metadata json"),
+            json!({
+                "tool_calls": [
+                    {"id": "call_1", "name": "guarded", "arguments": "{\"value\":\"original\"}"},
+                    {"id": "call_2", "name": "echo", "arguments": "{}"},
+                ]
+            })
+        );
+        assert_eq!(
+            provider_message_metadata(&ProviderMessage::Assistant {
+                content: "plain answer".to_owned(),
+                tool_calls: Vec::new(),
+            }),
+            None
+        );
+        assert_eq!(
+            provider_message_metadata(&ProviderMessage::User("hi".to_owned())),
+            None
+        );
+        assert_eq!(
+            provider_message_metadata(&ProviderMessage::System("sys".to_owned())),
+            None
+        );
+        let tool = ProviderMessage::Tool {
+            tool_call_id: "call_1".to_owned(),
+            content: "failed".to_owned(),
+            is_error: true,
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &provider_message_metadata(&tool).expect("tool metadata")
+            )
+            .expect("tool metadata json"),
+            json!({"tool_call_id": "call_1", "is_error": true})
         );
     }
 
@@ -1404,7 +1748,9 @@ mod tests {
         let bob = test_user("usr_bob", 1);
         let alice_other_tenant = test_user("usr_alice", 2);
         let cancel = CancelHandle::new();
-        let (registration, gate) = service.begin_turn(&alice, "sess_1", cancel.clone());
+        let (registration, gate) = service
+            .begin_turn(&alice, "sess_1", cancel.clone())
+            .expect("first turn must register");
         let pending = gate.request_approval(approval_request("call_1"));
 
         // Future 尚未被 poll，票据就必须已登记（引擎紧接着发出 approval 事件）。
@@ -1494,15 +1840,20 @@ mod tests {
         let service = AgentService::new(Arc::new(MockProvider::new(Vec::<MockStep>::new())));
         let alice = test_user("usr_alice", 1);
         let cancel_first = CancelHandle::new();
-        let (first, first_gate) = service.begin_turn(&alice, "sess_1", cancel_first.clone());
+        let (first, first_gate) = service
+            .begin_turn(&alice, "sess_1", cancel_first.clone())
+            .expect("first turn must register");
         let first_pending = first_gate.request_approval(approval_request("call_1"));
         first.finish();
         drop(first_pending);
+        drop(first);
 
         // 新回合复用同一 `(tenant, user, session, tool_call_id)`；旧回合的清理/future 丢弃
         // 不能清掉新票据。
         let cancel_second = CancelHandle::new();
-        let (second, second_gate) = service.begin_turn(&alice, "sess_1", cancel_second.clone());
+        let (second, second_gate) = service
+            .begin_turn(&alice, "sess_1", cancel_second.clone())
+            .expect("second turn must register after the first guard is dropped");
         let second_pending = second_gate.request_approval(approval_request("call_1"));
         assert!(service.decide_approval(
             &alice,
@@ -1530,32 +1881,71 @@ mod tests {
     }
 
     #[test]
-    fn cancel_latest_targets_only_the_newest_active_turn_in_scope() {
+    fn only_one_active_turn_per_scope_and_cancel_targets_it() {
         let service = AgentService::new(Arc::new(MockProvider::new(Vec::<MockStep>::new())));
         let alice = test_user("usr_alice", 1);
         let bob = test_user("usr_bob", 1);
+        let alice_other_tenant = test_user("usr_alice", 2);
         let cancel_first = CancelHandle::new();
-        let cancel_second = CancelHandle::new();
-        let cancel_bob = CancelHandle::new();
-        let (first, _first_gate) = service.begin_turn(&alice, "sess_1", cancel_first.clone());
-        let (second, _second_gate) = service.begin_turn(&alice, "sess_1", cancel_second.clone());
-        let (bob_turn, _bob_gate) = service.begin_turn(&bob, "sess_1", cancel_bob.clone());
+        let (first, _first_gate) = service
+            .begin_turn(&alice, "sess_1", cancel_first.clone())
+            .expect("first turn must register");
 
-        assert!(service.cancel_latest_turn(&alice, "sess_1"));
+        // 同一 (tenant, user, session) 的第二个回合被拒绝，且不触发/覆盖已有回合。
+        let rejected_cancel = CancelHandle::new();
+        assert!(
+            service
+                .begin_turn(&alice, "sess_1", rejected_cancel.clone())
+                .is_none(),
+            "same-scope concurrent turn must be rejected"
+        );
+        assert!(!rejected_cancel.is_cancelled());
         assert!(!cancel_first.is_cancelled());
-        assert!(cancel_second.is_cancelled());
-        assert!(!cancel_bob.is_cancelled());
 
-        second.finish();
+        // 其他用户、其他租户、其他会话互不阻塞。
+        let cancel_bob = CancelHandle::new();
+        let (bob_turn, _bob_gate) = service
+            .begin_turn(&bob, "sess_1", cancel_bob.clone())
+            .expect("other user must not be blocked");
+        let cancel_other_session = CancelHandle::new();
+        let (other_session_turn, _other_session_gate) = service
+            .begin_turn(&alice, "sess_2", cancel_other_session.clone())
+            .expect("other session must not be blocked");
+        let cancel_other_tenant = CancelHandle::new();
+        let (other_tenant_turn, _other_tenant_gate) = service
+            .begin_turn(&alice_other_tenant, "sess_1", cancel_other_tenant.clone())
+            .expect("other tenant must not be blocked");
+
         assert!(service.cancel_latest_turn(&alice, "sess_1"));
         assert!(cancel_first.is_cancelled());
+        assert!(!cancel_bob.is_cancelled());
+        assert!(!cancel_other_session.is_cancelled());
+        assert!(!cancel_other_tenant.is_cancelled());
+
+        // finish 撤回 active 登记（取消不再命中），但占用保留到守卫 drop。
         first.finish();
         assert!(!service.cancel_latest_turn(&alice, "sess_1"));
-        assert!(!cancel_bob.is_cancelled());
+        assert!(
+            service
+                .begin_turn(&alice, "sess_1", CancelHandle::new())
+                .is_none(),
+            "finishing turn keeps its scope occupied until the guard is dropped"
+        );
+        drop(first);
+        let (second, _second_gate) = service
+            .begin_turn(&alice, "sess_1", CancelHandle::new())
+            .expect("scope is released once the guard is dropped");
+        assert!(service.cancel_latest_turn(&alice, "sess_1"));
 
+        drop(second);
+        drop(other_session_turn);
+        drop(other_tenant_turn);
+        assert!(!service.cancel_latest_turn(&alice, "sess_2"));
+        assert!(!cancel_bob.is_cancelled());
         assert!(service.cancel_latest_turn(&bob, "sess_1"));
         assert!(cancel_bob.is_cancelled());
         bob_turn.finish();
+        drop(bob_turn);
         assert!(!service.cancel_latest_turn(&bob, "sess_1"));
     }
 }

@@ -1,0 +1,48 @@
+﻿chiron-web release wasm rebuild evidence
+Date: 2026-12-30 (Asia/Shanghai)
+Inputs: branch gpui-kit, HEAD 9db4217ce40df89b587b66c949e0c335c7006fd759bdb2716f369a16f7c2f44a
+Input snapshot: git status --porcelain empty at 06:00:19 and 06:02:03; chiron-client/chiron-ui/chiron-web aggregate hashes identical before/after.
+Command (Windows PowerShell 5.1, repo root): powershell -NoProfile -ExecutionPolicy Bypass -File rust\crates\chiron-web\scripts\build-wasm.ps1 -BuildProfile release
+
+=== Primary run (release artifacts not fully cached) ===
+Wrapper wall: 69.81 s; cargo: Finished `release` profile [optimized] target(s) in 1m 06s
+Compiling lines: 19; Blocking waiting lines: 0; rustc/cargo warnings or errors: 0
+The Start-Process wrapper did not populate the child exit code (its "exit=" field is blank).
+Success is established by cargo completion, wasm-bindgen completion, the script final done line, and the produced dist files.
+An identical second invocation returned exit 0 (below) and reproduced the same wasm SHA-256.
+--- stdout ---
+[chiron-web] cargo build -p chiron-web --target wasm32-unknown-unknown (release)
+[chiron-web] wasm-bindgen --target web -> D:\desket\compare\chiron\rust\crates\chiron-web\dist
+[chiron-web] index.html -> D:\desket\compare\chiron\rust\crates\chiron-web\dist\index.html
+[chiron-web] done, output directory: D:\desket\compare\chiron\rust\crates\chiron-web\dist
+--- stderr ---
+   Compiling web-sys v0.3.107
+   Compiling wgpu-types v31.0.1
+   Compiling glow v0.18.0
+   Compiling chiron-client v0.1.0 (D:\desket\compare\chiron\rust\crates\chiron-client)
+   Compiling wasm-streams v0.4.2
+   Compiling wgpu-naga-bridge v31.0.1
+   Compiling wgpu-hal v31.0.1
+   Compiling reqwest v0.12.28
+   Compiling gpui-kit-assets v1.2.0
+   Compiling wgpu-core-deps-wasm v31.0.1
+   Compiling wgpu-core v31.0.1
+   Compiling gpui-component v1.2.0
+   Compiling wgpu v31.0.1
+   Compiling gpui_renderer_wgpu v0.3.0
+   Compiling gpui_platform_web v0.3.0
+   Compiling gpui_platform v0.3.0
+   Compiling gpui-kit v1.2.0
+   Compiling chiron-ui v0.1.0 (D:\desket\compare\chiron\rust\crates\chiron-ui)
+   Compiling chiron-web v0.1.0 (D:\desket\compare\chiron\rust\crates\chiron-web)
+    Finished `release` profile [optimized] target(s) in 1m 06s
+
+=== Verification rerun (cargo cached) ===
+exit=0; elapsed_s=4.05; wasm SHA-256 unchanged=True
+--- stdout ---
+[chiron-web] cargo build -p chiron-web --target wasm32-unknown-unknown (release)
+[chiron-web] wasm-bindgen --target web -> D:\desket\compare\chiron\rust\crates\chiron-web\dist
+[chiron-web] index.html -> D:\desket\compare\chiron\rust\crates\chiron-web\dist\index.html
+[chiron-web] done, output directory: D:\desket\compare\chiron\rust\crates\chiron-web\dist
+--- stderr ---
+    Finished `release` profile [optimized] target(s) in 0.74s

@@ -18,17 +18,20 @@ use chiron_engine::{
     ToolFuture, ToolRegistry, Usage,
 };
 use chiron_gateway::auth::{AuthStore, AuthUser, NewUser};
-use chiron_gateway::config::{Config, LOCAL_OWNER_EMAIL, SSE_READY_DATA};
+use chiron_gateway::config::{
+    Config, ERROR_CODE_TURN_CONFLICT, ERROR_MESSAGE_TURN_CONFLICT, LOCAL_OWNER_EMAIL,
+    SSE_READY_DATA, TURN_RECOVERY_REASON,
+};
 use chiron_gateway::events::{EventScope, EventSubscription, EventTryRecvError, ScopedEvent};
 use chiron_gateway::router::router;
 use chiron_gateway::session::{
-    AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession, SessionPage,
-    SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus,
+    AgentMessageRecord, AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession,
+    SessionPage, SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus,
 };
 use chiron_gateway::{AgentService, AppState, SqliteAuthStore, SqliteSessionStore};
 use chiron_store::{
-    NewMessage as StoreNewMessage, NewUser as StoreNewUser, SessionScope, SqliteStore,
-    TurnStatus as StoreTurnStatus,
+    NewMessage as StoreNewMessage, NewTurn as StoreNewTurn, NewUser as StoreNewUser, SessionScope,
+    SqliteStore, TurnOutcome as StoreTurnOutcome, TurnStatus as StoreTurnStatus,
 };
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
@@ -3028,4 +3031,1185 @@ async fn cancel_route_stops_a_hanging_tool_and_persists_the_cancelled_tool_call(
 
     let (status, _) = post_cancel(&app, &token, &session_id, Some(json!({}))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// 工具历史回放、同会话回合串行化与启动恢复
+// ---------------------------------------------------------------------------
+
+/// 打开指定路径的临时 SQLite，并构造带 Agent 的网关状态与路由（用于重启场景）。
+fn sqlite_state_at(
+    path: &std::path::Path,
+    agent: AgentService,
+) -> (Arc<SqliteStore>, AppState, Router) {
+    let store = Arc::new(SqliteStore::open(path).expect("open temporary sqlite store"));
+    store.migrate().expect("migrate temporary sqlite store");
+    let state = AppState::with_sqlite_store(
+        Config {
+            turn_timeout: Duration::from_secs(5),
+            ..Config::default()
+        },
+        Arc::clone(&store),
+    )
+    .with_agent(agent);
+    let app = app_for(&state);
+    (store, state, app)
+}
+
+/// 等待当前会话事件流上的 `approval` 事件，期间不允许出现终态事件。
+async fn wait_for_approval(subscription: &mut EventSubscription) -> Value {
+    loop {
+        let event = next_published_event(subscription).await;
+        let payload: Value = serde_json::from_str(event.payload()).expect("event json");
+        let kind = payload["type"].as_str().unwrap_or_default();
+        if kind == "approval" {
+            return payload;
+        }
+        assert!(
+            !matches!(kind, "done" | "cancelled" | "error"),
+            "turn reached terminal event {kind} before asking for approval: {payload}"
+        );
+    }
+}
+
+/// 回显 `value` 参数并记录调用参数的测试工具（用于断言审批编辑后的参数确实生效）。
+struct EchoValueTool {
+    name: &'static str,
+    calls: Arc<Mutex<Vec<Map<String, Value>>>>,
+}
+
+impl Tool for EchoValueTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.to_owned(),
+            description: "echo the value argument".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "value": { "type": "string" } },
+                "required": ["value"],
+            }),
+        }
+    }
+
+    fn execute(&self, arguments: Map<String, Value>) -> ToolFuture<'_> {
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            let value = arguments
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            calls.lock().expect("tool calls mutex").push(arguments);
+            Ok::<String, ToolError>(value)
+        })
+    }
+}
+
+/// 总是失败的测试工具：验证 `is_error = true` 的工具结果可回放。
+struct FailingTool {
+    name: &'static str,
+}
+
+impl Tool for FailingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.to_owned(),
+            description: "always fails".to_owned(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    fn execute(&self, _arguments: Map<String, Value>) -> ToolFuture<'_> {
+        Box::pin(async { Err::<String, ToolError>(ToolError::new("tool exploded")) })
+    }
+}
+
+/// 第一次调用通知后永久挂起、之后每次返回固定文本的 Provider：验证不同会话可并发。
+struct FirstPendingThenTextProvider {
+    first_started: Arc<Notify>,
+    calls: AtomicUsize,
+}
+
+impl FirstPendingThenTextProvider {
+    fn new(first_started: Arc<Notify>) -> Self {
+        Self {
+            first_started,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Provider for FirstPendingThenTextProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderFuture<'_> {
+        let index = self.calls.fetch_add(1, Ordering::SeqCst);
+        let first_started = Arc::clone(&self.first_started);
+        Box::pin(async move {
+            if index == 0 {
+                first_started.notify_one();
+                return std::future::pending::<Result<ProviderStream, ProviderError>>().await;
+            }
+            Ok(Box::pin(futures_util::stream::iter([
+                ProviderEvent::TextDelta("parallel ok".to_owned()),
+                ProviderEvent::Finished {
+                    finish_reason: Some("stop".to_owned()),
+                    usage: Usage {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    },
+                },
+            ])) as ProviderStream)
+        })
+    }
+}
+
+#[tokio::test]
+async fn tool_history_replays_assistant_tool_calls_and_tool_results_across_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("chiron.db");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let registry = tool_registry(vec![(
+        RecordingTool::new("guarded", "guarded result", Arc::clone(&calls)),
+        true,
+    )]);
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(
+            ToolCall::new("call_1", "guarded", r#"{"value":"original"}"#),
+            3,
+            2,
+        ),
+        text_step("finished after approval", 4, 1),
+        text_step("second turn reply", 5, 2),
+    ]));
+
+    let (owner_id, owner_tenant, session_id, token) = {
+        let (store, state, app) = sqlite_state_at(
+            &db_path,
+            AgentService::new(mock.clone())
+                .with_model("history-model")
+                .with_tools(Arc::clone(&registry)),
+        );
+        let (token, owner) = bootstrap_owner(&app).await;
+        let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+        let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+        let session_id = create_session(&app, &token, "history replay").await;
+        append_user_message(&app, &token, &session_id, "use the guarded tool").await;
+        let owner = owner_user(&store);
+        let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+        let turn_task = spawn_turn(&app, &token, &session_id);
+
+        let approval = wait_for_approval(&mut subscription).await;
+        assert_eq!(approval["data"]["id"], "call_1");
+        let (status, body) = submit_approval(
+            &app,
+            &token,
+            &session_id,
+            "call_1",
+            &json!({"decision": "approve"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = tokio::time::timeout(Duration::from_secs(5), turn_task)
+            .await
+            .expect("turn must finish")
+            .expect("turn task must not panic");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["status"], "completed");
+        assert_eq!(recorded_calls(&calls), vec![json!({"value": "original"})]);
+
+        let scope = SessionScope::new(&owner_id, owner_tenant);
+        let stored = store
+            .list_messages_for(&scope, &session_id)
+            .expect("stored messages");
+        assert_eq!(
+            stored
+                .iter()
+                .map(|message| message.role.as_str())
+                .collect::<Vec<_>>(),
+            vec!["user", "assistant", "tool", "assistant"]
+        );
+        assert_eq!(stored[0].metadata, None);
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                stored[1].metadata.as_deref().expect("assistant metadata")
+            )
+            .expect("assistant metadata json"),
+            json!({
+                "tool_calls": [{
+                    "id": "call_1",
+                    "name": "guarded",
+                    "arguments": "{\"value\":\"original\"}",
+                }]
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(stored[2].metadata.as_deref().expect("tool metadata"))
+                .expect("tool metadata json"),
+            json!({"tool_call_id": "call_1", "is_error": false})
+        );
+        assert_eq!(
+            stored[3].metadata, None,
+            "plain assistant message must not write metadata"
+        );
+        (owner_id, owner_tenant, session_id, token)
+    };
+
+    // 重新打开同一数据库（模拟进程重启）并继续新回合。
+    let (store, _state, app) = sqlite_state_at(
+        &db_path,
+        AgentService::new(mock.clone())
+            .with_model("history-model")
+            .with_tools(registry),
+    );
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored_turns = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turns after restart");
+    assert_eq!(stored_turns.len(), 1);
+    assert_eq!(stored_turns[0].status, StoreTurnStatus::Completed);
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "second turn reply");
+
+    // 对外 HTTP 形状不泄漏内部 metadata。
+    let (status, list) = send(
+        &app,
+        with_token(
+            request("GET", &format!("/v1/sessions/{session_id}/messages")),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let items = list["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 5);
+    for item in items {
+        assert!(
+            item.get("metadata").is_none(),
+            "metadata must not leak to clients: {item}"
+        );
+        let mut keys = item
+            .as_object()
+            .expect("message object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["content", "created_at", "id", "role", "seq", "session_id"]
+        );
+    }
+    for message in data["messages"].as_array().expect("turn messages") {
+        assert!(message.get("metadata").is_none());
+    }
+
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].messages,
+        vec![ProviderMessage::User("use the guarded tool".to_owned())]
+    );
+    assert_eq!(
+        requests[1].messages,
+        vec![
+            ProviderMessage::User("use the guarded tool".to_owned()),
+            ProviderMessage::Assistant {
+                content: String::new(),
+                tool_calls: vec![ToolCall::new(
+                    "call_1",
+                    "guarded",
+                    r#"{"value":"original"}"#,
+                )],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call_1".to_owned(),
+                content: "guarded result".to_owned(),
+                is_error: false,
+            },
+        ]
+    );
+    assert_eq!(
+        requests[2].messages,
+        vec![
+            ProviderMessage::User("use the guarded tool".to_owned()),
+            ProviderMessage::Assistant {
+                content: String::new(),
+                tool_calls: vec![ToolCall::new(
+                    "call_1",
+                    "guarded",
+                    r#"{"value":"original"}"#,
+                )],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call_1".to_owned(),
+                content: "guarded result".to_owned(),
+                is_error: false,
+            },
+            ProviderMessage::Assistant {
+                content: "finished after approval".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn tool_history_replays_rejected_and_failed_tool_results_as_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("chiron.db");
+    let guarded_calls = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(
+            RecordingTool::new("guarded", "guarded result", Arc::clone(&guarded_calls)),
+            true,
+        )
+        .expect("register guarded tool");
+    registry
+        .register(FailingTool { name: "boom" }, false)
+        .expect("register failing tool");
+    let registry = Arc::new(registry);
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(
+            ToolCall::new("call_reject", "guarded", r#"{"value":"original"}"#),
+            1,
+            1,
+        ),
+        text_step("handled rejection", 1, 1),
+        tool_call_step(ToolCall::new("call_fail", "boom", r#"{"value":"x"}"#), 1, 1),
+        text_step("handled failure", 1, 1),
+        text_step("final check", 1, 1),
+    ]));
+    let (store, state, app) = sqlite_state_at(
+        &db_path,
+        AgentService::new(mock.clone())
+            .with_model("history-model")
+            .with_tools(registry),
+    );
+    let (token, owner) = bootstrap_owner(&app).await;
+    let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "rejected tool history").await;
+    append_user_message(&app, &token, &session_id, "try tools").await;
+    let owner = owner_user(&store);
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let turn_task = spawn_turn(&app, &token, &session_id);
+    let approval = wait_for_approval(&mut subscription).await;
+    assert_eq!(approval["data"]["id"], "call_reject");
+    let (status, body) = submit_approval(
+        &app,
+        &token,
+        &session_id,
+        "call_reject",
+        &json!({"decision": "reject", "reason": "not allowed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), turn_task)
+        .await
+        .expect("rejected turn must finish")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "completed");
+    assert!(
+        recorded_calls(&guarded_calls).is_empty(),
+        "rejected tool must not execute"
+    );
+
+    // 第二回合调用会报错的工具；工具错误不使回合失败，但结果以 is_error=true 落库。
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[0]["content"], "");
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(messages[2]["content"], "handled failure");
+
+    // 第三回合只发文本；Provider 必须能看到前两次工具结果及其错误标记。
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "final check");
+
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored = store
+        .list_messages_for(&scope, &session_id)
+        .expect("stored messages");
+    assert_eq!(
+        stored
+            .iter()
+            .map(|message| message.role.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "assistant",
+            "tool",
+            "assistant",
+            "assistant",
+        ]
+    );
+    let rejected = stored
+        .iter()
+        .find(|message| message.content.contains("denied by user"))
+        .expect("rejected tool message");
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            rejected
+                .metadata
+                .as_deref()
+                .expect("rejected tool metadata")
+        )
+        .expect("rejected tool metadata json"),
+        json!({"tool_call_id": "call_reject", "is_error": true})
+    );
+    let failed = stored
+        .iter()
+        .find(|message| message.content.contains("tool exploded"))
+        .expect("failed tool message");
+    assert_eq!(
+        serde_json::from_str::<Value>(failed.metadata.as_deref().expect("failed tool metadata"))
+            .expect("failed tool metadata json"),
+        json!({"tool_call_id": "call_fail", "is_error": true})
+    );
+
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 5);
+    let final_history = &requests[4].messages;
+    let expected_history = [
+        ProviderMessage::User("try tools".to_owned()),
+        ProviderMessage::Assistant {
+            content: String::new(),
+            tool_calls: vec![ToolCall::new(
+                "call_reject",
+                "guarded",
+                r#"{"value":"original"}"#,
+            )],
+        },
+        ProviderMessage::Tool {
+            tool_call_id: "call_reject".to_owned(),
+            content: r#"{"error":"Tool 'guarded' denied by user: not allowed"}"#.to_owned(),
+            is_error: true,
+        },
+        ProviderMessage::Assistant {
+            content: "handled rejection".to_owned(),
+            tool_calls: Vec::new(),
+        },
+        ProviderMessage::Assistant {
+            content: String::new(),
+            tool_calls: vec![ToolCall::new("call_fail", "boom", r#"{"value":"x"}"#)],
+        },
+        ProviderMessage::Tool {
+            tool_call_id: "call_fail".to_owned(),
+            content: r#"{"error":"tool 'boom' failed: tool exploded"}"#.to_owned(),
+            is_error: true,
+        },
+        ProviderMessage::Assistant {
+            content: "handled failure".to_owned(),
+            tool_calls: Vec::new(),
+        },
+    ];
+    assert_eq!(final_history.as_slice(), expected_history.as_slice());
+}
+
+#[tokio::test]
+async fn tool_history_replays_edited_tool_execution_results() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("chiron.db");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(
+            EchoValueTool {
+                name: "guarded",
+                calls: Arc::clone(&calls),
+            },
+            true,
+        )
+        .expect("register echo tool");
+    let registry = Arc::new(registry);
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(
+            ToolCall::new("call_edit", "guarded", r#"{"value":"original"}"#),
+            2,
+            1,
+        ),
+        text_step("edited result handled", 3, 1),
+        text_step("after edit", 4, 1),
+    ]));
+    let (store, state, app) = sqlite_state_at(
+        &db_path,
+        AgentService::new(mock.clone())
+            .with_model("history-model")
+            .with_tools(registry),
+    );
+    let (token, owner) = bootstrap_owner(&app).await;
+    let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "edited tool history").await;
+    append_user_message(&app, &token, &session_id, "edit the call").await;
+    let owner = owner_user(&store);
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let turn_task = spawn_turn(&app, &token, &session_id);
+    let approval = wait_for_approval(&mut subscription).await;
+    assert_eq!(approval["data"]["id"], "call_edit");
+    assert_eq!(approval["data"]["arguments"], r#"{"value":"original"}"#);
+    let (status, body) = submit_approval(
+        &app,
+        &token,
+        &session_id,
+        "call_edit",
+        &json!({"decision": "edit", "arguments": {"value": "edited"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), turn_task)
+        .await
+        .expect("edited turn must finish")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "completed");
+    assert_eq!(recorded_calls(&calls), vec![json!({"value": "edited"})]);
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "after edit");
+
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored = store
+        .list_messages_for(&scope, &session_id)
+        .expect("stored messages");
+    assert_eq!(stored[2].role, "tool");
+    assert_eq!(stored[2].content, "edited");
+    assert_eq!(
+        serde_json::from_str::<Value>(stored[2].metadata.as_deref().expect("edited tool metadata"))
+            .expect("edited tool metadata json"),
+        json!({"tool_call_id": "call_edit", "is_error": false})
+    );
+
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    // 历史里 assistant 的工具调用保留模型原始参数（编辑只影响本次执行参数）。
+    assert_eq!(
+        requests[2].messages,
+        vec![
+            ProviderMessage::User("edit the call".to_owned()),
+            ProviderMessage::Assistant {
+                content: String::new(),
+                tool_calls: vec![ToolCall::new(
+                    "call_edit",
+                    "guarded",
+                    r#"{"value":"original"}"#,
+                )],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call_edit".to_owned(),
+                content: "edited".to_owned(),
+                is_error: false,
+            },
+            ProviderMessage::Assistant {
+                content: "edited result handled".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn legacy_and_invalid_metadata_history_falls_back_without_blocking_text_turns() {
+    let mock = Arc::new(MockProvider::new(vec![text_step("plain answer", 2, 1)]));
+    let (_dir, store, state) = sqlite_state(
+        Some(AgentService::new(mock.clone()).with_model("history-model")),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner) = bootstrap_owner(&app).await;
+    let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "legacy history").await;
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+
+    // 预置旧消息（无 metadata）与损坏/部分非法的 metadata，模拟历史数据。
+    let user = store
+        .append_message_for(
+            &scope,
+            &session_id,
+            StoreNewMessage::new("user", "legacy question"),
+        )
+        .expect("seed user");
+    let legacy_assistant = store
+        .append_message_for(
+            &scope,
+            &session_id,
+            StoreNewMessage::new("assistant", "legacy answer"),
+        )
+        .expect("seed legacy assistant");
+    let legacy_tool = store
+        .append_message_for(
+            &scope,
+            &session_id,
+            StoreNewMessage::new("tool", "legacy tool output"),
+        )
+        .expect("seed legacy tool");
+    let corrupt_assistant = store
+        .append_message_for(
+            &scope,
+            &session_id,
+            StoreNewMessage::new("assistant", "corrupt metadata answer").with_metadata("not-json"),
+        )
+        .expect("seed corrupt assistant");
+    let bad_tool = store
+        .append_message_for(
+            &scope,
+            &session_id,
+            StoreNewMessage::new("tool", "bad tool metadata output")
+                .with_metadata(r#"{"tool_call_id":7,"is_error":"yes"}"#),
+        )
+        .expect("seed bad tool");
+    let partial_calls = store
+        .append_message_for(
+            &scope,
+            &session_id,
+            StoreNewMessage::new("assistant", "partial valid calls").with_metadata(
+                r#"{"tool_calls":[{"id":"ok","name":"echo","arguments":"{}"},{"id":"","name":"bad","arguments":"{}"}]}"#,
+            ),
+        )
+        .expect("seed partial calls");
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "plain answer");
+
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].messages,
+        vec![
+            ProviderMessage::User("legacy question".to_owned()),
+            ProviderMessage::Assistant {
+                content: "legacy answer".to_owned(),
+                tool_calls: Vec::new(),
+            },
+            ProviderMessage::Tool {
+                tool_call_id: legacy_tool.id.clone(),
+                content: "legacy tool output".to_owned(),
+                is_error: false,
+            },
+            ProviderMessage::Assistant {
+                content: "corrupt metadata answer".to_owned(),
+                tool_calls: Vec::new(),
+            },
+            ProviderMessage::Tool {
+                tool_call_id: bad_tool.id.clone(),
+                content: "bad tool metadata output".to_owned(),
+                is_error: false,
+            },
+            ProviderMessage::Assistant {
+                content: "partial valid calls".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
+    // 旧消息不写 metadata；损坏记录原样保留，由回放时的安全回退处理。
+    assert_eq!(user.metadata, None);
+    assert_eq!(legacy_assistant.metadata, None);
+    assert_eq!(legacy_tool.metadata, None);
+    assert_eq!(corrupt_assistant.metadata.as_deref(), Some("not-json"));
+    assert!(partial_calls.metadata.is_some());
+}
+
+#[test]
+fn sqlite_agent_metadata_roundtrip_is_scoped_and_absent_from_public_messages() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(SqliteStore::open(dir.path().join("chiron.db")).expect("open store"));
+    store.migrate().expect("migrate");
+    let auth = SqliteAuthStore::new(Arc::clone(&store));
+    let alice = auth
+        .create_user(NewUser::with_password(
+            "alice-meta@example.com",
+            "alice-pass",
+        ))
+        .expect("create alice");
+    let bob = auth
+        .create_user(NewUser::with_password("bob-meta@example.com", "bob-pass"))
+        .expect("create bob");
+    let sessions = SqliteSessionStore::new(Arc::clone(&store));
+    let session = sessions
+        .try_create(
+            &alice,
+            NewSession {
+                title: "metadata".to_owned(),
+            },
+        )
+        .expect("create alice session");
+    let assistant_metadata =
+        r#"{"tool_calls":[{"id":"call_1","name":"echo","arguments":"{\"value\":\"x\"}"}]}"#;
+    let tool_metadata = r#"{"tool_call_id":"call_1","is_error":true}"#;
+
+    // 其他用户写入带 metadata 的 Agent 消息仍按不可见处理，不产生任何行。
+    assert_eq!(
+        sessions.try_append_agent_message_with_metadata(
+            &bob,
+            &session.id,
+            AgentMessageRole::Assistant,
+            "",
+            Some(assistant_metadata),
+        ),
+        MessageOutcome::NotFound
+    );
+    assert_eq!(
+        sessions.try_list_agent_messages(&bob, &session.id),
+        MessageOutcome::NotFound
+    );
+    let MessageOutcome::Ok(assistant) = sessions.try_append_agent_message_with_metadata(
+        &alice,
+        &session.id,
+        AgentMessageRole::Assistant,
+        "",
+        Some(assistant_metadata),
+    ) else {
+        panic!("owner must append assistant message with metadata");
+    };
+    let MessageOutcome::Ok(tool) = sessions.try_append_agent_message_with_metadata(
+        &alice,
+        &session.id,
+        AgentMessageRole::Tool,
+        "tool result",
+        Some(tool_metadata),
+    ) else {
+        panic!("owner must append tool message with metadata");
+    };
+    let MessageOutcome::Ok(legacy) = sessions.try_append_agent_message(
+        &alice,
+        &session.id,
+        AgentMessageRole::Assistant,
+        "legacy answer",
+    ) else {
+        panic!("owner must append legacy assistant message");
+    };
+
+    let agent_messages = match sessions.try_list_agent_messages(&alice, &session.id) {
+        MessageOutcome::Ok(messages) => messages,
+        other => panic!("unexpected list outcome: {other:?}"),
+    };
+    assert_eq!(
+        agent_messages,
+        vec![
+            AgentMessageRecord {
+                id: assistant.id.clone(),
+                seq: 1,
+                role: "assistant".to_owned(),
+                content: String::new(),
+                metadata: Some(assistant_metadata.to_owned()),
+            },
+            AgentMessageRecord {
+                id: tool.id.clone(),
+                seq: 2,
+                role: "tool".to_owned(),
+                content: "tool result".to_owned(),
+                metadata: Some(tool_metadata.to_owned()),
+            },
+            AgentMessageRecord {
+                id: legacy.id.clone(),
+                seq: 3,
+                role: "assistant".to_owned(),
+                content: "legacy answer".to_owned(),
+                metadata: None,
+            },
+        ]
+    );
+
+    // 对外消息列表与序列化保持原形状，不包含 metadata。
+    let MessageOutcome::Ok(public) = sessions.try_list_messages(&alice, &session.id) else {
+        panic!("owner must list public messages");
+    };
+    assert_eq!(
+        public.items,
+        vec![assistant.clone(), tool.clone(), legacy.clone()]
+    );
+    let encoded = serde_json::to_value(&public.items[0]).expect("serialize message");
+    assert!(encoded.get("metadata").is_none());
+    assert_eq!(
+        encoded,
+        json!({
+            "id": assistant.id.clone(),
+            "session_id": session.id.clone(),
+            "seq": 1,
+            "role": "assistant",
+            "content": "",
+            "created_at": assistant.created_at.clone(),
+        })
+    );
+
+    // metadata 确实落在 messages.metadata 列，旧接口写入的消息保持 NULL。
+    let scope = SessionScope::new(&alice.id, alice.tenant_id);
+    let stored = store
+        .list_messages_for(&scope, &session.id)
+        .expect("stored messages");
+    assert_eq!(stored[0].metadata.as_deref(), Some(assistant_metadata));
+    assert_eq!(stored[1].metadata.as_deref(), Some(tool_metadata));
+    assert_eq!(stored[2].metadata, None);
+    assert_eq!(
+        sessions.try_list_agent_messages(&bob, &session.id),
+        MessageOutcome::NotFound
+    );
+}
+
+#[tokio::test]
+async fn same_session_second_turn_is_409_without_side_effects_and_other_sessions_run() {
+    let started = Arc::new(Notify::new());
+    let provider = Arc::new(FirstPendingThenTextProvider::new(Arc::clone(&started)));
+    let (_dir, store, state) = sqlite_state(
+        Some(AgentService::new(provider.clone()).with_model("serial-model")),
+        // 远大于测试超时：阻塞必须由取消路由解除。
+        Duration::from_secs(30),
+    );
+    let app = app_for(&state);
+    let (token, owner) = bootstrap_owner(&app).await;
+    let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+    let session_a = create_session(&app, &token, "serial a").await;
+    let session_b = create_session(&app, &token, "serial b").await;
+    append_user_message(&app, &token, &session_a, "first turn").await;
+    append_user_message(&app, &token, &session_b, "other session").await;
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+
+    let mut first_task = spawn_turn(&app, &token, &session_a);
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("first provider call must start");
+
+    // 同会话第二个回合 -> 409，统一错误形状且不泄漏任何内部状态。
+    let (status, body) = run_turn(&app, &token, &session_a, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "success": false,
+            "code": ERROR_CODE_TURN_CONFLICT,
+            "error": ERROR_MESSAGE_TURN_CONFLICT,
+            "message": ERROR_MESSAGE_TURN_CONFLICT,
+        })
+    );
+    // 不创建回合、不写消息/事件、不调用 Provider。
+    assert_eq!(
+        store
+            .list_turns_for(&scope, &session_a)
+            .expect("turns for session a")
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .list_messages_for(&scope, &session_a)
+            .expect("messages for session a")
+            .len(),
+        1
+    );
+    assert!(stored_events(&store, &scope, &session_a).is_empty());
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(!first_task.is_finished());
+
+    // 同一用户的其他会话不被阻塞。
+    let data = turns_ok(&app, &token, &session_b).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "parallel ok");
+
+    // 取消第一个回合后占用释放，同会话可再次发起新回合。
+    let (status, body) = post_cancel(&app, &token, &session_a, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = tokio::time::timeout(Duration::from_secs(3), &mut first_task)
+        .await
+        .expect("cancelled turn must return promptly")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "cancelled");
+
+    let data = turns_ok(&app, &token, &session_a).await;
+    assert_eq!(data["status"], "completed");
+    let turns = store
+        .list_turns_for(&scope, &session_a)
+        .expect("turns after cancel");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].status, StoreTurnStatus::Cancelled);
+    assert_eq!(turns[1].status, StoreTurnStatus::Completed);
+}
+
+#[tokio::test]
+async fn completed_and_failed_turns_release_the_session_for_the_next_turn() {
+    let mock = Arc::new(MockProvider::new(vec![
+        text_step("first done", 1, 1),
+        Err(ProviderError::new("provider boom")),
+        text_step("recovered after failure", 1, 1),
+    ]));
+    let (_dir, store, state) = sqlite_state(
+        Some(AgentService::new(mock.clone()).with_model("serial-model")),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner) = bootstrap_owner(&app).await;
+    let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "serial release").await;
+    append_user_message(&app, &token, &session_id, "run three turns").await;
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "first done");
+
+    // Provider 失败是 200 + failed 回合，但占用同样释放。
+    let (status, body) = run_turn(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "failed");
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "recovered after failure");
+    assert_eq!(mock.recorded_requests().len(), 3);
+    let turns = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turns after releases");
+    assert_eq!(
+        turns.iter().map(|turn| turn.status).collect::<Vec<_>>(),
+        vec![
+            StoreTurnStatus::Completed,
+            StoreTurnStatus::Failed,
+            StoreTurnStatus::Completed,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn storage_failure_releases_the_session_for_the_next_turn() {
+    let mock = Arc::new(MockProvider::new(vec![
+        text_step("would-be reply", 1, 1),
+        text_step("after storage failure", 1, 1),
+    ]));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(SqliteStore::open(dir.path().join("chiron.db")).expect("open store"));
+    store.migrate().expect("migrate");
+    let state = AppState::with_sqlite_store(
+        Config {
+            turn_timeout: Duration::from_secs(5),
+            ..Config::default()
+        },
+        Arc::clone(&store),
+    )
+    .with_session_store(Arc::new(FailingEventStore {
+        inner: SqliteSessionStore::new(Arc::clone(&store)),
+        fail_on_append: 1,
+        appends: AtomicUsize::new(0),
+    }))
+    .with_agent(AgentService::new(mock.clone()).with_model("serial-model"));
+    let app = app_for(&state);
+    let (token, owner) = bootstrap_owner(&app).await;
+    let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "serial storage failure").await;
+    append_user_message(&app, &token, &session_id, "persist please").await;
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+
+    let (status, body) = run_turn(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "internal_error");
+
+    let (status, body) = run_turn(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], "completed");
+    assert_eq!(
+        body["data"]["messages"][0]["content"],
+        "after storage failure"
+    );
+    assert_eq!(mock.recorded_requests().len(), 2);
+    let turns = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turns after storage failure");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].status, StoreTurnStatus::Failed);
+    assert_eq!(turns[1].status, StoreTurnStatus::Completed);
+}
+
+#[tokio::test]
+async fn startup_recovers_stale_running_turns_and_allows_new_turns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("chiron.db");
+    let mock = Arc::new(MockProvider::new(vec![text_step(
+        "after restart recovery",
+        3,
+        1,
+    )]));
+    let (owner_id, owner_tenant, session_id, token) = {
+        let store = Arc::new(SqliteStore::open(&db_path).expect("open store"));
+        store.migrate().expect("migrate");
+        let state = AppState::with_sqlite_store(
+            Config {
+                turn_timeout: Duration::from_secs(5),
+                ..Config::default()
+            },
+            Arc::clone(&store),
+        );
+        let app = app_for(&state);
+        let (token, owner) = bootstrap_owner(&app).await;
+        let owner_id = owner["id"].as_str().expect("owner id").to_owned();
+        let owner_tenant = owner["tenant_id"].as_i64().expect("owner tenant");
+        let session_id = create_session(&app, &token, "recover stale").await;
+        append_user_message(&app, &token, &session_id, "continue after crash").await;
+        let scope = SessionScope::new(&owner_id, owner_tenant);
+
+        // 预置一行遗留 running 回合，以及不应被恢复改动的 completed / cancelled 行。
+        let stale = store
+            .create_turn_for(
+                &scope,
+                &session_id,
+                StoreNewTurn::new()
+                    .with_id("turn_stale")
+                    .with_model("stale-model"),
+            )
+            .expect("seed running turn");
+        assert_eq!(stale.status, StoreTurnStatus::Running);
+        let completed = store
+            .create_turn_for(
+                &scope,
+                &session_id,
+                StoreNewTurn::new().with_id("turn_completed"),
+            )
+            .expect("seed completed turn");
+        store
+            .finish_turn_for(
+                &scope,
+                &session_id,
+                &completed.id,
+                StoreTurnOutcome::completed().with_tokens(8, 5),
+            )
+            .expect("finish completed turn");
+        let cancelled = store
+            .create_turn_for(
+                &scope,
+                &session_id,
+                StoreNewTurn::new().with_id("turn_cancelled"),
+            )
+            .expect("seed cancelled turn");
+        store
+            .finish_turn_for(
+                &scope,
+                &session_id,
+                &cancelled.id,
+                StoreTurnOutcome::cancelled(),
+            )
+            .expect("finish cancelled turn");
+        (owner_id, owner_tenant, session_id, token)
+    };
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+
+    // 重新打开数据库；构造 AppState 之前遗留行仍是 running（open/migrate 不自动恢复）。
+    let store = Arc::new(SqliteStore::open(&db_path).expect("reopen store"));
+    store.migrate().expect("migrate reopened store");
+    assert_eq!(
+        store
+            .get_turn_for(&scope, &session_id, "turn_stale")
+            .expect("stale turn before recovery")
+            .status,
+        StoreTurnStatus::Running
+    );
+    let before = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turns before recovery");
+    let completed_before = before
+        .iter()
+        .find(|turn| turn.id == "turn_completed")
+        .expect("completed turn")
+        .clone();
+    let cancelled_before = before
+        .iter()
+        .find(|turn| turn.id == "turn_cancelled")
+        .expect("cancelled turn")
+        .clone();
+
+    // 进入真实网关构造入口：启动恢复把遗留 running 回合标为 failed。
+    let state = AppState::with_sqlite_store(
+        Config {
+            turn_timeout: Duration::from_secs(5),
+            ..Config::default()
+        },
+        Arc::clone(&store),
+    )
+    .with_agent(AgentService::new(mock.clone()).with_model("recovered-model"));
+    let app = app_for(&state);
+
+    let turns = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turns after recovery");
+    assert_eq!(turns.len(), 3);
+    let stale = turns
+        .iter()
+        .find(|turn| turn.id == "turn_stale")
+        .expect("recovered stale turn");
+    assert_eq!(stale.status, StoreTurnStatus::Failed);
+    assert!(stale.finished_at.is_some());
+    assert_eq!(stale.error.as_deref(), Some(TURN_RECOVERY_REASON));
+    assert_eq!(stale.session_id, session_id);
+    assert_eq!(stale.model.as_deref(), Some("stale-model"));
+    assert_eq!(
+        turns
+            .iter()
+            .find(|turn| turn.id == "turn_completed")
+            .expect("completed turn after recovery"),
+        &completed_before
+    );
+    assert_eq!(
+        turns
+            .iter()
+            .find(|turn| turn.id == "turn_cancelled")
+            .expect("cancelled turn after recovery"),
+        &cancelled_before
+    );
+
+    // 重复构造幂等：已恢复行不被再次改写；普通作用域查询仍隔离。
+    let stale_snapshot = stale.clone();
+    let _replayed = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    assert_eq!(
+        store
+            .get_turn_for(&scope, &session_id, "turn_stale")
+            .expect("stale turn after replayed startup"),
+        stale_snapshot
+    );
+    let other_scope = SessionScope::new("someone-else", owner_tenant);
+    assert!(
+        store
+            .get_session_scoped(&other_scope, &session_id)
+            .expect("get session in other scope")
+            .is_none()
+    );
+    assert!(matches!(
+        store.list_turns_for(&other_scope, &session_id),
+        Err(chiron_store::StoreError::NotFound { .. })
+    ));
+
+    // 重启后的 AgentService 可以在同一会话继续新回合。
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["messages"][0]["content"], "after restart recovery");
+    let turns = store
+        .list_turns_for(&scope, &session_id)
+        .expect("turns after new turn");
+    assert_eq!(turns.len(), 4);
+    assert_eq!(
+        turns
+            .iter()
+            .find(|turn| turn.id == "turn_stale")
+            .expect("recovered turn")
+            .status,
+        StoreTurnStatus::Failed
+    );
+    assert_eq!(
+        turns.last().expect("new turn").status,
+        StoreTurnStatus::Completed
+    );
 }

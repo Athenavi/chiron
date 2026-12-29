@@ -3,7 +3,11 @@
 //! - [`SqliteAuthStore`]：用户记录、Argon2id 口令校验、SHA-256 令牌摘要与 TTL；
 //! - [`SqliteSessionStore`]：网关会话与消息按已认证用户的 `id` + `tenant_id` 作用域读写
 //!   `sessions` / `messages` 表，毫秒时间戳映射为 RFC 3339；跨用户/跨租户查询在 SQL 层即被
-//!   过滤（消息只通过已存在的 `*_for` 作用域 API 读写）；
+//!   过滤（消息只通过已存在的 `append_message_for` / `list_messages_for` 作用域 API 读写）；
+//!   Agent 历史回放经 [`SqliteSessionStore::try_list_agent_messages`] 读取
+//!   `list_messages_for` 返回的 `messages.metadata`，写入经
+//!   [`SqliteSessionStore::try_append_agent_message_with_metadata`] 交给 `append_message_for`；
+//!   对外 [`crate::MessageRecord`] 不包含 metadata；
 //! - 两者都只共享调用方注入的 `Arc<SqliteStore>`，不自行打开数据库，也不缓存认证状态。
 //!
 //! 持久化错误一律 fail-closed：可失败的会话 `try_*` 方法返回 `None`，消息方法返回
@@ -30,9 +34,9 @@ use crate::config::{
 };
 use crate::id::{prefixed_id, random_hex};
 use crate::session::{
-    AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession, SessionPage,
-    SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus, normalize_title, now_rfc3339,
-    rfc3339_utc,
+    AgentMessageRecord, AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession,
+    SessionPage, SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus, normalize_title,
+    now_rfc3339, rfc3339_utc,
 };
 
 /// 使用 [`SqliteStore`] 的认证存储。
@@ -336,6 +340,29 @@ impl SessionStore for SqliteSessionStore {
         }
     }
 
+    fn try_list_agent_messages(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+    ) -> MessageOutcome<Vec<AgentMessageRecord>> {
+        match self.store.list_messages_for(&store_scope(user), session_id) {
+            Ok(messages) => MessageOutcome::Ok(
+                messages
+                    .into_iter()
+                    .map(agent_message_record_from_store)
+                    .collect(),
+            ),
+            // 非法归属与不存在/越权同样按不可见处理；不向调用方区分原因。
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to list agent messages");
+                MessageOutcome::Unavailable
+            }
+        }
+    }
+
     fn try_append_user_message(
         &self,
         user: &AuthUser,
@@ -366,11 +393,26 @@ impl SessionStore for SqliteSessionStore {
         role: AgentMessageRole,
         content: &str,
     ) -> MessageOutcome<MessageRecord> {
-        match self.store.append_message_for(
-            &store_scope(user),
-            session_id,
-            StoreNewMessage::new(role.as_str(), content).with_id(prefixed_id(MESSAGE_ID_PREFIX)),
-        ) {
+        self.try_append_agent_message_with_metadata(user, session_id, role, content, None)
+    }
+
+    fn try_append_agent_message_with_metadata(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        role: AgentMessageRole,
+        content: &str,
+        metadata: Option<&str>,
+    ) -> MessageOutcome<MessageRecord> {
+        let mut new_message =
+            StoreNewMessage::new(role.as_str(), content).with_id(prefixed_id(MESSAGE_ID_PREFIX));
+        if let Some(metadata) = metadata {
+            new_message = new_message.with_metadata(metadata);
+        }
+        match self
+            .store
+            .append_message_for(&store_scope(user), session_id, new_message)
+        {
             Ok(message) => MessageOutcome::Ok(message_record_from_store(message)),
             Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
                 MessageOutcome::NotFound
@@ -543,6 +585,17 @@ fn message_record_from_store(message: StoreMessage) -> MessageRecord {
         role: message.role,
         content: message.content,
         created_at: ms_to_rfc3339(message.created_at),
+    }
+}
+
+/// SQLite 内部消息记录 → Agent 历史回放视图（保留 `metadata`，不丢给对外响应）。
+fn agent_message_record_from_store(message: StoreMessage) -> AgentMessageRecord {
+    AgentMessageRecord {
+        id: message.id,
+        seq: message.seq,
+        role: message.role,
+        content: message.content,
+        metadata: message.metadata,
     }
 }
 

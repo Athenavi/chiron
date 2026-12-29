@@ -13,6 +13,8 @@
 //! - `POST /v1/sessions/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（请求体只接受
 //!   `{}`），需要 `chat:write`；成功返回 200 与回合结果（Provider 失败也是 200 + `failed`
 //!   回合），未注入 Agent/Provider 时 503，没有 `user` 消息 400，未知或他人会话 404；
+//!   同一 `(tenant, user, session)` 已有 active 回合时返回 409 `turn_conflict`（不创建回合、
+//!   不写消息/事件、不调用 Provider）；不同用户/租户/会话互不阻塞；
 //!   回合运行期间，运行事件逐条落库后立即以会话级作用域发布到事件总线（可经 SSE 实时
 //!   消费）；HTTP 回合响应仍是阻塞式，在回合结束后返回；
 //!   Agent 注入见 [`AppState::with_provider`] / [`AppState::with_agent`]（仅 SQLite 持久化
@@ -21,9 +23,9 @@
 //!   （`{"decision":"approve"|"reject"|"edit","arguments":...,"reason":...}`），需要
 //!   `chat:write`；只允许当前用户 + 租户 + 会话下仍 pending 的票据，成功 200
 //!   `{"accepted":true}`，其余（未知/已消费/属于他人）404，非法请求体 400；
-//! - `POST /v1/sessions/{id}/cancel`：取消当前用户 + 租户 + 会话下最新注册的 active 回合
-//!   （请求体只接受 `{}`），需要 `chat:write`；有活动回合 200 `{"cancelled":true}`，否则
-//!   404；被取消的回合由 `turns` 请求以 `cancelled` 收尾并落库；
+//! - `POST /v1/sessions/{id}/cancel`：取消当前用户 + 租户 + 会话下的 active 回合
+//!   （每会话最多一个；请求体只接受 `{}`），需要 `chat:write`；有活动回合 200
+//!   `{"cancelled":true}`，否则 404；被取消的回合由 `turns` 请求以 `cancelled` 收尾并落库；
 //!   会话与消息资源都需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，
 //!   并且只操作当前认证用户 `id` + `tenant_id` 范围内的记录；
 //! - 未匹配路由：JSON 404。
@@ -60,7 +62,8 @@ pub use events::{
 pub use router::router;
 pub use server::{init_tracing, serve};
 pub use session::{
-    InMemorySessionStore, MessageList, MessageOutcome, MessageRecord, SessionRecord, SessionStore,
+    AgentMessageRecord, InMemorySessionStore, MessageList, MessageOutcome, MessageRecord,
+    SessionRecord, SessionStore,
 };
 pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 
@@ -108,8 +111,26 @@ impl AppState {
     ///
     /// `store` 应已由调用方打开并完成迁移；本方法不另行打开数据库。状态及其路由释放后，
     /// 最后一个 `Arc<SqliteStore>` 释放即关闭数据库连接。
+    ///
+    /// 构造时调用 [`chiron_store::SqliteStore::recover_running_turns`]，把此前进程遗留的
+    /// `running` 回合标记为 `failed`（`error` 为 [`config::TURN_RECOVERY_REASON`]），并记录
+    /// 恢复数量；重复构造幂等，不会自动续跑旧回合。该维护调用只在网关构造入口执行，
+    /// `SqliteStore::open` 不会自动恢复；失败时只记录一条不含底层错误细节的日志。
+    ///
+    /// 同一数据库上只应在启动时构造一次：若本进程已有回合正在运行（`turns.status = running`），
+    /// 再次构造会把它们当作遗留回合标记为 `failed`；请勿在已有 active 回合时重建状态。
     pub fn with_sqlite_store(config: Config, store: Arc<chiron_store::SqliteStore>) -> Self {
         let events = EventBus::new(config::SSE_BROADCAST_CAPACITY);
+        match store.recover_running_turns(config::TURN_RECOVERY_REASON) {
+            Ok(0) => tracing::debug!("no interrupted running agent turns to recover"),
+            Ok(recovered) => {
+                tracing::warn!(
+                    recovered,
+                    "recovered interrupted running agent turns as failed"
+                );
+            }
+            Err(_) => tracing::error!("failed to recover interrupted running agent turns"),
+        }
         let auth: Arc<dyn AuthStore> = Arc::new(SqliteAuthStore::new(Arc::clone(&store)));
         let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
         let mut state = Self::with_services(config, events, auth, sessions);
