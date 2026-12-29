@@ -1,135 +1,158 @@
 //! 路由装配与各接口处理器。
 //!
+//! 路由表（路径可配置，默认值见 [`crate::config`]）：
+//! - `GET {health_path}`：健康检查；
+//! - `GET|POST|DELETE {auth_session_path}`：会话读取 / 签发 / 登出；
+//! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建；
+//! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除；
+//! - `GET {events_path}`：SSE 事件流。
+//!
 //! 安全相关中间件：
 //! - [`RequestBodyLimitLayer`]：限制流式请求体大小；
-//! - 中间件 [`enforce_content_length`]：在读体之前用 `Content-Length` 直接拒绝超大请求（413）；
-//! - [`TimeoutLayer`]：限制有限响应的处理时长（**不**套在 SSE 长连接上，否则会切断事件流）；
-//! - [`TraceLayer`]：只记录 method / path（不含头，因此不会打印 `Authorization`）与状态码、耗时；
+//! - 中间件 [`enforce_content_length`]：在读体之前按 `Content-Length` 直接拒绝超大请求（413）；
+//! - [`TimeoutLayer`]：限制有限响应的处理时长（**不**套在 SSE 长连接上，否则事件流会被切断）；
+//! - [`TraceLayer`]：只记录 method / path（不含请求头，因此不会打印 `Authorization`）与状态码、耗时；
 //! - CORS：仅当 `config.cors_origins` 非空时才安装。
+//!
+//! 所有错误响应都只含 `success` / `code` / `error` / `message`，文案全部来自 [`crate::config`]
+//! 的常量，不泄漏内部细节。
 
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::body::Body;
-use axum::extract::State;
-use axum::http::{HeaderValue, Method, Request, StatusCode, header};
+use axum::body::to_bytes;
+use axum::extract::connect_info::{ConnectInfo, MockConnectInfo};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::Response;
 use axum::response::sse::{Event, Sse};
-use axum::routing::{get, post};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use futures_util::Stream;
-use serde_json::json;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::warn;
 
+use crate::AppState;
+use crate::auth::AuthUser;
 use crate::config::{
-    Config, ERROR_CODE_BAD_REQUEST, ERROR_CODE_NOT_FOUND, ERROR_CODE_NOT_IMPLEMENTED,
-    ERROR_CODE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_NOT_FOUND,
-    ERROR_MESSAGE_NOT_IMPLEMENTED, ERROR_MESSAGE_PAYLOAD_TOO_LARGE, HEALTH_STATUS_OK,
-    SSE_BROADCAST_CAPACITY, normalize_path,
+    AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE, ERROR_CODE_BAD_REQUEST,
+    ERROR_CODE_FORBIDDEN, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
+    ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
+    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_PAGINATION,
+    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
+    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
+    ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
+    MAX_SESSION_LIST_LIMIT, normalize_path,
 };
 use crate::error::error_response;
-use crate::events::{EventBus, sse_stream};
+use crate::events::sse_stream;
+use crate::session::{NewSession, normalize_title};
 
-/// 路由共享状态：事件总线 + 心跳间隔。
-#[derive(Clone)]
-struct AppState {
-    bus: EventBus,
-    heartbeat: Duration,
-}
-
-/// 按配置装配网关路由。
+/// 用给定状态装配网关路由。
 ///
-/// 返回的 [`Router`] 已经是 `Router<()>`，可直接交给 `axum::serve` 或 `oneshot` 测试。
-#[allow(deprecated)]
-pub fn router(config: &Config) -> Router {
-    let max_body_bytes = config.max_body_bytes;
-    let state = AppState {
-        bus: EventBus::new(SSE_BROADCAST_CAPACITY),
-        heartbeat: config.effective_heartbeat_interval(),
-    };
+/// 状态里携带配置、事件总线与认证/会话存储；调用方可以在路由之外持有
+/// [`crate::EventBus`] 发布事件，或替换 [`crate::AuthStore`] / [`crate::SessionStore`]
+/// 的实现（例如换成 `chiron-store` 的 SQLite 版本）。
+pub fn router(state: AppState) -> Router {
+    let max_body_bytes = state.config().max_body_bytes;
+    let timeout = state.config().request_timeout;
+    let health_path = normalize_path(&state.config().health_path);
+    let auth_path = normalize_path(&state.config().auth_session_path);
+    let sessions_path = normalize_path(&state.config().sessions_path);
+    let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
+    let cors_origins = state.config().cors_origins.clone();
 
-    // 有限响应的接口：套超时与 Content-Length 预检。
+    // 有限响应的接口：套超时层与 Content-Length 预检。
     let api_router = Router::new()
-        .route(&normalize_path(&config.health_path), get(health))
+        .route(&health_path, get(health))
         .route(
-            &normalize_path(&config.auth_session_path),
-            post(auth_session),
+            &auth_path,
+            get(read_auth_session)
+                .post(create_auth_session)
+                .delete(delete_auth_session),
         )
-        .layer(TimeoutLayer::new(config.request_timeout))
+        .route(&sessions_path, get(list_sessions).post(create_session))
+        .route(&session_item_path, get(read_session).delete(delete_session))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            timeout,
+        ))
         .with_state(state.clone());
 
-    // SSE 长连接：不套 TimeoutLayer，否则事件流会被整体超时切断。
+    // SSE 长连接：不套 TimeoutLayer，否则瀑布式事件流会被整体超时切断。
     let sse_router = Router::new()
-        .route(&normalize_path(&config.events_path), get(events))
+        .route(&normalize_path(&state.config().events_path), get(events))
         .with_state(state);
 
-    // 跟踪层：span 只含 method 与 path，不记录任何请求头，因此不会打印 Authorization。
-    let trace = TraceLayer::new_for_http()
-        .make_span_with(|request: &Request<Body>| {
-            tracing::info_span!(
-                "http_request",
-                method = %request.method(),
-                path = %request.uri().path()
-            )
-        })
-        .on_response(
-            |response: &Response<Body>, latency: Duration, _span: &tracing::Span| {
-                tracing::info!(
-                    status = response.status().as_u16(),
-                    latency_ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
-                    "request completed"
-                );
-            },
-        );
-
-    let app = Router::new()
-        .merge(api_router)
+    let mut app = api_router
         .merge(sse_router)
         .fallback(not_found)
         .layer(RequestBodyLimitLayer::new(max_body_bytes))
-        .layer(middleware::from_fn(
-            move |request: Request<Body>, next: Next| {
-                enforce_content_length(max_body_bytes, request, next)
-            },
-        ))
-        .layer(trace);
+        .layer(middleware::from_fn_with_state(
+            max_body_bytes,
+            enforce_content_length,
+        ));
 
-    match cors_layer(&config.cors_origins) {
-        Some(cors) => app.layer(cors),
-        None => app,
+    // TraceLayer 只记录 method / path（不打印头，避免泄漏 Authorization）与状态码、耗时。
+    app = app.layer(
+        TraceLayer::new_for_http()
+            .make_span_with(|request: &Request| {
+                let method = request.method().clone();
+                let path = request.uri().path().to_owned();
+                tracing::info_span!("http_request", %method, %path)
+            })
+            .on_response(
+                |response: &Response, latency: Duration, _span: &tracing::Span| {
+                    tracing::info!(
+                        status = response.status().as_u16(),
+                        latency_ms = latency.as_millis(),
+                        "request completed"
+                    );
+                },
+            ),
+    );
+
+    if let Some(cors) = cors_layer(&cors_origins) {
+        app = app.layer(cors);
     }
+
+    app
 }
 
-/// 在读取请求体之前用 `Content-Length` 拦截超大请求。
-///
-/// [`RequestBodyLimitLayer`] 只在真正读体时才报错；本中间件让“超限”在进入处理器前
-/// 就返回 413，从而对不读体的占位接口同样生效。
+/// 在读取请求体之前按 `Content-Length` 直接拒绝超大请求，避免把整段 body 收下来。
 async fn enforce_content_length(
-    max_body_bytes: usize,
-    request: Request<Body>,
+    State(max_body_bytes): State<usize>,
+    request: Request,
     next: Next,
 ) -> Response {
     if let Some(value) = request.headers().get(header::CONTENT_LENGTH) {
-        let declared = value
-            .to_str()
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u64>().ok());
-        match declared {
-            Some(length) if length > max_body_bytes as u64 => {
+        let Ok(raw) = value.to_str() else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                ERROR_CODE_BAD_REQUEST,
+                ERROR_MESSAGE_BAD_CONTENT_LENGTH,
+            );
+        };
+        match raw.trim().parse::<usize>() {
+            Ok(length) if length > max_body_bytes => {
                 return error_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     ERROR_CODE_PAYLOAD_TOO_LARGE,
                     ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
                 );
             }
-            Some(_) => {}
-            None => {
+            Ok(_) => {}
+            Err(_) => {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     ERROR_CODE_BAD_REQUEST,
@@ -141,47 +164,387 @@ async fn enforce_content_length(
     next.run(request).await
 }
 
-/// CORS 层：只在配置了允许来源时才安装。
+/// 按配置装配 CORS 层；来源列表为空或全部非法时不安装 CORS。
 fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     if origins.is_empty() {
         return None;
     }
-
     let mut allowed = Vec::with_capacity(origins.len());
     for origin in origins {
         match HeaderValue::from_str(origin) {
             Ok(value) => allowed.push(value),
-            Err(_) => warn!(%origin, "ignoring invalid cors origin"),
+            Err(_) => warn!(origin = %origin, "ignoring invalid CORS origin"),
         }
     }
     if allowed.is_empty() {
-        warn!("no valid cors origin configured; cors stays disabled");
         return None;
     }
+    Some(CorsLayer::new().allow_origin(AllowOrigin::list(allowed)).allow_methods([
+        Method::GET,
+        Method::POST,
+        Method::DELETE,
+    ]))
+}
 
-    Some(
-        CorsLayer::new()
-            .allow_origin(AllowOrigin::list(allowed))
-            .allow_methods([Method::GET, Method::POST])
-            .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
+/// 成功响应信封，对齐旧 Go `APIResponse{success, data}`（前端读 `res.data.data`）。
+#[derive(Debug, Serialize)]
+struct SuccessEnvelope<T> {
+    success: bool,
+    data: T,
+}
+
+/// 构造成功 JSON 响应：`{"success":true,"data":...}`。
+fn success_json<T: Serialize>(status: StatusCode, data: T) -> Response {
+    (
+        status,
+        Json(SuccessEnvelope {
+            success: true,
+            data,
+        }),
+    )
+        .into_response()
+}
+
+/// `POST` / `GET /v1/auth/session` 的响应数据，对齐旧 Go `{"token","user"}`。
+#[derive(Debug, Serialize)]
+struct AuthSessionPayload {
+    token: String,
+    user: AuthUser,
+}
+
+/// `POST /v1/auth/session` 的请求体；三个标识字段任一即可（对齐旧 Go `loginIdentifier`）。
+#[derive(Debug, Default, serde::Deserialize)]
+struct AuthSessionRequest {
+    /// 登录标识（优先级最高）。
+    #[serde(default)]
+    identifier: Option<String>,
+    /// 邮箱。
+    #[serde(default)]
+    email: Option<String>,
+    /// 用户名。
+    #[serde(default)]
+    username: Option<String>,
+    /// 口令。
+    #[serde(default)]
+    password: Option<String>,
+}
+
+impl AuthSessionRequest {
+    /// 取第一个非空的登录标识（`identifier` → `email` → `username`）。
+    fn identifier(&self) -> Option<&str> {
+        [
+            self.identifier.as_deref(),
+            self.email.as_deref(),
+            self.username.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|candidate| !candidate.is_empty())
+    }
+}
+
+/// `POST /v1/sessions` 的请求体。
+#[derive(Debug, Default, serde::Deserialize)]
+struct CreateSessionRequest {
+    /// 会话标题；省略时使用 [`DEFAULT_SESSION_TITLE`]。
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// 读取并解析 JSON 请求体：空体视为 `null`，非法 JSON 返回 400，超限返回 413。
+async fn read_json_body(request: Request, max_body_bytes: usize) -> Result<Value, Response> {
+    let bytes = to_bytes(request.into_body(), max_body_bytes)
+        .await
+        .map_err(|_| {
+            error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ERROR_CODE_PAYLOAD_TOO_LARGE,
+                ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+            )
+        })?;
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| invalid_request_body())
+}
+
+/// 把 JSON 值转换成处理器用的结构；`null` 取默认值，结构不符返回 400。
+fn parse_body<T: DeserializeOwned + Default>(value: Value) -> Result<T, Response> {
+    if value.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(value).map_err(|_| invalid_request_body())
+}
+
+/// 400 `bad_request`：请求体不是合法 JSON 或结构与接口约定不符。
+fn invalid_request_body() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_REQUEST_BODY,
     )
 }
 
-/// `GET /healthz`：始终返回 `{"status":"ok"}`。
-async fn health() -> Json<serde_json::Value> {
+/// 404 `not_found`：会话不存在。
+fn session_not_found() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        ERROR_CODE_NOT_FOUND,
+        ERROR_MESSAGE_NOT_FOUND,
+    )
+}
+
+/// 取连接来源地址：优先 `ConnectInfo`（`serve` 安装），其次 axum 测试用的 `MockConnectInfo`。
+///
+/// **只看连接来源，不看任何转发头**：`X-Forwarded-For` 由客户端自填，采信它等于把闸门
+/// 交给请求方，与旧 Go `isLoopbackPeer(r.RemoteAddr)` 的取舍一致。
+fn peer_addr(request: &Request) -> Option<IpAddr> {
+    if let Some(info) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
+        return Some(info.0.ip());
+    }
+    request
+        .extensions()
+        .get::<MockConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip())
+}
+
+/// 判断来源是否本机；缺失来源一律按“非本机”处理（拒绝）。
+fn is_loopback_peer(peer: Option<IpAddr>) -> bool {
+    // `to_canonical` 把 `::ffff:127.0.0.1` 这类 IPv4-mapped 地址归一，与旧 Go 的 `To4()` 一致。
+    peer.map(|ip| ip.to_canonical().is_loopback())
+        .unwrap_or(false)
+}
+
+/// 从 `Authorization` 头取 Bearer 令牌；缺失、方案不符或为空都返回 `None`。
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = raw.split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case(AUTH_BEARER_SCHEME) {
+        return None;
+    }
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+/// 签发会话令牌，返回 `{"success":true,"data":{"token","user"}}`。
+fn issue_session(state: &AppState, user: AuthUser) -> Response {
+    let token = state.auth_store().issue_token(&user);
+    success_json(StatusCode::OK, AuthSessionPayload { token, user })
+}
+
+/// 本地 owner 免口令引导：开关关闭 401，来源不是本机 403。
+fn local_bootstrap_session(state: &AppState, peer: Option<IpAddr>) -> Response {
+    if !state.config().local_bootstrap {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            ERROR_CODE_UNAUTHORIZED,
+            ERROR_MESSAGE_CREDENTIALS_REQUIRED,
+        );
+    }
+    if !is_loopback_peer(peer) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            ERROR_CODE_FORBIDDEN,
+            ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
+        );
+    }
+    let user = state.auth_store().ensure_local_owner();
+    issue_session(state, user)
+}
+
+/// `POST /v1/auth/session`：签发会话令牌。
+///
+/// 请求体（可空）：
+/// - 空体 / `{}`：本地 owner 免口令引导，需要 `config.local_bootstrap` 为真且来源是本机；
+/// - `{"email":"...","password":"..."}`（或 `username` / `identifier`）：口令登录。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"token":"chiron_...","user":{...}}}`；
+/// - 400 `bad_request`：请求体不是合法 JSON、字段类型不符，或只给了标识与口令中的一半；
+/// - 401 `unauthorized`：标识或口令不对（`invalid email or password`），
+///   或本地引导已关闭却没提供凭据；
+/// - 403 `forbidden`：非本机来源请求本地免口令引导；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`。
+async fn create_auth_session(State(state): State<AppState>, request: Request) -> Response {
+    let peer = peer_addr(&request);
+    let max_body_bytes = state.config().max_body_bytes;
+    let body = match read_json_body(request, max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: AuthSessionRequest = match parse_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+
+    match (payload.identifier(), payload.password.as_deref()) {
+        // 口令登录：标识 + 口令必须同时给出。
+        (Some(identifier), Some(password)) => {
+            match state.auth_store().verify_password(identifier, password) {
+                Some(user) => issue_session(&state, user),
+                None => error_response(
+                    StatusCode::UNAUTHORIZED,
+                    ERROR_CODE_UNAUTHORIZED,
+                    ERROR_MESSAGE_INVALID_CREDENTIALS,
+                ),
+            }
+        }
+        // 只给了一半：明确按请求错误拒绝，不回退到免口令引导。
+        (Some(_), None) | (None, Some(_)) => error_response(
+            StatusCode::BAD_REQUEST,
+            ERROR_CODE_BAD_REQUEST,
+            ERROR_MESSAGE_CREDENTIALS_REQUIRED,
+        ),
+        // 无凭据：本地 owner 免口令引导，两道闸门（配置开关 + 来源是本机）。
+        (None, None) => local_bootstrap_session(&state, peer),
+    }
+}
+
+/// `GET /v1/auth/session`：按 `Authorization: Bearer <token>` 返回当前会话。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"token":"...","user":{...}}}`（原样回显令牌，对齐旧 Go）；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出。
+///
+/// 注意：本实现只认 Bearer 令牌。旧 Go 还会从 `HttpOnly` Cookie 读令牌（供 `EventSource`
+/// 使用），等 SSE 侧需要浏览器直连时再补，不在本次最小闭环内。
+async fn read_auth_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer_token(&headers) else {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            ERROR_CODE_UNAUTHORIZED,
+            ERROR_MESSAGE_UNAUTHORIZED,
+        );
+    };
+    match state.auth_store().resolve_token(&token) {
+        Some(user) => success_json(StatusCode::OK, AuthSessionPayload { token, user }),
+        None => error_response(
+            StatusCode::UNAUTHORIZED,
+            ERROR_CODE_UNAUTHORIZED,
+            ERROR_MESSAGE_UNAUTHORIZED,
+        ),
+    }
+}
+
+/// `DELETE /v1/auth/session`：登出。
+///
+/// 状态码：
+/// - 204：无论令牌是否存在都返回，幂等（无请求体）。
+///
+/// 同时吊销 Bearer 令牌，因此同一令牌无法再次用于 `GET /v1/auth/session`。
+async fn delete_auth_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = bearer_token(&headers) {
+        state.auth_store().revoke_token(&token);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// 解析分页参数（`limit` ∈ 1..=[`MAX_SESSION_LIST_LIMIT`]，`offset` ≥ 0）。
+fn parse_pagination(params: &HashMap<String, String>) -> Result<(usize, usize), Response> {
+    let limit = match params.get("limit") {
+        None => DEFAULT_SESSION_LIST_LIMIT,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(value) if (1..=MAX_SESSION_LIST_LIMIT).contains(&value) => value,
+            _ => return Err(bad_pagination()),
+        },
+    };
+    let offset = match params.get("offset") {
+        None => 0,
+        Some(raw) => raw.trim().parse::<usize>().map_err(|_| bad_pagination())?,
+    };
+    Ok((limit, offset))
+}
+
+/// 400 `bad_request`：分页参数越界或不是整数。
+fn bad_pagination() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_PAGINATION,
+    )
+}
+
+/// `GET /v1/sessions?limit=&offset=`：分页列出会话（按创建时间倒序）。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"items":[...],"total":N,"limit":L,"offset":O}}`；
+/// - 400 `bad_request`：`limit` 不在 1..=100 内、`offset` 不是非负整数。
+async fn list_sessions(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let (limit, offset) = match parse_pagination(&params) {
+        Ok(pagination) => pagination,
+        Err(response) => return response,
+    };
+    success_json(StatusCode::OK, state.session_store().list(limit, offset))
+}
+
+/// `POST /v1/sessions`：创建会话。
+///
+/// 请求体（可空）：`{"title":"..."}`；省略或空白时用 [`DEFAULT_SESSION_TITLE`]。
+///
+/// 状态码：
+/// - 201：`{"success":true,"data":{"id":"sess_...","title":"...","created_at":"...","updated_at":"..."}}`；
+/// - 400 `bad_request`：请求体不是合法 JSON、`title` 不是字符串或超过 200 字符；
+/// - 413 `payload_too_large`：请求体超限。
+async fn create_session(State(state): State<AppState>, request: Request) -> Response {
+    let max_body_bytes = state.config().max_body_bytes;
+    let body = match read_json_body(request, max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: CreateSessionRequest = match parse_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let title = match payload.title.as_deref().map(normalize_title) {
+        None => DEFAULT_SESSION_TITLE.to_owned(),
+        Some(Some(title)) => title,
+        Some(None) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                ERROR_CODE_BAD_REQUEST,
+                ERROR_MESSAGE_INVALID_TITLE,
+            );
+        }
+    };
+    let record = state.session_store().create(NewSession { title });
+    success_json(StatusCode::CREATED, record)
+}
+
+/// `GET /v1/sessions/{id}`：读取会话。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{...}}`；
+/// - 404 `not_found`：会话不存在。
+async fn read_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.session_store().get(&id) {
+        Some(record) => success_json(StatusCode::OK, record),
+        None => session_not_found(),
+    }
+}
+
+/// `DELETE /v1/sessions/{id}`：删除会话。
+///
+/// 状态码：
+/// - 204：删除成功（无请求体）；
+/// - 404 `not_found`：会话不存在。
+async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    if state.session_store().delete(&id) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        session_not_found()
+    }
+}
+
+/// `GET {health_path}`：健康检查。
+async fn health() -> Json<Value> {
     Json(json!({ "status": HEALTH_STATUS_OK }))
 }
 
-/// `POST /v1/auth/session`：占位接口，明确声明尚未实现，不伪造鉴权结果。
-async fn auth_session() -> Response {
-    error_response(
-        StatusCode::NOT_IMPLEMENTED,
-        ERROR_CODE_NOT_IMPLEMENTED,
-        ERROR_MESSAGE_NOT_IMPLEMENTED,
-    )
-}
-
-/// 未匹配路由：JSON 404。
+/// 未匹配路由：返回 JSON 404。
 async fn not_found() -> Response {
     error_response(
         StatusCode::NOT_FOUND,
@@ -190,10 +553,13 @@ async fn not_found() -> Response {
     )
 }
 
-/// `GET /v1/events`：SSE 事件流（ready + 周期心跳 + 广播转发）。
+/// `GET {events_path}`：SSE 事件流，先发 `ready`，随后按心跳间隔发存活帧并转发总线事件。
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let receiver = state.bus.subscribe();
-    Sse::new(sse_stream(receiver, state.heartbeat))
+    let receiver = state.event_bus().subscribe();
+    Sse::new(sse_stream(
+        receiver,
+        state.config().effective_heartbeat_interval(),
+    ))
 }

@@ -1,0 +1,711 @@
+//! `chiron-store` 集成测试：使用内存库验证仓储 API，另有一个文件库（WAL）持久化测试。
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use chiron_store::{
+    NewEvent, NewMessage, NewSession, NewTurn, SCHEMA_VERSION, SqliteStore, StoreError, TurnOutcome,
+    TurnStatus, new_id,
+};
+use serde_json::json;
+
+/// 时间戳步进：大于 Windows 上 `SystemTime` 的最粗粒度（约 15.6ms），保证相邻记录时间戳不同。
+const TICK: Duration = Duration::from_millis(20);
+
+/// 建一个已完成迁移的内存库。
+fn new_store() -> SqliteStore {
+    let store = SqliteStore::open_in_memory().expect("open in-memory store");
+    assert_eq!(
+        store.schema_version().expect("schema version"),
+        SCHEMA_VERSION
+    );
+    store
+}
+
+/// 在系统临时目录下建一个唯一目录，测试结束时删除。
+fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("chiron-store-{label}-{}", new_id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn migrate_is_idempotent() {
+    let store = new_store();
+    for _ in 0..3 {
+        assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);
+    }
+    assert_eq!(
+        store.schema_version().expect("schema version"),
+        SCHEMA_VERSION
+    );
+    // 迁移完成后即可写入
+    store
+        .create_session(NewSession::new("after-migrate"))
+        .expect("create session");
+}
+
+#[test]
+fn session_crud_ordering_and_archiving() {
+    let store = new_store();
+
+    let alpha = store
+        .create_session(NewSession::new("alpha").with_model("m-1"))
+        .expect("create alpha");
+    thread::sleep(TICK);
+    let beta = store
+        .create_session(NewSession::new("beta"))
+        .expect("create beta");
+    thread::sleep(TICK);
+    let gamma = store
+        .create_session(NewSession::new("gamma"))
+        .expect("create gamma");
+
+    assert_eq!(alpha.title, "alpha");
+    assert_eq!(alpha.model.as_deref(), Some("m-1"));
+    assert!(!alpha.archived);
+    assert_eq!(alpha.created_at, alpha.updated_at);
+    assert!(alpha.created_at < beta.created_at && beta.created_at < gamma.created_at);
+
+    // 回读一致；缺失 id 返回 None
+    assert_eq!(
+        store.get_session(&alpha.id).expect("get alpha"),
+        Some(alpha.clone())
+    );
+    assert_eq!(store.get_session("missing").expect("get missing"), None);
+
+    // list_sessions 按 updated_at 降序
+    let listed = store.list_sessions(false, -1, 0).expect("list sessions");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![gamma.id.as_str(), beta.id.as_str(), alpha.id.as_str()]
+    );
+
+    // rename 刷新 updated_at，并把会话顶到列表最前
+    thread::sleep(TICK);
+    let renamed = store.rename_session(&alpha.id, "alpha-2").expect("rename");
+    assert_eq!(renamed.title, "alpha-2");
+    assert!(renamed.updated_at > gamma.updated_at);
+    let listed = store
+        .list_sessions(false, -1, 0)
+        .expect("list sessions after rename");
+    assert_eq!(listed[0].id, alpha.id);
+
+    // touch 只刷新 updated_at
+    thread::sleep(TICK);
+    let touched_at = store.touch_session(&beta.id).expect("touch beta");
+    let beta_after = store
+        .get_session(&beta.id)
+        .expect("get beta")
+        .expect("beta exists");
+    assert_eq!(beta_after.updated_at, touched_at);
+    assert!(touched_at > beta.updated_at);
+    assert_eq!(beta_after.title, "beta");
+
+    // 归档后默认列表不再包含，include_archived 时仍可见
+    let archived = store.archive_session(&beta.id, true).expect("archive beta");
+    assert!(archived.archived);
+    let visible = store.list_sessions(false, -1, 0).expect("list visible");
+    assert!(visible.iter().all(|session| session.id != beta.id));
+    let all = store.list_sessions(true, -1, 0).expect("list all");
+    assert_eq!(all.len(), 3);
+    assert!(
+        all.iter()
+            .any(|session| session.id == beta.id && session.archived)
+    );
+
+    // 取消归档
+    let restored = store
+        .archive_session(&beta.id, false)
+        .expect("unarchive beta");
+    assert!(!restored.archived);
+    assert_eq!(
+        store
+            .list_sessions(false, -1, 0)
+            .expect("list visible again")
+            .len(),
+        3
+    );
+
+    // 不存在的会话一律 NotFound
+    assert!(matches!(
+        store.rename_session("missing", "x"),
+        Err(StoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        store.touch_session("missing"),
+        Err(StoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        store.archive_session("missing", true),
+        Err(StoreError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn session_pagination_is_stable() {
+    let store = new_store();
+    for index in 0..5 {
+        thread::sleep(TICK);
+        store
+            .create_session(NewSession::new(format!("s-{index}")))
+            .expect("create session");
+    }
+
+    let first = store.list_sessions(false, 2, 0).expect("page 1");
+    let second = store.list_sessions(false, 2, 2).expect("page 2");
+    let third = store.list_sessions(false, 2, 4).expect("page 3");
+
+    assert_eq!(first.len(), 2);
+    assert_eq!(second.len(), 2);
+    assert_eq!(third.len(), 1);
+    assert_eq!(first[0].title, "s-4");
+    assert_eq!(first[1].title, "s-3");
+    assert_eq!(second[0].title, "s-2");
+    assert_eq!(second[1].title, "s-1");
+    assert_eq!(third[0].title, "s-0");
+
+    // limit = -1 表示不限
+    assert_eq!(store.list_sessions(false, -1, 0).expect("no limit").len(), 5);
+    // offset 超过总数得到空页
+    assert!(store.list_sessions(false, 2, 10).expect("past end").is_empty());
+
+    // 非法分页参数被拒绝
+    assert!(matches!(
+        store.list_sessions(false, -2, 0),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.list_sessions(false, 10, -1),
+        Err(StoreError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn append_message_assigns_incrementing_seq_and_touches_session() {
+    let store = new_store();
+    let session = store
+        .create_session(NewSession::new("chat"))
+        .expect("create session");
+    thread::sleep(TICK);
+
+    let first = store
+        .append_message(&session.id, NewMessage::new("user", "hello"))
+        .expect("msg 1");
+    let second = store
+        .append_message(&session.id, NewMessage::new("assistant", "hi"))
+        .expect("msg 2");
+    let third = store
+        .append_message(
+            &session.id,
+            NewMessage::new("user", "bye").with_metadata("{\"k\":1}"),
+        )
+        .expect("msg 3");
+
+    assert_eq!((first.seq, second.seq, third.seq), (1, 2, 3));
+    assert_eq!(first.session_id, session.id);
+    assert_eq!(first.role, "user");
+    assert_eq!(first.content, "hello");
+    assert!(first.metadata.is_none());
+    assert_eq!(third.metadata.as_deref(), Some("{\"k\":1}"));
+    assert!(first.id != second.id && second.id != third.id);
+
+    // list_messages 按 seq 升序
+    let messages = store.list_messages(&session.id).expect("list messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages.iter().map(|message| message.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(messages[1].content, "hi");
+
+    // 追加消息刷新 session.updated_at，且与最后一条消息的 created_at 一致
+    let reloaded = store
+        .get_session(&session.id)
+        .expect("get session")
+        .expect("session exists");
+    assert!(reloaded.updated_at > session.updated_at);
+    assert_eq!(reloaded.updated_at, third.created_at);
+
+    // 追加到不存在的会话失败，且不留下孤儿消息
+    let missing = store.append_message("missing", NewMessage::new("user", "x"));
+    assert!(matches!(missing, Err(StoreError::NotFound { .. })));
+    assert!(
+        store
+            .list_messages("missing")
+            .expect("list orphan messages")
+            .is_empty()
+    );
+
+    // delete_messages 只删消息，保留会话
+    let deleted = store.delete_messages(&session.id).expect("delete messages");
+    assert_eq!(deleted, 3);
+    assert!(
+        store
+            .list_messages(&session.id)
+            .expect("list after delete")
+            .is_empty()
+    );
+    assert!(
+        store
+            .get_session(&session.id)
+            .expect("session kept")
+            .is_some()
+    );
+}
+
+#[test]
+fn delete_session_cascades_to_children() {
+    let store = new_store();
+    let doomed = store
+        .create_session(NewSession::new("doomed"))
+        .expect("create doomed session");
+    let kept = store
+        .create_session(NewSession::new("kept"))
+        .expect("create kept session");
+
+    let turn = store
+        .create_turn(&doomed.id, NewTurn::new().with_model("m"))
+        .expect("create turn");
+    store
+        .append_message(&doomed.id, NewMessage::new("user", "hello"))
+        .expect("append message");
+    store
+        .append_event(
+            NewEvent::new(doomed.id.clone(), "run_event", json!({"n": 1}))
+                .with_turn_id(turn.id.clone()),
+        )
+        .expect("append event");
+    store
+        .append_message(&kept.id, NewMessage::new("user", "keep me"))
+        .expect("append kept message");
+
+    assert!(store.delete_session(&doomed.id).expect("delete session"));
+    // 第二次删除返回 false，不报错
+    assert!(!store.delete_session(&doomed.id).expect("delete again"));
+
+    assert!(
+        store
+            .get_session(&doomed.id)
+            .expect("get deleted session")
+            .is_none()
+    );
+    assert!(
+        store
+            .list_messages(&doomed.id)
+            .expect("messages after cascade")
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_turns(&doomed.id)
+            .expect("turns after cascade")
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_events_after(&doomed.id, 0, -1)
+            .expect("events after cascade")
+            .is_empty()
+    );
+    assert!(store.get_turn(&turn.id).expect("turn after cascade").is_none());
+
+    // 其它会话不受影响
+    assert_eq!(
+        store
+            .list_messages(&kept.id)
+            .expect("kept messages")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn events_after_uses_cursor_pagination() {
+    let store = new_store();
+    let session = store
+        .create_session(NewSession::new("events"))
+        .expect("create session");
+    let other = store
+        .create_session(NewSession::new("other"))
+        .expect("create other session");
+    let turn = store
+        .create_turn(&session.id, NewTurn::new())
+        .expect("create turn");
+
+    for index in 0..5 {
+        store
+            .append_event(
+                NewEvent::new(session.id.clone(), "run_event", json!({"index": index}))
+                    .with_turn_id(turn.id.clone()),
+            )
+            .expect("append event");
+    }
+    store
+        .append_event(NewEvent::new(other.id.clone(), "run_event", json!({"index": 99})))
+        .expect("append other event");
+
+    let all = store
+        .list_events_after(&session.id, 0, -1)
+        .expect("list all events");
+    assert_eq!(all.len(), 5);
+    assert!(all.windows(2).all(|pair| pair[0].id < pair[1].id));
+    assert_eq!(all[0].kind, "run_event");
+    assert_eq!(all[0].payload, "{\"index\":0}");
+    assert_eq!(all[0].turn_id.as_deref(), Some(turn.id.as_str()));
+    assert_eq!(all[4].payload, "{\"index\":4}");
+
+    // 以 id 为游标分页遍历，结果与一次性读取一致
+    let mut cursor = 0_i64;
+    let mut seen = Vec::new();
+    loop {
+        let page = store
+            .list_events_after(&session.id, cursor, 2)
+            .expect("events page");
+        if page.is_empty() {
+            break;
+        }
+        assert!(page.len() <= 2);
+        for event in page {
+            assert!(event.id > cursor);
+            assert_eq!(event.session_id, session.id);
+            cursor = event.id;
+            seen.push(event.id);
+        }
+    }
+    assert_eq!(seen, all.iter().map(|event| event.id).collect::<Vec<_>>());
+
+    // 越过最后一页得到空结果
+    assert!(
+        store
+            .list_events_after(&session.id, cursor, 2)
+            .expect("past end")
+            .is_empty()
+    );
+
+    // 事件按会话隔离
+    assert_eq!(
+        store
+            .list_events_after(&other.id, 0, -1)
+            .expect("other events")
+            .len(),
+        1
+    );
+
+    // 非法 limit
+    assert!(matches!(
+        store.list_events_after(&session.id, 0, -2),
+        Err(StoreError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn turn_lifecycle_states_and_listing() {
+    let store = new_store();
+    let session = store
+        .create_session(NewSession::new("turns"))
+        .expect("create session");
+
+    let running = store
+        .create_turn(&session.id, NewTurn::new().with_model("m-1"))
+        .expect("create turn");
+    assert_eq!(running.status, TurnStatus::Running);
+    assert!(running.finished_at.is_none());
+    assert!(running.error.is_none());
+    assert!(running.input_tokens.is_none());
+    assert!(running.output_tokens.is_none());
+    assert_eq!(running.model.as_deref(), Some("m-1"));
+    assert_eq!(
+        store.get_turn(&running.id).expect("get running turn"),
+        Some(running.clone())
+    );
+
+    // running 不是终态，不能用来结束回合
+    let not_terminal = TurnOutcome {
+        status: TurnStatus::Running,
+        error: None,
+        input_tokens: None,
+        output_tokens: None,
+    };
+    assert!(matches!(
+        store.finish_turn(&running.id, not_terminal),
+        Err(StoreError::InvalidInput(_))
+    ));
+
+    let finished = store
+        .finish_turn(&running.id, TurnOutcome::completed().with_tokens(120, 34))
+        .expect("finish completed turn");
+    assert_eq!(finished.status, TurnStatus::Completed);
+    assert_eq!(finished.input_tokens, Some(120));
+    assert_eq!(finished.output_tokens, Some(34));
+    assert!(finished.finished_at.is_some());
+    assert!(finished.error.is_none());
+    assert_eq!(
+        store.get_turn(&running.id).expect("get finished turn"),
+        Some(finished.clone())
+    );
+
+    thread::sleep(TICK);
+    let failed_turn = store
+        .create_turn(&session.id, NewTurn::new())
+        .expect("create failed turn");
+    let failed = store
+        .finish_turn(&failed_turn.id, TurnOutcome::failed("provider timeout"))
+        .expect("finish failed turn");
+    assert_eq!(failed.status, TurnStatus::Failed);
+    assert_eq!(failed.error.as_deref(), Some("provider timeout"));
+
+    thread::sleep(TICK);
+    let cancelled_turn = store
+        .create_turn(&session.id, NewTurn::new())
+        .expect("create cancelled turn");
+    let cancelled = store
+        .finish_turn(&cancelled_turn.id, TurnOutcome::cancelled())
+        .expect("finish cancelled turn");
+    assert_eq!(cancelled.status, TurnStatus::Cancelled);
+
+    // list_turns 按开始时间升序
+    let turns = store.list_turns(&session.id).expect("list turns");
+    assert_eq!(
+        turns
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            running.id.as_str(),
+            failed_turn.id.as_str(),
+            cancelled_turn.id.as_str()
+        ]
+    );
+
+    // 未知回合 / 未知会话
+    assert!(matches!(
+        store.finish_turn("missing", TurnOutcome::completed()),
+        Err(StoreError::NotFound { .. })
+    ));
+    assert!(store.get_turn("missing").expect("get missing turn").is_none());
+    assert!(matches!(
+        store.create_turn("missing", NewTurn::new()),
+        Err(StoreError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn rejects_blank_inputs_and_duplicate_ids() {
+    let store = new_store();
+
+    assert!(matches!(
+        store.create_session(NewSession::new("blank id").with_id(" ")),
+        Err(StoreError::InvalidInput(_))
+    ));
+
+    let session = store
+        .create_session(NewSession::new("dup"))
+        .expect("create session");
+    // 主键冲突由 SQLite 约束拒绝
+    assert!(matches!(
+        store.create_session(NewSession::new("dup").with_id(session.id.clone())),
+        Err(StoreError::Sqlite(_))
+    ));
+    assert!(matches!(
+        store.append_message(&session.id, NewMessage::new("", "x")),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.append_event(NewEvent::new(session.id.clone(), " ", json!({}))),
+        Err(StoreError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn serde_serializes_camel_case() {
+    let store = new_store();
+    let session = store
+        .create_session(NewSession::new("serde").with_model("gpt-test"))
+        .expect("create session");
+    let message = store
+        .append_message(
+            &session.id,
+            NewMessage::new("user", "hi").with_metadata("{\"a\":1}"),
+        )
+        .expect("append message");
+    let turn = store
+        .create_turn(&session.id, NewTurn::new().with_model("gpt-test"))
+        .expect("create turn");
+    let turn = store
+        .finish_turn(&turn.id, TurnOutcome::completed().with_tokens(10, 20))
+        .expect("finish turn");
+    let event = store
+        .append_event(
+            NewEvent::new(session.id.clone(), "run_event", json!({"ok": true}))
+                .with_turn_id(turn.id.clone()),
+        )
+        .expect("append event");
+
+    let session_json = serde_json::to_value(&session).expect("session json");
+    assert_eq!(session_json["id"], json!(session.id));
+    assert_eq!(session_json["createdAt"], json!(session.created_at));
+    assert_eq!(session_json["updatedAt"], json!(session.updated_at));
+    assert_eq!(session_json["archived"], json!(false));
+    assert!(session_json.get("created_at").is_none());
+    assert!(session_json.get("updated_at").is_none());
+
+    let message_json = serde_json::to_value(&message).expect("message json");
+    assert_eq!(message_json["sessionId"], json!(session.id));
+    assert_eq!(message_json["seq"], json!(1));
+    assert_eq!(message_json["metadata"], json!("{\"a\":1}"));
+    assert!(message_json.get("session_id").is_none());
+
+    let turn_json = serde_json::to_value(&turn).expect("turn json");
+    assert_eq!(turn_json["status"], json!("completed"));
+    assert_eq!(turn_json["startedAt"], json!(turn.started_at));
+    assert_eq!(turn_json["finishedAt"], json!(turn.finished_at));
+    assert_eq!(turn_json["inputTokens"], json!(10));
+    assert_eq!(turn_json["outputTokens"], json!(20));
+    assert!(turn_json.get("input_tokens").is_none());
+
+    let event_json = serde_json::to_value(&event).expect("event json");
+    assert_eq!(event_json["sessionId"], json!(session.id));
+    assert_eq!(event_json["turnId"], json!(turn.id));
+    assert_eq!(event_json["kind"], json!("run_event"));
+    assert_eq!(event_json["createdAt"], json!(event.created_at));
+    assert!(event_json.get("turn_id").is_none());
+
+    // 反序列化同样接受 camelCase
+    let round_trip: chiron_store::Session =
+        serde_json::from_value(session_json).expect("session round trip");
+    assert_eq!(round_trip, session);
+}
+
+#[test]
+fn file_backed_store_persists_across_reopen() {
+    let dir = temp_dir("reopen");
+    let path = dir.join("chiron.db");
+
+    {
+        let store = SqliteStore::open(&path).expect("open file store");
+        let session = store
+            .create_session(NewSession::new("persisted"))
+            .expect("create session");
+        store
+            .append_message(&session.id, NewMessage::new("user", "hi"))
+            .expect("append message");
+        store
+            .append_event(NewEvent::new(session.id.clone(), "run_event", json!({"ok": true})))
+            .expect("append event");
+        let turn = store
+            .create_turn(&session.id, NewTurn::new())
+            .expect("create turn");
+        store
+            .finish_turn(&turn.id, TurnOutcome::completed())
+            .expect("finish turn");
+    }
+
+    let reopened = SqliteStore::open(&path).expect("reopen file store");
+    assert_eq!(reopened.migrate().expect("migrate"), SCHEMA_VERSION);
+
+    let sessions = reopened.list_sessions(true, -1, 0).expect("list sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].title, "persisted");
+    assert_eq!(
+        reopened
+            .list_messages(&sessions[0].id)
+            .expect("list messages")
+            .len(),
+        1
+    );
+    assert_eq!(
+        reopened
+            .list_events_after(&sessions[0].id, 0, -1)
+            .expect("list events")
+            .len(),
+        1
+    );
+    assert_eq!(
+        reopened
+            .list_turns(&sessions[0].id)
+            .expect("list turns")
+            .len(),
+        1
+    );
+
+    // 重开后外键级联仍然生效（PRAGMA foreign_keys 是连接级设置）
+    assert!(reopened.delete_session(&sessions[0].id).expect("delete"));
+    assert!(
+        reopened
+            .list_messages(&sessions[0].id)
+            .expect("messages after cascade")
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .list_turns(&sessions[0].id)
+            .expect("turns after cascade")
+            .is_empty()
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_is_shareable_across_threads() {
+    let dir = temp_dir("threads");
+    let path = dir.join("chiron.db");
+    let store = Arc::new(SqliteStore::open(&path).expect("open file store"));
+    let session = store
+        .create_session(NewSession::new("threaded"))
+        .expect("create session");
+
+    let mut handles = Vec::new();
+    for worker in 0..4 {
+        let store = Arc::clone(&store);
+        let session_id = session.id.clone();
+        handles.push(thread::spawn(move || {
+            for index in 0..5 {
+                store
+                    .append_message(
+                        &session_id,
+                        NewMessage::new("user", format!("w{worker}-{index}")),
+                    )
+                    .expect("append message from worker");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker thread joined");
+    }
+
+    // 并发追加后 seq 连续且不重复
+    let messages = store.list_messages(&session.id).expect("list messages");
+    assert_eq!(messages.len(), 20);
+    assert_eq!(
+        messages.iter().map(|message| message.seq).collect::<Vec<_>>(),
+        (1..=20).collect::<Vec<i64>>()
+    );
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_id_is_unique_and_time_prefixed() {
+    let ids: Vec<String> = (0..200).map(|_| new_id()).collect();
+    let unique: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    assert_eq!(unique.len(), ids.len());
+    assert!(ids.iter().all(|id| id.len() >= 16));
+    // 时间前缀单调不减（同毫秒内按序号递增）
+    assert!(ids.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
+fn schema_version_is_one() {
+    // 迁移脚本与 PRAGMA 字面量须与常量保持一致
+    assert_eq!(SCHEMA_VERSION, 1);
+}

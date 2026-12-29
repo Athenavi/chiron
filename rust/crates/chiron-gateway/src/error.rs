@@ -48,16 +48,30 @@ pub enum GatewayError {
 }
 
 /// 对外错误响应体：只含错误码与便于阅读的文案。
+///
+/// 字段对齐旧 Go `APIResponse` 的失败形状（`success` / `error` / `code`），
+/// 同时保留 Rust 侧既有的 `message`，让两类调用方都能读到可读文案。
 #[derive(Debug, Serialize)]
 struct ErrorBody<'a> {
+    success: bool,
     code: &'a str,
+    error: &'a str,
     message: &'a str,
 }
 
-/// 构造统一的 JSON 错误响应。
+/// 构造统一的 JSON 错误响应：`{"success":false,"code":...,"error":...,"message":...}`。
 ///
 /// `code` 与 `message` 必须来自 [`crate::config`] 中集中定义的常量，
 /// 以保证错误响应不泄露内部细节。
 pub fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
-    (status, Json(ErrorBody { code, message })).into_response()
+    (
+        status,
+        Json(ErrorBody {
+            success: false,
+            code,
+            error: message,
+            message,
+        }),
+    )
+        .into_response()
 }

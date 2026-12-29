@@ -1,7 +1,13 @@
 //! 服务启动：绑定 TCP、交给 `axum::serve`，并支持 Ctrl-C 优雅关闭。
+//!
+//! 必须用 `into_make_service_with_connect_info::<SocketAddr>()` 发布服务：
+//! 本地免口令引导需要 `ConnectInfo<SocketAddr>` 才能拿到“来源是否本机”。
+
+use std::net::SocketAddr;
 
 use tracing::{info, warn};
 
+use crate::AppState;
 use crate::config::Config;
 use crate::error::GatewayError;
 use crate::router::router;
@@ -16,7 +22,7 @@ pub fn init_tracing() {
 /// 启动网关：绑定 `config.bind_addr`，直到收到 Ctrl-C 后优雅关闭。
 pub async fn serve(config: Config) -> Result<(), GatewayError> {
     let addr = config.bind_addr;
-    let app = router(&config);
+    let app = router(AppState::from_config(&config));
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -24,10 +30,13 @@ pub async fn serve(config: Config) -> Result<(), GatewayError> {
 
     info!(%addr, "chiron-gateway listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|source| GatewayError::Serve { source })?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(|source| GatewayError::Serve { source })?;
 
     info!("chiron-gateway stopped");
     Ok(())

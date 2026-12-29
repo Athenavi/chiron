@@ -1,20 +1,115 @@
-//! chiron-gateway：chiron 的 axum 0.8 最小网关骨架。
+//! chiron-gateway：chiron 的 axum 0.8 网关。
 //!
-//! 提供的能力：
-//! - `GET /healthz`：健康检查，返回 `{"status":"ok"}`（路径可配置）；
+//! 提供的能力（路径均可通过 [`config`] 配置）：
+//! - `GET /healthz`：健康检查，返回 `{"status":"ok"}`；
 //! - `GET /v1/events`：SSE 事件流，先发 `ready`，随后按配置间隔发心跳，并转发 broadcast 总线事件；
-//! - `POST /v1/auth/session`：占位接口，固定返回 501 与 `not_implemented`，不伪造鉴权；
+//! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（内存实现，见 [`auth`]）；
+//! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（内存实现，见 [`session`]）；
 //! - 未匹配路由：JSON 404。
 //!
 //! 所有魔法值（地址、限额、超时、心跳、路径、文案）集中在 [`config`] 模块。
+//!
+//! 状态注入：路由由 [`AppState`] 驱动，调用方可以在路由之外持有 [`events::EventBus`]
+//! 发布事件，或替换 [`auth::AuthStore`] / [`session::SessionStore`] 的实现
+//! （例如换成 `chiron-store` 的 SQLite 版本）。
 
+pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod id;
 pub mod router;
 pub mod server;
+pub mod session;
 
-pub use config::Config;
-pub use error::{ConfigError, GatewayError};
+use std::sync::Arc;
+
+pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
+pub use config::{Config, ConfigError};
+pub use error::GatewayError;
+pub use events::EventBus;
 pub use router::router;
 pub use server::{init_tracing, serve};
+pub use session::{InMemorySessionStore, SessionRecord, SessionStore};
+
+/// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储。
+///
+/// `Clone` 很廉价：[`EventBus`] 按值克隆但共享同一个 broadcast 通道，两个存储用 [`Arc`]
+/// 共享，因此调用方可以在路由之外持有总线发布事件，或注入自定义存储实现。
+#[derive(Clone)]
+pub struct AppState {
+    config: Config,
+    events: EventBus,
+    auth: Arc<dyn AuthStore>,
+    sessions: Arc<dyn SessionStore>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new(Config::default())
+    }
+}
+
+impl AppState {
+    /// 用配置构造默认状态：新建事件总线 + 内存认证与会话存储。
+    pub fn new(config: Config) -> Self {
+        Self {
+            events: EventBus::new(config::SSE_BROADCAST_CAPACITY),
+            config,
+            auth: Arc::new(InMemoryAuthStore::new()),
+            sessions: Arc::new(InMemorySessionStore::new()),
+        }
+    }
+
+    /// 借用配置构造默认状态，便于沿用 `&Config` 形态的调用点。
+    pub fn from_config(config: &Config) -> Self {
+        Self::new(config.clone())
+    }
+
+    /// 用注入的总线与存储构造状态（测试或替换持久化实现时使用）。
+    pub fn with_services(
+        config: Config,
+        events: EventBus,
+        auth: Arc<dyn AuthStore>,
+        sessions: Arc<dyn SessionStore>,
+    ) -> Self {
+        Self {
+            config,
+            events,
+            auth,
+            sessions,
+        }
+    }
+
+    /// 替换认证存储，返回新的状态（配置、总线与另一份存储保持不变）。
+    pub fn with_auth_store(mut self, auth: Arc<dyn AuthStore>) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// 替换会话存储，返回新的状态。
+    pub fn with_session_store(mut self, sessions: Arc<dyn SessionStore>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    /// 事件总线：在路由之外发布的事件会推给所有 SSE 订阅者。
+    pub fn event_bus(&self) -> &EventBus {
+        &self.events
+    }
+
+    /// 运行时配置。
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// 认证存储。
+    pub fn auth_store(&self) -> &Arc<dyn AuthStore> {
+        &self.auth
+    }
+
+    /// 会话存储。
+    pub fn session_store(&self) -> &Arc<dyn SessionStore> {
+        &self.sessions
+    }
+}

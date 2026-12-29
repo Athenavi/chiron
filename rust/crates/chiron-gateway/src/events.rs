@@ -143,6 +143,45 @@ mod tests {
         assert_eq!(b.recv().await.expect("b"), "tick");
     }
 
+    #[test]
+    fn clones_share_one_bus() {
+        // 路由状态按值克隆总线，因此克隆体之间必须共享同一通道：
+        // 在路由外持有的克隆发布事件，路由内的订阅者（以及反之）都能收到。
+        let bus = EventBus::new(SSE_BROADCAST_CAPACITY);
+        let external = bus.clone();
+
+        let mut subscriber = external.subscribe();
+        assert_eq!(bus.subscriber_count(), 1);
+        assert_eq!(bus.publish("from-the-original"), 1);
+        assert_eq!(subscriber.try_recv().expect("subscriber"), "from-the-original");
+
+        let mut second = bus.subscribe();
+        assert_eq!(external.publish("from-the-clone"), 2);
+        assert_eq!(second.try_recv().expect("second"), "from-the-clone");
+    }
+
+    #[tokio::test]
+    async fn stream_emits_ready_then_relays_published_events() {
+        use futures_util::StreamExt;
+
+        let bus = EventBus::new(SSE_BROADCAST_CAPACITY);
+        let receiver = bus.subscribe();
+        let mut stream = Box::pin(sse_stream(receiver, DEFAULT_SSE_HEARTBEAT_INTERVAL));
+
+        let ready = stream.next().await.expect("ready frame").expect("infallible");
+        assert_eq!(ready.event(), Some(SSE_READY_EVENT));
+        assert_eq!(ready.data(), Some(SSE_READY_DATA));
+
+        bus.publish("turn-completed");
+        let message = stream
+            .next()
+            .await
+            .expect("message frame")
+            .expect("infallible");
+        assert_eq!(message.event(), Some(SSE_MESSAGE_EVENT));
+        assert_eq!(message.data(), Some("turn-completed"));
+    }
+
     #[tokio::test]
     async fn stream_ends_when_bus_is_dropped() {
         use futures_util::StreamExt;

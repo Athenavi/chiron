@@ -1,0 +1,578 @@
+//! 三语核心文案表（`zh-CN` / `en-US` / `ar`）与 RTL 标志。
+//!
+//! PRD §7.8 要求保留 `zh-CN`、`en-US`、`ar` 三语言，`ar` 启用 RTL 全局布局；
+//! 旧前端的 `check-i18n-*` 守卫改写为本模块的单元测试：
+//!
+//! - 每个 [`Msg`] 在三种语言中都有非空译文（缺 key 守卫）；
+//! - 表内 key 不重复、不遗漏；
+//! - 缺 key 时回退英文 [`Lang::EnUs`]；英文也没有时回退 key 本身（永不返回空串）；
+//! - [`Lang::is_rtl`] 仅 `ar` 为真（RTL 布局守卫）。
+//!
+//! 文案为精炼的原创短句，不复制旧 locale 文件内容；后续可由构建期资源生成替换。
+
+use serde::{Deserialize, Serialize};
+
+/// 应用界面语言。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Lang {
+    /// 简体中文（`zh-CN`）。
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    /// 英文（`en-US`）。
+    #[serde(rename = "en-US")]
+    EnUs,
+    /// 阿拉伯语（`ar`，RTL）。
+    #[serde(rename = "ar")]
+    Ar,
+}
+
+impl Lang {
+    /// 全部支持的语言（顺序即设置页展示顺序）。
+    pub const ALL: &'static [Lang] = &[Self::ZhCn, Self::EnUs, Self::Ar];
+
+    /// 回退语言（文案缺失时）。
+    pub const FALLBACK: Lang = Self::EnUs;
+
+    /// 默认语言（首次运行/未检测到系统语言时）。
+    pub const DEFAULT: Lang = Self::EnUs;
+
+    /// BCP-47 语言标签。
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::EnUs => "en-US",
+            Self::Ar => "ar",
+        }
+    }
+
+    /// 语言自称（设置页展示用，不随当前语言变化）。
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::ZhCn => "简体中文",
+            Self::EnUs => "English",
+            Self::Ar => "العربية",
+        }
+    }
+
+    /// 是否为从右到左（RTL）语言。
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::Ar)
+    }
+
+    /// 按语言标签解析（大小写不敏感，`zh-CN` / `zh_Hans` / `zh` 均归为简体中文）。
+    ///
+    /// 无法识别时返回 `None`，由调用方回退到 [`Lang::DEFAULT`]。
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        let normalized = tag.trim().to_ascii_lowercase();
+        let primary = normalized.split(['-', '_']).next().unwrap_or_default();
+        match primary {
+            "zh" => Some(Self::ZhCn),
+            "en" => Some(Self::EnUs),
+            "ar" => Some(Self::Ar),
+            _ => None,
+        }
+    }
+}
+
+/// 应用文案 key。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Msg {
+    /// 应用名（品牌，不翻译）。
+    AppName,
+    /// 导航：首页。
+    NavHome,
+    /// 导航：对话。
+    NavChat,
+    /// 导航：工作台。
+    NavWorkbench,
+    /// 导航：知识库。
+    NavKnowledge,
+    /// 导航：记忆。
+    NavMemory,
+    /// 导航：技能。
+    NavSkills,
+    /// 导航：代理。
+    NavAgents,
+    /// 导航：插件。
+    NavPlugins,
+    /// 导航：市场。
+    NavMarket,
+    /// 导航：媒体。
+    NavMedia,
+    /// 导航：通知。
+    NavNotifications,
+    /// 导航：计费。
+    NavBilling,
+    /// 导航：模型。
+    NavModels,
+    /// 导航：个人资料。
+    NavProfile,
+    /// 导航：设置。
+    NavSettings,
+    /// 导航：管理。
+    NavAdmin,
+    /// 通用：新建。
+    New,
+    /// 通用：保存。
+    Save,
+    /// 通用：取消。
+    Cancel,
+    /// 通用：删除。
+    Delete,
+    /// 通用：确认。
+    Confirm,
+    /// 通用：搜索。
+    Search,
+    /// 通用：加载中。
+    Loading,
+    /// 通用：重试。
+    Retry,
+    /// 通用：关闭。
+    Close,
+    /// 通用：复制。
+    Copy,
+    /// 通用：错误。
+    Error,
+    /// 通用：成功。
+    Success,
+    /// 对话：发送。
+    Send,
+    /// 对话：停止。
+    Stop,
+    /// 对话：新会话。
+    NewSession,
+    /// 对话：附件。
+    Attach,
+    /// 对话：审批。
+    Approve,
+    /// 对话：运行中。
+    Running,
+    /// 对话：已取消。
+    Cancelled,
+    /// 对话：已完成。
+    Completed,
+    /// 引导：欢迎。
+    Welcome,
+    /// 引导：登录。
+    SignIn,
+    /// 引导：首次运行。
+    FirstRun,
+}
+
+impl Msg {
+    /// 全部文案 key（顺序与枚举声明一致）。
+    pub const ALL: &'static [Msg] = &[
+        Self::AppName,
+        Self::NavHome,
+        Self::NavChat,
+        Self::NavWorkbench,
+        Self::NavKnowledge,
+        Self::NavMemory,
+        Self::NavSkills,
+        Self::NavAgents,
+        Self::NavPlugins,
+        Self::NavMarket,
+        Self::NavMedia,
+        Self::NavNotifications,
+        Self::NavBilling,
+        Self::NavModels,
+        Self::NavProfile,
+        Self::NavSettings,
+        Self::NavAdmin,
+        Self::New,
+        Self::Save,
+        Self::Cancel,
+        Self::Delete,
+        Self::Confirm,
+        Self::Search,
+        Self::Loading,
+        Self::Retry,
+        Self::Close,
+        Self::Copy,
+        Self::Error,
+        Self::Success,
+        Self::Send,
+        Self::Stop,
+        Self::NewSession,
+        Self::Attach,
+        Self::Approve,
+        Self::Running,
+        Self::Cancelled,
+        Self::Completed,
+        Self::Welcome,
+        Self::SignIn,
+        Self::FirstRun,
+    ];
+
+    /// 稳定文案 key（点分命名，日志/翻译表/守卫测试用）。
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::AppName => "app.name",
+            Self::NavHome => "nav.home",
+            Self::NavChat => "nav.chat",
+            Self::NavWorkbench => "nav.workbench",
+            Self::NavKnowledge => "nav.knowledge",
+            Self::NavMemory => "nav.memory",
+            Self::NavSkills => "nav.skills",
+            Self::NavAgents => "nav.agents",
+            Self::NavPlugins => "nav.plugins",
+            Self::NavMarket => "nav.market",
+            Self::NavMedia => "nav.media",
+            Self::NavNotifications => "nav.notifications",
+            Self::NavBilling => "nav.billing",
+            Self::NavModels => "nav.models",
+            Self::NavProfile => "nav.profile",
+            Self::NavSettings => "nav.settings",
+            Self::NavAdmin => "nav.admin",
+            Self::New => "common.new",
+            Self::Save => "common.save",
+            Self::Cancel => "common.cancel",
+            Self::Delete => "common.delete",
+            Self::Confirm => "common.confirm",
+            Self::Search => "common.search",
+            Self::Loading => "common.loading",
+            Self::Retry => "common.retry",
+            Self::Close => "common.close",
+            Self::Copy => "common.copy",
+            Self::Error => "common.error",
+            Self::Success => "common.success",
+            Self::Send => "chat.send",
+            Self::Stop => "chat.stop",
+            Self::NewSession => "chat.new_session",
+            Self::Attach => "chat.attach",
+            Self::Approve => "chat.approve",
+            Self::Running => "chat.running",
+            Self::Cancelled => "chat.cancelled",
+            Self::Completed => "chat.completed",
+            Self::Welcome => "onboarding.welcome",
+            Self::SignIn => "onboarding.sign_in",
+            Self::FirstRun => "onboarding.first_run",
+        }
+    }
+}
+
+/// 回退链探针 key：**故意只存在于英文表**，用于验证「缺 key 回退英文」的守卫测试，
+/// 不属于 [`Msg`] 的正式文案 key。
+pub const FALLBACK_PROBE_KEY: &str = "probe.fallback_only";
+
+type Table = &'static [(&'static str, &'static str)];
+
+const TABLE_ZH: Table = &[
+    ("app.name", "Chiron"),
+    ("nav.home", "首页"),
+    ("nav.chat", "对话"),
+    ("nav.workbench", "工作台"),
+    ("nav.knowledge", "知识库"),
+    ("nav.memory", "记忆"),
+    ("nav.skills", "技能"),
+    ("nav.agents", "代理"),
+    ("nav.plugins", "插件"),
+    ("nav.market", "市场"),
+    ("nav.media", "媒体"),
+    ("nav.notifications", "通知"),
+    ("nav.billing", "计费"),
+    ("nav.models", "模型"),
+    ("nav.profile", "个人资料"),
+    ("nav.settings", "设置"),
+    ("nav.admin", "管理"),
+    ("common.new", "新建"),
+    ("common.save", "保存"),
+    ("common.cancel", "取消"),
+    ("common.delete", "删除"),
+    ("common.confirm", "确认"),
+    ("common.search", "搜索"),
+    ("common.loading", "加载中…"),
+    ("common.retry", "重试"),
+    ("common.close", "关闭"),
+    ("common.copy", "复制"),
+    ("common.error", "出错了"),
+    ("common.success", "操作成功"),
+    ("chat.send", "发送"),
+    ("chat.stop", "停止"),
+    ("chat.new_session", "新会话"),
+    ("chat.attach", "附件"),
+    ("chat.approve", "审批"),
+    ("chat.running", "运行中"),
+    ("chat.cancelled", "已取消"),
+    ("chat.completed", "已完成"),
+    ("onboarding.welcome", "欢迎使用 Chiron"),
+    ("onboarding.sign_in", "登录"),
+    ("onboarding.first_run", "首次运行向导"),
+];
+
+const TABLE_EN: Table = &[
+    ("app.name", "Chiron"),
+    ("nav.home", "Home"),
+    ("nav.chat", "Chat"),
+    ("nav.workbench", "Workbench"),
+    ("nav.knowledge", "Knowledge"),
+    ("nav.memory", "Memory"),
+    ("nav.skills", "Skills"),
+    ("nav.agents", "Agents"),
+    ("nav.plugins", "Plugins"),
+    ("nav.market", "Market"),
+    ("nav.media", "Media"),
+    ("nav.notifications", "Notifications"),
+    ("nav.billing", "Billing"),
+    ("nav.models", "Models"),
+    ("nav.profile", "Profile"),
+    ("nav.settings", "Settings"),
+    ("nav.admin", "Admin"),
+    ("common.new", "New"),
+    ("common.save", "Save"),
+    ("common.cancel", "Cancel"),
+    ("common.delete", "Delete"),
+    ("common.confirm", "Confirm"),
+    ("common.search", "Search"),
+    ("common.loading", "Loading…"),
+    ("common.retry", "Retry"),
+    ("common.close", "Close"),
+    ("common.copy", "Copy"),
+    ("common.error", "Something went wrong"),
+    ("common.success", "Done"),
+    ("chat.send", "Send"),
+    ("chat.stop", "Stop"),
+    ("chat.new_session", "New chat"),
+    ("chat.attach", "Attach"),
+    ("chat.approve", "Approve"),
+    ("chat.running", "Running"),
+    ("chat.cancelled", "Cancelled"),
+    ("chat.completed", "Completed"),
+    ("onboarding.welcome", "Welcome to Chiron"),
+    ("onboarding.sign_in", "Sign in"),
+    ("onboarding.first_run", "First-run setup"),
+    (FALLBACK_PROBE_KEY, "English fallback"),
+];
+
+const TABLE_AR: Table = &[
+    ("app.name", "Chiron"),
+    ("nav.home", "الرئيسية"),
+    ("nav.chat", "المحادثة"),
+    ("nav.workbench", "مساحة العمل"),
+    ("nav.knowledge", "قاعدة المعرفة"),
+    ("nav.memory", "الذاكرة"),
+    ("nav.skills", "المهارات"),
+    ("nav.agents", "الوكلاء"),
+    ("nav.plugins", "الإضافات"),
+    ("nav.market", "السوق"),
+    ("nav.media", "الوسائط"),
+    ("nav.notifications", "الإشعارات"),
+    ("nav.billing", "الفوترة"),
+    ("nav.models", "النماذج"),
+    ("nav.profile", "الملف الشخصي"),
+    ("nav.settings", "الإعدادات"),
+    ("nav.admin", "الإدارة"),
+    ("common.new", "جديد"),
+    ("common.save", "حفظ"),
+    ("common.cancel", "إلغاء"),
+    ("common.delete", "حذف"),
+    ("common.confirm", "تأكيد"),
+    ("common.search", "بحث"),
+    ("common.loading", "جارٍ التحميل…"),
+    ("common.retry", "إعادة المحاولة"),
+    ("common.close", "إغلاق"),
+    ("common.copy", "نسخ"),
+    ("common.error", "حدث خطأ ما"),
+    ("common.success", "تم بنجاح"),
+    ("chat.send", "إرسال"),
+    ("chat.stop", "إيقاف"),
+    ("chat.new_session", "محادثة جديدة"),
+    ("chat.attach", "إرفاق ملف"),
+    ("chat.approve", "موافقة"),
+    ("chat.running", "قيد التشغيل"),
+    ("chat.cancelled", "أُلغيت"),
+    ("chat.completed", "اكتملت"),
+    ("onboarding.welcome", "مرحبًا بك في Chiron"),
+    ("onboarding.sign_in", "تسجيل الدخول"),
+    ("onboarding.first_run", "معالج التشغيل الأول"),
+];
+
+const fn table_for(lang: Lang) -> Table {
+    match lang {
+        Lang::ZhCn => TABLE_ZH,
+        Lang::EnUs => TABLE_EN,
+        Lang::Ar => TABLE_AR,
+    }
+}
+
+fn lookup(table: Table, key: &str) -> Option<&'static str> {
+    table
+        .iter()
+        .find_map(|&(entry_key, value)| (entry_key == key).then_some(value))
+}
+
+/// 按字符串 key 取文案。
+///
+/// 查找顺序：`lang` 的表 → 英文表（[`Lang::FALLBACK`]）→ `key` 本身。
+/// 因此返回值永不为空串，且 `key` 必须是 `'static`（全部文案 key 均为编译期常量）。
+pub fn tr_key(lang: Lang, key: &'static str) -> &'static str {
+    lookup(table_for(lang), key)
+        .or_else(|| lookup(TABLE_EN, key))
+        .unwrap_or(key)
+}
+
+/// 按 [`Msg`] 取文案（缺失时按 [`tr_key`] 的规则回退）。
+pub fn tr(lang: Lang, msg: Msg) -> &'static str {
+    tr_key(lang, msg.key())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_arabic_char(ch: char) -> bool {
+        ('\u{0600}'..='\u{06FF}').contains(&ch)
+    }
+
+    fn assert_table_keys_unique(lang: Lang, table: Table) {
+        let mut keys: Vec<&str> = table.iter().map(|&(key, _)| key).collect();
+        let total = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(total, keys.len(), "{lang:?} 文案表存在重复 key");
+    }
+
+    #[test]
+    fn every_message_has_a_non_empty_translation_in_every_language() {
+        for lang in Lang::ALL {
+            for msg in Msg::ALL {
+                let text = tr(*lang, *msg);
+                assert!(
+                    !text.trim().is_empty(),
+                    "{lang:?} 的 {} 文案为空",
+                    msg.key()
+                );
+                assert_ne!(
+                    text,
+                    msg.key(),
+                    "{lang:?} 的 {} 未翻译（回退到了 key 本身）",
+                    msg.key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tables_cover_every_message_key_without_duplicates() {
+        for lang in Lang::ALL {
+            let table = table_for(*lang);
+            assert_table_keys_unique(*lang, table);
+            for msg in Msg::ALL {
+                assert!(
+                    lookup(table, msg.key()).is_some(),
+                    "{lang:?} 的文案表缺少 key {}",
+                    msg.key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn message_keys_are_unique() {
+        let mut keys: Vec<&str> = Msg::ALL.iter().map(|msg| msg.key()).collect();
+        let total = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
+        assert_eq!(total, 40, "Msg 文案 key 数量与契约不一致");
+    }
+
+    #[test]
+    fn missing_key_falls_back_to_english() {
+        // 探针 key 只存在于英文表：中文与阿拉伯语都应回退到英文文案。
+        assert_eq!(tr_key(Lang::ZhCn, FALLBACK_PROBE_KEY), "English fallback");
+        assert_eq!(tr_key(Lang::Ar, FALLBACK_PROBE_KEY), "English fallback");
+        assert_eq!(tr_key(Lang::EnUs, FALLBACK_PROBE_KEY), "English fallback");
+        assert_eq!(Lang::FALLBACK, Lang::EnUs);
+    }
+
+    #[test]
+    fn completely_unknown_key_returns_the_key_itself() {
+        assert_eq!(tr_key(Lang::ZhCn, "totally.unknown.key"), "totally.unknown.key");
+        assert_eq!(tr_key(Lang::Ar, "totally.unknown.key"), "totally.unknown.key");
+        assert!(!tr_key(Lang::EnUs, "totally.unknown.key").is_empty());
+    }
+
+    #[test]
+    fn language_tags_round_trip_and_parse() {
+        for lang in Lang::ALL {
+            assert_eq!(Lang::from_tag(lang.tag()), Some(*lang));
+            assert_eq!(Lang::from_tag(&lang.tag().to_ascii_uppercase()), Some(*lang));
+            assert!(!lang.tag().is_empty());
+        }
+        assert_eq!(Lang::from_tag("zh"), Some(Lang::ZhCn));
+        assert_eq!(Lang::from_tag("zh-Hans-CN"), Some(Lang::ZhCn));
+        assert_eq!(Lang::from_tag("zh_TW"), Some(Lang::ZhCn));
+        assert_eq!(Lang::from_tag("en"), Some(Lang::EnUs));
+        assert_eq!(Lang::from_tag("en-GB"), Some(Lang::EnUs));
+        assert_eq!(Lang::from_tag("ar-SA"), Some(Lang::Ar));
+        assert_eq!(Lang::from_tag("  ar  "), Some(Lang::Ar));
+        assert_eq!(Lang::from_tag(""), None);
+        assert_eq!(Lang::from_tag("   "), None);
+        assert_eq!(Lang::from_tag("fr-FR"), None);
+        assert_eq!(Lang::from_tag("ar-invalid-extra"), Some(Lang::Ar));
+    }
+
+    #[test]
+    fn rtl_flag_is_set_only_for_arabic() {
+        assert!(Lang::Ar.is_rtl());
+        assert!(!Lang::ZhCn.is_rtl());
+        assert!(!Lang::EnUs.is_rtl());
+        assert_eq!(Lang::ALL.iter().filter(|lang| lang.is_rtl()).count(), 1);
+        // 阿拉伯语标签的主语言子标签必须是 "ar"。
+        assert_eq!(Lang::Ar.tag().split('-').next(), Some("ar"));
+    }
+
+    #[test]
+    fn display_names_are_non_empty_and_unique() {
+        let mut names: Vec<&str> = Lang::ALL.iter().map(|lang| lang.display_name()).collect();
+        for name in &names {
+            assert!(!name.trim().is_empty());
+        }
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(total, names.len(), "语言显示名重复");
+    }
+
+    #[test]
+    fn only_the_brand_name_is_untranslated() {
+        // 除了 `app.name` 这种品牌名，任何 key 都不应在三语中完全同文（防止复制粘贴漏翻）。
+        let identical: Vec<&str> = Msg::ALL
+            .iter()
+            .filter(|msg| {
+                let zh = tr(Lang::ZhCn, **msg);
+                let en = tr(Lang::EnUs, **msg);
+                let ar = tr(Lang::Ar, **msg);
+                zh == en && en == ar
+            })
+            .map(|msg| msg.key())
+            .collect();
+        assert_eq!(identical, vec!["app.name"], "存在未翻译的 key: {identical:?}");
+    }
+
+    #[test]
+    fn arabic_translations_use_arabic_script() {
+        for msg in Msg::ALL {
+            if msg.key() == "app.name" {
+                continue;
+            }
+            let text = tr(Lang::Ar, *msg);
+            assert!(
+                text.chars().any(is_arabic_char),
+                "阿拉伯语 {} 文案不含阿拉伯字母: {text}",
+                msg.key()
+            );
+        }
+    }
+
+    #[test]
+    fn serde_tags_match_language_tags() {
+        for lang in Lang::ALL {
+            let json = serde_json::to_string(lang).expect("语言可序列化");
+            assert_eq!(json, format!("\"{}\"", lang.tag()));
+            let parsed: Lang = serde_json::from_str(&json).expect("语言可反序列化");
+            assert_eq!(parsed, *lang);
+        }
+    }
+}

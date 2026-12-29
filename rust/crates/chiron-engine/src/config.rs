@@ -21,7 +21,7 @@ pub const MAX_ERROR_MESSAGE_BYTES: usize = 4096;
 pub const APPROVAL_REASON_STORAGE_BYTES: usize = 2000;
 
 // ---------------------------------------------------------------------------
-// 缓冲 / 重连默认参数（本 crate 不实现网络客户端，这里只集中默认值供后续复用）
+// 缓冲 / 重连默认参数（`crate::client` 的 `SseClientConfig` 默认值来源）
 // ---------------------------------------------------------------------------
 
 /// 终端事件 / run_event 缓冲容量。
@@ -44,6 +44,36 @@ pub const STREAM_MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
 /// 心跳间隔（毫秒）。
 pub const STREAM_HEARTBEAT_INTERVAL_MS: u64 = 15_000;
+
+// ---------------------------------------------------------------------------
+// SSE / HTTP 客户端默认参数（`crate::sse` 与 `crate::client`）
+// ---------------------------------------------------------------------------
+
+/// SSE 单条事件（多行 `data` 拼接后）默认最大字节数。
+///
+/// 与 [`MAX_EVENT_BYTES`] 对齐：能被引擎接受的 JSON 事件不会被解析层先拒掉。
+pub const SSE_MAX_EVENT_BYTES: usize = MAX_EVENT_BYTES;
+
+/// SSE 单个字段（单行）默认最大字节数。
+///
+/// 旧 Go 客户端（`internal/cli/run.go`）用 `bufio.Scanner.Buffer(64 KiB, 8 MiB)` 把单行
+/// 上界钉在 8 MiB；引擎侧事件上限本身就是 1 MiB，故这里同样取 [`MAX_EVENT_BYTES`]。
+pub const SSE_MAX_FIELD_BYTES: usize = MAX_EVENT_BYTES;
+
+/// 订阅 SSE 时 `Accept` 头的取值。
+pub const SSE_MEDIA_TYPE: &str = "text/event-stream";
+
+/// 订阅 SSE 时 `Cache-Control` 头的取值。
+pub const SSE_CACHE_CONTROL: &str = "no-cache";
+
+/// 断线重连时携带的请求头名（网关 `internal/api/events.go` 按它补发缺口）。
+pub const SSE_HEADER_LAST_EVENT_ID: &str = "Last-Event-ID";
+
+/// SSE 连接建立（TCP + TLS + 响应头）超时（毫秒）。
+pub const SSE_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+/// 重连退避抖动比例：0 表示不抖动，0.2 表示在退避基数上再加 0~20%。
+pub const SSE_RECONNECT_JITTER_RATIO: f64 = 0.2;
 
 // ---------------------------------------------------------------------------
 // run_event.type 枚举字符串
@@ -211,3 +241,25 @@ pub const ERR_APPROVAL_EDIT_REQUIRES_ARGUMENTS: &str =
 pub const ERR_APPROVAL_ARGUMENTS_NOT_OBJECT: &str = "tool_approval arguments must be a JSON object";
 /// 字段类型不符合契约（例如 approved 传了字符串）。
 pub const ERR_INVALID_FIELD_TYPE: &str = "field has wrong type for contract";
+/// SSE 单条事件超过体积上限。
+pub const ERR_SSE_EVENT_TOO_LARGE: &str = "SSE event exceeds configured size limit";
+/// SSE 单个字段（单行）超过体积上限。
+pub const ERR_SSE_FIELD_TOO_LARGE: &str = "SSE field exceeds configured size limit";
+/// SSE 流里出现非法 UTF-8。
+pub const ERR_SSE_INVALID_UTF8: &str = "SSE stream contains invalid UTF-8";
+/// SSE 解析器上限非法（为 0）。
+pub const ERR_SSE_INVALID_LIMIT: &str = "SSE parser size limits must be greater than zero";
+/// SSE 客户端配置非法（URL、path、退避、上限、请求头等）。
+pub const ERR_SSE_INVALID_CONFIG: &str = "invalid SSE client configuration";
+/// SSE 端点返回非 2xx 状态。
+pub const ERR_SSE_HTTP_STATUS: &str = "SSE endpoint returned an error status";
+/// SSE 传输层失败（构建客户端、连接、读流）。
+pub const ERR_SSE_TRANSPORT: &str = "SSE transport failure";
+/// SSE `data` 无法解析为契约 `run_event`（strict 模式）。
+pub const ERR_SSE_EVENT_PARSE: &str = "SSE data is not a valid run_event";
+/// SSE 重连次数耗尽。
+pub const ERR_SSE_RETRIES_EXHAUSTED: &str = "SSE reconnect attempts exhausted";
+/// SSE 订阅已被取消。
+pub const ERR_SSE_CANCELLED: &str = "SSE stream cancelled";
+/// SSE 后台驱动任务异常结束（panic 或被 abort）。
+pub const ERR_SSE_TASK_FAILED: &str = "SSE background task failed";

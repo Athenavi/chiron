@@ -5,6 +5,9 @@ members = [
     "crates/chiron-desktop",
     "crates/chiron-engine",
     "crates/chiron-gateway",
+    "crates/chiron-platform",
+    "crates/chiron-store",
+    "crates/chiron-ui",
     "crates/chiron-web",
 ]
 
@@ -14,6 +17,6 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-gpui-kit = "=1.0.0"
+gpui-kit = "=1.2.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

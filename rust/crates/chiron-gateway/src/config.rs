@@ -56,8 +56,11 @@ pub const DEFAULT_HEALTH_PATH: &str = "/healthz";
 /// 默认 SSE 事件路径。
 pub const DEFAULT_EVENTS_PATH: &str = "/v1/events";
 
-/// 默认鉴权会话路径（骨架阶段固定返回 501）。
+/// 默认鉴权会话路径（`POST` 签发、`GET` 读取、`DELETE` 登出）。
 pub const DEFAULT_AUTH_SESSION_PATH: &str = "/v1/auth/session";
+
+/// 默认会话资源路径（列表与创建；单条记录为 `<path>/{id}`）。
+pub const DEFAULT_SESSIONS_PATH: &str = "/v1/sessions";
 
 /// CORS 允许来源的协议前缀。
 pub const ORIGIN_SCHEME_HTTP: &str = "http://";
@@ -83,6 +86,10 @@ pub const ENV_HEALTH_PATH: &str = "CHIRON_GATEWAY_HEALTH_PATH";
 pub const ENV_EVENTS_PATH: &str = "CHIRON_GATEWAY_EVENTS_PATH";
 /// 鉴权会话路径环境变量。
 pub const ENV_AUTH_SESSION_PATH: &str = "CHIRON_GATEWAY_AUTH_SESSION_PATH";
+/// 会话资源路径环境变量。
+pub const ENV_SESSIONS_PATH: &str = "CHIRON_GATEWAY_SESSIONS_PATH";
+/// 本地免口令引导开关环境变量，取布尔值。
+pub const ENV_LOCAL_BOOTSTRAP: &str = "CHIRON_GATEWAY_LOCAL_BOOTSTRAP";
 
 // ---------------------------------------------------------------------------
 // 响应文案
@@ -110,6 +117,70 @@ pub const ERROR_MESSAGE_PAYLOAD_TOO_LARGE: &str = "request body exceeds the conf
 pub const ERROR_CODE_BAD_REQUEST: &str = "bad_request";
 /// 400 文案：Content-Length 头部非法。
 pub const ERROR_MESSAGE_BAD_CONTENT_LENGTH: &str = "content-length header is invalid";
+/// 400 文案：请求体不是合法 JSON，或结构与接口约定不符。
+pub const ERROR_MESSAGE_INVALID_REQUEST_BODY: &str = "invalid request body";
+/// 400 文案：分页参数越界或不是整数。
+pub const ERROR_MESSAGE_INVALID_PAGINATION: &str =
+    "limit must be within range and offset must be a non-negative integer";
+/// 400 文案：会话标题不是字符串或超出长度上限。
+pub const ERROR_MESSAGE_INVALID_TITLE: &str = "title is invalid";
+
+/// 401 错误码。
+pub const ERROR_CODE_UNAUTHORIZED: &str = "unauthorized";
+/// 401 文案：令牌缺失、无效或已过期。
+pub const ERROR_MESSAGE_UNAUTHORIZED: &str = "authentication required";
+/// 401 文案：标识或口令不正确。
+pub const ERROR_MESSAGE_INVALID_CREDENTIALS: &str = "invalid email or password";
+/// 400/401 文案：缺少口令凭据（只给了一半，或本地引导已关闭）。
+pub const ERROR_MESSAGE_CREDENTIALS_REQUIRED: &str = "email/username and password are required";
+
+/// 403 错误码。
+pub const ERROR_CODE_FORBIDDEN: &str = "forbidden";
+/// 403 文案：本地免口令引导只允许本机来源。
+pub const ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN: &str =
+    "local session bootstrap is only available from this machine";
+
+// ---------------------------------------------------------------------------
+// 认证与会话
+// ---------------------------------------------------------------------------
+
+/// 本地 owner 账号邮箱（对齐旧 Go `localOwnerEmail`；`.local` 是不可解析的保留 TLD）。
+pub const LOCAL_OWNER_EMAIL: &str = "owner@chiron.local";
+/// 本地 owner 显示名（对齐旧 Go `localOwnerName`）。
+pub const LOCAL_OWNER_NAME: &str = "Local";
+/// owner 角色名（对齐旧 Go 用户表 role 取值）。
+pub const ROLE_OWNER: &str = "owner";
+/// 普通成员角色名。
+pub const ROLE_MEMBER: &str = "member";
+/// 默认租户 id（对齐旧 Go `db.DefaultTenantID`）。
+pub const DEFAULT_TENANT_ID: i64 = 1;
+/// 会话令牌前缀（不透明令牌的人工辨识前缀，不含任何语义）。
+pub const AUTH_TOKEN_PREFIX: &str = "chiron_";
+/// 会话令牌随机字节数（十六进制编码后 64 个字符）。
+pub const AUTH_TOKEN_RANDOM_BYTES: usize = 32;
+/// 资源 id 的随机字节数。
+pub const RESOURCE_ID_RANDOM_BYTES: usize = 8;
+/// 用户 id 前缀。
+pub const USER_ID_PREFIX: &str = "usr_";
+/// 会话 id 前缀。
+pub const SESSION_ID_PREFIX: &str = "sess_";
+/// `Authorization` 头使用的认证方案名（大小写不敏感匹配）。
+pub const AUTH_BEARER_SCHEME: &str = "bearer";
+/// 内存口令摘要的迭代次数（避免明文保存；不是密码学 KDF）。
+pub const PASSWORD_DIGEST_ROUNDS: u32 = 4096;
+/// 是否默认允许本机免口令铸造本地 owner 会话。
+///
+/// 默认为真：本网关的宿主是桌面端本地进程（`docs/prd-gpui-kit-rewrite.md`），
+/// 免口令仍受“来源必须是 loopback”这道硬闸门约束，可用环境变量关闭。
+pub const DEFAULT_LOCAL_BOOTSTRAP: bool = true;
+/// 会话列表默认分页大小。
+pub const DEFAULT_SESSION_LIST_LIMIT: usize = 20;
+/// 会话列表允许的最大分页大小。
+pub const MAX_SESSION_LIST_LIMIT: usize = 100;
+/// 会话标题最大字符数。
+pub const SESSION_TITLE_MAX_CHARS: usize = 200;
+/// 创建会话时未提供标题所用默认标题。
+pub const DEFAULT_SESSION_TITLE: &str = "New session";
 
 // ---------------------------------------------------------------------------
 // SSE 事件定义
@@ -147,8 +218,12 @@ pub struct Config {
     pub health_path: String,
     /// SSE 事件路径。
     pub events_path: String,
-    /// 鉴权会话路径（占位）。
+    /// 鉴权会话路径（`POST` 签发、`GET` 读取、`DELETE` 登出）。
     pub auth_session_path: String,
+    /// 会话资源路径（列表与创建；单条记录为 `<path>/{id}`）。
+    pub sessions_path: String,
+    /// 是否允许本机免口令铸造本地 owner 会话。
+    pub local_bootstrap: bool,
 }
 
 impl Default for Config {
@@ -162,6 +237,8 @@ impl Default for Config {
             health_path: DEFAULT_HEALTH_PATH.to_owned(),
             events_path: DEFAULT_EVENTS_PATH.to_owned(),
             auth_session_path: DEFAULT_AUTH_SESSION_PATH.to_owned(),
+            sessions_path: DEFAULT_SESSIONS_PATH.to_owned(),
+            local_bootstrap: DEFAULT_LOCAL_BOOTSTRAP,
         }
     }
 }
@@ -230,6 +307,12 @@ impl Config {
         if let Some(raw) = read(&lookup, ENV_AUTH_SESSION_PATH)? {
             config.auth_session_path = normalize_path(&raw);
         }
+        if let Some(raw) = read(&lookup, ENV_SESSIONS_PATH)? {
+            config.sessions_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_LOCAL_BOOTSTRAP)? {
+            config.local_bootstrap = parse_bool(ENV_LOCAL_BOOTSTRAP, &raw)?;
+        }
 
         Ok(config)
     }
@@ -277,6 +360,19 @@ fn parse_positive_seconds(key: &'static str, raw: &str) -> Result<u64, ConfigErr
         });
     }
     Ok(value)
+}
+
+/// 解析布尔取值，接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感）。
+fn parse_bool(key: &'static str, raw: &str) -> Result<bool, ConfigError> {
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ConfigError::InvalidValue {
+            key,
+            value: raw.to_owned(),
+            reason: "expected a boolean (true/false)",
+        }),
+    }
 }
 
 /// 解析逗号分隔的 CORS 允许来源列表，并校验每个来源可放入 HTTP 头部。
@@ -350,6 +446,8 @@ mod tests {
         assert_eq!(config.health_path, DEFAULT_HEALTH_PATH);
         assert_eq!(config.events_path, DEFAULT_EVENTS_PATH);
         assert_eq!(config.auth_session_path, DEFAULT_AUTH_SESSION_PATH);
+        assert_eq!(config.sessions_path, DEFAULT_SESSIONS_PATH);
+        assert_eq!(config.local_bootstrap, DEFAULT_LOCAL_BOOTSTRAP);
     }
 
     #[test]
@@ -369,6 +467,8 @@ mod tests {
             (ENV_HEALTH_PATH, "healthz"),
             (ENV_EVENTS_PATH, "/stream"),
             (ENV_AUTH_SESSION_PATH, "/v1/auth"),
+            (ENV_SESSIONS_PATH, "v1/chat/sessions"),
+            (ENV_LOCAL_BOOTSTRAP, "false"),
         ]))
         .expect("valid env must parse");
 
@@ -386,6 +486,8 @@ mod tests {
         assert_eq!(config.health_path, "/healthz");
         assert_eq!(config.events_path, "/stream");
         assert_eq!(config.auth_session_path, "/v1/auth");
+        assert_eq!(config.sessions_path, "/v1/chat/sessions");
+        assert!(!config.local_bootstrap);
     }
 
     #[test]
@@ -401,6 +503,7 @@ mod tests {
             (ENV_SSE_HEARTBEAT_SECS, "abc"),
             (ENV_HEALTH_PATH, "   "),
             (ENV_CORS_ORIGINS, "https://a.example,bad origin"),
+            (ENV_LOCAL_BOOTSTRAP, "maybe"),
         ];
 
         for (key, value) in cases {
