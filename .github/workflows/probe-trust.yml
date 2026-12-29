@@ -1,0 +1,118 @@
+# 临时探针（验证完即删）：
+#   1) windows-latest 上 certutil 把自签根加入 Root 是否秒级完成、且 signtool
+#      verify /pa 能通过（分别测本机存储与当前用户存储）；
+#   2) desktop.yml 的 NSIS 镜像预取脚本在 GitHub runner 上是否真的快且校验通过。
+name: probe-trust
+
+on:
+  workflow_dispatch:
+
+jobs:
+  trust:
+    name: trust ${{ matrix.mode }}
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [machine, user]
+    env:
+      PROBE_PFX: ${{ runner.temp }}\probe.pfx
+      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+    steps:
+      - name: Prepare signed probe exe
+        shell: pwsh
+        run: |
+          $pfx = $env:PROBE_PFX
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WIN_CSC_LINK.Trim()))
+          $exe = Join-Path $env:RUNNER_TEMP 'probe.exe'
+          Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\whoami.exe') -Destination $exe
+          "PROBE_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found on runner' }
+          Write-Host "signtool: $($signtool.FullName)"
+          & $signtool.FullName sign /f $pfx /p $env:WIN_CSC_KEY_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $env:PROBE_EXE
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign failed: $LASTEXITCODE" }
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, $env:WIN_CSC_KEY_PASSWORD)
+          $cer = Join-Path $env:RUNNER_TEMP 'probe.cer'
+          [IO.File]::WriteAllBytes($cer, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+          "PROBE_CER=$cer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "probe signed: $exe"
+          Write-Host "public cert: $cer"
+
+      - name: Trust with certutil (${{ matrix.mode }})
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $mode = '${{ matrix.mode }}'
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          if ($mode -eq 'user') {
+            certutil.exe -user -addstore -f Root $env:PROBE_CER
+          } else {
+            certutil.exe -addstore -f Root $env:PROBE_CER
+          }
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          Write-Host "certutil exit=$code elapsed=$([math]::Round($sw.Elapsed.TotalSeconds,2))s"
+          if ($code -ne 0) { throw "certutil failed: $code" }
+
+      - name: Verify signature (signtool /pa)
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName verify /pa /v $env:PROBE_EXE
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify failed: $LASTEXITCODE" }
+          Write-Host 'VERIFY OK'
+
+  prefetch:
+    name: nsis mirror prefetch
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Prefetch NSIS toolset (same script as desktop.yml)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $cache = Join-Path $env:LOCALAPPDATA 'electron-builder\Cache\nsis-3.0.4.1'
+          $file = Join-Path $cache 'nsis-3.0.4.1.7z'
+          $expected = '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa'
+          if ((Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ieq $expected)) {
+            Write-Host "NSIS toolset already cached: $file"
+            exit 0
+          }
+          $url = 'https://registry.npmmirror.com/-/binary/electron-builder-binaries/nsis-3.0.4.1/nsis-3.0.4.1.7z'
+          $ok = $false
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          try {
+            New-Item -ItemType Directory -Force -Path $cache | Out-Null
+            curl.exe -fsSL --retry 2 --retry-delay 2 --connect-timeout 10 --max-time 90 $url -o $file
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ieq $expected)) {
+              $ok = $true
+            }
+          } catch {
+            Write-Host "NSIS mirror fetch error: $($_.Exception.Message)"
+          }
+          $sw.Stop()
+          Write-Host "prefetch elapsed=$([math]::Round($sw.Elapsed.TotalSeconds,2))s ok=$ok"
+          if ($ok) {
+            Write-Host "NSIS toolset prefetched from npmmirror mirror"
+          } else {
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            Write-Host "::warning::NSIS mirror prefetch failed; electron-builder will download from GitHub instead (may be slow)"
+          }
+
+      - name: Report cache state
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:LOCALAPPDATA 'electron-builder\Cache\nsis-3.0.4.1\nsis-3.0.4.1.7z'
+          if (Test-Path -LiteralPath $file) {
+            $size = (Get-Item -LiteralPath $file).Length
+            $sha = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            Write-Host "present bytes=$size sha=$sha"
+          } else {
+            Write-Host 'missing'
+          }

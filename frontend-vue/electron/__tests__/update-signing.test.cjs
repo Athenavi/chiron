@@ -132,7 +132,9 @@ test('desktop.yml：自签证书仅在 runner 上临时信任根，CA 证书不�
     // Prepare 识别自签（Subject == Issuer）并导出公钥证书
     assert.ok(wf.includes('$cert.Subject -eq $cert.Issuer'))
     assert.ok(wf.includes('CHIRON_CODESIGN_CERT'))
-    // Verify 之前把自签根导入一次性 runner 的用户根存储（不改 signtool /pa 策略）
+    // Verify 之前用 certutil 把自签根写入一次性 runner 的 Root 存储（不改 signtool /pa 策略；
+    // Import-Certificate / .NET X509Store 在 runner 上都会挂起，不能回退到它们）
     assert.ok(wf.includes('Trust self-signed code signing certificate'))
-    assert.ok(wf.includes('StoreLocation]::CurrentUser'))
+    assert.ok(wf.includes('certutil.exe -addstore -f Root'))
+    assert.ok(!wf.includes('StoreLocation]::CurrentUser'))
 })

@@ -38,6 +38,8 @@ jobs:
   build:
     name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    # 兜底上限：正常路径约 5–8 分钟；任何一步再出现无输出挂起都不会拖到 6 小时。
+    timeout-minutes: 45
     # `if:` 读不到 secrets，只能读 env —— 所以两个 secret 先在这里暴露一次。
     # 没配置 secret 时它们是空串：workflow_dispatch 的自用构建会跳过签名步骤；
     # tag 发布由下面 Require code signing certificate 步骤直接拒绝（fail-closed）。
@@ -237,21 +239,10 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
 
-      # 运行期资产（uv/CPython/Chromium/xerj/ripgrep/cua-driver）都不进 git。
-      # 版本由 prepare_*.py 内常量、uv_manifest.json 与 python-engine/requirements.txt 固定，
-      # 所以用这些文件的哈希做缓存键：发布时命中缓存即可跳过 ~1GB 的下载与解压。
-      # 哈希一变（升级版本/改脚本）自动换新 cache，不会复用旧二进制。
-      - name: Cache bundled runtime assets
-        uses: actions/cache@v4
-        with:
-          path: |
-            frontend-vue/assets/uv
-            frontend-vue/assets/python-runtime
-            frontend-vue/assets/playwright-browsers
-            frontend-vue/assets/xerj
-            frontend-vue/assets/ripgrep
-            frontend-vue/assets/cua-driver
-          key: desktop-assets-${{ runner.os }}-${{ hashFiles('desktop-local/scripts/prepare_uv.py', 'desktop-local/scripts/uv_manifest.json', 'desktop-local/scripts/prepare_python.py', 'desktop-local/scripts/prepare_browsers.py', 'desktop-local/scripts/prepare_xerj.py', 'desktop-local/scripts/prepare_ripgrep.py', 'desktop-local/scripts/prepare_cuadriver.py', 'python-engine/requirements.txt') }}
+      # 运行期资产（uv/CPython/Chromium/xerj/ripgrep/cua-driver）都不进 git，由下面两步现拉。
+      # 不再挂 actions/cache：缓存作用域按 ref 隔离，新 tag 每次都 miss（实测
+      # V1.261229.1 存下的 desktop-assets 在 V1.261229.4 上 not found），却要在
+      # 每个 tag job 末尾上传 ~1GB 占配额；并行准备本身只要 ~20s，现拉更划算。
 
       # 就位随包的运行时资产（CPython、uv）与 redis / 浏览器 / 检索二进制。
       # **必须在 electron-builder 之前跑**：
@@ -271,6 +262,7 @@ jobs:
       # 并行准备：串行只会把各自网络等待叠加起来。prepare_python 仍排在 uv 之后。
       # 收集每个后台子进程退出码，任一失败都让本步骤非零退出。
       - name: Prepare bundled runtime assets (parallel)
+        timeout-minutes: 10
         working-directory: desktop-local
         shell: bash
         env:
@@ -332,16 +324,45 @@ jobs:
             Write-Host "CA-issued certificate detected (issuer: $($cert.Issuer))"
           }
 
-      # 缓存 Electron / electron-builder 下载的工具与 zip，避免每次发布重新拉取。
-      - name: Cache Electron downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: electron-downloads-${{ runner.os }}-${{ hashFiles('frontend-vue/pnpm-lock.yaml') }}
+      # electron-builder 26.18 从 GitHub Release 下载 nsis-3.0.4.1.7z（仅 1.2MB）实测耗
+      # 660s+（两个 tag run 都卡在这一个文件上约 11 分钟），其余工具都在数秒内。
+      # electron-builder 的归档缓存布局是 <electron-builder Cache>/<releaseName>/<file>
+      # （见 app-builder-lib out/util/electronGet.js 的 archiveCachePath /
+      # resolveFromArchiveCache）：提前把校验过的归档放到这里，它就会跳过网络下载、
+      # 直接在本地校验并解压。因此从 npmmirror 镜像预取，失败只告警——electron-builder
+      # 仍会回退 GitHub 下载，不会因镜像不可用而红。也不挂 actions/cache（tag 间不复用，
+      # 省掉每个 tag 的 cache 上传与配额占用）。
+      - name: Prefetch NSIS toolset
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $cache = Join-Path $env:LOCALAPPDATA 'electron-builder\Cache\nsis-3.0.4.1'
+          $file = Join-Path $cache 'nsis-3.0.4.1.7z'
+          $expected = '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa'
+          if ((Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ieq $expected)) {
+            Write-Host "NSIS toolset already cached: $file"
+            exit 0
+          }
+          $url = 'https://registry.npmmirror.com/-/binary/electron-builder-binaries/nsis-3.0.4.1/nsis-3.0.4.1.7z'
+          $ok = $false
+          try {
+            New-Item -ItemType Directory -Force -Path $cache | Out-Null
+            curl.exe -fsSL --retry 2 --retry-delay 2 --connect-timeout 10 --max-time 90 $url -o $file
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ieq $expected)) {
+              $ok = $true
+            }
+          } catch {
+            Write-Host "NSIS mirror fetch error: $($_.Exception.Message)"
+          }
+          if ($ok) {
+            Write-Host "NSIS toolset prefetched from npmmirror mirror"
+          } else {
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            Write-Host "::warning::NSIS mirror prefetch failed; electron-builder will download from GitHub instead (may be slow)"
+          }
 
       - name: Package desktop app
+        timeout-minutes: 15
         working-directory: frontend-vue
         run: pnpm exec electron-builder --${{ matrix.platform }} --publish never
         env:
@@ -382,31 +403,30 @@ jobs:
       # 为什么放在 Package 之后：必须验的是 electron-builder 实际产出的字节；
       # 脚本内部按 frontend-vue/release/*.exe 定位，所以不需要 working-directory。
       # 自签证书的根不在 runner 的受信任根里，signtool verify /pa 会因「根不受信任」
-      # 失败。先把它临时导入当前用户的 Root 存储；CA 证书不会写 CHIRON_CODESIGN_CERT，
+      # 失败。先把它临时加入 runner 的 Root 存储；CA 证书不会写 CHIRON_CODESIGN_CERT，
       # 所以本 step 对正式证书是空操作。runner 是一次性的，不会影响别的构建。
-      # 用 .NET X509Store 写入用户根存储：Import-Certificate 会弹安全警告对话框，
-      # 在无交互 runner 上会一直挂着。X509Store 直接落库，不弹窗。
+      # 踩过的坑：Import-Certificate 与 .NET X509Store.Add 在 windows-latest 上都会
+      # 无限挂起（本地无弹窗、runner 上卡死，两次 run 都在此卡到被取消）。改用
+      # certutil -addstore：纯命令行写库，不经过 UI。step 另设 2 分钟超时，确保若它
+      # 也被拦，会快速失败并留下明确日志，而不是无声挂住整个 job。
       - name: Trust self-signed code signing certificate
         if: ${{ env.WIN_CSC_LINK != '' }}
+        timeout-minutes: 2
         shell: pwsh
         run: |
           if (-not $env:CHIRON_CODESIGN_CERT) {
             Write-Host "no self-signed certificate to trust (CA-issued certificate)"
             exit 0
           }
-          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CHIRON_CODESIGN_CERT)
-          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-            'Root', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
-          $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-          try {
-            $store.Add($cert)
-          } finally {
-            $store.Close()
+          certutil.exe -addstore -f Root $env:CHIRON_CODESIGN_CERT
+          if ($LASTEXITCODE -ne 0) {
+            throw "certutil -addstore failed with exit code $LASTEXITCODE"
           }
           Write-Host "trusted self-signed certificate for this runner: $env:CHIRON_CODESIGN_CERT"
 
       - name: Verify installer signature
         if: ${{ env.WIN_CSC_LINK != '' }}
+        timeout-minutes: 2
         shell: pwsh
         run: ./scripts/sign-windows.ps1 -Mode Verify
 
@@ -614,9 +634,14 @@ jobs:
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
+        timeout-minutes: 10
         with:
           name: chiron-desktop-${{ matrix.platform }}
           if-no-files-found: error
+          # release job 在同一次 run 里立刻消费 artifact，7 天足够。
+          retention-days: 7
+          # 产物本身已经是压缩过的 exe/zip，再做 zlib 压缩只烧 CPU 和时间。
+          compression-level: 0
           # 只收 x64 安装包、更新清单与自动更新签名资产：electron-builder 仍会在
           # release/ 下留 blockmap 与 builder-debug.yml，这里用精确文件名把它们挡在
           # artifact 之外，Release 也就不会出现一堆无关文件。
@@ -635,6 +660,7 @@ jobs:
   verify:
     name: verify frontend gates
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend-vue
@@ -665,6 +691,7 @@ jobs:
   release:
     name: publish release
     needs: [ build, verify ]
+    timeout-minutes: 10
     # 两个大小写都要：build 的触发条件是 v*/V*，本仓历史 tag 用大写 V
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
     runs-on: ubuntu-latest
@@ -706,6 +733,7 @@ jobs:
   sync-version:
     name: sync package version
     needs: [ build, verify, release ]
+    timeout-minutes: 5
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
     runs-on: ubuntu-latest
     steps:

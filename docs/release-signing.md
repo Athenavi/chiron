@@ -132,12 +132,12 @@ secrets 里。
      时把公钥证书导出到 `$RUNNER_TEMP\codesign-selfsigned.cer` 并写入
      `GITHUB_ENV` 的 `CHIRON_CODESIGN_CERT`；正式 CA 证书不写（`Subject != Issuer`），
      现有行为不变。
-   - `Trust self-signed code signing certificate` 在验签前用 .NET `X509Store` 把该公钥
-     证书直接写入 **runner 当前用户的** Root 存储（一次性 runner，job 结束即失效；
-     不用 `Import-Certificate`——它在无交互 runner 上会弹安全确认框一直挂着；
-     不需要管理员权限，也不影响其它机器），于是 `Verify installer signature` 的
-     `signtool verify /pa` 与 `sign-windows.ps1 -Mode Verify` 仍按最严格的链校验通过，
-     没有放宽验签策略。
+   - `Trust self-signed code signing certificate` 在验签前用 `certutil -addstore -f Root`
+     把该公钥证书加入 **runner 的** Root 存储（一次性 runner，job 结束即失效；
+     `Import-Certificate` 与 .NET `X509Store.Add` 在 runner 上都会无限挂起，实测踩过，
+     不能回退到它们；`certutil` 是纯命令行写入，该 step 另设 2 分钟超时），于是
+     `Verify installer signature` 的 `signtool verify /pa` 与
+     `sign-windows.ps1 -Mode Verify` 仍按最严格的链校验通过，没有放宽验签策略。
    - tag 发布的 `Require code signing certificate for tagged releases` 门禁照旧：
      缺 `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` 依然拒绝出包。
 
@@ -242,10 +242,11 @@ secrets 里。
 走路径 D 的自签证书时，`Prepare code signing certificate` 会额外导出公钥证书并写入
 `GITHUB_ENV` 的 `CHIRON_CODESIGN_CERT`；yml 在 `Verify installer signature` 之前
 插入 `Trust self-signed code signing certificate`（条件同样是
-`if: ${{ env.WIN_CSC_LINK != '' }}`，没有该变量时直接空操作），用 .NET `X509Store`
-把公钥证书直接写入 runner 当前用户的 Root 存储（`Import-Certificate` 会在无交互
-runner 上弹安全确认框挂住，不要用）。这一步只对自签证书生效，正式 CA 证书
-不会设置 `CHIRON_CODESIGN_CERT`，验签策略仍是 `signtool verify /pa`。
+`if: ${{ env.WIN_CSC_LINK != '' }}`，没有该变量时直接空操作），用
+`certutil -addstore -f Root` 把公钥证书加入 runner 的 Root 存储（`Import-Certificate`
+与 .NET `X509Store.Add` 在无交互 runner 上都会挂起，不要用；该 step 设 2 分钟超时）。
+这一步只对自签证书生效，正式 CA 证书不会设置 `CHIRON_CODESIGN_CERT`，
+验签策略仍是 `signtool verify /pa`。
 
 还没拿到证书时，可以先只加 `Verify installer signature` 并带上
 `continue-on-error: true` 观察一段时间：它会持续告诉你产物是否未签名，
