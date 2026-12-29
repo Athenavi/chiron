@@ -14,7 +14,8 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use chiron_engine::{
     MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture,
-    ProviderMessage, ProviderRequest, ProviderStream, Usage,
+    ProviderMessage, ProviderRequest, ProviderStream, Tool, ToolCall, ToolDefinition, ToolError,
+    ToolFuture, ToolRegistry, Usage,
 };
 use chiron_gateway::auth::{AuthStore, AuthUser, NewUser};
 use chiron_gateway::config::{Config, LOCAL_OWNER_EMAIL, SSE_READY_DATA};
@@ -31,8 +32,8 @@ use chiron_store::{
 };
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
-use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use serde_json::{Map, Value, json};
+use tokio::sync::{Notify, oneshot};
 use tower::ServiceExt;
 
 const LOOPBACK_PEER: &str = "127.0.0.1:50000";
@@ -1871,4 +1872,1160 @@ async fn turn_route_follows_the_configured_sessions_path() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["status"], "completed");
     assert_eq!(body["data"]["messages"][0]["content"], "custom path");
+}
+
+// ---------------------------------------------------------------------------
+// 工具注册、交互式审批与运行中取消
+// ---------------------------------------------------------------------------
+
+/// 记录调用参数并返回固定文本的测试工具；不访问文件系统或网络。
+struct RecordingTool {
+    name: &'static str,
+    result: &'static str,
+    calls: Arc<Mutex<Vec<Map<String, Value>>>>,
+}
+
+impl RecordingTool {
+    fn new(
+        name: &'static str,
+        result: &'static str,
+        calls: Arc<Mutex<Vec<Map<String, Value>>>>,
+    ) -> Self {
+        Self {
+            name,
+            result,
+            calls,
+        }
+    }
+}
+
+impl Tool for RecordingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.to_owned(),
+            description: "recording test tool".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "value": { "type": "string" } },
+                "required": ["value"],
+            }),
+        }
+    }
+
+    fn execute(&self, arguments: Map<String, Value>) -> ToolFuture<'_> {
+        let calls = Arc::clone(&self.calls);
+        let result = self.result;
+        Box::pin(async move {
+            calls.lock().expect("tool calls mutex").push(arguments);
+            Ok::<String, ToolError>(result.to_owned())
+        })
+    }
+}
+
+/// 用 `(tool, requires_approval)` 列表构造工具注册表。
+fn tool_registry(tools: Vec<(RecordingTool, bool)>) -> Arc<ToolRegistry> {
+    let mut registry = ToolRegistry::new();
+    for (tool, requires_approval) in tools {
+        registry
+            .register(tool, requires_approval)
+            .expect("test tool must register");
+    }
+    Arc::new(registry)
+}
+
+/// 一拍：模型发出一个工具调用后结束本次流。
+fn tool_call_step(call: ToolCall, input_tokens: u64, output_tokens: u64) -> MockStep {
+    Ok(vec![
+        ProviderEvent::ToolCall(call),
+        ProviderEvent::Finished {
+            finish_reason: Some("tool_calls".to_owned()),
+            usage: Usage {
+                input_tokens,
+                output_tokens,
+            },
+        },
+    ])
+}
+
+fn recorded_calls(calls: &Arc<Mutex<Vec<Map<String, Value>>>>) -> Vec<Value> {
+    calls
+        .lock()
+        .expect("tool calls mutex")
+        .iter()
+        .map(|arguments| Value::Object(arguments.clone()))
+        .collect()
+}
+
+fn event_kinds(events: &[chiron_store::RunEvent]) -> Vec<&str> {
+    events.iter().map(|event| event.kind.as_str()).collect()
+}
+
+fn event_values(events: &[chiron_store::RunEvent]) -> Vec<Value> {
+    events
+        .iter()
+        .map(|event| serde_json::from_str(&event.payload).expect("event payload json"))
+        .collect()
+}
+
+fn published_event_kinds(published: &[String]) -> Vec<String> {
+    published
+        .iter()
+        .map(|payload| {
+            let value: Value = serde_json::from_str(payload).expect("published payload json");
+            value["type"].as_str().expect("event type").to_owned()
+        })
+        .collect()
+}
+
+/// 在后台发起一个回合（与现有实时事件测试相同：HTTP 响应在回合结束后返回）。
+fn spawn_turn(
+    app: &Router,
+    token: &str,
+    session_id: &str,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    let uri = format!("/v1/sessions/{session_id}/turns");
+    let request = with_token(post_json(&uri, &json!({})), token);
+    let turn_app = app.clone();
+    tokio::spawn(async move {
+        let response = turn_app.oneshot(request).await.expect("turn request");
+        let status = response.status();
+        let body = read_json(response).await;
+        (status, body)
+    })
+}
+
+async fn submit_approval(
+    app: &Router,
+    token: &str,
+    session_id: &str,
+    tool_call_id: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let uri = format!("/v1/sessions/{session_id}/approvals/{tool_call_id}");
+    send(app, with_token(post_json(&uri, body), token)).await
+}
+
+async fn post_cancel(
+    app: &Router,
+    token: &str,
+    session_id: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let uri = format!("/v1/sessions/{session_id}/cancel");
+    let request = match body {
+        Some(value) => post_json(&uri, &value),
+        None => request("POST", &uri),
+    };
+    send(app, with_token(request, token)).await
+}
+
+/// 已启动并停在 `approval` 事件上的回合；用于从事件总线观察到审批后再走审批/取消路由。
+struct ApprovalHarness {
+    _dir: tempfile::TempDir,
+    store: Arc<SqliteStore>,
+    app: Router,
+    token: String,
+    owner: AuthUser,
+    owner_id: String,
+    owner_tenant: i64,
+    session_id: String,
+    mock: Arc<MockProvider>,
+    calls: Arc<Mutex<Vec<Map<String, Value>>>>,
+    subscription: EventSubscription,
+    turn_task: tokio::task::JoinHandle<(StatusCode, Value)>,
+    published: Vec<String>,
+    approval: Value,
+}
+
+impl ApprovalHarness {
+    fn scope(&self) -> SessionScope {
+        SessionScope::new(&self.owner_id, self.owner_tenant)
+    }
+
+    fn stored_events(&self) -> Vec<chiron_store::RunEvent> {
+        stored_events(&self.store, &self.scope(), &self.session_id)
+    }
+
+    fn recorded_calls(&self) -> Vec<Value> {
+        recorded_calls(&self.calls)
+    }
+
+    /// 等待回合请求返回，并把剩余已发布事件收进 `published`。
+    async fn finish(&mut self) -> Value {
+        let (status, body) = tokio::time::timeout(Duration::from_secs(5), &mut self.turn_task)
+            .await
+            .expect("turn must finish after the approval decision or cancellation")
+            .expect("turn task must not panic");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["success"], true);
+        loop {
+            match self.subscription.try_recv() {
+                Ok(event) => {
+                    assert_eq!(
+                        event.scope(),
+                        &EventScope::for_session(&self.owner, &self.session_id)
+                    );
+                    self.published.push(event.payload().to_owned());
+                }
+                Err(EventTryRecvError::Empty) => break,
+                Err(error) => panic!("unexpected subscription state: {error:?}"),
+            }
+        }
+        body["data"].clone()
+    }
+}
+
+async fn start_approval_turn() -> ApprovalHarness {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let registry = tool_registry(vec![(
+        RecordingTool::new("guarded", "guarded result", Arc::clone(&calls)),
+        true,
+    )]);
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(
+            ToolCall::new("call_1", "guarded", r#"{"value":"original"}"#),
+            3,
+            2,
+        ),
+        text_step("finished after approval", 4, 1),
+    ]));
+    let (_dir, store, state) = sqlite_state(
+        Some(
+            AgentService::new(mock.clone())
+                .with_model("approval-model")
+                .with_tools(registry),
+        ),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let session_id = create_session(&app, &token, "approval turn").await;
+    append_user_message(&app, &token, &session_id, "use the guarded tool").await;
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+    let turn_task = spawn_turn(&app, &token, &session_id);
+
+    let mut published = Vec::new();
+    let approval = loop {
+        let event = next_published_event(&mut subscription).await;
+        assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+        let payload: Value = serde_json::from_str(event.payload()).expect("event json");
+        let kind = payload["type"].as_str().unwrap_or_default().to_owned();
+        published.push(event.payload().to_owned());
+        if kind == "approval" {
+            break payload;
+        }
+        assert!(
+            !matches!(kind.as_str(), "done" | "cancelled" | "error"),
+            "turn reached terminal event {kind} before asking for approval: {payload}"
+        );
+    };
+
+    ApprovalHarness {
+        _dir,
+        store,
+        app,
+        token,
+        owner,
+        owner_id,
+        owner_tenant,
+        session_id,
+        mock,
+        calls,
+        subscription,
+        turn_task,
+        published,
+        approval,
+    }
+}
+
+#[tokio::test]
+async fn registered_tool_without_approval_runs_and_persists_the_tool_flow() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let registry = tool_registry(vec![(
+        RecordingTool::new("echo", "echo result", Arc::clone(&calls)),
+        false,
+    )]);
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(
+            ToolCall::new("call_1", "echo", r#"{"value":"hello"}"#),
+            5,
+            3,
+        ),
+        text_step("final answer", 7, 4),
+    ]));
+    let (_dir, store, state) = sqlite_state(
+        Some(
+            AgentService::new(mock.clone())
+                .with_model("tool-model")
+                .with_tools(registry),
+        ),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let session_id = create_session(&app, &token, "tool run").await;
+    append_user_message(&app, &token, &session_id, "run echo").await;
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["input_tokens"], 12);
+    assert_eq!(data["output_tokens"], 7);
+    assert!(data["error"].is_null());
+    let turn_id = data["turn_id"].as_str().expect("turn id").to_owned();
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[0]["content"], "");
+    assert_eq!(messages[0]["seq"], 2);
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(messages[1]["content"], "echo result");
+    assert_eq!(messages[1]["seq"], 3);
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(messages[2]["content"], "final answer");
+    assert_eq!(messages[2]["seq"], 4);
+
+    // 工具执行一次且收到模型给的参数；结果作为工具消息回灌模型。
+    assert_eq!(recorded_calls(&calls), vec![json!({"value": "hello"})]);
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].tools.len(), 1);
+    assert_eq!(requests[0].tools[0].name, "echo");
+    assert_eq!(
+        requests[1].messages,
+        vec![
+            ProviderMessage::User("run echo".to_owned()),
+            ProviderMessage::Assistant {
+                content: String::new(),
+                tool_calls: vec![ToolCall::new("call_1", "echo", r#"{"value":"hello"}"#)],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call_1".to_owned(),
+                content: "echo result".to_owned(),
+                is_error: false,
+            },
+        ]
+    );
+
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let turns = store.list_turns_for(&scope, &session_id).expect("turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].id, turn_id);
+    assert_eq!(turns[0].status, StoreTurnStatus::Completed);
+    assert_eq!(turns[0].error, None);
+    assert_eq!(turns[0].model.as_deref(), Some("tool-model"));
+    assert_eq!(turns[0].input_tokens, Some(12));
+    assert_eq!(turns[0].output_tokens, Some(7));
+    let stored_messages = store
+        .list_messages_for(&scope, &session_id)
+        .expect("stored messages");
+    assert_eq!(
+        stored_messages
+            .iter()
+            .map(|message| (message.role.as_str(), message.content.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("user", "run echo"),
+            ("assistant", ""),
+            ("tool", "echo result"),
+            ("assistant", "final answer"),
+        ]
+    );
+
+    // 事件按 seq 落库，且发布负载与落库负载逐字节一致。
+    let stored = stored_events(&store, &scope, &session_id);
+    assert_eq!(
+        event_kinds(&stored),
+        vec!["usage", "tool_call", "tool_result", "text", "usage", "done"]
+    );
+    let payloads = event_values(&stored);
+    for (index, payload) in payloads.iter().enumerate() {
+        assert_eq!(payload["seq"], index as u64 + 1);
+        assert_eq!(payload["id"], format!("{turn_id}:{}", index + 1));
+        assert_eq!(payload["type"], stored[index].kind);
+    }
+    assert_eq!(payloads[1]["data"]["id"], "call_1");
+    assert_eq!(payloads[1]["data"]["name"], "echo");
+    assert_eq!(payloads[1]["data"]["arguments"], r#"{"value":"hello"}"#);
+    assert_eq!(payloads[2]["data"]["id"], "call_1");
+    assert_eq!(payloads[2]["data"]["name"], "echo");
+    assert_eq!(payloads[2]["data"]["content"], "echo result");
+    assert!(payloads[2]["data"].get("error").is_none());
+    assert_eq!(payloads[5]["data"]["input_tokens"], 12);
+    assert_eq!(payloads[5]["data"]["output_tokens"], 7);
+
+    let mut published = Vec::new();
+    while let Ok(event) = subscription.try_recv() {
+        assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+        published.push(event.payload().to_owned());
+    }
+    assert_eq!(
+        published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn approval_route_approve_executes_tool_and_persists_events() {
+    let mut h = start_approval_turn().await;
+    assert_eq!(h.approval["type"], "approval");
+    assert_eq!(h.approval["seq"], 3);
+    assert_eq!(h.approval["data"]["id"], "call_1");
+    assert_eq!(h.approval["data"]["name"], "guarded");
+    assert_eq!(h.approval["data"]["arguments"], r#"{"value":"original"}"#);
+    assert_eq!(
+        published_event_kinds(&h.published),
+        vec!["usage", "tool_call", "approval"]
+    );
+    assert!(h.recorded_calls().is_empty());
+    assert!(!h.turn_task.is_finished());
+
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_1",
+        &json!({"decision": "approve", "reason": "looks fine"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true, "data": {"accepted": true}}));
+
+    let data = h.finish().await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["input_tokens"], 7);
+    assert_eq!(data["output_tokens"], 3);
+    assert!(data["error"].is_null());
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[0]["content"], "");
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(messages[1]["content"], "guarded result");
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(messages[2]["content"], "finished after approval");
+
+    let requests = h.mock.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["guarded"]
+    );
+    assert_eq!(
+        requests[1].messages.last(),
+        Some(&ProviderMessage::Tool {
+            tool_call_id: "call_1".to_owned(),
+            content: "guarded result".to_owned(),
+            is_error: false,
+        })
+    );
+    assert_eq!(h.recorded_calls(), vec![json!({"value": "original"})]);
+
+    let stored = h.stored_events();
+    assert_eq!(
+        event_kinds(&stored),
+        vec![
+            "usage",
+            "tool_call",
+            "approval",
+            "tool_result",
+            "text",
+            "usage",
+            "done"
+        ]
+    );
+    let payloads = event_values(&stored);
+    for (index, payload) in payloads.iter().enumerate() {
+        assert_eq!(payload["seq"], index as u64 + 1);
+    }
+    assert_eq!(payloads[2], h.approval);
+    assert_eq!(payloads[3]["type"], "tool_result");
+    assert_eq!(payloads[3]["data"]["id"], "call_1");
+    assert_eq!(payloads[3]["data"]["name"], "guarded");
+    assert_eq!(payloads[3]["data"]["content"], "guarded result");
+    assert!(payloads[3]["data"].get("error").is_none());
+    assert_eq!(
+        h.published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+
+    let scope = h.scope();
+    let turns = h
+        .store
+        .list_turns_for(&scope, &h.session_id)
+        .expect("turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].status, StoreTurnStatus::Completed);
+    assert_eq!(turns[0].input_tokens, Some(7));
+    assert_eq!(turns[0].output_tokens, Some(3));
+    assert!(turns[0].finished_at.is_some());
+
+    // 已消费票据在回合结束后再次提交 -> 404。
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_1",
+        &json!({"decision": "approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+}
+
+#[tokio::test]
+async fn approval_route_reject_skips_tool_and_feeds_denial_back() {
+    let mut h = start_approval_turn().await;
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_1",
+        &json!({"decision": "reject", "reason": "no thanks"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true, "data": {"accepted": true}}));
+
+    let data = h.finish().await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["input_tokens"], 7);
+    assert_eq!(data["output_tokens"], 3);
+    assert!(data["error"].is_null());
+    assert!(
+        h.recorded_calls().is_empty(),
+        "a rejected tool must never execute"
+    );
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["role"], "tool");
+    let denial = messages[1]["content"].as_str().expect("tool content");
+    let denial_json: Value = serde_json::from_str(denial).expect("tool error json");
+    assert_eq!(
+        denial_json["error"],
+        "Tool 'guarded' denied by user: no thanks"
+    );
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(messages[2]["content"], "finished after approval");
+
+    let requests = h.mock.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].messages.last(),
+        Some(&ProviderMessage::Tool {
+            tool_call_id: "call_1".to_owned(),
+            content: denial.to_owned(),
+            is_error: true,
+        })
+    );
+
+    let stored = h.stored_events();
+    assert_eq!(
+        event_kinds(&stored),
+        vec![
+            "usage",
+            "tool_call",
+            "approval",
+            "tool_result",
+            "text",
+            "usage",
+            "done"
+        ]
+    );
+    let payloads = event_values(&stored);
+    assert_eq!(payloads[3]["type"], "tool_result");
+    assert_eq!(payloads[3]["data"]["error"], true);
+    assert_eq!(payloads[3]["data"]["content"], denial);
+    assert_eq!(
+        h.published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn approval_route_edit_executes_with_edited_arguments_from_object_or_string() {
+    for (label, arguments) in [
+        ("object", json!({"value": "edited"})),
+        ("json string", json!(r#"{"value":"edited"}"#)),
+    ] {
+        let mut h = start_approval_turn().await;
+        let (status, body) = submit_approval(
+            &h.app,
+            &h.token,
+            &h.session_id,
+            "call_1",
+            &json!({"decision": "edit", "arguments": arguments, "reason": "adjusted"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+        assert_eq!(
+            body,
+            json!({"success": true, "data": {"accepted": true}}),
+            "{label}"
+        );
+
+        let data = h.finish().await;
+        assert_eq!(data["status"], "completed", "{label}");
+        assert_eq!(
+            h.recorded_calls(),
+            vec![json!({"value": "edited"})],
+            "{label}: the tool must receive the edited arguments"
+        );
+        let messages = data["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 3, "{label}");
+        assert_eq!(messages[1]["role"], "tool", "{label}");
+        assert_eq!(messages[1]["content"], "guarded result", "{label}");
+        let requests = h.mock.recorded_requests();
+        assert_eq!(requests.len(), 2, "{label}");
+        assert_eq!(
+            requests[1].messages.last(),
+            Some(&ProviderMessage::Tool {
+                tool_call_id: "call_1".to_owned(),
+                content: "guarded result".to_owned(),
+                is_error: false,
+            }),
+            "{label}"
+        );
+
+        let stored = h.stored_events();
+        assert_eq!(
+            event_kinds(&stored),
+            vec![
+                "usage",
+                "tool_call",
+                "approval",
+                "tool_result",
+                "text",
+                "usage",
+                "done"
+            ],
+            "{label}"
+        );
+        let payloads = event_values(&stored);
+        assert_eq!(
+            payloads[1]["data"]["arguments"], r#"{"value":"original"}"#,
+            "{label}: tool_call keeps the model's original arguments"
+        );
+        assert_eq!(
+            payloads[2]["data"]["arguments"], r#"{"value":"original"}"#,
+            "{label}: approval event keeps the original arguments"
+        );
+        assert_eq!(payloads[3]["data"]["content"], "guarded result", "{label}");
+        assert!(payloads[3]["data"].get("error").is_none(), "{label}");
+    }
+}
+
+#[tokio::test]
+async fn approval_route_enforces_scope_auth_and_single_use() {
+    let mut h = start_approval_turn().await;
+    let (bob, bob_token) =
+        seed_password_user(&h.store, "bob-approval@example.com", "bob-pass", "member");
+    assert_eq!(bob.tenant_id, h.owner_tenant);
+    let (carol, carol_token) = seed_tenant_user(&h.store, "carol-approval@example.com", 2);
+    assert_eq!(carol.tenant_id, 2);
+    let (_readonly, readonly_token) = seed_password_user(
+        &h.store,
+        "readonly-approval@example.com",
+        "readonly-pass",
+        "readonly",
+    );
+
+    let uri = format!("/v1/sessions/{}/approvals/call_1", h.session_id);
+    let approve = json!({"decision": "approve"});
+
+    // 未认证 / 无效令牌 -> 401；readonly -> 403；都不消费票据。
+    let (status, body) = send(&h.app, post_json(&uri, &approve)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        with_token(post_json(&uri, &approve), "chiron_not-a-real-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) =
+        submit_approval(&h.app, &readonly_token, &h.session_id, "call_1", &approve).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "forbidden");
+
+    // 同租户他人、其他租户、错误会话、错误 tool_call_id -> 一致的 404，不泄漏票据。
+    for (label, token, session_id, call_id) in [
+        (
+            "same-tenant other user",
+            bob_token.as_str(),
+            h.session_id.as_str(),
+            "call_1",
+        ),
+        (
+            "other tenant",
+            carol_token.as_str(),
+            h.session_id.as_str(),
+            "call_1",
+        ),
+        (
+            "other session",
+            h.token.as_str(),
+            "sess_not_this_turn",
+            "call_1",
+        ),
+        (
+            "missing ticket",
+            h.token.as_str(),
+            h.session_id.as_str(),
+            "call_missing",
+        ),
+    ] {
+        let (status, body) = submit_approval(&h.app, token, session_id, call_id, &approve).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
+        assert_eq!(body["code"], "not_found", "{label}");
+    }
+    assert!(h.recorded_calls().is_empty());
+    assert!(
+        !h.turn_task.is_finished(),
+        "scope/auth failures must not consume the pending ticket"
+    );
+
+    // 当前用户 + 租户 + 会话 + 票据才可决定。
+    let (status, body) = submit_approval(&h.app, &h.token, &h.session_id, "call_1", &approve).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // 已消费票据即使回合尚未收尾也立即不可再决定。
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_1",
+        &json!({"decision": "reject"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+
+    let data = h.finish().await;
+    assert_eq!(data["status"], "completed");
+    assert_eq!(h.recorded_calls(), vec![json!({"value": "original"})]);
+    // 回合结束后再次提交 -> 404。
+    let (status, body) = submit_approval(&h.app, &h.token, &h.session_id, "call_1", &approve).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn approval_route_rejects_invalid_bodies_without_consuming_the_ticket() {
+    let mut h = start_approval_turn().await;
+    let invalid_bodies = [
+        json!({}),
+        json!({"decision": "maybe"}),
+        json!({"decision": "APPROVE"}),
+        json!({"decision": 1}),
+        json!({"decision": null}),
+        json!({"decision": "edit"}),
+        json!({"decision": "edit", "arguments": null}),
+        json!({"decision": "edit", "arguments": "not json"}),
+        json!({"decision": "edit", "arguments": "[1,2]"}),
+        json!({"decision": "edit", "arguments": "null"}),
+        json!({"decision": "edit", "arguments": [1, 2]}),
+        json!({"decision": "edit", "arguments": 42}),
+        json!({"decision": "approve", "arguments": "[1,2]"}),
+        json!({"decision": "approve", "arguments": 42}),
+        json!({"decision": "approve", "extra": true}),
+        json!({"decision": "approve", "reason": 123}),
+        json!([]),
+        json!("approve"),
+        json!(null),
+        json!(42),
+    ];
+    for body in invalid_bodies {
+        let (status, response) =
+            submit_approval(&h.app, &h.token, &h.session_id, "call_1", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body}: {response}");
+        assert_eq!(
+            response,
+            json!({
+                "success": false,
+                "code": "bad_request",
+                "error": "invalid request body",
+                "message": "invalid request body",
+            }),
+            "body {body}"
+        );
+    }
+    let uri = format!("/v1/sessions/{}/approvals/call_1", h.session_id);
+    for raw in ["", "{not json", r#"{"decision":"approve"} trailing"#] {
+        let (status, response) = send(&h.app, with_token(post_raw_json(&uri, raw), &h.token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "raw {raw:?}: {response}");
+        assert_eq!(response["code"], "bad_request", "raw {raw:?}");
+    }
+    let (status, response) = send(&h.app, with_token(request("POST", &uri), &h.token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+
+    // 非法请求都没有消费票据或推进回合；随后合法决定仍能成功。
+    assert!(h.recorded_calls().is_empty());
+    assert!(!h.turn_task.is_finished());
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_1",
+        &json!({"decision": "approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = h.finish().await;
+    assert_eq!(data["status"], "completed");
+}
+
+/// 进入建流后通知测试，然后永久挂起的 Provider。
+struct SignallingPendingProvider {
+    started: Arc<Notify>,
+}
+
+impl Provider for SignallingPendingProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderFuture<'_> {
+        let started = Arc::clone(&self.started);
+        Box::pin(async move {
+            started.notify_one();
+            std::future::pending::<Result<ProviderStream, ProviderError>>().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancel_route_cancels_a_pending_turn_and_cleans_up_active_state() {
+    let started = Arc::new(Notify::new());
+    let (_dir, store, state) = sqlite_state(
+        Some(
+            AgentService::new(Arc::new(SignallingPendingProvider {
+                started: Arc::clone(&started),
+            }))
+            .with_model("cancel-model"),
+        ),
+        // 远大于测试超时：请求必须由 cancel 路由结束，而不是回合超时。
+        Duration::from_secs(30),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let (bob, bob_token) =
+        seed_password_user(&store, "bob-cancel@example.com", "bob-pass", "member");
+    assert_eq!(bob.tenant_id, owner_tenant);
+    let (_readonly, readonly_token) = seed_password_user(
+        &store,
+        "readonly-cancel@example.com",
+        "readonly-pass",
+        "readonly",
+    );
+    let session_id = create_session(&app, &token, "cancel pending").await;
+    append_user_message(&app, &token, &session_id, "hang").await;
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let mut turn_task = spawn_turn(&app, &token, &session_id);
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("provider stream must start");
+
+    let cancel_uri = format!("/v1/sessions/{session_id}/cancel");
+    // 未认证 / 无效令牌 -> 401；readonly -> 403；同租户他人同 session_id -> 404。
+    let (status, body) = send(&app, post_json(&cancel_uri, &json!({}))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = send(
+        &app,
+        with_token(
+            post_json(&cancel_uri, &json!({})),
+            "chiron_not-a-real-token",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = post_cancel(&app, &readonly_token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = post_cancel(&app, &bob_token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+
+    // 请求体只接受 `{}`：带字段对象、数组/标量/null、空体或非法 JSON 都是 400。
+    for invalid in [
+        json!({"force": true}),
+        json!([]),
+        json!(null),
+        json!("cancel"),
+    ] {
+        let (status, body) = post_cancel(&app, &token, &session_id, Some(invalid.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {invalid}: {body}");
+        assert_eq!(body["code"], "bad_request");
+    }
+    let (status, body) = post_cancel(&app, &token, &session_id, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(
+        &app,
+        with_token(post_raw_json(&cancel_uri, "{not json"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        !turn_task.is_finished(),
+        "rejected cancel requests must not cancel the active turn"
+    );
+
+    // 当前用户取消最新 active 回合。
+    let (status, body) = post_cancel(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true, "data": {"cancelled": true}}));
+
+    let (status, body) = tokio::time::timeout(Duration::from_secs(3), &mut turn_task)
+        .await
+        .expect("cancelled turn must return promptly")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], true);
+    let data = body["data"].clone();
+    assert_eq!(data["status"], "cancelled");
+    assert!(data["error"].is_null());
+    assert_eq!(data["input_tokens"], 0);
+    assert_eq!(data["output_tokens"], 0);
+    assert!(data["messages"].as_array().expect("messages").is_empty());
+    let turn_id = data["turn_id"].as_str().expect("turn id").to_owned();
+
+    // 事件含 cancelled 终态，先落库再发布的负载一致；回合落 cancelled 且不残留消息。
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored = stored_events(&store, &scope, &session_id);
+    assert_eq!(event_kinds(&stored), vec!["cancelled"]);
+    let payloads = event_values(&stored);
+    assert_eq!(payloads[0]["type"], "cancelled");
+    assert_eq!(payloads[0]["seq"], 1);
+    assert_eq!(payloads[0]["id"], format!("{turn_id}:1"));
+    let mut published = Vec::new();
+    while let Ok(event) = subscription.try_recv() {
+        assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+        published.push(event.payload().to_owned());
+    }
+    assert_eq!(
+        published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+
+    let turns = store.list_turns_for(&scope, &session_id).expect("turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].id, turn_id);
+    assert_eq!(turns[0].status, StoreTurnStatus::Cancelled);
+    assert_eq!(turns[0].error, None);
+    assert!(turns[0].finished_at.is_some());
+    let messages = store
+        .list_messages_for(&scope, &session_id)
+        .expect("messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "user");
+
+    // 回合完成并清理后再次取消 -> 404；其他用户始终 404。
+    let (status, body) = post_cancel(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+    let (status, body) = post_cancel(&app, &bob_token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn cancel_route_ends_a_turn_waiting_for_approval_and_invalidates_the_ticket() {
+    let mut h = start_approval_turn().await;
+    assert_eq!(
+        published_event_kinds(&h.published),
+        vec!["usage", "tool_call", "approval"]
+    );
+    assert!(h.recorded_calls().is_empty());
+
+    let (status, body) = post_cancel(&h.app, &h.token, &h.session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true, "data": {"cancelled": true}}));
+
+    let data = h.finish().await;
+    assert_eq!(data["status"], "cancelled");
+    assert!(data["error"].is_null());
+    assert!(
+        h.recorded_calls().is_empty(),
+        "the guarded tool must not execute after cancellation"
+    );
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[1]["role"], "tool");
+    let cancelled_tool: Value = serde_json::from_str(
+        messages[1]["content"]
+            .as_str()
+            .expect("cancelled tool content"),
+    )
+    .expect("cancelled tool error json");
+    assert_eq!(cancelled_tool["error"], "tool call cancelled");
+
+    let stored = h.stored_events();
+    assert_eq!(
+        event_kinds(&stored),
+        vec!["usage", "tool_call", "approval", "cancelled"]
+    );
+    let payloads = event_values(&stored);
+    for (index, payload) in payloads.iter().enumerate() {
+        assert_eq!(payload["seq"], index as u64 + 1);
+    }
+    assert_eq!(
+        h.published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+    let turns = h
+        .store
+        .list_turns_for(&h.scope(), &h.session_id)
+        .expect("turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].status, StoreTurnStatus::Cancelled);
+    assert_eq!(turns[0].error, None);
+    assert!(turns[0].finished_at.is_some());
+
+    // 取消后票据失效：再提交 approve -> 404；再次取消 -> 404。
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_1",
+        &json!({"decision": "approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = post_cancel(&h.app, &h.token, &h.session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+}
+
+/// 一进入执行就通知测试并永久挂起的工具。
+struct HangingTool {
+    started: Arc<Notify>,
+}
+
+impl Tool for HangingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "hang".to_owned(),
+            description: "never finishes".to_owned(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    fn execute(&self, _arguments: Map<String, Value>) -> ToolFuture<'_> {
+        let started = Arc::clone(&self.started);
+        Box::pin(async move {
+            started.notify_one();
+            std::future::pending::<Result<String, ToolError>>().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancel_route_stops_a_hanging_tool_and_persists_the_cancelled_tool_call() {
+    let started = Arc::new(Notify::new());
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(
+            HangingTool {
+                started: Arc::clone(&started),
+            },
+            false,
+        )
+        .expect("register hanging tool");
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(ToolCall::new("call_hang", "hang", "{}"), 2, 1),
+        text_step("unreachable", 1, 1),
+    ]));
+    let (_dir, store, state) = sqlite_state(
+        Some(
+            AgentService::new(mock.clone())
+                .with_model("hang-model")
+                .with_tools(Arc::new(registry)),
+        ),
+        Duration::from_secs(30),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let session_id = create_session(&app, &token, "cancel hanging tool").await;
+    append_user_message(&app, &token, &session_id, "hang in the tool").await;
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+
+    let mut turn_task = spawn_turn(&app, &token, &session_id);
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("hanging tool must start");
+    let (status, body) = post_cancel(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = tokio::time::timeout(Duration::from_secs(3), &mut turn_task)
+        .await
+        .expect("cancelled hanging tool must return promptly")
+        .expect("turn task must not panic");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = body["data"].clone();
+    assert_eq!(data["status"], "cancelled");
+    assert_eq!(
+        mock.recorded_requests().len(),
+        1,
+        "no second model call after cancellation"
+    );
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[1]["role"], "tool");
+    let cancelled_tool: Value = serde_json::from_str(
+        messages[1]["content"]
+            .as_str()
+            .expect("cancelled tool content"),
+    )
+    .expect("cancelled tool error json");
+    assert_eq!(cancelled_tool["error"], "tool call cancelled");
+
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored = stored_events(&store, &scope, &session_id);
+    assert_eq!(
+        event_kinds(&stored),
+        vec!["usage", "tool_call", "cancelled"]
+    );
+    let mut published = Vec::new();
+    while let Ok(event) = subscription.try_recv() {
+        assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+        published.push(event.payload().to_owned());
+    }
+    assert_eq!(
+        published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+    let turns = store.list_turns_for(&scope, &session_id).expect("turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].status, StoreTurnStatus::Cancelled);
+    assert!(turns[0].finished_at.is_some());
+
+    let (status, _) = post_cancel(&app, &token, &session_id, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

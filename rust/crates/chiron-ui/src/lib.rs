@@ -7,8 +7,8 @@
 //! - [`theme`]：Chiron 品牌主题（Light / Dark）颜色契约、主题名解析与对比度守卫。
 //! - [`i18n`]：`zh-CN` / `en-US` / `ar` 三语核心文案表、`Lang` 判定与 RTL 标志。
 //! - [`shell`]：可交互应用壳（导航、主题/语言切换、RTL、命令面板与页面骨架）。
-//! - [`chat`]：Chat 页的会话/用户/消息加载、发送、自动回复状态机、会话级 SSE 流式草稿与
-//!   `chiron-client` 异步结果映射。
+//! - [`chat`]：Chat 页的会话/用户/消息加载、发送、自动回复状态机、会话级 SSE 流式草稿、
+//!   临时工具卡/审批与运行中取消，以及 `chiron-client` 异步结果映射。
 //!
 //! 旧前端的 `check-z-index-tokens`、`check-theme-token-contract`、`check-motion-tokens`、
 //! `check-font-size-ratchet`、`check-i18n-*`、`check-rtl-logical` 等设计守卫脚本，
@@ -21,8 +21,10 @@ pub mod theme;
 pub mod tokens;
 
 pub use chat::{
+    ApprovalDecision, ApprovalFailure, ApprovalRequest, CancelFailure, CancelRequest,
     ChatActionError, ChatFailure, ChatPhase, ChatState, CreateOutcome, HydrationOutcome,
-    MessageLoadRequest, MessagePhase, ReplyFailure, SendRequest, TurnRequest,
+    MessageLoadRequest, MessagePhase, ReplyFailure, SendRequest, ToolApprovalState, ToolCallCard,
+    ToolCallStatus, TurnRequest,
 };
 pub use i18n::{Lang, Msg, tr, tr_key};
 pub use shell::{AppShell, NAV_ITEMS};

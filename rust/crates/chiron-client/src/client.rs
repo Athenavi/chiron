@@ -199,6 +199,42 @@ pub trait ChironClient: Send + Sync {
     /// such as 404 or 503 keep the token and map to [`ClientError::HttpStatus`].
     async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError>;
 
+    /// Request cancellation of a session's running turn:
+    /// `POST /v1/sessions/{id}/cancel` with `{}`.
+    ///
+    /// The id is treated as one opaque path segment and percent-encoded. Any 2xx response
+    /// (normally 200) is accepted as "cancellation requested"; the response payload is
+    /// neither interpreted nor returned. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; gateway failures such as 404 (unknown session) or
+    /// 409 (no running turn) keep the token and map to [`ClientError::HttpStatus`] with the
+    /// same redacted code/message as every other request.
+    async fn cancel_turn(&self, session_id: &str) -> Result<(), ClientError>;
+
+    /// Answer a pending tool approval:
+    /// `POST /v1/sessions/{id}/approvals/{tool_call_id}`.
+    ///
+    /// `decision` must be one of `approve`, `reject`, or `edit`; any other value is rejected
+    /// locally with [`ClientError::Config`] before a request is sent (the gateway validates
+    /// it again). Both ids are treated as single opaque path segments and percent-encoded,
+    /// so characters such as `/`, spaces, `?`, and `#` cannot change the request target.
+    ///
+    /// The JSON body always carries `"decision"`. `arguments` is included only when it is
+    /// `Some` and is sent verbatim (including an explicit JSON `null`); `reason` is included
+    /// only when it is `Some`. Any 2xx response is accepted and its payload is neither
+    /// interpreted nor returned. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; gateway failures such as 400 (invalid decision or
+    /// arguments), 404 (unknown session or tool call), or 409 (approval no longer pending)
+    /// keep the token and map to [`ClientError::HttpStatus`] with the same redacted
+    /// code/message as every other request.
+    async fn respond_approval(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+        decision: &str,
+        arguments: Option<serde_json::Value>,
+        reason: Option<&str>,
+    ) -> Result<(), ClientError>;
+
     /// Open the gateway event stream: `GET /v1/events` (`text/event-stream`).
     ///
     /// When a token is held it is sent as `Authorization: Bearer` (the gateway is adding

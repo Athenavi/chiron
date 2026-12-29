@@ -14,8 +14,9 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::chat::{
-    self, ChatFailure, ChatPhase, ChatState, MessagePhase, ReplyFailure, TurnRequest,
-    format_session_time, message_role_label, user_display_name,
+    self, ApprovalDecision, ChatFailure, ChatPhase, ChatState, MessagePhase, ReplyFailure,
+    ToolApprovalState, ToolCallCard, ToolCallStatus, TurnRequest, format_session_time,
+    message_role_label, user_display_name,
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
@@ -96,6 +97,19 @@ fn session_title(session: &SessionSummary) -> String {
 /// 会话时间：优先最后更新时间，缺失时回退创建时间。
 fn session_time(session: &SessionSummary) -> Option<String> {
     format_session_time(session.updated_at).or_else(|| format_session_time(session.created_at))
+}
+
+/// 工具卡中长参数/结果的展示摘要：保留前 `max_chars` 个字符并追加省略号。
+///
+/// 完整文本仍保存在 [`ToolCallCard`] 中，这里只限制单张卡片占用的渲染空间。
+fn tool_text_summary(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let mut summary: String = text.chars().take(max_chars).collect();
+        summary.push('…');
+        summary
+    }
 }
 
 fn page_matches(lang: Lang, msg: Msg, query: &str) -> bool {
@@ -423,6 +437,63 @@ impl AppShell {
         self.stream_task = Some(task);
     }
 
+    /// 提交一次工具审批（批准/拒绝）；重复点击由 [`ChatState::begin_approval`] 的令牌守卫拒绝。
+    ///
+    /// 结果只更新临时工具卡的审批状态：成功后等待后续 `tool_result` 事件，失败保留工具卡
+    /// 原状态并显示本地化错误，允许再次点击重试；不会伪造工具执行结果。
+    fn start_approval(
+        &mut self,
+        tool_call_id: &str,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_approval(tool_call_id, decision) else {
+            return;
+        };
+        let session_id = request.session_id().to_owned();
+        let tool_call_id = request.tool_call_id().to_owned();
+        let decision = request.decision().as_str();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome =
+                chat::respond_approval(client.as_ref(), &session_id, &tool_call_id, decision).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.chat.apply_approval(&request, outcome) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 请求取消当前回合；重复点击由 [`ChatState::begin_cancel`] 拒绝。
+    ///
+    /// 取消请求不持有 `stream_task`：`run_turn` 的最终响应仍由原来的订阅任务接收，成功
+    /// 后继续显示“停止中”直到最终 `cancelled` 响应经现有失败/重试路径收尾；失败时恢复
+    /// 停止按钮并显示本地化错误。
+    fn start_cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_cancel() else {
+            return;
+        };
+        let session_id = request.session_id().to_owned();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::cancel_turn(client.as_ref(), &session_id).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.chat.apply_cancel(&request, outcome) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn on_retry_hydration(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.start_hydration(cx);
         cx.notify();
@@ -435,6 +506,10 @@ impl AppShell {
 
     fn on_send_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.start_send(cx);
+    }
+
+    fn on_stop_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_cancel(cx);
     }
 
     fn on_new_session_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1338,7 +1413,8 @@ impl AppShell {
                 .into_any_element(),
             MessagePhase::Ready => {
                 let streaming = self.chat.streaming_draft();
-                if self.chat.messages().is_empty() && streaming.is_none() {
+                let tools = self.chat.tool_cards();
+                if self.chat.messages().is_empty() && tools.is_empty() && streaming.is_none() {
                     div()
                         .v_flex()
                         .flex_1()
@@ -1359,6 +1435,11 @@ impl AppShell {
                             self.chat_message_row(index, message, cx).into_any_element()
                         })
                         .collect::<Vec<_>>();
+                    // 临时工具卡只用于展示当前生成回合的 tool_call/approval/tool_result；
+                    // 最终响应落地后清空，由持久化的 assistant/tool 消息取代，不会重复显示。
+                    for (index, card) in tools.iter().enumerate() {
+                        rows.push(self.chat_tool_card(index, card, cx).into_any_element());
+                    }
                     if let Some(text) = streaming {
                         rows.push(self.chat_streaming_row(text, cx).into_any_element());
                     }
@@ -1449,6 +1530,228 @@ impl AppShell {
                     .text_color(gpui_kit::rgb(color_u32(theme.text)))
                     .child(message.content.clone()),
             )
+    }
+
+    /// 当前生成回合的临时工具卡：工具名/状态、参数、结果，以及等待审批时的
+    /// Approve / Reject 按钮（真实 on_click；提交中禁用防重入；失败显示错误并可重试）。
+    fn chat_tool_card(
+        &self,
+        index: usize,
+        card: &ToolCallCard,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let status_color = match card.status() {
+            ToolCallStatus::Running => theme.info,
+            ToolCallStatus::AwaitingApproval => theme.warning,
+            ToolCallStatus::Succeeded => theme.success,
+            ToolCallStatus::Failed => theme.danger,
+        };
+        let mut view = div()
+            .id(("chat-tool", index))
+            .role(Role::ListItem)
+            .accessibility_id(format!("chat.tool.{index}"))
+            .aria_label(format!("{} {}", tr(lang, Msg::ChatToolCall), card.name()))
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.code_bg)))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.info)))
+                            .child(tr(lang, Msg::ChatToolCall)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(card.name().to_owned()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(status_color)))
+                            .child(tr(lang, card.status().message())),
+                    ),
+            );
+        if !card.arguments().trim().is_empty() {
+            view = view.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatToolArguments)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(tool_text_summary(card.arguments(), 400)),
+                    ),
+            );
+        }
+        if let Some(result) = card.result() {
+            let result_color = if card.status() == ToolCallStatus::Failed {
+                theme.danger
+            } else {
+                theme.text
+            };
+            view = view.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatToolResult)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(result_color)))
+                            .child(tool_text_summary(result, 600)),
+                    ),
+            );
+        }
+        if card.status() == ToolCallStatus::AwaitingApproval {
+            let state = card.approval_state();
+            if let ToolApprovalState::Failed { failure, .. } = state {
+                view = view.child(
+                    div()
+                        .w_full()
+                        .text_size(px(FONT_SIZE_XS))
+                        .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                        .child(tr(lang, failure.message())),
+                );
+            }
+            let pending_label = match state {
+                ToolApprovalState::Submitting(_) => Some(Msg::ChatApprovalSubmitting),
+                ToolApprovalState::Submitted(_) => Some(Msg::ChatApprovalSubmitted),
+                ToolApprovalState::Idle | ToolApprovalState::Failed { .. } => None,
+            };
+            if let Some(label) = pending_label {
+                view = view.child(
+                    div()
+                        .w_full()
+                        .text_size(px(FONT_SIZE_XS))
+                        .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                        .child(tr(lang, label)),
+                );
+            }
+            // 已提交成功时只显示“已提交，等待后续事件”，不再提供可点击按钮；提交中保留
+            // 禁用的按钮以体现防重复；空闲/失败时按钮可点击（失败即可重试）。
+            if !matches!(state, ToolApprovalState::Submitted(_)) {
+                let responding = matches!(
+                    state,
+                    ToolApprovalState::Idle | ToolApprovalState::Failed { .. }
+                );
+                view = view.child(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap_2()
+                        .child(self.chat_approval_button(
+                            index,
+                            ApprovalDecision::Approve,
+                            card.id(),
+                            responding,
+                            cx,
+                        ))
+                        .child(self.chat_approval_button(
+                            index,
+                            ApprovalDecision::Reject,
+                            card.id(),
+                            responding,
+                            cx,
+                        )),
+                );
+            }
+        }
+        view
+    }
+
+    /// 工具卡上的审批按钮；仅在 `enabled` 时绑定真实 on_click 监听
+    /// （`start_approval` → `ChironClient::respond_approval(session, tool_call_id, decision, None, None)`）。
+    fn chat_approval_button(
+        &self,
+        index: usize,
+        decision: ApprovalDecision,
+        tool_call_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let label = match decision {
+            ApprovalDecision::Approve => tr(lang, Msg::ChatApprove),
+            ApprovalDecision::Reject => tr(lang, Msg::ChatReject),
+        };
+        let id = match decision {
+            ApprovalDecision::Approve => ("chat-tool-approve", index),
+            ApprovalDecision::Reject => ("chat-tool-reject", index),
+        };
+        let suffix = match decision {
+            ApprovalDecision::Approve => "approve",
+            ApprovalDecision::Reject => "reject",
+        };
+        let (background, foreground) = if enabled {
+            match decision {
+                ApprovalDecision::Approve => (theme.primary, theme.on_primary),
+                // 拒绝使用带危险色文字的次要按钮样式，避免与批准按钮混淆。
+                ApprovalDecision::Reject => (theme.surface, theme.danger),
+            }
+        } else {
+            (theme.active, theme.muted)
+        };
+        let hover = theme.hover;
+        let tool_call_id = tool_call_id.to_owned();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(format!("chat.tool.{index}.{suffix}"))
+            .aria_label(label)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(foreground)))
+            .when(enabled, |this| {
+                this.cursor_pointer()
+                    .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+                            this.start_approval(&tool_call_id, decision, cx);
+                        }),
+                    )
+            })
+            .child(label)
     }
 
     /// 发送失败提示与重试按钮；输入内容仍保留在输入组件中。
@@ -1563,6 +1866,8 @@ impl AppShell {
         let lang = self.lang;
         let sending = self.chat.is_sending();
         let generating = self.chat.is_generating();
+        let can_cancel = self.chat.can_cancel();
+        let stopping = self.chat.is_cancelling();
         let enabled = self.chat.can_send();
         let placeholder = tr(lang, Msg::ChatPlaceholder);
         let label = if generating {
@@ -1595,6 +1900,17 @@ impl AppShell {
                         .aria_label(placeholder),
                 )
             })
+            .when_some(self.chat.cancel_error(), |this, failure| {
+                this.child(
+                    div()
+                        .id("chat-stop-error")
+                        .accessibility_id("chat-stop-error")
+                        .w_full()
+                        .text_size(px(FONT_SIZE_XS))
+                        .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                        .child(tr(lang, failure.message())),
+                )
+            })
             .child(
                 div()
                     .flex_row_dir(cx)
@@ -1602,6 +1918,21 @@ impl AppShell {
                     .gap_2()
                     .w_full()
                     .child(div().flex_1())
+                    // 生成/等待审批期间提供真实可用的停止按钮；停止请求提交中或已接受、
+                    // 等待 run_turn 最终响应时显示“停止中…”并禁用防重复。
+                    .when(generating, |this| {
+                        this.child(self.chat_text_button(
+                            "chat-stop",
+                            if stopping {
+                                tr(lang, Msg::ChatStopping)
+                            } else {
+                                tr(lang, Msg::Stop)
+                            },
+                            can_cancel,
+                            Self::on_stop_click,
+                            cx,
+                        ))
+                    })
                     .child(self.chat_text_button(
                         "chat-send",
                         label,
@@ -2341,6 +2672,21 @@ mod tests {
             Err(unsupported())
         }
 
+        async fn cancel_turn(&self, _session_id: &str) -> Result<(), ClientError> {
+            Err(unsupported())
+        }
+
+        async fn respond_approval(
+            &self,
+            _session_id: &str,
+            _tool_call_id: &str,
+            _decision: &str,
+            _arguments: Option<serde_json::Value>,
+            _reason: Option<&str>,
+        ) -> Result<(), ClientError> {
+            Err(unsupported())
+        }
+
         async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
             Err(unsupported())
         }
@@ -2433,6 +2779,13 @@ mod tests {
         assert_eq!(color_u32("#0B0E1280"), 0x000B_0E12);
         assert_eq!(color_rgba("#0B0E1280"), 0x0B0E_1280);
         assert_eq!(color_rgba("not-a-color"), 0);
+    }
+
+    #[test]
+    fn tool_text_summary_truncates_on_char_boundaries() {
+        assert_eq!(super::tool_text_summary("short", 10), "short");
+        assert_eq!(super::tool_text_summary("abcdef", 3), "abc…");
+        assert_eq!(super::tool_text_summary("工具调用参数", 2), "工具…");
     }
 
     #[test]

@@ -172,6 +172,74 @@ async fn client_and_gateway_round_trip_auth_sessions_and_sse() {
 }
 
 #[tokio::test]
+async fn client_maps_the_real_gateway_cancel_and_approval_routes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test gateway");
+    let addr = listener.local_addr().expect("gateway address");
+    let app = router(AppState::default()).into_make_service_with_connect_info::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .expect("serve test gateway");
+    });
+
+    let config = ClientConfig::new(&format!("http://{addr}")).expect("valid gateway URL");
+    let client = HttpChironClient::new(config).expect("client initializes");
+    client
+        .bootstrap_local()
+        .await
+        .expect("local owner bootstrap");
+
+    // No turn is running, so the real cancel route reports 404 and keeps the token.
+    let no_turn = client
+        .cancel_turn("sess_missing")
+        .await
+        .expect_err("no active turn");
+    assert!(
+        matches!(no_turn, ClientError::HttpStatus { status: 404, .. }),
+        "{no_turn}"
+    );
+    assert!(client.is_authenticated());
+
+    // The real approval route validates the body before looking up a ticket: `edit`
+    // without `arguments` is a route-level 400, not the router's fallback 404.
+    let invalid_edit = client
+        .respond_approval("sess_missing", "call_missing", "edit", None, None)
+        .await
+        .expect_err("edit requires arguments");
+    assert!(
+        matches!(invalid_edit, ClientError::HttpStatus { status: 400, .. }),
+        "{invalid_edit}"
+    );
+    assert!(client.is_authenticated());
+
+    // A well-formed decision for an unknown ticket reports 404 and keeps the token.
+    let no_approval = client
+        .respond_approval(
+            "sess_missing",
+            "call_missing",
+            "approve",
+            None,
+            Some("looks good"),
+        )
+        .await
+        .expect_err("no pending approval");
+    assert!(
+        matches!(no_approval, ClientError::HttpStatus { status: 404, .. }),
+        "{no_approval}"
+    );
+    assert!(client.is_authenticated());
+
+    let _ = shutdown_tx.send(());
+    server.await.expect("join gateway task");
+}
+
+#[tokio::test]
 async fn client_runs_a_real_gateway_turn_and_reads_the_assistant_message_back() {
     let store = SqliteStore::open_in_memory().expect("open in-memory sqlite store");
     store.migrate().expect("migrate in-memory sqlite store");

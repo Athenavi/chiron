@@ -12,9 +12,16 @@
 //!
 //! `run_turn_streaming` 先完成会话级 SSE 握手与订阅，成功后才启动 `run_turn`；订阅失败只退化
 //! 为无增量的阻塞路径。事件到达时由调用方交给 [`ChatState::apply_stream_event`]，它按会话、
-//! 代数与回合令牌过滤旧事件，并把 `type == "text"` 的 `data.content` 累积成 assistant 草稿。
-//! 草稿只在生成期间可见：`run_turn` 的最终响应落地时，成功用持久化消息按 id 去重、按 `seq`
-//! 排序替换草稿；失败、取消或客户端错误（含 503）会清空半截草稿并保留现有“重试回复”路径。
+//! 代数与回合令牌过滤旧事件，并把 `type == "text"` 的 `data.content` 累积成 assistant 草稿，
+//! 同时把 `tool_call` / `approval` / `tool_result` 归约为当前回合的临时工具卡。
+//!
+//! 草稿与临时工具卡只在生成期间可见：`run_turn` 的最终响应落地时一律清空；成功用持久化消息
+//! 按 id 去重、按 `seq` 排序替换草稿（持久化的 tool 消息不会与临时卡片重复）；失败、取消或
+//! 客户端错误（含 503）会丢弃半截草稿并保留现有“重试回复”路径。审批通过
+//! [`ChatState::begin_approval`] / [`ChatState::apply_approval`] 提交并只推进审批交互状态；
+//! 停止按钮通过 [`ChatState::begin_cancel`] / [`ChatState::apply_cancel`] 调用
+//! `cancel_turn`，成功仅表示网关已接受，最终仍由 `run_turn` 的 `cancelled` 响应收尾。
+//! 切换/新建/重新 hydration/重新加载会话都会清空这些临时状态并让旧令牌失效。
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -106,6 +113,236 @@ impl ReplyFailure {
             Self::Failed => Msg::ChatReplyFailed,
             Self::Cancelled => Msg::ChatReplyCancelled,
         }
+    }
+}
+
+/// 用户对工具调用审批作出的决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// 批准工具调用。
+    Approve,
+    /// 拒绝工具调用。
+    Reject,
+}
+
+impl ApprovalDecision {
+    /// 传给 `ChironClient::respond_approval` 的协议值。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+        }
+    }
+}
+
+/// 提交审批失败时界面可本地化的错误分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalFailure {
+    /// 401：未登录或登录已失效。
+    Unauthenticated,
+    /// 404：审批请求或工具调用已不存在。
+    NotFound,
+    /// 409：审批不再处于等待状态（工具调用状态已变化）。
+    Conflict,
+    /// 其余传输、网关或响应错误。
+    Other,
+}
+
+impl ApprovalFailure {
+    /// 把 `respond_approval` 的客户端错误归类。
+    pub fn from_client_error(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(_) => Self::Unauthenticated,
+            ClientError::HttpStatus { status: 401, .. } => Self::Unauthenticated,
+            ClientError::HttpStatus { status: 404, .. } => Self::NotFound,
+            ClientError::HttpStatus { status: 409, .. } => Self::Conflict,
+            _ => Self::Other,
+        }
+    }
+
+    /// 该审批错误对应的三语文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::Unauthenticated => Msg::ChatApprovalUnauthenticated,
+            Self::NotFound => Msg::ChatApprovalNotFound,
+            Self::Conflict => Msg::ChatApprovalConflict,
+            Self::Other => Msg::ChatApprovalFailed,
+        }
+    }
+}
+
+/// 停止回合失败时界面可本地化的错误分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelFailure {
+    /// 401：未登录或登录已失效。
+    Unauthenticated,
+    /// 404/409：没有可停止的活动回合（会话不存在或回合已结束）。
+    NoActiveTurn,
+    /// 其余传输、网关或响应错误。
+    Other,
+}
+
+impl CancelFailure {
+    /// 把 `cancel_turn` 的客户端错误归类。
+    pub fn from_client_error(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(_) => Self::Unauthenticated,
+            ClientError::HttpStatus { status: 401, .. } => Self::Unauthenticated,
+            ClientError::HttpStatus { status: 404, .. }
+            | ClientError::HttpStatus { status: 409, .. } => Self::NoActiveTurn,
+            _ => Self::Other,
+        }
+    }
+
+    /// 该停止错误对应的三语文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::Unauthenticated => Msg::ChatStopUnauthenticated,
+            Self::NoActiveTurn => Msg::ChatStopNoActiveTurn,
+            Self::Other => Msg::ChatStopFailed,
+        }
+    }
+}
+
+/// 当前生成回合中临时工具卡的执行状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCallStatus {
+    /// 收到 `tool_call`：工具已调用/正在运行（called/running）。
+    Running,
+    /// 收到 `approval`：等待用户批准或拒绝。
+    AwaitingApproval,
+    /// 收到成功（`error != true`）的 `tool_result`。
+    Succeeded,
+    /// 收到失败（`error == true`）的 `tool_result`。
+    Failed,
+}
+
+impl ToolCallStatus {
+    /// 工具卡状态对应的三语文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::Running => Msg::ChatToolRunning,
+            Self::AwaitingApproval => Msg::ChatToolAwaitingApproval,
+            Self::Succeeded => Msg::ChatToolSucceeded,
+            Self::Failed => Msg::ChatToolFailed,
+        }
+    }
+}
+
+/// 工具卡上的审批交互状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolApprovalState {
+    /// 等待用户批准或拒绝。
+    #[default]
+    Idle,
+    /// 正在提交审批决定（按钮禁用，防止重复提交）。
+    Submitting(ApprovalDecision),
+    /// 审批决定已提交成功，等待后续工具事件。
+    Submitted(ApprovalDecision),
+    /// 提交失败，可重试。
+    Failed {
+        /// 上次提交的决定。
+        decision: ApprovalDecision,
+        /// 失败类别。
+        failure: ApprovalFailure,
+    },
+}
+
+/// 当前生成回合中的临时工具卡。
+///
+/// 仅由会话级 SSE 的工具事件（`tool_call` / `approval` / `tool_result`）驱动，
+/// 在 `run_turn` 最终响应落地、切换/新建/重新加载会话时清空；持久化的 assistant/tool
+/// 消息始终来自 `run_turn` 响应或消息加载，不写入这些卡片。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallCard {
+    id: String,
+    name: String,
+    arguments: String,
+    status: ToolCallStatus,
+    result: Option<String>,
+    approval: ToolApprovalState,
+}
+
+impl ToolCallCard {
+    /// 工具调用 id（`data.id`）。
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// 工具名（`data.name`）。
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 原始 `data.arguments` JSON 字符串；仅由 `tool_result` 创建的卡片为空。
+    pub fn arguments(&self) -> &str {
+        &self.arguments
+    }
+
+    /// 工具调用当前状态。
+    pub fn status(&self) -> ToolCallStatus {
+        self.status
+    }
+
+    /// `tool_result` 的 `data.content` 文本；尚未返回结果时为 `None`。
+    pub fn result(&self) -> Option<&str> {
+        self.result.as_deref()
+    }
+
+    /// 当前审批交互状态。
+    pub fn approval_state(&self) -> ToolApprovalState {
+        self.approval
+    }
+
+    /// 是否应显示可点击的 Approve / Reject 按钮（等待审批且没有提交中/已提交）。
+    pub fn can_respond(&self) -> bool {
+        self.status == ToolCallStatus::AwaitingApproval
+            && matches!(
+                self.approval,
+                ToolApprovalState::Idle | ToolApprovalState::Failed { .. }
+            )
+    }
+}
+
+/// 一次审批提交请求的防陈旧令牌。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    session_id: String,
+    tool_call_id: String,
+    decision: ApprovalDecision,
+    epoch: u64,
+    turn: u64,
+}
+
+impl ApprovalRequest {
+    /// 该审批所属的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// 该审批对应的工具调用 id。
+    pub fn tool_call_id(&self) -> &str {
+        &self.tool_call_id
+    }
+
+    /// 用户作出的审批决定。
+    pub fn decision(&self) -> ApprovalDecision {
+        self.decision
+    }
+}
+
+/// 一次取消回合请求的防陈旧令牌。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelRequest {
+    session_id: String,
+    epoch: u64,
+    turn: u64,
+}
+
+impl CancelRequest {
+    /// 该取消请求所属的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 }
 
@@ -308,6 +545,218 @@ impl StreamingDraft {
     }
 }
 
+/// 当前生成回合中从会话级 SSE 解析出的工具事件日志与临时工具卡。
+///
+/// 只接受完整 `RunEvent` JSON（非空 `id`、`seq` 与已知 `type`），按 `id` 与 `seq` 去重，
+/// 并按 `seq` 顺序重放为工具卡，因此乱序到达的 `approval` / `tool_result` 不会丢字段或
+/// 打乱最终状态。未知/非法/缺字段事件被忽略，不改变已有卡片。工具卡状态按
+/// `tool_call`（运行中）→ `approval`（等待审批）→ `tool_result`（成功/失败）推进，
+/// 重复的 `tool_call` 不会把已推进的状态回退。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StreamingTools {
+    events: BTreeMap<u64, ToolEvent>,
+    seen_ids: HashSet<String>,
+    cards: Vec<ToolCallCard>,
+    approvals: BTreeMap<String, ToolApprovalState>,
+}
+
+/// 已解析的工具事件；按 `seq` 存储在 [`StreamingTools::events`] 中。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolEvent {
+    Call {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    Approval {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    Result {
+        id: String,
+        name: String,
+        content: String,
+        error: bool,
+    },
+}
+
+impl StreamingTools {
+    /// 解析并应用一条 SSE `data` 负载，返回工具卡是否发生变化。
+    fn push_payload(&mut self, payload: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+            return false;
+        };
+        let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        if !matches!(kind, "tool_call" | "approval" | "tool_result") {
+            return false;
+        }
+        let Some(event_id) = value
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        let Some(seq) = value.get("seq").and_then(serde_json::Value::as_u64) else {
+            return false;
+        };
+        let Some(data) = value.get("data").and_then(serde_json::Value::as_object) else {
+            return false;
+        };
+        let Some(tool_id) = data
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        let Some(name) = data
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+        else {
+            return false;
+        };
+        let event = match kind {
+            "tool_call" | "approval" => {
+                let Some(arguments) = data.get("arguments").and_then(serde_json::Value::as_str)
+                else {
+                    return false;
+                };
+                if kind == "tool_call" {
+                    ToolEvent::Call {
+                        id: tool_id.to_owned(),
+                        name: name.to_owned(),
+                        arguments: arguments.to_owned(),
+                    }
+                } else {
+                    ToolEvent::Approval {
+                        id: tool_id.to_owned(),
+                        name: name.to_owned(),
+                        arguments: arguments.to_owned(),
+                    }
+                }
+            }
+            "tool_result" => {
+                let Some(content) = data.get("content").and_then(serde_json::Value::as_str) else {
+                    return false;
+                };
+                let error = match data.get("error") {
+                    None | Some(serde_json::Value::Null) => false,
+                    Some(serde_json::Value::Bool(error)) => *error,
+                    Some(_) => return false,
+                };
+                ToolEvent::Result {
+                    id: tool_id.to_owned(),
+                    name: name.to_owned(),
+                    content: content.to_owned(),
+                    error,
+                }
+            }
+            _ => return false,
+        };
+        if self.seen_ids.contains(event_id) || self.events.contains_key(&seq) {
+            return false;
+        }
+        self.seen_ids.insert(event_id.to_owned());
+        self.events.insert(seq, event);
+        let before = self.cards.clone();
+        self.rebuild();
+        self.cards != before
+    }
+
+    /// 按 `seq` 顺序重放全部工具事件，保留等待审批卡片的交互状态。
+    fn rebuild(&mut self) {
+        let mut cards: Vec<ToolCallCard> = Vec::new();
+        for event in self.events.values() {
+            match event {
+                ToolEvent::Call {
+                    id,
+                    name,
+                    arguments,
+                } => match cards.iter_mut().find(|card| card.id == *id) {
+                    Some(card) => {
+                        card.name = name.clone();
+                        card.arguments = arguments.clone();
+                    }
+                    None => cards.push(ToolCallCard {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                        status: ToolCallStatus::Running,
+                        result: None,
+                        approval: ToolApprovalState::Idle,
+                    }),
+                },
+                ToolEvent::Approval {
+                    id,
+                    name,
+                    arguments,
+                } => match cards.iter_mut().find(|card| card.id == *id) {
+                    Some(card) => {
+                        card.name = name.clone();
+                        card.arguments = arguments.clone();
+                        if card.status == ToolCallStatus::Running {
+                            card.status = ToolCallStatus::AwaitingApproval;
+                        }
+                    }
+                    None => cards.push(ToolCallCard {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                        status: ToolCallStatus::AwaitingApproval,
+                        result: None,
+                        approval: ToolApprovalState::Idle,
+                    }),
+                },
+                ToolEvent::Result {
+                    id,
+                    name,
+                    content,
+                    error,
+                } => {
+                    let status = if *error {
+                        ToolCallStatus::Failed
+                    } else {
+                        ToolCallStatus::Succeeded
+                    };
+                    match cards.iter_mut().find(|card| card.id == *id) {
+                        Some(card) => {
+                            card.name = name.clone();
+                            card.status = status;
+                            card.result = Some(content.clone());
+                        }
+                        None => cards.push(ToolCallCard {
+                            id: id.clone(),
+                            name: name.clone(),
+                            arguments: String::new(),
+                            status,
+                            result: Some(content.clone()),
+                            approval: ToolApprovalState::Idle,
+                        }),
+                    }
+                }
+            }
+        }
+        for card in &mut cards {
+            if card.status == ToolCallStatus::AwaitingApproval
+                && let Some(state) = self.approvals.get(&card.id)
+            {
+                card.approval = *state;
+            }
+        }
+        self.approvals.retain(|id, _| {
+            cards
+                .iter()
+                .any(|card| card.id == *id && card.status == ToolCallStatus::AwaitingApproval)
+        });
+        self.cards = cards;
+    }
+}
+
 /// Chat 页的纯状态：当前用户、会话列表、选中项、转录、输入与新建/刷新进度。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatState {
@@ -325,8 +774,23 @@ pub struct ChatState {
     generating: bool,
     draft: String,
     streaming: StreamingDraft,
+    tools: StreamingTools,
+    cancel_state: CancelState,
+    cancel_error: Option<CancelFailure>,
     turn_serial: u64,
     epoch: u64,
+}
+
+/// 当前回合停止请求的阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CancelState {
+    /// 未请求停止，停止按钮可用。
+    #[default]
+    Idle,
+    /// `cancel_turn` 正在发送，按钮禁用并显示“停止中…”。
+    Submitting,
+    /// `cancel_turn` 已被接受，等待 `run_turn` 的最终 `cancelled` 响应。
+    Submitted,
 }
 
 impl ChatState {
@@ -417,6 +881,29 @@ impl ChatState {
         self.generating.then_some(self.streaming.text.as_str())
     }
 
+    /// 当前生成回合的临时工具卡（按事件 `seq` 顺序）。
+    ///
+    /// 仅在生成期间有意义；`run_turn` 最终响应落地、切换/新建/重新加载会话或开始新回合后
+    /// 清空。持久化的 tool 消息只来自消息加载/`run_turn` 响应，不会写入这里。
+    pub fn tool_cards(&self) -> &[ToolCallCard] {
+        &self.tools.cards
+    }
+
+    /// 是否正在请求停止当前回合（`cancel_turn` 提交中或已接受、等待最终响应）。
+    pub fn is_cancelling(&self) -> bool {
+        self.cancel_state != CancelState::Idle
+    }
+
+    /// 当前是否允许发起停止请求：正在生成且没有提交中的停止请求。
+    pub fn can_cancel(&self) -> bool {
+        self.generating && self.cancel_state == CancelState::Idle
+    }
+
+    /// 最近一次停止请求失败的分类；新的停止请求、回合结束或切换会话时清除。
+    pub fn cancel_error(&self) -> Option<CancelFailure> {
+        self.cancel_error
+    }
+
     /// 输入区的当前文本；真实输入组件通过 `set_draft` 与之同步，便于无窗口测试。
     pub fn draft(&self) -> &str {
         &self.draft
@@ -437,11 +924,21 @@ impl ChatState {
             && !self.draft.trim().is_empty()
     }
 
+    /// 清空当前回合的临时流式状态（文本草稿、工具卡、审批与停止状态）。
+    ///
+    /// 持久化消息与回复/发送错误不在此处理：`apply_turn` 仍需设置最终错误并合并消息。
+    fn clear_turn_transients(&mut self) {
+        self.streaming = StreamingDraft::default();
+        self.tools = StreamingTools::default();
+        self.cancel_state = CancelState::Idle;
+        self.cancel_error = None;
+    }
+
     /// 使当前转录失效：推进会话代数、清空消息、取消发送/回复中标记与待重试错误。
     fn invalidate_messages(&mut self, phase: MessagePhase) {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
-        self.streaming = StreamingDraft::default();
+        self.clear_turn_transients();
         self.message_phase = phase;
         self.sending = false;
         self.generating = false;
@@ -588,6 +1085,7 @@ impl ChatState {
     pub fn begin_message_load(&mut self) -> Option<MessageLoadRequest> {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
+        self.clear_turn_transients();
         self.sending = false;
         self.generating = false;
         self.send_error = None;
@@ -703,7 +1201,7 @@ impl ChatState {
         let session_id = self.selected.clone()?;
         self.reply_error = None;
         self.turn_serial = self.turn_serial.wrapping_add(1);
-        self.streaming = StreamingDraft::default();
+        self.clear_turn_transients();
         self.generating = true;
         Some(TurnRequest {
             session_id,
@@ -732,14 +1230,153 @@ impl ChatState {
     /// 应用一条当前生成回合的会话级 SSE 事件。
     ///
     /// 仅当令牌仍属于当前会话、当前代数与当前生成回合时处理：只把 `type == "text"` 的
-    /// `data.content` 追加到流式草稿；非 text 事件（usage / done / error 等）与非法 JSON 被
-    /// 忽略，不改变加载状态、错误或最终结果——完成状态与持久化消息始终以 `run_turn` 的响应
-    /// 为准。返回 `true` 表示草稿文本因本次增量发生变化。
+    /// `data.content` 追加到流式草稿，并把 `tool_call` / `approval` / `tool_result` 归约到
+    /// 临时工具卡；非 text 事件（usage / done / error 等）、非法 JSON、缺字段事件与过期
+    /// 会话/回合事件被忽略，不改变加载状态、错误或最终结果——完成状态与持久化消息始终以
+    /// `run_turn` 的响应为准。返回 `true` 表示草稿文本或工具卡因本次事件发生变化。
     pub fn apply_stream_event(&mut self, request: &TurnRequest, event: &SseEvent) -> bool {
         if !self.is_current_turn(request) {
             return false;
         }
-        self.streaming.push_payload(&event.data)
+        let text_changed = self.streaming.push_payload(&event.data);
+        let tools_changed = self.tools.push_payload(&event.data);
+        text_changed || tools_changed
+    }
+
+    /// 开始提交一次审批决定；仅当工具卡等待审批且没有提交中/已提交的请求时返回令牌。
+    ///
+    /// 返回令牌的同时卡片进入 [`ToolApprovalState::Submitting`]，重复点击返回 `None`，
+    /// 因此同一审批不会被并发提交两次。成功/失败分别由 [`apply_approval`](Self::apply_approval)
+    /// 写入 `Submitted` 或 `Failed`（可重试）。
+    pub fn begin_approval(
+        &mut self,
+        tool_call_id: &str,
+        decision: ApprovalDecision,
+    ) -> Option<ApprovalRequest> {
+        if !self.generating {
+            return None;
+        }
+        let session_id = self.selected.clone()?;
+        let card = self
+            .tools
+            .cards
+            .iter()
+            .find(|card| card.id == tool_call_id)?;
+        if !card.can_respond() {
+            return None;
+        }
+        self.set_approval_state(tool_call_id, ToolApprovalState::Submitting(decision));
+        Some(ApprovalRequest {
+            session_id,
+            tool_call_id: tool_call_id.to_owned(),
+            decision,
+            epoch: self.epoch,
+            turn: self.turn_serial,
+        })
+    }
+
+    /// 更新指定工具卡的审批状态（同时写入卡片与重放叠加表）。
+    fn set_approval_state(&mut self, tool_call_id: &str, state: ToolApprovalState) {
+        self.tools.approvals.insert(tool_call_id.to_owned(), state);
+        if let Some(card) = self
+            .tools
+            .cards
+            .iter_mut()
+            .find(|card| card.id == tool_call_id)
+        {
+            card.approval = state;
+        }
+    }
+
+    /// 应用一次审批提交结果；令牌过期、会话/回合变化或卡片不再等待审批时忽略并返回
+    /// `false`。
+    ///
+    /// 成功时卡片进入 [`ToolApprovalState::Submitted`]（等待后续 `tool_result`），不伪造
+    /// 工具执行成功；失败时记录本地化错误并回到可重试状态，不改变工具卡状态。
+    pub fn apply_approval(
+        &mut self,
+        request: &ApprovalRequest,
+        outcome: Result<(), ApprovalFailure>,
+    ) -> bool {
+        if !self.generating
+            || request.epoch != self.epoch
+            || request.turn != self.turn_serial
+            || self.selected.as_deref() != Some(request.session_id.as_str())
+        {
+            return false;
+        }
+        let Some(card) = self
+            .tools
+            .cards
+            .iter()
+            .find(|card| card.id == request.tool_call_id)
+        else {
+            return false;
+        };
+        if card.status != ToolCallStatus::AwaitingApproval
+            || card.approval != ToolApprovalState::Submitting(request.decision)
+        {
+            return false;
+        }
+        let next = match outcome {
+            Ok(()) => ToolApprovalState::Submitted(request.decision),
+            Err(failure) => ToolApprovalState::Failed {
+                decision: request.decision,
+                failure,
+            },
+        };
+        self.set_approval_state(&request.tool_call_id, next);
+        true
+    }
+
+    /// 开始停止当前回合；仅当正在生成且没有进行中的停止请求时返回令牌。
+    ///
+    /// 返回令牌的同时进入“停止中”（按钮禁用防重复），成功后保持“停止中”直到
+    /// `run_turn` 的最终响应（通常是 `cancelled`）由 [`apply_turn`](Self::apply_turn) 收尾；
+    /// 失败时由 [`apply_cancel`](Self::apply_cancel) 恢复按钮并记录可本地化的错误。
+    pub fn begin_cancel(&mut self) -> Option<CancelRequest> {
+        if !self.can_cancel() {
+            return None;
+        }
+        let session_id = self.selected.clone()?;
+        self.cancel_state = CancelState::Submitting;
+        self.cancel_error = None;
+        Some(CancelRequest {
+            session_id,
+            epoch: self.epoch,
+            turn: self.turn_serial,
+        })
+    }
+
+    /// 应用一次停止请求结果；令牌过期、会话/回合变化或没有提交中的停止请求时忽略并返回
+    /// `false`。
+    ///
+    /// 成功只表示网关已接受取消请求，仍需等待 `run_turn` 最终响应，因此不结束生成状态；
+    /// 失败时恢复停止按钮（`Idle`）并保存错误供界面展示。
+    pub fn apply_cancel(
+        &mut self,
+        request: &CancelRequest,
+        outcome: Result<(), CancelFailure>,
+    ) -> bool {
+        if !self.generating
+            || self.cancel_state != CancelState::Submitting
+            || request.epoch != self.epoch
+            || request.turn != self.turn_serial
+            || self.selected.as_deref() != Some(request.session_id.as_str())
+        {
+            return false;
+        }
+        match outcome {
+            Ok(()) => {
+                self.cancel_state = CancelState::Submitted;
+                self.cancel_error = None;
+            }
+            Err(failure) => {
+                self.cancel_state = CancelState::Idle;
+                self.cancel_error = Some(failure);
+            }
+        }
+        true
     }
 
     /// 应用一次回复结果；令牌已过期（切换会话、重新加载等）或会话不匹配时忽略并返回
@@ -758,7 +1395,7 @@ impl ChatState {
             return false;
         }
         self.generating = false;
-        self.streaming = StreamingDraft::default();
+        self.clear_turn_transients();
         match outcome {
             Ok(result) => {
                 self.reply_error = ReplyFailure::from_turn(&result);
@@ -854,6 +1491,30 @@ pub(crate) async fn run_turn(
         .run_turn(session_id)
         .await
         .map_err(|error| ReplyFailure::from_client_error(&error))
+}
+
+/// 提交一次工具审批决定；`decision` 固定为 `approve` / `reject`，不发送编辑参数。
+pub(crate) async fn respond_approval(
+    client: &dyn ChironClient,
+    session_id: &str,
+    tool_call_id: &str,
+    decision: &str,
+) -> Result<(), ApprovalFailure> {
+    client
+        .respond_approval(session_id, tool_call_id, decision, None, None)
+        .await
+        .map_err(|error| ApprovalFailure::from_client_error(&error))
+}
+
+/// 请求取消当前回合；只把“网关已接受”作为成功，最终结果仍等待 `run_turn`。
+pub(crate) async fn cancel_turn(
+    client: &dyn ChironClient,
+    session_id: &str,
+) -> Result<(), CancelFailure> {
+    client
+        .cancel_turn(session_id)
+        .await
+        .map_err(|error| CancelFailure::from_client_error(&error))
 }
 
 /// 先完成会话级 SSE 握手与订阅，再执行一次 `run_turn`。
@@ -1057,6 +1718,14 @@ mod tests {
         }
     }
 
+    type ApprovalCall = (
+        String,
+        String,
+        String,
+        Option<serde_json::Value>,
+        Option<String>,
+    );
+
     struct FakeState {
         authenticated: bool,
         bootstrap_result: Result<AuthUser, ClientError>,
@@ -1066,6 +1735,8 @@ mod tests {
         messages_result: Result<Vec<MessageSummary>, ClientError>,
         send_result: Result<MessageSummary, ClientError>,
         turn_result: Result<TurnResult, ClientError>,
+        cancel_result: Result<(), ClientError>,
+        approval_result: Result<(), ClientError>,
         subscribe_result: Result<Vec<Result<SseEvent, ClientError>>, ClientError>,
         bootstrap_calls: u32,
         current_session_calls: u32,
@@ -1074,6 +1745,8 @@ mod tests {
         messages_calls: Vec<String>,
         send_calls: Vec<(String, String)>,
         turn_calls: Vec<String>,
+        cancel_calls: Vec<String>,
+        approval_calls: Vec<ApprovalCall>,
         subscribe_calls: Vec<String>,
     }
 
@@ -1119,6 +1792,8 @@ mod tests {
                     output_tokens: 5,
                     error: None,
                 }),
+                cancel_result: Ok(()),
+                approval_result: Ok(()),
                 subscribe_result: Ok(Vec::new()),
                 bootstrap_calls: 0,
                 current_session_calls: 0,
@@ -1127,6 +1802,8 @@ mod tests {
                 messages_calls: Vec::new(),
                 send_calls: Vec::new(),
                 turn_calls: Vec::new(),
+                cancel_calls: Vec::new(),
+                approval_calls: Vec::new(),
                 subscribe_calls: Vec::new(),
             }
         }
@@ -1245,6 +1922,33 @@ mod tests {
             self.write(|state| {
                 state.turn_calls.push(session_id.to_owned());
                 state.turn_result.clone()
+            })
+        }
+
+        async fn cancel_turn(&self, session_id: &str) -> Result<(), ClientError> {
+            self.write(|state| {
+                state.cancel_calls.push(session_id.to_owned());
+                state.cancel_result.clone()
+            })
+        }
+
+        async fn respond_approval(
+            &self,
+            session_id: &str,
+            tool_call_id: &str,
+            decision: &str,
+            arguments: Option<serde_json::Value>,
+            reason: Option<&str>,
+        ) -> Result<(), ClientError> {
+            self.write(|state| {
+                state.approval_calls.push((
+                    session_id.to_owned(),
+                    tool_call_id.to_owned(),
+                    decision.to_owned(),
+                    arguments,
+                    reason.map(str::to_owned),
+                ));
+                state.approval_result.clone()
             })
         }
 
@@ -3328,5 +4032,935 @@ mod tests {
         assert_eq!(state.streaming_draft(), None);
         assert!(state.apply_message_load(&reload, Ok(Vec::new())));
         assert_eq!(state.streaming_draft(), None);
+    }
+
+    fn tool_event(seq: u64, id: &str, kind: &str, data: serde_json::Value) -> SseEvent {
+        raw_event(
+            &serde_json::json!({
+                "id": id,
+                "seq": seq,
+                "type": kind,
+                "data": data
+            })
+            .to_string(),
+        )
+    }
+
+    fn tool_call_event(seq: u64, id: &str, tool_id: &str, name: &str, arguments: &str) -> SseEvent {
+        tool_event(
+            seq,
+            id,
+            "tool_call",
+            serde_json::json!({ "id": tool_id, "name": name, "arguments": arguments }),
+        )
+    }
+
+    fn approval_event(seq: u64, id: &str, tool_id: &str, name: &str, arguments: &str) -> SseEvent {
+        tool_event(
+            seq,
+            id,
+            "approval",
+            serde_json::json!({ "id": tool_id, "name": name, "arguments": arguments }),
+        )
+    }
+
+    fn tool_result_event(
+        seq: u64,
+        id: &str,
+        tool_id: &str,
+        name: &str,
+        content: &str,
+        error: Option<bool>,
+    ) -> SseEvent {
+        let mut data = serde_json::json!({
+            "id": tool_id,
+            "name": name,
+            "content": content
+        });
+        if let Some(error) = error {
+            data["error"] = serde_json::json!(error);
+        }
+        tool_event(seq, id, "tool_result", data)
+    }
+
+    fn awaiting_approval_state() -> (ChatState, TurnRequest) {
+        let (mut state, turn) = generating_state();
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_call_event(1, "turn_1:1", "call_1", "read_file", r#"{"path":"a.txt"}"#),
+        ));
+        assert!(state.apply_stream_event(
+            &turn,
+            &approval_event(2, "turn_1:2", "call_1", "read_file", r#"{"path":"a.txt"}"#),
+        ));
+        (state, turn)
+    }
+
+    #[test]
+    fn tool_call_approval_and_result_events_reduce_into_tool_cards() {
+        let (mut state, turn) = generating_state();
+        assert!(state.tool_cards().is_empty());
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_call_event(1, "turn_1:1", "call_1", "read_file", r#"{"path":"a.txt"}"#),
+        ));
+        let card = &state.tool_cards()[0];
+        assert_eq!(card.id(), "call_1");
+        assert_eq!(card.name(), "read_file");
+        assert_eq!(card.arguments(), r#"{"path":"a.txt"}"#);
+        assert_eq!(card.status(), ToolCallStatus::Running);
+        assert_eq!(card.result(), None);
+        assert_eq!(card.approval_state(), ToolApprovalState::Idle);
+        assert!(!card.can_respond());
+
+        assert!(state.apply_stream_event(
+            &turn,
+            &approval_event(2, "turn_1:2", "call_1", "read_file", r#"{"path":"a.txt"}"#),
+        ));
+        let card = &state.tool_cards()[0];
+        assert_eq!(card.status(), ToolCallStatus::AwaitingApproval);
+        assert_eq!(card.approval_state(), ToolApprovalState::Idle);
+        assert!(card.can_respond());
+        assert_eq!(
+            state.tool_cards().len(),
+            1,
+            "approval 只把既有卡片推进到等待审批"
+        );
+        assert_eq!(
+            state.streaming_draft(),
+            Some(""),
+            "工具事件不影响 text 草稿"
+        );
+
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_result_event(3, "turn_1:3", "call_1", "read_file", "file body", None),
+        ));
+        let card = &state.tool_cards()[0];
+        assert_eq!(card.status(), ToolCallStatus::Succeeded);
+        assert_eq!(card.result(), Some("file body"));
+        assert!(!card.can_respond());
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .is_none()
+        );
+        assert!(state.is_generating(), "工具结果不结束整个回合");
+        assert_eq!(state.messages().len(), 3, "临时工具卡不写入持久化转录");
+        assert_eq!(state.reply_error(), None);
+    }
+
+    #[test]
+    fn failed_tool_result_and_interleaved_text_events_update_independently() {
+        let (mut state, turn) = generating_state();
+        assert!(state.apply_stream_event(&turn, &text_event(1, "turn_1:1", "Hel")));
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_call_event(2, "turn_1:2", "call_1", "shell", r#"{"cmd":"false"}"#),
+        ));
+        assert!(state.apply_stream_event(
+            &turn,
+            &approval_event(3, "turn_1:3", "call_1", "shell", r#"{"cmd":"false"}"#),
+        ));
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_result_event(4, "turn_1:4", "call_1", "shell", "exit 1", Some(true)),
+        ));
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Failed);
+        assert_eq!(state.tool_cards()[0].result(), Some("exit 1"));
+        assert_eq!(
+            state.streaming_draft(),
+            Some("Hel"),
+            "工具事件不得清空或改写 text 草稿"
+        );
+        assert!(state.apply_stream_event(&turn, &text_event(5, "turn_1:5", "lo")));
+        assert_eq!(state.streaming_draft(), Some("Hello"));
+        assert_eq!(state.tool_cards().len(), 1);
+    }
+
+    #[test]
+    fn out_of_order_and_duplicate_tool_events_are_ordered_by_seq_and_deduped_by_id() {
+        let (mut state, turn) = generating_state();
+        // tool_result 先到：按 seq 重放后仍与后续 approval / tool_call 合并为同一张卡。
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_result_event(3, "turn_1:3", "call_1", "read_file", "ok", Some(false)),
+        ));
+        assert_eq!(state.tool_cards().len(), 1);
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Succeeded);
+
+        assert!(state.apply_stream_event(
+            &turn,
+            &approval_event(2, "turn_1:2", "call_1", "read_file", r#"{"path":"a.txt"}"#),
+        ));
+        let card = &state.tool_cards()[0];
+        assert_eq!(
+            card.arguments(),
+            r#"{"path":"a.txt"}"#,
+            "乱序 approval 补齐参数"
+        );
+        assert_eq!(
+            card.status(),
+            ToolCallStatus::Succeeded,
+            "seq 更大的 result 仍是最终状态"
+        );
+        assert_eq!(card.result(), Some("ok"));
+
+        assert!(
+            !state.apply_stream_event(
+                &turn,
+                &tool_call_event(1, "turn_1:1", "call_1", "read_file", r#"{"path":"a.txt"}"#),
+            ),
+            "迟到的 tool_call 被记录重放，但卡片已由 approval/result 补齐为相同状态"
+        );
+        assert_eq!(state.tool_cards().len(), 1, "同一工具 id 只保留一张卡");
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Succeeded);
+
+        // 重复 id（即使 seq 不同）与重复 seq（即使 id 不同）都必须忽略。
+        assert!(!state.apply_stream_event(
+            &turn,
+            &tool_call_event(9, "turn_1:1", "call_1", "read_file", r#"{"path":"other"}"#),
+        ));
+        assert!(!state.apply_stream_event(
+            &turn,
+            &tool_result_event(3, "turn_1:3-dup", "call_1", "read_file", "late", None),
+        ));
+        assert_eq!(state.tool_cards()[0].arguments(), r#"{"path":"a.txt"}"#);
+        assert_eq!(state.tool_cards()[0].result(), Some("ok"));
+
+        // approval 先于 tool_call 到达：按 seq 重放仍得到等待审批且参数完整。
+        assert!(state.apply_stream_event(
+            &turn,
+            &approval_event(6, "turn_1:6", "call_2", "write_file", r#"{"path":"b.txt"}"#),
+        ));
+        assert!(
+            !state.apply_stream_event(
+                &turn,
+                &tool_call_event(5, "turn_1:5", "call_2", "write_file", r#"{"path":"b.txt"}"#),
+            ),
+            "迟到的 tool_call 被记录，卡片状态与参数已与重放结果一致"
+        );
+        assert_eq!(state.tool_cards().len(), 2);
+        let second = &state.tool_cards()[1];
+        assert_eq!(second.id(), "call_2");
+        assert_eq!(second.status(), ToolCallStatus::AwaitingApproval);
+        assert_eq!(second.arguments(), r#"{"path":"b.txt"}"#);
+        assert!(second.can_respond());
+    }
+
+    #[test]
+    fn unknown_invalid_and_incomplete_tool_events_are_ignored() {
+        let (mut state, turn) = generating_state();
+        let ignored = [
+            raw_event("{not json"),
+            raw_event("[]"),
+            raw_event(
+                r#"{"id":"x","seq":1,"type":"usage","data":{"id":"c1","name":"n","arguments":"{}"}}"#,
+            ),
+            raw_event(r#"{"id":"x","seq":1,"type":"tool_call","data":{"id":"c1","name":"n"}}"#),
+            raw_event(
+                r#"{"id":"x","seq":1,"type":"tool_call","data":{"id":"c1","name":"n","arguments":7}}"#,
+            ),
+            raw_event(
+                r#"{"id":"x","seq":1,"type":"approval","data":{"name":"n","arguments":"{}"}}"#,
+            ),
+            raw_event(
+                r#"{"id":"x","seq":1,"type":"tool_call","data":{"id":"c1","name":"","arguments":"{}"}}"#,
+            ),
+            raw_event(
+                r#"{"seq":1,"type":"tool_call","data":{"id":"c1","name":"n","arguments":"{}"}}"#,
+            ),
+            raw_event(
+                r#"{"id":"","seq":1,"type":"tool_call","data":{"id":"c1","name":"n","arguments":"{}"}}"#,
+            ),
+            raw_event(
+                r#"{"id":"x","type":"tool_call","data":{"id":"c1","name":"n","arguments":"{}"}}"#,
+            ),
+            raw_event(r#"{"id":"x","seq":1,"type":"tool_result","data":{"id":"c1","name":"n"}}"#),
+            raw_event(
+                r#"{"id":"x","seq":1,"type":"tool_result","data":{"id":"c1","name":"n","content":"ok","error":"yes"}}"#,
+            ),
+            raw_event(r#"{"id":"x","seq":1,"type":"tool_call","data":[]}"#),
+        ];
+        for event in &ignored {
+            assert!(
+                !state.apply_stream_event(&turn, event),
+                "应忽略: {}",
+                event.data
+            );
+        }
+        assert!(state.tool_cards().is_empty());
+        assert_eq!(state.streaming_draft(), Some(""));
+        assert!(state.is_generating());
+
+        // 非法事件之后合法事件仍能正常归约。
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_call_event(1, "turn_1:1", "call_1", "read_file", "{}"),
+        ));
+        assert_eq!(state.tool_cards().len(), 1);
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Running);
+    }
+
+    #[test]
+    fn streaming_tool_events_and_final_response_reconcile_without_duplicating_cards() {
+        let fake = FakeClient::new(|state| {
+            state.subscribe_result = Ok(vec![
+                Ok(tool_call_event(
+                    1,
+                    "turn_1:1",
+                    "call_1",
+                    "read_file",
+                    r#"{"path":"a.txt"}"#,
+                )),
+                Ok(approval_event(
+                    2,
+                    "turn_1:2",
+                    "call_1",
+                    "read_file",
+                    r#"{"path":"a.txt"}"#,
+                )),
+                Ok(text_event(3, "turn_1:3", "Working")),
+                Ok(tool_result_event(
+                    4,
+                    "turn_1:4",
+                    "call_1",
+                    "read_file",
+                    "file body",
+                    Some(false),
+                )),
+            ]);
+            state.turn_result = Ok(turn_result(
+                "completed",
+                vec![
+                    message(
+                        "msg_reply",
+                        "sess_1",
+                        4,
+                        "assistant",
+                        "Working on it",
+                        1_700_000_200_000,
+                    ),
+                    message(
+                        "msg_tool",
+                        "sess_1",
+                        5,
+                        "tool",
+                        "file body",
+                        1_700_000_210_000,
+                    ),
+                    message(
+                        "msg_reply",
+                        "sess_1",
+                        4,
+                        "assistant",
+                        "Working on it",
+                        1_700_000_200_000,
+                    ),
+                ],
+                None,
+            ));
+        });
+        let (mut state, turn) = generating_state();
+        let outcome = block_on(run_turn_streaming(&fake, "sess_1", |event| {
+            state.apply_stream_event(&turn, event);
+        }));
+        assert_eq!(state.tool_cards().len(), 1);
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Succeeded);
+        assert_eq!(state.tool_cards()[0].result(), Some("file body"));
+        assert_eq!(state.streaming_draft(), Some("Working"));
+
+        let outcome = outcome.expect("turn completes");
+        assert!(state.apply_turn(&turn, Ok(outcome)));
+        assert!(state.tool_cards().is_empty(), "最终响应清空临时工具卡");
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.reply_error(), None);
+        let ids: Vec<&str> = state
+            .messages()
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["msg_1", "msg_2", "msg_new", "msg_reply", "msg_tool"]
+        );
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.id == "msg_reply")
+                .count(),
+            1,
+            "持久化消息按 id 去重"
+        );
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.content == "file body")
+                .count(),
+            1,
+            "临时工具卡清空后只保留持久化 tool 消息，不重复展示"
+        );
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.role == "tool")
+                .count(),
+            1
+        );
+        assert!(!state.apply_stream_event(
+            &turn,
+            &tool_call_event(5, "turn_1:5", "call_late", "late_tool", "{}"),
+        ));
+        assert!(
+            state.tool_cards().is_empty(),
+            "最终响应后的迟到工具事件必须忽略"
+        );
+    }
+
+    #[test]
+    fn approval_and_cancel_failures_map_statuses_to_localized_messages() {
+        let approval_cases = [
+            (
+                http_status(401),
+                ApprovalFailure::Unauthenticated,
+                Msg::ChatApprovalUnauthenticated,
+            ),
+            (
+                http_status(404),
+                ApprovalFailure::NotFound,
+                Msg::ChatApprovalNotFound,
+            ),
+            (
+                http_status(409),
+                ApprovalFailure::Conflict,
+                Msg::ChatApprovalConflict,
+            ),
+            (
+                http_status(500),
+                ApprovalFailure::Other,
+                Msg::ChatApprovalFailed,
+            ),
+            (
+                ClientError::Unsupported("x".to_owned()),
+                ApprovalFailure::Other,
+                Msg::ChatApprovalFailed,
+            ),
+        ];
+        for (error, failure, msg) in approval_cases {
+            assert_eq!(ApprovalFailure::from_client_error(&error), failure);
+            assert_eq!(failure.message(), msg);
+        }
+        assert_eq!(
+            ApprovalFailure::from_client_error(&ClientError::Unauthenticated("expired".to_owned())),
+            ApprovalFailure::Unauthenticated
+        );
+
+        let cancel_cases = [
+            (
+                http_status(401),
+                CancelFailure::Unauthenticated,
+                Msg::ChatStopUnauthenticated,
+            ),
+            (
+                http_status(404),
+                CancelFailure::NoActiveTurn,
+                Msg::ChatStopNoActiveTurn,
+            ),
+            (
+                http_status(409),
+                CancelFailure::NoActiveTurn,
+                Msg::ChatStopNoActiveTurn,
+            ),
+            (http_status(500), CancelFailure::Other, Msg::ChatStopFailed),
+            (
+                ClientError::Unsupported("x".to_owned()),
+                CancelFailure::Other,
+                Msg::ChatStopFailed,
+            ),
+        ];
+        for (error, failure, msg) in cancel_cases {
+            assert_eq!(CancelFailure::from_client_error(&error), failure);
+            assert_eq!(failure.message(), msg);
+        }
+        assert_eq!(
+            CancelFailure::from_client_error(&ClientError::Unauthenticated("expired".to_owned())),
+            CancelFailure::Unauthenticated
+        );
+
+        let tool_cases = [
+            (ToolCallStatus::Running, Msg::ChatToolRunning),
+            (
+                ToolCallStatus::AwaitingApproval,
+                Msg::ChatToolAwaitingApproval,
+            ),
+            (ToolCallStatus::Succeeded, Msg::ChatToolSucceeded),
+            (ToolCallStatus::Failed, Msg::ChatToolFailed),
+        ];
+        for (status, msg) in tool_cases {
+            assert_eq!(status.message(), msg);
+        }
+    }
+
+    #[test]
+    fn approval_submission_blocks_reentry_and_failure_allows_retry() {
+        let (mut state, turn) = awaiting_approval_state();
+        assert!(state.tool_cards()[0].can_respond());
+        let approve = state
+            .begin_approval("call_1", ApprovalDecision::Approve)
+            .expect("审批令牌");
+        assert_eq!(approve.session_id(), "sess_1");
+        assert_eq!(approve.tool_call_id(), "call_1");
+        assert_eq!(approve.decision(), ApprovalDecision::Approve);
+        assert_eq!(approve.decision().as_str(), "approve");
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitting(ApprovalDecision::Approve)
+        );
+        assert!(!state.tool_cards()[0].can_respond());
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .is_none(),
+            "提交中防重复点击"
+        );
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Reject)
+                .is_none(),
+            "提交中不能改点拒绝"
+        );
+        assert!(
+            state
+                .begin_approval("missing", ApprovalDecision::Approve)
+                .is_none()
+        );
+        assert_eq!(
+            state.tool_cards()[0].status(),
+            ToolCallStatus::AwaitingApproval,
+            "提交审批不改变工具执行状态"
+        );
+
+        // 404：保留等待审批状态，记录错误，允许重试。
+        assert!(state.apply_approval(&approve, Err(ApprovalFailure::NotFound)));
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Failed {
+                decision: ApprovalDecision::Approve,
+                failure: ApprovalFailure::NotFound
+            }
+        );
+        assert!(state.tool_cards()[0].can_respond());
+        assert_eq!(
+            state.tool_cards()[0].status(),
+            ToolCallStatus::AwaitingApproval,
+            "失败不伪造工具成功"
+        );
+        assert!(
+            !state.apply_approval(&approve, Ok(())),
+            "旧令牌不能重复写入"
+        );
+
+        // 重试改为拒绝成功 → 已提交，等待后续事件。
+        let reject = state
+            .begin_approval("call_1", ApprovalDecision::Reject)
+            .expect("重试令牌");
+        assert_eq!(reject.decision(), ApprovalDecision::Reject);
+        assert_eq!(reject.decision().as_str(), "reject");
+        assert!(state.apply_approval(&reject, Ok(())));
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitted(ApprovalDecision::Reject)
+        );
+        assert!(!state.tool_cards()[0].can_respond());
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .is_none(),
+            "已提交后不得重复审批"
+        );
+        assert_eq!(
+            state.tool_cards()[0].status(),
+            ToolCallStatus::AwaitingApproval,
+            "审批提交成功仍不伪造工具执行成功"
+        );
+        assert!(
+            !state.apply_approval(&reject, Ok(())),
+            "成功提交后旧令牌不能再次生效"
+        );
+
+        // 后续 tool_result 才把工具卡推进到终态。
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_result_event(
+                3,
+                "turn_1:3",
+                "call_1",
+                "read_file",
+                "file body",
+                Some(false)
+            ),
+        ));
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Succeeded);
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Idle,
+            "进入终态后不再保留审批交互状态"
+        );
+    }
+
+    #[test]
+    fn approval_errors_keep_card_retryable_for_each_failure_category() {
+        let cases = [
+            (http_status(401), ApprovalFailure::Unauthenticated),
+            (http_status(404), ApprovalFailure::NotFound),
+            (http_status(409), ApprovalFailure::Conflict),
+            (http_status(500), ApprovalFailure::Other),
+            (
+                ClientError::Transport {
+                    kind: chiron_client::TransportErrorKind::Request,
+                    message: "network down".to_owned(),
+                },
+                ApprovalFailure::Other,
+            ),
+        ];
+        let expected_message = |failure: ApprovalFailure| match failure {
+            ApprovalFailure::Unauthenticated => Msg::ChatApprovalUnauthenticated,
+            ApprovalFailure::NotFound => Msg::ChatApprovalNotFound,
+            ApprovalFailure::Conflict => Msg::ChatApprovalConflict,
+            ApprovalFailure::Other => Msg::ChatApprovalFailed,
+        };
+        for (error, expected) in cases {
+            let (mut state, _turn) = awaiting_approval_state();
+            let request = state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .expect("审批令牌");
+            let failure = ApprovalFailure::from_client_error(&error);
+            assert_eq!(failure, expected);
+            assert!(state.apply_approval(&request, Err(failure)));
+            let card = &state.tool_cards()[0];
+            assert_eq!(card.status(), ToolCallStatus::AwaitingApproval);
+            assert_eq!(
+                card.approval_state(),
+                ToolApprovalState::Failed {
+                    decision: ApprovalDecision::Approve,
+                    failure
+                }
+            );
+            assert!(card.can_respond(), "失败后应可重试");
+            assert_eq!(failure.message(), expected_message(expected));
+
+            let retry = state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .expect("重试令牌");
+            assert_eq!(
+                state.tool_cards()[0].approval_state(),
+                ToolApprovalState::Submitting(ApprovalDecision::Approve)
+            );
+            assert!(state.apply_approval(&retry, Ok(())));
+            assert_eq!(
+                state.tool_cards()[0].approval_state(),
+                ToolApprovalState::Submitted(ApprovalDecision::Approve)
+            );
+        }
+    }
+
+    #[test]
+    fn approval_and_cancel_futures_call_the_client_with_exact_arguments() {
+        let fake = FakeClient::default();
+        assert_eq!(
+            block_on(respond_approval(&fake, "sess_1", "call_1", "approve")),
+            Ok(())
+        );
+        assert_eq!(
+            block_on(respond_approval(&fake, "sess_1", "call_1", "reject")),
+            Ok(())
+        );
+        assert_eq!(block_on(cancel_turn(&fake, "sess_1")), Ok(()));
+        fake.read(|state| {
+            assert_eq!(
+                state.approval_calls,
+                vec![
+                    (
+                        "sess_1".to_owned(),
+                        "call_1".to_owned(),
+                        "approve".to_owned(),
+                        None,
+                        None,
+                    ),
+                    (
+                        "sess_1".to_owned(),
+                        "call_1".to_owned(),
+                        "reject".to_owned(),
+                        None,
+                        None,
+                    ),
+                ],
+                "审批只发送固定 decision，arguments/reason 必须为 None"
+            );
+            assert_eq!(state.cancel_calls, vec!["sess_1".to_owned()]);
+        });
+
+        let failing = FakeClient::new(|state| {
+            state.approval_result = Err(http_status(409));
+            state.cancel_result = Err(http_status(404));
+        });
+        assert_eq!(
+            block_on(respond_approval(&failing, "sess_1", "call_1", "approve")),
+            Err(ApprovalFailure::Conflict)
+        );
+        assert_eq!(
+            block_on(cancel_turn(&failing, "sess_1")),
+            Err(CancelFailure::NoActiveTurn)
+        );
+    }
+
+    #[test]
+    fn cancel_request_blocks_reentry_and_failures_restore_the_button() {
+        let cases = [
+            (http_status(401), CancelFailure::Unauthenticated),
+            (http_status(404), CancelFailure::NoActiveTurn),
+            (http_status(409), CancelFailure::NoActiveTurn),
+            (http_status(500), CancelFailure::Other),
+            (
+                ClientError::Transport {
+                    kind: chiron_client::TransportErrorKind::Connect,
+                    message: "offline".to_owned(),
+                },
+                CancelFailure::Other,
+            ),
+        ];
+        for (error, expected) in cases {
+            let (mut state, _turn) = generating_state();
+            assert!(state.can_cancel());
+            assert!(!state.is_cancelling());
+            assert_eq!(state.cancel_error(), None);
+            let request = state.begin_cancel().expect("停止令牌");
+            assert_eq!(request.session_id(), "sess_1");
+            assert!(state.is_cancelling());
+            assert!(!state.can_cancel(), "停止中按钮禁用");
+            assert!(
+                state.begin_cancel().is_none(),
+                "重复点击不得再次调用 cancel_turn"
+            );
+            assert!(state.is_generating(), "请求停止不结束生成状态");
+
+            let failure = CancelFailure::from_client_error(&error);
+            assert_eq!(failure, expected);
+            assert!(state.apply_cancel(&request, Err(failure)));
+            assert!(!state.is_cancelling(), "失败后恢复停止按钮");
+            assert!(state.can_cancel());
+            assert_eq!(state.cancel_error(), Some(failure));
+            assert_eq!(
+                state.cancel_error().map(CancelFailure::message),
+                Some(expected.message())
+            );
+            assert!(state.is_generating(), "失败后仍等待 run_turn 最终结果");
+            assert_eq!(state.reply_error(), None, "停止失败不伪装成回复失败");
+
+            // 失败后重试成功：进入已提交，继续等待最终响应。
+            let retry = state.begin_cancel().expect("重试停止");
+            assert_eq!(state.cancel_error(), None, "重试清除旧错误");
+            assert!(state.apply_cancel(&retry, Ok(())));
+            assert!(state.is_cancelling());
+            assert!(!state.can_cancel());
+            assert!(state.begin_cancel().is_none());
+            assert_eq!(state.cancel_error(), None);
+            assert!(!state.apply_cancel(&retry, Ok(())), "旧令牌不能重复生效");
+            assert!(
+                !state.apply_cancel(&request, Err(expected)),
+                "旧失败结果不能覆盖已提交状态"
+            );
+        }
+    }
+
+    #[test]
+    fn stopped_turn_finishes_through_the_existing_cancelled_retry_path() {
+        let (mut state, turn) = generating_state();
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_call_event(1, "turn_1:1", "call_1", "read_file", "{}"),
+        ));
+        let request = state.begin_cancel().expect("停止令牌");
+        assert!(state.apply_cancel(&request, Ok(())));
+        assert!(
+            state.is_cancelling(),
+            "cancel_turn 成功只表示请求已接受，仍等 run_turn"
+        );
+        assert!(state.is_generating());
+        assert!(state.apply_turn(&turn, Ok(turn_result("cancelled", Vec::new(), None))));
+        assert!(!state.is_generating());
+        assert!(!state.is_cancelling());
+        assert!(!state.can_cancel());
+        assert_eq!(state.cancel_error(), None);
+        assert!(state.tool_cards().is_empty());
+        assert_eq!(state.reply_error(), Some(ReplyFailure::Cancelled));
+        assert_eq!(
+            state.reply_error().map(ReplyFailure::message),
+            Some(Msg::ChatReplyCancelled)
+        );
+        let retry = state.begin_reply_retry().expect("取消后仍可重试回复");
+        assert_eq!(retry.session_id(), "sess_1");
+        assert_eq!(state.streaming_draft(), Some(""));
+    }
+
+    #[test]
+    fn stale_session_and_turn_tool_events_and_actions_are_ignored() {
+        let (mut state, old_turn) = awaiting_approval_state();
+        let old_approval = state
+            .begin_approval("call_1", ApprovalDecision::Approve)
+            .expect("旧审批令牌");
+        let old_cancel = state.begin_cancel().expect("旧停止令牌");
+        assert_eq!(state.tool_cards().len(), 1);
+
+        // 旧回合：先通过最终响应结束当前回合，再用重试令牌生成新回合。
+        assert!(state.apply_turn(&old_turn, Err(ReplyFailure::Failed)));
+        assert!(state.tool_cards().is_empty());
+        assert!(!state.is_cancelling());
+        assert_eq!(state.cancel_error(), None);
+        assert!(!state.apply_stream_event(
+            &old_turn,
+            &tool_call_event(3, "turn_1:3", "call_late", "late", "{}"),
+        ));
+        assert!(!state.apply_approval(&old_approval, Ok(())));
+        assert!(!state.apply_cancel(&old_cancel, Ok(())));
+
+        let retry = state.begin_reply_retry().expect("新回合");
+        assert!(state.apply_stream_event(
+            &retry,
+            &tool_call_event(1, "retry:1", "call_retry", "read_file", "{}"),
+        ));
+        assert!(!state.apply_stream_event(
+            &old_turn,
+            &tool_call_event(2, "turn_1:2", "call_old", "old_tool", "{}"),
+        ));
+        assert_eq!(state.tool_cards().len(), 1);
+        assert_eq!(state.tool_cards()[0].id(), "call_retry");
+        assert!(!state.apply_approval(&old_approval, Ok(())));
+        assert!(
+            !state.apply_cancel(&old_cancel, Ok(())),
+            "旧回合的取消令牌不得写入新回合"
+        );
+
+        // 当前回合的审批/停止令牌在切换会话后全部失效，临时状态清空。
+        assert!(
+            state
+                .begin_approval("call_retry", ApprovalDecision::Approve)
+                .is_none(),
+            "call_retry 没有 approval 事件，不能审批"
+        );
+        assert!(state.apply_stream_event(
+            &retry,
+            &approval_event(2, "retry:2", "call_retry", "read_file", "{}"),
+        ));
+        let pending = state
+            .begin_approval("call_retry", ApprovalDecision::Approve)
+            .expect("当前审批令牌");
+        let pending_cancel = state.begin_cancel().expect("当前停止令牌");
+        assert!(state.select("sess_2"));
+        assert!(state.tool_cards().is_empty());
+        assert!(!state.is_generating());
+        assert!(!state.is_cancelling());
+        assert!(!state.can_cancel());
+        assert_eq!(state.cancel_error(), None);
+        assert!(!state.apply_approval(&pending, Ok(())));
+        assert!(!state.apply_cancel(&pending_cancel, Ok(())));
+        assert!(!state.apply_stream_event(
+            &retry,
+            &tool_call_event(4, "retry:4", "call_late", "late", "{}"),
+        ));
+        assert!(state.tool_cards().is_empty());
+    }
+
+    #[test]
+    fn failed_and_cancelled_turns_clear_temporary_tool_and_approval_state() {
+        let outcomes = [
+            (
+                Ok(turn_result("failed", Vec::new(), Some("provider down"))),
+                Some(ReplyFailure::Failed),
+            ),
+            (
+                Ok(turn_result("cancelled", Vec::new(), None)),
+                Some(ReplyFailure::Cancelled),
+            ),
+            (
+                Err(ReplyFailure::from_client_error(&http_status(503))),
+                Some(ReplyFailure::Failed),
+            ),
+        ];
+        for (outcome, expected_error) in outcomes {
+            let (mut state, turn) = awaiting_approval_state();
+            let request = state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .expect("审批令牌");
+            assert!(state.apply_approval(&request, Err(ApprovalFailure::Other)));
+            assert_eq!(state.tool_cards().len(), 1);
+            let cancel = state.begin_cancel().expect("停止令牌");
+            assert!(state.apply_cancel(&cancel, Err(CancelFailure::Other)));
+            assert!(state.apply_turn(&turn, outcome));
+            assert!(!state.is_generating());
+            assert!(
+                state.tool_cards().is_empty(),
+                "最终响应必须清空临时工具卡与审批状态"
+            );
+            assert!(!state.is_cancelling());
+            assert_eq!(state.cancel_error(), None, "最终响应清除停止错误");
+            assert!(
+                !state.apply_approval(&request, Ok(())),
+                "旧审批令牌不得在回合结束后生效"
+            );
+            assert!(
+                !state.apply_cancel(&cancel, Ok(())),
+                "旧停止令牌不得在回合结束后生效"
+            );
+            assert_eq!(state.reply_error(), expected_error);
+        }
+    }
+
+    #[test]
+    fn hydration_new_session_and_reload_clear_tool_cards_approval_and_cancel_state() {
+        // 重新 hydration：清空工具卡、审批与停止状态。
+        let (mut state, _turn) = awaiting_approval_state();
+        let _ = state.begin_approval("call_1", ApprovalDecision::Approve);
+        state.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: vec![session("sess_1", "First chat", 1_700_000_000_000)],
+        });
+        assert!(state.tool_cards().is_empty());
+        assert!(!state.is_generating());
+        assert!(!state.is_cancelling());
+        assert!(!state.can_cancel());
+        assert_eq!(state.cancel_error(), None);
+
+        // 新建会话：清空工具卡、审批与停止状态。
+        let (mut state, _turn) = awaiting_approval_state();
+        let cancel = state.begin_cancel().expect("停止令牌");
+        assert!(state.apply_cancel(&cancel, Err(CancelFailure::Other)));
+        assert!(state.begin_create());
+        state.apply_create(CreateOutcome::Created {
+            summary: session("sess_new", "New chat", 1_700_000_600_000),
+            refreshed: Err(ChatFailure::Other),
+        });
+        assert!(state.tool_cards().is_empty());
+        assert!(!state.is_generating());
+        assert!(!state.is_cancelling());
+        assert!(!state.can_cancel());
+        assert_eq!(state.cancel_error(), None);
+
+        // 同一会话重新加载转录：推进代数，清空工具卡、审批与停止状态。
+        let (mut state, _turn) = awaiting_approval_state();
+        let cancel = state.begin_cancel().expect("停止令牌");
+        assert!(state.apply_cancel(&cancel, Err(CancelFailure::Other)));
+        assert_eq!(state.cancel_error(), Some(CancelFailure::Other));
+        let reload = state.begin_message_load().expect("重新加载");
+        assert!(state.tool_cards().is_empty());
+        assert!(!state.is_cancelling());
+        assert!(!state.can_cancel());
+        assert_eq!(state.cancel_error(), None, "重新加载清空停止错误");
+        assert!(!state.apply_cancel(&cancel, Ok(())));
+        assert!(state.apply_message_load(&reload, Ok(Vec::new())));
+        assert!(state.tool_cards().is_empty());
     }
 }

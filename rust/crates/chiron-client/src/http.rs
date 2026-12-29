@@ -157,6 +157,18 @@ impl HttpChironClient {
         Ok(())
     }
 
+    /// Send a JSON body and accept any 2xx response without reading or interpreting it.
+    async fn post_json_ignoring_response(
+        &self,
+        url: Url,
+        body: Vec<u8>,
+    ) -> Result<(), ClientError> {
+        let _response = self
+            .execute(Method::POST, url, RequestAuth::Stored, Some(body), &[])
+            .await?;
+        Ok(())
+    }
+
     async fn read_json(&self, response: Response) -> Result<Value, ClientError> {
         let limit = self.config.max_response_bytes();
         let bytes = read_body_limited(response, limit)
@@ -342,6 +354,31 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_turn_result(value)
+    }
+
+    async fn cancel_turn(&self, session_id: &str) -> Result<(), ClientError> {
+        let body = protocol::cancel_turn_body()?;
+        self.post_json_ignoring_response(
+            protocol::cancel_turn_endpoint(&self.config, session_id),
+            body,
+        )
+        .await
+    }
+
+    async fn respond_approval(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+        decision: &str,
+        arguments: Option<serde_json::Value>,
+        reason: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let body = protocol::respond_approval_body(decision, arguments.as_ref(), reason)?;
+        self.post_json_ignoring_response(
+            protocol::approval_endpoint(&self.config, session_id, tool_call_id),
+            body,
+        )
+        .await
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {

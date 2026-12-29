@@ -16,7 +16,14 @@
 //!   回合运行期间，运行事件逐条落库后立即以会话级作用域发布到事件总线（可经 SSE 实时
 //!   消费）；HTTP 回合响应仍是阻塞式，在回合结束后返回；
 //!   Agent 注入见 [`AppState::with_provider`] / [`AppState::with_agent`]（仅 SQLite 持久化
-//!   状态生效）；
+//!   状态生效）；工具注册见 [`AgentService::with_tools`]（默认空表，网关不内置任何工具）；
+//! - `POST /v1/sessions/{id}/approvals/{tool_call_id}`：交付工具审批决定
+//!   （`{"decision":"approve"|"reject"|"edit","arguments":...,"reason":...}`），需要
+//!   `chat:write`；只允许当前用户 + 租户 + 会话下仍 pending 的票据，成功 200
+//!   `{"accepted":true}`，其余（未知/已消费/属于他人）404，非法请求体 400；
+//! - `POST /v1/sessions/{id}/cancel`：取消当前用户 + 租户 + 会话下最新注册的 active 回合
+//!   （请求体只接受 `{}`），需要 `chat:write`；有活动回合 200 `{"cancelled":true}`，否则
+//!   404；被取消的回合由 `turns` 请求以 `cancelled` 收尾并落库；
 //!   会话与消息资源都需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，
 //!   并且只操作当前认证用户 `id` + `tenant_id` 范围内的记录；
 //! - 未匹配路由：JSON 404。

@@ -101,6 +101,10 @@ impl HttpChironClient {
         &self.config
     }
 
+    /// Send one request and map HTTP failures through the shared auth/error state.
+    ///
+    /// When `read_success_body` is false, a 2xx response is accepted as soon as its status
+    /// is known and its payload is never read (matching the native transport).
     async fn execute(
         &self,
         method: &str,
@@ -108,7 +112,8 @@ impl HttpChironClient {
         auth: RequestAuth<'_>,
         body: Option<Vec<u8>>,
         extra_secrets: &[&str],
-    ) -> Result<Vec<u8>, ClientError> {
+        read_success_body: bool,
+    ) -> Result<Option<Vec<u8>>, ClientError> {
         let window = browser_window()?;
         let used_token = auth.resolve(&self.auth)?;
         let secrets = collect_secrets(used_token.as_ref(), extra_secrets);
@@ -128,7 +133,13 @@ impl HttpChironClient {
 
         let limit = self.config.max_response_bytes();
         if (200..300).contains(&response.status()) {
-            read_body_limited(&response, limit, &pending, &secrets).await
+            if read_success_body {
+                read_body_limited(&response, limit, &pending, &secrets)
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
         } else {
             let error_body = read_body_limited(&response, limit, &pending, &secrets)
                 .await
@@ -151,8 +162,9 @@ impl HttpChironClient {
         extra_secrets: &[&str],
     ) -> Result<Value, ClientError> {
         let bytes = self
-            .execute(method, url.as_str(), auth, Some(body), extra_secrets)
-            .await?;
+            .execute(method, url.as_str(), auth, Some(body), extra_secrets, true)
+            .await?
+            .unwrap_or_default();
         parse_json_body(&bytes)
     }
 
@@ -162,7 +174,10 @@ impl HttpChironClient {
         url: Url,
         auth: RequestAuth<'_>,
     ) -> Result<Value, ClientError> {
-        let bytes = self.execute(method, url.as_str(), auth, None, &[]).await?;
+        let bytes = self
+            .execute(method, url.as_str(), auth, None, &[], true)
+            .await?
+            .unwrap_or_default();
         parse_json_body(&bytes)
     }
 
@@ -172,7 +187,28 @@ impl HttpChironClient {
         url: Url,
         auth: RequestAuth<'_>,
     ) -> Result<(), ClientError> {
-        let _bytes = self.execute(method, url.as_str(), auth, None, &[]).await?;
+        let _bytes = self
+            .execute(method, url.as_str(), auth, None, &[], false)
+            .await?;
+        Ok(())
+    }
+
+    /// Send a JSON body and accept any 2xx response without interpreting its payload.
+    async fn post_json_ignoring_response(
+        &self,
+        url: Url,
+        body: Vec<u8>,
+    ) -> Result<(), ClientError> {
+        let _bytes = self
+            .execute(
+                "POST",
+                url.as_str(),
+                RequestAuth::Stored,
+                Some(body),
+                &[],
+                false,
+            )
+            .await?;
         Ok(())
     }
 }
@@ -333,6 +369,31 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_turn_result(value)
+    }
+
+    async fn cancel_turn(&self, session_id: &str) -> Result<(), ClientError> {
+        let body = protocol::cancel_turn_body()?;
+        self.post_json_ignoring_response(
+            protocol::cancel_turn_endpoint(&self.config, session_id),
+            body,
+        )
+        .await
+    }
+
+    async fn respond_approval(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+        decision: &str,
+        arguments: Option<serde_json::Value>,
+        reason: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let body = protocol::respond_approval_body(decision, arguments.as_ref(), reason)?;
+        self.post_json_ignoring_response(
+            protocol::approval_endpoint(&self.config, session_id, tool_call_id),
+            body,
+        )
+        .await
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {

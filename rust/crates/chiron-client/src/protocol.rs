@@ -315,6 +315,78 @@ pub(crate) fn run_turn_body() -> Result<Vec<u8>, ClientError> {
     serialize_request_body(&RunTurnBody {})
 }
 
+/// Endpoint URL for cancelling a session's running turn
+/// (`/v1/sessions/{id}/cancel`, id percent-encoded).
+pub(crate) fn cancel_turn_endpoint(config: &ClientConfig, session_id: &str) -> Url {
+    config.endpoint(&["v1", "sessions", session_id, "cancel"])
+}
+
+/// Endpoint URL for answering a tool approval
+/// (`/v1/sessions/{id}/approvals/{tool_call_id}`, both ids percent-encoded as one segment).
+pub(crate) fn approval_endpoint(
+    config: &ClientConfig,
+    session_id: &str,
+    tool_call_id: &str,
+) -> Url {
+    config.endpoint(&["v1", "sessions", session_id, "approvals", tool_call_id])
+}
+
+/// Body of `POST /v1/sessions/{id}/cancel`; the gateway rejects unknown fields.
+#[derive(Serialize)]
+struct CancelTurnBody {}
+
+/// JSON body for cancelling a running turn (`{}`).
+pub(crate) fn cancel_turn_body() -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&CancelTurnBody {})
+}
+
+/// Approval decisions accepted locally before the request is sent to the gateway.
+pub(crate) const APPROVAL_DECISIONS: [&str; 3] = ["approve", "reject", "edit"];
+
+/// Validate an approval decision against the three values the gateway accepts.
+///
+/// Invalid input is a local request-construction error ([`ClientError::Config`]) and no
+/// request is sent; the gateway still validates the decision and every other field.
+pub(crate) fn validate_approval_decision(decision: &str) -> Result<(), ClientError> {
+    if APPROVAL_DECISIONS.contains(&decision) {
+        Ok(())
+    } else {
+        Err(ClientError::Config(
+            "approval decision must be one of `approve`, `reject`, or `edit`".to_owned(),
+        ))
+    }
+}
+
+/// Body of `POST /v1/sessions/{id}/approvals/{tool_call_id}`.
+///
+/// `arguments` and `reason` are omitted entirely when absent; a present value is serialized
+/// unchanged (including an explicit JSON `null`).
+#[derive(Serialize)]
+struct RespondApprovalBody<'a> {
+    decision: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arguments: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+/// JSON body for answering a tool approval (`{"decision":...}` plus optional fields).
+///
+/// The decision is validated locally; `arguments` and `reason` are only serialized when
+/// they are `Some`, and `arguments` is preserved verbatim.
+pub(crate) fn respond_approval_body(
+    decision: &str,
+    arguments: Option<&Value>,
+    reason: Option<&str>,
+) -> Result<Vec<u8>, ClientError> {
+    validate_approval_decision(decision)?;
+    serialize_request_body(&RespondApprovalBody {
+        decision,
+        arguments,
+        reason,
+    })
+}
+
 /// Decode a gateway JSON body without echoing its contents on failure.
 pub(crate) fn parse_json_body(bytes: &[u8]) -> Result<Value, ClientError> {
     serde_json::from_slice(bytes)
@@ -1524,6 +1596,14 @@ mod tests {
             "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d/turns"
         );
         assert_eq!(
+            cancel_turn_endpoint(&config, "sess/a b?c#d").as_str(),
+            "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d/cancel"
+        );
+        assert_eq!(
+            approval_endpoint(&config, "sess/a b?c#d", "call/x y?z#w").as_str(),
+            "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d/approvals/call%2Fx%20y%3Fz%23w"
+        );
+        assert_eq!(
             sessions_page_endpoint(&config, 20, 40).as_str(),
             "https://gateway.example.test/api/v1/sessions?limit=20&offset=40"
         );
@@ -1564,6 +1644,27 @@ mod tests {
             serde_json::from_slice::<Value>(&run_turn_body().expect("run turn body"))
                 .expect("json"),
             serde_json::json!({})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&cancel_turn_body().expect("cancel turn body"))
+                .expect("json"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(
+                &respond_approval_body(
+                    "edit",
+                    Some(&serde_json::json!({ "path": "/tmp" })),
+                    Some("why")
+                )
+                .expect("approval body")
+            )
+            .expect("json"),
+            serde_json::json!({
+                "decision": "edit",
+                "arguments": { "path": "/tmp" },
+                "reason": "why"
+            })
         );
     }
 
@@ -1949,5 +2050,80 @@ mod tests {
         }))
         .expect("blank error");
         assert_eq!(empty.error, None);
+    }
+
+    #[test]
+    fn approval_bodies_cover_every_decision_and_omit_absent_fields() {
+        assert_eq!(
+            respond_approval_body("approve", None, None).expect("approve"),
+            br#"{"decision":"approve"}"#.to_vec()
+        );
+        assert_eq!(
+            respond_approval_body("reject", None, Some("not allowed")).expect("reject"),
+            br#"{"decision":"reject","reason":"not allowed"}"#.to_vec()
+        );
+
+        let arguments = serde_json::json!({
+            "path": "/tmp/out.txt",
+            "nested": { "n": 1, "ok": true },
+            "items": [1, "two", null]
+        });
+        for decision in APPROVAL_DECISIONS {
+            let body = respond_approval_body(decision, Some(&arguments), Some("edited"))
+                .expect("valid decision");
+            let value: Value = serde_json::from_slice(&body).expect("body JSON");
+            assert_eq!(value["decision"], decision);
+            assert_eq!(value["arguments"], arguments, "arguments must be verbatim");
+            assert_eq!(value["reason"], "edited");
+            assert_eq!(
+                value.as_object().map(serde_json::Map::len),
+                Some(3),
+                "no unexpected fields"
+            );
+        }
+
+        // `Some` is always included: an explicit null arguments value and an empty reason
+        // survive, while `None` removes each field entirely.
+        let null_args =
+            respond_approval_body("reject", Some(&Value::Null), Some("")).expect("explicit null");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&null_args).expect("body JSON"),
+            serde_json::json!({ "decision": "reject", "arguments": null, "reason": "" })
+        );
+        assert_eq!(
+            String::from_utf8(null_args).expect("utf8"),
+            r#"{"decision":"reject","arguments":null,"reason":""}"#
+        );
+
+        let string_args = respond_approval_body("edit", Some(&serde_json::json!("[1,2]")), None)
+            .expect("string arguments");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&string_args).expect("body JSON"),
+            serde_json::json!({ "decision": "edit", "arguments": "[1,2]" })
+        );
+    }
+
+    #[test]
+    fn invalid_approval_decisions_are_rejected_locally() {
+        for invalid in ["", "Approve", "approved", "approve ", "reject\n", "unknown"] {
+            let error = validate_approval_decision(invalid).expect_err(invalid);
+            assert!(
+                matches!(
+                    &error,
+                    ClientError::Config(message)
+                        if message == "approval decision must be one of `approve`, `reject`, or `edit`"
+                ),
+                "{invalid:?}: {error}"
+            );
+            let error =
+                respond_approval_body(invalid, Some(&Value::Null), Some("why")).expect_err(invalid);
+            assert!(
+                matches!(error, ClientError::Config(_)),
+                "{invalid:?}: {error}"
+            );
+        }
+        for valid in APPROVAL_DECISIONS {
+            assert!(validate_approval_decision(valid).is_ok(), "{valid:?}");
+        }
     }
 }

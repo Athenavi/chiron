@@ -6,15 +6,17 @@
 //! 1. 路由校验 Bearer + `chat:write` 与空 JSON 请求体后调用 `execute_turn`；
 //! 2. 以当前 `AuthUser` 作用域读取会话消息（`try_list_messages`），至少需要一条 `user` 消息；
 //! 3. 生成 `turn_...` id，以 `running` 建回合（`try_create_turn`）；
-//! 4. 把历史映射为 [`ProviderMessage`]（见下），在独立任务中**并发**运行
-//!    `AgentRuntime::run_turn`（空工具注册表 + [`FailClosedApprovalGate`]）与事件消费者：
-//!    运行时把事件发进 mpsc 通道，回合超时通过 `CancelHandle` 取消，因此超时也会正常收尾；
+//! 4. 把历史映射为 [`ProviderMessage`]（见下），登记本回合的 active 记录与回合专属审批门，
+//!    在独立任务中**并发**运行 `AgentRuntime::run_turn`（使用 [`AgentService`] 注入的
+//!    [`ToolRegistry`]，默认空表）与事件消费者：运行时把事件发进 mpsc 通道，回合超时与
+//!    `POST {sessions_path}/{id}/cancel` 共用同一个 `CancelHandle`，因此都能正常收尾；
 //! 5. 消费者在回合运行期间持续 drain 事件，每收到一条就按既有规则脱敏并序列化，先写
 //!    `run_events`（`kind` = 事件类型，`payload` = 事件 JSON 对象；`append_event_for`
 //!    作用域写入），成功落库后立即以 [`EventScope::for_session`] 发布同一 JSON；因此订阅者
-//!    可在 HTTP 回合请求尚未返回时收到 `text` 等增量事件；
-//! 6. 运行与事件消费都结束后（成功、Provider 失败、超时取消）：把本回合新生成的
-//!    assistant / tool 消息逐条写入；最后 `finish_turn_for` 写入终态与用量，再返回响应。
+//!    可在 HTTP 回合请求尚未返回时收到 `text`、`approval` 等增量事件；
+//! 6. 运行与事件消费都结束后（成功、Provider 失败、超时/用户取消）：先撤回本回合的 active
+//!    登记与未决审批票据，再把本回合新生成的 assistant / tool 消息逐条写入；最后
+//!    `finish_turn_for` 写入终态与用量，再返回响应。
 //!
 //! # 历史映射与限制
 //!
@@ -22,12 +24,33 @@
 //!   `system` → `System`；`tool` → `Tool { tool_call_id: 消息 id, is_error: false }`。
 //!   网关消息表不保存 `tool_calls`、工具调用关联与错误标记，因此历史里 assistant 的工具
 //!   调用信息为空、工具结果按非错误处理；空正文 assistant 与未知角色被跳过（不记录正文）。
-//! - 本轮只接入文本对话：工具注册表为空，审批门恒拒绝；模型即使返回工具调用也只会得到
-//!   `unknown tool` 错误结果并多走一步。`POST .../turns` 仍是阻塞式 JSON 响应（响应体不
-//!   流式输出）；运行中的增量只通过会话级事件总线 / SSE 发布；没有取消路由，`cancelled`
-//!   只由网关回合超时触发。
 //! - 失败/取消的回合不把“正在失败的那一步”的半截 assistant 文本落成消息（它仍出现在
 //!   `text` 运行事件里）；已完成工具步产生的 assistant(tool_calls) 与 tool 消息会落库。
+//!
+//! # 工具、审批与取消
+//!
+//! - 工具只来自 [`AgentService::with_tools`] 注入的 [`ToolRegistry`]；默认空表，网关不内置
+//!   任何文件/网络/命令工具。模型请求的工具调用由 `AgentRuntime` 解析并执行；没有注册的
+//!   工具得到 `unknown tool` 错误结果。`POST .../turns` 仍是阻塞式 JSON 响应（响应体不流式
+//!   输出），运行中的事件只通过会话级事件总线 / SSE 发布。
+//! - 每个回合在开始时创建只属于本回合的审批门（`TurnApprovalGate`）与 active 登记，共享
+//!   [`AgentService`] 内的登记表。审批票据键为 `(tenant_id, user_id, session_id,
+//!   tool_call_id)`；`request_approval` 同步登记 oneshot 等待者后由引擎发出 `approval`
+//!   事件，只有当前已认证用户在自己的租户与会话下才能通过
+//!   `POST .../approvals/{tool_call_id}` 交付决定。票据单次消费，已消费或已清理的票据再次
+//!   提交一律按不存在处理。回合结束、取消或失败时由票据守卫与回合清理移除未决票据，不会
+//!   泄漏给下一个回合。
+//! - 同一作用域同一 `tool_call_id` 只允许一张未决票据：并发回合复用同一调用 id 时，后到的
+//!   审批请求以 `approval unavailable` 工具错误结束，不会覆盖前一张票据。
+//! - `POST .../cancel` 按当前用户 + 租户 + 会话查找登记表中**最新注册**的 active 回合并触发
+//!   其 `CancelHandle`。同一会话并发多个回合时只取消最新一个（明确限制），更早的回合需要
+//!   等它结束后再取消；旧回合的清理按登记 token 精确移除，不会误删或取消新回合的登记与
+//!   票据。运行时结束（完成/失败/取消）后、落库终态前就撤回 active 登记与未决票据。
+//! - `approve` 按原参数执行，`edit` 用编辑后的完整参数对象执行，`reject` 不执行并把拒绝理由
+//!   回灌模型；这三个决定都由 `AgentRuntime` 生成对应的 `tool_result` 事件。取消等待审批的
+//!   回合会丢弃审批 Future、清理票据，并以 `cancelled` 事件终止。
+//! - active 登记与审批票据只在进程内（[`AgentService`] 的登记表）保存，不落库；进程重启后
+//!   未决审批与取消能力丢失（与现有不做重启恢复的 `running` 回合限制一致）。
 //!
 //! # 事务与错误边界
 //!
@@ -49,27 +72,30 @@
 //! `api_key=...` 之类的赋值，再截断到 [`AGENT_ERROR_MAX_BYTES`]。其他事件的序列化 JSON 只做
 //! 已注册密钥的精确替换。
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chiron_engine::{
-    AgentRuntime, ApprovalError, ApprovalFuture, ApprovalGate, ApprovalRequest, CancelHandle,
-    EventType, Provider, ProviderMessage, RunEvent, ToolRegistry, TurnRequest, TurnStatus, Usage,
+    AgentRuntime, ApprovalArguments, ApprovalDecision, ApprovalError, ApprovalFuture, ApprovalGate,
+    ApprovalRequest, CancelHandle, EventType, Provider, ProviderMessage, RunEvent, ToolApproval,
+    ToolRegistry, TurnRequest, TurnStatus, Usage,
 };
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{error, warn};
 
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::config::{
-    AGENT_APPROVAL_UNAVAILABLE_MESSAGE, AGENT_ERROR_MAX_BYTES, AGENT_EVENT_CHANNEL_CAPACITY,
-    AGENT_FAILED_FALLBACK_MESSAGE, AGENT_REDACTED_VALUE, AGENT_RUNTIME_FAILURE_MESSAGE,
-    AGENT_STORAGE_FAILURE_MESSAGE, AGENT_TURN_TIMED_OUT_MESSAGE, MESSAGE_ROLE_ASSISTANT,
-    MESSAGE_ROLE_SYSTEM, MESSAGE_ROLE_TOOL, MESSAGE_ROLE_USER, MIN_REDACTED_SECRET_BYTES,
-    MIN_SK_TOKEN_SUFFIX_CHARS, TURN_ID_PREFIX,
+    AGENT_APPROVAL_ALREADY_PENDING_MESSAGE, AGENT_APPROVAL_TURN_ENDED_MESSAGE,
+    AGENT_APPROVAL_UNAVAILABLE_MESSAGE, AGENT_APPROVAL_WAITER_CLOSED_MESSAGE,
+    AGENT_ERROR_MAX_BYTES, AGENT_EVENT_CHANNEL_CAPACITY, AGENT_FAILED_FALLBACK_MESSAGE,
+    AGENT_REDACTED_VALUE, AGENT_RUNTIME_FAILURE_MESSAGE, AGENT_STORAGE_FAILURE_MESSAGE,
+    AGENT_TURN_TIMED_OUT_MESSAGE, MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_SYSTEM, MESSAGE_ROLE_TOOL,
+    MESSAGE_ROLE_USER, MIN_REDACTED_SECRET_BYTES, MIN_SK_TOKEN_SUFFIX_CHARS, TURN_ID_PREFIX,
 };
 use crate::events::EventScope;
 use crate::id::prefixed_id;
@@ -77,22 +103,27 @@ use crate::session::{
     AgentMessageRole, MessageOutcome, MessageRecord, TurnFinish, TurnTerminalStatus,
 };
 
-/// 可注入 [`AppState`] 的 Agent 服务：一个 Provider、回合模型名与需要脱敏的密钥。
+/// 可注入 [`AppState`] 的 Agent 服务：一个 Provider、工具注册表、回合模型名与需要脱敏的密钥。
 ///
-/// `Debug` 不输出 Provider 细节或任何密钥。
+/// 每个服务实例还保存进程内的 active 回合登记与审批票据（按租户/用户/会话隔离），供
+/// `turns` 的审批与取消路由使用。`Debug` 不输出 Provider 细节、工具参数/定义或任何密钥。
 pub struct AgentService {
     provider: Arc<dyn Provider>,
     model: Option<String>,
     redacted_secrets: Vec<String>,
+    tools: Arc<ToolRegistry>,
+    turns: Arc<TurnRegistry>,
 }
 
 impl AgentService {
-    /// 用 Provider 构造；模型名与脱敏密钥为空。
+    /// 用 Provider 构造；模型名、脱敏密钥与工具注册表为空（默认不注册任何工具）。
     pub fn new(provider: Arc<dyn Provider>) -> Self {
         Self {
             provider,
             model: None,
             redacted_secrets: Vec::new(),
+            tools: Arc::new(ToolRegistry::new()),
+            turns: Arc::new(TurnRegistry::new()),
         }
     }
 
@@ -116,9 +147,23 @@ impl AgentService {
         self
     }
 
+    /// 注入本服务所有回合共用的工具注册表；不调用时为空表（不注册任何工具）。
+    ///
+    /// 需要审批的工具由每个回合自己的交互式审批门处理：模型请求审批后，当前用户通过
+    /// `POST {sessions_path}/{id}/approvals/{tool_call_id}` 交付决定。
+    pub fn with_tools(mut self, tools: Arc<ToolRegistry>) -> Self {
+        self.tools = tools;
+        self
+    }
+
     /// 底层 Provider。
     pub fn provider(&self) -> &Arc<dyn Provider> {
         &self.provider
+    }
+
+    /// 注入的工具注册表（默认空表）。
+    pub fn tools(&self) -> &Arc<ToolRegistry> {
+        &self.tools
     }
 
     /// 写入 `turns.model` 的模型名。
@@ -126,8 +171,69 @@ impl AgentService {
         self.model.as_deref()
     }
 
+    /// 向匹配 `(user.tenant_id, user.id, session_id, tool_call_id)` 的未决审批票据交付决定。
+    ///
+    /// `arguments` 只对 `edit` 有意义且此时必须存在；`session_id`、`tool_call_id` 由调用方
+    /// （HTTP 路由）从已验证的请求路径提供，票据的租户与用户来自已认证的 `user`。返回
+    /// `true` 表示票据存在、等待者仍存活且决定已送达（票据随即被消费）；票据不存在、已被
+    /// 消费/清理、属于其他作用域或等待者已退出时返回 `false`。
+    pub fn decide_approval(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        tool_call_id: &str,
+        decision: ApprovalDecision,
+        arguments: Option<ApprovalArguments>,
+        reason: Option<String>,
+    ) -> bool {
+        if decision == ApprovalDecision::Edit && arguments.is_none() {
+            return false;
+        }
+        let mut approval = ToolApproval::with_decision(session_id, tool_call_id, decision);
+        if let Some(arguments) = arguments {
+            approval = approval.with_arguments(arguments);
+        }
+        if let Some(reason) = reason {
+            approval = approval.with_reason(reason);
+        }
+        let key = ApprovalKey::new(
+            TurnScope::new(user.tenant_id, &user.id, session_id),
+            tool_call_id,
+        );
+        self.turns.deliver(&key, approval)
+    }
+
+    /// 取消当前用户在 `session_id` 下最新注册且仍在运行的回合。
+    ///
+    /// 只按登记查找并触发其 `CancelHandle`；没有活动回合（或回合已结束并清理）返回 `false`。
+    /// 同一用户同一会话并发多个回合时只取消最新注册的一个，更早的回合不受影响。
+    pub fn cancel_latest_turn(&self, user: &AuthUser, session_id: &str) -> bool {
+        self.turns
+            .cancel_latest(&TurnScope::new(user.tenant_id, &user.id, session_id))
+    }
+
     fn secrets(&self) -> &[String] {
         &self.redacted_secrets
+    }
+
+    /// 为一个新回合登记 active 记录并创建只属于该回合的审批门。
+    ///
+    /// 返回的登记守卫在离开作用域时兜底清理；调用方在运行时结束后应显式调用
+    /// [`TurnRegistration::finish`] 以尽早撤回登记与未决票据。
+    fn begin_turn(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        cancel: CancelHandle,
+    ) -> (TurnRegistration, Arc<dyn ApprovalGate>) {
+        let scope = TurnScope::new(user.tenant_id, &user.id, session_id);
+        let registration = self.turns.register_turn(scope.clone(), cancel);
+        let gate: Arc<dyn ApprovalGate> = Arc::new(TurnApprovalGate {
+            registry: Arc::clone(&self.turns),
+            turn: registration.token(),
+            scope,
+        });
+        (registration, gate)
     }
 }
 
@@ -137,17 +243,267 @@ impl fmt::Debug for AgentService {
             .field("provider", &"<provider>")
             .field("model", &self.model)
             .field("redacted_secrets", &self.redacted_secrets.len())
+            // 不打印工具定义或参数：参数/默认值可能含敏感信息。
+            .field("tools", &"<registry>")
+            .field("active_turns", &self.turns.active_count())
             .finish()
     }
 }
 
-/// 恒拒绝的审批门：本轮没有工具审批 UI，任何审批请求都以错误结束（fail-closed）。
+/// 恒拒绝的审批门：供不接交互式审批的调用方 fail-closed 使用，任何审批请求都以错误结束。
+///
+/// 网关的 `turns` 路由使用每个回合自己的交互式审批门，不再使用本类型。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FailClosedApprovalGate;
 
 impl ApprovalGate for FailClosedApprovalGate {
     fn request_approval(&self, _request: ApprovalRequest) -> ApprovalFuture<'_> {
         Box::pin(async { Err(ApprovalError::new(AGENT_APPROVAL_UNAVAILABLE_MESSAGE)) })
+    }
+}
+
+/// 一个回合的归属键：租户 + 用户 + 会话。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TurnScope {
+    tenant_id: i64,
+    user_id: String,
+    session_id: String,
+}
+
+impl TurnScope {
+    fn new(tenant_id: i64, user_id: &str, session_id: &str) -> Self {
+        Self {
+            tenant_id,
+            user_id: user_id.to_owned(),
+            session_id: session_id.to_owned(),
+        }
+    }
+}
+
+/// 审批票据键：归属键再加 `tool_call_id`，即 `(tenant_id, user_id, session_id, tool_call_id)`。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ApprovalKey {
+    scope: TurnScope,
+    tool_call_id: String,
+}
+
+impl ApprovalKey {
+    fn new(scope: TurnScope, tool_call_id: &str) -> Self {
+        Self {
+            scope,
+            tool_call_id: tool_call_id.to_owned(),
+        }
+    }
+}
+
+/// 一张未决审批票据：所属回合的登记 token 与一次性决定发送端。
+struct PendingApproval {
+    turn: u64,
+    sender: oneshot::Sender<ToolApproval>,
+}
+
+/// 登记表里的一个 active 回合：取消句柄与归属键。
+struct ActiveTurn {
+    token: u64,
+    scope: TurnScope,
+    cancel: CancelHandle,
+}
+
+/// [`TurnRegistry`] 的内部状态，只在短临界区内通过同步锁访问。
+#[derive(Default)]
+struct TurnRegistryState {
+    next_token: u64,
+    active: Vec<ActiveTurn>,
+    pending: HashMap<ApprovalKey, PendingApproval>,
+}
+
+/// [`AgentService`] 内的进程内登记表：active 回合与未决审批票据。
+///
+/// 所有状态由同步 `Mutex` 保护，锁内不做 `.await`。票据按四元组键隔离；清理时按回合 token
+/// 精确匹配，旧回合的迟到清理不会删除或取消新回合的记录。
+struct TurnRegistry {
+    state: Mutex<TurnRegistryState>,
+}
+
+impl TurnRegistry {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(TurnRegistryState::default()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TurnRegistryState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 登记一个新的 active 回合（token 单调递增，作为“最新”的排序依据）。
+    fn register_turn(self: &Arc<Self>, scope: TurnScope, cancel: CancelHandle) -> TurnRegistration {
+        let mut state = self.lock();
+        let token = state.next_token.wrapping_add(1);
+        state.next_token = token;
+        state.active.push(ActiveTurn {
+            token,
+            scope,
+            cancel,
+        });
+        drop(state);
+        TurnRegistration {
+            registry: Arc::clone(self),
+            token,
+        }
+    }
+
+    /// 为一回合的某个工具调用同步登记审批等待者；已有同键票据或回合已不 active 时失败。
+    fn register_approval(
+        &self,
+        scope: &TurnScope,
+        tool_call_id: &str,
+        turn: u64,
+    ) -> Result<oneshot::Receiver<ToolApproval>, &'static str> {
+        let mut state = self.lock();
+        let active = state
+            .active
+            .iter()
+            .any(|entry| entry.token == turn && &entry.scope == scope);
+        if !active {
+            return Err(AGENT_APPROVAL_TURN_ENDED_MESSAGE);
+        }
+        let key = ApprovalKey::new(scope.clone(), tool_call_id);
+        if state.pending.contains_key(&key) {
+            return Err(AGENT_APPROVAL_ALREADY_PENDING_MESSAGE);
+        }
+        let (sender, receiver) = oneshot::channel();
+        state.pending.insert(key, PendingApproval { turn, sender });
+        Ok(receiver)
+    }
+
+    /// 移除仍属于 `turn` 的那张票据；票据已决定或被同键新回合覆盖时保持不动。
+    fn remove_pending(&self, key: &ApprovalKey, turn: u64) {
+        let mut state = self.lock();
+        if state
+            .pending
+            .get(key)
+            .is_some_and(|pending| pending.turn == turn)
+        {
+            state.pending.remove(key);
+        }
+    }
+
+    /// 移除一个回合的 active 登记与它名下全部未决票据（按 token 精确匹配）。
+    fn remove_turn(&self, token: u64) {
+        let mut state = self.lock();
+        state.active.retain(|entry| entry.token != token);
+        state.pending.retain(|_, pending| pending.turn != token);
+    }
+
+    /// 取出并消费票据，把决定送给等待者；票据不存在或等待者已退出时返回 `false`。
+    fn deliver(&self, key: &ApprovalKey, approval: ToolApproval) -> bool {
+        let sender = {
+            let mut state = self.lock();
+            state.pending.remove(key).map(|pending| pending.sender)
+        };
+        sender.is_some_and(|sender| sender.send(approval).is_ok())
+    }
+
+    /// 取消归属键下最新注册的 active 回合。
+    fn cancel_latest(&self, scope: &TurnScope) -> bool {
+        let cancel = {
+            let state = self.lock();
+            state
+                .active
+                .iter()
+                .rev()
+                .find(|entry| &entry.scope == scope)
+                .map(|entry| entry.cancel.clone())
+        };
+        match cancel {
+            Some(cancel) => {
+                cancel.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn active_count(&self) -> usize {
+        self.lock().active.len()
+    }
+}
+
+/// 一个回合的登记守卫：显式 [`TurnRegistration::finish`] 或 `Drop` 时撤回 active 与票据。
+struct TurnRegistration {
+    registry: Arc<TurnRegistry>,
+    token: u64,
+}
+
+impl TurnRegistration {
+    fn token(&self) -> u64 {
+        self.token
+    }
+
+    /// 立即撤回本回合的 active 登记与该回合名下的未决票据；重复调用与随后的 `Drop` 都无副作用。
+    fn finish(&self) {
+        self.registry.remove_turn(self.token);
+    }
+}
+
+impl Drop for TurnRegistration {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// 票据守卫：审批 Future 被丢弃（取消、事件发送失败或提前退出）时清掉自己登记的票据。
+///
+/// 只清“键相同且仍属于本回合 token”的票据，因此不会误删同键的新回合票据。
+struct PendingTicket {
+    registry: Arc<TurnRegistry>,
+    key: ApprovalKey,
+    turn: u64,
+}
+
+impl Drop for PendingTicket {
+    fn drop(&mut self) {
+        self.registry.remove_pending(&self.key, self.turn);
+    }
+}
+
+/// 回合专属的交互式审批门：登记等待者后等待审批路由交付决定。
+///
+/// 门自身只持有本回合的归属键与登记 token，不共享任何其他用户/会话的票据。
+struct TurnApprovalGate {
+    registry: Arc<TurnRegistry>,
+    turn: u64,
+    scope: TurnScope,
+}
+
+impl ApprovalGate for TurnApprovalGate {
+    fn request_approval(&self, request: ApprovalRequest) -> ApprovalFuture<'_> {
+        if request.session_id != self.scope.session_id {
+            return Box::pin(async { Err(ApprovalError::new(AGENT_APPROVAL_UNAVAILABLE_MESSAGE)) });
+        }
+        match self
+            .registry
+            .register_approval(&self.scope, &request.call.id, self.turn)
+        {
+            Ok(receiver) => {
+                let ticket = PendingTicket {
+                    registry: Arc::clone(&self.registry),
+                    key: ApprovalKey::new(self.scope.clone(), &request.call.id),
+                    turn: self.turn,
+                };
+                Box::pin(async move {
+                    let _ticket = ticket;
+                    match receiver.await {
+                        Ok(approval) => Ok(approval),
+                        Err(_) => Err(ApprovalError::new(AGENT_APPROVAL_WAITER_CLOSED_MESSAGE)),
+                    }
+                })
+            }
+            Err(message) => Box::pin(async move { Err(ApprovalError::new(message)) }),
+        }
     }
 }
 
@@ -278,6 +634,10 @@ impl TurnTask {
         } = self;
 
         let cancel = CancelHandle::new();
+        // 先登记 active 回合（审批门与取消路由都靠它）；守卫在 `finish()` 或提前退出
+        // （含 panic 展开）时清理登记与未决票据。
+        let (turn_registration, approval_gate) =
+            agent.begin_turn(&user, &session_id, cancel.clone());
         let timed_out = Arc::new(AtomicBool::new(false));
         let timer = {
             let cancel = cancel.clone();
@@ -292,8 +652,8 @@ impl TurnTask {
 
         let runtime = AgentRuntime::new(
             Arc::clone(agent.provider()),
-            Arc::new(ToolRegistry::new()),
-            Arc::new(FailClosedApprovalGate),
+            Arc::clone(agent.tools()),
+            approval_gate,
         );
         let (events_tx, mut events_rx) = mpsc::channel::<RunEvent>(AGENT_EVENT_CHANNEL_CAPACITY);
         let store = state.session_store().clone();
@@ -367,6 +727,10 @@ impl TurnTask {
         };
         let (outcome, event_storage_failed) = tokio::join!(run, drain);
         timer.abort();
+        // runtime 已经结束（完成/失败/取消），终态不再可改变：先撤回 active 登记与未决票据，
+        // 再做消息/回合落库。这样取消路由不会在终态已定时仍报告 cancelled，也不会把旧票据
+        // 带到下一个回合。
+        turn_registration.finish();
 
         let (status, usage, error_text, new_messages) = match outcome {
             Ok(outcome) => {
@@ -762,10 +1126,55 @@ fn sanitize_run_event(mut event: RunEvent, secrets: &[String]) -> RunEvent {
 
 #[cfg(test)]
 mod tests {
-    use chiron_engine::{MockProvider, MockStep, ToolCall};
+    use chiron_engine::{
+        MockProvider, MockStep, Tool, ToolCall, ToolDefinition, ToolError, ToolFuture,
+    };
     use serde_json::json;
 
     use super::*;
+
+    fn test_user(id: &str, tenant_id: i64) -> AuthUser {
+        AuthUser {
+            id: id.to_owned(),
+            email: format!("{id}@example.com"),
+            username: String::new(),
+            name: id.to_owned(),
+            nickname: String::new(),
+            role: "member".to_owned(),
+            tenant_id,
+            password_set: false,
+            must_change_password: false,
+        }
+    }
+
+    /// 带敏感 schema 默认值的假工具：验证服务与登记表的 Debug 不输出工具定义/参数。
+    struct SchemaTool;
+
+    impl Tool for SchemaTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "schema_tool".to_owned(),
+                description: "schema tool".to_owned(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "token": { "type": "string", "default": "schema-secret-value" }
+                    }
+                }),
+            }
+        }
+
+        fn execute(&self, _arguments: serde_json::Map<String, Value>) -> ToolFuture<'_> {
+            Box::pin(async { Ok::<String, ToolError>("ok".to_owned()) })
+        }
+    }
+
+    fn approval_request(call_id: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            session_id: "sess_1".to_owned(),
+            call: ToolCall::new(call_id, "guarded", r#"{"value":"original"}"#),
+        }
+    }
 
     fn message(id: &str, seq: i64, role: &str, content: &str) -> MessageRecord {
         MessageRecord {
@@ -960,5 +1369,193 @@ mod tests {
                 tool_calls: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn with_tools_uses_injected_registry_and_debug_hides_schema_values() {
+        let provider = Arc::new(MockProvider::new(Vec::<MockStep>::new()));
+        let service = AgentService::new(provider);
+        assert!(
+            service.tools().definitions().is_empty(),
+            "default registry must stay empty"
+        );
+
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(SchemaTool, false)
+            .expect("schema tool registers");
+        let service = service.with_tools(Arc::new(registry));
+        assert_eq!(service.tools().definitions().len(), 1);
+        assert_eq!(service.tools().definitions()[0].name, "schema_tool");
+
+        let debug = format!("{service:?}");
+        assert!(debug.contains("tools"));
+        assert!(!debug.contains("schema-secret-value"));
+        assert!(
+            !debug.contains("schema_tool"),
+            "Debug must not print tool definitions: {debug}"
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_gate_registers_synchronously_and_scopes_decisions_to_the_turn() {
+        let service = AgentService::new(Arc::new(MockProvider::new(Vec::<MockStep>::new())));
+        let alice = test_user("usr_alice", 1);
+        let bob = test_user("usr_bob", 1);
+        let alice_other_tenant = test_user("usr_alice", 2);
+        let cancel = CancelHandle::new();
+        let (registration, gate) = service.begin_turn(&alice, "sess_1", cancel.clone());
+        let pending = gate.request_approval(approval_request("call_1"));
+
+        // Future 尚未被 poll，票据就必须已登记（引擎紧接着发出 approval 事件）。
+        let key = ApprovalKey::new(TurnScope::new(1, "usr_alice", "sess_1"), "call_1");
+        assert!(service.turns.lock().pending.contains_key(&key));
+
+        // 同键的第二个请求 fail-closed，不覆盖第一张票据。
+        let duplicate = gate.request_approval(approval_request("call_1")).await;
+        assert!(duplicate.is_err());
+        assert!(service.turns.lock().pending.contains_key(&key));
+
+        // 任何一项归属不匹配都不能决定票据，也不会消费它。
+        for (user, session_id, tool_call_id) in [
+            (&bob, "sess_1", "call_1"),
+            (&alice_other_tenant, "sess_1", "call_1"),
+            (&alice, "sess_2", "call_1"),
+            (&alice, "sess_1", "call_2"),
+        ] {
+            assert!(!service.decide_approval(
+                user,
+                session_id,
+                tool_call_id,
+                ApprovalDecision::Approve,
+                None,
+                None
+            ));
+        }
+        assert!(service.turns.lock().pending.contains_key(&key));
+
+        // edit 缺参数被拒绝，且不消费票据。
+        assert!(!service.decide_approval(
+            &alice,
+            "sess_1",
+            "call_1",
+            ApprovalDecision::Edit,
+            None,
+            None
+        ));
+        assert!(service.decide_approval(
+            &alice,
+            "sess_1",
+            "call_1",
+            ApprovalDecision::Approve,
+            None,
+            Some("ok".to_owned())
+        ));
+        let approval = pending.await.expect("pending approval must resolve");
+        assert_eq!(approval.session_id, "sess_1");
+        assert_eq!(approval.tool_call_id, "call_1");
+        assert_eq!(
+            approval.effective_decision(),
+            Some(ApprovalDecision::Approve)
+        );
+        assert_eq!(approval.reason.as_deref(), Some("ok"));
+
+        // 已消费票据不可再次决定。
+        assert!(!service.decide_approval(
+            &alice,
+            "sess_1",
+            "call_1",
+            ApprovalDecision::Reject,
+            None,
+            None
+        ));
+
+        // 取消只命中归属范围内的 active 回合；清理后票据与取消记录都失效。
+        assert!(!service.cancel_latest_turn(&bob, "sess_1"));
+        assert!(service.cancel_latest_turn(&alice, "sess_1"));
+        assert!(cancel.is_cancelled());
+
+        registration.finish();
+        assert!(!service.cancel_latest_turn(&alice, "sess_1"));
+        let expired = gate.request_approval(approval_request("call_2")).await;
+        assert!(expired.is_err(), "an ended turn must fail closed");
+        assert!(!service.decide_approval(
+            &alice,
+            "sess_1",
+            "call_2",
+            ApprovalDecision::Approve,
+            None,
+            None
+        ));
+    }
+
+    #[tokio::test]
+    async fn ended_turn_cleanup_does_not_remove_a_newer_turns_ticket() {
+        let service = AgentService::new(Arc::new(MockProvider::new(Vec::<MockStep>::new())));
+        let alice = test_user("usr_alice", 1);
+        let cancel_first = CancelHandle::new();
+        let (first, first_gate) = service.begin_turn(&alice, "sess_1", cancel_first.clone());
+        let first_pending = first_gate.request_approval(approval_request("call_1"));
+        first.finish();
+        drop(first_pending);
+
+        // 新回合复用同一 `(tenant, user, session, tool_call_id)`；旧回合的清理/future 丢弃
+        // 不能清掉新票据。
+        let cancel_second = CancelHandle::new();
+        let (second, second_gate) = service.begin_turn(&alice, "sess_1", cancel_second.clone());
+        let second_pending = second_gate.request_approval(approval_request("call_1"));
+        assert!(service.decide_approval(
+            &alice,
+            "sess_1",
+            "call_1",
+            ApprovalDecision::Approve,
+            None,
+            None
+        ));
+        let approval = second_pending
+            .await
+            .expect("newer turn must still receive its decision");
+        assert_eq!(
+            approval.effective_decision(),
+            Some(ApprovalDecision::Approve)
+        );
+
+        // 旧回合的取消句柄未被触发；取消最新只命中第二个回合。
+        assert!(!cancel_first.is_cancelled());
+        assert!(service.cancel_latest_turn(&alice, "sess_1"));
+        assert!(cancel_second.is_cancelled());
+        assert!(!cancel_first.is_cancelled());
+        second.finish();
+        assert!(!service.cancel_latest_turn(&alice, "sess_1"));
+    }
+
+    #[test]
+    fn cancel_latest_targets_only_the_newest_active_turn_in_scope() {
+        let service = AgentService::new(Arc::new(MockProvider::new(Vec::<MockStep>::new())));
+        let alice = test_user("usr_alice", 1);
+        let bob = test_user("usr_bob", 1);
+        let cancel_first = CancelHandle::new();
+        let cancel_second = CancelHandle::new();
+        let cancel_bob = CancelHandle::new();
+        let (first, _first_gate) = service.begin_turn(&alice, "sess_1", cancel_first.clone());
+        let (second, _second_gate) = service.begin_turn(&alice, "sess_1", cancel_second.clone());
+        let (bob_turn, _bob_gate) = service.begin_turn(&bob, "sess_1", cancel_bob.clone());
+
+        assert!(service.cancel_latest_turn(&alice, "sess_1"));
+        assert!(!cancel_first.is_cancelled());
+        assert!(cancel_second.is_cancelled());
+        assert!(!cancel_bob.is_cancelled());
+
+        second.finish();
+        assert!(service.cancel_latest_turn(&alice, "sess_1"));
+        assert!(cancel_first.is_cancelled());
+        first.finish();
+        assert!(!service.cancel_latest_turn(&alice, "sess_1"));
+        assert!(!cancel_bob.is_cancelled());
+
+        assert!(service.cancel_latest_turn(&bob, "sess_1"));
+        assert!(cancel_bob.is_cancelled());
+        bob_turn.finish();
+        assert!(!service.cancel_latest_turn(&bob, "sess_1"));
     }
 }

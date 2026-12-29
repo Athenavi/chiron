@@ -225,6 +225,44 @@ pub enum Msg {
     ChatRoleTool,
     /// 对话：系统消息角色。
     ChatRoleSystem,
+    /// 对话：工具调用卡片标题。
+    ChatToolCall,
+    /// 对话：工具卡状态——调用中/运行中。
+    ChatToolRunning,
+    /// 对话：工具卡状态——等待审批。
+    ChatToolAwaitingApproval,
+    /// 对话：工具卡状态——成功。
+    ChatToolSucceeded,
+    /// 对话：工具卡状态——失败。
+    ChatToolFailed,
+    /// 对话：工具参数标签。
+    ChatToolArguments,
+    /// 对话：工具结果标签。
+    ChatToolResult,
+    /// 对话：批准工具调用按钮。
+    ChatApprove,
+    /// 对话：拒绝工具调用按钮。
+    ChatReject,
+    /// 对话：正在提交审批。
+    ChatApprovalSubmitting,
+    /// 对话：审批已提交，等待工具继续。
+    ChatApprovalSubmitted,
+    /// 对话：提交审批失败（通用）。
+    ChatApprovalFailed,
+    /// 对话：提交审批失败——登录失效。
+    ChatApprovalUnauthenticated,
+    /// 对话：提交审批失败——审批已失效。
+    ChatApprovalNotFound,
+    /// 对话：提交审批失败——工具调用状态已变化。
+    ChatApprovalConflict,
+    /// 对话：正在停止回合。
+    ChatStopping,
+    /// 对话：停止回合失败（通用）。
+    ChatStopFailed,
+    /// 对话：停止回合失败——没有活动回合。
+    ChatStopNoActiveTurn,
+    /// 对话：停止回合失败——登录失效。
+    ChatStopUnauthenticated,
     /// 首页：最近会话分组。
     HomeRecentSessions,
 }
@@ -306,6 +344,25 @@ impl Msg {
         Self::ChatRoleAssistant,
         Self::ChatRoleTool,
         Self::ChatRoleSystem,
+        Self::ChatToolCall,
+        Self::ChatToolRunning,
+        Self::ChatToolAwaitingApproval,
+        Self::ChatToolSucceeded,
+        Self::ChatToolFailed,
+        Self::ChatToolArguments,
+        Self::ChatToolResult,
+        Self::ChatApprove,
+        Self::ChatReject,
+        Self::ChatApprovalSubmitting,
+        Self::ChatApprovalSubmitted,
+        Self::ChatApprovalFailed,
+        Self::ChatApprovalUnauthenticated,
+        Self::ChatApprovalNotFound,
+        Self::ChatApprovalConflict,
+        Self::ChatStopping,
+        Self::ChatStopFailed,
+        Self::ChatStopNoActiveTurn,
+        Self::ChatStopUnauthenticated,
         Self::HomeRecentSessions,
     ];
 
@@ -386,6 +443,25 @@ impl Msg {
             Self::ChatRoleAssistant => "chat.role_assistant",
             Self::ChatRoleTool => "chat.role_tool",
             Self::ChatRoleSystem => "chat.role_system",
+            Self::ChatToolCall => "chat.tool_call",
+            Self::ChatToolRunning => "chat.tool_running",
+            Self::ChatToolAwaitingApproval => "chat.tool_awaiting_approval",
+            Self::ChatToolSucceeded => "chat.tool_succeeded",
+            Self::ChatToolFailed => "chat.tool_failed",
+            Self::ChatToolArguments => "chat.tool_arguments",
+            Self::ChatToolResult => "chat.tool_result",
+            Self::ChatApprove => "chat.approve_action",
+            Self::ChatReject => "chat.reject_action",
+            Self::ChatApprovalSubmitting => "chat.approval_submitting",
+            Self::ChatApprovalSubmitted => "chat.approval_submitted",
+            Self::ChatApprovalFailed => "chat.approval_failed",
+            Self::ChatApprovalUnauthenticated => "chat.approval_unauthenticated",
+            Self::ChatApprovalNotFound => "chat.approval_not_found",
+            Self::ChatApprovalConflict => "chat.approval_conflict",
+            Self::ChatStopping => "chat.stopping",
+            Self::ChatStopFailed => "chat.stop_failed",
+            Self::ChatStopNoActiveTurn => "chat.stop_no_active_turn",
+            Self::ChatStopUnauthenticated => "chat.stop_unauthenticated",
             Self::HomeRecentSessions => "home.recent_sessions",
         }
     }
@@ -475,6 +551,34 @@ const TABLE_ZH: Table = &[
     ("chat.role_assistant", "助手"),
     ("chat.role_tool", "工具"),
     ("chat.role_system", "系统"),
+    ("chat.tool_call", "工具调用"),
+    ("chat.tool_running", "调用中"),
+    ("chat.tool_awaiting_approval", "等待审批"),
+    ("chat.tool_succeeded", "调用成功"),
+    ("chat.tool_failed", "调用失败"),
+    ("chat.tool_arguments", "参数"),
+    ("chat.tool_result", "结果"),
+    ("chat.approve_action", "批准"),
+    ("chat.reject_action", "拒绝"),
+    ("chat.approval_submitting", "正在提交审批…"),
+    ("chat.approval_submitted", "审批已提交，等待工具继续运行"),
+    ("chat.approval_failed", "提交审批失败"),
+    (
+        "chat.approval_unauthenticated",
+        "登录已失效，请重新登录后再审批",
+    ),
+    ("chat.approval_not_found", "该审批请求已失效"),
+    (
+        "chat.approval_conflict",
+        "该工具调用状态已变化，请重试或等待更新",
+    ),
+    ("chat.stopping", "停止中…"),
+    ("chat.stop_failed", "停止失败"),
+    ("chat.stop_no_active_turn", "没有可停止的进行中回合"),
+    (
+        "chat.stop_unauthenticated",
+        "登录已失效，请重新登录后再停止",
+    ),
     ("home.recent_sessions", "最近会话"),
 ];
 
@@ -562,6 +666,43 @@ const TABLE_EN: Table = &[
     ("chat.role_assistant", "Assistant"),
     ("chat.role_tool", "Tool"),
     ("chat.role_system", "System"),
+    ("chat.tool_call", "Tool call"),
+    ("chat.tool_running", "Running"),
+    ("chat.tool_awaiting_approval", "Awaiting approval"),
+    ("chat.tool_succeeded", "Succeeded"),
+    ("chat.tool_failed", "Failed"),
+    ("chat.tool_arguments", "Arguments"),
+    ("chat.tool_result", "Result"),
+    ("chat.approve_action", "Approve"),
+    ("chat.reject_action", "Reject"),
+    ("chat.approval_submitting", "Submitting approval…"),
+    (
+        "chat.approval_submitted",
+        "Approval submitted; waiting for the tool to continue",
+    ),
+    ("chat.approval_failed", "Couldn't submit the approval"),
+    (
+        "chat.approval_unauthenticated",
+        "Your session expired; sign in again to respond to this approval",
+    ),
+    (
+        "chat.approval_not_found",
+        "This approval request is no longer available",
+    ),
+    (
+        "chat.approval_conflict",
+        "This tool call has changed state; retry or wait for an update",
+    ),
+    ("chat.stopping", "Stopping…"),
+    ("chat.stop_failed", "Couldn't stop the turn"),
+    (
+        "chat.stop_no_active_turn",
+        "There is no active turn to stop",
+    ),
+    (
+        "chat.stop_unauthenticated",
+        "Your session expired; sign in again to stop",
+    ),
     ("home.recent_sessions", "Recent conversations"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
@@ -647,6 +788,37 @@ const TABLE_AR: Table = &[
     ("chat.role_assistant", "المساعد"),
     ("chat.role_tool", "أداة"),
     ("chat.role_system", "النظام"),
+    ("chat.tool_call", "استدعاء أداة"),
+    ("chat.tool_running", "قيد التشغيل"),
+    ("chat.tool_awaiting_approval", "بانتظار الموافقة"),
+    ("chat.tool_succeeded", "نجح الاستدعاء"),
+    ("chat.tool_failed", "فشل الاستدعاء"),
+    ("chat.tool_arguments", "الوسائط"),
+    ("chat.tool_result", "النتيجة"),
+    ("chat.approve_action", "موافقة"),
+    ("chat.reject_action", "رفض"),
+    ("chat.approval_submitting", "جارٍ إرسال الموافقة…"),
+    (
+        "chat.approval_submitted",
+        "تم إرسال الموافقة؛ بانتظار متابعة الأداة",
+    ),
+    ("chat.approval_failed", "تعذّر إرسال الموافقة"),
+    (
+        "chat.approval_unauthenticated",
+        "انتهت الجلسة؛ سجّل الدخول مجددًا للرد على هذه الموافقة",
+    ),
+    ("chat.approval_not_found", "طلب الموافقة هذا لم يعد متاحًا"),
+    (
+        "chat.approval_conflict",
+        "تغيّرت حالة استدعاء الأداة؛ أعد المحاولة أو انتظر التحديث",
+    ),
+    ("chat.stopping", "جارٍ الإيقاف…"),
+    ("chat.stop_failed", "تعذّر إيقاف الدور"),
+    ("chat.stop_no_active_turn", "لا يوجد دور نشط يمكن إيقافه"),
+    (
+        "chat.stop_unauthenticated",
+        "انتهت الجلسة؛ سجّل الدخول مجددًا للإيقاف",
+    ),
     ("home.recent_sessions", "أحدث المحادثات"),
 ];
 
@@ -737,7 +909,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 75, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 94, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

@@ -8,11 +8,17 @@
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
 //! - `GET|POST {sessions_path}/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条
 //!   `role=user` 消息，权限要求同上；空/非法/超长正文 400，未知或他人会话 404，存储不可用 500；
-//! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个文本 Agent 回合；请求体
-//!   只接受 `{}`，需要 `chat:write`；成功 200（Provider 失败也是 200 + `failed` 回合），
-//!   没有 `user` 消息 400，未知或他人会话 404，未注入 Agent/Provider 503，存储故障 500；
-//!   回合运行期间，运行事件逐条落库后立即以会话级作用域发布（SSE 可实时消费），HTTP 响应
-//!   仍是阻塞式、在回合结束后返回；
+//! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（使用注入的
+//!   Provider 与工具注册表）；请求体只接受 `{}`，需要 `chat:write`；成功 200（Provider 失败
+//!   也是 200 + `failed` 回合），没有 `user` 消息 400，未知或他人会话 404，未注入
+//!   Agent/Provider 503，存储故障 500；回合运行期间，运行事件逐条落库后立即以会话级作用域
+//!   发布（SSE 可实时消费），HTTP 响应仍是阻塞式、在回合结束后返回；
+//! - `POST {sessions_path}/{id}/approvals/{tool_call_id}`：交付一个工具审批决定
+//!   （`approve` / `reject` / `edit`），请求体只接受 `decision`、可选 `arguments` 与可选
+//!   `reason`；需要 `chat:write`；只有当前用户 + 租户 + 会话下的未决票据可决定，成功 200
+//!   `{"accepted":true}`，其他（含已消费/不存在/不属于自己）一律 404，非法请求体 400；
+//! - `POST {sessions_path}/{id}/cancel`：取消当前用户 + 租户 + 会话下最新注册的 active 回合；
+//!   请求体只接受 `{}`，需要 `chat:write`；有活动回合 200 `{"cancelled":true}`，否则 404；
 //! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；只转发当前
 //!   认证用户可见作用域的事件（同租户共享 / 本人 / 本人会话），可用可选 `?session_id=`
 //!   把会话级事件收窄到单个会话。
@@ -50,6 +56,7 @@ use axum::middleware::{self, Next};
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use chiron_engine::{ApprovalArguments, ApprovalDecision};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -95,6 +102,11 @@ pub fn router(state: AppState) -> Router {
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
     let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
     let session_turns_path = format!("{}/{{id}}/turns", sessions_path.trim_end_matches('/'));
+    let session_approvals_path = format!(
+        "{}/{{id}}/approvals/{{tool_call_id}}",
+        sessions_path.trim_end_matches('/')
+    );
+    let session_cancel_path = format!("{}/{{id}}/cancel", sessions_path.trim_end_matches('/'));
     let cors_origins = state.config().cors_origins.clone();
 
     // 有限响应的接口：套超时层与 Content-Length 预检。
@@ -122,6 +134,8 @@ pub fn router(state: AppState) -> Router {
     // CancelHandle（config.turn_timeout）处理，确保超时也能把回合落成 cancelled。
     let turns_router = Router::new()
         .route(&session_turns_path, post(create_turn))
+        .route(&session_approvals_path, post(decide_turn_approval))
+        .route(&session_cancel_path, post(cancel_turn))
         .with_state(state.clone());
 
     // SSE 长连接：不套 TimeoutLayer，否则瀑布式事件流会被整体超时切断。
@@ -241,6 +255,18 @@ fn success_json<T: Serialize>(status: StatusCode, data: T) -> Response {
         .into_response()
 }
 
+/// 审批路由成功响应的 `data`（`{"accepted":true}`）。
+#[derive(Debug, Serialize)]
+struct ApprovalAcceptedPayload {
+    accepted: bool,
+}
+
+/// 取消路由成功响应的 `data`（`{"cancelled":true}`）。
+#[derive(Debug, Serialize)]
+struct CancelAcceptedPayload {
+    cancelled: bool,
+}
+
 /// `POST` / `GET /v1/auth/session` 的响应数据，对齐旧 Go `{"token","user"}`。
 #[derive(Serialize)]
 struct AuthSessionPayload {
@@ -299,6 +325,24 @@ struct CreateMessageRequest {
     content: Option<String>,
 }
 
+/// `POST {sessions_path}/{id}/approvals/{tool_call_id}` 的请求体。
+///
+/// 只接受 `decision`（`approve` / `reject` / `edit`）以及可选的 `arguments`、`reason`；
+/// 未知字段由 `deny_unknown_fields` 拒绝。`arguments` 的形态与是否必填在处理器中按引擎的
+/// [`ApprovalArguments`] 规则校验。
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalDecisionRequest {
+    /// 审批决定。
+    decision: ApprovalDecision,
+    /// 编辑后的完整参数对象（对象本体或其 JSON 字符串）；仅 `edit` 必填。
+    #[serde(default)]
+    arguments: Option<Value>,
+    /// 可选的人类可读理由。
+    #[serde(default)]
+    reason: Option<String>,
+}
+
 /// 读取并解析 JSON 请求体：空体视为 `null`，非法 JSON 返回 400，超限返回 413。
 async fn read_json_body(request: Request, max_body_bytes: usize) -> Result<Value, Response> {
     let bytes = to_bytes(request.into_body(), max_body_bytes)
@@ -320,6 +364,14 @@ async fn read_json_body(request: Request, max_body_bytes: usize) -> Result<Value
 fn parse_body<T: DeserializeOwned + Default>(value: Value) -> Result<T, Response> {
     if value.is_null() {
         return Ok(T::default());
+    }
+    serde_json::from_value(value).map_err(|_| invalid_request_body())
+}
+
+/// 把必须存在的 JSON 请求体转换成处理器用的结构；`null`/空体或结构不符返回 400。
+fn parse_required_body<T: DeserializeOwned>(value: Value) -> Result<T, Response> {
+    if value.is_null() {
+        return Err(invalid_request_body());
     }
     serde_json::from_value(value).map_err(|_| invalid_request_body())
 }
@@ -808,8 +860,10 @@ async fn require_empty_object_body(
 ///
 /// 请求体只接受空 JSON 对象 `{}`（空体、`null`、数组、带字段对象或非法 JSON 均为 400）。
 /// 本接口**不追加** user 消息，直接使用该会话已落库的消息，因此至少需要一条 `user` 消息
-/// （否则 400）。回合使用注入的 Provider（见 [`AppState::with_provider`]），空工具注册表与
-/// fail-closed 审批门；未注入时 503。
+/// （否则 400）。回合使用注入的 Provider（见 [`AppState::with_provider`]）与工具注册表
+/// （见 [`crate::AgentService::with_tools`]，默认空表）；需要审批的工具通过
+/// `POST .../approvals/{tool_call_id}` 决定，运行中的回合通过 `POST .../cancel` 取消。
+/// 未注入 Agent/Provider 时 503。
 ///
 /// 回合在独立任务里执行（请求连接中断不打断落库）；Provider 失败、流中断或回合超时都会
 /// 以 200 返回终态回合：`failed` 带脱敏/截断的 `error`，超时取消为 `cancelled`；只有存储
@@ -849,6 +903,108 @@ async fn create_turn(
         Err(TurnFailure::NoUserMessage) => user_message_required(),
         Err(TurnFailure::AgentUnavailable) => agent_unavailable(),
         Err(TurnFailure::StorageUnavailable) => internal_error(),
+    }
+}
+
+/// `POST {sessions_path}/{id}/approvals/{tool_call_id}`：交付当前用户工具审批决定。
+///
+/// 需要有效 Bearer 与 `chat:write`。请求体是一个 JSON 对象，只接受：
+/// - `decision`：必填，`approve` / `reject` / `edit`；
+/// - `arguments`：可选；出现时必须能按引擎 [`ApprovalArguments`] 规范化为 JSON 对象
+///   （对象本体或其 JSON 字符串），`edit` 必须提供；
+/// - `reason`：可选字符串。
+///
+/// 未知决定、缺失/非法的 `arguments`、未知字段、非对象/空请求体或非法 JSON 都返回现有 400
+/// 形状（不消费票据）。票据按当前认证用户的租户 + 用户 id + 路径里的会话 id + 路径里的
+/// `tool_call_id` 查找：只有该作用域下仍 pending 的票据可决定；不存在、属于他人/他租户/
+/// 其他会话、已消费或已清理的票据一律 404（不区分原因、不泄漏票据是否存在）。决定由服务端
+/// 填回 `session_id` / `tool_call_id`，请求体不能覆盖它们。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"accepted":true}}`（决定已送达本回合的等待者）；
+/// - 400 `bad_request`：请求体不合法或不是约定的决定形态；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：没有当前作用域下与路径匹配的 pending 审批票据（含已消费）；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`。
+async fn decide_turn_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, tool_call_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(request, state.config().max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let ApprovalDecisionRequest {
+        decision,
+        arguments,
+        reason,
+    } = match parse_required_body::<ApprovalDecisionRequest>(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let arguments = match arguments {
+        None | Some(Value::Null) => None,
+        Some(value) => match ApprovalArguments::from_value(&value) {
+            Ok(arguments) => Some(arguments),
+            Err(_) => return invalid_request_body(),
+        },
+    };
+    if decision == ApprovalDecision::Edit && arguments.is_none() {
+        return invalid_request_body();
+    }
+    let Some(agent) = state.agent() else {
+        return session_not_found();
+    };
+    if agent.decide_approval(&user, &id, &tool_call_id, decision, arguments, reason) {
+        success_json(StatusCode::OK, ApprovalAcceptedPayload { accepted: true })
+    } else {
+        session_not_found()
+    }
+}
+
+/// `POST {sessions_path}/{id}/cancel`：取消当前用户在该会话下最新注册的 active 回合。
+///
+/// 需要有效 Bearer 与 `chat:write`；请求体只接受空 JSON 对象 `{}`（空体、`null`、数组、
+/// 带字段对象或非法 JSON 均为 400）。只在当前认证用户的租户 + 用户 id + 会话 id 范围内查找
+/// 仍在运行的回合并触发其 `CancelHandle`；被取消的回合仍由 `turns` 请求正常收尾为
+/// `cancelled`（`run_events` 含 `cancelled` 终态，`turns` 落 `cancelled`，审批票据与 active
+/// 登记被清理）。同一用户同一会话并发多个回合时只取消最新注册的一个；回合结束并清理后
+/// 再次调用返回 404。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"cancelled":true}}`（已向活动回合发出取消信号）；
+/// - 400 `bad_request`：请求体不是 `{}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：当前用户 + 租户 + 会话下没有活动回合（含已结束/已清理）；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`。
+async fn cancel_turn(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
+        return response;
+    }
+    let cancelled = state
+        .agent()
+        .is_some_and(|agent| agent.cancel_latest_turn(&user, &id));
+    if cancelled {
+        success_json(StatusCode::OK, CancelAcceptedPayload { cancelled: true })
+    } else {
+        session_not_found()
     }
 }
 

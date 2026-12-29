@@ -208,8 +208,15 @@ pub const AGENT_RUNTIME_FAILURE_MESSAGE: &str = "agent runtime failed";
 pub const AGENT_TURN_TIMED_OUT_MESSAGE: &str = "turn timed out";
 /// 回合输出持久化失败时写入 `turns.error` 的固定文案。
 pub const AGENT_STORAGE_FAILURE_MESSAGE: &str = "failed to persist turn output";
-/// 审批门 fail-closed 的拒绝理由（本轮没有工具与审批 UI）。
+/// 审批门 fail-closed 的拒绝理由（未接入交互式审批的调用方，或审批门不可用）。
 pub const AGENT_APPROVAL_UNAVAILABLE_MESSAGE: &str = "tool approval is not available";
+/// 同一租户/用户/会话下相同 `tool_call_id` 已有未决审批票据时的审批门错误文案。
+pub const AGENT_APPROVAL_ALREADY_PENDING_MESSAGE: &str =
+    "another approval request is already pending for this tool call";
+/// 回合已结束（登记清理后）仍请求审批时的审批门错误文案。
+pub const AGENT_APPROVAL_TURN_ENDED_MESSAGE: &str = "the agent turn is no longer active";
+/// 等待审批的决定通道已关闭（回合取消或清理）时的审批门错误文案。
+pub const AGENT_APPROVAL_WAITER_CLOSED_MESSAGE: &str = "the approval request is no longer pending";
 /// 密钥脱敏占位符。
 pub const AGENT_REDACTED_VALUE: &str = "[REDACTED]";
 /// 识别 `sk-...` 形态 token 时，`sk-` 之后至少需要的字符数。
