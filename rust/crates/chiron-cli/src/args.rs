@@ -19,6 +19,11 @@ use crate::server::validate_bind;
 pub struct ServeOptions {
     /// `--data-dir`：数据目录；数据库文件为 `<data_dir>/chiron.db`。
     pub data_dir: PathBuf,
+    /// `--web-dir`：可选的 `chiron-web` dist 目录，与网关 API 同源托管。
+    ///
+    /// `None` 时 `serve` 只提供网关 API；`Some` 时目录与其中的 `index.html` 在
+    /// `bind` 阶段（绑定端口/打开数据库之前）校验，非法目录按用法错误退出（码 2）。
+    pub web_dir: Option<PathBuf>,
     /// `--bind`：监听地址，默认 [`DEFAULT_BIND_ADDR`]（`127.0.0.1:8080`）。
     pub bind: SocketAddr,
     /// `--allow-non-loopback`：显式允许绑定非回环地址。
@@ -106,7 +111,7 @@ pub fn help_text() -> &'static str {
         "Operations and standalone gateway server CLI for Chiron.\n",
         "\n",
         "Usage:\n",
-        "  chiron-cli serve --data-dir <DIR> [--bind <ADDR>] [--allow-non-loopback]\n",
+        "  chiron-cli serve --data-dir <DIR> [--web-dir <DIR>] [--bind <ADDR>] [--allow-non-loopback]\n",
         "  chiron-cli migrate --data-dir <DIR>\n",
         "  chiron-cli health [--url <URL>]\n",
         "  chiron-cli --help | --version\n",
@@ -118,7 +123,12 @@ pub fn help_text() -> &'static str {
         "           gracefully on Ctrl-C (draining for up to 10s, then closing\n",
         "           remaining connections). Interrupted running turns are marked\n",
         "           failed at startup. Desktop workspace tools are not registered;\n",
-        "           the CLI agent is text chat only.\n",
+        "           the CLI agent is text chat only. With --web-dir, also hosts the\n",
+        "           chiron-web dist on the same origin; /healthz and /v1/* always\n",
+        "           stay on the gateway (JSON 404 for unknown API routes), while\n",
+        "           real static files are served with their MIME type and other\n",
+        "           GET/HEAD paths fall back to index.html. Static responses use\n",
+        "           Cache-Control: no-cache (index, JS, WASM and fonts).\n",
         "  migrate  Open or create <DIR>/chiron.db and apply migrations idempotently;\n",
         "           prints the database path and schema version. Does not create\n",
         "           users and does not recover running turns (serve does that at\n",
@@ -129,6 +139,12 @@ pub fn help_text() -> &'static str {
         "\n",
         "Options:\n",
         "  --data-dir <DIR>      Data directory for serve/migrate; database is <DIR>/chiron.db.\n",
+        "  --web-dir <DIR>       Optional chiron-web dist directory to serve on the same origin\n",
+        "                        (for example rust/crates/chiron-web/dist). <DIR> and a readable\n",
+        "                        regular <DIR>/index.html are validated before binding or opening\n",
+        "                        the database; invalid paths exit 2. Unknown non-/v1 GET/HEAD paths\n",
+        "                        fall back to index.html; JS/WASM/font MIME types come from their\n",
+        "                        extensions. Static responses are Cache-Control: no-cache.\n",
         "  --bind <ADDR>         Listen address <ip>:<port>; default 127.0.0.1:8080 (port 0 picks a free port).\n",
         "  --allow-non-loopback  Explicitly allow a non-loopback bind (for example 0.0.0.0:8080);\n",
         "                        without it, 0.0.0.0, [::] and other non-loopback addresses are refused.\n",
@@ -179,6 +195,7 @@ fn parse_help_topic(args: std::vec::IntoIter<OsString>) -> Result<Command, CliEr
 fn parse_serve(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> {
     let mut args = args;
     let mut data_dir: Option<PathBuf> = None;
+    let mut web_dir: Option<PathBuf> = None;
     let mut bind: Option<SocketAddr> = None;
     let mut allow_non_loopback = false;
 
@@ -196,7 +213,14 @@ fn parse_serve(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> 
                     return Err(duplicate_option(name));
                 }
                 let value = option_value(inline, &mut args, name)?;
-                data_dir = Some(data_dir_value(&value, name)?);
+                data_dir = Some(path_value(&value, name)?);
+            }
+            "--web-dir" => {
+                if web_dir.is_some() {
+                    return Err(duplicate_option(name));
+                }
+                let value = option_value(inline, &mut args, name)?;
+                web_dir = Some(path_value(&value, name)?);
             }
             "--bind" => {
                 if bind.is_some() {
@@ -229,6 +253,7 @@ fn parse_serve(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> 
     validate_bind(bind, allow_non_loopback)?;
     Ok(Command::Serve(ServeOptions {
         data_dir,
+        web_dir,
         bind,
         allow_non_loopback,
     }))
@@ -253,7 +278,7 @@ fn parse_migrate(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError
                     return Err(duplicate_option(name));
                 }
                 let value = option_value(inline, &mut args, name)?;
-                data_dir = Some(data_dir_value(&value, name)?);
+                data_dir = Some(path_value(&value, name)?);
             }
             _ if text.starts_with('-') && text.len() > 1 => return Err(unknown_option(name)),
             _ => {
@@ -335,7 +360,7 @@ fn looks_like_option(arg: &OsStr) -> bool {
         .is_some_and(|text| text.starts_with('-') && text.len() > 1)
 }
 
-fn data_dir_value(value: &OsStr, name: &str) -> Result<PathBuf, CliError> {
+fn path_value(value: &OsStr, name: &str) -> Result<PathBuf, CliError> {
     if value.to_string_lossy().trim().is_empty() {
         return Err(CliError::usage(format!(
             "option '{name}' requires a non-empty value"
@@ -419,6 +444,7 @@ mod tests {
             parse(&["serve", "--data-dir", "data"]).expect("default serve"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("data"),
+                web_dir: None,
                 bind: "127.0.0.1:8080".parse().expect("default bind"),
                 allow_non_loopback: false,
             })
@@ -429,10 +455,12 @@ mod tests {
                 "--allow-non-loopback",
                 "--bind=127.0.0.1:0",
                 "--data-dir=relative/data",
+                "--web-dir=relative/web",
             ])
             .expect("inline values"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("relative/data"),
+                web_dir: Some(PathBuf::from("relative/web")),
                 bind: "127.0.0.1:0".parse().expect("bind"),
                 allow_non_loopback: true,
             })
@@ -441,6 +469,7 @@ mod tests {
             parse(&["serve", "--data-dir", "data", "--bind", "[::1]:9090"]).expect("ipv6 loopback"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("data"),
+                web_dir: None,
                 bind: "[::1]:9090".parse().expect("bind"),
                 allow_non_loopback: false,
             })
@@ -461,6 +490,7 @@ mod tests {
             .expect("explicit opt-in"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("data"),
+                web_dir: None,
                 bind: "0.0.0.0:8080".parse().expect("bind"),
                 allow_non_loopback: true,
             })
@@ -510,6 +540,22 @@ mod tests {
         );
         assert!(usage_error(&["serve", "--data-dir="]).contains("non-empty value"));
         assert!(usage_error(&["serve", "--data-dir", ""]).contains("non-empty value"));
+        assert!(
+            usage_error(&["serve", "--data-dir", "data", "--web-dir="]).contains("non-empty value")
+        );
+        assert!(
+            usage_error(&["serve", "--data-dir", "data", "--web-dir"]).contains("requires a value")
+        );
+        assert!(
+            usage_error(&[
+                "serve",
+                "--data-dir",
+                "data",
+                "--web-dir",
+                "--allow-non-loopback"
+            ])
+            .contains("requires a value")
+        );
     }
 
     #[test]
@@ -525,6 +571,18 @@ mod tests {
         assert!(
             usage_error(&["serve", "--data-dir", "a", "--data-dir", "b"])
                 .contains("more than once")
+        );
+        assert!(
+            usage_error(&[
+                "serve",
+                "--data-dir",
+                "a",
+                "--web-dir",
+                "web",
+                "--web-dir",
+                "other"
+            ])
+            .contains("more than once")
         );
         assert!(
             usage_error(&[

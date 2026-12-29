@@ -211,6 +211,12 @@ pub enum Msg {
     ChatSending,
     /// 对话：正在生成回复。
     ChatGenerating,
+    /// 对话：正在生成回合的思考过程块标题。
+    ChatThinking,
+    /// 对话：展开思考过程（折叠开关的可访问名称）。
+    ChatThinkingShow,
+    /// 对话：收起思考过程（折叠开关的可访问名称）。
+    ChatThinkingHide,
     /// 对话：回复失败。
     ChatReplyFailed,
     /// 对话：回复已取消。
@@ -349,6 +355,9 @@ impl Msg {
         Self::ChatSendFailed,
         Self::ChatSending,
         Self::ChatGenerating,
+        Self::ChatThinking,
+        Self::ChatThinkingShow,
+        Self::ChatThinkingHide,
         Self::ChatReplyFailed,
         Self::ChatReplyCancelled,
         Self::ChatRetryReply,
@@ -454,6 +463,9 @@ impl Msg {
             Self::ChatSendFailed => "chat.send_failed",
             Self::ChatSending => "chat.sending",
             Self::ChatGenerating => "chat.generating",
+            Self::ChatThinking => "chat.thinking",
+            Self::ChatThinkingShow => "chat.thinking_show",
+            Self::ChatThinkingHide => "chat.thinking_hide",
             Self::ChatReplyFailed => "chat.reply_failed",
             Self::ChatReplyCancelled => "chat.reply_cancelled",
             Self::ChatRetryReply => "chat.retry_reply",
@@ -568,6 +580,9 @@ const TABLE_ZH: Table = &[
     ("chat.send_failed", "发送失败"),
     ("chat.sending", "正在发送…"),
     ("chat.generating", "正在生成回复…"),
+    ("chat.thinking", "思考过程"),
+    ("chat.thinking_show", "展开思考过程"),
+    ("chat.thinking_hide", "收起思考过程"),
     ("chat.reply_failed", "回复失败"),
     ("chat.reply_cancelled", "回复已取消"),
     ("chat.retry_reply", "重试回复"),
@@ -689,6 +704,9 @@ const TABLE_EN: Table = &[
     ("chat.send_failed", "Couldn't send the message"),
     ("chat.sending", "Sending…"),
     ("chat.generating", "Generating a reply…"),
+    ("chat.thinking", "Thinking process"),
+    ("chat.thinking_show", "Show thinking process"),
+    ("chat.thinking_hide", "Hide thinking process"),
     ("chat.reply_failed", "Reply failed"),
     ("chat.reply_cancelled", "Reply cancelled"),
     ("chat.retry_reply", "Retry reply"),
@@ -820,6 +838,9 @@ const TABLE_AR: Table = &[
     ("chat.send_failed", "تعذّر إرسال الرسالة"),
     ("chat.sending", "جارٍ الإرسال…"),
     ("chat.generating", "جارٍ إنشاء الرد…"),
+    ("chat.thinking", "عملية التفكير"),
+    ("chat.thinking_show", "إظهار عملية التفكير"),
+    ("chat.thinking_hide", "إخفاء عملية التفكير"),
     ("chat.reply_failed", "فشل الرد"),
     ("chat.reply_cancelled", "أُلغي الرد"),
     ("chat.retry_reply", "إعادة محاولة الرد"),
@@ -957,7 +978,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 100, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 103, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

@@ -157,6 +157,8 @@ pub struct AppShell {
     approval_edit_input: Option<ApprovalEditInput>,
     /// 当前回合的会话级 SSE 消费任务；丢弃任务会取消 future 并关闭其订阅流。
     stream_task: Option<Task<()>>,
+    /// 当前生成回合的思考过程块是否展开；新回合开始时重置为展开。
+    thinking_open: bool,
 }
 
 /// 一张工具卡的审批参数编辑输入框及其文本订阅。
@@ -195,6 +197,7 @@ impl AppShell {
             _input_subscription: None,
             approval_edit_input: None,
             stream_task: None,
+            thinking_open: true,
         }
     }
 
@@ -511,6 +514,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.stop_stream();
+        self.thinking_open = true;
         let session_id = request.session_id().to_owned();
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
@@ -652,6 +656,12 @@ impl AppShell {
 
     fn on_stop_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.start_cancel(cx);
+    }
+
+    /// 折叠/展开当前回合的思考过程块；内容仍由 `ChatState::thinking_draft()` 生成。
+    fn on_toggle_thinking(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.thinking_open = !self.thinking_open;
+        cx.notify();
     }
 
     fn on_new_session_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1580,8 +1590,13 @@ impl AppShell {
                 .into_any_element(),
             MessagePhase::Ready => {
                 let streaming = self.chat.streaming_draft();
+                let thinking = self.chat.thinking_draft();
                 let tools = self.chat.tool_cards();
-                if self.chat.messages().is_empty() && tools.is_empty() && streaming.is_none() {
+                if self.chat.messages().is_empty()
+                    && tools.is_empty()
+                    && streaming.is_none()
+                    && thinking.is_none()
+                {
                     div()
                         .v_flex()
                         .flex_1()
@@ -1607,6 +1622,11 @@ impl AppShell {
                     // 最终响应落地后清空，由持久化的 assistant/tool 消息取代，不会重复显示。
                     for (index, card) in tools.iter().enumerate() {
                         rows.push(self.chat_tool_card(index, card, cx).into_any_element());
+                    }
+                    // 思考过程块位于 streaming assistant 气泡正上方，只在当前回合有非空思考
+                    // 增量时出现；它由独立的 thinking 草稿渲染，不会混入正文或持久化消息。
+                    if let Some(thinking) = thinking {
+                        rows.push(self.chat_thinking_row(thinking, cx).into_any_element());
                     }
                     if let Some(text) = streaming {
                         rows.push(self.chat_streaming_row(text, cx).into_any_element());
@@ -2155,6 +2175,80 @@ impl AppShell {
                 Self::on_send_click,
                 cx,
             ))
+    }
+
+    /// 正在生成回合的“思考过程”块：位于 streaming assistant 气泡上方，默认展开、可点击折叠。
+    ///
+    /// 仅在 `ChatState::thinking_draft()` 为 `Some` 时渲染；最终响应落地、失败/取消或切换会话
+    /// 后由状态机清空草稿，此块随之消失，不写入持久化转录。
+    fn chat_thinking_row(&self, thinking: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let label = tr(lang, Msg::ChatThinking);
+        let toggle_label = if self.thinking_open {
+            tr(lang, Msg::ChatThinkingHide)
+        } else {
+            tr(lang, Msg::ChatThinkingShow)
+        };
+        let hover = theme.hover;
+        div()
+            .id("chat-thinking")
+            .role(Role::ListItem)
+            .accessibility_id("chat.thinking")
+            .aria_label(label)
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .child(
+                div()
+                    .id("chat-thinking-toggle")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .accessibility_id("chat.thinking.toggle")
+                    .aria_label(toggle_label)
+                    .aria_expanded(self.thinking_open)
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+                    .on_click(cx.listener(Self::on_toggle_thinking))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(if self.thinking_open { "▾" } else { "▸" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(label),
+                    ),
+            )
+            .when(self.thinking_open, |this| {
+                this.child(
+                    wrap_text_block(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(gpui_kit::rgb(color_u32(theme.text))),
+                        LINE_HEIGHT_NORMAL,
+                    )
+                    .child(thinking.to_owned()),
+                )
+            })
     }
 
     /// 正在生成的 assistant 草稿气泡：显示已累积文本与“正在生成”状态。

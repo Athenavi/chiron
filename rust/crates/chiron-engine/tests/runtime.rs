@@ -194,6 +194,17 @@ impl Provider for HangingProvider {
     }
 }
 
+struct HangingThinkingProvider;
+
+impl Provider for HangingThinkingProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderFuture<'_> {
+        let stream =
+            futures_util::stream::iter([ProviderEvent::ThinkingDelta("思考中".to_owned())])
+                .chain(futures_util::stream::pending::<ProviderEvent>());
+        Box::pin(async move { Ok(Box::pin(stream) as ProviderStream) })
+    }
+}
+
 #[tokio::test]
 async fn streams_text_chunks_in_order_and_ends_with_done() {
     let provider = Arc::new(MockProvider::new(vec![text_step(&["Hel", "lo"], (3, 2))]));
@@ -271,6 +282,259 @@ async fn streams_text_chunks_in_order_and_ends_with_done() {
         vec![ProviderMessage::User("hi".to_owned())]
     );
     assert!(requests[0].tools.is_empty());
+}
+
+#[tokio::test]
+async fn streams_thinking_and_text_in_arrival_order_without_persisting_thinking() {
+    let provider = Arc::new(MockProvider::new(vec![Ok(vec![
+        ProviderEvent::ThinkingDelta("先想".to_owned()),
+        ProviderEvent::TextDelta("Hel".to_owned()),
+        ProviderEvent::ThinkingDelta(String::new()),
+        ProviderEvent::ThinkingDelta("再想".to_owned()),
+        ProviderEvent::TextDelta(String::new()),
+        ProviderEvent::TextDelta("lo".to_owned()),
+        ProviderEvent::Finished {
+            finish_reason: Some("stop".to_owned()),
+            usage: usage(3, 2),
+        },
+    ])]));
+    let runtime = AgentRuntime::new(
+        provider.clone(),
+        Arc::new(ToolRegistry::new()),
+        FixedGate::approve(),
+    );
+    let (tx, mut rx) = mpsc::channel(CAPACITY);
+    let cancel = CancelHandle::new();
+
+    let outcome = runtime
+        .run_turn(request("session-1", "hi"), &tx, &cancel)
+        .await
+        .expect("turn returns an outcome");
+    let events = drain(&mut rx);
+
+    assert_eq!(
+        types(&events),
+        vec![
+            EventType::Thinking,
+            EventType::Text,
+            EventType::Thinking,
+            EventType::Text,
+            EventType::Usage,
+            EventType::Done,
+        ]
+    );
+    for (event, expected) in events.iter().zip(["先想", "Hel", "再想", "lo"]) {
+        assert_eq!(content(event), expected);
+    }
+    assert_eq!(
+        events.iter().map(|event| event.seq).collect::<Vec<_>>(),
+        vec![Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]
+    );
+    assert_eq!(events[0].id.as_deref(), Some("turn-1:1"));
+    assert_eq!(events[1].id.as_deref(), Some("turn-1:2"));
+
+    assert_eq!(outcome.status, TurnStatus::Completed);
+    assert_eq!(
+        outcome.messages,
+        vec![
+            ProviderMessage::User("hi".to_owned()),
+            ProviderMessage::Assistant {
+                content: "Hello".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
+    assert_eq!(terminal_event(&events).r#type, TerminalType::Done);
+    assert_eq!(provider.recorded_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn cancellation_mid_thinking_stream_emits_single_cancelled_terminal() {
+    let runtime = Arc::new(AgentRuntime::new(
+        Arc::new(HangingThinkingProvider),
+        Arc::new(ToolRegistry::new()),
+        FixedGate::approve(),
+    ));
+    let cancel = CancelHandle::new();
+    let (tx, mut rx) = mpsc::channel(CAPACITY);
+    let run_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        runtime
+            .run_turn(request("session-1", "hi"), &tx, &run_cancel)
+            .await
+    });
+
+    let first = rx.recv().await.expect("first event arrives");
+    assert_eq!(first.r#type, EventType::Thinking);
+    assert_eq!(content(&first), "思考中");
+    cancel.cancel();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancellation must not hang")
+        .expect("task must not panic")
+        .expect("turn returns an outcome");
+    let mut events = vec![first];
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+
+    assert_eq!(
+        types(&events),
+        vec![EventType::Thinking, EventType::Cancelled]
+    );
+    assert_eq!(terminal_event(&events).r#type, TerminalType::Cancelled);
+    assert_eq!(outcome.status, TurnStatus::Cancelled);
+    assert!(outcome.error.is_none());
+    // 取消时思考内容不写入助手消息，也不补空助手消息。
+    assert_eq!(
+        outcome.messages,
+        vec![ProviderMessage::User("hi".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn provider_failure_after_thinking_emits_error_and_persists_only_text() {
+    let provider = Arc::new(MockProvider::new(vec![Ok(vec![
+        ProviderEvent::ThinkingDelta("ponder".to_owned()),
+        ProviderEvent::TextDelta("partial".to_owned()),
+        ProviderEvent::Failed(
+            ProviderError::new("upstream reset")
+                .with_code("upstream_reset")
+                .with_retryable(true),
+        ),
+    ])]));
+    let runtime = AgentRuntime::new(
+        provider.clone(),
+        Arc::new(ToolRegistry::new()),
+        FixedGate::approve(),
+    );
+    let (tx, mut rx) = mpsc::channel(CAPACITY);
+    let cancel = CancelHandle::new();
+
+    let outcome = runtime
+        .run_turn(request("session-1", "hi"), &tx, &cancel)
+        .await
+        .expect("turn returns an outcome");
+    let events = drain(&mut rx);
+
+    assert_eq!(
+        types(&events),
+        vec![EventType::Thinking, EventType::Text, EventType::Error]
+    );
+    assert_eq!(content(&events[0]), "ponder");
+    assert_eq!(content(&events[1]), "partial");
+    let terminal = terminal_event(&events);
+    assert_eq!(terminal.r#type, TerminalType::Error);
+    assert_eq!(
+        terminal.error.and_then(|error| error.code).as_deref(),
+        Some("upstream_reset")
+    );
+    assert_eq!(outcome.status, TurnStatus::Failed);
+    assert_eq!(
+        outcome.messages,
+        vec![
+            ProviderMessage::User("hi".to_owned()),
+            ProviderMessage::Assistant {
+                content: "partial".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn thinking_surrounds_tool_turns_and_stays_out_of_provider_messages() {
+    let provider = Arc::new(MockProvider::new(vec![
+        Ok(vec![
+            ProviderEvent::ThinkingDelta("decide".to_owned()),
+            ProviderEvent::TextDelta("calling".to_owned()),
+            ProviderEvent::ToolCall(call("call-1", "echo", r#"{"text":"hi"}"#)),
+            ProviderEvent::Finished {
+                finish_reason: Some("tool_calls".to_owned()),
+                usage: usage(5, 1),
+            },
+        ]),
+        Ok(vec![
+            ProviderEvent::ThinkingDelta("reflect".to_owned()),
+            ProviderEvent::TextDelta("done".to_owned()),
+            ProviderEvent::Finished {
+                finish_reason: Some("stop".to_owned()),
+                usage: usage(7, 2),
+            },
+        ]),
+    ]));
+    let (tools, _) = registry(false);
+    let runtime = AgentRuntime::new(provider.clone(), tools, FixedGate::approve());
+    let (tx, mut rx) = mpsc::channel(CAPACITY);
+    let cancel = CancelHandle::new();
+
+    let outcome = runtime
+        .run_turn(request("session-1", "use echo"), &tx, &cancel)
+        .await
+        .expect("turn returns an outcome");
+    let events = drain(&mut rx);
+
+    assert_eq!(
+        types(&events),
+        vec![
+            EventType::Thinking,
+            EventType::Text,
+            EventType::Usage,
+            EventType::ToolCall,
+            EventType::ToolResult,
+            EventType::Thinking,
+            EventType::Text,
+            EventType::Usage,
+            EventType::Done,
+        ]
+    );
+    assert_eq!(content(&events[0]), "decide");
+    assert_eq!(content(&events[1]), "calling");
+    assert_eq!(content(&events[5]), "reflect");
+    assert_eq!(content(&events[6]), "done");
+
+    assert_eq!(outcome.status, TurnStatus::Completed);
+    assert_eq!(outcome.usage, usage(12, 3));
+    assert_eq!(
+        outcome.messages,
+        vec![
+            ProviderMessage::User("use echo".to_owned()),
+            ProviderMessage::Assistant {
+                content: "calling".to_owned(),
+                tool_calls: vec![call("call-1", "echo", r#"{"text":"hi"}"#)],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call-1".to_owned(),
+                content: "echo:hi".to_owned(),
+                is_error: false,
+            },
+            ProviderMessage::Assistant {
+                content: "done".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
+
+    // 回灌给 Provider 的历史里只有正文与工具消息，思考增量不进入任何 ProviderMessage。
+    let requests = provider.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].messages,
+        vec![
+            ProviderMessage::User("use echo".to_owned()),
+            ProviderMessage::Assistant {
+                content: "calling".to_owned(),
+                tool_calls: vec![call("call-1", "echo", r#"{"text":"hi"}"#)],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call-1".to_owned(),
+                content: "echo:hi".to_owned(),
+                is_error: false,
+            },
+        ]
+    );
+    assert_eq!(terminal_event(&events).r#type, TerminalType::Done);
 }
 
 #[tokio::test]

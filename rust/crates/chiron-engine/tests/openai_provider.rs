@@ -274,6 +274,20 @@ fn text_chunk(text: &str) -> String {
     }))
 }
 
+fn delta_chunk(delta: Value) -> String {
+    data_frame(json!({
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "test-model",
+        "choices": [{
+            "index": 0,
+            "delta": delta,
+            "finish_reason": null
+        }]
+    }))
+}
+
 fn finish_chunk(reason: &str) -> String {
     data_frame(json!({
         "choices": [{
@@ -531,6 +545,222 @@ async fn assembles_tool_call_fragments_split_across_network_chunks() {
         ]
     );
     assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn streams_thinking_deltas_with_content_across_split_chunks() {
+    let frames = vec![
+        delta_chunk(json!({"reasoning_content": "先想"})),
+        delta_chunk(json!({"reasoning_content": "再想"})),
+        delta_chunk(json!({"content": "答"})),
+        // JSON 里 content 在 reasoning_content 之前，输出仍固定为先思考、后正文。
+        delta_chunk(json!({"content": "案", "reasoning_content": "补充"})),
+        finish_chunk("stop"),
+        usage_chunk(9, 4),
+        DONE_FRAME.to_owned(),
+    ];
+    let mut response = sse_head().as_bytes().to_vec();
+    for frame in &frames {
+        response.extend_from_slice(frame.as_bytes());
+    }
+    // 切成任意 23 字节的小块：SSE 行、JSON 与多字节 UTF-8 字符都可能跨网络 chunk。
+    let chunks: Vec<Vec<u8>> = response.chunks(23).map(<[u8]>::to_vec).collect();
+    let server = spawn_mock_server(move |_, _| MockAction::RespondChunks {
+        chunks: chunks.clone(),
+        gap: Duration::from_millis(1),
+    })
+    .await;
+
+    let provider = provider(&server);
+    let events = collect_for(&provider, "think").await;
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::ThinkingDelta("先想".to_owned()),
+            ProviderEvent::ThinkingDelta("再想".to_owned()),
+            ProviderEvent::TextDelta("答".to_owned()),
+            ProviderEvent::ThinkingDelta("补充".to_owned()),
+            ProviderEvent::TextDelta("案".to_owned()),
+            ProviderEvent::Finished {
+                finish_reason: Some("stop".to_owned()),
+                usage: Usage {
+                    input_tokens: 9,
+                    output_tokens: 4,
+                },
+            },
+        ]
+    );
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn reasoning_content_takes_priority_and_falls_back_to_reasoning() {
+    let server = spawn_mock_server(|attempt, _| {
+        let deltas = match attempt {
+            1 => vec![json!({"reasoning_content": "primary", "reasoning": "fallback"})],
+            2 => vec![json!({"reasoning": "fallback-only"})],
+            3 => vec![json!({"reasoning_content": null, "reasoning": "after-null"})],
+            4 => vec![json!({"reasoning_content": "", "reasoning": "after-empty"})],
+            5 => vec![json!({"reasoning_content": "primary-only", "reasoning": null})],
+            6 => vec![json!({"reasoning_content": "", "reasoning": ""})],
+            7 => vec![json!({"reasoning_content": null, "reasoning": null})],
+            8 => vec![
+                json!({"reasoning_content": "primary", "reasoning": "ignored"}),
+                json!({"content": "reply"}),
+            ],
+            _ => vec![json!({})],
+        };
+        let mut frames: Vec<String> = deltas.into_iter().map(delta_chunk).collect();
+        frames.push(finish_chunk("stop"));
+        frames.push(DONE_FRAME.to_owned());
+        MockAction::Respond(sse_body(&frames))
+    })
+    .await;
+    let provider = provider(&server);
+    let finished = ProviderEvent::Finished {
+        finish_reason: Some("stop".to_owned()),
+        usage: Usage::default(),
+    };
+    let thinking = |text: &str| ProviderEvent::ThinkingDelta(text.to_owned());
+
+    // 1. 两个字段都有非空值时只取 reasoning_content。
+    let events = collect_for(&provider, "1").await;
+    assert_eq!(events, vec![thinking("primary"), finished.clone()]);
+
+    // 2. 首选字段缺失时回退到 reasoning。
+    let events = collect_for(&provider, "2").await;
+    assert_eq!(events, vec![thinking("fallback-only"), finished.clone()]);
+
+    // 3. 首选字段为 null / 空串时同样回退。
+    let events = collect_for(&provider, "3").await;
+    assert_eq!(events, vec![thinking("after-null"), finished.clone()]);
+    let events = collect_for(&provider, "4").await;
+    assert_eq!(events, vec![thinking("after-empty"), finished.clone()]);
+
+    // 4. 回退字段为 null 或缺失不影响首选字段。
+    let events = collect_for(&provider, "5").await;
+    assert_eq!(events, vec![thinking("primary-only"), finished.clone()]);
+
+    // 5. 两个字段都为空串 / null 时忽略，不产生空思考事件。
+    let events = collect_for(&provider, "6").await;
+    assert_eq!(events, vec![finished.clone()]);
+    let events = collect_for(&provider, "7").await;
+    assert_eq!(events, vec![finished.clone()]);
+
+    // 6. 后续正文仍按 TextDelta 发出，不会被思考内容替代。
+    let events = collect_for(&provider, "8").await;
+    assert_eq!(
+        events,
+        vec![
+            thinking("primary"),
+            ProviderEvent::TextDelta("reply".to_owned()),
+            finished
+        ]
+    );
+    assert_eq!(server.requests().len(), 8);
+}
+
+#[tokio::test]
+async fn rejects_non_string_reasoning_fields_as_invalid_response() {
+    let server = spawn_mock_server(|attempt, _| {
+        let delta = match attempt {
+            1 => json!({"reasoning_content": 42}),
+            2 => json!({"reasoning": ["not", "text"]}),
+            3 => json!({"reasoning_content": "ok", "reasoning": 7}),
+            _ => json!({}),
+        };
+        MockAction::Respond(sse_body(&[
+            delta_chunk(delta),
+            finish_chunk("stop"),
+            DONE_FRAME.to_owned(),
+        ]))
+    })
+    .await;
+    let provider = provider(&server);
+
+    let cases = [
+        (1u32, "reasoning_content"),
+        (2, "reasoning"),
+        (3, "reasoning"),
+    ];
+    for (attempt, field) in cases {
+        let events = collect_for(&provider, &attempt.to_string()).await;
+        assert_eq!(events.len(), 1, "attempt {attempt}: {events:?}");
+        let error = failed_event(&events);
+        assert_eq!(
+            error.code(),
+            config::CODE_PROVIDER_RESPONSE_INVALID,
+            "attempt {attempt}"
+        );
+        assert!(!error.retryable, "attempt {attempt}");
+        assert!(
+            error.message.contains(field),
+            "attempt {attempt} 的错误文案应指出字段 {field}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains("string or null"),
+            "attempt {attempt}: {}",
+            error.message
+        );
+    }
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn orders_thinking_content_tool_calls_usage_and_finish() {
+    let frames = vec![
+        // content 在 JSON 字段顺序里更靠前，但同一 delta 内仍固定先发思考、后发正文。
+        delta_chunk(json!({
+            "content": "intro",
+            "reasoning_content": "plan",
+            "tool_calls": [{
+                "index": 1,
+                "id": "call_b",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": "{\"q\":"}
+            }]
+        })),
+        delta_chunk(json!({
+            "reasoning_content": "more",
+            "tool_calls": [{
+                "index": 1,
+                "function": {"arguments": "1}"}
+            }]
+        })),
+        delta_chunk(json!({
+            "tool_calls": [{
+                "index": 0,
+                "id": "call_a",
+                "type": "function",
+                "function": {"name": "echo", "arguments": "{}"}
+            }]
+        })),
+        finish_chunk("tool_calls"),
+        usage_chunk(21, 8),
+        DONE_FRAME.to_owned(),
+    ];
+    let server = spawn_mock_server(move |_, _| MockAction::Respond(sse_body(&frames))).await;
+    let provider = provider(&server);
+
+    let events = collect_for(&provider, "use tools").await;
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::ThinkingDelta("plan".to_owned()),
+            ProviderEvent::TextDelta("intro".to_owned()),
+            ProviderEvent::ThinkingDelta("more".to_owned()),
+            ProviderEvent::ToolCall(ToolCall::new("call_a", "echo", "{}")),
+            ProviderEvent::ToolCall(ToolCall::new("call_b", "lookup", "{\"q\":1}")),
+            ProviderEvent::Finished {
+                finish_reason: Some("tool_calls".to_owned()),
+                usage: Usage {
+                    input_tokens: 21,
+                    output_tokens: 8,
+                },
+            },
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1097,4 +1327,90 @@ async fn runtime_runs_tool_loop_against_local_openai_stub() {
     );
     assert!(!requests[0].body.contains(API_KEY));
     assert!(!requests[1].body.contains(API_KEY));
+}
+
+#[tokio::test]
+async fn runtime_maps_thinking_events_and_excludes_them_from_assistant_content() {
+    let server = spawn_mock_server(|_, _| {
+        MockAction::Respond(sse_body(&[
+            delta_chunk(json!({"reasoning_content": "思考"})),
+            delta_chunk(json!({"reasoning_content": "过程", "content": "最终"})),
+            delta_chunk(json!({"content": "回答"})),
+            finish_chunk("stop"),
+            usage_chunk(5, 4),
+            DONE_FRAME.to_owned(),
+        ]))
+    })
+    .await;
+    let runtime = AgentRuntime::new(
+        Arc::new(provider(&server)),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(NoApprovals),
+    );
+    let (events_tx, mut events_rx) = mpsc::channel(64);
+    let cancel = CancelHandle::new();
+    let outcome = runtime
+        .run_turn(
+            TurnRequest {
+                session_id: "s1".to_owned(),
+                turn_id: "t1".to_owned(),
+                messages: vec![ProviderMessage::User("think".to_owned())],
+            },
+            &events_tx,
+            &cancel,
+        )
+        .await
+        .expect("回合应完成");
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+
+    assert_eq!(outcome.status, TurnStatus::Completed);
+    assert_eq!(outcome.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(
+        outcome.usage,
+        Usage {
+            input_tokens: 5,
+            output_tokens: 4,
+        }
+    );
+    assert_eq!(
+        events.iter().map(|event| event.r#type).collect::<Vec<_>>(),
+        vec![
+            EventType::Thinking,
+            EventType::Thinking,
+            EventType::Text,
+            EventType::Text,
+            EventType::Usage,
+            EventType::Done,
+        ]
+    );
+    assert_eq!(
+        events[0].data_field(config::FIELD_CONTENT),
+        Some(&json!("思考"))
+    );
+    assert_eq!(
+        events[1].data_field(config::FIELD_CONTENT),
+        Some(&json!("过程"))
+    );
+    assert_eq!(
+        events[2].data_field(config::FIELD_CONTENT),
+        Some(&json!("最终"))
+    );
+    assert_eq!(
+        events[3].data_field(config::FIELD_CONTENT),
+        Some(&json!("回答"))
+    );
+    // 最终 assistant 消息只包含 content 增量，不包含思考内容。
+    assert_eq!(
+        outcome.messages,
+        vec![
+            ProviderMessage::User("think".to_owned()),
+            ProviderMessage::Assistant {
+                content: "最终回答".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]
+    );
 }

@@ -14,11 +14,11 @@
 //! - [`approval`]：[`ToolApproval`] / [`ApprovalDecision`] / [`ApprovalArguments`]（`tool_approval` 族）。
 //! - [`provider`]：流式 [`Provider`] 抽象、请求/消息/事件/用量类型与确定性 [`MockProvider`]。
 //! - [`openai`]：[`OpenAiCompatibleProvider`] / [`OpenAiCompatibleConfig`] / [`ApiKey`]：
-//!   OpenAI-compatible Chat Completions 流式 Provider（SSE 文本增量、工具调用分片拼装、
-//!   用量与错误映射，Bearer 鉴权密钥不进入 Debug/错误文案）。
+//!   OpenAI-compatible Chat Completions 流式 Provider（SSE 思考/文本增量、工具调用分片
+//!   拼装、用量与错误映射，Bearer 鉴权密钥不进入 Debug/错误文案）。
 //! - [`tool`]：[`Tool`] / [`ToolDefinition`] / [`ToolRegistry`]：注册、定义与执行。
-//! - [`runtime`]：[`AgentRuntime`] 回合循环（流式文本 → 工具调用 → 审批 → 回灌续跑 → 唯一终态）
-//!   及 `run_event` 字段映射说明。
+//! - [`runtime`]：[`AgentRuntime`] 回合循环（流式思考/文本 → 工具调用 → 审批 → 回灌续跑 →
+//!   唯一终态）及 `run_event` 字段映射说明。
 //! - [`sse`]：[`SseParser`] / [`SseFrame`] / [`SseError`]：增量 SSE 字节流解析器（纯状态机，
 //!   不依赖 HTTP 库，CRLF/LF/CR、多字节跨 chunk、BOM、注释、多行 `data`、大小上限）。
 //! - [`client`]：[`SseClient`] / [`SseClientConfig`] / [`SseEvent`] / [`CancelHandle`] /

@@ -12,12 +12,15 @@
 //!
 //! `run_turn_streaming` 先完成会话级 SSE 握手与订阅，成功后才启动 `run_turn`；订阅失败只退化
 //! 为无增量的阻塞路径。事件到达时由调用方交给 [`ChatState::apply_stream_event`]，它按会话、
-//! 代数与回合令牌过滤旧事件，并把 `type == "text"` 的 `data.content` 累积成 assistant 草稿，
-//! 同时把 `tool_call` / `approval` / `tool_result` 归约为当前回合的临时工具卡。
+//! 代数与回合令牌过滤旧事件，把 `type == "text"` 的 `data.content` 累积成 assistant 草稿、
+//! 把 `type == "thinking"` 的 `data.content` 累积成独立的临时思考草稿，同时把 `tool_call` /
+//! `approval` / `tool_result` 归约为当前回合的临时工具卡。文本与思考两条草稿通道各自按
+//! `seq`/`id` 去重排序，互不干扰。
 //!
-//! 草稿与临时工具卡只在生成期间可见：`run_turn` 的最终响应落地时一律清空；成功用持久化消息
-//! 按 id 去重、按 `seq` 排序替换草稿（持久化的 tool 消息不会与临时卡片重复）；失败、取消或
-//! 客户端错误（含 503）会丢弃半截草稿并保留现有“重试回复”路径。审批通过
+//! 草稿（含思考草稿）、临时工具卡只在生成期间可见：`run_turn` 的最终响应落地时一律清空；
+//! 成功用持久化消息按 id 去重、按 `seq` 排序替换草稿（持久化的 tool 消息不会与临时卡片重复，
+//! 思考草稿不写入持久化转录）；失败、取消或客户端错误（含 503）会丢弃半截草稿并保留现有
+//! “重试回复”路径。审批通过
 //! [`ChatState::begin_approval`] / [`ChatState::apply_approval`] 提交并只推进审批交互状态；
 //! 编辑审批参数通过 [`ChatState::begin_edit`] 带入原参数、[`ChatState::begin_edit_approval`]
 //! 在本地校验 JSON object 后提交 `edit` 决定，失败保留草稿可重试。
@@ -516,44 +519,30 @@ impl TurnRequest {
     }
 }
 
-/// 当前生成回合中从会话级 SSE 累积的 assistant 草稿。
+/// 单个流式通道（assistant `text` 或 `thinking`）的乱序归约缓冲。
 ///
-/// 仅累积 `type == "text"` 的 `data.content` 增量。带 `seq` 的增量按序号排序并忽略重复序号，
-/// 事件 `id` 全局去重；缺少 `seq` 的增量按到达顺序追加在末尾。非 text 事件与非法 JSON 不改变
-/// 草稿；最终内容以 `run_turn` 返回的持久化消息为准。
+/// 带 `seq` 的增量按序号排序并忽略重复 `seq`；非空事件 `id` 在本通道内去重；缺少 `seq`
+/// 的增量按到达顺序追加在末尾。`text` 与 `thinking` 各自持有独立的缓冲与去重集合，互不干扰。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct StreamingDraft {
+struct StreamBuffer {
     chunks: BTreeMap<u64, String>,
     seen_ids: HashSet<String>,
     unsequenced: String,
     text: String,
 }
 
-impl StreamingDraft {
-    /// 应用一条 SSE `data` 负载，返回草稿文本是否发生变化。
-    fn push_payload(&mut self, payload: &str) -> bool {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
-            return false;
-        };
-        if value.get("type").and_then(serde_json::Value::as_str) != Some("text") {
-            return false;
-        }
-        let Some(delta) = value
-            .pointer("/data/content")
-            .and_then(serde_json::Value::as_str)
-        else {
-            return false;
-        };
+impl StreamBuffer {
+    /// 应用一条已解析的增量，返回文本是否发生变化。
+    fn push(&mut self, id: Option<&str>, seq: Option<u64>, delta: &str) -> bool {
         if delta.is_empty() {
             return false;
         }
-        if let Some(id) = value.get("id").and_then(serde_json::Value::as_str)
-            && !id.is_empty()
+        if let Some(id) = id.filter(|id| !id.is_empty())
             && !self.seen_ids.insert(id.to_owned())
         {
             return false;
         }
-        match value.get("seq").and_then(serde_json::Value::as_u64) {
+        match seq {
             Some(seq) => {
                 if self.chunks.contains_key(&seq) {
                     return false;
@@ -580,6 +569,46 @@ impl StreamingDraft {
                 true
             }
         }
+    }
+
+    /// 已归约出的文本。
+    fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+/// 当前生成回合中从会话级 SSE 累积的临时草稿（assistant 文本与思考过程两个独立通道）。
+///
+/// `text` 仅累积 `type == "text"`、`thinking` 仅累积 `type == "thinking"` 的 `data.content`；
+/// 两个通道分别按 `seq` 排序、按 `id`/`seq` 去重，缺少 `seq` 时按到达顺序追加，互不污染。
+/// 其他事件类型、非法 JSON、缺字段或空内容不改变草稿；最终内容以 `run_turn` 返回的持久化
+/// 消息为准，思考草稿不会写入持久化转录。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StreamingDraft {
+    text: StreamBuffer,
+    thinking: StreamBuffer,
+}
+
+impl StreamingDraft {
+    /// 解析并应用一条 SSE `data` 负载，返回 assistant 草稿或思考草稿是否发生变化。
+    fn push_payload(&mut self, payload: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+            return false;
+        };
+        let buffer = match value.get("type").and_then(serde_json::Value::as_str) {
+            Some("text") => &mut self.text,
+            Some("thinking") => &mut self.thinking,
+            _ => return false,
+        };
+        let Some(delta) = value
+            .pointer("/data/content")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return false;
+        };
+        let id = value.get("id").and_then(serde_json::Value::as_str);
+        let seq = value.get("seq").and_then(serde_json::Value::as_u64);
+        buffer.push(id, seq, delta)
     }
 }
 
@@ -920,6 +949,16 @@ impl ChatState {
         self.generating.then_some(self.streaming.text.as_str())
     }
 
+    /// 当前生成回合的流式思考草稿。
+    ///
+    /// 仅在生成期间且已收到非空 `type == "thinking"` 增量时返回 `Some`，与 assistant 文本
+    /// 草稿完全独立；首 token 未到、生成结束（完成、失败、取消或客户端错误）以及切换/新建/
+    /// 重新加载会话后返回 `None`。思考内容只在生成期间临时展示，不写入持久化转录。
+    pub fn thinking_draft(&self) -> Option<&str> {
+        let thinking = self.streaming.thinking.as_str();
+        (self.generating && !thinking.is_empty()).then_some(thinking)
+    }
+
     /// 当前生成回合的临时工具卡（按事件 `seq` 顺序）。
     ///
     /// 仅在生成期间有意义；`run_turn` 最终响应落地、切换/新建/重新加载会话或开始新回合后
@@ -963,7 +1002,7 @@ impl ChatState {
             && !self.draft.trim().is_empty()
     }
 
-    /// 清空当前回合的临时流式状态（文本草稿、工具卡、审批与停止状态）。
+    /// 清空当前回合的临时流式状态（文本与思考草稿、工具卡、审批与停止状态）。
     ///
     /// 持久化消息与回复/发送错误不在此处理：`apply_turn` 仍需设置最终错误并合并消息。
     fn clear_turn_transients(&mut self) {
@@ -1269,19 +1308,20 @@ impl ChatState {
 
     /// 应用一条当前生成回合的会话级 SSE 事件。
     ///
-    /// 仅当令牌仍属于当前会话、当前代数与当前生成回合时处理：只把 `type == "text"` 的
-    /// `data.content` 追加到流式草稿，并把 `tool_call` / `approval` / `tool_result` 归约到
-    /// 临时工具卡；非 text 事件（usage / done / error 等）、非法 JSON、缺字段事件与过期
-    /// 会话/回合事件被忽略，不改变加载状态、错误或最终结果——完成状态与持久化消息始终以
-    /// `run_turn` 的响应为准。返回 `true` 表示草稿文本或工具卡因本次事件发生变化。
+    /// 仅当令牌仍属于当前会话、当前代数与当前生成回合时处理：把 `type == "text"` 的
+    /// `data.content` 追加到流式草稿，把 `type == "thinking"` 的 `data.content` 追加到独立的
+    /// 思考草稿，并把 `tool_call` / `approval` / `tool_result` 归约到临时工具卡；其他类型
+    /// （usage / done / error 等）、非法 JSON、缺字段事件与过期会话/回合事件被忽略，不改变
+    /// 加载状态、错误或最终结果——完成状态与持久化消息始终以 `run_turn` 的响应为准。
+    /// 返回 `true` 表示文本草稿、思考草稿或工具卡因本次事件发生变化。
     pub fn apply_stream_event(&mut self, request: &TurnRequest, event: &SseEvent) -> bool {
         if !self.is_current_turn(request) {
             return false;
         }
-        let text_changed = self.streaming.push_payload(&event.data);
+        let draft_changed = self.streaming.push_payload(&event.data);
         let tools_changed = self.tools.push_payload(&event.data);
         let edit_closed = self.close_edit_if_card_closed();
-        text_changed || tools_changed || edit_closed
+        draft_changed || tools_changed || edit_closed
     }
 
     /// 当前正在编辑参数的工具调用 id；没有编辑会话时为 `None`。
@@ -3827,6 +3867,18 @@ mod tests {
         )
     }
 
+    fn thinking_event(seq: u64, id: &str, content: &str) -> SseEvent {
+        raw_event(
+            &serde_json::json!({
+                "id": id,
+                "seq": seq,
+                "type": "thinking",
+                "data": { "content": content }
+            })
+            .to_string(),
+        )
+    }
+
     fn generating_state() -> (ChatState, TurnRequest) {
         let mut state = loaded_state();
         state.set_draft("Follow-up");
@@ -3850,7 +3902,17 @@ mod tests {
     fn streaming_text_events_accumulate_and_final_turn_replaces_the_draft() {
         let (mut state, turn) = generating_state();
         assert_eq!(state.streaming_draft(), Some(""));
+        assert_eq!(state.thinking_draft(), None, "思考首 token 未到时不显示块");
         assert_eq!(state.messages().len(), 3);
+
+        assert!(state.apply_stream_event(&turn, &thinking_event(1, "turn_1:think:1", "Plan "),));
+        assert!(state.apply_stream_event(&turn, &thinking_event(2, "turn_1:think:2", "first."),));
+        assert_eq!(state.thinking_draft(), Some("Plan first."));
+        assert_eq!(
+            state.streaming_draft(),
+            Some(""),
+            "思考增量不得混入 assistant 正文草稿"
+        );
 
         let mut snapshots = Vec::new();
         for (seq, content) in [(1, "Hel"), (2, "lo"), (3, "!")] {
@@ -3861,6 +3923,11 @@ mod tests {
             snapshots.push(state.streaming_draft().expect("draft").to_owned());
         }
         assert_eq!(snapshots, vec!["Hel", "Hello", "Hello!"]);
+        assert_eq!(
+            state.thinking_draft(),
+            Some("Plan first."),
+            "正文增量不得覆盖思考草稿"
+        );
         assert!(state.is_generating());
         assert!(!state.can_send(), "生成期间不得发送");
         state.set_draft("next question");
@@ -3885,6 +3952,7 @@ mod tests {
         ));
         assert!(!state.is_generating());
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None, "最终响应后清空思考草稿");
         assert_eq!(state.reply_error(), None);
         assert_eq!(state.draft(), "next question", "最终回复不改动输入草稿");
         let ids: Vec<&str> = state
@@ -3902,6 +3970,13 @@ mod tests {
             1,
             "持久化消息按 id 去重，流式草稿不能留下副本"
         );
+        assert!(
+            state
+                .messages()
+                .iter()
+                .all(|message| !message.content.contains("Plan first.")),
+            "思考草稿只存在于生成期间，不写入持久化转录"
+        );
         assert_eq!(
             state
                 .messages()
@@ -3914,7 +3989,12 @@ mod tests {
             !state.apply_stream_event(&turn, &text_event(4, "turn_1:4", "late")),
             "最终响应之后到达的事件必须被忽略"
         );
+        assert!(
+            !state.apply_stream_event(&turn, &thinking_event(3, "turn_1:think:3", "late thought")),
+            "最终响应之后到达的思考事件同样必须被忽略"
+        );
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
     }
 
     #[test]
@@ -3949,6 +4029,118 @@ mod tests {
     }
 
     #[test]
+    fn thinking_events_accumulate_reorder_and_deduplicate_by_seq_and_id() {
+        let (mut state, turn) = generating_state();
+        assert!(state.apply_stream_event(&turn, &thinking_event(1, "think:1", "Step ")));
+        assert!(state.apply_stream_event(&turn, &thinking_event(2, "think:2", "two")));
+        assert_eq!(state.thinking_draft(), Some("Step two"));
+        assert!(state.apply_stream_event(&turn, &thinking_event(3, "think:3", ".")));
+        assert_eq!(state.thinking_draft(), Some("Step two."));
+        assert!(state.apply_stream_event(&turn, &thinking_event(0, "think:0", "zero "),));
+        assert_eq!(
+            state.thinking_draft(),
+            Some("zero Step two."),
+            "乱序到达的思考增量按 seq 排序"
+        );
+
+        assert!(!state.apply_stream_event(&turn, &thinking_event(1, "think:dup-seq", "Step ")));
+        assert!(
+            !state.apply_stream_event(&turn, &thinking_event(9, "think:1", "again")),
+            "重复 id 即使换 seq 也必须忽略"
+        );
+        assert_eq!(state.thinking_draft(), Some("zero Step two."));
+        assert_eq!(
+            state.streaming_draft(),
+            Some(""),
+            "thinking 事件不得写入 text 草稿"
+        );
+        assert!(state.tool_cards().is_empty(), "thinking 事件不得生成工具卡");
+        assert_eq!(state.reply_error(), None);
+        assert!(state.is_generating());
+    }
+
+    #[test]
+    fn unsequenced_thinking_deltas_follow_arrival_order_and_do_not_touch_text() {
+        let (mut state, turn) = generating_state();
+        let unsequenced = |id: &str, content: &str| {
+            raw_event(
+                &serde_json::json!({
+                    "id": id,
+                    "type": "thinking",
+                    "data": { "content": content }
+                })
+                .to_string(),
+            )
+        };
+
+        assert!(state.apply_stream_event(&turn, &unsequenced("u1", "first ")));
+        assert!(state.apply_stream_event(&turn, &unsequenced("u2", "second")));
+        assert_eq!(state.thinking_draft(), Some("first second"));
+        assert!(
+            !state.apply_stream_event(&turn, &unsequenced("u1", "again")),
+            "无 seq 的事件同样按 id 去重"
+        );
+        assert!(state.apply_stream_event(&turn, &text_event(1, "text:1", "answer")));
+        assert!(state.apply_stream_event(&turn, &thinking_event(4, "think:4", "!"),));
+        assert_eq!(
+            state.thinking_draft(),
+            Some("!first second"),
+            "带 seq 的思考增量排在无 seq 兜底增量之前，兜底部分保持到达顺序"
+        );
+        assert_eq!(state.streaming_draft(), Some("answer"));
+    }
+
+    #[test]
+    fn invalid_or_empty_thinking_payloads_are_ignored_and_leave_text_untouched() {
+        let (mut state, turn) = generating_state();
+        assert!(state.apply_stream_event(&turn, &text_event(1, "text:1", "text ")));
+        for payload in [
+            "{not json",
+            "[]",
+            r#"{"type":"thinking"}"#,
+            r#"{"type":"thinking","data":{}}"#,
+            r#"{"type":"thinking","data":{"content":7}}"#,
+            r#"{"type":"thinking","data":{"content":""}}"#,
+            r#"{"type":"thinking","data":{"content":null}}"#,
+            r#"{"type":"thinking_delta","data":{"content":"unknown"}}"#,
+            r#"{"id":"think:1","seq":1,"type":"thinking","data":"not-an-object"}"#,
+        ] {
+            assert!(
+                !state.apply_stream_event(&turn, &raw_event(payload)),
+                "非法/空 thinking 负载必须被忽略: {payload}"
+            );
+        }
+        assert_eq!(state.thinking_draft(), None);
+        assert_eq!(state.streaming_draft(), Some("text "));
+        assert!(state.is_generating());
+
+        // 空内容事件不占用 id/seq，同一事件修正后仍可被接收。
+        assert!(!state.apply_stream_event(
+            &turn,
+            &raw_event(r#"{"id":"think:1","seq":1,"type":"thinking","data":{"content":""}}"#)
+        ));
+        assert!(state.apply_stream_event(&turn, &thinking_event(1, "think:1", "ok")));
+        assert_eq!(state.thinking_draft(), Some("ok"));
+        assert_eq!(state.streaming_draft(), Some("text "));
+    }
+
+    #[test]
+    fn thinking_events_are_ignored_outside_an_active_generation() {
+        let mut state = loaded_state();
+        let turn = TurnRequest {
+            session_id: "sess_1".to_owned(),
+            epoch: state.epoch,
+            turn: state.turn_serial,
+        };
+        assert!(!state.is_generating());
+        assert!(!state.apply_stream_event(&turn, &thinking_event(1, "t:1", "leak")));
+        assert_eq!(state.thinking_draft(), None);
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.messages().len(), 2);
+        assert_eq!(state.reply_error(), None);
+    }
+
+    #[test]
     fn invalid_json_and_malformed_deltas_are_ignored_without_affecting_the_turn() {
         let (mut state, turn) = generating_state();
         assert!(!state.apply_stream_event(&turn, &raw_event("{not json")));
@@ -3959,9 +4151,13 @@ mod tests {
         ));
         assert!(!state.apply_stream_event(&turn, &raw_event("")));
         assert_eq!(state.streaming_draft(), Some(""));
+        assert_eq!(state.thinking_draft(), None);
         assert!(state.is_generating());
 
         assert!(state.apply_stream_event(&turn, &text_event(1, "turn_1:1", "ok")));
+        assert_eq!(state.streaming_draft(), Some("ok"));
+        assert!(state.apply_stream_event(&turn, &thinking_event(1, "turn_1:think:1", "plan")));
+        assert_eq!(state.thinking_draft(), Some("plan"));
         assert_eq!(state.streaming_draft(), Some("ok"));
         let complete = turn_result(
             "completed",
@@ -3977,6 +4173,7 @@ mod tests {
         );
         assert!(state.apply_turn(&turn, Ok(complete)));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
         assert_eq!(state.reply_error(), None);
         assert_eq!(state.messages().last().expect("reply").content, "ok");
     }
@@ -4047,8 +4244,10 @@ mod tests {
         let outcome = outcome.expect("the blocking turn must still complete");
         assert_eq!(outcome.messages[0].content, "Blocked reply");
         assert_eq!(state.streaming_draft(), Some(""));
+        assert_eq!(state.thinking_draft(), None);
         assert!(state.apply_turn(&turn, Ok(outcome)));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
         assert_eq!(state.reply_error(), None);
         assert_eq!(
             state.messages().last().expect("reply").content,
@@ -4113,15 +4312,97 @@ mod tests {
     }
 
     #[test]
+    fn fake_sse_stream_interleaves_thinking_and_text_then_final_response_clears_both() {
+        let fake = FakeClient::new(|state| {
+            state.subscribe_result = Ok(vec![
+                Ok(thinking_event(1, "turn_1:think:1", "Plan ")),
+                Ok(text_event(2, "turn_1:text:1", "Hel")),
+                Ok(thinking_event(3, "turn_1:think:2", "more.")),
+                Ok(raw_event(
+                    r#"{"id":"turn_1:usage","seq":4,"type":"usage","data":{"input_tokens":1}}"#,
+                )),
+                Ok(text_event(5, "turn_1:text:2", "lo!")),
+                Ok(thinking_event(3, "turn_1:think:dup", "ignored")),
+            ]);
+            state.turn_result = Ok(turn_result(
+                "completed",
+                vec![message(
+                    "msg_reply",
+                    "sess_1",
+                    4,
+                    "assistant",
+                    "Hello!",
+                    1_700_000_200_000,
+                )],
+                None,
+            ));
+        });
+        let (mut state, turn) = generating_state();
+        let mut snapshots = Vec::new();
+        let outcome = block_on(run_turn_streaming(&fake, "sess_1", |event| {
+            state.apply_stream_event(&turn, event);
+            snapshots.push((
+                state.thinking_draft().unwrap_or_default().to_owned(),
+                state.streaming_draft().unwrap_or_default().to_owned(),
+            ));
+        }));
+        assert_eq!(
+            snapshots,
+            vec![
+                ("Plan ".to_owned(), String::new()),
+                ("Plan ".to_owned(), "Hel".to_owned()),
+                ("Plan more.".to_owned(), "Hel".to_owned()),
+                ("Plan more.".to_owned(), "Hel".to_owned()),
+                ("Plan more.".to_owned(), "Hello!".to_owned()),
+                ("Plan more.".to_owned(), "Hello!".to_owned()),
+            ],
+            "text 与 thinking 独立累积，usage 与重复 seq 不改变草稿"
+        );
+        let outcome = outcome.expect("turn must complete");
+        assert_eq!(outcome.status, "completed");
+        assert!(state.apply_turn(&turn, Ok(outcome)));
+        assert_eq!(state.thinking_draft(), None);
+        assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.messages().last().expect("reply").content, "Hello!");
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.content == "Hello!")
+                .count(),
+            1,
+            "最终持久化回复替换草稿且不重复"
+        );
+        assert!(
+            state
+                .messages()
+                .iter()
+                .all(|message| !message.content.contains("Plan more.")),
+            "思考草稿不进入持久化消息"
+        );
+        fake.read(|state| {
+            assert_eq!(state.subscribe_calls, vec!["sess_1".to_owned()]);
+            assert_eq!(state.turn_calls, vec!["sess_1".to_owned()]);
+        });
+    }
+
+    #[test]
     fn stale_session_and_turn_events_never_reach_the_current_draft() {
         let (mut state, old_turn) = generating_state();
         assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "old ")));
+        assert!(
+            state.apply_stream_event(&old_turn, &thinking_event(1, "old-think:1", "old thought "))
+        );
         assert_eq!(state.streaming_draft(), Some("old "));
+        assert_eq!(state.thinking_draft(), Some("old thought "));
 
         assert!(state.select("sess_2"));
         assert_eq!(state.streaming_draft(), None, "切换会话必须清空流式草稿");
+        assert_eq!(state.thinking_draft(), None, "切换会话必须清空思考草稿");
         assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert!(!state.apply_stream_event(&old_turn, &thinking_event(2, "old-think:2", "leak")));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
 
         let load = state.begin_message_load().expect("加载 sess_2");
         assert!(state.apply_message_load(
@@ -4150,22 +4431,42 @@ mod tests {
         ));
         let current = state.begin_turn().expect("sess_2 回合");
         assert!(state.apply_stream_event(&current, &text_event(1, "new:1", "new ")));
+        assert!(
+            state.apply_stream_event(&current, &thinking_event(1, "new-think:1", "new thought "))
+        );
         assert_eq!(state.streaming_draft(), Some("new "));
+        assert_eq!(state.thinking_draft(), Some("new thought "));
         assert!(
             !state.apply_stream_event(&old_turn, &text_event(3, "old:3", "leak")),
             "旧会话事件不得写入新选中会话"
         );
+        assert!(
+            !state.apply_stream_event(&old_turn, &thinking_event(3, "old-think:3", "leak")),
+            "旧会话的思考事件不得写入新选中会话"
+        );
         assert_eq!(state.streaming_draft(), Some("new "));
+        assert_eq!(state.thinking_draft(), Some("new thought "));
 
         assert!(state.apply_turn(&current, Err(ReplyFailure::Failed)));
+        assert_eq!(state.thinking_draft(), None);
         let retry = state.begin_reply_retry().expect("重试回复令牌");
         assert_eq!(state.streaming_draft(), Some(""), "重试从空草稿开始");
+        assert_eq!(state.thinking_draft(), None, "重试不携带上一尝试的思考草稿");
         assert!(
             !state.apply_stream_event(&current, &text_event(2, "new:2", "late ")),
             "上一尝试的迟到事件不得写入重试草稿"
         );
+        assert!(
+            !state.apply_stream_event(&current, &thinking_event(2, "new-think:2", "late ")),
+            "上一尝试的迟到思考事件不得写入重试草稿"
+        );
         assert!(state.apply_stream_event(&retry, &text_event(1, "retry:1", "fresh")));
+        assert!(state.apply_stream_event(
+            &retry,
+            &thinking_event(1, "retry-think:1", "fresh thought ")
+        ));
         assert_eq!(state.streaming_draft(), Some("fresh"));
+        assert_eq!(state.thinking_draft(), Some("fresh thought "));
     }
 
     #[test]
@@ -4200,7 +4501,10 @@ mod tests {
             let (mut state, turn) = generating_state();
             assert!(state.apply_stream_event(&turn, &text_event(1, "half:1", "half ")));
             assert!(state.apply_stream_event(&turn, &text_event(2, "half:2", "answer")));
+            assert!(state.apply_stream_event(&turn, &thinking_event(1, "half-think:1", "why ")));
+            assert!(state.apply_stream_event(&turn, &thinking_event(2, "half-think:2", "not")));
             assert_eq!(state.streaming_draft(), Some("half answer"));
+            assert_eq!(state.thinking_draft(), Some("why not"));
 
             assert!(state.apply_turn(&turn, outcome));
             assert_eq!(
@@ -4208,6 +4512,7 @@ mod tests {
                 None,
                 "失败/取消/503 都丢弃半截草稿，不把未持久化文本留在转录里"
             );
+            assert_eq!(state.thinking_draft(), None, "失败/取消/503 都丢弃思考草稿");
             assert_eq!(state.reply_error(), expected_error);
             assert!(!state.is_generating());
             assert_eq!(
@@ -4223,8 +4528,11 @@ mod tests {
                 Some(""),
                 "重试不携带上一尝试的草稿"
             );
+            assert_eq!(state.thinking_draft(), None, "重试不携带上一尝试的思考草稿");
             assert!(!state.apply_stream_event(&turn, &text_event(3, "half:3", "stale")));
+            assert!(!state.apply_stream_event(&turn, &thinking_event(3, "half-think:3", "stale")));
             assert_eq!(state.streaming_draft(), Some(""));
+            assert_eq!(state.thinking_draft(), None);
             assert_eq!(retry.session_id(), "sess_1");
         }
     }
@@ -4234,36 +4542,50 @@ mod tests {
         // 新建会话：apply_create 选中新会话并清空草稿，旧回合事件被拒绝。
         let (mut state, old_turn) = generating_state();
         assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "partial")));
+        assert!(state.apply_stream_event(&old_turn, &thinking_event(1, "old-think:1", "plan")));
         assert_eq!(state.streaming_draft(), Some("partial"));
+        assert_eq!(state.thinking_draft(), Some("plan"));
         assert!(state.begin_create());
         state.apply_create(CreateOutcome::Created {
             summary: session("sess_new", "New chat", 1_700_000_600_000),
             refreshed: Err(ChatFailure::Other),
         });
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
         assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert!(!state.apply_stream_event(&old_turn, &thinking_event(2, "old-think:2", "leak")));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
 
         // 重新 hydration：推进代数并清空草稿。
         let (mut state, old_turn) = generating_state();
         assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "partial")));
+        assert!(state.apply_stream_event(&old_turn, &thinking_event(1, "old-think:1", "plan")));
         state.apply_hydration(HydrationOutcome::Ready {
             user: owner(),
             sessions: vec![session("sess_1", "First chat", 1_700_000_000_000)],
         });
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
         assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert!(!state.apply_stream_event(&old_turn, &thinking_event(2, "old-think:2", "leak")));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
 
         // 同一会话重新加载转录：推进代数并清空草稿。
         let (mut state, old_turn) = generating_state();
         assert!(state.apply_stream_event(&old_turn, &text_event(1, "old:1", "partial")));
+        assert!(state.apply_stream_event(&old_turn, &thinking_event(1, "old-think:1", "plan")));
         let reload = state.begin_message_load().expect("重新加载");
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
         assert!(!state.apply_stream_event(&old_turn, &text_event(2, "old:2", "leak")));
+        assert!(!state.apply_stream_event(&old_turn, &thinking_event(2, "old-think:2", "leak")));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
         assert!(state.apply_message_load(&reload, Ok(Vec::new())));
         assert_eq!(state.streaming_draft(), None);
+        assert_eq!(state.thinking_draft(), None);
     }
 
     fn tool_event(seq: u64, id: &str, kind: &str, data: serde_json::Value) -> SseEvent {

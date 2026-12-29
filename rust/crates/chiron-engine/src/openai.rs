@@ -6,13 +6,18 @@
 //!   `stream_options: {"include_usage": true}`（可用
 //!   [`OpenAiCompatibleConfig::include_usage`] 关闭）；
 //! - 响应：逐帧解析 `data:` JSON，产出文本增量、完整工具调用、结束原因与用量；
+//! - 思考：读取 `choices[0].delta.reasoning_content`（首选）与 `reasoning`（回退），
+//!   产出 [`ProviderEvent::ThinkingDelta`]：优先 `reasoning_content`，仅当前者缺失、为
+//!   `null` 或空串时使用 `reasoning`；两个字段都只接受 string/null，类型不符按
+//!   `provider_response_invalid` 失败，空串忽略。同一 delta 同时有思考与正文时固定先发
+//!   思考、再发正文，思考不会混入正文；
 //! - 失败：建流前（配置、网络、非 2xx）以 `Err(`[`ProviderError`]`)` 返回；建流后的协议、
 //!   解析或中断错误以 [`ProviderEvent::Failed`] 发出；
 //! - 取消：返回的流不启动后台任务，调用方丢弃流即取消，底层连接随 `reqwest` 响应体一起释放。
 //!
 //! 局限：不支持 Anthropic Messages / OpenAI Responses API、非 Bearer 鉴权（如 Azure 的
-//! `api-key`）、多 choice 合并、非 function 工具以及 `reasoning_content` 等扩展字段；
-//! 未知字段按 forward-compat 忽略。
+//! `api-key`）、多 choice 合并、非 function 工具；除上述思考字段外的未知扩展字段按
+//! forward-compat 忽略。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -430,6 +435,11 @@ impl CompletionState {
     }
 
     fn apply_chunk(&mut self, chunk: ParsedChunk) {
+        // 固定顺序：同一 delta 同时携带思考与正文时先发思考、再发正文。
+        if let Some(thinking) = chunk.thinking {
+            self.events
+                .push_back(ProviderEvent::ThinkingDelta(thinking));
+        }
         if let Some(content) = chunk.content {
             self.events.push_back(ProviderEvent::TextDelta(content));
         }
@@ -529,6 +539,7 @@ async fn next_event(mut state: CompletionState) -> Option<(ProviderEvent, Comple
 
 /// 已解析并校验过的一个 SSE 数据块。
 struct ParsedChunk {
+    thinking: Option<String>,
     content: Option<String>,
     tool_calls: Vec<ToolCallDelta>,
     finish_reason: Option<String>,
@@ -626,6 +637,7 @@ fn parse_chunk(data: &str, api_key: &ApiKey) -> Result<ParsedChunk, ProviderErro
     };
 
     let mut parsed = ParsedChunk {
+        thinking: None,
         content: None,
         tool_calls: Vec::new(),
         finish_reason: None,
@@ -656,6 +668,7 @@ fn parse_chunk(data: &str, api_key: &ApiKey) -> Result<ParsedChunk, ProviderErro
             Value::Object(delta) => delta,
             _ => return Err(invalid_response("delta must be an object or null")),
         };
+        parsed.thinking = parse_reasoning_delta(delta)?;
         if let Some(content) = delta.get("content") {
             match content {
                 Value::Null => {}
@@ -684,6 +697,18 @@ fn parse_chunk(data: &str, api_key: &ApiKey) -> Result<ParsedChunk, ProviderErro
     }
 
     Ok(parsed)
+}
+
+/// 读取一个 delta 里的思考增量：优先 `reasoning_content`，缺失、`null` 或空串时回退到
+/// `reasoning`。两个已识别字段都必须为 string/null，否则按非法响应报错。
+fn parse_reasoning_delta(delta: &Map<String, Value>) -> Result<Option<String>, ProviderError> {
+    let primary = optional_string(delta.get("reasoning_content"), "reasoning_content")
+        .map_err(|detail| invalid_response(format!("delta.{detail}")))?;
+    let fallback = optional_string(delta.get("reasoning"), "reasoning")
+        .map_err(|detail| invalid_response(format!("delta.{detail}")))?;
+    Ok(primary
+        .filter(|text| !text.is_empty())
+        .or_else(|| fallback.filter(|text| !text.is_empty())))
 }
 
 fn parse_tool_call_delta(item: &Value, position: usize) -> Result<ToolCallDelta, ProviderError> {

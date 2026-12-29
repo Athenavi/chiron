@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use chiron_cli::{AgentMode, CliError, ServerOptions, agent_mode_from_lookup, bind, check_health};
@@ -15,6 +16,8 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 
 const WAIT: Duration = Duration::from_secs(10);
+const INDEX_MARKER: &str = "chiron-web-index-fixture";
+const SECRET_MARKER: &str = "TOP-SECRET-OUTSIDE-WEB-ROOT";
 
 fn disabled_agent() -> AgentMode {
     AgentMode::Disabled("test fixture: agent intentionally disabled".to_owned())
@@ -23,10 +26,69 @@ fn disabled_agent() -> AgentMode {
 fn server_options(dir: &TempDir, agent: AgentMode) -> ServerOptions {
     ServerOptions {
         data_dir: dir.path().to_path_buf(),
+        web_dir: None,
         bind: "127.0.0.1:0".parse().expect("valid loopback address"),
         allow_non_loopback: false,
         agent,
     }
+}
+
+fn web_server_options(data_dir: &TempDir, web_dir: &Path) -> ServerOptions {
+    let mut options = server_options(data_dir, disabled_agent());
+    options.web_dir = Some(web_dir.to_path_buf());
+    options
+}
+
+/// Minimal `chiron-web`-shaped dist: index, JS, WASM, and a font under `assets/fonts`.
+fn write_web_fixture(web_dir: &Path) {
+    std::fs::create_dir_all(web_dir.join("assets/fonts")).expect("create web assets directory");
+    std::fs::write(
+        web_dir.join("index.html"),
+        format!("<!doctype html><html><body>{INDEX_MARKER}</body></html>"),
+    )
+    .expect("write index.html");
+    std::fs::write(
+        web_dir.join("chiron_web.js"),
+        "export default function init() {}",
+    )
+    .expect("write chiron_web.js");
+    std::fs::write(web_dir.join("chiron_web_bg.wasm"), b"\0asm\x01\0\0\0")
+        .expect("write chiron_web_bg.wasm");
+    std::fs::write(
+        web_dir.join("assets/fonts/IBMPlexSans-Regular.ttf"),
+        b"fake-font",
+    )
+    .expect("write font");
+}
+
+fn header(response: &reqwest::Response, name: &str) -> String {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Send one raw HTTP/1.1 GET so the request target reaches the server verbatim (no client-side
+/// URL dot-segment normalization), which is required to test path traversal.
+async fn raw_http_get(addr: SocketAddr, target: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect raw HTTP client");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write raw HTTP request");
+    let mut response = Vec::new();
+    tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+        .await
+        .expect("raw HTTP response timeout")
+        .expect("read raw HTTP response");
+    String::from_utf8_lossy(&response).into_owned()
 }
 
 fn http_client() -> reqwest::Client {
@@ -371,6 +433,7 @@ async fn bind_rejects_non_loopback_before_touching_the_filesystem() {
     let data_dir = dir.path().join("never-created");
     let options = ServerOptions {
         data_dir: data_dir.clone(),
+        web_dir: None,
         bind: "0.0.0.0:0".parse().expect("valid non-loopback address"),
         allow_non_loopback: false,
         agent: disabled_agent(),
@@ -435,4 +498,286 @@ async fn health_check_fails_on_non_2xx_invalid_json_and_unexpected_payloads() {
         .await
         .expect_err("non-object JSON must fail");
     assert!(error.to_string().contains("unexpected payload"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_web_dir_non_api_paths_keep_the_gateway_json_404() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gateway = bind(&server_options(&dir, disabled_agent()))
+        .await
+        .expect("bind gateway");
+    assert_eq!(gateway.web_dir(), None);
+    let server = start(gateway).await;
+    let base = format!("http://{}", server.addr);
+    let client = http_client();
+
+    for path in [
+        "/",
+        "/index.html",
+        "/chiron_web.js",
+        "/some/spa/route",
+        "/v1/unknown",
+    ] {
+        let response = client
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .expect("unknown path request");
+        assert_eq!(response.status(), 404, "{path}");
+        assert!(
+            header(&response, "content-type").starts_with("application/json"),
+            "{path}: {}",
+            header(&response, "content-type")
+        );
+        let body = read_json(response).await;
+        assert_eq!(body["success"], json!(false), "{path}");
+        assert_eq!(body["code"], json!("not_found"), "{path}");
+    }
+
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bind_rejects_invalid_web_dir_before_creating_the_data_dir() {
+    let parent = tempfile::tempdir().expect("tempdir");
+
+    let no_index = parent.path().join("no-index");
+    std::fs::create_dir(&no_index).expect("create no-index web dir");
+    let index_is_dir = parent.path().join("index-is-dir");
+    std::fs::create_dir_all(index_is_dir.join("index.html")).expect("create index directory");
+    let file_as_dir = parent.path().join("file-as-dir");
+    std::fs::write(&file_as_dir, "not a directory").expect("write file");
+
+    let cases = [
+        (parent.path().join("missing"), "invalid web directory"),
+        (no_index, "index.html"),
+        (index_is_dir, "not a regular file"),
+        (file_as_dir, "not a directory"),
+    ];
+    for (position, (web_dir, needle)) in cases.into_iter().enumerate() {
+        let data_dir = parent.path().join(format!("never-created-{position}"));
+        let options = ServerOptions {
+            data_dir: data_dir.clone(),
+            web_dir: Some(web_dir.clone()),
+            bind: "127.0.0.1:0".parse().expect("loopback address"),
+            allow_non_loopback: false,
+            agent: disabled_agent(),
+        };
+        let error = bind(&options)
+            .await
+            .err()
+            .expect("invalid web dir must be refused");
+        assert!(
+            matches!(error, CliError::Usage(_)),
+            "{web_dir:?}: {error:?}"
+        );
+        assert_eq!(error.exit_code(), 2, "{web_dir:?}");
+        let message = error.to_string();
+        assert!(message.contains(needle), "{web_dir:?}: {message}");
+        assert!(
+            !data_dir.exists(),
+            "invalid web dir must not create the data dir: {data_dir:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_dir_serves_static_spa_and_gateway_routes_on_the_same_origin() {
+    let data_dir = tempfile::tempdir().expect("data tempdir");
+    let web_parent = tempfile::tempdir().expect("web tempdir");
+    let web_dir = web_parent.path().join("web");
+    write_web_fixture(&web_dir);
+    std::fs::write(web_parent.path().join("secret.txt"), SECRET_MARKER)
+        .expect("write outside secret");
+
+    let gateway = bind(&web_server_options(&data_dir, &web_dir))
+        .await
+        .expect("bind web gateway");
+    let canonical_web_dir = std::fs::canonicalize(&web_dir).expect("canonical web dir");
+    assert_eq!(gateway.web_dir(), Some(canonical_web_dir.as_path()));
+    let address = gateway.local_addr();
+    let server = start(gateway).await;
+    let base = format!("http://{address}");
+    let client = http_client();
+
+    // index/html + cache/security headers
+    let index = client.get(format!("{base}/")).send().await.expect("GET /");
+    assert_eq!(index.status(), 200);
+    assert!(header(&index, "content-type").starts_with("text/html"));
+    assert_eq!(header(&index, "cache-control"), "no-cache");
+    assert_eq!(header(&index, "x-content-type-options"), "nosniff");
+    assert_eq!(header(&index, "referrer-policy"), "no-referrer");
+    assert_eq!(header(&index, "x-frame-options"), "DENY");
+    assert!(
+        index
+            .text()
+            .await
+            .expect("read index body")
+            .contains(INDEX_MARKER)
+    );
+
+    // JS / WASM / font MIME types
+    let js = client
+        .get(format!("{base}/chiron_web.js"))
+        .send()
+        .await
+        .expect("GET js");
+    assert_eq!(js.status(), 200);
+    assert_eq!(header(&js, "content-type"), "text/javascript");
+    assert_eq!(header(&js, "cache-control"), "no-cache");
+    assert!(js.text().await.expect("read js body").contains("init"));
+
+    let wasm = client
+        .get(format!("{base}/chiron_web_bg.wasm"))
+        .send()
+        .await
+        .expect("GET wasm");
+    assert_eq!(wasm.status(), 200);
+    assert_eq!(header(&wasm, "content-type"), "application/wasm");
+    assert_eq!(
+        wasm.bytes().await.expect("read wasm body").as_ref(),
+        b"\0asm\x01\0\0\0"
+    );
+
+    let font = client
+        .get(format!("{base}/assets/fonts/IBMPlexSans-Regular.ttf"))
+        .send()
+        .await
+        .expect("GET font");
+    assert_eq!(font.status(), 200);
+    assert_eq!(header(&font, "content-type"), "font/ttf");
+    assert_eq!(font.text().await.expect("read font body"), "fake-font");
+
+    // Unknown non-/v1 GET/HEAD paths fall back to index.html with 200.
+    for path in [
+        "/some/spa/route",
+        "/missing-file.js",
+        "/assets/fonts/missing.ttf",
+    ] {
+        let response = client
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .expect("SPA fallback request");
+        assert_eq!(response.status(), 200, "{path}");
+        assert!(header(&response, "content-type").starts_with("text/html"));
+        assert_eq!(header(&response, "cache-control"), "no-cache");
+        assert!(
+            response
+                .text()
+                .await
+                .expect("read SPA body")
+                .contains(INDEX_MARKER),
+            "{path}"
+        );
+    }
+
+    // HEAD works and has no body.
+    let head = client
+        .head(format!("{base}/"))
+        .send()
+        .await
+        .expect("HEAD /");
+    assert_eq!(head.status(), 200);
+    assert!(header(&head, "content-type").starts_with("text/html"));
+    assert_eq!(header(&head, "cache-control"), "no-cache");
+    assert!(head.bytes().await.expect("read HEAD body").is_empty());
+
+    // Non-GET/HEAD static paths are rejected, while unknown API paths remain JSON 404.
+    let post = client
+        .post(format!("{base}/some/spa/route"))
+        .body("data")
+        .send()
+        .await
+        .expect("POST static path");
+    assert_eq!(post.status(), 405);
+    assert_eq!(header(&post, "allow"), "GET,HEAD");
+
+    let unknown_api = client
+        .get(format!("{base}/v1/not-a-route"))
+        .send()
+        .await
+        .expect("unknown API route");
+    assert_eq!(unknown_api.status(), 404);
+    assert!(header(&unknown_api, "content-type").starts_with("application/json"));
+    assert!(unknown_api.headers().get("cache-control").is_none());
+    let unknown_api = read_json(unknown_api).await;
+    assert_eq!(unknown_api["success"], json!(false));
+    assert_eq!(unknown_api["code"], json!("not_found"));
+
+    // Health, loopback bootstrap, and an authenticated session write all still work, with
+    // ConnectInfo preserved through the outer static/API dispatch.
+    let health = client
+        .get(format!("{base}/healthz"))
+        .send()
+        .await
+        .expect("health");
+    assert_eq!(health.status(), 200);
+    assert_eq!(read_json(health).await, json!({"status": "ok"}));
+
+    let token = bootstrap_token(&client, &base).await;
+    let created = client
+        .post(format!("{base}/v1/sessions"))
+        .bearer_auth(&token)
+        .json(&json!({"title": "web hosting"}))
+        .send()
+        .await
+        .expect("create session");
+    assert_eq!(created.status(), 201);
+    let created = read_json(created).await;
+    let session_id = created["data"]["id"]
+        .as_str()
+        .expect("session id string")
+        .to_owned();
+    assert_eq!(created["data"]["title"], json!("web hosting"));
+
+    // SSE is streamed by the gateway unchanged: the ready event arrives before the stream ends.
+    let mut sse = client
+        .get(format!("{base}/v1/events?session_id={session_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("SSE handshake");
+    assert_eq!(sse.status(), 200);
+    assert!(header(&sse, "content-type").starts_with("text/event-stream"));
+    let first = tokio::time::timeout(WAIT, sse.chunk())
+        .await
+        .expect("SSE ready frame timeout")
+        .expect("read SSE chunk")
+        .expect("SSE stream ended before the ready frame");
+    assert!(
+        String::from_utf8_lossy(&first).contains("ready"),
+        "SSE first chunk did not contain ready: {}",
+        String::from_utf8_lossy(&first)
+    );
+    drop(sse);
+
+    // Traversal / encoded dots / backslash / NUL must never read outside the web root, and
+    // the raw request target is not normalized by reqwest.
+    for target in [
+        "/../secret.txt",
+        "/%2e%2e/secret.txt",
+        "/..%2fsecret.txt",
+        "/%2e%2e%5csecret.txt",
+        "/%00secret.txt",
+    ] {
+        let response = raw_http_get(address, target).await;
+        assert!(
+            response.starts_with("HTTP/1.1 404"),
+            "{target}: {}",
+            response.lines().next().unwrap_or_default()
+        );
+        assert!(!response.contains(SECRET_MARKER), "{target}: {response}");
+    }
+    let absolute = raw_http_get(address, "/C:/Windows/win.ini").await;
+    assert!(!absolute.contains("[fonts]"), "{absolute}");
+    assert!(!absolute.contains(SECRET_MARKER), "{absolute}");
+
+    // Shutdown closes the listener.
+    stop(server).await;
+    assert!(
+        tokio::net::TcpStream::connect(address).await.is_err(),
+        "listener at {address} must be closed after shutdown"
+    );
+    assert!(data_dir.path().join("chiron.db").exists());
 }

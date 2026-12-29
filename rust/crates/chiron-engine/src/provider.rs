@@ -85,6 +85,12 @@ pub struct ProviderRequest {
 pub enum ProviderEvent {
     /// 文本增量。
     TextDelta(String),
+    /// 思考/推理增量：展示模型的思考过程，不属于最终回复正文。
+    ///
+    /// 与 [`ProviderEvent::TextDelta`] 一样按流到达顺序逐段追加，但不得并入最终
+    /// assistant 消息的 `content`。Provider 不暴露思考过程时不会产出此事件；
+    /// [`MockProvider`] 的脚本可直接用 `ProviderEvent::ThinkingDelta(...)` 构造。
+    ThinkingDelta(String),
     /// 一个完整的工具调用。
     ToolCall(ToolCall),
     /// 本次模型调用正常结束；流在此之后不再被读取。

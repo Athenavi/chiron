@@ -3,7 +3,9 @@
 //! 服务器只在 `bind` 成功后开始监听；`Gateway::serve` 用 `axum::serve` +
 //! `into_make_service_with_connect_info::<SocketAddr>()` 提供 `chiron-gateway` 的全部现有
 //! 路由（健康检查、认证、会话、消息、回合、审批、取消与 SSE 事件），因此请求来源
-//! `ConnectInfo` 与本地 owner 回环引导闸门保持与网关一致。
+//! `ConnectInfo` 与本地 owner 回环引导闸门保持与网关一致。可选的 `--web-dir` 静态托管
+//! 只包裹在网关路由之外：`/healthz` 与 `/v1/*` 仍直接交给网关，其他路径才由
+//! `crate::web` 提供静态文件与 SPA 回退，SSE 与 API 响应不经过静态层。
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -44,6 +46,11 @@ pub fn validate_bind(bind: SocketAddr, allow_non_loopback: bool) -> Result<(), C
 pub struct ServerOptions {
     /// 数据目录；数据库位于 `<data_dir>/chiron.db`。
     pub data_dir: PathBuf,
+    /// 可选的 `chiron-web` dist 目录；`None` 时只提供网关 API。
+    ///
+    /// 目录与 `<web_dir>/index.html` 在 `bind` 中、绑定端口与打开数据库之前校验；
+    /// 非法目录返回 [`CliError::Usage`]（退出码 2），不产生数据目录、数据库或监听端口。
+    pub web_dir: Option<PathBuf>,
     /// 监听地址；端口 0 表示由系统分配端口。
     pub bind: SocketAddr,
     /// 是否允许非回环绑定（默认拒绝）。
@@ -57,6 +64,7 @@ impl ServerOptions {
     pub fn from_serve(options: &ServeOptions, agent: AgentMode) -> Self {
         Self {
             data_dir: options.data_dir.clone(),
+            web_dir: options.web_dir.clone(),
             bind: options.bind,
             allow_non_loopback: options.allow_non_loopback,
             agent,
@@ -71,6 +79,8 @@ pub struct ServeReport {
     pub local_addr: SocketAddr,
     /// SQLite 数据库路径。
     pub database_path: PathBuf,
+    /// 已校验的 web 根目录（canonical path）；未启用静态托管时为 `None`。
+    pub web_dir: Option<PathBuf>,
     /// Agent 是否已注入。
     pub agent_enabled: bool,
 }
@@ -83,6 +93,7 @@ pub struct Gateway {
     state: AppState,
     local_addr: SocketAddr,
     database_path: PathBuf,
+    web: Option<crate::web::WebRoot>,
     agent_enabled: bool,
 }
 
@@ -95,6 +106,11 @@ impl Gateway {
     /// SQLite 数据库路径。
     pub fn database_path(&self) -> &Path {
         &self.database_path
+    }
+
+    /// 已校验并规范化的静态 web 根目录；未启用 `--web-dir` 时为 `None`。
+    pub fn web_dir(&self) -> Option<&Path> {
+        self.web.as_ref().map(crate::web::WebRoot::root)
     }
 
     /// 是否已注入可用的 Agent；`false` 时 `/v1/sessions/{id}/turns` 返回 503。
@@ -116,6 +132,7 @@ impl Gateway {
             listener,
             state,
             local_addr,
+            web,
             ..
         } = self;
 
@@ -128,6 +145,10 @@ impl Gateway {
             let _ = drain_tx.send(());
         };
         let app = chiron_gateway::router(state);
+        let app = match web {
+            Some(root) => crate::web::attach(app, root),
+            None => app,
+        };
         let server = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -167,12 +188,14 @@ impl Gateway {
 ///
 /// 顺序与安全约束：
 /// 1. 先做回环校验（未授权的非回环地址在产生任何文件/端口副作用前被拒绝）；
-/// 2. 先绑定端口，端口冲突时不会创建/迁移数据库；
-/// 3. `SqliteStore::open` 自动创建目录并迁移；
-/// 4. `AppState::with_sqlite_store` 是启动恢复入口：把遗留的 `running` 回合标记为 `failed`
+/// 2. 配置了 `web_dir` 时先校验目录与可读的 `index.html`（非法目录在产生任何副作用前以
+///    用法错误拒绝）；
+/// 3. 先绑定端口，端口冲突时不会创建/迁移数据库；
+/// 4. `SqliteStore::open` 自动创建目录并迁移；
+/// 5. `AppState::with_sqlite_store` 是启动恢复入口：把遗留的 `running` 回合标记为 `failed`
 ///    （原因见 `chiron_gateway::config::TURN_RECOVERY_REASON`），不会续跑旧回合。同一数据库
 ///    上只应在启动时构造一次；
-/// 5. Agent 启用时用 `chiron-engine` 的 `OpenAiCompatibleProvider` 构造 Provider，经
+/// 6. Agent 启用时用 `chiron-engine` 的 `OpenAiCompatibleProvider` 构造 Provider，经
 ///    `AppState::with_provider` 注入（模型名用于 `turns.model`）；禁用时记录原因并保持
 ///    `turns` 返回 503。CLI 不注册任何桌面工作区工具（工具注册表为空），因此启用后只有
 ///    文本对话；审批、取消等路由照常存在，但没有工具调用时不会产生审批票据。
@@ -181,6 +204,17 @@ impl Gateway {
 pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
     validate_bind(options.bind, options.allow_non_loopback)?;
 
+    let web = match &options.web_dir {
+        Some(dir) => {
+            let web = crate::web::WebRoot::discover(dir)?;
+            info!(
+                web_dir = %web.root().display(),
+                "serving static chiron-web assets on the gateway origin"
+            );
+            Some(web)
+        }
+        None => None,
+    };
     let listener = TcpListener::bind(options.bind)
         .await
         .map_err(|error| CliError::runtime(format!("failed to bind {}: {error}", options.bind)))?;
@@ -234,6 +268,7 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
         state,
         local_addr,
         database_path,
+        web,
         agent_enabled,
     })
 }
@@ -252,11 +287,13 @@ where
     let gateway = bind(options).await?;
     let local_addr = gateway.local_addr();
     let database_path = gateway.database_path().to_path_buf();
+    let web_dir = gateway.web_dir().map(Path::to_path_buf);
     let agent_enabled = gateway.agent_enabled();
     info!(
         %local_addr,
         workspace = %options.data_dir.display(),
         database = %database_path.display(),
+        web_dir = web_dir.as_ref().map(|path| path.display().to_string()).as_deref().unwrap_or("-"),
         agent_enabled,
         "chiron gateway listening"
     );
@@ -265,11 +302,13 @@ where
         %local_addr,
         workspace = %options.data_dir.display(),
         database = %database_path.display(),
+        web_dir = web_dir.as_ref().map(|path| path.display().to_string()).as_deref().unwrap_or("-"),
         "chiron gateway stopped"
     );
     Ok(ServeReport {
         local_addr,
         database_path,
+        web_dir,
         agent_enabled,
     })
 }

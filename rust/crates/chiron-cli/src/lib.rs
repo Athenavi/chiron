@@ -3,7 +3,9 @@
 //! 提供三个子命令：
 //! - `serve`：打开/创建 `<data-dir>/chiron.db`，用 `chiron-gateway` 的完整路由启动独立网关；
 //!   默认只监听回环地址；OpenAI 配置缺失或非法时服务仍然启动，只是 Agent 不启用，
-//!   `POST /v1/sessions/{id}/turns` 返回 503。
+//!   `POST /v1/sessions/{id}/turns` 返回 503。可选 `--web-dir <DIR>` 会在同一回环网关上
+//!   额外托管 `chiron-web` 的 dist（`index.html`、JS/WASM/字体与 SPA 回退）；`/healthz`
+//!   与 `/v1/*` 始终走网关路由（未知 API 仍是 JSON 404）。
 //! - `migrate`：打开数据库并幂等执行/确认迁移，输出数据库路径与 schema 版本；不创建账号，
 //!   也不恢复遗留的 `running` 回合（恢复只在 `serve` 启动时发生）。
 //! - `health`：请求网关 `/healthz` 并校验 `{"status":"ok"}`。
@@ -19,6 +21,7 @@ pub mod health;
 pub mod migrate;
 pub mod provider;
 pub mod server;
+mod web;
 
 use std::path::{Path, PathBuf};
 

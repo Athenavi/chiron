@@ -8,6 +8,7 @@
 //! | `type` | `data` |
 //! | --- | --- |
 //! | `text` | `content`：文本增量 |
+//! | `thinking` | `content`：思考/推理增量（仅展示，不写入助手消息） |
 //! | `tool_call` | `id`、`name`、`arguments`（模型生成的原始 JSON 文本） |
 //! | `approval` | 与 `tool_call` 同形；发出后等待 [`ApprovalGate`] 的决定 |
 //! | `tool_result` | `id`、`name`、`content`；错误结果的 `content` 为 `{"error": ...}` 且带 `error: true` |
@@ -255,6 +256,13 @@ impl AgentRuntime {
                             event_data([(config::FIELD_CONTENT, Value::String(delta.clone()))]);
                         turn.emit(EventType::Text, data).await?;
                         text.push_str(&delta);
+                    }
+                    ProviderEvent::ThinkingDelta(delta) => {
+                        if delta.is_empty() {
+                            continue;
+                        }
+                        let data = event_data([(config::FIELD_CONTENT, Value::String(delta))]);
+                        turn.emit(EventType::Thinking, data).await?;
                     }
                     ProviderEvent::ToolCall(call) => calls.push(call),
                     ProviderEvent::Finished {

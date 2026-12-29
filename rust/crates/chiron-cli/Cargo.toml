@@ -13,6 +13,7 @@ axum = "0.8"
 chiron-engine = { path = "../chiron-engine" }
 chiron-gateway = { path = "../chiron-gateway" }
 chiron-store = { path = "../chiron-store" }
+percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls-native-roots",
@@ -26,6 +27,8 @@ tokio = { version = "1", features = [
     "sync",
     "time",
 ] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 tracing = "0.1"
 
 [dev-dependencies]

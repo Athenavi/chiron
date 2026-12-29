@@ -26,6 +26,7 @@ fn disabled_agent() -> AgentMode {
 fn options(data_dir: std::path::PathBuf) -> ServerOptions {
     ServerOptions {
         data_dir,
+        web_dir: None,
         bind: "127.0.0.1:0".parse().expect("valid loopback address"),
         allow_non_loopback: false,
         agent: disabled_agent(),
@@ -45,6 +46,7 @@ async fn help_and_version_exit_zero() {
     for needle in [
         "Usage:",
         "chiron-cli serve --data-dir <DIR>",
+        "--web-dir",
         "chiron-cli migrate --data-dir <DIR>",
         "chiron-cli health [--url <URL>]",
         "--allow-non-loopback",
@@ -87,6 +89,11 @@ async fn invalid_invocations_exit_with_code_two_and_never_touch_the_data_dir() {
     let dir = tempfile::tempdir().expect("tempdir");
     let never_created = dir.path().join("never-created");
     let data_arg = never_created.to_str().expect("UTF-8 temp path");
+    let missing_web = dir.path().join("missing-web");
+    let missing_web_arg = missing_web.to_str().expect("UTF-8 temp path");
+    let empty_web = dir.path().join("empty-web");
+    std::fs::create_dir(&empty_web).expect("empty web directory");
+    let empty_web_arg = empty_web.to_str().expect("UTF-8 temp path");
 
     let cases: Vec<(Vec<&str>, &str)> = vec![
         (vec![], "missing command"),
@@ -123,6 +130,28 @@ async fn invalid_invocations_exit_with_code_two_and_never_touch_the_data_dir() {
         (
             vec!["serve", "--data-dir", data_arg, "--data-dir", data_arg],
             "option '--data-dir' specified more than once",
+        ),
+        (
+            vec![
+                "serve",
+                "--data-dir",
+                data_arg,
+                "--web-dir",
+                missing_web_arg,
+            ],
+            "invalid web directory",
+        ),
+        (
+            vec!["serve", "--data-dir", data_arg, "--web-dir", empty_web_arg],
+            "index.html",
+        ),
+        (
+            vec!["serve", "--data-dir", data_arg, "--web-dir"],
+            "option '--web-dir' requires a value",
+        ),
+        (
+            vec!["serve", "--data-dir", data_arg, "--web-dir="],
+            "non-empty value",
         ),
         (
             vec!["serve", "--data-dir", data_arg, "extra"],
