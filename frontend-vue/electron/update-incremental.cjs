@@ -523,7 +523,11 @@ async function extractZipEntry(input = {}) {
     if (!isSha256Hex(expectedSha256)) throw new Error('bad-expected-sha256')
     if (method !== ZIP_METHOD_STORE && method !== ZIP_METHOD_DEFLATE) throw new Error('bad-method')
     const expectedHash = expectedSha256.toLowerCase()
-    const workTmp = tmpPath || `${destPath}.part`
+    // 临时文件必须本次调用唯一（进程号 + 时间戳 + 随机）：固定的 `${destPath}.part`
+    // 在残留/并发、或上次遗留句柄仍被占用时，rename 源或目标会因占用失败。
+    const workTmp = typeof tmpPath === 'string' && tmpPath
+        ? tmpPath
+        : `${destPath}.part-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const sourceStat = await fsp.stat(sourceFile)
     if (sourceOffset + csize > sourceStat.size) throw new Error('range-out-of-bounds')
     await fsp.mkdir(path.dirname(destPath), {recursive: true})

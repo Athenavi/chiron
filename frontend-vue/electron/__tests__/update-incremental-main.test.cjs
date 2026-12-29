@@ -153,6 +153,9 @@ test('Range 缓存写满也要校验内容指纹；解压/条目/Range 错误清
     assert.ok(metaBlock.includes('(await sha256File(rangePath)) === String(meta.sha256).toLowerCase()'))
     const extractBlock = sliceBetween(incSource, 'async function extractZipEntry', 'async function filterStagedFiles')
     assert.ok(extractBlock.includes('decompress-failed'))
+    assert.ok(extractBlock.includes('renameWithRetry(workTmp, destPath'), '解压落盘必须走占用重试')
+    assert.equal(extractBlock.includes('tmpPath || `${destPath}.part`'), false, '临时文件不能复用固定的 .part 名称')
+    assert.ok(extractBlock.includes('${destPath}.part-${process.pid}-'), '默认临时文件必须唯一')
 })
 
 test('增量落盘遇到占用类错误时重试，仍失败则回退完整安装包', () => {

@@ -566,6 +566,54 @@ test('extractZipEntry：rename 遇到一次 EPERM 时重试成功并覆盖已有
     }
 })
 
+test('extractZipEntry：默认临时文件唯一，不触碰残留的固定 .part 且失败时不留新临时文件', async () => {
+    const tmp = makeTemp('chiron-inc-extract-unique-')
+    try {
+        const payload = Buffer.from('unique temp '.repeat(120))
+        const deflated = require('node:zlib').deflateRawSync(payload)
+        const source = path.join(tmp, 'range.bin')
+        fs.writeFileSync(source, deflated)
+        const dest = path.join(tmp, 'staging', 'resources', 'app.asar')
+        fs.mkdirSync(path.dirname(dest), {recursive: true})
+        // 模拟旧版本或上次崩溃留下的固定 .part 残留（可能正被其他进程/杀软占用）。
+        const legacyPart = `${dest}.part`
+        fs.writeFileSync(legacyPart, 'stale legacy part')
+
+        const res = await inc.extractZipEntry({
+            sourceFile: source,
+            sourceOffset: 0,
+            csize: deflated.length,
+            method: inc.ZIP_METHOD_DEFLATE,
+            expectedSize: payload.length,
+            expectedSha256: crypto.createHash('sha256').update(payload).digest('hex'),
+            destPath: dest,
+        })
+        assert.equal(res.bytes, payload.length)
+        assert.deepEqual(fs.readFileSync(dest), payload)
+        // 没使用共享的 `${dest}.part`：旧残留原样保留，且不留下唯一临时文件。
+        assert.equal(fs.readFileSync(legacyPart, 'utf8'), 'stale legacy part')
+        assert.deepEqual(fs.readdirSync(path.dirname(dest)).sort(), ['app.asar', 'app.asar.part'])
+
+        // 失败路径也不能清理/覆盖旧的共享 .part，且不残留新的唯一临时文件。
+        await assert.rejects(
+            inc.extractZipEntry({
+                sourceFile: source,
+                sourceOffset: 0,
+                csize: deflated.length,
+                method: inc.ZIP_METHOD_DEFLATE,
+                expectedSize: payload.length,
+                expectedSha256: 'f'.repeat(64),
+                destPath: dest,
+            }),
+            /sha256-mismatch/,
+        )
+        assert.equal(fs.readFileSync(legacyPart, 'utf8'), 'stale legacy part')
+        assert.deepEqual(fs.readdirSync(path.dirname(dest)).sort(), ['app.asar', 'app.asar.part'])
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
 test('staging 过滤/校验：已完成的文件跳过重复下载，损坏或缺文件后拒绝应用', async () => {
     const tmp = makeTemp('chiron-inc-staging-')
     try {
