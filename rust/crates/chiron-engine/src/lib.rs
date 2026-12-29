@@ -12,6 +12,10 @@
 //! - [`error_payload`]：[`ErrorPayload`]（`error` 族）。
 //! - [`terminal`]：[`TerminalEvent`] / [`TerminalType`] / [`TerminalTracker`]（`terminal` 族）。
 //! - [`approval`]：[`ToolApproval`] / [`ApprovalDecision`] / [`ApprovalArguments`]（`tool_approval` 族）。
+//! - [`provider`]：流式 [`Provider`] 抽象、请求/消息/事件/用量类型与确定性 [`MockProvider`]。
+//! - [`tool`]：[`Tool`] / [`ToolDefinition`] / [`ToolRegistry`]：注册、定义与执行。
+//! - [`runtime`]：[`AgentRuntime`] 回合循环（流式文本 → 工具调用 → 审批 → 回灌续跑 → 唯一终态）
+//!   及 `run_event` 字段映射说明。
 //! - [`sse`]：[`SseParser`] / [`SseFrame`] / [`SseError`]：增量 SSE 字节流解析器（纯状态机，
 //!   不依赖 HTTP 库，CRLF/LF/CR、多字节跨 chunk、BOM、注释、多行 `data`、大小上限）。
 //! - [`client`]：[`SseClient`] / [`SseClientConfig`] / [`SseEvent`] / [`CancelHandle`] /
@@ -39,13 +43,25 @@ pub mod config;
 pub mod error;
 pub mod error_payload;
 pub mod event;
+pub mod provider;
+pub mod runtime;
 pub mod sse;
 pub mod terminal;
+pub mod tool;
 
 pub use approval::{ApprovalArguments, ApprovalDecision, ToolApproval};
 pub use client::{CancelHandle, SseClient, SseClientConfig, SseClientError, SseEvent, SseStream};
 pub use error::EngineError;
 pub use error_payload::ErrorPayload;
 pub use event::{EventType, RunEvent, ensure_event_size};
+pub use provider::{
+    MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture,
+    ProviderMessage, ProviderRequest, ProviderStream, ToolCall, Usage,
+};
+pub use runtime::{
+    AgentRuntime, ApprovalError, ApprovalFuture, ApprovalGate, ApprovalRequest, RuntimeError,
+    TurnOutcome, TurnRequest, TurnStatus,
+};
 pub use sse::{SseError, SseFrame, SseParser};
 pub use terminal::{TerminalEvent, TerminalTracker, TerminalType};
+pub use tool::{Tool, ToolDefinition, ToolError, ToolFuture, ToolRegistry, ToolRegistryError};

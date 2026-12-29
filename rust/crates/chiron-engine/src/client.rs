@@ -344,7 +344,9 @@ impl SseClientConfig {
             ));
         }
         if self.channel_capacity == 0 {
-            return Err(invalid("channel_capacity must be greater than zero".to_owned()));
+            return Err(invalid(
+                "channel_capacity must be greater than zero".to_owned(),
+            ));
         }
         if !(0.0..=1.0).contains(&self.jitter_ratio) {
             return Err(invalid(format!(
@@ -503,15 +505,15 @@ impl SseClient {
             HeaderValue::from_static(config::SSE_CACHE_CONTROL),
         );
         for (name, value) in &config.headers {
-            let header_name =
-                HeaderName::try_from(name.as_str()).map_err(|err| SseClientError::InvalidConfig {
-                    detail: format!("invalid header name {name:?}: {err}"),
-                })?;
-            let header_value = HeaderValue::from_str(value).map_err(|err| {
+            let header_name = HeaderName::try_from(name.as_str()).map_err(|err| {
                 SseClientError::InvalidConfig {
-                    detail: format!("invalid header value for {name:?}: {err}"),
+                    detail: format!("invalid header name {name:?}: {err}"),
                 }
             })?;
+            let header_value =
+                HeaderValue::from_str(value).map_err(|err| SseClientError::InvalidConfig {
+                    detail: format!("invalid header value for {name:?}: {err}"),
+                })?;
             headers.insert(header_name, header_value);
         }
 
@@ -551,10 +553,7 @@ impl SseClient {
     pub fn open(self, cancel: CancelHandle) -> SseStream {
         let (tx, rx) = mpsc::channel(self.config.channel_capacity);
         let handle = tokio::spawn(async move { self.run_loop(&tx, &cancel).await });
-        SseStream {
-            events: rx,
-            handle,
-        }
+        SseStream { events: rx, handle }
     }
 
     async fn run_loop(
@@ -716,9 +715,7 @@ impl SseClient {
             .saturating_pow(attempt.saturating_sub(1))
             .min(u64::from(u32::MAX));
         let multiplier = u32::try_from(factor).unwrap_or(u32::MAX);
-        let delay = base
-            .saturating_mul(multiplier)
-            .min(self.config.max_backoff);
+        let delay = base.saturating_mul(multiplier).min(self.config.max_backoff);
         apply_jitter(
             delay,
             self.config.jitter_ratio,

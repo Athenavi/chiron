@@ -221,7 +221,7 @@ impl ToolApproval {
 }
 
 /// 按 UTF-8 字符边界截断到 `max_bytes` 字节以内。
-fn truncate_utf8_to(reason: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_utf8_to(reason: &str, max_bytes: usize) -> &str {
     if reason.len() <= max_bytes {
         return reason;
     }

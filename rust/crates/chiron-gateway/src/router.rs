@@ -3,9 +3,10 @@
 //! 路由表（路径可配置，默认值见 [`crate::config`]）：
 //! - `GET {health_path}`：健康检查；
 //! - `GET|POST|DELETE {auth_session_path}`：会话读取 / 签发 / 登出；
-//! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建；
-//! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除；
-//! - `GET {events_path}`：SSE 事件流。
+//! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建，需要 Bearer 令牌
+//!   与 `chat:read` / `chat:write` 权限；
+//! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
+//! - `GET {events_path}`：SSE 事件流（契约保持不变，未加鉴权）。
 //!
 //! 安全相关中间件：
 //! - [`RequestBodyLimitLayer`]：限制流式请求体大小；
@@ -48,14 +49,15 @@ use crate::config::{
     AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE, ERROR_CODE_BAD_REQUEST,
     ERROR_CODE_FORBIDDEN, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
     ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
-    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_PAGINATION,
-    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
-    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
+    ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INVALID_CREDENTIALS,
+    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
+    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NOT_FOUND,
     ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
     MAX_SESSION_LIST_LIMIT, normalize_path,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
+use crate::rbac;
 use crate::session::{NewSession, normalize_title};
 
 /// 用给定状态装配网关路由。
@@ -179,11 +181,11 @@ fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     if allowed.is_empty() {
         return None;
     }
-    Some(CorsLayer::new().allow_origin(AllowOrigin::list(allowed)).allow_methods([
-        Method::GET,
-        Method::POST,
-        Method::DELETE,
-    ]))
+    Some(
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(allowed))
+            .allow_methods([Method::GET, Method::POST, Method::DELETE]),
+    )
 }
 
 /// 成功响应信封，对齐旧 Go `APIResponse{success, data}`（前端读 `res.data.data`）。
@@ -206,14 +208,14 @@ fn success_json<T: Serialize>(status: StatusCode, data: T) -> Response {
 }
 
 /// `POST` / `GET /v1/auth/session` 的响应数据，对齐旧 Go `{"token","user"}`。
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct AuthSessionPayload {
     token: String,
     user: AuthUser,
 }
 
 /// `POST /v1/auth/session` 的请求体；三个标识字段任一即可（对齐旧 Go `loginIdentifier`）。
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 struct AuthSessionRequest {
     /// 登录标识（优先级最高）。
     #[serde(default)]
@@ -325,6 +327,38 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     }
     let token = token.trim();
     (!token.is_empty()).then(|| token.to_owned())
+}
+
+/// 会话资源鉴权：解析 Bearer 令牌并校验 RBAC 权限点。
+///
+/// 失败时返回统一的 401（令牌缺失/无效）或 403（角色缺少权限）响应，
+/// 文案只来自 [`crate::config`]，不包含令牌、角色或内部错误细节。
+fn require_permission(
+    state: &AppState,
+    headers: &HeaderMap,
+    permission: &str,
+) -> Result<(), Response> {
+    let unauthorized = || {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            ERROR_CODE_UNAUTHORIZED,
+            ERROR_MESSAGE_UNAUTHORIZED,
+        )
+    };
+    let Some(token) = bearer_token(headers) else {
+        return Err(unauthorized());
+    };
+    let Some(user) = state.auth_store().resolve_token(&token) else {
+        return Err(unauthorized());
+    };
+    if !rbac::can(&user.role, permission) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            ERROR_CODE_FORBIDDEN,
+            ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
+        ));
+    }
+    Ok(())
 }
 
 /// 签发会话令牌，返回 `{"success":true,"data":{"token","user"}}`。
@@ -470,10 +504,16 @@ fn bad_pagination() -> Response {
 /// 状态码：
 /// - 200：`{"success":true,"data":{"items":[...],"total":N,"limit":L,"offset":O}}`；
 /// - 400 `bad_request`：`limit` 不在 1..=100 内、`offset` 不是非负整数。
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:read` 权限。
 async fn list_sessions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        return response;
+    }
     let (limit, offset) = match parse_pagination(&params) {
         Ok(pagination) => pagination,
         Err(response) => return response,
@@ -488,8 +528,17 @@ async fn list_sessions(
 /// 状态码：
 /// - 201：`{"success":true,"data":{"id":"sess_...","title":"...","created_at":"...","updated_at":"..."}}`；
 /// - 400 `bad_request`：请求体不是合法 JSON、`title` 不是字符串或超过 200 字符；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
 /// - 413 `payload_too_large`：请求体超限。
-async fn create_session(State(state): State<AppState>, request: Request) -> Response {
+async fn create_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        return response;
+    }
     let max_body_bytes = state.config().max_body_bytes;
     let body = match read_json_body(request, max_body_bytes).await {
         Ok(value) => value,
@@ -518,8 +567,17 @@ async fn create_session(State(state): State<AppState>, request: Request) -> Resp
 ///
 /// 状态码：
 /// - 200：`{"success":true,"data":{...}}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:read` 权限；
 /// - 404 `not_found`：会话不存在。
-async fn read_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn read_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        return response;
+    }
     match state.session_store().get(&id) {
         Some(record) => success_json(StatusCode::OK, record),
         None => session_not_found(),
@@ -530,8 +588,17 @@ async fn read_session(State(state): State<AppState>, Path(id): Path<String>) -> 
 ///
 /// 状态码：
 /// - 204：删除成功（无请求体）；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
 /// - 404 `not_found`：会话不存在。
-async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn delete_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        return response;
+    }
     if state.session_store().delete(&id) {
         StatusCode::NO_CONTENT.into_response()
     } else {

@@ -232,8 +232,12 @@ mod tests {
     fn distinct_names_do_not_block_each_other() {
         let temp = tempfile::tempdir().unwrap();
 
-        let desktop = acquire_in(temp.path(), "chiron-desktop").unwrap().expect("desktop lock");
-        let updater = acquire_in(temp.path(), "chiron-updater").unwrap().expect("updater lock");
+        let desktop = acquire_in(temp.path(), "chiron-desktop")
+            .unwrap()
+            .expect("desktop lock");
+        let updater = acquire_in(temp.path(), "chiron-updater")
+            .unwrap()
+            .expect("updater lock");
         assert_ne!(desktop.path(), updater.path());
     }
 

@@ -21,7 +21,9 @@ fn is_param_segment(segment: &str) -> bool {
     if segment.contains('{') && segment.contains('}') {
         return true;
     }
-    segment.strip_prefix(':').is_some_and(|rest| !rest.is_empty())
+    segment
+        .strip_prefix(':')
+        .is_some_and(|rest| !rest.is_empty())
 }
 
 /// 具体请求路径 `concrete` 被模板 `route` 匹配时返回模板的字面量段数。
@@ -186,7 +188,10 @@ mod tests {
             bundle.routes_count() - bundle.v1_routes_count(),
             EXPECTED_ROUTE_COUNT - EXPECTED_V1_ROUTE_COUNT
         );
-        assert_eq!(bundle.frontend_api_paths.len(), EXPECTED_FRONTEND_API_PATH_COUNT);
+        assert_eq!(
+            bundle.frontend_api_paths.len(),
+            EXPECTED_FRONTEND_API_PATH_COUNT
+        );
     }
 
     #[test]
@@ -283,7 +288,10 @@ mod tests {
     #[test]
     fn frontend_path_matching_handles_wildcards_and_params() {
         assert!(frontend_path_matches_route("/v1/kb/...", "/v1/kb"));
-        assert!(frontend_path_matches_route("/v1/kb/...", "/v1/kb/{id}/stats"));
+        assert!(frontend_path_matches_route(
+            "/v1/kb/...",
+            "/v1/kb/{id}/stats"
+        ));
         assert!(frontend_path_matches_route(
             "/v1/agents/a-1/run",
             "/v1/agents/{id}/run"

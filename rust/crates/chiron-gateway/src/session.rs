@@ -10,9 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::config::{
-    DEFAULT_SESSION_TITLE, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS,
-};
+use crate::config::{DEFAULT_SESSION_TITLE, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS};
 use crate::id::prefixed_id;
 
 /// 一条对话会话的对外视图（字段命名对齐旧 Go / 前端 `ChatSession`）。
@@ -123,10 +121,7 @@ impl SessionStore for InMemorySessionStore {
     }
 
     fn get(&self, id: &str) -> Option<SessionRecord> {
-        self.lock()
-            .iter()
-            .find(|record| record.id == id)
-            .cloned()
+        self.lock().iter().find(|record| record.id == id).cloned()
     }
 
     fn delete(&self, id: &str) -> bool {

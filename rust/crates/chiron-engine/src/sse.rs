@@ -113,10 +113,7 @@ impl Default for SseParser {
 impl SseParser {
     /// 用默认上限（[`config::SSE_MAX_EVENT_BYTES`] / [`config::SSE_MAX_FIELD_BYTES`]）构造。
     pub fn new() -> Self {
-        Self::bare(
-            config::SSE_MAX_EVENT_BYTES,
-            config::SSE_MAX_FIELD_BYTES,
-        )
+        Self::bare(config::SSE_MAX_EVENT_BYTES, config::SSE_MAX_FIELD_BYTES)
     }
 
     /// 用自定义上限构造；任一上限为 0 视为非法（[`SseError::InvalidLimit`]）。
@@ -171,9 +168,9 @@ impl SseParser {
         self.retry
     }
 
-    /// 尚未派发的 `data` 字节数（诊断用）。
+    /// 尚未派发的数据字节数（诊断用）：已解析的 `data` 缓冲加上尚未换行的残行。
     pub fn pending_data_len(&self) -> usize {
-        self.data.len()
+        self.data.len() + self.line.len()
     }
 
     /// 通知解析器流已结束：按规范，未以空行收尾的残留事件必须丢弃。

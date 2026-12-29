@@ -7,8 +7,8 @@ use std::thread;
 use std::time::Duration;
 
 use chiron_store::{
-    NewEvent, NewMessage, NewSession, NewTurn, SCHEMA_VERSION, SqliteStore, StoreError, TurnOutcome,
-    TurnStatus, new_id,
+    NewEvent, NewMessage, NewSession, NewTurn, SCHEMA_VERSION, SqliteStore, StoreError,
+    TurnOutcome, TurnStatus, new_id,
 };
 use serde_json::json;
 
@@ -172,9 +172,17 @@ fn session_pagination_is_stable() {
     assert_eq!(third[0].title, "s-0");
 
     // limit = -1 表示不限
-    assert_eq!(store.list_sessions(false, -1, 0).expect("no limit").len(), 5);
+    assert_eq!(
+        store.list_sessions(false, -1, 0).expect("no limit").len(),
+        5
+    );
     // offset 超过总数得到空页
-    assert!(store.list_sessions(false, 2, 10).expect("past end").is_empty());
+    assert!(
+        store
+            .list_sessions(false, 2, 10)
+            .expect("past end")
+            .is_empty()
+    );
 
     // 非法分页参数被拒绝
     assert!(matches!(
@@ -220,7 +228,10 @@ fn append_message_assigns_incrementing_seq_and_touches_session() {
     let messages = store.list_messages(&session.id).expect("list messages");
     assert_eq!(messages.len(), 3);
     assert_eq!(
-        messages.iter().map(|message| message.seq).collect::<Vec<_>>(),
+        messages
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
         vec![1, 2, 3]
     );
     assert_eq!(messages[1].content, "hi");
@@ -314,14 +325,16 @@ fn delete_session_cascades_to_children() {
             .expect("events after cascade")
             .is_empty()
     );
-    assert!(store.get_turn(&turn.id).expect("turn after cascade").is_none());
+    assert!(
+        store
+            .get_turn(&turn.id)
+            .expect("turn after cascade")
+            .is_none()
+    );
 
     // 其它会话不受影响
     assert_eq!(
-        store
-            .list_messages(&kept.id)
-            .expect("kept messages")
-            .len(),
+        store.list_messages(&kept.id).expect("kept messages").len(),
         1
     );
 }
@@ -348,7 +361,11 @@ fn events_after_uses_cursor_pagination() {
             .expect("append event");
     }
     store
-        .append_event(NewEvent::new(other.id.clone(), "run_event", json!({"index": 99})))
+        .append_event(NewEvent::new(
+            other.id.clone(),
+            "run_event",
+            json!({"index": 99}),
+        ))
         .expect("append other event");
 
     let all = store
@@ -489,7 +506,12 @@ fn turn_lifecycle_states_and_listing() {
         store.finish_turn("missing", TurnOutcome::completed()),
         Err(StoreError::NotFound { .. })
     ));
-    assert!(store.get_turn("missing").expect("get missing turn").is_none());
+    assert!(
+        store
+            .get_turn("missing")
+            .expect("get missing turn")
+            .is_none()
+    );
     assert!(matches!(
         store.create_turn("missing", NewTurn::new()),
         Err(StoreError::NotFound { .. })
@@ -597,7 +619,11 @@ fn file_backed_store_persists_across_reopen() {
             .append_message(&session.id, NewMessage::new("user", "hi"))
             .expect("append message");
         store
-            .append_event(NewEvent::new(session.id.clone(), "run_event", json!({"ok": true})))
+            .append_event(NewEvent::new(
+                session.id.clone(),
+                "run_event",
+                json!({"ok": true}),
+            ))
             .expect("append event");
         let turn = store
             .create_turn(&session.id, NewTurn::new())
@@ -686,7 +712,10 @@ fn store_is_shareable_across_threads() {
     let messages = store.list_messages(&session.id).expect("list messages");
     assert_eq!(messages.len(), 20);
     assert_eq!(
-        messages.iter().map(|message| message.seq).collect::<Vec<_>>(),
+        messages
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
         (1..=20).collect::<Vec<i64>>()
     );
 
@@ -705,7 +734,7 @@ fn new_id_is_unique_and_time_prefixed() {
 }
 
 #[test]
-fn schema_version_is_one() {
+fn schema_version_is_two() {
     // 迁移脚本与 PRAGMA 字面量须与常量保持一致
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(SCHEMA_VERSION, 2);
 }

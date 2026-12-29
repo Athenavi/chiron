@@ -28,11 +28,7 @@ pub fn validate_method(method: &str) -> Result<(), String> {
 /// 去掉路径末尾的 `/`；根路径保持为 `/`。
 pub fn normalize_route_path(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/"
-    } else {
-        trimmed
-    }
+    if trimmed.is_empty() { "/" } else { trimmed }
 }
 
 /// 校验路由路径模板，规则对齐 `contracts/http-routes.json` 的真实形状：
@@ -60,7 +56,9 @@ pub fn validate_path_template(path: &str) -> Result<(), String> {
         return Err(format!("route path must not contain '{found}': {path}"));
     }
     if path[1..].contains("//") {
-        return Err(format!("route path must not contain empty segments: {path}"));
+        return Err(format!(
+            "route path must not contain empty segments: {path}"
+        ));
     }
     for segment in path.split('/').filter(|seg| !seg.is_empty()) {
         validate_segment(segment, path)?;
@@ -101,7 +99,11 @@ fn validate_segment(segment: &str, path: &str) -> Result<(), String> {
         if rest.is_empty() {
             return Err(format!("empty ':param' in route path: {path}"));
         }
-        if !rest.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        let mut chars = rest.chars();
+        let starts_valid = chars
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+        if !starts_valid || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
             return Err(format!("invalid ':param' name in route path: {path}"));
         }
     }

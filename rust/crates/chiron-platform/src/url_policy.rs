@@ -132,7 +132,10 @@ pub fn validate_base_url(raw: &str) -> Result<BaseUrl, PlatformError> {
 /// # 错误
 ///
 /// 见 [`UrlPolicy::validate`]。
-pub fn validate_base_url_with_policy(raw: &str, policy: &UrlPolicy) -> Result<BaseUrl, PlatformError> {
+pub fn validate_base_url_with_policy(
+    raw: &str,
+    policy: &UrlPolicy,
+) -> Result<BaseUrl, PlatformError> {
     policy.validate(raw)
 }
 
@@ -229,9 +232,9 @@ fn split_scheme(raw: &str) -> Result<(String, &str), PlatformError> {
 
 fn split_host_port(authority: &str) -> Result<(String, Option<u16>), PlatformError> {
     if let Some(rest) = authority.strip_prefix('[') {
-        let (host, after) = rest.split_once(']').ok_or_else(|| {
-            PlatformError::InvalidUrl("unterminated IPv6 literal".to_string())
-        })?;
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| PlatformError::InvalidUrl("unterminated IPv6 literal".to_string()))?;
         let port = match after.strip_prefix(':') {
             Some(text) => Some(parse_port(text)?),
             None if after.is_empty() => None,
@@ -258,7 +261,9 @@ fn parse_port(text: &str) -> Result<u16, PlatformError> {
         .parse()
         .map_err(|_| PlatformError::InvalidUrl(format!("invalid port: {text}")))?;
     if port == 0 {
-        return Err(PlatformError::InvalidUrl("port 0 is not allowed".to_string()));
+        return Err(PlatformError::InvalidUrl(
+            "port 0 is not allowed".to_string(),
+        ));
     }
     Ok(port)
 }

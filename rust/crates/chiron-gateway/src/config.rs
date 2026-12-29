@@ -139,6 +139,8 @@ pub const ERROR_CODE_FORBIDDEN: &str = "forbidden";
 /// 403 文案：本地免口令引导只允许本机来源。
 pub const ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN: &str =
     "local session bootstrap is only available from this machine";
+/// 403 文案：已认证但角色缺少所需权限。
+pub const ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS: &str = "insufficient permissions";
 
 // ---------------------------------------------------------------------------
 // 认证与会话
@@ -150,24 +152,38 @@ pub const LOCAL_OWNER_EMAIL: &str = "owner@chiron.local";
 pub const LOCAL_OWNER_NAME: &str = "Local";
 /// owner 角色名（对齐旧 Go 用户表 role 取值）。
 pub const ROLE_OWNER: &str = "owner";
+/// 管理员角色名（对齐旧 Go `RolePermissions["admin"]`）。
+pub const ROLE_ADMIN: &str = "admin";
 /// 普通成员角色名。
 pub const ROLE_MEMBER: &str = "member";
+/// 旧 Go 的普通用户角色名；与 [`ROLE_MEMBER`] 权限等价，用于兼容旧数据。
+pub const ROLE_USER: &str = "user";
+/// 只读角色名：只能读取会话，不能创建/删除会话或执行工具。
+pub const ROLE_READONLY: &str = "readonly";
 /// 默认租户 id（对齐旧 Go `db.DefaultTenantID`）。
 pub const DEFAULT_TENANT_ID: i64 = 1;
 /// 会话令牌前缀（不透明令牌的人工辨识前缀，不含任何语义）。
 pub const AUTH_TOKEN_PREFIX: &str = "chiron_";
 /// 会话令牌随机字节数（十六进制编码后 64 个字符）。
 pub const AUTH_TOKEN_RANDOM_BYTES: usize = 32;
-/// 资源 id 的随机字节数。
-pub const RESOURCE_ID_RANDOM_BYTES: usize = 8;
+/// 资源 id 的随机字节数（128 位）。
+pub const RESOURCE_ID_RANDOM_BYTES: usize = 16;
 /// 用户 id 前缀。
 pub const USER_ID_PREFIX: &str = "usr_";
 /// 会话 id 前缀。
 pub const SESSION_ID_PREFIX: &str = "sess_";
 /// `Authorization` 头使用的认证方案名（大小写不敏感匹配）。
 pub const AUTH_BEARER_SCHEME: &str = "bearer";
-/// 内存口令摘要的迭代次数（避免明文保存；不是密码学 KDF）。
-pub const PASSWORD_DIGEST_ROUNDS: u32 = 4096;
+/// Argon2id 内存开销（KiB），19 MiB 是 OWASP 推荐下限。
+pub const ARGON2_MEMORY_KIB: u32 = 19 * 1024;
+/// Argon2id 迭代次数，2 是 OWASP 推荐下限。
+pub const ARGON2_ITERATIONS: u32 = 2;
+/// Argon2id 并行度。
+pub const ARGON2_PARALLELISM: u32 = 1;
+/// Argon2id 输出长度（字节）。
+pub const ARGON2_OUTPUT_LEN: usize = 32;
+/// 每个口令独立随机盐的字节数。
+pub const PASSWORD_SALT_BYTES: usize = 16;
 /// 是否默认允许本机免口令铸造本地 owner 会话。
 ///
 /// 默认为真：本网关的宿主是桌面端本地进程（`docs/prd-gpui-kit-rewrite.md`），

@@ -1,23 +1,24 @@
-//! 最小应用壳占位视图（PRD §7.2 壳骨架的第一版）。
+//! 可交互应用壳：侧栏导航、页面骨架、主题/语言切换、RTL 与命令面板。
 //!
-//! 只使用 gpui-kit 1.0 中已在 `chiron-desktop` 验证过的组件与布局方法：
-//! 顶部标题栏 + 左侧导航列 + 主区域空态 + 底部状态栏。
-//! 完整的壳（TitleBar / AppMenuBar / Sidebar / TabBar / Dock / Inspector / StatusBar
-//! 与命令面板、对话框等叠加层）在后续批次替换本占位视图。
-//!
-//! 本模块的样式全部来自 [`crate::theme`] 与 [`crate::tokens`]，文案来自 [`crate::i18n`]，
-//! 因此接入 `gpui_kit::open_window` 后即可直接观察主题/语言切换效果。
+//! 控件只依赖 gpui-kit 的 prelude、键盘事件与原生元素，样式和文案来自
+//! [`crate::theme`] 与 [`crate::i18n`]，因此桌面端与 wasm 共用同一份状态逻辑。
 
-use gpui_kit::component::button::*;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::*;
+use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::prelude::{
+    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
+};
 use gpui_kit::*;
 
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
 use crate::tokens::{
-    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT, hex_to_rgb_u32,
+    CONTROL_HEIGHT_SM, FONT_SIZE_2XL, FONT_SIZE_BASE, FONT_SIZE_LG, FONT_SIZE_SM, FONT_SIZE_XS,
+    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT, hex_to_rgb_u32, hex_to_u32,
 };
+
+actions!(chiron_ui, [ToggleCommandPalette]);
+
+const PALETTE_WIDTH: f32 = 560.0;
 
 /// 侧栏主导航项（顺序与 PRD §7.3 页面矩阵一致）。
 pub const NAV_ITEMS: &[Msg] = &[
@@ -39,29 +40,72 @@ pub const NAV_ITEMS: &[Msg] = &[
     Msg::NavAdmin,
 ];
 
+struct ShellBindingsInstalled;
+impl Global for ShellBindingsInstalled {}
+
+/// 注册命令面板快捷键；幂等，供 [`crate::init`] 与壳首次渲染共用。
+pub(crate) fn install_bindings(cx: &mut App) {
+    if cx.has_global::<ShellBindingsInstalled>() {
+        return;
+    }
+    cx.bind_keys([
+        KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
+        KeyBinding::new("ctrl-shift-p", ToggleCommandPalette, None),
+    ]);
+    cx.set_global(ShellBindingsInstalled);
+}
+
+/// 把界面的 RTL 状态同步到 gpui-kit 的全局布局方向。
+fn sync_layout_direction(lang: Lang, cx: &mut App) {
+    let direction = if lang.is_rtl() {
+        LayoutDirection::Rtl
+    } else {
+        LayoutDirection::Ltr
+    };
+    direction.set_global(cx);
+}
+
 /// 十六进制令牌 → `gpui::rgb` 需要的 `0x00RRGGBB`；非法令牌回退为黑色。
 fn color_u32(hex: &str) -> u32 {
     hex_to_rgb_u32(hex).unwrap_or(0)
 }
 
-/// 最小应用壳占位视图。
+/// 十六进制令牌 → `gpui::rgba` 需要的 `0xRRGGBBAA`；非法令牌回退为透明。
+fn color_rgba(hex: &str) -> u32 {
+    hex_to_u32(hex).unwrap_or(0)
+}
+
+fn page_matches(lang: Lang, msg: Msg, query: &str) -> bool {
+    let haystack = format!("{} {}", tr(lang, msg), msg.key()).to_lowercase();
+    query
+        .split_whitespace()
+        .all(|term| haystack.contains(&term.to_lowercase()))
+}
+
+/// 应用壳视图。
 ///
-/// 持有当前主题、语言与选中的导航项；渲染一个静态壳骨架。
+/// 纯状态可在无窗口环境测试；[`Render`] 把状态映射为可点击、可键盘操作的界面。
 pub struct AppShell {
     theme: ChironTheme,
     lang: Lang,
     active: Msg,
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl AppShell {
-    /// 按主题名与语言创建壳视图。
-    ///
-    /// 默认选中侧栏第一项（首页）。
+    /// 按主题名与语言创建壳视图；默认选中首页。
     pub fn new(theme: ThemeName, lang: Lang) -> Self {
         Self {
             theme: theme_for(theme),
             lang,
             active: NAV_ITEMS.first().copied().unwrap_or(Msg::NavHome),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            focus_handle: None,
         }
     }
 
@@ -73,6 +117,16 @@ impl AppShell {
     /// 切换主题（`Chiron Light` / `Chiron Dark`）。
     pub fn set_theme(&mut self, name: ThemeName) {
         self.theme = theme_for(name);
+    }
+
+    /// 在 `Chiron Light` 与 `Chiron Dark` 之间切换。
+    pub fn toggle_theme(&mut self) {
+        let next = if self.theme.is_dark() {
+            ThemeName::ChironLight
+        } else {
+            ThemeName::ChironDark
+        };
+        self.set_theme(next);
     }
 
     /// 当前语言。
@@ -90,129 +144,950 @@ impl AppShell {
         self.active
     }
 
-    /// 选中一个导航项（后续由侧栏点击/命令面板调用）。
+    /// 选中一个导航项。
     pub fn select(&mut self, msg: Msg) {
         self.active = msg;
     }
 
-    /// 顶部标题栏：应用名 + 当前主题名。
-    fn title_bar(&self) -> impl IntoElement {
+    /// 命令面板是否展开。
+    pub fn palette_open(&self) -> bool {
+        self.palette_open
+    }
+
+    /// 命令面板当前查询串。
+    pub fn palette_query(&self) -> &str {
+        &self.palette_query
+    }
+
+    /// 命令面板当前高亮结果的索引。
+    pub fn palette_selected(&self) -> usize {
+        self.palette_selected
+    }
+
+    /// 展开命令面板并清空上次查询。
+    pub fn open_palette(&mut self) {
+        self.palette_open = true;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+    }
+
+    /// 收起命令面板并清空查询。
+    pub fn close_palette(&mut self) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+    }
+
+    /// 在展开与收起之间切换。
+    pub fn toggle_palette(&mut self) {
+        if self.palette_open {
+            self.close_palette();
+        } else {
+            self.open_palette();
+        }
+    }
+
+    /// 更新筛选串，并把高亮重置到第一条。
+    pub fn set_palette_query(&mut self, query: impl Into<String>) {
+        self.palette_query = query.into();
+        self.palette_selected = 0;
+    }
+
+    /// 当前语言下按页面标题或稳定 key 过滤出的导航项。
+    pub fn palette_results(&self) -> Vec<Msg> {
+        NAV_ITEMS
+            .iter()
+            .copied()
+            .filter(|msg| page_matches(self.lang, *msg, &self.palette_query))
+            .collect()
+    }
+
+    /// 上下移动高亮项，首尾循环；无结果时停在 0。
+    pub fn move_palette_selection(&mut self, delta: isize) {
+        let count = self.palette_results().len();
+        if count == 0 {
+            self.palette_selected = 0;
+            return;
+        }
+        let current = self.palette_selected.min(count - 1) as isize;
+        self.palette_selected = (current + delta).rem_euclid(count as isize) as usize;
+    }
+
+    /// 确认高亮项：跳到对应页面、收起面板并返回该页面。
+    pub fn confirm_palette_selection(&mut self) -> Option<Msg> {
+        let selected = self.palette_results().get(self.palette_selected).copied()?;
+        self.select(selected);
+        self.close_palette();
+        Some(selected)
+    }
+
+    fn focus_root(&self, window: &mut Window, cx: &mut App) {
+        if let Some(handle) = &self.focus_handle {
+            window.focus(handle, cx);
+        }
+    }
+
+    fn on_toggle_palette(
+        &mut self,
+        _: &ToggleCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_palette();
+        if self.palette_open {
+            self.focus_root(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_open_palette_click(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette();
+        self.focus_root(window, cx);
+        cx.notify();
+    }
+
+    fn on_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.palette_open {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.close_palette();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                self.confirm_palette_selection();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "up" => {
+                self.move_palette_selection(-1);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "down" => {
+                self.move_palette_selection(1);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "backspace" => {
+                if self.palette_query.pop().is_some() {
+                    self.palette_selected = 0;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
+            return;
+        }
+        let Some(text) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+        if text.is_empty() || text.chars().any(char::is_control) {
+            return;
+        }
+        self.set_palette_query(format!("{}{}", self.palette_query, text));
+        self.focus_root(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let language_buttons = Lang::ALL
+            .iter()
+            .map(|lang| {
+                self.language_button("titlebar.language", *lang, cx)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         div()
-            .h_flex()
+            .id("shell-titlebar")
+            .flex_row_dir(cx)
+            .items_center()
             .w_full()
             .flex_none()
             .h(px(TITLE_BAR_HEIGHT))
             .px_3()
             .gap_2()
-            .bg(gpui_kit::rgb(color_u32(self.theme.base)))
-            .child(Label::new(tr(self.lang, Msg::AppName)))
-            .child(Label::new(self.theme.name.display_name()))
+            .bg(gpui_kit::rgb(color_u32(theme.base)))
+            .border_b_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .text_size(px(FONT_SIZE_SM))
+            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+            .child(div().font_semibold().child(tr(lang, Msg::AppName)))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("open-command-palette")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .accessibility_id("open-command-palette")
+                    .aria_label(tr(lang, Msg::CommandPalette))
+                    .aria_keyshortcuts("Ctrl+K")
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .h(px(CONTROL_HEIGHT_SM))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .text_size(px(FONT_SIZE_XS))
+                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                    .cursor_pointer()
+                    .hover({
+                        let hover = theme.hover;
+                        move |style| style.bg(gpui_kit::rgb(color_u32(hover)))
+                    })
+                    .child(tr(lang, Msg::CommandPalette))
+                    .child(
+                        div()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(gpui_kit::rgb(color_u32(theme.active)))
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child("Ctrl+K"),
+                    )
+                    .on_click(cx.listener(Self::on_open_palette_click)),
+            )
+            .child(
+                div()
+                    .id("toggle-theme")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .accessibility_id("toggle-theme")
+                    .aria_label(format!(
+                        "{}: {}",
+                        tr(lang, Msg::ThemeLabel),
+                        theme.name.display_name()
+                    ))
+                    .h_flex()
+                    .items_center()
+                    .h(px(CONTROL_HEIGHT_SM))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .text_size(px(FONT_SIZE_XS))
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .cursor_pointer()
+                    .hover({
+                        let hover = theme.hover;
+                        move |style| style.bg(gpui_kit::rgb(color_u32(hover)))
+                    })
+                    .child(theme.name.display_name())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_theme();
+                        cx.notify();
+                    })),
+            )
+            .children(language_buttons)
     }
 
-    /// 单个导航项（选中项用 `selection` 底色与 `text` 前景，其余用 `muted`）。
-    fn nav_item(&self, msg: Msg) -> impl IntoElement {
+    fn language_button(
+        &self,
+        scope: &'static str,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let selected = self.lang == lang;
+        let background = if selected {
+            theme.selection
+        } else {
+            theme.surface
+        };
+        let foreground = if selected { theme.text } else { theme.muted };
+        div()
+            .id(format!("{scope}.{}", lang.tag()))
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(format!("{scope}.{}", lang.tag()))
+            .aria_label(lang.display_name())
+            .aria_selected(selected)
+            .h_flex()
+            .items_center()
+            .h(px(CONTROL_HEIGHT_SM))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(if selected {
+                theme.primary
+            } else {
+                theme.border
+            })))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(foreground)))
+            .cursor_pointer()
+            .hover({
+                let hover = theme.hover;
+                move |style| style.bg(gpui_kit::rgb(color_u32(hover)))
+            })
+            .child(lang.tag())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_lang(lang);
+                sync_layout_direction(lang, cx);
+                cx.notify();
+            }))
+    }
+
+    fn nav_item(&self, index: usize, msg: Msg, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
         let is_active = self.active == msg;
         let background = if is_active {
-            self.theme.selection
+            theme.selection
         } else {
-            self.theme.surface
+            theme.surface
         };
-        let foreground = if is_active {
-            self.theme.text
-        } else {
-            self.theme.muted
-        };
-
+        let foreground = if is_active { theme.text } else { theme.muted };
+        let hover = if is_active { theme.active } else { theme.hover };
         div()
+            .id(("nav-item", index))
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(msg.key())
+            .aria_label(tr(lang, msg))
+            .aria_selected(is_active)
             .h_flex()
+            .items_center()
             .w_full()
-            .gap_2()
             .px_3()
             .py_2()
             .rounded_md()
             .bg(gpui_kit::rgb(color_u32(background)))
-            .text_sm()
+            .text_size(px(FONT_SIZE_BASE))
             .text_color(gpui_kit::rgb(color_u32(foreground)))
-            .child(gpui_kit::SharedString::from(tr(self.lang, msg)))
+            .cursor_pointer()
+            .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+            .child(tr(lang, msg))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.select(msg);
+                this.close_palette();
+                cx.notify();
+            }))
     }
 
-    /// 左侧导航列。
-    fn sidebar(&self) -> impl IntoElement {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let items = NAV_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(index, msg)| self.nav_item(index, *msg, cx).into_any_element())
+            .collect::<Vec<_>>();
         div()
+            .id("shell-sidebar")
             .v_flex()
             .flex_none()
             .h_full()
             .w(px(SIDEBAR_WIDTH))
             .p_3()
             .gap_1()
-            .bg(gpui_kit::rgb(color_u32(self.theme.surface)))
-            .children(NAV_ITEMS.iter().map(|msg| self.nav_item(*msg)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .border_e(px(1.0), cx)
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .children(items)
     }
 
-    /// 主区域空态：欢迎语 + 主按钮占位。
-    fn main_area(&self) -> impl IntoElement {
+    fn nav_tile(&self, id: &'static str, msg: Msg, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(id)
+            .aria_label(tr(lang, msg))
+            .flex_1()
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .px_4()
+            .py_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .text_size(px(FONT_SIZE_BASE))
+            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+            .cursor_pointer()
+            .hover({
+                let hover = theme.hover;
+                move |style| style.bg(gpui_kit::rgb(color_u32(hover)))
+            })
+            .child(tr(lang, msg))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.select(msg);
+                cx.notify();
+            }))
+    }
+
+    fn home_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .v_flex()
+            .flex_1()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(FONT_SIZE_SM))
+                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                    .child(tr(lang, Msg::HomeOverview)),
+            )
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .gap_3()
+                    .child(self.nav_tile("home.open-chat", Msg::NavChat, cx))
+                    .child(self.nav_tile("home.open-workbench", Msg::NavWorkbench, cx))
+                    .child(self.nav_tile("home.open-settings", Msg::NavSettings, cx)),
+            )
+    }
+
+    fn chat_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .v_flex()
+            .flex_1()
+            .gap_4()
+            .justify_between()
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .p_6()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_LG))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(tr(lang, Msg::ChatEmpty)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .text_center()
+                            .child(tr(lang, Msg::PagePreview)),
+                    ),
+            )
+            // 静态输入区骨架：发送与附件接入会话运行时前不假装可交互。
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_BASE))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatPlaceholder)),
+                    )
+                    .child(
+                        div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(gpui_kit::rgb(color_u32(theme.code_bg)))
+                                    .text_size(px(FONT_SIZE_XS))
+                                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                                    .child(tr(lang, Msg::Attach)),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(gpui_kit::rgb(color_u32(theme.primary)))
+                                    .text_size(px(FONT_SIZE_XS))
+                                    .text_color(gpui_kit::rgb(color_u32(theme.on_primary)))
+                                    .child(tr(lang, Msg::Send)),
+                            ),
+                    ),
+            )
+    }
+
+    fn workbench_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let skeleton_line = |width: f32| {
+            div()
+                .h(px(8.0))
+                .w(px(width))
+                .rounded_sm()
+                .bg(gpui_kit::rgb(color_u32(theme.active)))
+        };
+        div()
+            .flex_row_dir(cx)
+            .flex_1()
+            .gap_3()
+            .child(
+                div()
+                    .v_flex()
+                    .flex_none()
+                    .w(px(180.0))
+                    .gap_3()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .child(skeleton_line(120.0))
+                    .child(skeleton_line(88.0))
+                    .child(skeleton_line(136.0))
+                    .child(skeleton_line(104.0)),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .p_6()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_LG))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(tr(lang, Msg::WorkbenchEmpty)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .text_center()
+                            .child(tr(lang, Msg::PagePreview)),
+                    ),
+            )
+    }
+
+    fn theme_choice(&self, name: ThemeName, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let selected = theme.name == name;
+        let background = if selected {
+            theme.selection
+        } else {
+            theme.surface
+        };
+        let foreground = if selected { theme.text } else { theme.muted };
+        div()
+            .id(format!("theme-choice.{}", name.id()))
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(format!("theme.{}", name.id()))
+            .aria_label(name.display_name())
+            .aria_selected(selected)
+            .h_flex()
+            .items_center()
+            .h(px(CONTROL_HEIGHT_SM))
+            .px_3()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(if selected {
+                theme.primary
+            } else {
+                theme.border
+            })))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_SM))
+            .text_color(gpui_kit::rgb(color_u32(foreground)))
+            .cursor_pointer()
+            .child(name.display_name())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_theme(name);
+                cx.notify();
+            }))
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let theme_choices = ThemeName::ALL
+            .iter()
+            .map(|name| self.theme_choice(*name, cx).into_any_element())
+            .collect::<Vec<_>>();
+        let language_choices = Lang::ALL
+            .iter()
+            .map(|lang| {
+                self.language_button("settings.language", *lang, cx)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .v_flex()
+            .flex_1()
+            .gap_4()
+            .child(
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ThemeLabel)),
+                    )
+                    .child(div().flex_row_dir(cx).gap_2().children(theme_choices)),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border)))
+                    .bg(gpui_kit::rgb(color_u32(theme.surface)))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::LanguageLabel)),
+                    )
+                    .child(div().flex_row_dir(cx).gap_2().children(language_choices)),
+            )
+    }
+
+    fn empty_page(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .rounded_lg()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .child(
+                div()
+                    .text_size(px(FONT_SIZE_BASE))
+                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                    .text_center()
+                    .child(tr(lang, Msg::PagePreview)),
+            )
+    }
+
+    fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let content: AnyElement = match self.active {
+            Msg::NavHome => self.home_page(cx).into_any_element(),
+            Msg::NavChat => self.chat_page(cx).into_any_element(),
+            Msg::NavWorkbench => self.workbench_page(cx).into_any_element(),
+            Msg::NavSettings => self.settings_page(cx).into_any_element(),
+            _ => self.empty_page().into_any_element(),
+        };
         div()
             .v_flex()
             .flex_1()
             .h_full()
-            .items_center()
-            .justify_center()
+            .overflow_hidden()
+            .p_6()
             .gap_4()
-            .bg(gpui_kit::rgb(color_u32(self.theme.bg)))
-            .child(Label::new(tr(self.lang, Msg::Welcome)))
-            .child(Label::new(tr(self.lang, Msg::FirstRun)))
+            .bg(gpui_kit::rgb(color_u32(theme.bg)))
             .child(
-                Button::new("placeholder-primary")
-                    .primary()
-                    .label(tr(self.lang, Msg::NewSession))
-                    // 交互接入（`cx.listener` / 动作分发）在下一批次替换占位闭包。
-                    .on_click(|_, _, _| {}),
+                div()
+                    .text_size(px(FONT_SIZE_2XL))
+                    .font_semibold()
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .child(tr(lang, self.active)),
+            )
+            .child(content)
+    }
+
+    fn palette_row(&self, msg: Msg, selected: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let background = if selected {
+            theme.selection
+        } else {
+            theme.elevated
+        };
+        let hover = theme.hover;
+        div()
+            .id(format!("palette-row.{}", msg.key()))
+            .role(Role::ListItem)
+            .accessibility_id(format!("command-palette.{}", msg.key()))
+            .aria_label(tr(lang, msg))
+            .aria_selected(selected)
+            .flex_row_dir(cx)
+            .items_center()
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_BASE))
+            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+            .cursor_pointer()
+            .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+            .child(tr(lang, msg))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.select(msg);
+                this.close_palette();
+                cx.notify();
+            }))
+    }
+
+    fn command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let results = self.palette_results();
+        let selected_index = self.palette_selected.min(results.len().saturating_sub(1));
+        let result_list: AnyElement = if results.is_empty() {
+            div()
+                .v_flex()
+                .px_3()
+                .py_4()
+                .text_size(px(FONT_SIZE_BASE))
+                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                .child(tr(lang, Msg::CommandEmpty))
+                .into_any_element()
+        } else {
+            let rows = results
+                .into_iter()
+                .enumerate()
+                .map(|(index, msg)| {
+                    self.palette_row(msg, index == selected_index, cx)
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            div()
+                .id("command-palette-results")
+                .role(Role::List)
+                .aria_label(tr(lang, Msg::CommandPalette))
+                .v_flex()
+                .gap_1()
+                .children(rows)
+                .into_any_element()
+        };
+        let query = if self.palette_query.is_empty() {
+            div()
+                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                .child(tr(lang, Msg::CommandSearchPlaceholder))
+        } else {
+            div().child(self.palette_query.clone())
+        };
+        div()
+            .id("command-palette-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(64.0))
+            .bg(gpui_kit::rgba(color_rgba(theme.overlay)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_palette();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("command-palette")
+                    .role(Role::Dialog)
+                    .accessibility_id("command-palette")
+                    .aria_label(tr(lang, Msg::CommandPalette))
+                    .v_flex()
+                    .w(px(PALETTE_WIDTH))
+                    .gap_3()
+                    .p_3()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(gpui_kit::rgb(color_u32(theme.border_strong)))
+                    .bg(gpui_kit::rgb(color_u32(theme.elevated)))
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_LG))
+                                    .font_semibold()
+                                    .child(tr(lang, Msg::CommandPalette)),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_XS))
+                                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                                    .child("Esc"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("command-palette-query")
+                            .role(Role::TextInput)
+                            .accessibility_id("command-palette-query")
+                            .aria_label(tr(lang, Msg::CommandSearchPlaceholder))
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .w_full()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(gpui_kit::rgb(color_u32(theme.primary)))
+                            .bg(gpui_kit::rgb(color_u32(theme.bg)))
+                            .text_size(px(FONT_SIZE_BASE))
+                            .child(query)
+                            .child(
+                                div()
+                                    .w(px(2.0))
+                                    .h(px(16.0))
+                                    .bg(gpui_kit::rgb(color_u32(theme.primary))),
+                            ),
+                    )
+                    .child(result_list)
+                    .child(
+                        div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap_3()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child("↑ ↓")
+                            .child("Enter")
+                            .child("Esc"),
+                    ),
             )
     }
 
-    /// 底部状态栏：主题名 + 语言标签 + 就绪状态。
     fn status_bar(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
         div()
+            .id("shell-status-bar")
+            .accessibility_id("shell-status-bar")
             .h_flex()
+            .items_center()
             .w_full()
             .flex_none()
             .h(px(STATUS_BAR_HEIGHT))
             .px_3()
             .gap_3()
-            .bg(gpui_kit::rgb(color_u32(self.theme.base)))
-            .text_xs()
-            .text_color(gpui_kit::rgb(color_u32(self.theme.muted)))
-            .child(gpui_kit::SharedString::from(
-                self.theme.name.display_name(),
-            ))
-            .child(gpui_kit::SharedString::from(self.lang.tag()))
-            .child(gpui_kit::SharedString::from(tr(self.lang, Msg::Completed)))
+            .bg(gpui_kit::rgb(color_u32(theme.base)))
+            .border_t_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+            .child(
+                div()
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .child(tr(lang, self.active)),
+            )
+            .child(div().flex_1())
+            .child(theme.name.display_name())
+            .child(lang.tag())
     }
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        install_bindings(cx);
+        sync_layout_direction(self.lang, cx);
+        let focus_handle = match &self.focus_handle {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle = cx.focus_handle();
+                window.focus(&handle, cx);
+                self.focus_handle = Some(handle.clone());
+                handle
+            }
+        };
         div()
+            .id("chiron-shell")
+            .track_focus(&focus_handle)
+            .accessibility_id("chiron-shell")
+            .on_action(cx.listener(Self::on_toggle_palette))
+            .on_key_down(cx.listener(Self::on_root_key_down))
             .v_flex()
+            .relative()
             .size_full()
             .bg(gpui_kit::rgb(color_u32(self.theme.bg)))
-            .child(self.title_bar())
+            .child(self.title_bar(cx))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
+                    .flex_row_dir(cx)
                     .flex_1()
                     .w_full()
-                    .child(self.sidebar())
-                    .child(self.main_area()),
+                    .overflow_hidden()
+                    .child(self.sidebar(cx))
+                    .child(self.main_area(cx)),
             )
             .child(self.status_bar())
+            .when(self.palette_open, |this| {
+                this.child(self.command_palette(cx))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏，测试模块只显式导入被测项。
+    use super::{AppShell, NAV_ITEMS, color_rgba, color_u32};
+    use crate::i18n::{Lang, Msg};
+    use crate::theme::ThemeName;
 
     #[test]
     fn new_shell_starts_on_home_with_requested_theme_and_language() {
@@ -221,6 +1096,9 @@ mod tests {
         assert_eq!(shell.lang(), Lang::ZhCn);
         assert!(shell.theme().is_dark());
         assert_eq!(shell.theme().name, ThemeName::ChironDark);
+        assert!(!shell.palette_open());
+        assert!(shell.palette_query().is_empty());
+        assert_eq!(shell.palette_selected(), 0);
     }
 
     #[test]
@@ -264,5 +1142,116 @@ mod tests {
         assert_eq!(color_u32("not-a-color"), 0);
         // 带 alpha 的令牌只取 RGB 部分。
         assert_eq!(color_u32("#0B0E1280"), 0x000B_0E12);
+        assert_eq!(color_rgba("#0B0E1280"), 0x0B0E_1280);
+        assert_eq!(color_rgba("not-a-color"), 0);
+    }
+
+    #[test]
+    fn every_nav_item_can_be_selected() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        for msg in NAV_ITEMS {
+            shell.select(*msg);
+            assert_eq!(shell.active(), *msg);
+        }
+    }
+
+    #[test]
+    fn theme_toggle_cycles_light_and_dark() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        shell.toggle_theme();
+        assert_eq!(shell.theme().name, ThemeName::ChironDark);
+        assert!(shell.theme().is_dark());
+        shell.toggle_theme();
+        assert_eq!(shell.theme().name, ThemeName::ChironLight);
+        assert!(!shell.theme().is_dark());
+    }
+
+    #[test]
+    fn all_languages_can_be_selected_and_only_arabic_is_rtl() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        for lang in Lang::ALL {
+            shell.set_lang(*lang);
+            assert_eq!(shell.lang(), *lang);
+            assert_eq!(shell.lang().is_rtl(), *lang == Lang::Ar);
+        }
+        assert_eq!(Lang::ALL.len(), 3);
+    }
+
+    #[test]
+    fn palette_opens_and_filters_by_title_key_and_language() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        shell.open_palette();
+        assert!(shell.palette_open());
+        assert_eq!(shell.palette_results().len(), NAV_ITEMS.len());
+
+        shell.set_palette_query("work");
+        assert_eq!(shell.palette_results(), vec![Msg::NavWorkbench]);
+        assert_eq!(shell.palette_selected(), 0);
+
+        shell.set_palette_query("NAV.CHAT");
+        assert_eq!(shell.palette_results(), vec![Msg::NavChat]);
+
+        shell.set_palette_query("chat work");
+        assert!(shell.palette_results().is_empty());
+
+        shell.set_palette_query("");
+        shell.set_lang(Lang::Ar);
+        shell.set_palette_query("المحادثة");
+        assert_eq!(shell.palette_results(), vec![Msg::NavChat]);
+    }
+
+    #[test]
+    fn palette_selection_moves_wraps_and_confirms_a_page_jump() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        shell.open_palette();
+        shell.set_palette_query("nav.");
+        assert_eq!(shell.palette_results().len(), NAV_ITEMS.len());
+
+        shell.move_palette_selection(-1);
+        assert_eq!(shell.palette_selected(), NAV_ITEMS.len() - 1);
+        assert_eq!(
+            shell.confirm_palette_selection(),
+            Some(*NAV_ITEMS.last().expect("导航非空"))
+        );
+        assert_eq!(shell.active(), *NAV_ITEMS.last().expect("导航非空"));
+        assert!(!shell.palette_open());
+        assert!(shell.palette_query().is_empty());
+
+        shell.open_palette();
+        shell.move_palette_selection(1);
+        assert_eq!(shell.palette_selected(), 1);
+        assert_eq!(shell.confirm_palette_selection(), Some(Msg::NavChat));
+        assert_eq!(shell.active(), Msg::NavChat);
+    }
+
+    #[test]
+    fn palette_confirmation_without_results_keeps_state() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        shell.select(Msg::NavMemory);
+        shell.open_palette();
+        shell.set_palette_query("definitely-no-such-page");
+        assert!(shell.palette_results().is_empty());
+        assert_eq!(shell.confirm_palette_selection(), None);
+        assert!(shell.palette_open());
+        assert_eq!(shell.active(), Msg::NavMemory);
+    }
+
+    #[test]
+    fn palette_toggle_and_close_reset_transient_state() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        shell.toggle_palette();
+        assert!(shell.palette_open());
+        shell.set_palette_query("settings");
+        shell.move_palette_selection(1);
+        shell.close_palette();
+        assert!(!shell.palette_open());
+        assert!(shell.palette_query().is_empty());
+        assert_eq!(shell.palette_selected(), 0);
+
+        shell.toggle_palette();
+        assert!(shell.palette_open());
+        assert_eq!(shell.palette_results().len(), NAV_ITEMS.len());
+        shell.toggle_palette();
+        assert!(!shell.palette_open());
     }
 }

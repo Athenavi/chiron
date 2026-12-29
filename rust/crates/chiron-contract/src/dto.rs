@@ -299,7 +299,8 @@ mod tests {
         assert_eq!(back, summary);
 
         // 缺少时间戳/模型时按默认值解析，不报错。
-        let bare: SessionSummary = serde_json::from_str(r#"{"id":"s2","title":"t"}"#).expect("bare");
+        let bare: SessionSummary =
+            serde_json::from_str(r#"{"id":"s2","title":"t"}"#).expect("bare");
         assert_eq!(bare.model, None);
         assert_eq!(bare.created_at, 0);
         assert_eq!(bare.updated_at, 0);

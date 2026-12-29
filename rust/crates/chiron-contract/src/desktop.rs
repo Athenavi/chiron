@@ -25,9 +25,7 @@ impl ContractBundle {
 
     /// 按频道名查找，例如 `desktop:project-roots`。
     pub fn find_desktop_channel(&self, channel: &str) -> Option<&DesktopIpc> {
-        self.desktop_ipc
-            .iter()
-            .find(|ipc| ipc.channel == channel)
+        self.desktop_ipc.iter().find(|ipc| ipc.channel == channel)
     }
 }
 
@@ -39,7 +37,10 @@ mod tests {
     #[test]
     fn desktop_channel_count_matches_contract_index() {
         let bundle = ContractBundle::load().expect("contracts parse");
-        assert_eq!(bundle.desktop_channels().len(), EXPECTED_DESKTOP_CHANNEL_COUNT);
+        assert_eq!(
+            bundle.desktop_channels().len(),
+            EXPECTED_DESKTOP_CHANNEL_COUNT
+        );
         assert_eq!(bundle.desktop_channels().len(), bundle.desktop_ipc.len());
         assert!(
             bundle

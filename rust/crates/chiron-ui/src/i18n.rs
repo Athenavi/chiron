@@ -157,6 +157,26 @@ pub enum Msg {
     SignIn,
     /// 引导：首次运行。
     FirstRun,
+    /// 命令面板：标题。
+    CommandPalette,
+    /// 命令面板：筛选提示。
+    CommandSearchPlaceholder,
+    /// 命令面板：无匹配结果。
+    CommandEmpty,
+    /// 首页：工作区概览。
+    HomeOverview,
+    /// 对话：空会话标题。
+    ChatEmpty,
+    /// 对话：输入区占位。
+    ChatPlaceholder,
+    /// 工作台：未打开文件。
+    WorkbenchEmpty,
+    /// 通用：页面壳预览说明。
+    PagePreview,
+    /// 设置：主题分组。
+    ThemeLabel,
+    /// 设置：语言分组。
+    LanguageLabel,
 }
 
 impl Msg {
@@ -202,6 +222,16 @@ impl Msg {
         Self::Welcome,
         Self::SignIn,
         Self::FirstRun,
+        Self::CommandPalette,
+        Self::CommandSearchPlaceholder,
+        Self::CommandEmpty,
+        Self::HomeOverview,
+        Self::ChatEmpty,
+        Self::ChatPlaceholder,
+        Self::WorkbenchEmpty,
+        Self::PagePreview,
+        Self::ThemeLabel,
+        Self::LanguageLabel,
     ];
 
     /// 稳定文案 key（点分命名，日志/翻译表/守卫测试用）。
@@ -247,6 +277,16 @@ impl Msg {
             Self::Welcome => "onboarding.welcome",
             Self::SignIn => "onboarding.sign_in",
             Self::FirstRun => "onboarding.first_run",
+            Self::CommandPalette => "command.title",
+            Self::CommandSearchPlaceholder => "command.search_placeholder",
+            Self::CommandEmpty => "command.empty",
+            Self::HomeOverview => "home.overview",
+            Self::ChatEmpty => "chat.empty",
+            Self::ChatPlaceholder => "chat.placeholder",
+            Self::WorkbenchEmpty => "workbench.empty",
+            Self::PagePreview => "shell.page_preview",
+            Self::ThemeLabel => "settings.theme",
+            Self::LanguageLabel => "settings.language",
         }
     }
 }
@@ -298,6 +338,19 @@ const TABLE_ZH: Table = &[
     ("onboarding.welcome", "欢迎使用 Chiron"),
     ("onboarding.sign_in", "登录"),
     ("onboarding.first_run", "首次运行向导"),
+    ("command.title", "命令面板"),
+    ("command.search_placeholder", "输入以筛选页面…"),
+    ("command.empty", "没有匹配的页面"),
+    ("home.overview", "工作区概览"),
+    ("chat.empty", "开始新对话"),
+    ("chat.placeholder", "向 Chiron 发送消息…"),
+    ("workbench.empty", "尚未打开文件"),
+    (
+        "shell.page_preview",
+        "页面已接入应用壳，业务内容将在后续里程碑完善。",
+    ),
+    ("settings.theme", "主题"),
+    ("settings.language", "语言"),
 ];
 
 const TABLE_EN: Table = &[
@@ -341,6 +394,19 @@ const TABLE_EN: Table = &[
     ("onboarding.welcome", "Welcome to Chiron"),
     ("onboarding.sign_in", "Sign in"),
     ("onboarding.first_run", "First-run setup"),
+    ("command.title", "Command palette"),
+    ("command.search_placeholder", "Type to filter pages…"),
+    ("command.empty", "No matching pages"),
+    ("home.overview", "Workspace overview"),
+    ("chat.empty", "Start a conversation"),
+    ("chat.placeholder", "Message Chiron…"),
+    ("workbench.empty", "No file open yet"),
+    (
+        "shell.page_preview",
+        "This page is part of the app shell; its feature content lands in a later milestone.",
+    ),
+    ("settings.theme", "Theme"),
+    ("settings.language", "Language"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
 
@@ -385,6 +451,19 @@ const TABLE_AR: Table = &[
     ("onboarding.welcome", "مرحبًا بك في Chiron"),
     ("onboarding.sign_in", "تسجيل الدخول"),
     ("onboarding.first_run", "معالج التشغيل الأول"),
+    ("command.title", "لوحة الأوامر"),
+    ("command.search_placeholder", "اكتب لتصفية الصفحات…"),
+    ("command.empty", "لا توجد صفحات مطابقة"),
+    ("home.overview", "نظرة عامة على مساحة العمل"),
+    ("chat.empty", "ابدأ محادثة جديدة"),
+    ("chat.placeholder", "أرسل رسالة إلى Chiron…"),
+    ("workbench.empty", "لم يتم فتح أي ملف بعد"),
+    (
+        "shell.page_preview",
+        "هذه الصفحة جزء من هيكل التطبيق، وسيُضاف محتواها الوظيفي في مرحلة لاحقة.",
+    ),
+    ("settings.theme", "السمة"),
+    ("settings.language", "اللغة"),
 ];
 
 const fn table_for(lang: Lang) -> Table {
@@ -474,7 +553,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 40, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 50, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]
@@ -488,8 +567,14 @@ mod tests {
 
     #[test]
     fn completely_unknown_key_returns_the_key_itself() {
-        assert_eq!(tr_key(Lang::ZhCn, "totally.unknown.key"), "totally.unknown.key");
-        assert_eq!(tr_key(Lang::Ar, "totally.unknown.key"), "totally.unknown.key");
+        assert_eq!(
+            tr_key(Lang::ZhCn, "totally.unknown.key"),
+            "totally.unknown.key"
+        );
+        assert_eq!(
+            tr_key(Lang::Ar, "totally.unknown.key"),
+            "totally.unknown.key"
+        );
         assert!(!tr_key(Lang::EnUs, "totally.unknown.key").is_empty());
     }
 
@@ -497,7 +582,10 @@ mod tests {
     fn language_tags_round_trip_and_parse() {
         for lang in Lang::ALL {
             assert_eq!(Lang::from_tag(lang.tag()), Some(*lang));
-            assert_eq!(Lang::from_tag(&lang.tag().to_ascii_uppercase()), Some(*lang));
+            assert_eq!(
+                Lang::from_tag(&lang.tag().to_ascii_uppercase()),
+                Some(*lang)
+            );
             assert!(!lang.tag().is_empty());
         }
         assert_eq!(Lang::from_tag("zh"), Some(Lang::ZhCn));
@@ -548,7 +636,11 @@ mod tests {
             })
             .map(|msg| msg.key())
             .collect();
-        assert_eq!(identical, vec!["app.name"], "存在未翻译的 key: {identical:?}");
+        assert_eq!(
+            identical,
+            vec!["app.name"],
+            "存在未翻译的 key: {identical:?}"
+        );
     }
 
     #[test]

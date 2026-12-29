@@ -263,3 +263,39 @@ pub const ERR_SSE_RETRIES_EXHAUSTED: &str = "SSE reconnect attempts exhausted";
 pub const ERR_SSE_CANCELLED: &str = "SSE stream cancelled";
 /// SSE 后台驱动任务异常结束（panic 或被 abort）。
 pub const ERR_SSE_TASK_FAILED: &str = "SSE background task failed";
+
+// ---------------------------------------------------------------------------
+// 回合运行时常量（`crate::provider` / `crate::tool` / `crate::runtime`）
+// ---------------------------------------------------------------------------
+
+/// 单个回合最多调用模型的次数（对齐旧引擎 `AgentTask.max_turns` 的默认值 40）。
+pub const DEFAULT_MAX_STEPS: usize = 40;
+
+/// 旧引擎事件 `content` 字段（文本增量 / 工具结果 / 错误兜底文案）。
+pub const FIELD_CONTENT: &str = "content";
+/// 旧引擎事件 `name` 字段（工具名）。
+pub const FIELD_NAME: &str = "name";
+/// 用量字段：输入 token（与旧引擎扁平字段一致）。
+pub const FIELD_INPUT_TOKENS: &str = "input_tokens";
+/// 用量字段：输出 token（与旧引擎扁平字段一致）。
+pub const FIELD_OUTPUT_TOKENS: &str = "output_tokens";
+
+/// Provider 失败的稳定错误码。
+pub const CODE_PROVIDER_ERROR: &str = "provider_error";
+/// Provider 流在 `Finished` 之前结束的稳定错误码。
+pub const CODE_PROVIDER_STREAM_INCOMPLETE: &str = "provider_stream_incomplete";
+/// 单回合模型调用次数达到上限的稳定错误码。
+pub const CODE_MAX_STEPS_EXCEEDED: &str = "max_steps_exceeded";
+
+/// Provider 流在 `Finished` 之前结束。
+pub const ERR_PROVIDER_STREAM_INCOMPLETE: &str = "provider stream ended without a finish event";
+/// 单回合模型调用次数达到上限。
+pub const ERR_MAX_STEPS_EXCEEDED: &str = "turn exceeded max steps";
+/// 回合事件接收端已关闭。
+pub const ERR_EVENT_SINK_CLOSED: &str = "turn event receiver was dropped";
+/// Provider 错误文案为空时的兜底。
+pub const ERR_PROVIDER_FAILED: &str = "provider failed";
+/// `MockProvider` 脚本步数耗尽。
+pub const ERR_MOCK_SCRIPT_EXHAUSTED: &str = "mock provider script exhausted";
+/// 回合取消时为未执行工具调用补位的错误工具消息。
+pub const ERR_TOOL_CALL_CANCELLED: &str = "tool call cancelled";

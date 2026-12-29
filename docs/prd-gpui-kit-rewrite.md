@@ -2,10 +2,10 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.0（规划稿） |
-| 日期 | 2026-12-29 |
+| 文档版本 | v1.1（执行稿） |
+| 日期 | 2026-12-30 |
 | 分支 | `gpui-kit` |
-| 状态 | 待评审（本轮只交付规划，不实施代码） |
+| 状态 | 执行中（M1/M2 垂直切片推进；旧栈按 §11 门禁分批保留） |
 | 范围 | 全栈 Rust 重写 Chiron；以 `gpui-kit 1.2.0` 重做桌面/Web 前端；分批移除旧 Electron/Vue/Go/Python 栈 |
 | 关联材料 | `reports/m0-spike-report.md`、`docs/overhand.md`、`contracts/*.json`、https://github.com/longbridge/gpui-kit |
 
@@ -31,7 +31,32 @@
    （见 §11）。
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
-M1 起升级到 `gpui-kit 1.2.0` 并按本文推进。
+工作区已升级到 `gpui-kit =1.2.0` 并扩展到 8 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
+并完成首批 M1/M2 垂直切片（详见 §1.1）。
+
+### 1.1 执行快照（2026-12-30）
+
+- **main 提取**：`origin/main@614145f` 已合入 `gpui-kit`（合并提交 `c98b7af`），旧栈最新代码全部进入分支；
+  此前完成并提交的 Rust 检查点（`bd9e3aa`）保留，旧项目文档仍按既定清理决策保持删除。
+- **工作区**：`chiron-contract` / `chiron-desktop` / `chiron-engine` / `chiron-gateway` /
+  `chiron-platform` / `chiron-store` / `chiron-ui` / `chiron-web` 共 8 个 crate；
+  `gpui-kit` 固定 `=1.2.0`。
+- **引擎**：新增流式 Provider 抽象与 MockProvider、工具注册表、审批门、最大步数/取消控制的
+  `AgentRuntime`；回合输出复用 `run_event` 契约并保证唯一终态，含 10 个无网络运行时测试。
+  同时修复了既有的 SSE 残行诊断计数。
+- **网关**：口令改为 Argon2id + OS 随机盐，令牌与资源 id 改用 OS CSPRNG，令牌表只存 SHA-256 摘要；
+  `/v1/sessions` 全部接入 Bearer 鉴权与最小 RBAC（`rbac` 模块），新增 401/403/吊销回归测试。
+- **存储**：SQLite schema 升到 v2，新增用户（含不透明口令哈希）、令牌摘要、JSON 设置表与 API；
+  v1 数据库可事务化升级且保留原四类数据，迁移/回滚/过期/级联均有用例。
+- **界面与桌面**：`AppShell` 支持 16 项导航、主题/语言切换、RTL、命令面板与页面骨架；
+  桌面入口已替换 hello 占位，串起配置目录、单实例锁、SQLite 迁移、仅回环的内嵌网关和优雅关闭。
+- **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 290 passed / 0 failed；
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过；
+  `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过。
+- **尚未达到 M1/M2 出口**：真实网络 Provider 适配器、网关接入 SQLite 认证/会话存储（当前仍为内存实现）、
+  SSE 鉴权、会话 owner/tenant 隔离、UI 业务页面真实数据接线、Web wasm 应用启动与真实窗口/IME 人工验收
+  仍未完成。
 
 ---
 
@@ -138,7 +163,8 @@ Electron 壳 (frontend-vue/electron, 40+ cjs 模块)
 - 不修改上游 LLM 生成速度、不承诺外部网络延迟改善；这些指标不做 10× 承诺（见 §4.5）。
 - 不追求跨平台操作系统首发覆盖：Windows 优先，macOS/Linux 在 M6 跟进。
 - 不引入新的外部数据库/中间件品类（沿用 PostgreSQL，桌面本地见 D-1）。
-- 本轮（规划阶段）**不实施代码修改、不切换依赖版本**；只产出 PRD。
+- 规划阶段曾约束不实施代码；现进入实施阶段，代码与依赖变更按里程碑推进
+  （`gpui-kit` 已升级并固定 `=1.2.0`，SQLite 存储路径已进入实现）。
 
 ---
 
@@ -273,7 +299,7 @@ Electron 壳 (frontend-vue/electron, 40+ cjs 模块)
 ### 6.1 `gpui-kit 1.2.0` 配置
 
 ```toml
-# rust/Cargo.toml（M1 变更，本轮不实施）
+# rust/Cargo.toml（M1 目标配置；当前工作区已固定 =1.2.0，features 仍按需收敛）
 gpui-kit = { version = "=1.2.0", default-features = false, features = [
   "gpui-pre",        # 官方 GPUI 0.3.0，先稳定；gpui-fast 见 D-2 基准对比
   "component", "assets", "syntect", "decimal",
@@ -723,7 +749,8 @@ PageIndex/文档管线 Rust 化 ─► 删 pageindex-service + Python sidecar �
 | **D-4** | 首发功能范围 | 桌面：Chat + Workbench + 知识/记忆/技能/插件/Market + 模型/设置 + 基础管理；IM 机器人/高级管理后台/跨平台放 M5–M6 | 一次性全量 parity（工期显著增加，风险集中） |
 | **D-5** | 团队 Web 过渡策略 | `chiron-web` wasm + Rust 网关接管团队模式后整体删旧 Vue；此前旧 Vue 由旧网关继续服务 | 保留旧 Vue 为长期官方 Web（违背全栈 Rust 目标，长期双维护） |
 
-> 以上决策不影响本轮只交付 PRD；M1 启动前需要拍板 D-1/D-2，D-3 影响安装与更新链，D-4/D-5 影响排期。
+> M1 已启动：D-1 的 SQLite 路径已进入实现，D-2 尚未完成 A/B；D-3 影响发布与更新链，D-4/D-5 影响排期，
+> 需在对应里程碑出口前拍板。
 
 ---
 

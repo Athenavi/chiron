@@ -500,6 +500,7 @@ pub const WINDOW_MIN_WIDTH: f32 = 960.0;
 pub const WINDOW_MIN_HEIGHT: f32 = 640.0;
 
 #[cfg(test)]
+#[allow(clippy::assertions_on_constants)] // 令牌守卫刻意对编译期常量断言。
 mod tests {
     use super::*;
 
@@ -520,10 +521,7 @@ mod tests {
         assert_eq!(hex_to_rgba("#FFFFFF").unwrap(), [0xFF, 0xFF, 0xFF, 0xFF]);
         assert_eq!(hex_to_rgba("#000000").unwrap(), [0x00, 0x00, 0x00, 0xFF]);
         assert_eq!(hex_to_rgba("#2f6feb").unwrap(), [0x2F, 0x6F, 0xEB, 0xFF]);
-        assert_eq!(
-            hex_to_rgba("#0B0E1280").unwrap(),
-            [0x0B, 0x0E, 0x12, 0x80]
-        );
+        assert_eq!(hex_to_rgba("#0B0E1280").unwrap(), [0x0B, 0x0E, 0x12, 0x80]);
         assert_eq!(hex_to_u32("#FF8000").unwrap(), 0xFF80_00FF);
         assert_eq!(hex_to_rgb_u32("#FF8000").unwrap(), 0x00FF_8000);
     }
@@ -597,14 +595,17 @@ mod tests {
         assert!((contrast_ratio(white, white) - 1.0).abs() < 1e-9);
         let ratio = contrast_ratio_hex("#000000", "#FFFFFF").unwrap();
         assert!((ratio - 21.0).abs() < 1e-6);
-        assert_eq!(contrast_ratio_hex("nope", "#FFFFFF"), Err(TokenError::MissingHash));
+        assert_eq!(
+            contrast_ratio_hex("nope", "#FFFFFF"),
+            Err(TokenError::MissingHash)
+        );
     }
 
     #[test]
     fn z_index_levels_are_unique_and_ordered() {
         let mut previous = i32::MIN;
         let mut names: Vec<&str> = Vec::with_capacity(Z_INDEX_ORDER.len());
-        for &(name, level) in Z_INDEX_ORDER {
+        for (name, level) in Z_INDEX_ORDER {
             assert!(
                 level > previous,
                 "层级 {name}={level} 必须严格大于前一层级 {previous}"
@@ -684,7 +685,7 @@ mod tests {
 
     #[test]
     fn easing_curves_have_x_control_points_in_unit_range() {
-        for &(name, curve) in EASING_CURVES {
+        for (name, curve) in EASING_CURVES {
             let [x1, _y1, x2, _y2] = curve;
             assert!(
                 (0.0..=1.0).contains(&x1) && (0.0..=1.0).contains(&x2),

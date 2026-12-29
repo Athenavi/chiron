@@ -6,7 +6,7 @@
 //!   纯 Rust 数据层，不依赖 `gpui` / `gpui-kit`。
 //! - [`theme`]：Chiron 品牌主题（Light / Dark）颜色契约、主题名解析与对比度守卫。
 //! - [`i18n`]：`zh-CN` / `en-US` / `ar` 三语核心文案表、`Lang` 判定与 RTL 标志。
-//! - [`shell`]：基于 gpui-kit 组件的最小应用壳占位视图（侧栏 + 标题 + 主区空态 + 状态栏）。
+//! - [`shell`]：可交互应用壳（导航、主题/语言切换、RTL、命令面板与页面骨架）。
 //!
 //! 旧前端的 `check-z-index-tokens`、`check-theme-token-contract`、`check-motion-tokens`、
 //! `check-font-size-ratchet`、`check-i18n-*`、`check-rtl-logical` 等设计守卫脚本，
@@ -18,12 +18,15 @@ pub mod theme;
 pub mod tokens;
 
 pub use i18n::{Lang, Msg, tr, tr_key};
+pub use shell::{AppShell, NAV_ITEMS};
 pub use theme::{ChironTheme, ThemeMode, ThemeName, chiron_dark, chiron_light, theme_for};
 
 /// 初始化 chiron-ui。
 ///
-/// 设计令牌、主题与文案表都是编译期常量，当前无需运行时注册，因此本函数为占位实现；
-/// 待全局主题/语言状态接入后，调用方应在此之后继续使用 `gpui_kit` 的窗口流程。
+/// 注册应用壳的全局快捷键（`Ctrl+K` / `Ctrl+Shift+P` 打开命令面板）。
+/// `AppShell` 首次渲染时也会幂等注册，未显式调用本函数的旧调用方仍可使用快捷键。
 ///
 /// 约定：调用方在 `gpui_kit::init(cx)` 之后调用本函数。
-pub fn init(_cx: &mut gpui_kit::App) {}
+pub fn init(cx: &mut gpui_kit::App) {
+    shell::install_bindings(cx);
+}

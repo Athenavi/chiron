@@ -15,7 +15,7 @@ use chiron_gateway::AppState;
 use chiron_gateway::auth::{InMemoryAuthStore, NewUser};
 use chiron_gateway::config::{
     Config, DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL, ROLE_MEMBER,
-    ROLE_OWNER, SESSION_ID_PREFIX,
+    ROLE_OWNER, ROLE_READONLY, SESSION_ID_PREFIX,
 };
 use chiron_gateway::router::router;
 use chiron_gateway::session::{InMemorySessionStore, SessionStore};
@@ -50,12 +50,48 @@ fn post_json(uri: &str, body: &Value) -> Request<Body> {
 
 /// 构造带 `Authorization: Bearer <token>` 的请求。
 fn with_bearer(method: &str, uri: &str, token: &str) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::empty())
-        .expect("request must build")
+    with_token(request(method, uri), token)
+}
+
+/// 给任意请求加上 `Authorization: Bearer <token>`。
+fn with_token(mut request: Request<Body>, token: &str) -> Request<Body> {
+    let value =
+        HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header must be valid");
+    request.headers_mut().insert(header::AUTHORIZATION, value);
+    request
+}
+
+/// 用本机免口令引导签发 owner 令牌。
+async fn bootstrap_owner_token(app: &Router) -> String {
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/v1/auth/session"))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    body["data"]["token"]
+        .as_str()
+        .expect("token must be a string")
+        .to_owned()
+}
+
+/// 用口令登录并返回令牌。
+async fn login_token(app: &Router, email: &str, password: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            "/v1/auth/session",
+            &json!({ "email": email, "password": password }),
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    body["data"]["token"]
+        .as_str()
+        .expect("token must be a string")
+        .to_owned()
 }
 
 /// 装配路由并注入连接来源地址：`MockConnectInfo` 与 `serve` 安装的 `ConnectInfo` 等价，
@@ -386,7 +422,9 @@ async fn auth_session_bootstraps_local_owner_from_loopback() {
 
     let body = read_json(response).await;
     assert_eq!(body["success"], true);
-    let token = body["data"]["token"].as_str().expect("token must be a string");
+    let token = body["data"]["token"]
+        .as_str()
+        .expect("token must be a string");
     assert!(token.starts_with("chiron_"), "unexpected token: {token}");
     assert_eq!(body["data"]["user"]["email"], LOCAL_OWNER_EMAIL);
     assert_eq!(body["data"]["user"]["name"], "Local");
@@ -436,10 +474,7 @@ async fn auth_session_signs_in_with_password_and_reads_the_session() {
     let store = Arc::new(
         InMemoryAuthStore::new().with_user(NewUser::with_password("alice@example.com", "s3cret")),
     );
-    let app = app_from(
-        AppState::default().with_auth_store(store),
-        REMOTE_PEER,
-    );
+    let app = app_from(AppState::default().with_auth_store(store), REMOTE_PEER);
 
     // 口令登录不要求来源是本机。
     let response = app
@@ -457,6 +492,13 @@ async fn auth_session_signs_in_with_password_and_reads_the_session() {
     assert_eq!(body["data"]["user"]["email"], "alice@example.com");
     assert_eq!(body["data"]["user"]["role"], ROLE_MEMBER);
     assert_eq!(body["data"]["user"]["password_set"], true);
+    let raw = serde_json::to_string(&body).expect("body must serialize");
+    assert!(!raw.contains("argon2"), "hash material leaked: {raw}");
+    assert!(
+        !raw.contains("password_hash"),
+        "hash material leaked: {raw}"
+    );
+    assert!(!raw.contains("s3cret"), "plaintext password leaked: {raw}");
     let token = body["data"]["token"]
         .as_str()
         .expect("token must be a string")
@@ -473,6 +515,16 @@ async fn auth_session_signs_in_with_password_and_reads_the_session() {
     let body = read_json(response).await;
     assert_eq!(body["data"]["token"], token);
     assert_eq!(body["data"]["user"]["email"], "alice@example.com");
+
+    // member 拥有 chat:write：可以创建会话。
+    let response = app
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "member session" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
 }
 
 #[tokio::test]
@@ -616,10 +668,14 @@ async fn auth_session_logout_revokes_the_token_and_is_idempotent() {
 #[tokio::test]
 async fn sessions_create_read_and_delete() {
     let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
 
     let response = app
         .clone()
-        .oneshot(post_json("/v1/sessions", &json!({ "title": "Release notes" })))
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "Release notes" })),
+            &token,
+        ))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -641,7 +697,7 @@ async fn sessions_create_read_and_delete() {
 
     let response = app
         .clone()
-        .oneshot(request("GET", &format!("/v1/sessions/{id}")))
+        .oneshot(with_bearer("GET", &format!("/v1/sessions/{id}"), &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::OK);
@@ -651,7 +707,7 @@ async fn sessions_create_read_and_delete() {
 
     let response = app
         .clone()
-        .oneshot(request("DELETE", &format!("/v1/sessions/{id}")))
+        .oneshot(with_bearer("DELETE", &format!("/v1/sessions/{id}"), &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -659,7 +715,7 @@ async fn sessions_create_read_and_delete() {
 
     let response = app
         .clone()
-        .oneshot(request("GET", &format!("/v1/sessions/{id}")))
+        .oneshot(with_bearer("GET", &format!("/v1/sessions/{id}"), &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -667,7 +723,7 @@ async fn sessions_create_read_and_delete() {
     assert_eq!(body["code"], "not_found");
 
     let response = app
-        .oneshot(request("DELETE", &format!("/v1/sessions/{id}")))
+        .oneshot(with_bearer("DELETE", &format!("/v1/sessions/{id}"), &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -676,11 +732,15 @@ async fn sessions_create_read_and_delete() {
 #[tokio::test]
 async fn sessions_list_paginates_and_reports_the_total() {
     let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
 
     for title in ["one", "two", "three"] {
         let response = app
             .clone()
-            .oneshot(post_json("/v1/sessions", &json!({ "title": title })))
+            .oneshot(with_token(
+                post_json("/v1/sessions", &json!({ "title": title })),
+                &token,
+            ))
             .await
             .expect("request must not fail");
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -688,7 +748,7 @@ async fn sessions_list_paginates_and_reports_the_total() {
 
     let response = app
         .clone()
-        .oneshot(request("GET", "/v1/sessions?limit=2&offset=0"))
+        .oneshot(with_bearer("GET", "/v1/sessions?limit=2&offset=0", &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::OK);
@@ -705,7 +765,7 @@ async fn sessions_list_paginates_and_reports_the_total() {
     assert_eq!(items[1]["title"], "two");
 
     let response = app
-        .oneshot(request("GET", "/v1/sessions?limit=2&offset=2"))
+        .oneshot(with_bearer("GET", "/v1/sessions?limit=2&offset=2", &token))
         .await
         .expect("request must not fail");
     let body = read_json(response).await;
@@ -719,11 +779,12 @@ async fn sessions_list_paginates_and_reports_the_total() {
 #[tokio::test]
 async fn sessions_default_the_title_and_validate_it() {
     let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
 
     // 空请求体 → 默认标题。
     let response = app
         .clone()
-        .oneshot(request("POST", "/v1/sessions"))
+        .oneshot(with_bearer("POST", "/v1/sessions", &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -733,16 +794,19 @@ async fn sessions_default_the_title_and_validate_it() {
     // 标题不是字符串 → 400。
     let response = app
         .clone()
-        .oneshot(post_json("/v1/sessions", &json!({ "title": 42 })))
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": 42 })),
+            &token,
+        ))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     // 标题超长 → 400。
     let response = app
-        .oneshot(post_json(
-            "/v1/sessions",
-            &json!({ "title": "y".repeat(201) }),
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "y".repeat(201) })),
+            &token,
         ))
         .await
         .expect("request must not fail");
@@ -754,6 +818,7 @@ async fn sessions_default_the_title_and_validate_it() {
 #[tokio::test]
 async fn sessions_reject_invalid_pagination() {
     let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
 
     for uri in [
         "/v1/sessions?limit=0",
@@ -763,7 +828,7 @@ async fn sessions_reject_invalid_pagination() {
     ] {
         let response = app
             .clone()
-            .oneshot(request("GET", uri))
+            .oneshot(with_bearer("GET", uri, &token))
             .await
             .expect("request must not fail");
         assert_eq!(
@@ -782,9 +847,13 @@ async fn session_store_is_injectable() {
     let store = Arc::new(InMemorySessionStore::new());
     let state = AppState::default().with_session_store(store.clone());
     let app = app_from(state, LOOPBACK_PEER);
+    let token = bootstrap_owner_token(&app).await;
 
     let response = app
-        .oneshot(post_json("/v1/sessions", &json!({ "title": "injected" })))
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "injected" })),
+            &token,
+        ))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -794,4 +863,169 @@ async fn session_store_is_injectable() {
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].title, "injected");
     assert_eq!(body["data"]["id"], page.items[0].id.as_str());
+}
+
+// ---------------------------------------------------------------------------
+// 会话资源的认证与 RBAC
+// ---------------------------------------------------------------------------
+
+/// 构造带指定角色与口令的认证存储。
+fn auth_store_with(email: &str, role: &str, password: &str) -> Arc<InMemoryAuthStore> {
+    Arc::new(InMemoryAuthStore::new().with_user(NewUser {
+        email: email.to_owned(),
+        username: String::new(),
+        name: "Test User".to_owned(),
+        role: role.to_owned(),
+        password: Some(password.to_owned()),
+    }))
+}
+
+#[tokio::test]
+async fn sessions_require_a_valid_bearer_token() {
+    let app = loopback_app();
+
+    // 未认证请求一律 401，且不透露内部细节。
+    for request in [
+        request("GET", "/v1/sessions"),
+        post_json("/v1/sessions", &json!({ "title": "unauthorized" })),
+        request("GET", "/v1/sessions/sess_missing"),
+        request("DELETE", "/v1/sessions/sess_missing"),
+        with_bearer("GET", "/v1/sessions", "chiron_not-a-real-token"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "unauthorized");
+        let raw = serde_json::to_string(&body).expect("body must serialize");
+        assert!(!raw.contains("argon2"));
+        assert!(!raw.contains("chiron_"));
+        assert!(!raw.contains("password"));
+    }
+
+    // 上面的未认证请求没有产生任何写入。
+    let token = bootstrap_owner_token(&app).await;
+    let response = app
+        .oneshot(with_bearer("GET", "/v1/sessions", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 0);
+}
+
+#[tokio::test]
+async fn readonly_role_can_read_but_cannot_modify_sessions() {
+    let app = app_from(
+        AppState::default().with_auth_store(auth_store_with(
+            "viewer@example.com",
+            ROLE_READONLY,
+            "viewer-pass",
+        )),
+        REMOTE_PEER,
+    );
+    let token = login_token(&app, "viewer@example.com", "viewer-pass").await;
+
+    // readonly 拥有 chat:read。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/sessions", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 0);
+
+    // 没有 chat:write：创建与删除都 403。
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "should not exist" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = read_json(response).await;
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], "forbidden");
+    assert!(!serde_json::to_string(&body).unwrap().contains("chat:write"));
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("DELETE", "/v1/sessions/sess_missing", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // 被拒绝的创建没有落库。
+    let response = app
+        .oneshot(with_bearer("GET", "/v1/sessions", &token))
+        .await
+        .expect("request must not fail");
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 0);
+}
+
+#[tokio::test]
+async fn unknown_roles_are_forbidden_from_session_routes() {
+    let app = app_from(
+        AppState::default().with_auth_store(auth_store_with(
+            "guest@example.com",
+            "intruder",
+            "guest-pass",
+        )),
+        REMOTE_PEER,
+    );
+    let token = login_token(&app, "guest@example.com", "guest-pass").await;
+
+    // 令牌本身有效、可以读取自己的会话。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // 但未知角色没有任何权限（fail-closed）。
+    for request in [
+        with_bearer("GET", "/v1/sessions", &token),
+        with_token(
+            post_json("/v1/sessions", &json!({ "title": "nope" })),
+            &token,
+        ),
+        with_bearer("DELETE", "/v1/sessions/sess_missing", &token),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = read_json(response).await;
+        assert_eq!(body["code"], "forbidden");
+    }
+}
+
+#[tokio::test]
+async fn revoked_tokens_cannot_access_sessions() {
+    let app = loopback_app();
+    let token = bootstrap_owner_token(&app).await;
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("DELETE", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = app
+        .oneshot(with_bearer("GET", "/v1/sessions", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

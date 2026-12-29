@@ -419,10 +419,8 @@ async fn client_error_status_is_fatal() {
 
 #[tokio::test]
 async fn cancel_stops_stream_promptly() {
-    let server = spawn_mock_server(|_attempt, _| {
-        MockAction::HoldOpen(sse_response(&[": ping\n\n"]))
-    })
-    .await;
+    let server =
+        spawn_mock_server(|_attempt, _| MockAction::HoldOpen(sse_response(&[": ping\n\n"]))).await;
 
     let config = fast_config(server.base_url())
         .with_initial_backoff(Duration::from_secs(30))
@@ -476,10 +474,9 @@ async fn oversized_frame_is_fatal_and_not_retried() {
 
 #[tokio::test]
 async fn strict_mode_rejects_non_contract_payload() {
-    let server = spawn_mock_server(|_attempt, _| {
-        MockAction::HoldOpen(sse_response(&["data: [DONE]\n\n"]))
-    })
-    .await;
+    let server =
+        spawn_mock_server(|_attempt, _| MockAction::HoldOpen(sse_response(&["data: [DONE]\n\n"])))
+            .await;
 
     let config = fast_config(server.base_url()).with_strict_run_events(true);
     let client = SseClient::new(config).expect("构造客户端");
@@ -504,8 +501,7 @@ fn config_validation_rejects_bad_input() {
         SseClientConfig::new("", "/v1/events"),
         SseClientConfig::new("ftp://127.0.0.1", "/v1/events"),
         SseClientConfig::new("http://127.0.0.1", "v1/events"),
-        SseClientConfig::new("http://127.0.0.1", "/v1/events")
-            .with_initial_backoff(Duration::ZERO),
+        SseClientConfig::new("http://127.0.0.1", "/v1/events").with_initial_backoff(Duration::ZERO),
         SseClientConfig::new("http://127.0.0.1", "/v1/events")
             .with_initial_backoff(Duration::from_millis(10))
             .with_max_backoff(Duration::from_millis(5)),
@@ -514,8 +510,7 @@ fn config_validation_rejects_bad_input() {
         SseClientConfig::new("http://127.0.0.1", "/v1/events")
             .with_max_event_bytes(8)
             .with_max_field_bytes(16),
-        SseClientConfig::new("http://127.0.0.1", "/v1/events")
-            .with_connect_timeout(Duration::ZERO),
+        SseClientConfig::new("http://127.0.0.1", "/v1/events").with_connect_timeout(Duration::ZERO),
         SseClientConfig::new("http://127.0.0.1", "/v1/events").with_channel_capacity(0),
         SseClientConfig::new("http://127.0.0.1", "/v1/events").with_jitter_ratio(1.5),
         SseClientConfig::new("http://127.0.0.1", "/v1/events").with_jitter_ratio(f64::NAN),

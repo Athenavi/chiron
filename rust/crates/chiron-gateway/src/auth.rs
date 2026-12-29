@@ -4,22 +4,28 @@
 //! （[`InMemoryAuthStore`]），供本地模式与测试使用；后续由 `chiron-store` 的持久化实现
 //! 替换同一个 [`AuthStore`] trait，路由与处理器无需改动。
 //!
-//! 安全边界：内存实现的口令摘要基于标准库 SipHash，**不是**密码学 KDF，也不做恒定时间
-//! 比较；它只服务于“本地/开发最小闭环”，生产实现必须换成 bcrypt/argon2 并走真实令牌
-//! （JWT/会话表）。对外只暴露 [`AuthUser`]，不泄漏任何口令材料。
+//! 安全边界：
+//! - 口令使用 Argon2id（v0x13，参数集中在 [`crate::config`]）哈希，每个口令独立随机盐，
+//!   以 PHC 字符串保存；校验由 `argon2` 库完成恒定时间比较。
+//! - 会话令牌由操作系统 CSPRNG 生成；内存存储只保存令牌的 SHA-256 摘要，不保存明文，
+//!   解析与吊销通过摘要查找完成。
+//! - 对外只暴露 [`AuthUser`]；口令与摘要不会出现在 `Debug` 输出或 HTTP 响应中。
 
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::Hasher;
+use std::fmt;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::config::{
-    AUTH_TOKEN_PREFIX, AUTH_TOKEN_RANDOM_BYTES, DEFAULT_TENANT_ID, LOCAL_OWNER_EMAIL,
-    LOCAL_OWNER_NAME, PASSWORD_DIGEST_ROUNDS, ROLE_MEMBER, ROLE_OWNER, USER_ID_PREFIX,
+    ARGON2_ITERATIONS, ARGON2_MEMORY_KIB, ARGON2_OUTPUT_LEN, ARGON2_PARALLELISM, AUTH_TOKEN_PREFIX,
+    AUTH_TOKEN_RANDOM_BYTES, DEFAULT_TENANT_ID, LOCAL_OWNER_EMAIL, LOCAL_OWNER_NAME,
+    PASSWORD_SALT_BYTES, ROLE_MEMBER, ROLE_OWNER, USER_ID_PREFIX,
 };
-use crate::id::{prefixed_id, random_hex};
+use crate::id::{hex_encode, prefixed_id, random_hex};
 
 /// 已认证用户的对外视图（字段命名对齐旧 Go `UserResponse` 与前端 `User`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,7 +53,7 @@ pub struct AuthUser {
 }
 
 /// 新建用户的入参。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NewUser {
     /// 邮箱（登录标识之一）。
     pub email: String,
@@ -59,6 +65,18 @@ pub struct NewUser {
     pub role: String,
     /// 明文口令；`None` 表示该账号不可用口令登录（对齐旧 Go 本地 owner 的语义）。
     pub password: Option<String>,
+}
+
+impl fmt::Debug for NewUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewUser")
+            .field("email", &self.email)
+            .field("username", &self.username)
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl NewUser {
@@ -88,7 +106,7 @@ pub trait AuthStore: Send + Sync {
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser>;
     /// 新建用户；标识为空或重复时返回 `None`。
     fn create_user(&self, user: NewUser) -> Option<AuthUser>;
-    /// 为用户签发不透明会话令牌。
+    /// 为用户签发不透明会话令牌；实现必须用 CSPRNG 生成并只保存摘要。
     fn issue_token(&self, user: &AuthUser) -> String;
     /// 解析令牌对应的用户；令牌无效或已吊销返回 `None`。
     fn resolve_token(&self, token: &str) -> Option<AuthUser>;
@@ -97,26 +115,35 @@ pub trait AuthStore: Send + Sync {
 }
 
 /// 进程内认证存储：用户表 + 令牌表，均受 `RwLock` 保护。
-#[derive(Debug)]
 pub struct InMemoryAuthStore {
     inner: RwLock<Inner>,
 }
 
+impl fmt::Debug for InMemoryAuthStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let inner = self.read_lock();
+        f.debug_struct("InMemoryAuthStore")
+            .field("users", &inner.users.len())
+            .field("tokens", &inner.tokens.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// 内存认证存储的内部状态。
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Inner {
     /// 用户表：id → 记录。
     users: HashMap<String, StoredUser>,
-    /// 令牌表：令牌 → 用户 id。
+    /// 令牌表：令牌 SHA-256 摘要（十六进制）→ 用户 id；不保存明文令牌。
     tokens: HashMap<String, String>,
 }
 
-/// 用户记录：对外视图 + 口令摘要材料。
-#[derive(Debug)]
+/// 用户记录：对外视图 + 口令哈希材料。
+///
+/// 刻意不实现 `Debug`，避免 Argon2 PHC 哈希被日志意外输出。
 struct StoredUser {
     user: AuthUser,
-    salt: u64,
-    digest: Option<u64>,
+    password_hash: Option<String>,
 }
 
 impl Default for InMemoryAuthStore {
@@ -156,23 +183,25 @@ impl AuthStore for InMemoryAuthStore {
     fn ensure_local_owner(&self) -> AuthUser {
         {
             let inner = self.read_lock();
-            if let Some(stored) = inner.find_by_identifier(LOCAL_OWNER_EMAIL) {
+            if let Some(stored) = inner.find_by_email(LOCAL_OWNER_EMAIL) {
                 return stored.user.clone();
             }
         }
         let mut inner = self.write_lock();
         // 双重检查：放读锁到拿写锁之间可能有别的请求已经建好了 owner。
-        if let Some(stored) = inner.find_by_identifier(LOCAL_OWNER_EMAIL) {
+        if let Some(stored) = inner.find_by_email(LOCAL_OWNER_EMAIL) {
             return stored.user.clone();
         }
-        inner.insert_user(NewUser {
-            email: LOCAL_OWNER_EMAIL.to_owned(),
-            username: String::new(),
-            name: LOCAL_OWNER_NAME.to_owned(),
-            role: ROLE_OWNER.to_owned(),
-            // 本地 owner 不设口令：既能免口令引导，也无法被口令登录冒用。
-            password: None,
-        })
+        inner
+            .insert_user(NewUser {
+                email: LOCAL_OWNER_EMAIL.to_owned(),
+                username: String::new(),
+                name: LOCAL_OWNER_NAME.to_owned(),
+                role: ROLE_OWNER.to_owned(),
+                // 本地 owner 不设口令：既能免口令引导，也无法被口令登录冒用。
+                password: None,
+            })
+            .expect("local owner account must be insertable")
     }
 
     fn find_by_id(&self, id: &str) -> Option<AuthUser> {
@@ -189,10 +218,13 @@ impl AuthStore for InMemoryAuthStore {
     }
 
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
-        let inner = self.read_lock();
-        let stored = inner.find_by_identifier(identifier)?;
-        let digest = stored.digest?;
-        (password_digest(stored.salt, password) == digest).then(|| stored.user.clone())
+        // 取出口令哈希与用户后立刻释放读锁，Argon2 校验期间不阻塞其他请求。
+        let (password_hash, user) = {
+            let inner = self.read_lock();
+            let stored = inner.find_by_identifier(identifier)?;
+            (stored.password_hash.clone()?, stored.user.clone())
+        };
+        verify_password_hash(&password_hash, password).then_some(user)
     }
 
     fn create_user(&self, user: NewUser) -> Option<AuthUser> {
@@ -201,33 +233,55 @@ impl AuthStore for InMemoryAuthStore {
 
     fn issue_token(&self, user: &AuthUser) -> String {
         let token = format!("{AUTH_TOKEN_PREFIX}{}", random_hex(AUTH_TOKEN_RANDOM_BYTES));
-        self.write_lock().tokens.insert(token.clone(), user.id.clone());
+        self.write_lock()
+            .tokens
+            .insert(token_digest(&token), user.id.clone());
         token
     }
 
     fn resolve_token(&self, token: &str) -> Option<AuthUser> {
         let inner = self.read_lock();
-        let user_id = inner.tokens.get(token)?;
+        let user_id = inner.tokens.get(&token_digest(token))?;
         inner.users.get(user_id).map(|stored| stored.user.clone())
     }
 
     fn revoke_token(&self, token: &str) -> bool {
-        self.write_lock().tokens.remove(token).is_some()
+        self.write_lock()
+            .tokens
+            .remove(&token_digest(token))
+            .is_some()
     }
 }
 
 impl Inner {
+    /// 按邮箱查找（大小写不敏感）。本地 owner 只认邮箱，避免用户名撞名冒充 owner。
+    fn find_by_email(&self, email: &str) -> Option<&StoredUser> {
+        let needle = email.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.users
+            .values()
+            .find(|stored| stored.user.email.eq_ignore_ascii_case(needle))
+    }
+
     /// 按邮箱或用户名查找（大小写不敏感，对齐旧 Go `loginIdentifier` 的候选顺序）。
+    ///
+    /// 邮箱优先于用户名：同一字符串同时命中两者时结果确定，且用户名不能遮蔽 owner 邮箱。
     fn find_by_identifier(&self, identifier: &str) -> Option<&StoredUser> {
         let needle = identifier.trim();
         if needle.is_empty() {
             return None;
         }
-        self.users.values().find(|stored| {
-            stored.user.email.eq_ignore_ascii_case(needle)
-                || (!stored.user.username.is_empty()
-                    && stored.user.username.eq_ignore_ascii_case(needle))
-        })
+        self.users
+            .values()
+            .find(|stored| stored.user.email.eq_ignore_ascii_case(needle))
+            .or_else(|| {
+                self.users.values().find(|stored| {
+                    !stored.user.username.is_empty()
+                        && stored.user.username.eq_ignore_ascii_case(needle)
+                })
+            })
     }
 
     /// 写入一个用户；标识为空或与既有用户重复时返回 `None`。
@@ -244,12 +298,11 @@ impl Inner {
         }) {
             return None;
         }
-        // 每个用户一份随机盐；`random_hex(8)` 是 16 个十六进制字符，正好 8 字节。
-        let salt = u64::from_str_radix(&random_hex(8), 16).unwrap_or(0);
-        let digest = new
-            .password
-            .as_deref()
-            .map(|password| password_digest(salt, password));
+        // 口令哈希失败（熵源或参数异常）时拒绝建号，而不是创建一个“未设口令”的可用账号。
+        let password_hash = match new.password.as_deref() {
+            Some(password) => Some(hash_password(password)?),
+            None => None,
+        };
         let name = if new.name.trim().is_empty() {
             email.clone()
         } else {
@@ -268,31 +321,52 @@ impl Inner {
             name,
             role,
             tenant_id: DEFAULT_TENANT_ID,
-            password_set: digest.is_some(),
+            password_set: password_hash.is_some(),
             must_change_password: false,
         };
         self.users.insert(
             user.id.clone(),
             StoredUser {
                 user: user.clone(),
-                salt,
-                digest,
+                password_hash,
             },
         );
         Some(user)
     }
 }
 
-/// 迭代哈希口令（标准库 SipHash；非密码学 KDF，详见模块文档）。
-fn password_digest(salt: u64, password: &str) -> u64 {
-    let mut state = salt;
-    for _ in 0..PASSWORD_DIGEST_ROUNDS {
-        let mut hasher = DefaultHasher::new();
-        hasher.write_u64(state);
-        hasher.write(password.as_bytes());
-        state = hasher.finish();
-    }
-    state
+/// 用 Argon2id 哈希口令并返回 PHC 字符串；盐由操作系统 CSPRNG 为每个口令独立生成。
+fn hash_password(password: &str) -> Option<String> {
+    let mut salt = [0u8; PASSWORD_SALT_BYTES];
+    getrandom::fill(&mut salt).ok()?;
+    let salt = SaltString::encode_b64(&salt).ok()?;
+    let params = Params::new(
+        ARGON2_MEMORY_KIB,
+        ARGON2_ITERATIONS,
+        ARGON2_PARALLELISM,
+        Some(ARGON2_OUTPUT_LEN),
+    )
+    .ok()?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    argon2
+        .hash_password(password.as_bytes(), &salt)
+        .ok()
+        .map(|hash| hash.to_string())
+}
+
+/// 校验口令与 PHC 字符串；参数从哈希串读取，比较由库以恒定时间完成。
+fn verify_password_hash(password_hash: &str, password: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(password_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// 令牌摘要（SHA-256，十六进制）；存储层只保存它，不保存明文令牌。
+fn token_digest(token: &str) -> String {
+    hex_encode(Sha256::digest(token.as_bytes()).as_slice())
 }
 
 #[cfg(test)]
@@ -301,6 +375,14 @@ mod tests {
 
     fn store_with_member() -> InMemoryAuthStore {
         InMemoryAuthStore::new().with_user(NewUser::with_password("alice@example.com", "s3cret"))
+    }
+
+    fn stored_password_hash(store: &InMemoryAuthStore, user_id: &str) -> Option<String> {
+        store
+            .read_lock()
+            .users
+            .get(user_id)
+            .and_then(|stored| stored.password_hash.clone())
     }
 
     #[test]
@@ -335,7 +417,11 @@ mod tests {
         assert_eq!(user.email, "alice@example.com");
         assert!(user.password_set);
         assert_eq!(user.role, ROLE_MEMBER);
-        assert!(store.verify_password("alice@example.com", "wrong").is_none());
+        assert!(
+            store
+                .verify_password("alice@example.com", "wrong")
+                .is_none()
+        );
         assert!(store.verify_password("bob@example.com", "s3cret").is_none());
     }
 
@@ -380,6 +466,16 @@ mod tests {
                 })
                 .is_none()
         );
+
+        let owner = store.ensure_local_owner();
+        assert!(
+            store
+                .create_user(NewUser::with_password(
+                    &owner.email.to_ascii_uppercase(),
+                    "owner-copy",
+                ))
+                .is_none()
+        );
     }
 
     #[test]
@@ -391,13 +487,136 @@ mod tests {
 
         let token = store.issue_token(&user);
         assert!(token.starts_with(AUTH_TOKEN_PREFIX));
-        assert_eq!(token.len(), AUTH_TOKEN_PREFIX.len() + AUTH_TOKEN_RANDOM_BYTES * 2);
+        assert_eq!(
+            token.len(),
+            AUTH_TOKEN_PREFIX.len() + AUTH_TOKEN_RANDOM_BYTES * 2
+        );
+        {
+            let inner = store.read_lock();
+            let (stored_digest, stored_user_id) = inner
+                .tokens
+                .iter()
+                .next()
+                .expect("token digest must be stored");
+            assert_eq!(stored_user_id, &user.id);
+            assert_ne!(stored_digest, &token);
+            assert_eq!(stored_digest, &token_digest(&token));
+            assert_eq!(stored_digest.len(), 64);
+            assert!(
+                stored_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
+            assert!(
+                !stored_digest.contains(token.as_str()),
+                "plaintext token must never be persisted"
+            );
+        }
         assert_eq!(store.resolve_token(&token), Some(user.clone()));
         assert!(store.resolve_token("chiron_unknown").is_none());
 
         assert!(store.revoke_token(&token));
         assert!(!store.revoke_token(&token));
         assert!(store.resolve_token(&token).is_none());
+        assert!(store.read_lock().tokens.is_empty());
+    }
+
+    #[test]
+    fn issued_tokens_are_unique() {
+        let store = store_with_member();
+        let user = store
+            .verify_password("alice@example.com", "s3cret")
+            .expect("user must exist");
+        let first = store.issue_token(&user);
+        let second = store.issue_token(&user);
+
+        assert_ne!(first, second);
+        assert_eq!(store.resolve_token(&first), Some(user.clone()));
+        assert_eq!(store.resolve_token(&second), Some(user));
+        assert_eq!(store.read_lock().tokens.len(), 2);
+    }
+
+    #[test]
+    fn passwords_use_argon2id_with_unique_random_salts() {
+        let store = InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "same-password"))
+            .with_user(NewUser::with_password("bob@example.com", "same-password"));
+        let alice = store
+            .find_by_identifier("alice@example.com")
+            .expect("alice must exist");
+        let bob = store
+            .find_by_identifier("bob@example.com")
+            .expect("bob must exist");
+        let alice_hash = stored_password_hash(&store, &alice.id).expect("alice hash");
+        let bob_hash = stored_password_hash(&store, &bob.id).expect("bob hash");
+
+        assert!(alice_hash.starts_with("$argon2id$v=19$"), "{alice_hash}");
+        assert!(bob_hash.starts_with("$argon2id$v=19$"), "{bob_hash}");
+        assert_ne!(alice_hash, bob_hash, "each password needs its own salt");
+        assert!(verify_password_hash(&alice_hash, "same-password"));
+        assert!(!verify_password_hash(&alice_hash, "wrong-password"));
+        assert!(!verify_password_hash("not-a-phc-string", "same-password"));
+        assert!(
+            store
+                .verify_password("alice@example.com", "same-password")
+                .is_some()
+        );
+        assert!(
+            store
+                .verify_password("alice@example.com", "wrong-password")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn debug_output_redacts_passwords_and_hashes() {
+        let new_user = NewUser::with_password("alice@example.com", "top-secret-password");
+        let debug_new = format!("{new_user:?}");
+        assert!(!debug_new.contains("top-secret-password"));
+        assert!(debug_new.contains("<redacted>"));
+
+        let store = InMemoryAuthStore::new().with_user(new_user);
+        let user = store
+            .find_by_identifier("alice@example.com")
+            .expect("user must exist");
+        let password_hash = stored_password_hash(&store, &user.id).expect("hash");
+        let debug_store = format!("{store:?}");
+        assert!(!debug_store.contains("top-secret-password"));
+        assert!(!debug_store.contains(&password_hash));
+        assert!(!debug_store.contains("$argon2id$"));
+        assert!(!format!("{user:?}").contains("argon2"));
+    }
+
+    #[test]
+    fn local_owner_is_found_by_email_not_username() {
+        let store = InMemoryAuthStore::new();
+        let impostor = store
+            .create_user(NewUser {
+                email: String::new(),
+                username: LOCAL_OWNER_EMAIL.to_owned(),
+                name: "Impostor".to_owned(),
+                role: ROLE_MEMBER.to_owned(),
+                password: Some("impostor-password".to_owned()),
+            })
+            .expect("username-only account must be accepted");
+
+        let owner = store.ensure_local_owner();
+        assert_ne!(owner.id, impostor.id);
+        assert_eq!(owner.email, LOCAL_OWNER_EMAIL);
+        assert_eq!(owner.role, ROLE_OWNER);
+        assert!(!owner.password_set);
+        assert_eq!(
+            store
+                .read_lock()
+                .find_by_email(LOCAL_OWNER_EMAIL)
+                .map(|stored| stored.user.id.clone()),
+            Some(owner.id.clone())
+        );
+        assert!(
+            store
+                .verify_password(&owner.email, "impostor-password")
+                .is_none()
+        );
     }
 
     #[test]

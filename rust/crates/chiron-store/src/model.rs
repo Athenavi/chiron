@@ -313,3 +313,151 @@ impl NewEvent {
         self
     }
 }
+
+/// 本地账号记录。
+///
+/// `password_hash` 是不透明口令哈希字符串：由调用方用具体口令算法生成与校验，store 只负责存取，
+/// 不解析格式。`email` 与 `username` 在写入时已 trim 并转为小写，可能为空串（不会同时为空）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    /// 用户 id。
+    pub id: String,
+    /// 规范化后的邮箱（小写；可为空串）。
+    pub email: String,
+    /// 规范化后的用户名（小写；可为空串）。
+    pub username: String,
+    /// 不透明口令哈希；`None` 表示该账号不可用口令登录。
+    pub password_hash: Option<String>,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at: i64,
+    /// 最近更新时间（Unix 毫秒）。
+    pub updated_at: i64,
+}
+
+/// [`crate::SqliteStore::create_user`] 的输入。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewUser {
+    /// 指定 id；`None` 时由 [`crate::new_id`] 生成。
+    pub id: Option<String>,
+    /// 邮箱；写入前 trim 并转小写。
+    pub email: String,
+    /// 用户名；写入前 trim 并转小写。
+    pub username: String,
+    /// 不透明口令哈希；`None` 表示不可口令登录，`Some` 时不能为空白串。
+    pub password_hash: Option<String>,
+}
+
+impl NewUser {
+    /// 以邮箱与用户名创建输入；两者 trim 后至少一个非空，否则创建时返回
+    /// [`crate::StoreError::InvalidInput`]。
+    pub fn new(email: impl Into<String>, username: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            email: email.into(),
+            username: username.into(),
+            password_hash: None,
+        }
+    }
+
+    /// 指定用户 id。
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// 设置不透明口令哈希。
+    pub fn with_password_hash(mut self, password_hash: impl Into<String>) -> Self {
+        self.password_hash = Some(password_hash.into());
+        self
+    }
+}
+
+/// [`crate::SqliteStore::update_user`] 的输入：`None` 字段保持原值。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserUpdate {
+    /// 新邮箱；会重新规范化，`Some("")` 表示清除邮箱。
+    pub email: Option<String>,
+    /// 新用户名；会重新规范化，`Some("")` 表示清除用户名。
+    pub username: Option<String>,
+    /// 新口令哈希：外层 `None` 保持原值，`Some(None)` 清除口令（账号改为不可口令登录），
+    /// `Some(Some(hash))` 写入新的不透明哈希。
+    pub password_hash: Option<Option<String>>,
+}
+
+impl UserUpdate {
+    /// 空更新（不修改任何字段）。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 更新邮箱（`""` 表示清除）。
+    pub fn with_email(mut self, email: impl Into<String>) -> Self {
+        self.email = Some(email.into());
+        self
+    }
+
+    /// 更新用户名（`""` 表示清除）。
+    pub fn with_username(mut self, username: impl Into<String>) -> Self {
+        self.username = Some(username.into());
+        self
+    }
+
+    /// 写入新的不透明口令哈希。
+    pub fn with_password_hash(mut self, password_hash: impl Into<String>) -> Self {
+        self.password_hash = Some(Some(password_hash.into()));
+        self
+    }
+
+    /// 清除口令哈希（账号改为不可口令登录）。
+    pub fn clear_password_hash(mut self) -> Self {
+        self.password_hash = Some(None);
+        self
+    }
+}
+
+/// 认证令牌摘要记录：只保存令牌哈希，明文令牌不落库。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthToken {
+    /// 令牌摘要（由调用方计算，作为主键）。
+    pub token_hash: String,
+    /// 所属用户 id。
+    pub user_id: String,
+    /// 签发时间（Unix 毫秒）。
+    pub created_at: i64,
+    /// 过期时间（Unix 毫秒）；当前时间 `>= expires_at` 即失效。
+    pub expires_at: i64,
+}
+
+/// [`crate::SqliteStore::issue_token`] 的输入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAuthToken {
+    /// 所属用户 id；用户须已存在（外键约束）。
+    pub user_id: String,
+    /// 令牌摘要；不能为空白串。
+    pub token_hash: String,
+    /// 过期时间（Unix 毫秒），必须晚于签发时刻。
+    pub expires_at: i64,
+}
+
+impl NewAuthToken {
+    /// 以所属用户、令牌摘要与过期时间创建输入。
+    pub fn new(user_id: impl Into<String>, token_hash: impl Into<String>, expires_at: i64) -> Self {
+        Self {
+            user_id: user_id.into(),
+            token_hash: token_hash.into(),
+            expires_at,
+        }
+    }
+}
+
+/// 一个设置项：键、JSON 值与最近更新时间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setting {
+    /// 设置键（区分大小写，按原样保存，不能为空白串）。
+    pub key: String,
+    /// 设置值（任意 JSON）。
+    pub value: serde_json::Value,
+    /// 最近更新时间（Unix 毫秒）。
+    pub updated_at: i64,
+}

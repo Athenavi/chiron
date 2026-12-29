@@ -260,7 +260,9 @@ fn protect_with_platform(
     #[cfg(not(windows))]
     {
         let _ = (plaintext, entropy, machine_scope);
-        Err(PlatformError::Unsupported("DPAPI secret store (Windows only)"))
+        Err(PlatformError::Unsupported(
+            "DPAPI secret store (Windows only)",
+        ))
     }
 }
 
@@ -276,7 +278,9 @@ fn unprotect_with_platform(
     #[cfg(not(windows))]
     {
         let _ = (blob, entropy, machine_scope);
-        Err(PlatformError::Unsupported("DPAPI secret store (Windows only)"))
+        Err(PlatformError::Unsupported(
+            "DPAPI secret store (Windows only)",
+        ))
     }
 }
 
@@ -328,8 +332,8 @@ mod dpapi {
 
     use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
-        CryptUnprotectData,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
+        CryptProtectData, CryptUnprotectData,
     };
 
     use crate::PlatformError;
@@ -476,9 +480,15 @@ mod tests {
         assert_eq!(store.load("provider.openai").unwrap(), None);
 
         store.store("provider.openai", b"sk-test-value").unwrap();
-        assert_eq!(store.load("provider.openai").unwrap().as_deref(), Some(&b"sk-test-value"[..]));
+        assert_eq!(
+            store.load("provider.openai").unwrap().as_deref(),
+            Some(&b"sk-test-value"[..])
+        );
 
-        let file = temp.path().join("secrets").join("provider.openai.secret.json");
+        let file = temp
+            .path()
+            .join("secrets")
+            .join("provider.openai.secret.json");
         assert!(file.exists());
 
         assert!(store.delete("provider.openai").unwrap());
@@ -509,8 +519,14 @@ mod tests {
             "key with space",
             "key:stream",
         ] {
-            assert!(store.store(key, b"x").is_err(), "key should be rejected: {key:?}");
-            assert!(matches!(store.load(key), Err(PlatformError::InvalidSecretKey(_))));
+            assert!(
+                store.store(key, b"x").is_err(),
+                "key should be rejected: {key:?}"
+            );
+            assert!(matches!(
+                store.load(key),
+                Err(PlatformError::InvalidSecretKey(_))
+            ));
         }
     }
 
@@ -539,7 +555,10 @@ mod tests {
             br#"{"version":1,"key":"token","protection":"plaintext-insecure","blob_hex":"zz"}"#;
         fs::write(&path, broken).unwrap();
 
-        assert!(matches!(store.load("token"), Err(PlatformError::InvalidEnvelope(_))));
+        assert!(matches!(
+            store.load("token"),
+            Err(PlatformError::InvalidEnvelope(_))
+        ));
     }
 
     #[test]
@@ -565,7 +584,11 @@ mod tests {
         assert_eq!(restored, plaintext);
 
         store.store("provider.openai", plaintext).unwrap();
-        assert_eq!(store.load("provider.openai").unwrap().as_deref(), Some(&plaintext[..]));        assert!(store.delete("provider.openai").unwrap());
+        assert_eq!(
+            store.load("provider.openai").unwrap().as_deref(),
+            Some(&plaintext[..])
+        );
+        assert!(store.delete("provider.openai").unwrap());
         assert_eq!(store.load("provider.openai").unwrap(), None);
     }
 

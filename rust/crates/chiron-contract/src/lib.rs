@@ -204,12 +204,18 @@ impl ContractBundle {
                 return Err("desktop ipc channel must not be empty".into());
             }
             if !ipc.channel.starts_with("desktop:") {
-                return Err(format!("desktop ipc channel must start with 'desktop:': {}", ipc.channel));
+                return Err(format!(
+                    "desktop ipc channel must start with 'desktop:': {}",
+                    ipc.channel
+                ));
             }
-            if let Some(method) = &ipc.method {
-                if method.is_empty() {
-                    return Err(format!("desktop ipc method must not be empty: {}", ipc.channel));
-                }
+            if let Some(method) = &ipc.method
+                && method.is_empty()
+            {
+                return Err(format!(
+                    "desktop ipc method must not be empty: {}",
+                    ipc.channel
+                ));
             }
         }
         if self.frontend_api_paths.is_empty() {
@@ -220,11 +226,16 @@ impl ContractBundle {
                 return Err(format!("frontend api path must start with '/': {path}"));
             }
             if path.chars().any(char::is_whitespace) {
-                return Err(format!("frontend api path must not contain whitespace: {path}"));
+                return Err(format!(
+                    "frontend api path must not contain whitespace: {path}"
+                ));
             }
         }
         if self.sse_families.version != 2 {
-            return Err(format!("unsupported sse contract version {}", self.sse_families.version));
+            return Err(format!(
+                "unsupported sse contract version {}",
+                self.sse_families.version
+            ));
         }
         for name in SSE_FAMILY_NAMES {
             if !self.sse_families.families.contains_key(name) {

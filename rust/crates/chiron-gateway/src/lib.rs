@@ -5,6 +5,7 @@
 //! - `GET /v1/events`：SSE 事件流，先发 `ready`，随后按配置间隔发心跳，并转发 broadcast 总线事件；
 //! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（内存实现，见 [`auth`]）；
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（内存实现，见 [`session`]）；
+//!   会话资源需要有效 Bearer 令牌，并按 [`rbac`] 校验 `chat:read` / `chat:write` 权限；
 //! - 未匹配路由：JSON 404。
 //!
 //! 所有魔法值（地址、限额、超时、心跳、路径、文案）集中在 [`config`] 模块。
@@ -18,6 +19,7 @@ pub mod config;
 pub mod error;
 pub mod events;
 pub mod id;
+pub mod rbac;
 pub mod router;
 pub mod server;
 pub mod session;
@@ -25,8 +27,8 @@ pub mod session;
 use std::sync::Arc;
 
 pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
-pub use config::{Config, ConfigError};
-pub use error::GatewayError;
+pub use config::Config;
+pub use error::{ConfigError, GatewayError};
 pub use events::EventBus;
 pub use router::router;
 pub use server::{init_tracing, serve};

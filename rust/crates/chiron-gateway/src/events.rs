@@ -120,6 +120,21 @@ mod tests {
     use super::*;
     use crate::config::{DEFAULT_SSE_HEARTBEAT_INTERVAL, SSE_BROADCAST_CAPACITY};
 
+    /// 把单个 SSE 事件序列化成线上字节串，便于断言字段内容。
+    async fn event_text(event: Event) -> String {
+        use axum::response::{IntoResponse, Sse};
+        use http_body_util::BodyExt;
+
+        let response = Sse::new(stream::iter([Ok::<_, Infallible>(event)])).into_response();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("sse body must be collectable")
+            .to_bytes();
+        String::from_utf8(bytes.to_vec()).expect("sse body must be utf-8")
+    }
+
     #[test]
     fn bus_tracks_subscribers() {
         let bus = EventBus::new(SSE_BROADCAST_CAPACITY);
@@ -153,7 +168,10 @@ mod tests {
         let mut subscriber = external.subscribe();
         assert_eq!(bus.subscriber_count(), 1);
         assert_eq!(bus.publish("from-the-original"), 1);
-        assert_eq!(subscriber.try_recv().expect("subscriber"), "from-the-original");
+        assert_eq!(
+            subscriber.try_recv().expect("subscriber"),
+            "from-the-original"
+        );
 
         let mut second = bus.subscribe();
         assert_eq!(external.publish("from-the-clone"), 2);
@@ -168,9 +186,20 @@ mod tests {
         let receiver = bus.subscribe();
         let mut stream = Box::pin(sse_stream(receiver, DEFAULT_SSE_HEARTBEAT_INTERVAL));
 
-        let ready = stream.next().await.expect("ready frame").expect("infallible");
-        assert_eq!(ready.event(), Some(SSE_READY_EVENT));
-        assert_eq!(ready.data(), Some(SSE_READY_DATA));
+        let ready = stream
+            .next()
+            .await
+            .expect("ready frame")
+            .expect("infallible");
+        let ready = event_text(ready).await;
+        assert!(
+            ready.contains(&format!("event: {SSE_READY_EVENT}\n")),
+            "unexpected frame: {ready}"
+        );
+        assert!(
+            ready.contains(&format!("data: {SSE_READY_DATA}\n")),
+            "unexpected frame: {ready}"
+        );
 
         bus.publish("turn-completed");
         let message = stream
@@ -178,8 +207,15 @@ mod tests {
             .await
             .expect("message frame")
             .expect("infallible");
-        assert_eq!(message.event(), Some(SSE_MESSAGE_EVENT));
-        assert_eq!(message.data(), Some("turn-completed"));
+        let message = event_text(message).await;
+        assert!(
+            message.contains(&format!("event: {SSE_MESSAGE_EVENT}\n")),
+            "unexpected frame: {message}"
+        );
+        assert!(
+            message.contains("data: turn-completed\n"),
+            "unexpected frame: {message}"
+        );
     }
 
     #[tokio::test]

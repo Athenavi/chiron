@@ -14,7 +14,8 @@ fn parse(input: &str) -> (Vec<SseFrame>, SseParser) {
 
 #[test]
 fn parses_event_id_data_and_retry_fields() {
-    let (frames, parser) = parse("event: message\nid: 42\ndata: {\"type\":\"text\"}\nretry: 1500\n\n");
+    let (frames, parser) =
+        parse("event: message\nid: 42\ndata: {\"type\":\"text\"}\nretry: 1500\n\n");
     assert_eq!(frames.len(), 1);
     let frame = &frames[0];
     assert_eq!(frame.event.as_deref(), Some("message"));
@@ -132,7 +133,9 @@ fn strips_utf8_bom_even_when_split_byte_by_byte() {
 fn non_bom_prefix_is_replayed_verbatim() {
     // 首字节不是 BOM 前缀时，暂存的字节必须原样回放（否则会丢数据）。
     let mut parser = SseParser::new();
-    let frames = parser.push(b"data: \xEF\xBB\xBFkept\n\n").expect("解析应成功");
+    let frames = parser
+        .push(b"data: \xEF\xBB\xBFkept\n\n")
+        .expect("解析应成功");
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].data, "\u{FEFF}kept");
 }
@@ -141,7 +144,9 @@ fn non_bom_prefix_is_replayed_verbatim() {
 fn retry_must_be_ascii_digits() {
     let mut parser = SseParser::new();
 
-    let frames = parser.push(b"retry: 2000\ndata: a\n\n").expect("解析应成功");
+    let frames = parser
+        .push(b"retry: 2000\ndata: a\n\n")
+        .expect("解析应成功");
     assert_eq!(frames[0].retry, Some(2000));
     assert_eq!(parser.retry_ms(), Some(2000));
 
@@ -187,7 +192,11 @@ fn frames_without_data_are_not_dispatched() {
     let mut parser = SseParser::new();
     let frames = parser.push(b"id: 5\nretry: 10\n\n").expect("解析应成功");
     assert!(frames.is_empty(), "没有 data 的帧不派发");
-    assert_eq!(parser.last_event_id(), None, "无 data 时 id 不落到 last event id");
+    assert_eq!(
+        parser.last_event_id(),
+        None,
+        "无 data 时 id 不落到 last event id"
+    );
     assert_eq!(parser.retry_ms(), Some(10), "retry 字段即时生效");
     assert_eq!(parser.pending_data_len(), 0);
 }
@@ -221,7 +230,9 @@ fn rejects_oversized_event_across_data_lines() {
     }
     raw.push('\n');
 
-    let err = parser.push(raw.as_bytes()).expect_err("超过事件上限必须报错");
+    let err = parser
+        .push(raw.as_bytes())
+        .expect_err("超过事件上限必须报错");
     match err {
         SseError::EventTooLarge { bytes, limit } => {
             assert_eq!(limit, 64);
@@ -234,7 +245,9 @@ fn rejects_oversized_event_across_data_lines() {
 #[test]
 fn reports_invalid_utf8() {
     let mut parser = SseParser::new();
-    let err = parser.push(b"data: \xFF\xFE\n\n").expect_err("非法 UTF-8 必须报错");
+    let err = parser
+        .push(b"data: \xFF\xFE\n\n")
+        .expect_err("非法 UTF-8 必须报错");
     assert!(matches!(err, SseError::InvalidUtf8 { .. }), "got {err:?}");
 }
 
@@ -260,7 +273,11 @@ fn finish_discards_unterminated_event() {
     parser.finish();
 
     assert_eq!(parser.pending_data_len(), 0);
-    assert_eq!(parser.last_event_id(), None, "未派发的事件不更新 last event id");
+    assert_eq!(
+        parser.last_event_id(),
+        None,
+        "未派发的事件不更新 last event id"
+    );
 }
 
 #[test]

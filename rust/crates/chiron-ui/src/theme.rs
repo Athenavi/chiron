@@ -19,8 +19,8 @@ use crate::tokens::{
     COLOR_GREEN_700, COLOR_NEUTRAL_0, COLOR_NEUTRAL_50, COLOR_NEUTRAL_100, COLOR_NEUTRAL_200,
     COLOR_NEUTRAL_300, COLOR_NEUTRAL_400, COLOR_NEUTRAL_500, COLOR_NEUTRAL_600, COLOR_NEUTRAL_700,
     COLOR_NEUTRAL_800, COLOR_NEUTRAL_850, COLOR_NEUTRAL_900, COLOR_NEUTRAL_950, COLOR_OVERLAY_DARK,
-    COLOR_OVERLAY_LIGHT, COLOR_RED_400, COLOR_RED_600, COLOR_SKY_400, COLOR_SKY_700, COLOR_TEAL_400,
-    COLOR_TEAL_600, COLOR_TEXT_ON_DARK, TokenError,
+    COLOR_OVERLAY_LIGHT, COLOR_RED_400, COLOR_RED_600, COLOR_SKY_400, COLOR_SKY_700,
+    COLOR_TEAL_400, COLOR_TEAL_600, COLOR_TEXT_ON_DARK, TokenError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -309,7 +309,10 @@ mod tests {
             let mut names: Vec<&str> = Vec::with_capacity(colors.len());
             for (field, value) in colors {
                 tokens::hex_to_rgba(value).unwrap_or_else(|err| {
-                    panic!("主题 {} 的字段 {field}={value} 非法: {err}", theme.name.id())
+                    panic!(
+                        "主题 {} 的字段 {field}={value} 非法: {err}",
+                        theme.name.id()
+                    )
                 });
                 assert!(
                     value.starts_with('#'),
@@ -445,7 +448,10 @@ mod tests {
     fn theme_names_round_trip_through_ids() {
         for name in ThemeName::ALL {
             assert_eq!(ThemeName::from_id(name.id()), Some(*name));
-            assert_eq!(ThemeName::from_id(&name.id().to_ascii_uppercase()), Some(*name));
+            assert_eq!(
+                ThemeName::from_id(&name.id().to_ascii_uppercase()),
+                Some(*name)
+            );
             assert_eq!(
                 ThemeName::from_id(&format!("  {}  ", name.id())),
                 Some(*name)

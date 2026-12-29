@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fmt, fs,
+    env,
+    ffi::OsString,
+    fmt, fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
     process,
@@ -8,10 +10,6 @@ use std::{
 };
 
 pub const APP_NAME: &str = "Chiron";
-pub const APP_TITLE: &str = "Chiron · gpui-kit 1.0.0";
-pub const HELLO_BUTTON_LABEL: &str = "Hello, Chiron!";
-pub const CLICK_LOG_MESSAGE: &str = "chiron-desktop clicked";
-pub const CONTRACT_INVALID_LOG: &str = "invalid contracts";
 pub const DEFAULT_CONFIG_FILE_NAME: &str = "config.json";
 pub const APP_DATA_DIR_NAME: &str = "Chiron";
 pub const CONFIG_PATH_ENV: &str = "CHIRON_CONFIG_PATH";
@@ -95,6 +93,16 @@ impl Config {
 
     pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
         Self::load_from_lookup(path, |key| env::var(key).ok())
+    }
+
+    /// 配置文件所在目录；桌面本地数据（SQLite、单实例锁）都放在这里。
+    pub fn data_dir_for(config_path: &Path) -> Result<PathBuf, ConfigError> {
+        validate_config_path(config_path)?;
+        config_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .ok_or(ConfigError::InvalidPath(ERR_PATH_EMPTY))
     }
 
     fn load_from_lookup<F: Fn(&str) -> Option<String>>(
@@ -190,19 +198,20 @@ fn config_path_from_env() -> Result<PathBuf, ConfigError> {
 }
 
 fn default_config_path() -> PathBuf {
-    let base = env::var_os(DATA_DIR_ENV)
-        .filter(|v| !v.is_empty())
+    default_config_path_from_lookup(|key| env::var_os(key))
+}
+
+fn default_config_path_from_lookup<F>(lookup: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    if let Some(data_dir) = lookup(DATA_DIR_ENV).filter(|value| !value.is_empty()) {
+        return PathBuf::from(data_dir).join(DEFAULT_CONFIG_FILE_NAME);
+    }
+    let base = lookup(APPDATA_ENV)
+        .filter(|value| !value.is_empty())
+        .or_else(|| lookup(HOME_ENV).filter(|value| !value.is_empty()))
         .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os(APPDATA_ENV)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| {
-            env::var_os(HOME_ENV)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
         .unwrap_or_else(env::temp_dir);
     base.join(APP_DATA_DIR_NAME).join(DEFAULT_CONFIG_FILE_NAME)
 }
@@ -280,6 +289,10 @@ mod tests {
         let loaded = Config::load_from_lookup(&path, |_| None).unwrap();
         assert_eq!(loaded, config);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert!(matches!(
+            config.save_to(Path::new(DEFAULT_CONFIG_FILE_NAME)),
+            Err(ConfigError::InvalidPath(_))
+        ));
         cleanup(&path);
     }
 
@@ -321,6 +334,29 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, ConfigError::InvalidEnv { .. }));
+        let err = Config::default()
+            .apply_env_lookup(|key| match key {
+                API_BASE_URL_ENV => Some("ftp://example.test".into()),
+                _ => None,
+            })
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidBaseUrl));
+        let err = Config::default()
+            .apply_env_lookup(|key| match key {
+                REQUEST_TIMEOUT_ENV => Some("601".into()),
+                _ => None,
+            })
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidTimeout));
+        let mut untouched = Config::default();
+        untouched
+            .apply_env_lookup(|key| match key {
+                API_BASE_URL_ENV => Some("  ".into()),
+                REQUEST_TIMEOUT_ENV => Some(String::new()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(untouched, Config::default());
     }
 
     #[test]
@@ -339,5 +375,66 @@ mod tests {
             ..Config::default()
         };
         assert!(matches!(bad.validate(), Err(ConfigError::InvalidBaseUrl)));
+    }
+
+    #[test]
+    fn data_dir_is_derived_from_config_path() {
+        let root = env::temp_dir().join(format!(
+            "chiron-desktop-data-dir-{}-{}",
+            process::id(),
+            now_nanos()
+        ));
+        let config_path = root.join("profile").join(DEFAULT_CONFIG_FILE_NAME);
+        let data_dir = Config::data_dir_for(&config_path).unwrap();
+        assert_eq!(data_dir, root.join("profile"));
+        assert!(matches!(
+            Config::data_dir_for(Path::new(DEFAULT_CONFIG_FILE_NAME)),
+            Err(ConfigError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn default_config_path_respects_data_dir_override() {
+        let base = env::temp_dir().join("chiron-desktop-default-path");
+        let override_dir = base.join("custom-data");
+        let path = default_config_path_from_lookup(|key| match key {
+            DATA_DIR_ENV => Some(override_dir.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(path, override_dir.join(DEFAULT_CONFIG_FILE_NAME));
+
+        let app_data = base.join("appdata");
+        let path = default_config_path_from_lookup(|key| match key {
+            APPDATA_ENV => Some(app_data.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(
+            path,
+            app_data
+                .join(APP_DATA_DIR_NAME)
+                .join(DEFAULT_CONFIG_FILE_NAME)
+        );
+
+        let home = base.join("home");
+        let path = default_config_path_from_lookup(|key| match key {
+            HOME_ENV => Some(home.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(
+            path,
+            home.join(APP_DATA_DIR_NAME).join(DEFAULT_CONFIG_FILE_NAME)
+        );
+
+        let path = default_config_path_from_lookup(|key| match key {
+            DATA_DIR_ENV => Some(OsString::new()),
+            APPDATA_ENV => Some(app_data.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(
+            path,
+            app_data
+                .join(APP_DATA_DIR_NAME)
+                .join(DEFAULT_CONFIG_FILE_NAME)
+        );
     }
 }

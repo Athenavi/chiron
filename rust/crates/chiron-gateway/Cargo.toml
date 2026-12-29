@@ -5,10 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["std"] }
 axum = "0.8"
 futures-util = "0.3"
+getrandom = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = [
     "macros",

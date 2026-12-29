@@ -45,10 +45,10 @@ pub fn ensure_data_dir() -> Result<PathBuf, PlatformError> {
 }
 
 fn resolve_data_dir(override_dir: Option<OsString>) -> Result<PathBuf, PlatformError> {
-    if let Some(dir) = override_dir {
-        if !dir.to_string_lossy().trim().is_empty() {
-            return Ok(PathBuf::from(dir));
-        }
+    if let Some(dir) = override_dir
+        && !dir.to_string_lossy().trim().is_empty()
+    {
+        return Ok(PathBuf::from(dir));
     }
     platform_data_dir()
 }
@@ -198,11 +198,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
 }
 
 /// 写入临时文件并 rename 到目标；失败时不清理临时文件，由调用方处理。
-fn write_and_replace(
-    temp_path: &Path,
-    target: &Path,
-    bytes: &[u8],
-) -> Result<(), PlatformError> {
+fn write_and_replace(temp_path: &Path, target: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     let mut file = File::create(temp_path)?;
     file.write_all(bytes)?;
     // 尽力 fsync：不支持时忽略，但不因此判定写入失败。
@@ -400,8 +396,14 @@ mod tests {
 
     #[test]
     fn safe_join_rejects_empty_and_nul() {
-        assert!(matches!(safe_join(root(), ""), Err(PlatformError::EmptyPath)));
-        assert!(matches!(safe_join(root(), "a\0b"), Err(PlatformError::NulInPath)));
+        assert!(matches!(
+            safe_join(root(), ""),
+            Err(PlatformError::EmptyPath)
+        ));
+        assert!(matches!(
+            safe_join(root(), "a\0b"),
+            Err(PlatformError::NulInPath)
+        ));
     }
 
     #[test]
@@ -409,7 +411,10 @@ mod tests {
         let joined = safe_join(root(), r"./notes\draft/final.md").unwrap();
         assert_eq!(
             joined,
-            Path::new("root").join("notes").join("draft").join("final.md")
+            Path::new("root")
+                .join("notes")
+                .join("draft")
+                .join("final.md")
         );
     }
 
@@ -429,7 +434,10 @@ mod tests {
     #[test]
     fn is_within_matches_directory_prefix() {
         assert!(is_within(Path::new("root"), Path::new("root/sub/file.txt")));
-        assert!(!is_within(Path::new("root"), Path::new("rootless/file.txt")));
+        assert!(!is_within(
+            Path::new("root"),
+            Path::new("rootless/file.txt")
+        ));
         assert!(!is_within(Path::new("root/sub"), Path::new("root")));
         assert!(!is_within(
             Path::new("root"),
@@ -496,14 +504,20 @@ mod tests {
         assert!(backup.exists());
         assert_eq!(fs::read(&backup).unwrap(), b"garbage");
         let name = backup.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("store.db.corrupt-"), "unexpected backup name: {name}");
+        assert!(
+            name.starts_with("store.db.corrupt-"),
+            "unexpected backup name: {name}"
+        );
     }
 
     #[test]
     fn backup_corrupt_errors_when_file_is_missing() {
         let temp = tempfile::tempdir().unwrap();
         let target = temp.path().join("missing.db");
-        assert!(matches!(backup_corrupt(&target), Err(PlatformError::NotFound(_))));
+        assert!(matches!(
+            backup_corrupt(&target),
+            Err(PlatformError::NotFound(_))
+        ));
     }
 
     #[test]

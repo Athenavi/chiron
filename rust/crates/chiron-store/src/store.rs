@@ -1,4 +1,4 @@
-//! `SqliteStore`：会话 / 消息 / 回合 / 运行事件的 SQLite 仓储实现。
+//! `SqliteStore`：会话 / 消息 / 回合 / 运行事件以及账号 / 认证令牌摘要 / 设置的 SQLite 仓储实现。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, 
 use crate::error::{StoreError, StoreResult};
 use crate::migrations;
 use crate::model::{
-    Message, NewEvent, NewMessage, NewSession, NewTurn, RunEvent, Session, Turn, TurnOutcome,
-    TurnStatus,
+    AuthToken, Message, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn, NewUser, RunEvent,
+    Session, Setting, Turn, TurnOutcome, TurnStatus, User, UserUpdate,
 };
 
 const SELECT_SESSION_SQL: &str =
@@ -34,12 +34,30 @@ const LIST_TURNS_SQL: &str = "SELECT id, session_id, status, started_at, finishe
      FROM turns
      WHERE session_id = ?1
      ORDER BY started_at ASC, rowid ASC";
-const LIST_EVENTS_AFTER_SQL: &str =
-    "SELECT id, session_id, turn_id, kind, payload, created_at
+const LIST_EVENTS_AFTER_SQL: &str = "SELECT id, session_id, turn_id, kind, payload, created_at
      FROM run_events
      WHERE session_id = ?1 AND id > ?2
      ORDER BY id ASC
      LIMIT ?3";
+const SELECT_USER_SQL: &str =
+    "SELECT id, email, username, password_hash, created_at, updated_at FROM users WHERE id = ?1";
+const FIND_USER_BY_IDENTIFIER_SQL: &str =
+    "SELECT id, email, username, password_hash, created_at, updated_at
+     FROM users
+     WHERE email = ?1 OR username = ?1
+     ORDER BY CASE WHEN email = ?1 THEN 0 ELSE 1 END, created_at ASC, id ASC
+     LIMIT 1";
+const LIST_USERS_SQL: &str = "SELECT id, email, username, password_hash, created_at, updated_at
+     FROM users
+     ORDER BY created_at ASC, id ASC
+     LIMIT ?1 OFFSET ?2";
+const SELECT_VALID_TOKEN_SQL: &str = "SELECT token_hash, user_id, created_at, expires_at
+     FROM auth_tokens
+     WHERE token_hash = ?1 AND expires_at > ?2";
+const SELECT_SETTING_SQL: &str =
+    "SELECT \"key\", value, updated_at FROM settings WHERE \"key\" = ?1";
+const LIST_SETTINGS_SQL: &str =
+    "SELECT \"key\", value, updated_at FROM settings ORDER BY \"key\" ASC";
 
 /// SQLite 本地存储（桌面端默认后端）。
 ///
@@ -437,6 +455,301 @@ impl SqliteStore {
             event_from_row,
         )
     }
+
+    // -------------------------------------------------------------------- users
+
+    /// 创建用户并返回规范化后的记录。
+    ///
+    /// 邮箱与用户名在写入前会 trim 并转为小写，两者至少一个非空，否则返回
+    /// [`StoreError::InvalidInput`]。显式传入的 id 为空白、或 `password_hash` 为 `Some` 但全为空白时
+    /// 同样返回 [`StoreError::InvalidInput`]。id、邮箱或用户名与既有用户重复时由 SQLite 唯一约束
+    /// 拒绝（[`StoreError::Sqlite`]）。
+    pub fn create_user(&self, new: NewUser) -> StoreResult<User> {
+        let id = match new.id {
+            Some(id) => id,
+            None => new_id(),
+        };
+        if id.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "user id must not be blank".to_owned(),
+            ));
+        }
+        let email = normalize_identifier(&new.email);
+        let username = normalize_identifier(&new.username);
+        if email.is_empty() && username.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "user must have an email or a username".to_owned(),
+            ));
+        }
+        if new
+            .password_hash
+            .as_deref()
+            .is_some_and(|hash| hash.trim().is_empty())
+        {
+            return Err(StoreError::InvalidInput(
+                "password_hash must not be blank".to_owned(),
+            ));
+        }
+        let now = now_ms();
+        let user = User {
+            id,
+            email,
+            username,
+            password_hash: new.password_hash,
+            created_at: now,
+            updated_at: now,
+        };
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                user.id,
+                user.email,
+                user.username,
+                user.password_hash,
+                user.created_at,
+                user.updated_at,
+            ],
+        )?;
+        Ok(user)
+    }
+
+    /// 按 id 读取用户；不存在（或 id 为空）时返回 `None`。
+    pub fn get_user(&self, id: &str) -> StoreResult<Option<User>> {
+        let conn = self.lock()?;
+        query_one(&conn, SELECT_USER_SQL, params![id], user_from_row)
+    }
+
+    /// 按邮箱或用户名查询用户（大小写不敏感）。
+    ///
+    /// 查询串与写入时一样先 trim 再转小写；空查询返回 `None`。邮箱与用户名分属两个命名空间，
+    /// 若同一查询串同时命中两者，优先返回邮箱匹配，其次取创建时间、id 最早的用户。
+    pub fn find_user_by_identifier(&self, identifier: &str) -> StoreResult<Option<User>> {
+        let needle = normalize_identifier(identifier);
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock()?;
+        query_one(
+            &conn,
+            FIND_USER_BY_IDENTIFIER_SQL,
+            params![needle],
+            user_from_row,
+        )
+    }
+
+    /// 列出用户，按创建时间升序（同毫秒按 id 升序）。
+    ///
+    /// `limit` 传 `-1` 表示不限条数，`offset` 必须非负；`limit < -1` 或 `offset < 0` 返回
+    /// [`StoreError::InvalidInput`]。
+    pub fn list_users(&self, limit: i64, offset: i64) -> StoreResult<Vec<User>> {
+        if limit < -1 {
+            return Err(StoreError::InvalidInput(format!(
+                "limit must be >= -1, got {limit}"
+            )));
+        }
+        if offset < 0 {
+            return Err(StoreError::InvalidInput(format!(
+                "offset must be >= 0, got {offset}"
+            )));
+        }
+        let conn = self.lock()?;
+        query_all(&conn, LIST_USERS_SQL, params![limit, offset], user_from_row)
+    }
+
+    /// 更新用户的邮箱、用户名和/或口令哈希；未提供的字段保持原值，返回更新后的记录。
+    ///
+    /// 更新后的邮箱/用户名会重新规范化，且两者不能同时为空（[`StoreError::InvalidInput`]）；
+    /// 用户不存在返回 [`StoreError::NotFound`]；新标识与既有用户重复由唯一约束拒绝
+    /// （[`StoreError::Sqlite`]）且原记录不变。成功调用会刷新 `updated_at`。
+    pub fn update_user(&self, id: &str, update: UserUpdate) -> StoreResult<User> {
+        if let Some(Some(hash)) = &update.password_hash
+            && hash.trim().is_empty()
+        {
+            return Err(StoreError::InvalidInput(
+                "password_hash must not be blank".to_owned(),
+            ));
+        }
+        let conn = self.lock()?;
+        let existing = query_one(&conn, SELECT_USER_SQL, params![id], user_from_row)?
+            .ok_or_else(|| StoreError::not_found("user", id))?;
+        let email = update
+            .email
+            .map_or(existing.email, |email| normalize_identifier(&email));
+        let username = update.username.map_or(existing.username, |username| {
+            normalize_identifier(&username)
+        });
+        if email.is_empty() && username.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "user must have an email or a username".to_owned(),
+            ));
+        }
+        let password_hash = update.password_hash.unwrap_or(existing.password_hash);
+        let updated_at = now_ms();
+        conn.execute(
+            "UPDATE users
+             SET email = ?2, username = ?3, password_hash = ?4, updated_at = ?5
+             WHERE id = ?1",
+            params![id, email, username, password_hash, updated_at],
+        )?;
+        Ok(User {
+            id: existing.id,
+            email,
+            username,
+            password_hash,
+            created_at: existing.created_at,
+            updated_at,
+        })
+    }
+
+    /// 删除用户；其认证令牌由外键 `ON DELETE CASCADE` 一并删除。
+    ///
+    /// 返回 `true` 表示确实删除了一个用户。
+    pub fn delete_user(&self, id: &str) -> StoreResult<bool> {
+        let conn = self.lock()?;
+        let changed = conn.execute("DELETE FROM users WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    // ------------------------------------------------------------- auth tokens
+
+    /// 为用户签发认证令牌摘要记录，`created_at` 取当前时间。
+    ///
+    /// `user_id` / `token_hash` 为空白，或 `expires_at` 不晚于当前时间时返回
+    /// [`StoreError::InvalidInput`]。用户不存在由外键拒绝、同一摘要重复签发由主键拒绝
+    /// （均为 [`StoreError::Sqlite`]）。
+    pub fn issue_token(&self, new: NewAuthToken) -> StoreResult<AuthToken> {
+        if new.user_id.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "token user_id must not be blank".to_owned(),
+            ));
+        }
+        if new.token_hash.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "token_hash must not be blank".to_owned(),
+            ));
+        }
+        let now = now_ms();
+        if new.expires_at <= now {
+            return Err(StoreError::InvalidInput(format!(
+                "token expires_at must be after issued time, got {} <= {now}",
+                new.expires_at
+            )));
+        }
+        let token = AuthToken {
+            token_hash: new.token_hash,
+            user_id: new.user_id,
+            created_at: now,
+            expires_at: new.expires_at,
+        };
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO auth_tokens (token_hash, user_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                token.token_hash,
+                token.user_id,
+                token.created_at,
+                token.expires_at,
+            ],
+        )?;
+        Ok(token)
+    }
+
+    /// 按摘要查找在 `now_ms` 时刻仍有效的令牌（`expires_at > now_ms`）。
+    ///
+    /// 摘要为空、不存在或已过期（含 `now_ms == expires_at`）时返回 `None`。过期记录不会自动删除，
+    /// 需调用 [`SqliteStore::cleanup_expired_tokens`] 清理。
+    pub fn find_valid_token(
+        &self,
+        token_hash: &str,
+        now_ms: i64,
+    ) -> StoreResult<Option<AuthToken>> {
+        if token_hash.trim().is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock()?;
+        query_one(
+            &conn,
+            SELECT_VALID_TOKEN_SQL,
+            params![token_hash, now_ms],
+            token_from_row,
+        )
+    }
+
+    /// 撤销（删除）一枚令牌摘要，返回它此前是否存在。
+    pub fn revoke_token(&self, token_hash: &str) -> StoreResult<bool> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM auth_tokens WHERE token_hash = ?1",
+            params![token_hash],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// 删除在 `now_ms` 时刻已过期（`expires_at <= now_ms`）的令牌，返回删除条数。
+    pub fn cleanup_expired_tokens(&self, now_ms: i64) -> StoreResult<usize> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM auth_tokens WHERE expires_at <= ?1",
+            params![now_ms],
+        )?;
+        Ok(changed)
+    }
+
+    // ----------------------------------------------------------------- settings
+
+    /// 读取设置项；键不存在或为空时返回 `None`。
+    pub fn get_setting(&self, key: &str) -> StoreResult<Option<Setting>> {
+        let conn = self.lock()?;
+        let raw = query_one(&conn, SELECT_SETTING_SQL, params![key], setting_row)?;
+        raw.map(setting_from_parts).transpose()
+    }
+
+    /// 写入设置项（已存在则覆盖值并刷新 `updated_at`），返回写入后的记录。
+    ///
+    /// 键为空白时返回 [`StoreError::InvalidInput`]；值可为任意 JSON。键区分大小写并按原样保存。
+    pub fn set_setting(
+        &self,
+        key: &str,
+        value: impl Into<serde_json::Value>,
+    ) -> StoreResult<Setting> {
+        if key.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "setting key must not be blank".to_owned(),
+            ));
+        }
+        let value = value.into();
+        let json = serde_json::to_string(&value)?;
+        let updated_at = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO settings (\"key\", value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(\"key\") DO UPDATE
+             SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, json, updated_at],
+        )?;
+        Ok(Setting {
+            key: key.to_owned(),
+            value,
+            updated_at,
+        })
+    }
+
+    /// 删除设置项，返回它此前是否存在；键为空或不存在时返回 `false`。
+    pub fn delete_setting(&self, key: &str) -> StoreResult<bool> {
+        let conn = self.lock()?;
+        let changed = conn.execute("DELETE FROM settings WHERE \"key\" = ?1", params![key])?;
+        Ok(changed > 0)
+    }
+
+    /// 列出全部设置项，按键升序。
+    pub fn list_settings(&self) -> StoreResult<Vec<Setting>> {
+        let conn = self.lock()?;
+        let rows = query_all(&conn, LIST_SETTINGS_SQL, params![], setting_row)?;
+        rows.into_iter().map(setting_from_parts).collect()
+    }
 }
 
 /// 打开连接后设置连接级 PRAGMA。
@@ -446,7 +759,9 @@ fn configure_connection(conn: &Connection, file_backed: bool) -> StoreResult<()>
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     if file_backed {
         // 内存库不支持 WAL；文件库上失败（例如只读介质）也不致命，忽略结果。
-        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0));
+        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        });
         // WAL 下的推荐同步级别：崩溃不丢已提交事务，正常关库不丢数据。
         conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
     }
@@ -530,6 +845,46 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<RunEvent> {
     })
 }
 
+fn user_from_row(row: &Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: row.get(0)?,
+        email: row.get(1)?,
+        username: row.get(2)?,
+        password_hash: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+fn token_from_row(row: &Row<'_>) -> rusqlite::Result<AuthToken> {
+    Ok(AuthToken {
+        token_hash: row.get(0)?,
+        user_id: row.get(1)?,
+        created_at: row.get(2)?,
+        expires_at: row.get(3)?,
+    })
+}
+
+/// 设置行的原始列：键、JSON 文本、更新时间。
+type RawSetting = (String, String, i64);
+
+fn setting_row(row: &Row<'_>) -> rusqlite::Result<RawSetting> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+}
+
+fn setting_from_parts((key, json, updated_at): RawSetting) -> StoreResult<Setting> {
+    Ok(Setting {
+        key,
+        value: serde_json::from_str(&json)?,
+        updated_at,
+    })
+}
+
+/// 规范化登录标识：去掉首尾空白并转为小写（Unicode 感知）。
+fn normalize_identifier(raw: &str) -> String {
+    raw.trim().to_lowercase()
+}
+
 /// 当前 Unix 时间戳（毫秒）；系统时钟早于 epoch 时返回 0。
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -538,7 +893,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 生成会话 / 消息 / 回合 id：毫秒时间前缀加进程内自增序号。
+/// 生成会话 / 消息 / 回合 / 用户 id：毫秒时间前缀加进程内自增序号。
 ///
 /// 同一进程内保证唯一，且大致按时间单调递增；不依赖额外随机数依赖。
 pub fn new_id() -> String {
