@@ -197,6 +197,26 @@ pub enum Msg {
     ChatAccount,
     /// 对话：未选中会话时的提示。
     ChatNoSelection,
+    /// 对话：消息列表标题。
+    ChatMessages,
+    /// 对话：正在加载消息。
+    ChatLoadingMessages,
+    /// 对话：会话还没有消息。
+    ChatEmptyMessages,
+    /// 对话：加载消息失败。
+    ChatMessagesLoadFailed,
+    /// 对话：发送消息失败。
+    ChatSendFailed,
+    /// 对话：正在发送消息。
+    ChatSending,
+    /// 对话：用户消息角色。
+    ChatRoleUser,
+    /// 对话：助手消息角色。
+    ChatRoleAssistant,
+    /// 对话：工具消息角色。
+    ChatRoleTool,
+    /// 对话：系统消息角色。
+    ChatRoleSystem,
     /// 首页：最近会话分组。
     HomeRecentSessions,
 }
@@ -264,6 +284,16 @@ impl Msg {
         Self::ChatEmptySessions,
         Self::ChatAccount,
         Self::ChatNoSelection,
+        Self::ChatMessages,
+        Self::ChatLoadingMessages,
+        Self::ChatEmptyMessages,
+        Self::ChatMessagesLoadFailed,
+        Self::ChatSendFailed,
+        Self::ChatSending,
+        Self::ChatRoleUser,
+        Self::ChatRoleAssistant,
+        Self::ChatRoleTool,
+        Self::ChatRoleSystem,
         Self::HomeRecentSessions,
     ];
 
@@ -330,6 +360,16 @@ impl Msg {
             Self::ChatEmptySessions => "chat.empty_sessions",
             Self::ChatAccount => "chat.account",
             Self::ChatNoSelection => "chat.no_selection",
+            Self::ChatMessages => "chat.messages",
+            Self::ChatLoadingMessages => "chat.loading_messages",
+            Self::ChatEmptyMessages => "chat.empty_messages",
+            Self::ChatMessagesLoadFailed => "chat.messages_load_failed",
+            Self::ChatSendFailed => "chat.send_failed",
+            Self::ChatSending => "chat.sending",
+            Self::ChatRoleUser => "chat.role_user",
+            Self::ChatRoleAssistant => "chat.role_assistant",
+            Self::ChatRoleTool => "chat.role_tool",
+            Self::ChatRoleSystem => "chat.role_system",
             Self::HomeRecentSessions => "home.recent_sessions",
         }
     }
@@ -405,6 +445,16 @@ const TABLE_ZH: Table = &[
     ("chat.empty_sessions", "还没有会话"),
     ("chat.account", "当前用户"),
     ("chat.no_selection", "选择一个会话查看详情"),
+    ("chat.messages", "消息"),
+    ("chat.loading_messages", "正在加载消息…"),
+    ("chat.empty_messages", "还没有消息，发送第一条吧"),
+    ("chat.messages_load_failed", "加载消息失败"),
+    ("chat.send_failed", "发送失败"),
+    ("chat.sending", "正在发送…"),
+    ("chat.role_user", "你"),
+    ("chat.role_assistant", "助手"),
+    ("chat.role_tool", "工具"),
+    ("chat.role_system", "系统"),
     ("home.recent_sessions", "最近会话"),
 ];
 
@@ -475,6 +525,19 @@ const TABLE_EN: Table = &[
     ("chat.empty_sessions", "No conversations yet"),
     ("chat.account", "Signed in as"),
     ("chat.no_selection", "Select a conversation to see it here"),
+    ("chat.messages", "Messages"),
+    ("chat.loading_messages", "Loading messages…"),
+    (
+        "chat.empty_messages",
+        "No messages yet. Send the first one.",
+    ),
+    ("chat.messages_load_failed", "Couldn't load messages"),
+    ("chat.send_failed", "Couldn't send the message"),
+    ("chat.sending", "Sending…"),
+    ("chat.role_user", "You"),
+    ("chat.role_assistant", "Assistant"),
+    ("chat.role_tool", "Tool"),
+    ("chat.role_system", "System"),
     ("home.recent_sessions", "Recent conversations"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
@@ -543,6 +606,19 @@ const TABLE_AR: Table = &[
     ("chat.empty_sessions", "لا توجد محادثات بعد"),
     ("chat.account", "المستخدم الحالي"),
     ("chat.no_selection", "اختر محادثة لعرضها هنا"),
+    ("chat.messages", "الرسائل"),
+    ("chat.loading_messages", "جارٍ تحميل الرسائل…"),
+    (
+        "chat.empty_messages",
+        "لا توجد رسائل بعد. أرسل الرسالة الأولى.",
+    ),
+    ("chat.messages_load_failed", "تعذّر تحميل الرسائل"),
+    ("chat.send_failed", "تعذّر إرسال الرسالة"),
+    ("chat.sending", "جارٍ الإرسال…"),
+    ("chat.role_user", "أنت"),
+    ("chat.role_assistant", "المساعد"),
+    ("chat.role_tool", "أداة"),
+    ("chat.role_system", "النظام"),
     ("home.recent_sessions", "أحدث المحادثات"),
 ];
 
@@ -633,7 +709,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 61, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 71, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

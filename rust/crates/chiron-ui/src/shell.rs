@@ -5,14 +5,18 @@
 
 use std::sync::Arc;
 
-use chiron_client::{ChironClient, SessionSummary};
+use chiron_client::{ChironClient, MessageSummary, SessionSummary};
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
 use gpui_kit::*;
 
-use crate::chat::{self, ChatPhase, ChatState, format_session_time, user_display_name};
+use crate::chat::{
+    self, ChatFailure, ChatPhase, ChatState, MessagePhase, format_session_time, message_role_label,
+    user_display_name,
+};
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
 use crate::tokens::{
@@ -115,6 +119,11 @@ pub struct AppShell {
     client: Option<Arc<dyn ChironClient>>,
     chat: ChatState,
     hydration_started: bool,
+    chat_scroll: ScrollHandle,
+    input_state: Option<Entity<TextareaState>>,
+    input_placeholder_lang: Option<Lang>,
+    pending_input_clear: bool,
+    _input_subscription: Option<Subscription>,
 }
 
 impl AppShell {
@@ -131,10 +140,16 @@ impl AppShell {
             client: None,
             chat: ChatState::new(),
             hydration_started: false,
+            chat_scroll: ScrollHandle::new(),
+            input_state: None,
+            input_placeholder_lang: None,
+            pending_input_clear: false,
+            _input_subscription: None,
         }
     }
 
-    /// 创建注入 `client` 的壳视图：首次渲染时自动异步加载当前用户与会话列表。
+    /// 创建注入 `client` 的壳视图：首次渲染时自动异步加载当前用户、会话列表，
+    /// 以及默认选中会话的消息转录。
     ///
     /// 未调用本构造函数的旧调用方保持 [`AppShell::new`] 的静态行为，不发出任何请求。
     /// `client` 以 trait object 注入，测试可使用内存实现；浏览器环境缺少必要传输能力时，
@@ -281,6 +296,58 @@ impl AppShell {
             let outcome = chat::hydrate(client.as_ref()).await;
             let _ = this.update(cx, |shell, cx| {
                 shell.chat.apply_hydration(outcome);
+                // 默认选中项（或保留的选中项）确定后立即加载其消息；空列表不会发请求。
+                shell.start_message_load(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 加载当前选中会话的消息；响应回来时由 [`ChatState`] 的代数守卫决定是否应用。
+    fn start_message_load(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_message_load() else {
+            return;
+        };
+        let session_id = request.session_id().to_owned();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::load_messages(client.as_ref(), &session_id).await;
+            let _ = this.update(cx, |shell, cx| {
+                let loaded = outcome.is_ok();
+                if shell.chat.apply_message_load(&request, outcome) && loaded {
+                    shell.chat_scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 发送当前输入；只调用 `send_message`，成功后由下一次渲染清空真实输入组件。
+    fn start_send(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_send() else {
+            return;
+        };
+        let session_id = request.session_id().to_owned();
+        let content = request.content().to_owned();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::send_message(client.as_ref(), &session_id, &content).await;
+            let _ = this.update(cx, |shell, cx| {
+                let succeeded = outcome.is_ok();
+                if shell.chat.apply_send(&request, outcome) && succeeded {
+                    // 仅当 ChatState 确实按发送成功清空了输入时才同步清空真实输入组件。
+                    if shell.chat.draft().is_empty() {
+                        shell.pending_input_clear = true;
+                    }
+                    shell.chat_scroll.scroll_to_bottom();
+                }
                 cx.notify();
             });
         })
@@ -290,6 +357,15 @@ impl AppShell {
     fn on_retry_hydration(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.start_hydration(cx);
         cx.notify();
+    }
+
+    fn on_retry_messages(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_message_load(cx);
+        cx.notify();
+    }
+
+    fn on_send_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_send(cx);
     }
 
     fn on_new_session_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -302,12 +378,63 @@ impl AppShell {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let outcome = chat::create_session(client.as_ref()).await;
+            let created = matches!(&outcome, chat::CreateOutcome::Created { .. });
             let _ = this.update(cx, |shell, cx| {
                 shell.chat.apply_create(outcome);
+                if created {
+                    // 新会话的转录应为空，同样走加载流程（空结果也是 Ready）。
+                    shell.start_message_load(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// 首次渲染时创建真实输入组件（仅注入 client 后），订阅文本变化与提交键。
+    ///
+    /// 这里只创建组件，不发起任何会话请求；语言变化时同步占位文案。
+    fn ensure_chat_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.is_none() {
+            return;
+        }
+        if let Some(input) = self.input_state.clone() {
+            if self.input_placeholder_lang != Some(self.lang) {
+                self.input_placeholder_lang = Some(self.lang);
+                let placeholder = tr(self.lang, Msg::ChatPlaceholder);
+                // 在本次渲染效果周期结束后再改另一个实体，避免渲染期间重入通知。
+                cx.defer_in(window, move |_shell, window, cx| {
+                    input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                });
+            }
+            return;
+        }
+        let placeholder = tr(self.lang, Msg::ChatPlaceholder);
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(placeholder)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+        });
+        let subscription = cx.subscribe(
+            &state,
+            |this: &mut Self, state, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let value = state.read(cx).value().to_string();
+                    this.chat.set_draft(value);
+                    cx.notify();
+                }
+                // submit_on_enter 开启后 Enter 与 Ctrl/Cmd+Enter 都触发提交；
+                // Shift+Enter 仍插入换行，不应误发。
+                InputEvent::PressEnter { shift: false, .. } => this.start_send(cx),
+                _ => {}
+            },
+        );
+        self.input_state = Some(state);
+        self.input_placeholder_lang = Some(self.lang);
+        self._input_subscription = Some(subscription);
     }
 
     fn on_toggle_palette(
@@ -707,7 +834,11 @@ impl AppShell {
                             .child(time)
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let changed = this.chat.selected_id() != Some(id.as_str());
                         if this.chat.select(&id) {
+                            if changed {
+                                this.start_message_load(cx);
+                            }
                             this.select(Msg::NavChat);
                             cx.notify();
                         }
@@ -1005,25 +1136,7 @@ impl AppShell {
                     );
                 }
                 let detail: AnyElement = match self.chat.selected_session() {
-                    Some(session) => div()
-                        .id("chat-session-detail")
-                        .accessibility_id("chat-session-detail")
-                        .v_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(FONT_SIZE_LG))
-                                .font_semibold()
-                                .text_color(gpui_kit::rgb(color_u32(theme.text)))
-                                .child(session_title(session)),
-                        )
-                        .children(session_time(session).map(|time| {
-                            div()
-                                .text_size(px(FONT_SIZE_XS))
-                                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
-                                .child(time)
-                        }))
-                        .into_any_element(),
+                    Some(session) => self.chat_session_detail(session, cx),
                     None if self.chat.sessions().is_empty() => self
                         .chat_panel_message("chat-detail-empty", tr(lang, Msg::ChatEmptySessions))
                         .into_any_element(),
@@ -1035,7 +1148,14 @@ impl AppShell {
                         .into_any_element(),
                 };
                 blocks.push(detail);
-                div().v_flex().gap_4().children(blocks).into_any_element()
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .gap_4()
+                    .children(blocks)
+                    .into_any_element()
             }
         };
         div()
@@ -1050,7 +1170,326 @@ impl AppShell {
             .border_color(gpui_kit::rgb(color_u32(theme.border)))
             .bg(gpui_kit::rgb(color_u32(theme.surface)))
             .children(header)
-            .child(content)
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(content),
+            )
+    }
+
+    /// 选中会话的详情：标题、可滚动转录、发送错误与真实输入区。
+    fn chat_session_detail(&self, session: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        blocks.push(
+            div()
+                .v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_LG))
+                        .font_semibold()
+                        .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                        .child(session_title(session)),
+                )
+                .children(session_time(session).map(|time| {
+                    div()
+                        .text_size(px(FONT_SIZE_XS))
+                        .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                        .child(time)
+                }))
+                .into_any_element(),
+        );
+        blocks.push(self.chat_transcript(cx));
+        if let Some(failure) = self.chat.send_error() {
+            blocks.push(self.chat_send_error(failure, cx).into_any_element());
+        }
+        blocks.push(self.chat_composer(cx).into_any_element());
+        div()
+            .id("chat-session-detail")
+            .accessibility_id("chat-session-detail")
+            .v_flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .gap_3()
+            .children(blocks)
+            .into_any_element()
+    }
+
+    /// 转录区：加载/空/错误重试/真实消息列表，长列表在自身容器内纵向滚动。
+    fn chat_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        match self.chat.message_phase() {
+            MessagePhase::Idle | MessagePhase::Loading => div()
+                .id("chat-messages-loading")
+                .accessibility_id("chat-messages-loading")
+                .v_flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .px_3()
+                .py_4()
+                .text_size(px(FONT_SIZE_SM))
+                .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                .child(tr(lang, Msg::ChatLoadingMessages))
+                .into_any_element(),
+            MessagePhase::Failed(failure) => div()
+                .id("chat-messages-error")
+                .accessibility_id("chat-messages-error")
+                .v_flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .items_start()
+                .gap_3()
+                .px_3()
+                .py_4()
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_SM))
+                        .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                        .child(tr(lang, failure.message(Msg::ChatMessagesLoadFailed))),
+                )
+                .child(self.chat_text_button(
+                    "chat-messages-retry",
+                    tr(lang, Msg::Retry),
+                    true,
+                    Self::on_retry_messages,
+                    cx,
+                ))
+                .into_any_element(),
+            MessagePhase::Ready => {
+                if self.chat.messages().is_empty() {
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .child(self.chat_panel_message(
+                            "chat-messages-empty",
+                            tr(lang, Msg::ChatEmptyMessages),
+                        ))
+                        .into_any_element()
+                } else {
+                    let rows = self
+                        .chat
+                        .messages()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, message)| {
+                            self.chat_message_row(index, message, cx).into_any_element()
+                        })
+                        .collect::<Vec<_>>();
+                    div()
+                        .id("chat-messages-scroll")
+                        .role(Role::List)
+                        .track_scroll(&self.chat_scroll)
+                        .accessibility_id("chat-messages-list")
+                        .aria_label(tr(lang, Msg::ChatMessages))
+                        .v_flex()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .gap_2()
+                        .overflow_y_scroll()
+                        .children(rows)
+                        .into_any_element()
+                }
+            }
+        }
+    }
+
+    /// 单条消息：区分角色、显示时间，内容按原文纯文本渲染（不解析 Markdown/HTML）。
+    fn chat_message_row(
+        &self,
+        index: usize,
+        message: &MessageSummary,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let role = message.role.trim().to_ascii_lowercase();
+        let (background, border, accent) = match role.as_str() {
+            "user" => (theme.selection, theme.primary, theme.primary),
+            "assistant" => (theme.base, theme.border, theme.accent),
+            "tool" => (theme.code_bg, theme.border, theme.info),
+            _ => (theme.elevated, theme.border, theme.muted),
+        };
+        let role_label = match message_role_label(&message.role) {
+            Some(label) => tr(lang, label).to_owned(),
+            None => {
+                let raw = message.role.trim();
+                if raw.is_empty() {
+                    "—".to_owned()
+                } else {
+                    raw.to_owned()
+                }
+            }
+        };
+        div()
+            .id(("chat-message", index))
+            .role(Role::ListItem)
+            .accessibility_id(format!("chat.message.{index}"))
+            .aria_label(role_label.clone())
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(border)))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(accent)))
+                            .child(role_label),
+                    )
+                    .children(format_session_time(message.created_at).map(|time| {
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(time)
+                    })),
+            )
+            // 原文纯文本：GPUI 文本元素不会把内容解释为 Markdown、HTML 或可点击组件。
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(FONT_SIZE_BASE))
+                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                    .child(message.content.clone()),
+            )
+    }
+
+    /// 发送失败提示与重试按钮；输入内容仍保留在输入组件中。
+    fn chat_send_error(&self, failure: ChatFailure, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        div()
+            .id("chat-send-error")
+            .accessibility_id("chat-send-error")
+            .flex_row_dir(cx)
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .text_size(px(FONT_SIZE_SM))
+                    .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                    .child(tr(lang, failure.message(Msg::ChatSendFailed))),
+            )
+            .child(self.chat_text_button(
+                "chat-send-retry",
+                tr(lang, Msg::Retry),
+                true,
+                Self::on_send_click,
+                cx,
+            ))
+    }
+
+    /// 底部真实输入区：gpui-component Textarea + 发送按钮。
+    fn chat_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let sending = self.chat.is_sending();
+        let enabled = self.chat.can_send();
+        let placeholder = tr(lang, Msg::ChatPlaceholder);
+        let label = if sending {
+            tr(lang, Msg::ChatSending)
+        } else {
+            tr(lang, Msg::Send)
+        };
+        div()
+            .id("chat-composer")
+            .accessibility_id("chat-composer")
+            .v_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.base)))
+            .when_some(self.input_state.clone(), |this, input| {
+                this.child(
+                    Textarea::new(&input)
+                        .w_full()
+                        .disabled(sending)
+                        .accessibility_id("chat-input")
+                        .aria_label(placeholder),
+                )
+            })
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(div().flex_1())
+                    .child(self.chat_text_button(
+                        "chat-send",
+                        label,
+                        enabled,
+                        Self::on_send_click,
+                        cx,
+                    )),
+            )
+    }
+
+    /// 转录/发送操作按钮：禁用时仅保留视觉禁用态，点击由状态机的令牌守卫拒绝。
+    fn chat_text_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        handler: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let hover = theme.hover;
+        let background = if enabled { theme.primary } else { theme.active };
+        let foreground = if enabled {
+            theme.on_primary
+        } else {
+            theme.muted
+        };
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(id)
+            .aria_label(label)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(foreground)))
+            .when(enabled, |this| {
+                this.cursor_pointer()
+                    .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+                    .on_click(cx.listener(handler))
+            })
+            .child(label)
     }
 
     fn chat_new_session_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1174,7 +1613,12 @@ impl AppShell {
                     .child(time)
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let changed = this.chat.selected_id() != Some(id.as_str());
                 if this.chat.select(&id) {
+                    // 只有选中项真正变化时才加载；重复点击当前会话保持转录不变。
+                    if changed {
+                        this.start_message_load(cx);
+                    }
                     cx.notify();
                 }
             }))
@@ -1575,6 +2019,19 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         install_bindings(cx);
         sync_layout_direction(self.lang, cx);
+        // 真实输入组件只在首次渲染创建一次；重复渲染不会重复创建或发请求。
+        self.ensure_chat_input(&mut *window, cx);
+        // 发送成功清空 ChatState.draft 后，在下一次渲染同步清空真实输入组件。
+        if self.pending_input_clear {
+            self.pending_input_clear = false;
+            cx.defer_in(window, |shell, window, cx| {
+                if let Some(input) = shell.input_state.clone() {
+                    input.update(cx, |state, cx| {
+                        state.set_value("", window, cx);
+                    });
+                }
+            });
+        }
         // 只在首次渲染启动一次 hydration；重试由错误态的按钮显式触发。
         if self.client.is_some() && !self.hydration_started {
             self.hydration_started = true;
@@ -1703,6 +2160,21 @@ mod tests {
         }
 
         async fn delete_session(&self, _id: &str) -> Result<(), ClientError> {
+            Err(unsupported())
+        }
+
+        async fn list_messages(
+            &self,
+            _session_id: &str,
+        ) -> Result<chiron_client::MessageListResponse, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn send_message(
+            &self,
+            _session_id: &str,
+            _content: &str,
+        ) -> Result<chiron_client::MessageSummary, ClientError> {
             Err(unsupported())
         }
 

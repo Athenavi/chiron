@@ -4,6 +4,7 @@ use std::pin::Pin;
 
 use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
 use futures_core::Stream;
+use serde::{Deserialize, Serialize};
 
 use crate::error::ClientError;
 use crate::sse::SseEvent;
@@ -18,12 +19,61 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> 
 #[cfg(target_arch = "wasm32")]
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> + 'static>>;
 
+/// One message in a session transcript.
+///
+/// The gateway returns `created_at` as an RFC 3339 string; the client converts it to Unix
+/// milliseconds. Serialized field names are camelCase (`sessionId`, `createdAt`), matching
+/// the contract DTOs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSummary {
+    /// Message id.
+    pub id: String,
+    /// Id of the session that owns the message.
+    pub session_id: String,
+    /// Position of the message within its session, starting at 1 and increasing by one.
+    pub seq: i64,
+    /// Message role, for example `user` or `assistant`.
+    pub role: String,
+    /// Message body, preserved verbatim by the gateway.
+    pub content: String,
+    /// Creation time as Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// A session transcript, in the order returned by the gateway (ascending `seq`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageListResponse {
+    /// Messages ordered by [`MessageSummary::seq`].
+    #[serde(default)]
+    pub messages: Vec<MessageSummary>,
+    /// Total number of messages in the session (not just this page).
+    #[serde(default)]
+    pub total: usize,
+}
+
+impl MessageListResponse {
+    /// Build a response for `messages` with `total` set to their count.
+    pub fn new(messages: Vec<MessageSummary>) -> Self {
+        let total = messages.len();
+        Self { messages, total }
+    }
+
+    /// Replace the total message count reported by the server.
+    pub fn with_total(mut self, total: usize) -> Self {
+        self.total = total;
+        self
+    }
+}
+
 /// Asynchronous operations a UI or shell needs from the Chiron gateway.
 ///
 /// The trait is transport-agnostic: every target uses `HttpChironClient`, which is
 /// `reqwest`-based on native builds and Fetch/`ReadableStream`-based on wasm32. Methods
-/// return `chiron-contract` DTOs; session tokens stay inside the implementation and are
-/// never returned to callers.
+/// return `chiron-contract` DTOs, except for the client-owned [`MessageSummary`] and
+/// [`MessageListResponse`] message types; session tokens stay inside the implementation
+/// and are never returned to callers.
 ///
 /// Authentication state:
 /// - a successful [`login`](Self::login) or [`bootstrap_local`](Self::bootstrap_local)
@@ -94,6 +144,26 @@ pub trait ChironClient: Send + Sync {
     ///
     /// The id is treated as one opaque path segment and percent-encoded.
     async fn delete_session(&self, id: &str) -> Result<(), ClientError>;
+
+    /// Read a session's messages: `GET /v1/sessions/{id}/messages`.
+    ///
+    /// The messages are returned in the gateway's order (ascending `seq`), with RFC 3339
+    /// timestamps converted to Unix milliseconds. The id is treated as one opaque path
+    /// segment and percent-encoded. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`].
+    async fn list_messages(&self, session_id: &str) -> Result<MessageListResponse, ClientError>;
+
+    /// Append a user message: `POST /v1/sessions/{id}/messages` with `{"content":"..."}`.
+    ///
+    /// The gateway validates and stores the content verbatim, and the returned summary is
+    /// the message record the server created. The id is treated as one opaque path segment
+    /// and percent-encoded. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`].
+    async fn send_message(
+        &self,
+        session_id: &str,
+        content: &str,
+    ) -> Result<MessageSummary, ClientError>;
 
     /// Open the gateway event stream: `GET /v1/events` (`text/event-stream`).
     ///

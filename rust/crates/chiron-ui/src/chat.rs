@@ -1,11 +1,15 @@
 //! Chat 页的会话状态机与 `chiron-client` 异步结果映射。
 //!
 //! 本模块不依赖 gpui：[`AppShell`](crate::AppShell) 只负责把 `hydrate` /
-//! `create_session` 返回的 future 交给 `cx.spawn`，完成后在 UI 线程用 `this.update`
-//! 把结果写入 [`ChatState`]。因此加载、空列表、失败重试、新建与选中都能在无窗口测试中
-//! 完整覆盖，也不会在 `render` 中重复发请求。
+//! `create_session` / `list_messages` / `send_message` 返回的 future 交给 `cx.spawn`，
+//! 完成后在 UI 线程用 `this.update` 把结果写入 [`ChatState`]。因此会话加载、空列表、
+//! 失败重试、新建与选中、消息转录与发送都能在无窗口测试中完整覆盖，也不会在 `render`
+//! 中重复发请求。每次会话切换都会推进内部代数，旧请求的结果由
+//! [`ChatState::apply_message_load`] / [`ChatState::apply_send`] 丢弃。
 
-use chiron_client::{AuthUser, ChironClient, ClientError, CreateSessionRequest, SessionSummary};
+use chiron_client::{
+    AuthUser, ChironClient, ClientError, CreateSessionRequest, MessageSummary, SessionSummary,
+};
 
 use crate::i18n::Msg;
 
@@ -111,7 +115,58 @@ pub enum CreateOutcome {
     },
 }
 
-/// Chat 页的纯状态：当前用户、会话列表、选中项与新建/刷新进度。
+/// 选中会话的消息加载阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MessagePhase {
+    /// 没有选中会话，或尚未开始加载。
+    #[default]
+    Idle,
+    /// 正在加载选中会话的消息。
+    Loading,
+    /// 选中会话的消息已就绪（可以为空）。
+    Ready,
+    /// 消息加载失败，可重试。
+    Failed(ChatFailure),
+}
+
+/// 一次消息加载请求的防陈旧令牌。
+///
+/// 每次开始加载都会推进会话代数；只有代数与当前选中会话都匹配的结果才会写回状态，
+/// 因此旧会话或旧请求的响应不会覆盖新选中的会话。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageLoadRequest {
+    session_id: String,
+    epoch: u64,
+}
+
+impl MessageLoadRequest {
+    /// 该请求所属的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
+/// 一次发送请求的防陈旧令牌；`content` 已去除首尾空白。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendRequest {
+    session_id: String,
+    content: String,
+    epoch: u64,
+}
+
+impl SendRequest {
+    /// 该请求所属的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// 已规范化为非空文本的发送内容。
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+}
+
+/// Chat 页的纯状态：当前用户、会话列表、选中项、转录、输入与新建/刷新进度。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatState {
     phase: ChatPhase,
@@ -120,6 +175,12 @@ pub struct ChatState {
     selected: Option<String>,
     creating: bool,
     action_error: Option<ChatActionError>,
+    messages: Vec<MessageSummary>,
+    message_phase: MessagePhase,
+    send_error: Option<ChatFailure>,
+    sending: bool,
+    draft: String,
+    epoch: u64,
 }
 
 impl ChatState {
@@ -172,11 +233,72 @@ impl ChatState {
         self.action_error
     }
 
+    /// 当前选中会话的转录（保持服务端返回顺序）。
+    pub fn messages(&self) -> &[MessageSummary] {
+        &self.messages
+    }
+
+    /// 选中会话的消息加载阶段。
+    pub fn message_phase(&self) -> &MessagePhase {
+        &self.message_phase
+    }
+
+    /// 最近一次发送失败的分类；开始新的加载/发送或切换会话时清除。
+    pub fn send_error(&self) -> Option<ChatFailure> {
+        self.send_error
+    }
+
+    /// 是否正在等待 `send_message`。
+    pub fn is_sending(&self) -> bool {
+        self.sending
+    }
+
+    /// 输入区的当前文本；真实输入组件通过 `set_draft` 与之同步，便于无窗口测试。
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
+    /// 更新输入区文本；不会发出任何请求。
+    pub fn set_draft(&mut self, draft: impl Into<String>) {
+        self.draft = draft.into();
+    }
+
+    /// 当前是否允许发送：列表已就绪、已选中会话、消息已加载且输入非空。
+    pub fn can_send(&self) -> bool {
+        self.phase == ChatPhase::Ready
+            && !self.sending
+            && matches!(self.message_phase, MessagePhase::Ready)
+            && self.selected.is_some()
+            && !self.draft.trim().is_empty()
+    }
+
+    /// 使当前转录失效：推进会话代数、清空消息、取消发送中标记与待重试错误。
+    fn invalidate_messages(&mut self, phase: MessagePhase) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.messages.clear();
+        self.message_phase = phase;
+        self.sending = false;
+        self.send_error = None;
+    }
+
+    /// 按 id 合并一条消息：已存在则替换，否则追加，避免发送/加载结果重复显示。
+    fn upsert_message(&mut self, message: MessageSummary) {
+        match self
+            .messages
+            .iter_mut()
+            .find(|existing| existing.id == message.id)
+        {
+            Some(existing) => *existing = message,
+            None => self.messages.push(message),
+        }
+    }
+
     /// 进入加载态并清除上一轮操作错误；在结果到达前保留已有数据。
     pub fn begin_hydration(&mut self) {
         self.phase = ChatPhase::Loading;
         self.action_error = None;
         self.creating = false;
+        self.invalidate_messages(MessagePhase::Idle);
     }
 
     /// 应用一次启动 hydration 的结果。
@@ -195,12 +317,19 @@ impl ChatState {
                 self.selected = previously_selected
                     .filter(|id| self.sessions.iter().any(|session| &session.id == id))
                     .or_else(|| self.sessions.first().map(|session| session.id.clone()));
+                let phase = if self.selected.is_some() {
+                    MessagePhase::Loading
+                } else {
+                    MessagePhase::Idle
+                };
+                self.invalidate_messages(phase);
             }
             HydrationOutcome::Failed { user, failure } => {
                 self.user = user;
                 self.sessions.clear();
                 self.selected = None;
                 self.phase = ChatPhase::Failed(failure);
+                self.invalidate_messages(MessagePhase::Idle);
             }
         }
     }
@@ -227,6 +356,7 @@ impl ChatState {
             }
             CreateOutcome::Created { summary, refreshed } => {
                 self.selected = Some(summary.id.clone());
+                self.invalidate_messages(MessagePhase::Loading);
                 match refreshed {
                     Ok(mut sessions) => {
                         if !sessions.iter().any(|session| session.id == summary.id) {
@@ -252,13 +382,123 @@ impl ChatState {
     }
 
     /// 选中列表中的会话；id 不存在时返回 `false` 并保持原选中项。
+    ///
+    /// 选中项真正变化时清空旧转录、进入 [`MessagePhase::Loading`] 并推进会话代数；
+    /// 调用方随后用 [`begin_message_load`](Self::begin_message_load) 发起加载。
     pub fn select(&mut self, id: &str) -> bool {
         if self.sessions.iter().any(|session| session.id == id) {
-            self.selected = Some(id.to_owned());
+            if self.selected.as_deref() != Some(id) {
+                self.selected = Some(id.to_owned());
+                self.invalidate_messages(MessagePhase::Loading);
+            }
             true
         } else {
             false
         }
+    }
+
+    /// 开始加载选中会话的消息。
+    ///
+    /// 返回的令牌必须原样交给 [`apply_message_load`](Self::apply_message_load)；
+    /// 选中会话变化、重新加载或 hydration/新建会话都会让旧令牌失效。没有选中会话
+    /// 或列表尚未就绪时返回 `None`，并把消息阶段置为 [`MessagePhase::Idle`]。
+    pub fn begin_message_load(&mut self) -> Option<MessageLoadRequest> {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.messages.clear();
+        self.sending = false;
+        self.send_error = None;
+        if self.phase != ChatPhase::Ready {
+            self.message_phase = MessagePhase::Idle;
+            return None;
+        }
+        let Some(session_id) = self.selected.clone() else {
+            self.message_phase = MessagePhase::Idle;
+            return None;
+        };
+        self.message_phase = MessagePhase::Loading;
+        Some(MessageLoadRequest {
+            session_id,
+            epoch: self.epoch,
+        })
+    }
+
+    /// 应用一次消息加载结果；令牌已过期或会话不匹配时忽略并返回 `false`。
+    pub fn apply_message_load(
+        &mut self,
+        request: &MessageLoadRequest,
+        outcome: Result<Vec<MessageSummary>, ChatFailure>,
+    ) -> bool {
+        if request.epoch != self.epoch
+            || self.selected.as_deref() != Some(request.session_id.as_str())
+            || !matches!(self.message_phase, MessagePhase::Loading)
+        {
+            return false;
+        }
+        match outcome {
+            Ok(messages) => {
+                self.messages.clear();
+                for message in messages {
+                    self.upsert_message(message);
+                }
+                self.message_phase = MessagePhase::Ready;
+            }
+            Err(failure) => {
+                self.messages.clear();
+                self.message_phase = MessagePhase::Failed(failure);
+            }
+        }
+        true
+    }
+
+    /// 开始发送当前输入；仅当 [`can_send`](Self::can_send) 为真时返回令牌。
+    ///
+    /// 发送期间 [`can_send`](Self::can_send) 为假，重复调用返回 `None`，因此同一
+    /// 条内容不会被并发发送两次。
+    pub fn begin_send(&mut self) -> Option<SendRequest> {
+        if !self.can_send() {
+            return None;
+        }
+        let session_id = self.selected.clone()?;
+        let content = self.draft.trim().to_owned();
+        self.sending = true;
+        self.send_error = None;
+        Some(SendRequest {
+            session_id,
+            content,
+            epoch: self.epoch,
+        })
+    }
+
+    /// 应用一次发送结果；令牌已过期（例如期间切换了会话）时忽略并返回 `false`。
+    ///
+    /// 成功后按 id 去重追加服务端返回的消息，并在输入区仍是刚发送的内容时清空输入；
+    /// 失败时保留输入内容并记录可本地化的错误，等待用户重试。这里只消费服务端返回的
+    /// 用户消息，不会伪造助手回复。
+    pub fn apply_send(
+        &mut self,
+        request: &SendRequest,
+        outcome: Result<MessageSummary, ChatFailure>,
+    ) -> bool {
+        if request.epoch != self.epoch
+            || self.selected.as_deref() != Some(request.session_id.as_str())
+            || !self.sending
+        {
+            return false;
+        }
+        self.sending = false;
+        match outcome {
+            Ok(message) => {
+                self.send_error = None;
+                self.upsert_message(message);
+                if self.draft.trim() == request.content {
+                    self.draft.clear();
+                }
+            }
+            Err(failure) => {
+                self.send_error = Some(failure);
+            }
+        }
+        true
     }
 }
 
@@ -309,6 +549,41 @@ pub(crate) async fn create_session(client: &dyn ChironClient) -> CreateOutcome {
         Err(error) => Err(ChatFailure::from_client_error(&error)),
     };
     CreateOutcome::Created { summary, refreshed }
+}
+
+/// 加载会话消息；错误只保留可本地化的分类。
+pub(crate) async fn load_messages(
+    client: &dyn ChironClient,
+    session_id: &str,
+) -> Result<Vec<MessageSummary>, ChatFailure> {
+    client
+        .list_messages(session_id)
+        .await
+        .map(|response| response.messages)
+        .map_err(|error| ChatFailure::from_client_error(&error))
+}
+
+/// 发送一条用户消息；只调用 `send_message`，不生成或伪造任何助手回复。
+pub(crate) async fn send_message(
+    client: &dyn ChironClient,
+    session_id: &str,
+    content: &str,
+) -> Result<MessageSummary, ChatFailure> {
+    client
+        .send_message(session_id, content)
+        .await
+        .map_err(|error| ChatFailure::from_client_error(&error))
+}
+
+/// 把消息角色映射为本地化标签；未知角色返回 `None`，由界面原样显示角色文本。
+pub fn message_role_label(role: &str) -> Option<Msg> {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "user" => Some(Msg::ChatRoleUser),
+        "assistant" => Some(Msg::ChatRoleAssistant),
+        "tool" => Some(Msg::ChatRoleTool),
+        "system" => Some(Msg::ChatRoleSystem),
+        _ => None,
+    }
 }
 
 /// 当前用户的展示名：`name` → `nickname` → `username` → `email` → `id`，均为空时返回空串。
@@ -375,7 +650,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use async_trait::async_trait;
-    use chiron_client::{EventStream, SessionListResponse};
+    use chiron_client::{EventStream, MessageListResponse, SessionListResponse};
 
     use super::*;
 
@@ -396,6 +671,24 @@ mod tests {
             model: None,
             created_at: updated_at,
             updated_at,
+        }
+    }
+
+    fn message(
+        id: &str,
+        session_id: &str,
+        seq: i64,
+        role: &str,
+        content: &str,
+        created_at: i64,
+    ) -> MessageSummary {
+        MessageSummary {
+            id: id.to_owned(),
+            session_id: session_id.to_owned(),
+            seq,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            created_at,
         }
     }
 
@@ -425,10 +718,14 @@ mod tests {
         current_session_result: Result<AuthUser, ClientError>,
         sessions_result: Result<Vec<SessionSummary>, ClientError>,
         create_result: Result<SessionSummary, ClientError>,
+        messages_result: Result<Vec<MessageSummary>, ClientError>,
+        send_result: Result<MessageSummary, ClientError>,
         bootstrap_calls: u32,
         current_session_calls: u32,
         list_calls: u32,
         create_calls: u32,
+        messages_calls: Vec<String>,
+        send_calls: Vec<(String, String)>,
     }
 
     impl Default for FakeState {
@@ -439,10 +736,31 @@ mod tests {
                 current_session_result: Ok(owner()),
                 sessions_result: Ok(vec![session("sess_1", "First chat", 1_700_000_000_000)]),
                 create_result: Ok(session("sess_new", "New chat", 1_700_000_100_000)),
+                messages_result: Ok(vec![
+                    message("msg_1", "sess_1", 1, "user", "Hello", 1_700_000_000_000),
+                    message(
+                        "msg_2",
+                        "sess_1",
+                        2,
+                        "assistant",
+                        "Hi there",
+                        1_700_000_010_000,
+                    ),
+                ]),
+                send_result: Ok(message(
+                    "msg_new",
+                    "sess_1",
+                    3,
+                    "user",
+                    "Follow-up",
+                    1_700_000_100_000,
+                )),
                 bootstrap_calls: 0,
                 current_session_calls: 0,
                 list_calls: 0,
                 create_calls: 0,
+                messages_calls: Vec::new(),
+                send_calls: Vec::new(),
             }
         }
     }
@@ -530,6 +848,30 @@ mod tests {
 
         async fn delete_session(&self, _id: &str) -> Result<(), ClientError> {
             Err(fake_unsupported())
+        }
+
+        async fn list_messages(
+            &self,
+            session_id: &str,
+        ) -> Result<MessageListResponse, ClientError> {
+            self.write(|state| {
+                state.messages_calls.push(session_id.to_owned());
+                state.messages_result.clone()
+            })
+            .map(MessageListResponse::new)
+        }
+
+        async fn send_message(
+            &self,
+            session_id: &str,
+            content: &str,
+        ) -> Result<MessageSummary, ClientError> {
+            self.write(|state| {
+                state
+                    .send_calls
+                    .push((session_id.to_owned(), content.to_owned()));
+                state.send_result.clone()
+            })
         }
 
         async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
@@ -1077,5 +1419,453 @@ mod tests {
         assert_eq!(shell.chat_state().phase(), &ChatPhase::Loading);
         assert!(shell.chat_state().sessions().is_empty());
         assert!(!shell.chat_state().is_creating());
+        assert_eq!(shell.chat_state().message_phase(), &MessagePhase::Idle);
+        assert!(shell.chat_state().messages().is_empty());
+        assert!(!shell.chat_state().is_sending());
+    }
+
+    fn loaded_state() -> ChatState {
+        let mut state = ready_state();
+        let request = state.begin_message_load().expect("默认选中会话");
+        assert!(state.apply_message_load(
+            &request,
+            Ok(vec![
+                message("msg_1", "sess_1", 1, "user", "Hello", 1_700_000_000_000),
+                message(
+                    "msg_2",
+                    "sess_1",
+                    2,
+                    "assistant",
+                    "Hi there",
+                    1_700_000_010_000,
+                ),
+            ]),
+        ));
+        state
+    }
+
+    #[test]
+    fn message_load_success_and_empty_transitions() {
+        let mut state = ready_state();
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+
+        let request = state.begin_message_load().expect("加载令牌");
+        assert_eq!(request.session_id(), "sess_1");
+        let first = message("msg_1", "sess_1", 1, "user", "Hello", 1_700_000_000_000);
+        let second = message(
+            "msg_2",
+            "sess_1",
+            2,
+            "assistant",
+            "Hi there",
+            1_700_000_010_000,
+        );
+        assert!(state.apply_message_load(&request, Ok(vec![first.clone(), second.clone()])));
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+        assert_eq!(state.messages(), &[first, second]);
+
+        let request = state.begin_message_load().expect("重新加载令牌");
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+        assert!(state.messages().is_empty());
+        assert!(state.apply_message_load(&request, Ok(Vec::new())));
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+        assert!(state.messages().is_empty());
+    }
+
+    #[test]
+    fn message_load_failure_can_be_retried_and_stale_tokens_are_ignored() {
+        let mut state = ready_state();
+        let request = state.begin_message_load().expect("加载令牌");
+        assert!(state.apply_message_load(&request, Err(ChatFailure::Other)));
+        assert_eq!(
+            state.message_phase(),
+            &MessagePhase::Failed(ChatFailure::Other)
+        );
+        assert!(state.messages().is_empty());
+
+        // 失败后旧令牌不能把结果写回；重试必须重新取令牌。
+        assert!(!state.apply_message_load(
+            &request,
+            Ok(vec![message(
+                "msg_1",
+                "sess_1",
+                1,
+                "user",
+                "late",
+                1_700_000_000_000,
+            )])
+        ));
+        assert_eq!(
+            state.message_phase(),
+            &MessagePhase::Failed(ChatFailure::Other)
+        );
+
+        let retry = state.begin_message_load().expect("重试令牌");
+        let loaded = vec![message(
+            "msg_1",
+            "sess_1",
+            1,
+            "user",
+            "Hello",
+            1_700_000_000_000,
+        )];
+        assert!(state.apply_message_load(&retry, Ok(loaded.clone())));
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+        assert_eq!(state.messages(), loaded.as_slice());
+    }
+
+    #[test]
+    fn switching_sessions_drops_stale_message_responses() {
+        let mut state = ready_state();
+        let old = state.begin_message_load().expect("旧会话加载令牌");
+
+        assert!(state.select("sess_2"));
+        assert_eq!(state.selected_id(), Some("sess_2"));
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+        assert!(state.messages().is_empty());
+
+        let new = state.begin_message_load().expect("新会话加载令牌");
+        assert_eq!(new.session_id(), "sess_2");
+        assert!(!state.apply_message_load(
+            &old,
+            Ok(vec![message(
+                "old",
+                "sess_1",
+                1,
+                "user",
+                "old",
+                1_700_000_000_000,
+            )])
+        ));
+        assert!(state.messages().is_empty());
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+
+        let fresh = vec![message(
+            "new",
+            "sess_2",
+            1,
+            "user",
+            "new",
+            1_700_000_200_000,
+        )];
+        assert!(state.apply_message_load(&new, Ok(fresh.clone())));
+        assert_eq!(state.messages(), fresh.as_slice());
+
+        // 新结果落地后才到达的更旧响应同样不能覆盖当前转录。
+        assert!(!state.apply_message_load(
+            &old,
+            Ok(vec![message(
+                "old",
+                "sess_1",
+                1,
+                "user",
+                "old",
+                1_700_000_000_000,
+            )])
+        ));
+        assert_eq!(state.messages(), fresh.as_slice());
+
+        // 再次点击当前会话不会清空转录或触发重新加载语义。
+        assert!(state.select("sess_2"));
+        assert_eq!(state.messages(), fresh.as_slice());
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+    }
+
+    #[test]
+    fn default_selection_after_hydration_loads_messages_through_fake() {
+        let fake = FakeClient::default();
+        let mut state = ChatState::loading();
+        state.apply_hydration(block_on(hydrate(&fake)));
+
+        assert_eq!(state.phase(), &ChatPhase::Ready);
+        assert_eq!(state.selected_id(), Some("sess_1"));
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+        assert!(state.messages().is_empty());
+
+        let request = state.begin_message_load().expect("默认选中会话应加载消息");
+        assert_eq!(request.session_id(), "sess_1");
+        assert!(state.apply_message_load(&request, block_on(load_messages(&fake, "sess_1"))));
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+        assert_eq!(state.messages().len(), 2);
+        assert_eq!(state.messages()[0].content, "Hello");
+        assert_eq!(state.messages()[1].role, "assistant");
+        fake.read(|state| {
+            assert_eq!(state.messages_calls, vec!["sess_1".to_owned()]);
+        });
+    }
+
+    #[test]
+    fn hydration_without_sessions_stays_idle_and_never_requests_messages() {
+        let fake = FakeClient::new(|state| state.sessions_result = Ok(Vec::new()));
+        let mut state = ChatState::loading();
+        state.apply_hydration(block_on(hydrate(&fake)));
+
+        assert_eq!(state.phase(), &ChatPhase::Ready);
+        assert_eq!(state.selected_id(), None);
+        assert_eq!(state.message_phase(), &MessagePhase::Idle);
+        assert!(state.begin_message_load().is_none());
+        assert!(state.messages().is_empty());
+        fake.read(|state| assert!(state.messages_calls.is_empty()));
+    }
+
+    #[test]
+    fn new_session_clears_messages_and_loads_its_transcript() {
+        let fake = FakeClient::new(|state| state.messages_result = Ok(Vec::new()));
+        let mut state = ready_state();
+        let old = state.begin_message_load().expect("旧会话加载令牌");
+        assert!(state.apply_message_load(
+            &old,
+            Ok(vec![message(
+                "old",
+                "sess_1",
+                1,
+                "user",
+                "old",
+                1_700_000_000_000,
+            )])
+        ));
+        assert_eq!(state.messages().len(), 1);
+
+        assert!(state.begin_create());
+        state.apply_create(block_on(create_session(&fake)));
+        assert_eq!(state.selected_id(), Some("sess_new"));
+        assert!(state.messages().is_empty());
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+        assert!(!state.apply_message_load(
+            &old,
+            Ok(vec![message(
+                "old",
+                "sess_1",
+                1,
+                "user",
+                "old",
+                1_700_000_000_000,
+            )])
+        ));
+
+        let request = state.begin_message_load().expect("新会话加载令牌");
+        assert_eq!(request.session_id(), "sess_new");
+        let fresh = block_on(load_messages(&fake, "sess_new"));
+        assert!(matches!(&fresh, Ok(messages) if messages.is_empty()));
+        assert!(state.apply_message_load(&request, fresh));
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+        assert!(state.messages().is_empty());
+        fake.read(|state| {
+            assert_eq!(state.messages_calls, vec!["sess_new".to_owned()]);
+        });
+    }
+
+    #[test]
+    fn send_success_appends_dedupes_and_clears_the_draft() {
+        let mut state = loaded_state();
+        assert_eq!(state.messages().len(), 2);
+        assert!(!state.can_send());
+        state.set_draft("   ");
+        assert!(!state.can_send());
+        assert!(state.begin_send().is_none());
+
+        state.set_draft("  Follow-up  ");
+        assert!(state.can_send());
+        let request = state.begin_send().expect("发送令牌");
+        assert_eq!(request.session_id(), "sess_1");
+        assert_eq!(request.content(), "Follow-up");
+        assert!(state.is_sending());
+        assert!(!state.can_send());
+        assert!(state.begin_send().is_none(), "发送期间不得重复发送");
+
+        let created = message("msg_3", "sess_1", 3, "user", "Follow-up", 1_700_000_100_000);
+        assert!(state.apply_send(&request, Ok(created.clone())));
+        assert!(!state.is_sending());
+        assert_eq!(state.send_error(), None);
+        assert_eq!(state.draft(), "");
+        assert_eq!(state.messages().len(), 3);
+        assert_eq!(state.messages()[2], created);
+        // 只展示服务端返回的用户消息，没有伪造新的助手回复。
+        assert_eq!(
+            state
+                .messages()
+                .iter()
+                .filter(|message| message.role == "assistant")
+                .count(),
+            1
+        );
+        assert!(
+            state
+                .messages()
+                .iter()
+                .all(|message| message.id != "msg_new")
+        );
+
+        // 相同 id 的发送结果再次落地时应替换而不是重复追加。
+        state.set_draft("Follow-up");
+        let duplicate = state.begin_send().expect("再次发送令牌");
+        assert!(state.apply_send(&duplicate, Ok(created.clone())));
+        assert_eq!(state.messages().len(), 3);
+        assert_eq!(state.messages()[2], created);
+        assert_eq!(state.draft(), "");
+    }
+
+    #[test]
+    fn send_failure_keeps_the_draft_and_can_be_retried() {
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let request = state.begin_send().expect("发送令牌");
+        assert!(state.apply_send(&request, Err(ChatFailure::Other)));
+
+        assert!(!state.is_sending());
+        assert_eq!(state.draft(), "Follow-up");
+        assert_eq!(state.send_error(), Some(ChatFailure::Other));
+        assert_eq!(state.messages().len(), 2, "失败的发送不得追加消息");
+        assert_eq!(
+            state
+                .send_error()
+                .map(|failure| failure.message(Msg::ChatSendFailed)),
+            Some(Msg::ChatSendFailed)
+        );
+
+        let retry = state.begin_send().expect("重试令牌");
+        assert_eq!(retry.content(), "Follow-up");
+        assert_eq!(state.send_error(), None);
+        let created = message("msg_3", "sess_1", 3, "user", "Follow-up", 1_700_000_100_000);
+        assert!(state.apply_send(&retry, Ok(created.clone())));
+        assert_eq!(state.draft(), "");
+        assert_eq!(state.send_error(), None);
+        assert_eq!(state.messages().len(), 3);
+        assert_eq!(state.messages()[2], created);
+    }
+
+    #[test]
+    fn switching_sessions_drops_stale_send_results() {
+        let mut state = loaded_state();
+        state.set_draft("Follow-up");
+        let request = state.begin_send().expect("发送令牌");
+
+        assert!(state.select("sess_2"));
+        assert!(!state.is_sending());
+        assert!(state.messages().is_empty());
+        assert!(!state.apply_send(
+            &request,
+            Ok(message(
+                "msg_3",
+                "sess_1",
+                3,
+                "user",
+                "Follow-up",
+                1_700_000_100_000,
+            ))
+        ));
+        assert!(state.messages().is_empty());
+        assert_eq!(state.draft(), "Follow-up");
+    }
+
+    #[test]
+    fn chat_failures_localize_401_unsupported_and_generic_errors() {
+        use crate::i18n::{Lang, tr};
+
+        let unauthorized =
+            ChatFailure::from_client_error(&ClientError::Unauthenticated("expired".to_owned()));
+        assert_eq!(
+            unauthorized.message(Msg::ChatMessagesLoadFailed),
+            Msg::ChatAuthRequired
+        );
+        assert_eq!(
+            unauthorized.message(Msg::ChatSendFailed),
+            Msg::ChatAuthRequired
+        );
+        assert!(tr(Lang::ZhCn, Msg::ChatAuthRequired).contains("登录"));
+        assert!(tr(Lang::EnUs, Msg::ChatAuthRequired).contains("sign in"));
+        assert!(tr(Lang::Ar, Msg::ChatAuthRequired).contains("تسجيل الدخول"));
+
+        let unsupported =
+            ChatFailure::from_client_error(&ClientError::Unsupported("none".to_owned()));
+        assert_eq!(
+            unsupported.message(Msg::ChatMessagesLoadFailed),
+            Msg::ChatUnavailable
+        );
+        assert_eq!(
+            unsupported.message(Msg::ChatSendFailed),
+            Msg::ChatUnavailable
+        );
+        assert_eq!(
+            ChatFailure::Other.message(Msg::ChatMessagesLoadFailed),
+            Msg::ChatMessagesLoadFailed
+        );
+        assert_eq!(
+            ChatFailure::Other.message(Msg::ChatSendFailed),
+            Msg::ChatSendFailed
+        );
+        for lang in Lang::ALL {
+            assert!(!tr(*lang, Msg::ChatMessagesLoadFailed).is_empty());
+            assert!(!tr(*lang, Msg::ChatSendFailed).is_empty());
+        }
+
+        let fake = FakeClient::new(|state| {
+            state.messages_result = Err(ClientError::Unauthenticated("expired".to_owned()));
+        });
+        assert_eq!(
+            block_on(load_messages(&fake, "sess_1")),
+            Err(ChatFailure::Unauthenticated)
+        );
+        let fake = FakeClient::new(|state| {
+            state.send_result = Err(ClientError::Unsupported("none".to_owned()));
+        });
+        assert_eq!(
+            block_on(send_message(&fake, "sess_1", "hi")),
+            Err(ChatFailure::Unsupported)
+        );
+    }
+
+    #[test]
+    fn send_future_only_calls_send_message_and_maps_success() {
+        let fake = FakeClient::default();
+        let sent = block_on(send_message(&fake, "sess_1", "Follow-up"));
+        assert_eq!(
+            sent,
+            Ok(message(
+                "msg_new",
+                "sess_1",
+                3,
+                "user",
+                "Follow-up",
+                1_700_000_100_000,
+            ))
+        );
+        fake.read(|state| {
+            assert_eq!(
+                state.send_calls,
+                vec![("sess_1".to_owned(), "Follow-up".to_owned())]
+            );
+            assert!(state.messages_calls.is_empty());
+            assert_eq!(state.list_calls, 0);
+            assert_eq!(state.create_calls, 0);
+        });
+    }
+
+    #[test]
+    fn role_labels_cover_known_roles_case_insensitively_and_leave_unknowns_unmapped() {
+        assert_eq!(message_role_label("user"), Some(Msg::ChatRoleUser));
+        assert_eq!(
+            message_role_label(" Assistant "),
+            Some(Msg::ChatRoleAssistant)
+        );
+        assert_eq!(message_role_label("TOOL"), Some(Msg::ChatRoleTool));
+        assert_eq!(message_role_label("system"), Some(Msg::ChatRoleSystem));
+        assert_eq!(message_role_label("moderator"), None);
+        assert_eq!(message_role_label(""), None);
+    }
+
+    #[test]
+    fn static_chat_never_loads_or_sends_messages() {
+        let mut state = ChatState::new();
+        assert_eq!(state.message_phase(), &MessagePhase::Idle);
+        assert!(state.messages().is_empty());
+        assert!(!state.is_sending());
+        assert_eq!(state.send_error(), None);
+        assert!(state.begin_message_load().is_none());
+        state.set_draft("hello");
+        assert!(!state.can_send());
+        assert!(state.begin_send().is_none());
+        assert_eq!(state.draft(), "hello");
+        assert!(state.messages().is_empty());
     }
 }

@@ -14,10 +14,15 @@ gpui-kit = { workspace = true, default-features = false, features = ["gpui-pre",
 # 版本与 Cargo.lock 中已解析的 wasm-bindgen 0.2.130 对齐；panic hook 与控制台日志由
 # gpui_kit::platform::web_init() 一并安装。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+chiron-client = { path = "../chiron-client" }
 chiron-ui = { path = "../chiron-ui" }
 log = "0.4"
 wasm-bindgen = "0.2"
+# 仅读取 window.location.origin() 作为同源 API base；web-sys 已在 chiron-client 的
+# wasm 依赖树中，这里只额外启用 Location feature。
+web-sys = { version = "0.3", features = ["Location", "Window"] }
 
 [dev-dependencies]
-# 原生测试只构造 AppShell 验证初始主题/语言决策，不启动平台。
+# 原生测试验证同源配置构造、client 注入壳与静态回退，不启动平台。
+chiron-client = { path = "../chiron-client" }
 chiron-ui = { path = "../chiron-ui" }

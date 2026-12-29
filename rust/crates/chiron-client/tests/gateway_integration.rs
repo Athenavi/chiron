@@ -60,6 +60,51 @@ async fn client_and_gateway_round_trip_auth_sessions_and_sse() {
         .expect("read session through client");
     assert_eq!(fetched, created);
 
+    let empty = client
+        .list_messages(&created.id)
+        .await
+        .expect("list an empty transcript through client");
+    assert_eq!(empty.total, 0);
+    assert!(empty.messages.is_empty());
+
+    let first_content = "  Hello <script>alert('x')</script> & {\"json\":true}\nline two  ";
+    let first = client
+        .send_message(&created.id, first_content)
+        .await
+        .expect("send the first message through client");
+    assert_eq!(first.session_id, created.id);
+    assert_eq!(first.seq, 1);
+    assert_eq!(first.role, "user");
+    assert_eq!(first.content, first_content);
+    assert!(first.created_at > 0);
+
+    let second_content = "第二条消息 🙂";
+    let second = client
+        .send_message(&created.id, second_content)
+        .await
+        .expect("send the second message through client");
+    assert_eq!(second.session_id, created.id);
+    assert_eq!(second.seq, 2);
+    assert_eq!(second.role, "user");
+    assert_eq!(second.content, second_content);
+    assert_ne!(second.id, first.id);
+
+    let transcript = client
+        .list_messages(&created.id)
+        .await
+        .expect("list messages through client");
+    assert_eq!(transcript.total, 2);
+    assert_eq!(transcript.messages, vec![first, second]);
+
+    let missing = client
+        .list_messages("sess_missing")
+        .await
+        .expect_err("messages of a missing session");
+    assert!(
+        matches!(missing, ClientError::HttpStatus { status: 404, .. }),
+        "{missing}"
+    );
+
     let mut events = client
         .subscribe_events()
         .await

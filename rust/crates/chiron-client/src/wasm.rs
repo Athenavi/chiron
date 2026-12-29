@@ -33,12 +33,13 @@ use web_sys::{
     ResponseType, Window,
 };
 
-use crate::client::{ChironClient, EventStream};
+use crate::client::{ChironClient, EventStream, MessageListResponse, MessageSummary};
 use crate::config::ClientConfig;
 use crate::error::{ClientError, TransportErrorKind};
 use crate::protocol::{
     self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token,
-    parse_auth_payload, parse_json_body, parse_session, parse_session_list,
+    parse_auth_payload, parse_json_body, parse_message, parse_message_list, parse_session,
+    parse_session_list,
 };
 use crate::sse::{SseEvent, SseParser};
 
@@ -289,6 +290,35 @@ impl ChironClient for HttpChironClient {
             RequestAuth::Stored,
         )
         .await
+    }
+
+    async fn list_messages(&self, session_id: &str) -> Result<MessageListResponse, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::messages_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_message_list(value)
+    }
+
+    async fn send_message(
+        &self,
+        session_id: &str,
+        content: &str,
+    ) -> Result<MessageSummary, ClientError> {
+        let body = protocol::send_message_body(content)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::messages_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_message(value)
     }
 
     async fn subscribe_events(&self) -> Result<EventStream, ClientError> {

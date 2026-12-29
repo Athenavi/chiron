@@ -11,6 +11,11 @@
 pub mod config;
 
 #[cfg(any(target_arch = "wasm32", test))]
+use std::sync::Arc;
+
+#[cfg(any(target_arch = "wasm32", test))]
+use chiron_client::{ChironClient, ClientConfig, ClientError};
+#[cfg(any(target_arch = "wasm32", test))]
 use chiron_ui::{AppShell, Lang, ThemeName};
 use gpui_kit::App;
 
@@ -35,6 +40,28 @@ pub(crate) fn shell_from_seed(seed: ShellSeed) -> AppShell {
     AppShell::new(seed.theme, seed.lang)
 }
 
+/// 将浏览器页面的同源 origin 转成 API 客户端配置。
+///
+/// `location.origin()` 对 `about:blank`、`file:` 等不透明来源会返回 `"null"` 或非
+/// `http(s)` 值；[`ClientConfig::new`] 会以 [`ClientError::Config`] 拒绝，调用方据此
+/// 退回无 client 的静态应用壳。
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn client_config_from_origin(origin: &str) -> Result<ClientConfig, ClientError> {
+    ClientConfig::new(origin)
+}
+
+/// 按初始配置创建应用壳：有可用 client 时注入，否则退回无 client 的静态壳。
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn shell_from_seed_with_client(
+    seed: ShellSeed,
+    client: Option<Arc<dyn ChironClient>>,
+) -> AppShell {
+    match client {
+        Some(client) => AppShell::with_client(seed.theme, seed.lang, client),
+        None => shell_from_seed(seed),
+    }
+}
+
 /// 初始化 gpui-kit 的各个层（base / component / assets 中已启用的部分）。
 ///
 /// 必须在打开窗口前调用；非 wasm 的库调用方与 wasm 入口共用。
@@ -46,11 +73,13 @@ pub fn boot(cx: &mut App) {
 mod web {
     use std::borrow::Cow;
     use std::rc::Rc;
+    use std::sync::Arc;
 
+    use chiron_client::{ChironClient, HttpChironClient};
     use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
     use gpui_kit::{App, AppContext as _, TaskExt as _, TitlebarOptions, WindowOptions};
 
-    use super::{SHELL_SEED, boot, config, shell_from_seed};
+    use super::{SHELL_SEED, boot, client_config_from_origin, config, shell_from_seed_with_client};
 
     // IBM Plex Sans 是 WebTextSystem 的 system_font_fallback 名称，也是 gpui_kit 的默认
     // 字体族名。网页平台初始字体库为空，必须在打开窗口前注入字体。字体按 SIL OFL 1.1
@@ -90,15 +119,72 @@ mod web {
         }
     }
 
+    /// 读取当前页面的 origin；不可得时把原因交给调用方记录日志。
+    fn page_origin() -> Result<String, &'static str> {
+        let window = web_sys::window().ok_or("browser window is unavailable")?;
+        window
+            .location()
+            .origin()
+            .map_err(|_| "browser location origin is unavailable")
+    }
+
+    /// 以页面 origin 作为同源 API base 构造浏览器 Fetch/SSE 客户端。
+    ///
+    /// 读取 origin、校验配置或创建传输任一步失败时只记录 warning 并返回 `None`，
+    /// 调用方据此退回静态 [`AppShell`](chiron_ui::AppShell)；不发起网络请求，也不在
+    /// URL 或浏览器存储中保存 token。
+    fn same_origin_client() -> Option<Arc<dyn ChironClient>> {
+        let origin = match page_origin() {
+            Ok(origin) => origin,
+            Err(reason) => {
+                log::warn!(
+                    "{} no same-origin API base: {reason}; falling back to static AppShell",
+                    config::LOG_PREFIX
+                );
+                return None;
+            }
+        };
+        let client_config = match client_config_from_origin(&origin) {
+            Ok(client_config) => client_config,
+            Err(error) => {
+                log::warn!(
+                    "{} page origin `{origin}` is not a valid same-origin API base: {error}; falling back to static AppShell",
+                    config::LOG_PREFIX
+                );
+                return None;
+            }
+        };
+        let base_url = client_config.base_url().to_owned();
+        match HttpChironClient::new(client_config) {
+            Ok(client) => {
+                log::info!(
+                    "{} same-origin browser client ready: base_url={base_url}",
+                    config::LOG_PREFIX
+                );
+                let client: Arc<dyn ChironClient> = Arc::new(client);
+                Some(client)
+            }
+            Err(error) => {
+                log::warn!(
+                    "{} cannot create browser HTTP client for `{base_url}`: {error}; falling back to static AppShell",
+                    config::LOG_PREFIX
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn run() {
+        // 在启动窗口前完成同源配置与客户端构造；失败时为 None，应用仍以静态壳启动。
+        let client = same_origin_client();
         application()
             .with_assets(gpui_kit::assets::Assets::default())
-            .run(|cx| {
+            .run(move |cx| {
                 register_fonts(cx);
                 boot(cx);
                 chiron_ui::init(cx);
-                gpui_kit::open_window(window_options(), cx, |_, cx| {
-                    cx.new(|_| shell_from_seed(SHELL_SEED))
+                gpui_kit::open_window(window_options(), cx, move |_, cx| {
+                    cx.new(move |_| shell_from_seed_with_client(SHELL_SEED, client))
                 })
                 .detach_and_log_err(cx);
             });
@@ -124,9 +210,15 @@ pub fn wasm_entry() {
 
 #[cfg(test)]
 mod tests {
-    use chiron_ui::{Lang, Msg, ThemeName};
+    use std::sync::Arc;
 
-    use super::{SHELL_SEED, ShellSeed, config, shell_from_seed};
+    use chiron_client::{ChironClient, ClientError, HttpChironClient};
+    use chiron_ui::{ChatPhase, Lang, Msg, ThemeName};
+
+    use super::{
+        SHELL_SEED, ShellSeed, client_config_from_origin, config, shell_from_seed,
+        shell_from_seed_with_client,
+    };
 
     const PAGE: &str = include_str!("../web/index.html");
     const BUILD_SCRIPT: &str = include_str!("../scripts/build-wasm.ps1");
@@ -145,6 +237,65 @@ mod tests {
         assert_eq!(shell.theme().name, ThemeName::ChironDark);
         assert!(shell.theme().is_dark());
         assert_eq!(shell.lang(), Lang::ZhCn);
+        assert_eq!(shell.chat_state().phase(), &ChatPhase::Static);
+    }
+
+    #[test]
+    fn page_origin_becomes_same_origin_api_base() {
+        let http = client_config_from_origin("http://127.0.0.1:4173").expect("http origin");
+        assert_eq!(http.base_url(), "http://127.0.0.1:4173/");
+        assert_eq!(
+            http.request_timeout(),
+            chiron_client::DEFAULT_REQUEST_TIMEOUT
+        );
+        assert_eq!(
+            http.max_response_bytes(),
+            chiron_client::DEFAULT_MAX_RESPONSE_BYTES
+        );
+
+        let https = client_config_from_origin("https://team.chiron.example").expect("https origin");
+        assert_eq!(https.base_url(), "https://team.chiron.example/");
+    }
+
+    #[test]
+    fn unusable_page_origins_are_rejected() {
+        for origin in [
+            "",
+            "   ",
+            "null",
+            "about:blank",
+            "file:///C:/chiron/index.html",
+            "ws://127.0.0.1:4173",
+            "http://user@127.0.0.1:4173",
+            "http://127.0.0.1:4173/?token=secret",
+            "http://127.0.0.1:4173/#fragment",
+        ] {
+            let error = client_config_from_origin(origin).expect_err(origin);
+            assert!(
+                matches!(error, ClientError::Config(_)),
+                "{origin:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_injection_falls_back_to_static_shell_without_a_client() {
+        let client_config = client_config_from_origin("http://127.0.0.1:4173")
+            .expect("valid same-origin configuration");
+        // 原生 HttpChironClient 只构造传输，不发起网络请求；用于验证注入路径的壳状态。
+        let client: Arc<dyn ChironClient> =
+            Arc::new(HttpChironClient::new(client_config).expect("native HTTP client"));
+        let injected = shell_from_seed_with_client(SHELL_SEED, Some(client));
+        assert_eq!(injected.active(), Msg::NavHome);
+        assert_eq!(injected.theme().name, ThemeName::ChironDark);
+        assert_eq!(injected.lang(), Lang::ZhCn);
+        assert_eq!(injected.chat_state().phase(), &ChatPhase::Loading);
+
+        let fallback = shell_from_seed_with_client(SHELL_SEED, None);
+        assert_eq!(fallback.active(), Msg::NavHome);
+        assert_eq!(fallback.theme().name, ThemeName::ChironDark);
+        assert_eq!(fallback.lang(), Lang::ZhCn);
+        assert_eq!(fallback.chat_state().phase(), &ChatPhase::Static);
     }
 
     #[test]

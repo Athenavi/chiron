@@ -1116,10 +1116,12 @@ dependencies = [
 name = "chiron-web"
 version = "0.1.0"
 dependencies = [
+ "chiron-client",
  "chiron-ui",
  "gpui-kit",
  "log",
  "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
+use crate::client::{MessageListResponse, MessageSummary};
 use crate::config::ClientConfig;
 use crate::error::ClientError;
 
@@ -234,6 +235,11 @@ pub(crate) fn session_endpoint(config: &ClientConfig, id: &str) -> Url {
     config.endpoint(&["v1", "sessions", id])
 }
 
+/// Endpoint URL for a session's messages (`/v1/sessions/{id}/messages`, id percent-encoded).
+pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url {
+    config.endpoint(&["v1", "sessions", session_id, "messages"])
+}
+
 /// Endpoint URL for a paginated session list (`/v1/sessions?limit=&offset=`).
 pub(crate) fn sessions_page_endpoint(config: &ClientConfig, limit: u32, offset: u32) -> Url {
     let mut url = config.endpoint(&SESSIONS_PATH);
@@ -272,6 +278,17 @@ pub(crate) fn password_login_body(
 /// JSON body for session creation.
 pub(crate) fn create_session_body(request: &CreateSessionRequest) -> Result<Vec<u8>, ClientError> {
     serialize_request_body(request)
+}
+
+/// Body of `POST /v1/sessions/{id}/messages`; the gateway rejects unknown fields.
+#[derive(Serialize)]
+struct SendMessageBody<'a> {
+    content: &'a str,
+}
+
+/// JSON body for appending a user message (`{"content":"..."}`).
+pub(crate) fn send_message_body(content: &str) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&SendMessageBody { content })
 }
 
 /// Decode a gateway JSON body without echoing its contents on failure.
@@ -602,22 +619,61 @@ impl WireSession {
             id: self.id,
             title: self.title,
             model: self.model,
-            created_at: wire_timestamp_to_millis(self.created_at)?,
-            updated_at: wire_timestamp_to_millis(self.updated_at)?,
+            created_at: wire_timestamp_to_millis(self.created_at, "session")?,
+            updated_at: wire_timestamp_to_millis(self.updated_at, "session")?,
         })
     }
 }
 
-fn wire_timestamp_to_millis(value: Option<WireTimestamp>) -> Result<i64, ClientError> {
+fn wire_timestamp_to_millis(
+    value: Option<WireTimestamp>,
+    record: &str,
+) -> Result<i64, ClientError> {
     match value {
         None => Ok(0),
         Some(WireTimestamp::Millis(millis)) => Ok(millis),
         Some(WireTimestamp::Text(text)) => parse_rfc3339_millis(&text).ok_or_else(|| {
-            ClientError::InvalidResponse(
-                "session timestamp is not a valid RFC 3339 instant".to_owned(),
-            )
+            ClientError::InvalidResponse(format!(
+                "{record} timestamp is not a valid RFC 3339 instant"
+            ))
         }),
     }
+}
+
+/// A message record in either the gateway's snake_case/RFC 3339 shape or the contract's
+/// camelCase/millisecond shape.
+#[derive(Deserialize)]
+struct WireMessage {
+    id: String,
+    #[serde(rename = "session_id", alias = "sessionId")]
+    session_id: String,
+    seq: i64,
+    role: String,
+    content: String,
+    #[serde(default, rename = "created_at", alias = "createdAt")]
+    created_at: Option<WireTimestamp>,
+}
+
+impl WireMessage {
+    fn into_summary(self) -> Result<MessageSummary, ClientError> {
+        Ok(MessageSummary {
+            id: self.id,
+            session_id: self.session_id,
+            seq: self.seq,
+            role: self.role,
+            content: self.content,
+            created_at: wire_timestamp_to_millis(self.created_at, "message")?,
+        })
+    }
+}
+
+/// A message page in either the gateway's `items` shape or the contract's `messages` shape.
+#[derive(Deserialize)]
+struct WireMessagePage {
+    #[serde(alias = "messages")]
+    items: Vec<WireMessage>,
+    #[serde(default)]
+    total: Option<u64>,
 }
 
 /// The current gateway's paginated session list (`items` / `total`).
@@ -649,6 +705,14 @@ fn invalid_session() -> ClientError {
 
 fn invalid_session_list() -> ClientError {
     ClientError::InvalidResponse("session list response does not match the contract".to_owned())
+}
+
+fn invalid_message() -> ClientError {
+    ClientError::InvalidResponse("message response does not match the contract".to_owned())
+}
+
+fn invalid_message_list() -> ClientError {
+    ClientError::InvalidResponse("message list response does not match the contract".to_owned())
 }
 
 /// Remove the optional gateway `{ "success": true, "data": ... }` envelope.
@@ -718,6 +782,36 @@ pub(crate) fn parse_session_list(value: Value) -> Result<SessionListResponse, Cl
     } else {
         Err(invalid_session_list())
     }
+}
+
+/// Parse one message payload, in either gateway or contract shape.
+pub(crate) fn parse_message(value: Value) -> Result<MessageSummary, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let wire: WireMessage = serde_json::from_value(payload).map_err(|_| invalid_message())?;
+    wire.into_summary()
+}
+
+/// Parse a message page from the gateway's `items` shape or the contract's `messages` shape.
+pub(crate) fn parse_message_list(value: Value) -> Result<MessageListResponse, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let Some(object) = payload.as_object() else {
+        return Err(invalid_message_list());
+    };
+    if !object.contains_key("items") && !object.contains_key("messages") {
+        return Err(invalid_message_list());
+    }
+    let page: WireMessagePage =
+        serde_json::from_value(payload).map_err(|_| invalid_message_list())?;
+    let messages = page
+        .items
+        .into_iter()
+        .map(WireMessage::into_summary)
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = match page.total {
+        Some(total) => usize::try_from(total).map_err(|_| invalid_message_list())?,
+        None => messages.len(),
+    };
+    Ok(MessageListResponse { messages, total })
 }
 
 /// Parse an RFC 3339 instant with second or up to nanosecond fractional precision.
@@ -1341,6 +1435,10 @@ mod tests {
             "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d"
         );
         assert_eq!(
+            messages_endpoint(&config, "sess/a b?c#d").as_str(),
+            "https://gateway.example.test/api/v1/sessions/sess%2Fa%20b%3Fc%23d/messages"
+        );
+        assert_eq!(
             sessions_page_endpoint(&config, 20, 40).as_str(),
             "https://gateway.example.test/api/v1/sessions?limit=20&offset=40"
         );
@@ -1370,6 +1468,180 @@ mod tests {
             body,
             serde_json::json!({ "title": "第一会话", "model": "model-x" })
         );
+
+        let content = "  hello <b>世界</b> & {\"json\":true}\nline two  ";
+        let body: Value =
+            serde_json::from_slice(&send_message_body(content).expect("send message body"))
+                .expect("json");
+        assert_eq!(body, serde_json::json!({ "content": content }));
+    }
+
+    #[test]
+    fn parses_messages_in_gateway_and_contract_shapes() {
+        let gateway = serde_json::json!({
+            "success": true,
+            "data": {
+                "items": [
+                    {
+                        "id": "msg_1",
+                        "session_id": "sess_1",
+                        "seq": 1,
+                        "role": "user",
+                        "content": "  first <b>msg</b>  ",
+                        "created_at": "2024-02-29T00:00:00Z"
+                    },
+                    {
+                        "id": "msg_2",
+                        "session_id": "sess_1",
+                        "seq": 2,
+                        "role": "assistant",
+                        "content": "第二条消息 🙂",
+                        "created_at": "2024-02-29T00:00:01.250Z"
+                    }
+                ],
+                "total": 2
+            }
+        });
+        let page = parse_message_list(gateway).expect("gateway message page");
+        assert_eq!(page.total, 2);
+        assert_eq!(page.messages.len(), 2);
+        assert_eq!(page.messages[0].id, "msg_1");
+        assert_eq!(page.messages[0].session_id, "sess_1");
+        assert_eq!(page.messages[0].seq, 1);
+        assert_eq!(page.messages[0].role, "user");
+        assert_eq!(page.messages[0].content, "  first <b>msg</b>  ");
+        assert_eq!(page.messages[0].created_at, 1_709_164_800_000);
+        assert_eq!(page.messages[1].seq, 2);
+        assert_eq!(page.messages[1].content, "第二条消息 🙂");
+        assert_eq!(page.messages[1].created_at, 1_709_164_801_250);
+
+        let camel = serde_json::json!({
+            "messages": [
+                {
+                    "id": "msg_3",
+                    "sessionId": "sess_2",
+                    "seq": 7,
+                    "role": "assistant",
+                    "content": "contract",
+                    "createdAt": 11
+                }
+            ],
+            "total": 9
+        });
+        let page = parse_message_list(camel).expect("contract message page");
+        assert_eq!(page.total, 9);
+        assert_eq!(page.messages[0].session_id, "sess_2");
+        assert_eq!(page.messages[0].created_at, 11);
+
+        let single = parse_message(serde_json::json!({
+            "success": true,
+            "data": {
+                "id": "msg_4",
+                "session_id": "sess_1",
+                "seq": 3,
+                "role": "user",
+                "content": "raw",
+                "created_at": "2023-11-14T22:13:20Z"
+            }
+        }))
+        .expect("gateway message");
+        assert_eq!(single.content, "raw");
+        assert_eq!(single.created_at, 1_700_000_000_000);
+
+        let bare = parse_message(serde_json::json!({
+            "id": "msg_5",
+            "sessionId": "sess_2",
+            "seq": 1,
+            "role": "user",
+            "content": "x",
+            "createdAt": 42
+        }))
+        .expect("contract message");
+        assert_eq!(bare.created_at, 42);
+
+        let default_total = parse_message_list(serde_json::json!({ "items": [] }))
+            .expect("missing total defaults to the item count");
+        assert_eq!(default_total.total, 0);
+        assert!(default_total.messages.is_empty());
+
+        let bad_timestamp = serde_json::json!({
+            "items": [{
+                "id": "m",
+                "session_id": "s",
+                "seq": 1,
+                "role": "user",
+                "content": "x",
+                "created_at": "yesterday"
+            }]
+        });
+        let error = parse_message_list(bad_timestamp).expect_err("bad timestamp");
+        assert!(
+            matches!(&error, ClientError::InvalidResponse(message) if message == "message timestamp is not a valid RFC 3339 instant"),
+            "{error}"
+        );
+
+        for payload in [
+            serde_json::json!({ "other": [] }),
+            serde_json::json!([]),
+            serde_json::json!({ "items": "not-a-list", "total": 0 }),
+            serde_json::json!({ "success": false }),
+        ] {
+            let error = parse_message_list(payload).expect_err("invalid page");
+            assert!(matches!(error, ClientError::InvalidResponse(_)), "{error}");
+        }
+
+        let wrong_shape = serde_json::json!({
+            "success": true,
+            "data": {
+                "id": "m",
+                "session_id": "s",
+                "seq": 1,
+                "role": "user",
+                "content": "x",
+                "created_at": { "secret": "chiron_message_shape_secret" }
+            }
+        });
+        let error = parse_message(wrong_shape).expect_err("wrong shape");
+        assert!(
+            matches!(&error, ClientError::InvalidResponse(message) if message == "message response does not match the contract"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("chiron_message_shape_secret"));
+    }
+
+    #[test]
+    fn message_dtos_use_camel_case_and_unix_millis() {
+        let summary = MessageSummary {
+            id: "msg_1".to_owned(),
+            session_id: "sess_1".to_owned(),
+            seq: 3,
+            role: "user".to_owned(),
+            content: "hello".to_owned(),
+            created_at: 1_700_000_000_000,
+        };
+        let value = serde_json::to_value(&summary).expect("serialize message");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "id": "msg_1",
+                "sessionId": "sess_1",
+                "seq": 3,
+                "role": "user",
+                "content": "hello",
+                "createdAt": 1_700_000_000_000i64
+            })
+        );
+        let back: MessageSummary = serde_json::from_value(value).expect("deserialize message");
+        assert_eq!(back, summary);
+
+        let page = MessageListResponse::new(vec![summary]);
+        assert_eq!(page.total, 1);
+        assert_eq!(page.messages.len(), 1);
+        let page = page.with_total(5);
+        assert_eq!(page.total, 5);
+        let value = serde_json::to_value(&page).expect("serialize page");
+        assert_eq!(value["messages"][0]["sessionId"], "sess_1");
+        assert_eq!(value["total"], 5);
     }
 
     #[test]
