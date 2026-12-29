@@ -5532,15 +5532,16 @@ if (!gotLock) {
     // Windows 通知/任务栏需要显式的 AppUserModelId，且要与打包 appId 一致
     if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
 
-      // 启动即恢复上次更新任务，并在后台清扫旧 updates/<version> 目录（保留未完成任务）。
-      // 先确认没有正在运行的 chiron-updater：否则当前进程会锁住安装目录，和更新器互相踩。
-      if (await handleActiveUpdaterOnBoot()) return
-      void loadUpdateJob().catch(() => {
-      })
-
       // 0) 先亮启动加载窗：后面还有模式选择、身份确认与本地后端启动，可能耗时十几秒。
       //    加载窗不依赖配置/后端状态，只显示首帧动画，必须抢在一切 await 之前建好。
       openSplashWindow()
+
+      // 启动即恢复上次更新任务，并清扫旧 updates/<version> 目录（保留未完成任务）。
+      // 先确认没有正在运行的 chiron-updater：否则当前进程会锁住安装目录，和更新器互相踩。
+      // 放在 splash 之后：这一步要读盘 await，不能挡在「双击后马上出窗口」前面。
+      if (await handleActiveUpdaterOnBoot()) return
+      void loadUpdateJob().catch(() => {
+      })
 
     // 1) 首启选择运行模式：必须在建窗之前完成 —— 它决定 session 分区、启动分流与注入的地址。
     //    全新安装与老配置迁移都走这里（判据是 needsModeChoice，见 askInitialMode）。

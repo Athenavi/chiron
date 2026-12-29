@@ -175,6 +175,12 @@ test.describe('真实 Electron 探针：splash 页面动画与脚本拦截', () 
         win.show()
       })
       await win.loadFile(PAGE).catch(() => {})
+      // 等首帧就绪（最多 3s），再留出 400ms 让 CSS 动画跑起来。
+      // 固定 sleep 在高负载机器上偶发抢跑，会把「慢」误判成「ready-to-show 没触发」。
+      await Promise.race([
+        new Promise((r) => (shownByReady ? r() : win.once('ready-to-show', () => r()))),
+        new Promise((r) => { setTimeout(r, 3000) }),
+      ])
       await new Promise((r) => setTimeout(r, 400))
       const state = await win.webContents.executeJavaScript(\`(() => {
         const loader = document.querySelector('.boot-loader')
