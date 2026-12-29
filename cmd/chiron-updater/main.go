@@ -3,10 +3,10 @@
 // 它由旧版 Chiron 在退出前以 detached 方式启动，读取 userData/updates/<version>/apply.json：
 //
 //  1. 等待旧进程退出（超时则安全中止，绝不触碰安装目录）；
-//  2. 逐文件校验 staging 的 size + sha256（fail-closed）；
-//  3. 将要替换/删除的安装目录文件备份到 backup/；
-//  4. 逐文件"复制到同目录临时文件 → 校验 → rename 覆盖"，再删除旧版本多余文件并清理空目录；
-//  5. 任何一步失败都回滚已做的改动并写入 result.json；
+//  2. 并发校验 staging 每个文件的 size + sha256（有界并发，任一失败即中止，fail-closed）；
+//  3. 并发把要替换/删除的安装目录文件备份到 backup/（复制途中同步算 sha256 并复验备份）；
+//  4. 并发"复制到同目录临时文件（同步算摘要）→ rename 覆盖"，再删除旧版本多余文件并清理空目录；
+//  5. 任何一步失败都等已派发的任务结束后回滚已做的改动并写入 result.json；
 //  6. 成功后更新安装基线 installed-files.json、清理 staging，并重启 Chiron.exe。
 //
 // 该二进制必须放在 userData/updates/<version>/ 下运行，避免在安装目录里替换自身。
@@ -372,12 +372,13 @@ func run(planPath string, opts runOptions) int {
 	}
 	backupOne := func(job backupJob) error {
 		backupPath := filepath.Join(backupDir, filepath.FromSlash(job.rel))
-		srcSha, err := fileSHA256(job.target)
+		// 复制与摘要合并为一次顺序读，不再先单独把源文件整读一遍算哈希。
+		n, srcSha, err := copyFileHashed(job.target, backupPath)
 		if err != nil {
-			return fmt.Errorf("backup %s: hash: %v", job.rel, err)
-		}
-		if err := copyFile(job.target, backupPath); err != nil {
 			return fmt.Errorf("backup %s: %v", job.rel, err)
+		}
+		if n != job.size {
+			return fmt.Errorf("backup %s: size mismatch: got %d want %d", job.rel, n, job.size)
 		}
 		// 回滚依赖备份内容可用：备份后按源文件 sha256/size 复验，而不是只比大小。
 		if err := verifyFile(backupPath, job.size, srcSha); err != nil {
@@ -633,11 +634,16 @@ func replaceFile(stagePath, target string, f fileEntry) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := copyFile(stagePath, tmp); err != nil {
+	// 复制时同步计算摘要并与计划比对：省掉复制完成后对临时文件的第二次整文件重读。
+	n, gotSha, err := copyFileHashed(stagePath, tmp)
+	if err != nil {
 		return err
 	}
-	if err := verifyFile(tmp, f.Size, f.SHA256); err != nil {
-		return err
+	if n != f.Size {
+		return fmt.Errorf("size mismatch: got %d want %d", n, f.Size)
+	}
+	if gotSha != strings.ToLower(f.SHA256) {
+		return errors.New("sha256 mismatch")
 	}
 	if err := retryTransient(func() error { return replaceTarget(tmp, target) }); err != nil {
 		return err
@@ -695,10 +701,6 @@ func restoreFile(backupPath, target string) error {
 	if err != nil {
 		return err
 	}
-	wantSha, err := fileSHA256(backupPath)
-	if err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
@@ -709,8 +711,13 @@ func restoreFile(backupPath, target string) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := copyFile(backupPath, tmp); err != nil {
+	// 备份 → 临时文件途中累计摘要，直接用它对临时文件复验：少读一遍备份。
+	n, wantSha, err := copyFileHashed(backupPath, tmp)
+	if err != nil {
 		return err
+	}
+	if n != st.Size() {
+		return fmt.Errorf("size mismatch: got %d want %d", n, st.Size())
 	}
 	if err := verifyFile(tmp, st.Size(), wantSha); err != nil {
 		return err
@@ -825,34 +832,45 @@ func verifyFile(path string, size int64, sha string) error {
 	return nil
 }
 
-func copyFile(src, dst string) error {
+// copyFileHashed 在一次顺序读取里完成"复制 + 摘要"：写入过程中同步累计 sha256，
+// 调用方用返回的摘要直接校验，无需为了哈希或复验再把源文件/临时文件多读一遍。
+// 返回实际写入字节数与所读内容的 sha256（小写十六进制）。
+func copyFileHashed(src, dst string) (int64, string, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	defer in.Close()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return 0, "", err
 	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
-	if _, err := io.CopyBuffer(out, in, make([]byte, ioBufferBytes)); err != nil {
+	h := sha256.New()
+	buf := make([]byte, ioBufferBytes)
+	n, err := io.CopyBuffer(io.MultiWriter(out, h), in, buf)
+	if err != nil {
 		_ = out.Close()
 		_ = os.Remove(dst)
-		return err
+		return 0, "", err
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
 		_ = os.Remove(dst)
-		return err
+		return 0, "", err
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(dst)
-		return err
+		return 0, "", err
 	}
-	return nil
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyFile(src, dst string) error {
+	_, _, err := copyFileHashed(src, dst)
+	return err
 }
 
 func writeJSONAtomic(dst string, v any) error {

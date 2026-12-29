@@ -3,6 +3,10 @@
  * 为自动更新的安装包与文件级增量清单生成 Ed25519 签名资产
  * `<installer>.sig` / `files.json.sig`（base64 文本）。
  *
+ * 安装器 `.sig` 签的是 sha512 摘要的域分离载荷（与 `update-manifest.cjs` 的
+ * `installerDigestPayload` 一致），客户端流式算摘要即可验签、不必整包读入内存；
+ * `files.json.sig` 仍签整文件字节（客户端 `verifySignature(raw, …)` 原样校验）。
+ *
  * `--dir` 模式下要求目录里同时存在 `files.json`（由 `scripts/build-file-manifest.mjs`
  * 产出）与至少一个 `*-win-x64.exe`：缺任何一个都拒绝继续，避免发布出无法增量更新
  * 或无法全量更新的半成品。
@@ -150,9 +154,19 @@ function main() {
             console.error(`安装包不存在：${installer}`)
             return 1
         }
-        const bytes = fs.readFileSync(installer)
-        const signature = crypto.sign(null, bytes, privateKey).toString('base64')
-        const verified = crypto.verify(null, bytes, publicKey, Buffer.from(signature, 'base64'))
+        const isInstallerFile = installer.toLowerCase().endsWith('.exe')
+        // 安装器改为对 sha512 摘要（域分离载荷）签名：客户端流式算摘要即可验签，
+        // 不必把数百 MB 的安装包整包读进内存（旧整包签名仍由客户端兼容）。
+        // files.json 很小，继续对整文件字节签名（客户端 verifySignature 原样校验）。
+        const payload = isInstallerFile
+            ? installerDigestPayload(sha512FileBase64(installer))
+            : fs.readFileSync(installer)
+        if (!payload) {
+            console.error(`无法生成签名载荷：${installer}`)
+            return 1
+        }
+        const signature = crypto.sign(null, payload, privateKey).toString('base64')
+        const verified = crypto.verify(null, payload, publicKey, Buffer.from(signature, 'base64'))
         if (!verified) {
             console.error(`自验签失败：${installer}`)
             return 1
@@ -160,10 +174,33 @@ function main() {
         const sigPath = `${installer}.sig`
         fs.writeFileSync(sigPath, `${signature}\n`, 'utf8')
         console.log(
-            `signed ${path.basename(installer)} -> ${path.basename(sigPath)} (publicKey=${publicKeyBase64})`,
+            `signed ${path.basename(installer)} -> ${path.basename(sigPath)} ` +
+            `(${isInstallerFile ? 'sha512-digest' : 'file-bytes'} publicKey=${publicKeyBase64})`,
         )
     }
     return 0
+}
+
+/** 流式计算文件 sha512（base64），避免把大安装包整读进内存。 */
+function sha512FileBase64(filePath) {
+    const fd = fs.openSync(filePath, 'r')
+    const hash = crypto.createHash('sha512')
+    const buf = Buffer.allocUnsafe(1024 * 1024)
+    try {
+        let n = 0
+        while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0, n))
+    } finally {
+        fs.closeSync(fd)
+    }
+    return hash.digest('base64')
+}
+
+function installerDigestPayload(sha512Base64Value) {
+    const text = String(sha512Base64Value || '').trim().replace(/-/g, '+').replace(/_/g, '/')
+    if (!text) return null
+    const raw = Buffer.from(text, 'base64')
+    if (raw.length !== 64) return null
+    return Buffer.from(`chiron-installer-sha512:${raw.toString('base64')}`, 'utf8')
 }
 
 try {

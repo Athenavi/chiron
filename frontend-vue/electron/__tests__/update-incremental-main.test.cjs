@@ -471,7 +471,10 @@ test('P5 加固：apply.json 哈希经命令行绑定给更新器，磁盘预检
 
 test('P1：增量 Range 并发下载（有界并发、共享 AbortController、失败中止其余区间）', () => {
     const block = sliceBetween(mainSource, 'async function tryIncrementalUpdate', 'async function runUpdateJob')
-    assert.ok(block.includes('runWithConcurrency(rangePlan.ranges, incrementalConcurrency()'))
+    assert.ok(block.includes('runWithConcurrency(allRanges, incrementalConcurrency()'))
+    assert.ok(block.includes('planPatchDownloads({manifest, files: patchEntries})'))
+    assert.ok(block.includes('applyPatchEntry({'))
+    assert.ok(block.includes("return fallback('patch-old-mismatch')"))
     assert.ok(block.includes('rangeFailed = true'))
     assert.ok(block.includes('controller.abort()'))
     assert.ok(block.includes('!rangeFailed && (controller.signal.aborted'))

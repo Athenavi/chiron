@@ -37,6 +37,11 @@ const BASELINE_SCHEMA = 1
 // 读写大文件（归档条目、安装目录扫描）时单个流缓冲块的字节数：
 // 默认 64KB 会产生大量事件循环往返，1MB 能显著提升 hash/inflate 吞吐。
 const IO_CHUNK_BYTES = 1024 * 1024
+// 与 `update-patch.cjs` 的 CHRPAT01 二进制补丁格式保持一致（客户端流式应用补丁时用）。
+const PATCH_MAGIC = Buffer.from('CHRPAT01', 'ascii')
+const PATCH_HEADER_BYTES = 8 + 64 + 64 + 4
+const PATCH_OP_COPY = 0
+const PATCH_OP_INSERT = 1
 
 // 本仓版本可为三段（1.261215.1）或四段（0.1.261025.01，见 scripts/set-version.mjs）。
 // 只允许 {0,2} 时四段版本的 files.json 会被 validateFilesManifest 以 `version` 拒绝，
@@ -244,6 +249,131 @@ function validateFilesManifest(input, options = {}) {
         }
     }
 
+    // 可选补丁元数据（schema 1 向后兼容）：指向独立归档 manifest.patches.archive，
+    // entries 给出旧文件 sha256 → 新文件（必与 files 条目一致）的补丁归档内位置。
+    // 任何字段非法都整体拒绝（fail-closed），不走补丁更不降级信任。
+    let patches = null
+    if (input.patches !== undefined && input.patches !== null) {
+        const raw = input.patches
+        const failPatch = (code) => fail(`patches:${code}`)
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            failPatch('invalid')
+        } else {
+            let patchBase = ''
+            if (!isValidVersionString(raw.baseVersion) || !isSafeVersionSegment(raw.baseVersion)) {
+                failPatch('base-version')
+            } else {
+                patchBase = raw.baseVersion
+                if (baseVersion && raw.baseVersion !== baseVersion) failPatch('base-version-mismatch')
+            }
+            const archive = raw.archive
+            let archiveName = ''
+            let archiveSize = 0
+            let archiveSha = ''
+            if (!raw.archive || typeof raw.archive !== 'object' || Array.isArray(raw.archive)) {
+                failPatch('archive')
+            } else {
+                archiveName = archive.name
+                archiveSize = archive.size
+                archiveSha = typeof archive.sha256 === 'string' ? archive.sha256.toLowerCase() : ''
+                if (!isSafeArchiveName(archiveName) || archiveSizes.has(archiveName)) failPatch('archive-name')
+                if (!Number.isInteger(archiveSize) || archiveSize <= 0 || archiveSize > 0xffffffff) {
+                    failPatch('archive-size')
+                }
+                if (!isSha256Hex(archiveSha)) failPatch('archive-sha256')
+            }
+            const filesByPath = new Map(files.map((f) => [f.path, f]))
+            const entries = []
+            const seenPatchPaths = new Set()
+            if (!Array.isArray(raw.entries) || raw.entries.length === 0) {
+                failPatch('entries-missing')
+            } else {
+                for (const item of raw.entries) {
+                    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+                        failPatch('entry-invalid')
+                        continue
+                    }
+                    const label = typeof item.path === 'string' ? item.path.slice(0, 120) : '?'
+                    if (!isSafeRelativePath(item.path)) {
+                        failPatch(`entry-path:${label}`)
+                        continue
+                    }
+                    if (seenPatchPaths.has(item.path)) {
+                        failPatch(`entry-duplicate:${label}`)
+                        continue
+                    }
+                    seenPatchPaths.add(item.path)
+                    const target = filesByPath.get(item.path)
+                    if (!target) {
+                        failPatch(`entry-unknown:${label}`)
+                        continue
+                    }
+                    if (!isSha256Hex(item.fromSha256) || !isSha256Hex(item.toSha256)) {
+                        failPatch(`entry-sha256:${label}`)
+                        continue
+                    }
+                    if (item.toSha256.toLowerCase() !== target.sha256 || item.size !== target.size) {
+                        failPatch(`entry-mismatch:${label}`)
+                        continue
+                    }
+                    if (!Number.isInteger(item.patchSize) || item.patchSize <= 0) {
+                        failPatch(`entry-patch-size:${label}`)
+                        continue
+                    }
+                    if (
+                        !Number.isInteger(item.offset) ||
+                        item.offset < 0 ||
+                        !Number.isInteger(item.csize) ||
+                        item.csize <= 0
+                    ) {
+                        failPatch(`entry-offset:${label}`)
+                        continue
+                    }
+                    if (Number.isInteger(archiveSize) && item.offset + item.csize > archiveSize) {
+                        failPatch(`entry-range:${label}`)
+                        continue
+                    }
+                    if (item.method !== ZIP_METHOD_STORE && item.method !== ZIP_METHOD_DEFLATE) {
+                        failPatch(`entry-method:${label}`)
+                        continue
+                    }
+                    if (item.method === ZIP_METHOD_STORE && item.csize !== item.patchSize) {
+                        failPatch(`entry-store-size:${label}`)
+                        continue
+                    }
+                    entries.push({
+                        path: item.path,
+                        fromSha256: item.fromSha256.toLowerCase(),
+                        toSha256: item.toSha256.toLowerCase(),
+                        size: item.size,
+                        patchSize: item.patchSize,
+                        offset: item.offset,
+                        csize: item.csize,
+                        method: item.method,
+                    })
+                }
+            }
+            if (
+                patchBase &&
+                archiveName &&
+                isSafeArchiveName(archiveName) &&
+                !archiveSizes.has(archiveName) &&
+                Number.isInteger(archiveSize) &&
+                archiveSize > 0 &&
+                isSha256Hex(archiveSha) &&
+                Array.isArray(raw.entries) &&
+                entries.length > 0 &&
+                entries.length === raw.entries.length
+            ) {
+                patches = {
+                    baseVersion: patchBase,
+                    archive: {name: archiveName, size: archiveSize, sha256: archiveSha},
+                    entries,
+                }
+            }
+        }
+    }
+
     if (input.fileCount !== files.length) fail('file-count')
     if (input.totalSize !== totalSize) fail('total-size')
 
@@ -260,6 +390,7 @@ function validateFilesManifest(input, options = {}) {
             fileCount: files.length,
             archives,
             files,
+            ...(patches ? {patches} : {}),
             ...(releaseTag ? {releaseTag} : {}),
             ...(baseVersion ? {baseVersion} : {}),
         },
@@ -296,6 +427,17 @@ async function scanInstallFiles({installRoot, manifest, hashCache, concurrency} 
     if (!manifest || !Array.isArray(manifest.files)) throw new Error('manifest-required')
     const rootAbs = path.resolve(String(installRoot || ''))
     const previous = hashCache instanceof Map ? hashCache : new Map()
+    // 清单带补丁时，本地"存在但大小与新版本不同"的文件也要算出 sha256，供计划阶段核对
+    // 是否等于补丁的 fromSha256（旧版本文件）。没有补丁候选的条目维持原逻辑：只对大小
+    // 一致的文件算哈希，避免白读大文件。
+    const patchFromByPath = new Map()
+    if (manifest.patches && Array.isArray(manifest.patches.entries)) {
+        for (const patch of manifest.patches.entries) {
+            if (patch && typeof patch.path === 'string' && isSha256Hex(patch.fromSha256)) {
+                patchFromByPath.set(patch.path, patch.fromSha256.toLowerCase())
+            }
+        }
+    }
     // 有界并发扫描：lstat + sha256 是 I/O 密集操作，多个文件并行读明显快于逐文件串行；
     // runWithConcurrency 保持结果顺序，下面按原顺序重建 Map，输出与串行实现一致。
     const scanned = await runWithConcurrency(
@@ -311,11 +453,11 @@ async function scanInstallFiles({installRoot, manifest, hashCache, concurrency} 
             } catch {
                 return {path: entry.path, status: {exists: false, same: false}, cache: null}
             }
-            if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== entry.size) {
+            if (stat.isSymbolicLink() || !stat.isFile()) {
                 return {
                     path: entry.path,
                     status: {
-                        exists: stat.isFile() && !stat.isSymbolicLink(),
+                        exists: false,
                         same: false,
                         size: stat.size,
                         mtimeMs: stat.mtimeMs,
@@ -324,24 +466,48 @@ async function scanInstallFiles({installRoot, manifest, hashCache, concurrency} 
                 }
             }
             const cached = previous.get(entry.path)
-            let sha = ''
-            if (
-                cached &&
-                cached.size === stat.size &&
-                cached.mtimeMs === stat.mtimeMs &&
-                isSha256Hex(cached.sha256)
-            ) {
-                sha = cached.sha256.toLowerCase()
-            } else {
-                try {
-                    sha = await sha256File(abs)
-                } catch {
-                    // 读不了（占用/权限）就保守地当成需要重新下载
-                    return {
-                        path: entry.path,
-                        status: {exists: true, same: false, size: stat.size, mtimeMs: stat.mtimeMs},
-                        cache: null,
+            const readLocalSha = async () => {
+                if (
+                    cached &&
+                    cached.size === stat.size &&
+                    cached.mtimeMs === stat.mtimeMs &&
+                    isSha256Hex(cached.sha256)
+                ) {
+                    return cached.sha256.toLowerCase()
+                }
+                return sha256File(abs)
+            }
+            if (stat.size !== entry.size) {
+                let sha = ''
+                if (patchFromByPath.has(entry.path)) {
+                    try {
+                        sha = await readLocalSha()
+                    } catch {
+                        // 读不了（占用/权限）就按无哈希处理，计划阶段不会为它选补丁
+                        sha = ''
                     }
+                }
+                return {
+                    path: entry.path,
+                    status: {
+                        exists: true,
+                        same: false,
+                        size: stat.size,
+                        mtimeMs: stat.mtimeMs,
+                        ...(sha ? {sha256: sha} : {}),
+                    },
+                    cache: sha ? {size: stat.size, mtimeMs: stat.mtimeMs, sha256: sha} : null,
+                }
+            }
+            let sha = ''
+            try {
+                sha = await readLocalSha()
+            } catch {
+                // 读不了（占用/权限）就保守地当成需要重新下载
+                return {
+                    path: entry.path,
+                    status: {exists: true, same: false, size: stat.size, mtimeMs: stat.mtimeMs},
+                    cache: null,
                 }
             }
             return {
@@ -392,6 +558,32 @@ function computeIncrementalPlan({manifest, status, baselinePaths, maxRatio, inst
         const s = lookup.get(f.path)
         return !(s && s.same === true)
     })
+    // 可选补丁：仅当本机确有旧文件且其 sha256 等于补丁的 fromSha256 时才挂到条目上，
+    // 下载/解压据此走"拉补丁归档区间 → 与本地旧文件合成新文件"。补丁条目的下载量按
+    // patchSize（未压缩）/csize（压缩）计入，而不是完整条目的 size/csize。
+    const patches = manifest.patches && Array.isArray(manifest.patches.entries) ? manifest.patches : null
+    const patchByPath = patches ? new Map(patches.entries.map((p) => [p.path, p])) : new Map()
+    const planned = download.map((f) => {
+        const patch = patchByPath.get(f.path)
+        if (!patch) return f
+        const s = lookup.get(f.path)
+        if (!s || s.exists !== true || !isSha256Hex(s.sha256)) return f
+        if (s.sha256.toLowerCase() !== patch.fromSha256.toLowerCase()) return f
+        return {
+            ...f,
+            patch: {
+                archive: patches.archive.name,
+                archiveSize: patches.archive.size,
+                archiveSha256: patches.archive.sha256,
+                offset: patch.offset,
+                csize: patch.csize,
+                method: patch.method,
+                patchSize: patch.patchSize,
+                fromSha256: patch.fromSha256,
+                toSha256: patch.toSha256,
+            },
+        }
+    })
     const hasBaseline = Array.isArray(baselinePaths)
     const deleteSet = new Set()
     if (hasBaseline) {
@@ -403,9 +595,9 @@ function computeIncrementalPlan({manifest, status, baselinePaths, maxRatio, inst
 
     let downloadBytes = 0
     let downloadCompressed = 0
-    for (const f of download) {
-        downloadBytes += f.size
-        downloadCompressed += f.csize
+    for (const f of planned) {
+        downloadBytes += f.patch ? f.patch.patchSize : f.size
+        downloadCompressed += f.patch ? f.patch.csize : f.csize
     }
     const totalBytes = manifest.totalSize
     const ratio = totalBytes > 0 ? downloadBytes / totalBytes : 1
@@ -420,7 +612,8 @@ function computeIncrementalPlan({manifest, status, baselinePaths, maxRatio, inst
     return {
         mode: fallbackReason ? 'full' : 'incremental',
         fallbackReason,
-        download,
+        download: planned,
+        patchCount: planned.filter((f) => f.patch).length,
         deleteList,
         downloadBytes,
         downloadCompressed,
@@ -667,6 +860,209 @@ async function extractZipEntry(input = {}) {
         await renameWithRetry(workTmp, destPath, {retryDelaysMs})
         return {bytes, sha256: actual}
     } catch (err) {
+        await fsp.rm(workTmp, {force: true}).catch(() => {
+        })
+        // zlib 解压错误（截断/头损坏/非法块）统一归类，调用方据此清理坏缓存并提示重试。
+        const message = String((err && err.message) || err || '')
+        const zlibCode = String((err && err.code) || '')
+        if (
+            /^Z_/.test(zlibCode) ||
+            /unexpected end of file|incorrect header check|invalid stored block|invalid distance|invalid code|too many length or distance symbols|invalid block type|incorrect data check/.test(message)
+        ) {
+            throw new Error(`decompress-failed: ${message}`)
+        }
+        throw err
+    }
+}
+
+/**
+ * 为补丁归档（manifest.patches.archive）计算 Range 区间：把带 `patch` 的待处理条目
+ * 映射成与普通条目同构的 `{archive, offset, csize, method}` 后复用 planRangeDownloads
+ * 的合并/整档扩边逻辑。返回的分组里每个 entry 都带 `target` 指回原条目（path/size/sha256）。
+ */
+function planPatchDownloads({
+                                manifest,
+                                files,
+                                maxGap = DEFAULT_RANGE_GAP,
+                                wholeArchiveRatio = DEFAULT_WHOLE_ARCHIVE_RATIO,
+                            } = {}) {
+    const patches = manifest && manifest.patches
+    if (!patches || !patches.archive || !Array.isArray(patches.entries)) throw new Error('patches-missing')
+    const targets = (Array.isArray(files) ? files : []).filter((f) => f && f.patch)
+    const virtual = {
+        archives: [{name: patches.archive.name, size: patches.archive.size}],
+        files: targets.map((f) => ({
+            path: f.path,
+            archive: patches.archive.name,
+            offset: f.patch.offset,
+            csize: f.patch.csize,
+            method: f.patch.method,
+            patchSize: f.patch.patchSize,
+            fromSha256: f.patch.fromSha256,
+            target: f,
+        })),
+    }
+    return planRangeDownloads({manifest: virtual, files: virtual.files, maxGap, wholeArchiveRatio})
+}
+
+/**
+ * 把一条 CHRPAT01 补丁（从已落盘的补丁归档区间解出）应用到本地旧文件，重建出新文件并落 staging。
+ *
+ * 与 `extractZipEntry` 同构的 fail-closed 约束：补丁解压后的字节数必须等于 patchSize；
+ * 补丁头里的旧/新 sha256 与清单 fromSha256/toSha256 一致；旧文件现算 sha256 必须等于
+ * fromSha256（本地文件变了就抛 code='patch-old-mismatch'，由调用方回退完整安装包）；
+ * 输出大小/sha256 必须等于清单的 size/sha256；最后经占用重试原子 rename 到 destPath。
+ * 全程流式读写（1MB 块），不把旧文件/新文件整体读进内存。
+ */
+async function applyPatchEntry(input = {}) {
+    const {
+        sourceFile,
+        sourceOffset,
+        csize,
+        method,
+        patchSize,
+        fromSha256,
+        expectedSize,
+        expectedSha256,
+        oldPath,
+        destPath,
+        tmpPath,
+        retryDelaysMs,
+    } = input
+    if (typeof sourceFile !== 'string' || typeof destPath !== 'string' || typeof oldPath !== 'string') {
+        throw new Error('bad-patch-input')
+    }
+    if (!Number.isInteger(sourceOffset) || sourceOffset < 0) throw new Error('bad-source-offset')
+    if (!Number.isInteger(csize) || csize <= 0) throw new Error('bad-csize')
+    if (!Number.isInteger(patchSize) || patchSize <= 0) throw new Error('bad-patch-size')
+    if (!Number.isInteger(expectedSize) || expectedSize < 0) throw new Error('bad-expected-size')
+    if (!isSha256Hex(fromSha256) || !isSha256Hex(expectedSha256)) throw new Error('bad-expected-sha256')
+    if (method !== ZIP_METHOD_STORE && method !== ZIP_METHOD_DEFLATE) throw new Error('bad-method')
+    const expectedOld = fromSha256.toLowerCase()
+    const expectedNew = expectedSha256.toLowerCase()
+    const workTmp = typeof tmpPath === 'string' && tmpPath
+        ? tmpPath
+        : `${destPath}.part-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const sourceStat = await fsp.stat(sourceFile)
+    if (sourceOffset + csize > sourceStat.size) throw new Error('range-out-of-bounds')
+    const oldStat = await fsp.stat(oldPath)
+    if (!oldStat.isFile()) throw new Error('old-file-missing')
+    await fsp.mkdir(path.dirname(destPath), {recursive: true})
+
+    let oldHandle = null
+    let outHandle = null
+    try {
+        // 1) 旧文件现算 sha256 必须等于补丁的 fromSha256（与 update-patch.cjs applyPatch 同一约束）
+        const oldSize = oldStat.size
+        if (oldSize > 0xffffffff) throw new Error('old-file-too-large')
+        const oldHash = crypto.createHash('sha256')
+        for await (const chunk of fs.createReadStream(oldPath, {highWaterMark: IO_CHUNK_BYTES})) {
+            oldHash.update(chunk)
+        }
+        if (oldHash.digest('hex') !== expectedOld) {
+            const err = new Error('patch-old-mismatch')
+            err.code = 'patch-old-mismatch'
+            throw err
+        }
+        // 2) 解出补丁字节（deflate 时 inflateRaw），长度必须恰好等于 patchSize
+        const patchChunks = []
+        let patchBytes = 0
+        const reader = fs.createReadStream(sourceFile, {
+            start: sourceOffset,
+            end: sourceOffset + csize - 1,
+            highWaterMark: IO_CHUNK_BYTES,
+        })
+        const collect = new Transform({
+            transform(chunk, _enc, cb) {
+                patchBytes += chunk.length
+                if (patchBytes > patchSize) {
+                    cb(new Error('patch-size-mismatch'))
+                    return
+                }
+                patchChunks.push(chunk)
+                cb()
+            },
+        })
+        if (method === ZIP_METHOD_DEFLATE) {
+            await pipeline(reader, zlib.createInflateRaw({chunkSize: 256 * 1024}), collect)
+        } else {
+            await pipeline(reader, collect)
+        }
+        if (patchBytes !== patchSize) throw new Error('patch-size-mismatch')
+        const patchBuf = Buffer.concat(patchChunks, patchSize)
+        if (patchBuf.length < PATCH_HEADER_BYTES || !patchBuf.subarray(0, 8).equals(PATCH_MAGIC)) {
+            throw new Error('patch-header-invalid')
+        }
+        const headerOld = patchBuf.toString('ascii', 8, 72)
+        const headerNew = patchBuf.toString('ascii', 72, 136)
+        const headerSize = patchBuf.readUInt32LE(136)
+        if (headerOld !== expectedOld || headerNew !== expectedNew || headerSize !== expectedSize) {
+            throw new Error('patch-header-mismatch')
+        }
+        // 3) 流式应用补丁指令：COPY 从旧文件按区间读，INSERT 从补丁读，边写边算新文件 sha256
+        oldHandle = await fsp.open(oldPath, 'r')
+        outHandle = await fsp.open(workTmp, 'w')
+        const outHash = crypto.createHash('sha256')
+        const chunkBuf = Buffer.allocUnsafe(IO_CHUNK_BYTES)
+        let outSize = 0
+        const writeOut = async (buf, offset, length) => {
+            outHash.update(buf.subarray(offset, offset + length))
+            outSize += length
+            if (outSize > expectedSize) throw new Error('patch-overflow')
+            let written = 0
+            while (written < length) {
+                const res = await outHandle.write(buf, offset + written, length - written, null)
+                written += res.bytesWritten
+            }
+        }
+        const copyOut = async (position, length) => {
+            if (position + length > oldSize) throw new Error('patch-copy-out-of-range')
+            let remaining = length
+            let pos = position
+            while (remaining > 0) {
+                const want = Math.min(remaining, chunkBuf.length)
+                const res = await oldHandle.read(chunkBuf, 0, want, pos)
+                if (res.bytesRead <= 0) throw new Error('patch-copy-out-of-range')
+                await writeOut(chunkBuf, 0, res.bytesRead)
+                remaining -= res.bytesRead
+                pos += res.bytesRead
+            }
+        }
+        let cursor = PATCH_HEADER_BYTES
+        while (cursor < patchBuf.length) {
+            const op = patchBuf.readUInt8(cursor)
+            cursor += 1
+            if (op === PATCH_OP_COPY) {
+                if (cursor + 8 > patchBuf.length) throw new Error('patch-truncated-copy')
+                const off = patchBuf.readUInt32LE(cursor)
+                const len = patchBuf.readUInt32LE(cursor + 4)
+                cursor += 8
+                await copyOut(off, len)
+            } else if (op === PATCH_OP_INSERT) {
+                if (cursor + 4 > patchBuf.length) throw new Error('patch-truncated-insert')
+                const len = patchBuf.readUInt32LE(cursor)
+                cursor += 4
+                if (cursor + len > patchBuf.length) throw new Error('patch-truncated-insert')
+                await writeOut(patchBuf, cursor, len)
+                cursor += len
+            } else {
+                throw new Error(`patch-unknown-op:${op}`)
+            }
+        }
+        await outHandle.close()
+        outHandle = null
+        await oldHandle.close()
+        oldHandle = null
+        if (outSize !== expectedSize) throw new Error('size-mismatch')
+        const actual = outHash.digest('hex')
+        if (actual !== expectedNew) throw new Error('sha256-mismatch')
+        await renameWithRetry(workTmp, destPath, {retryDelaysMs})
+        return {bytes: outSize, sha256: actual}
+    } catch (err) {
+        if (outHandle) await outHandle.close().catch(() => {
+        })
+        if (oldHandle) await oldHandle.close().catch(() => {
+        })
         await fsp.rm(workTmp, {force: true}).catch(() => {
         })
         // zlib 解压错误（截断/头损坏/非法块）统一归类，调用方据此清理坏缓存并提示重试。
@@ -1134,6 +1530,7 @@ module.exports = {
     normalizeMaxRatio,
     computeIncrementalPlan,
     planRangeDownloads,
+    planPatchDownloads,
     runWithConcurrency,
     renameWithRetry,
     isTransientFsError,
@@ -1141,6 +1538,7 @@ module.exports = {
     writeRangeCacheMeta,
     isRangeCacheValid,
     extractZipEntry,
+    applyPatchEntry,
     filterStagedFiles,
     verifyStagedFiles,
     installedFilesPath,

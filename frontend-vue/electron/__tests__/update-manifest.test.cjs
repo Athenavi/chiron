@@ -275,6 +275,73 @@ test('gateInstallerLaunch：空 buffer / 缺摘要 各自拒绝', () => {
   )
 })
 
+// ── 摘要签名（新协议）与旧整包签名兼容 ─────────────────────────────────────
+test('gateInstallerLaunch：sha512 摘要签名可直接放行（无需整包 buffer）', () => {
+    const kp = keypair()
+    const sha = gate.sha512Base64(Buffer.from('payload'))
+    const sig = kp.sign(gate.installerDigestPayload(sha))
+    const r = gate.gateInstallerLaunch({
+        sha512: sha,
+        manifest: {file: {sha512: sha}},
+        installerSignature: sig,
+        publicKey: kp.publicKey,
+    })
+    assert.equal(r.ok, true)
+    assert.equal(
+        gate.gateInstallerLaunch({
+            sha512: sha,
+            manifest: {file: {sha512: sha}},
+            installerSignature: sig,
+        }).reason,
+        'no-public-key',
+    )
+})
+
+test('gateInstallerLaunch：sha512 与清单摘要不一致即拒绝（先于签名）', () => {
+    const kp = keypair()
+    const sha = gate.sha512Base64(Buffer.from('payload'))
+    const other = gate.sha512Base64(Buffer.from('other'))
+    const r = gate.gateInstallerLaunch({
+        sha512: sha,
+        manifest: {file: {sha512: other}},
+        installerSignature: kp.sign(gate.installerDigestPayload(sha)),
+        publicKey: kp.publicKey,
+    })
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'sha512-mismatch')
+})
+
+test('gateInstallerLaunch：兼容旧版整包签名；只有 sha512 时旧签名返回 bad-signature', () => {
+    const kp = keypair()
+    const buf = Buffer.from('payload')
+    const sha = gate.sha512Base64(buf)
+    const legacySig = kp.sign(buf)
+    const noBuffer = gate.gateInstallerLaunch({
+        sha512: sha,
+        manifest: {file: {sha512: sha}},
+        installerSignature: legacySig,
+        publicKey: kp.publicKey,
+    })
+    assert.equal(noBuffer.ok, false)
+    assert.equal(noBuffer.reason, 'bad-signature')
+    // 调用方拿到 bad-signature 后读入整包字节重试：旧协议验证通过。
+    const withBuffer = gate.gateInstallerLaunch({
+        buffer: buf,
+        sha512: sha,
+        manifest: {file: {sha512: sha}},
+        installerSignature: legacySig,
+        publicKey: kp.publicKey,
+    })
+    assert.equal(withBuffer.ok, true)
+})
+
+test('gateInstallerLaunch：无 buffer 且无 sha512 ⇒ installer-missing', () => {
+    assert.equal(
+        gate.gateInstallerLaunch({sha512: '', manifest: {file: {sha512: SHA}}}).reason,
+        'installer-missing',
+    )
+})
+
 // ── 源码守卫：主进程不得再"没有摘要就放行" ─────────────────────────────────
 test('main.cjs 的缓存包复用路径必须要求摘要存在', () => {
   const fs = require('node:fs')

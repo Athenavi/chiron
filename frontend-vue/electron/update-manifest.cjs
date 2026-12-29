@@ -129,15 +129,45 @@ function sha512Base64(buffer) {
   return crypto.createHash('sha512').update(buffer).digest('base64')
 }
 
-/** 摘要比对：缺任一即 false（fail-closed，绝不"没有摘要就算通过"）。 */
+/** 把 base64/base64url 解码并校验长度；非法输入返回 null。 */
+function decodeDigestBase64(value) {
+    const text = String(value || '').trim().replace(/-/g, '+').replace(/_/g, '/')
+    if (!text) return null
+    try {
+        const buf = Buffer.from(text, 'base64')
+        return buf.length === SHA512_BYTES ? buf : null
+    } catch {
+        return null
+    }
+}
+
+/** 摘要比对（已算好的 base64 对清单里的 base64）：缺任一或长度不对即 false。 */
+function digestsMatch(gotBase64, expectedBase64) {
+    const a = decodeDigestBase64(gotBase64)
+    const b = decodeDigestBase64(expectedBase64)
+    if (!a || !b) return false
+    return crypto.timingSafeEqual(a, b)
+}
+
+/** 摘要比对（原始字节对清单里的 base64）：缺摘要一律 false（fail-closed）。 */
 function digestMatches(buffer, expected) {
-  const want = String(expected || '').trim()
-  if (!want) return false
-  const got = sha512Base64(buffer)
-  const a = Buffer.from(got.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
-  const b = Buffer.from(want.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
-  if (a.length !== b.length) return false
-  return crypto.timingSafeEqual(a, b)
+    if (!Buffer.isBuffer(buffer)) return false
+    return digestsMatch(sha512Base64(buffer), expected)
+}
+
+/**
+ * 安装器签名的新协议：对 sha512 摘要签名（固定域分离前缀 + 标准 base64 摘要）。
+ * 客户端流式算出文件摘要即可验签，不必把数百 MB 的安装包整包读进内存。
+ * 旧版 `.sig` 是对安装器**整包字节**的签名；校验端在摘要签名不通过且手上有
+ * 整包字节时会再按旧协议尝试（见 gateInstallerLaunch），已签发的旧包仍可安装。
+ */
+const INSTALLER_DIGEST_SIG_CONTEXT = 'chiron-installer-sha512:'
+
+/** 构造安装器摘要签名的签名载荷；摘要非法时返回 null。 */
+function installerDigestPayload(sha512Base64Value) {
+    const buf = decodeDigestBase64(sha512Base64Value)
+    if (!buf) return null
+    return Buffer.from(`${INSTALLER_DIGEST_SIG_CONTEXT}${buf.toString('base64')}`, 'utf8')
 }
 
 /**
@@ -175,20 +205,36 @@ function verifySignature(payload, signatureBase64, publicKeyBase64) {
  *
  * 顺序即语义：先结构、再摘要、最后签名。任一步失败都返回可读原因，
  * 让界面能说清"为什么这个包不能装"，而不是静默启动一个未验证的二进制。
+ *
+ * 输入形状：
+ *   - `sha512`（流式算出的安装包摘要，base64）+ 可选 `buffer`（整包字节）；
+ *   - 只给 `buffer` 时按原语义从 buffer 算摘要。
+ * 签名先按新协议（`installerDigestPayload`，摘要域分离载荷）验证；只有返回
+ * `bad-signature` 且手上有整包字节时，才再按旧协议（整包字节签名）复验，兼容旧 `.sig`。
  */
 function gateInstallerLaunch(input = {}) {
   const buffer = input.buffer
-  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+    const hasBuffer = Boolean(buffer) && Buffer.isBuffer(buffer) && buffer.length > 0
+    const providedSha512 = typeof input.sha512 === 'string' ? input.sha512.trim() : ''
+    if (!hasBuffer && !providedSha512) {
     return { ok: false, reason: 'installer-missing' }
   }
   const manifest = input.manifest || {}
   const expected = String((manifest.file && manifest.file.sha512) || '')
   if (!expected) return { ok: false, reason: 'sha512-missing' }
-  if (!digestMatches(buffer, expected)) return { ok: false, reason: 'sha512-mismatch' }
+    const digest = providedSha512 || sha512Base64(buffer)
+    if (!digestsMatch(digest, expected)) return {ok: false, reason: 'sha512-mismatch'}
 
-  const sig = verifySignature(buffer, input.installerSignature, input.publicKey)
-  if (!sig.ok) return { ok: false, reason: sig.reason }
-  return { ok: true }
+    const payload = installerDigestPayload(digest)
+    if (!payload) return {ok: false, reason: 'sha512-mismatch'}
+    const digestSig = verifySignature(payload, input.installerSignature, input.publicKey)
+    if (digestSig.ok) return {ok: true}
+    if (digestSig.reason !== 'bad-signature' || !hasBuffer) {
+        return {ok: false, reason: digestSig.reason}
+    }
+    const legacySig = verifySignature(buffer, input.installerSignature, input.publicKey)
+    if (legacySig.ok) return {ok: true}
+    return {ok: false, reason: digestSig.reason}
 }
 
 module.exports = {
@@ -198,6 +244,9 @@ module.exports = {
   isValidSha512,
   sha512Base64,
   digestMatches,
+    digestsMatch,
+    installerDigestPayload,
+    INSTALLER_DIGEST_SIG_CONTEXT,
   validateLatestManifest,
   verifySignature,
   gateInstallerLaunch,

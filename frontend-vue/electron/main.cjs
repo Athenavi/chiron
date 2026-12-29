@@ -146,6 +146,7 @@ const {
     scanInstallFiles,
     computeIncrementalPlan,
     planRangeDownloads,
+    planPatchDownloads,
     runWithConcurrency,
     renameWithRetry,
     isTransientFsError,
@@ -153,6 +154,7 @@ const {
     writeRangeCacheMeta,
     isRangeCacheValid,
     extractZipEntry,
+    applyPatchEntry,
     filterStagedFiles,
     verifyStagedFiles,
     ensureInstalledFilesBaseline,
@@ -4198,8 +4200,9 @@ function incrementalFallbackError(reason, message) {
 function isIncrementalChecksumError(err) {
     const msg = String((err && err.message) || err || '')
     // sha256/size 不符、staging 校验失败、Range 越界/参数非法、空条目非法、zlib 解压失败
-    // 都说明本地缓存或归档字节已不可信：必须清掉 ranges/staging 后再重试，否则会反复复用坏缓存。
-    return /sha256-mismatch|size-mismatch|staged-|range-out-of-bounds|range-invalid|empty-entry-invalid|decompress-failed/.test(
+    // 与补丁内容损坏（尺寸/头部/指令截断/越界/未知操作码）都说明本地缓存或归档字节已不可信：
+    // 必须清掉 ranges/staging 后再重试，否则会反复复用坏缓存。
+    return /sha256-mismatch|size-mismatch|staged-|range-out-of-bounds|range-invalid|empty-entry-invalid|decompress-failed|patch-size-mismatch|patch-header-invalid|patch-header-mismatch|patch-truncated|patch-overflow|patch-copy-out-of-range|patch-unknown-op/.test(
         msg,
     )
 }
@@ -4576,8 +4579,12 @@ async function tryIncrementalUpdate(job) {
         staged = {staged: [], remaining: plan.download}
     }
     const remaining = staged.remaining
-    const emptyEntries = remaining.filter((f) => f.csize === 0)
-    const rangedEntries = remaining.filter((f) => f.csize > 0)
+    // 可应用补丁的条目走单独链路：下载补丁归档区间 → 与本地旧文件合成新文件；
+    // 其余条目仍按原 zip 条目 Range 下载 + inflate。
+    const patchEntries = remaining.filter((f) => f.patch)
+    const plainEntries = remaining.filter((f) => !f.patch)
+    const emptyEntries = plainEntries.filter((f) => f.csize === 0)
+    const rangedEntries = plainEntries.filter((f) => f.csize > 0)
 
     let rangePlan
     try {
@@ -4588,26 +4595,41 @@ async function tryIncrementalUpdate(job) {
         return fallback('range-plan-failed')
     }
 
+    let patchPlan
+    try {
+        patchPlan = patchEntries.length > 0
+            ? planPatchDownloads({manifest, files: patchEntries})
+            : {ranges: [], totalBytes: 0}
+    } catch (err) {
+        logMain('warn', `增量补丁计划失败：${err?.message || err}`)
+        await clearIncrementalArtifacts(job.version)
+        return fallback('patch-plan-failed')
+    }
+
     const rangesDir = path.join(incrementalManifestDir(job.version), 'ranges')
     const archiveSizes = new Map(manifest.archives.map((a) => [a.name, a.size]))
-    for (const group of rangePlan.ranges) {
+    if (manifest.patches && manifest.patches.archive) {
+        archiveSizes.set(manifest.patches.archive.name, manifest.patches.archive.size)
+    }
+    const allRanges = [...rangePlan.ranges, ...patchPlan.ranges]
+    for (const group of allRanges) {
         const safeName = String(group.archive).replace(/[^A-Za-z0-9._-]/g, '_')
         group.path = path.join(rangesDir, `${safeName}.${group.start}-${group.end}.bin`)
         group.size = archiveSizes.get(group.archive)
     }
 
     job.incremental = {
-        downloadBytes: remaining.reduce((sum, f) => sum + f.size, 0),
-        compressBytes: rangePlan.totalBytes,
+        downloadBytes: remaining.reduce((sum, f) => sum + (f.patch ? f.patch.patchSize : f.size), 0),
+        compressBytes: rangePlan.totalBytes + patchPlan.totalBytes,
         totalBytes: plan.totalBytes,
         fileCount: plan.download.length,
         stagedCount: staged.staged.length,
         totalFiles: manifest.files.length,
         ratio: Math.round(plan.ratio * 1000) / 1000,
     }
-    job.total = rangePlan.totalBytes
+    job.total = rangePlan.totalBytes + patchPlan.totalBytes
     job.downloaded = 0
-    for (const group of rangePlan.ranges) {
+    for (const group of allRanges) {
         try {
             const st = await fs.promises.stat(group.path)
             if (st.isFile() && st.size <= group.length) job.downloaded += st.size
@@ -4632,7 +4654,7 @@ async function tryIncrementalUpdate(job) {
         // 有界并发 Range 下载：默认 4 路（CHIRON_INCREMENTAL_CONCURRENCY 可在 1-8 间覆写）。
         // 每个区间写独立的 rangePath，共用同一个 AbortController 与空闲超时计时器；
         // 任一区间失败立即中止其他在飞下载，避免故障时继续消耗流量。
-        await runWithConcurrency(rangePlan.ranges, incrementalConcurrency(), async (group) => {
+        await runWithConcurrency(allRanges, incrementalConcurrency(), async (group) => {
             resetIdleTimer()
             try {
                 // 是否复用缓存由 downloadArchiveRange 内部按内容指纹决定（写满的文件也要校验）。
@@ -4705,6 +4727,29 @@ async function tryIncrementalUpdate(job) {
                 destPath: dest,
             })
         })
+        // 补丁条目：解出 CHRPAT01 补丁并与安装目录里的旧文件流式合成，直接落 staging。
+        const patchTasks = []
+        for (const group of patchPlan.ranges) {
+            for (const entry of group.entries) {
+                const target = entry.target
+                const dest = resolveUnder(stagingDir, target.path)
+                patchTasks.push({group, entry, target, dest})
+            }
+        }
+        await runWithConcurrency(patchTasks, incrementalConcurrency(), async ({group, entry, target, dest}) => {
+            await applyPatchEntry({
+                sourceFile: group.path,
+                sourceOffset: entry.offset - group.start,
+                csize: entry.csize,
+                method: entry.method,
+                patchSize: entry.patchSize,
+                fromSha256: entry.fromSha256,
+                expectedSize: target.size,
+                expectedSha256: target.sha256,
+                oldPath: resolveUnder(installRoot, target.path),
+                destPath: dest,
+            })
+        })
         await verifyStagedFiles({stagingDir, files: plan.download})
     } catch (err) {
         if (err?.incrementalFallback) {
@@ -4716,6 +4761,12 @@ async function tryIncrementalUpdate(job) {
             logMain('warn', '增量归档缺失（HTTP 404），回退完整安装包')
             await clearIncrementalArtifacts(job.version)
             return fallback('archive-missing')
+        }
+        if (err?.code === 'patch-old-mismatch') {
+            // 扫描后本地旧文件被改动/替换：补丁的 fromSha256 不再成立，改走完整安装包。
+            logMain('warn', '本地文件已变化，补丁不适用，回退完整安装包')
+            await clearIncrementalArtifacts(job.version)
+            return fallback('patch-old-mismatch')
         }
         if (!rangeFailed && (controller.signal.aborted || err?.name === 'AbortError')) {
             job.state = 'error'
@@ -5055,7 +5106,7 @@ async function runFullUpdateJob(job) {
   const part = path.join(dir, `${job.asset}.part`)
   const final = path.join(dir, job.asset)
 
-  const openInstaller = async () => {
+    const openInstaller = async (knownSha512 = '') => {
     // H45：执行安装器前过完整门禁（摘要 + 发布者签名）。
       // 公钥内嵌在 update-pubkey.cjs（可用 CHIRON_UPDATE_PUBKEY 覆盖，仅测试/轮换用）；
       // `.sig` 从同一 Release 下载后存进 job.signature，缺失或格式不对同样 fail-closed。
@@ -5070,21 +5121,41 @@ async function runFullUpdateJob(job) {
               return
           }
       }
-    let bytes = null
-    try {
-      bytes = await fs.promises.readFile(final)
-    } catch (err) {
-      job.state = 'error'
-      job.message = `读取安装包失败：${(err && err.message) || err}`
-      await persistUpdateJob(true)
-      return
-    }
-    const gate = gateInstallerLaunch({
-      buffer: bytes,
-      manifest: { file: { sha512: job.sha512 } },
-      installerSignature: job.signature || '',
+        // 先流式计算安装包 sha512（大包不再整读进内存），用摘要签名门禁；
+        // 只有摘要签名不通过（可能是旧版对整包字节签名的 .sig）时才把整包读入复验兼容。
+        let digest = ''
+        try {
+            digest = typeof knownSha512 === 'string' && knownSha512 ? knownSha512 : await sha512File(final)
+        } catch (err) {
+            job.state = 'error'
+            job.message = `读取安装包失败：${(err && err.message) || err}`
+            await persistUpdateJob(true)
+            return
+        }
+        let gate = gateInstallerLaunch({
+            sha512: digest,
+            manifest: {file: {sha512: job.sha512}},
+            installerSignature: job.signature || '',
+            publicKey: updatePublicKey(),
+        })
+        if (!gate.ok && gate.reason === 'bad-signature') {
+            let bytes = null
+            try {
+                bytes = await fs.promises.readFile(final)
+            } catch (err) {
+                job.state = 'error'
+                job.message = `读取安装包失败：${(err && err.message) || err}`
+                await persistUpdateJob(true)
+                return
+            }
+            gate = gateInstallerLaunch({
+                buffer: bytes,
+                sha512: digest,
+                manifest: {file: {sha512: job.sha512}},
+                installerSignature: job.signature || '',
         publicKey: updatePublicKey(),
-    })
+            })
+        }
     if (!gate.ok) {
       job.state = 'error'
       job.message = `安装包未通过校验（${gate.reason}），已拒绝启动`
@@ -5116,9 +5187,15 @@ async function runFullUpdateJob(job) {
       await persistUpdateJob(true)
       return
     }
-    if ((await sha512File(final)) === job.sha512) {
+      let cachedDigest = ''
+      try {
+          cachedDigest = await sha512File(final)
+      } catch {
+          cachedDigest = ''
+      }
+      if (cachedDigest && cachedDigest === job.sha512) {
       job.downloaded = job.total || fs.statSync(final).size
-      await openInstaller()
+          await openInstaller(cachedDigest)
       return
     }
     await fs.promises.rm(final, { force: true }).catch(() => {})

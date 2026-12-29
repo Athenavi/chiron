@@ -23,13 +23,19 @@
  */
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import crypto from 'node:crypto'
+import {createRequire} from 'node:module'
 import {Transform, Writable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 import process from 'node:process'
+
+const requireFromHere = createRequire(import.meta.url)
+// 补丁格式与客户端共用一个实现（`CHRPAT01`，见 update-patch.cjs），避免两端漂移。
+const {createPatch} = requireFromHere('../frontend-vue/electron/update-patch.cjs')
 
 export const FILES_MANIFEST_NAME = 'files.json'
 export const FILES_SIGNATURE_NAME = 'files.json.sig'
@@ -37,6 +43,11 @@ export const FILES_MANIFEST_SCHEMA = 1
 export const DEFAULT_SHARD_BYTES = 1500 * 1024 * 1024
 export const ZIP_METHOD_STORE = 0
 export const ZIP_METHOD_DEFLATE = 8
+// 补丁策略：小文件 diff 收益低、直接走 files.zip；过大文件整读内存有风险直接跳过；
+// 补丁体积必须明显小于直接下载新条目的压缩块（< 90%），否则客户端走原路径更划算。
+export const PATCH_MIN_FILE_BYTES = 64 * 1024
+export const PATCH_MAX_FILE_BYTES = 512 * 1024 * 1024
+export const PATCH_MAX_DOWNLOAD_RATIO = 0.9
 
 /** 压缩收益有限的扩展名直接 store（省 CPU，也避免 deflate 把数据撑大）。 */
 const STORE_EXTENSIONS = new Set([
@@ -342,6 +353,16 @@ export async function buildFileManifest(options = {}) {
     if (baseVersion && !isSafeVersion(baseVersion)) {
         throw new Error(`非法 baseVersion：${baseVersion}`)
     }
+    const baseRootRaw = options.baseRootDir ? String(options.baseRootDir).trim() : ''
+    if (baseRootRaw && !baseVersion) {
+        throw new Error('给出 --base-root 时必须同时给出 --base-version')
+    }
+    let baseRootDir = ''
+    if (baseRootRaw) {
+        baseRootDir = path.resolve(baseRootRaw)
+        const baseStat = await fsp.stat(baseRootDir).catch(() => null)
+        if (!baseStat || !baseStat.isDirectory()) throw new Error(`基线目录不存在：${baseRootDir}`)
+    }
     const shardBytes =
         Number.isFinite(options.shardBytes) && options.shardBytes > 0
             ? Math.floor(options.shardBytes)
@@ -406,6 +427,89 @@ export async function buildFileManifest(options = {}) {
     }
 
     files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+
+    // ── 发布侧补丁：仅当提供 --base-root（旧版本 win-unpacked 目录）时生成 ──────
+    // 对变化的大文件用与客户端一致的 CHRPAT01 格式做二进制差分，打包成独立归档
+    // `<prefix>-patches.zip`，并把条目的归档偏移写进 files.json 的 `patches` 字段
+    // （已受 files.json.sig 签名保护）；客户端可用本地旧文件 + 补丁直接重建新文件。
+    let patches = null
+    let patchArchivePath = null
+    if (baseRootDir) {
+        const patchItems = []
+        for (const entry of files) {
+            if (entry.size < PATCH_MIN_FILE_BYTES || entry.size > PATCH_MAX_FILE_BYTES) continue
+            const oldPath = path.join(baseRootDir, ...entry.path.split('/'))
+            const oldStat = await fsp.stat(oldPath).catch(() => null)
+            if (!oldStat || !oldStat.isFile() || oldStat.size > PATCH_MAX_FILE_BYTES) continue
+            let oldBuf
+            let newBuf
+            try {
+                oldBuf = await fsp.readFile(oldPath)
+                newBuf = await fsp.readFile(path.join(rootDir, ...entry.path.split('/')))
+            } catch {
+                continue
+            }
+            const oldSha = crypto.createHash('sha256').update(oldBuf).digest('hex')
+            if (oldSha === entry.sha256) continue
+            const newSha = crypto.createHash('sha256').update(newBuf).digest('hex')
+            if (newSha !== entry.sha256 || newBuf.length !== entry.size) continue
+            let patch
+            try {
+                patch = createPatch(oldBuf, newBuf)
+            } catch {
+                continue
+            }
+            // 与"直接下载该条目的压缩块"比较：补丁没明显更小就不值得出。
+            if (entry.csize > 0 && patch.length >= Math.floor(entry.csize * PATCH_MAX_DOWNLOAD_RATIO)) continue
+            patchItems.push({entry, oldSha, patch})
+        }
+        if (patchItems.length > 0) {
+            const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'chiron-patches-'))
+            try {
+                const relPaths = []
+                for (const item of patchItems) {
+                    const rel = `${item.entry.path}.patch`
+                    const abs = path.join(tmpDir, ...rel.split('/'))
+                    await fsp.mkdir(path.dirname(abs), {recursive: true})
+                    await fsp.writeFile(abs, item.patch)
+                    relPaths.push(rel)
+                }
+                const patchArchiveName = `${prefix}-patches.zip`
+                patchArchivePath = path.join(releaseDir, patchArchiveName)
+                log(`写入 ${patchArchiveName}（${patchItems.length} 个补丁）`)
+                const {entries: zipEntries, size} = await writeZipShard({
+                    rootDir: tmpDir,
+                    paths: relPaths,
+                    outPath: patchArchivePath,
+                    level,
+                })
+                const archiveHash = crypto.createHash('sha256')
+                const archiveStream = fs.createReadStream(patchArchivePath, {highWaterMark: 1024 * 1024})
+                for await (const chunk of archiveStream) archiveHash.update(chunk)
+                const byName = new Map(zipEntries.map((e) => [e.path, e]))
+                patches = {
+                    baseVersion,
+                    archive: {name: patchArchiveName, size, sha256: archiveHash.digest('hex')},
+                    entries: patchItems.map((item) => {
+                        const z = byName.get(`${item.entry.path}.patch`)
+                        return {
+                            path: item.entry.path,
+                            fromSha256: item.oldSha,
+                            toSha256: item.entry.sha256,
+                            size: item.entry.size,
+                            patchSize: z ? z.size : item.patch.length,
+                            offset: z.offset,
+                            csize: z.csize,
+                            method: z.method,
+                        }
+                    }),
+                }
+            } finally {
+                await fsp.rm(tmpDir, {recursive: true, force: true})
+            }
+        }
+    }
+
     const manifest = {
         schema: FILES_MANIFEST_SCHEMA,
         version,
@@ -416,6 +520,7 @@ export async function buildFileManifest(options = {}) {
         fileCount: files.length,
         archives,
         files,
+        ...(patches ? {patches} : {}),
         ...(releaseTag ? {releaseTag} : {}),
         ...(baseVersion ? {baseVersion} : {}),
     }
@@ -423,20 +528,27 @@ export async function buildFileManifest(options = {}) {
     const tmpPath = `${manifestPath}.tmp`
     await fsp.writeFile(tmpPath, JSON.stringify(manifest), 'utf8')
     await fsp.rename(tmpPath, manifestPath)
-    return {manifest, manifestPath, archivePaths: archiveNames.map((name) => path.join(releaseDir, name))}
+    return {
+        manifest,
+        manifestPath,
+        archivePaths: archiveNames.map((name) => path.join(releaseDir, name)),
+        patchArchivePath,
+    }
 }
 
 function usage() {
     return [
-        'Usage: node scripts/build-file-manifest.mjs --dir <release-dir> [--root <win-unpacked>] [--version <ver>] [--tag <release-tag>] [--base-version <ver>] [--shard-size <bytes>]',
+        'Usage: node scripts/build-file-manifest.mjs --dir <release-dir> [--root <win-unpacked>] [--version <ver>] [--tag <release-tag>] [--base-version <ver>] [--base-root <old-win-unpacked>] [--shard-size <bytes>]',
         '  默认 version 取 <release-dir>/latest.yml 的 version，其次取 <release-dir>/../package.json。',
         '  --tag 可选：写入清单 releaseTag 字段并与 version 交叉校验（V<ver>/v<ver>/<ver>）。',
         '  --base-version 可选：写入清单 baseVersion，客户端只在当前版本匹配时套用该清单。',
+        '  --base-root 可选（需同时给 --base-version）：用旧版本 win-unpacked 生成大文件差分补丁归档',
+        '    <prefix>-patches.zip 并在清单写入 patches 元数据（baseVersion，用于 CHRPAT01 增量链）。',
     ].join('\n')
 }
 
 export function parseArgs(argv) {
-    const out = {dir: '', root: '', version: '', tag: '', baseVersion: '', shardSize: 0, help: false}
+    const out = {dir: '', root: '', version: '', tag: '', baseVersion: '', baseRoot: '', shardSize: 0, help: false}
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i]
         if (arg === '--dir') {
@@ -453,6 +565,9 @@ export function parseArgs(argv) {
             i += 1
         } else if (arg === '--base-version') {
             out.baseVersion = argv[i + 1] || ''
+            i += 1
+        } else if (arg === '--base-root') {
+            out.baseRoot = argv[i + 1] || ''
             i += 1
         } else if (arg === '--shard-size') {
             out.shardSize = Number(argv[i + 1] || 0)
@@ -488,6 +603,7 @@ export async function main(argv = process.argv.slice(2)) {
         version,
         releaseTag: options.tag || undefined,
         baseVersion: options.baseVersion || undefined,
+        baseRootDir: options.baseRoot || undefined,
         shardBytes: options.shardSize || undefined,
         log: (msg) => console.log(msg),
     })
@@ -496,6 +612,14 @@ export async function main(argv = process.argv.slice(2)) {
         `files.json 已生成：${result.manifest.fileCount} 个文件，${(total / 1048576).toFixed(1)} MB，` +
         `${result.archivePaths.length} 个归档 -> ${result.manifestPath}`,
     )
+    if (result.patchArchivePath && result.manifest.patches) {
+        const patches = result.manifest.patches
+        const patchBytes = patches.entries.reduce((n, e) => n + e.patchSize, 0)
+        console.log(
+            `补丁归档已生成：${patches.entries.length} 个补丁，${(patchBytes / 1048576).toFixed(1)} MB ` +
+            `(base ${patches.baseVersion}) -> ${result.patchArchivePath}`,
+        )
+    }
     return 0
 }
 

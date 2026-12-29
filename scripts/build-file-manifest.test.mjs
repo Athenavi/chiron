@@ -7,6 +7,7 @@ import zlib from 'node:zlib'
 import crypto from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
+import updateManifest from '../frontend-vue/electron/update-manifest.cjs'
 import {
     buildFileManifest,
     crc32,
@@ -219,14 +220,19 @@ test('sign-update.mjs：--dir 同时签安装包与 files.json；缺 files.json 
             env: {...process.env, CHIRON_UPDATE_SIGNING_KEY: privateKeyBase64, CHIRON_UPDATE_PUBKEY: publicKeyBase64},
             stdio: 'pipe',
         })
-        for (const [file, sigFile] of [
-            [installer, `${installer}.sig`],
-            [manifest, `${manifest}.sig`],
-        ]) {
-            const sig = fs.readFileSync(sigFile, 'utf8').trim()
-            assert.ok(/^[A-Za-z0-9+/]+={0,2}$/.test(sig))
-            assert.equal(crypto.verify(null, fs.readFileSync(file), publicKey, Buffer.from(sig, 'base64')), true)
-        }
+        // files.json 仍对整文件字节签名；安装器改为对 sha512 摘要载荷签名（客户端流式验签）。
+        const manifestSig = fs.readFileSync(`${manifest}.sig`, 'utf8').trim()
+        assert.ok(/^[A-Za-z0-9+/]+={0,2}$/.test(manifestSig))
+        assert.equal(
+            crypto.verify(null, fs.readFileSync(manifest), publicKey, Buffer.from(manifestSig, 'base64')),
+            true,
+        )
+        const installerSig = fs.readFileSync(`${installer}.sig`, 'utf8').trim()
+        assert.ok(/^[A-Za-z0-9+/]+={0,2}$/.test(installerSig))
+        const installerDigest = updateManifest.installerDigestPayload(
+            updateManifest.sha512Base64(fs.readFileSync(installer)),
+        )
+        assert.equal(crypto.verify(null, installerDigest, publicKey, Buffer.from(installerSig, 'base64')), true)
 
         // 换成没有 files.json 的目录：必须非零退出
         const bareDir = path.join(tmp, 'bare')

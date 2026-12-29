@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -789,5 +792,59 @@ func TestRunProceedsWhenDiskFreeUnavailable(t *testing.T) {
 	}
 	if logText := readFile(t, filepath.Join(versionDir, logFileName)); !strings.Contains(logText, "disk space check skipped") {
 		t.Errorf("updater.log 应记录跳过磁盘检查: %s", logText)
+	}
+}
+
+func TestParallelForRunsBoundedAndReturnsLowestError(t *testing.T) {
+	const n = 16
+	boom := errors.New("boom")
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	err := parallelFor(n, func(i int) error {
+		mu.Lock()
+		inFlight++
+		if inFlight > peak {
+			peak = inFlight
+		}
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		if i == 3 || i == 7 {
+			return fmt.Errorf("task %d: %w", i, boom)
+		}
+		return nil
+	})
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "task 3") {
+		t.Fatalf("应返回编号最小的失败项 task 3，得到 %v", err)
+	}
+	if peak < 2 || peak > ioConcurrency() {
+		t.Fatalf("并发度超出边界: peak=%d limit=%d", peak, ioConcurrency())
+	}
+	if err := parallelFor(0, func(int) error { return errors.New("should not run") }); err != nil {
+		t.Fatalf("n=0 应返回 nil，得到 %v", err)
+	}
+}
+
+func TestCopyFileHashedReturnsDigestOfCopiedBytes(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "nested", "dst.bin")
+	payload := bytes.Repeat([]byte("chiron-updater-"), 1024)
+	if err := os.WriteFile(src, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, sum, err := copyFileHashed(src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := shaHex(string(payload))
+	if n != int64(len(payload)) || sum != want {
+		t.Fatalf("n=%d sum=%s, want n=%d sum=%s", n, sum, len(payload), want)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("目标文件内容不一致: %v", err)
 	}
 }

@@ -1216,3 +1216,321 @@ test('runWithConcurrency：有界并发、结果有序、首个错误传播并�
     assert.deepEqual(await inc.runWithConcurrency([], 4, async () => 1), [])
     assert.deepEqual(await inc.runWithConcurrency([1, 2], 0, async (n) => n), [1, 2], '非法并发数按 1 处理')
 })
+
+test('writeRangeCacheMeta：复用写入时已算出的 sha256，非法值回退重算', async () => {
+    const tmp = makeTemp('chiron-inc-range-meta-known-')
+    try {
+        const rangePath = path.join(tmp, 'ranges', 'Chiron.zip.0-4.bin')
+        fs.mkdirSync(path.dirname(rangePath), {recursive: true})
+        const payload = Buffer.from('hello')
+        fs.writeFileSync(rangePath, payload)
+        const sha = await inc.sha256File(rangePath)
+
+        const reused = await inc.writeRangeCacheMeta(rangePath, payload.length, sha.toUpperCase())
+        assert.equal(reused.sha256, sha.toLowerCase(), '已算出的摘要应大小写归一后直接复用')
+        assert.equal(await inc.isRangeCacheValid(rangePath, payload.length), true)
+
+        const fallback = await inc.writeRangeCacheMeta(rangePath, payload.length, 'not-a-digest')
+        assert.equal(fallback.sha256, sha.toLowerCase(), '非法摘要回退为重新读文件计算')
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('scanInstallFiles：并发与串行输出一致（状态与 manifest 顺序）', async () => {
+    const tmp = makeTemp('chiron-inc-scan-concurrency-')
+    try {
+        const root = path.join(tmp, 'new')
+        const names = ['d.txt', 'b.txt', 'a.txt', 'c.txt', 'e.txt', 'f.txt']
+        const files = {}
+        for (const [i, name] of names.entries()) files[name] = Buffer.from(`content-${i}`.repeat(20))
+        writeTree(root, files)
+        const {manifest} = await buildManifestFromTree(tmp, root, '2.0.0')
+        const installRoot = path.join(tmp, 'installed')
+        writeTree(installRoot, {
+            'a.txt': files['a.txt'],
+            'b.txt': Buffer.from('different'),
+            'd.txt': files['d.txt'],
+        })
+
+        const serial = await inc.scanInstallFiles({installRoot, manifest, concurrency: 1})
+        const parallel = await inc.scanInstallFiles({installRoot, manifest})
+        assert.deepEqual([...serial.status.entries()], [...parallel.status.entries()], '并发不改变状态结果与 manifest 顺序')
+        assert.equal(parallel.status.get('a.txt').same, true)
+        assert.equal(parallel.status.get('b.txt').same, false)
+        assert.equal(parallel.status.get('c.txt').same, false, '本地缺失视为不同')
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('补丁清单：validateFilesManifest 校验 patches 元数据并拒绝非法字段', async () => {
+    const tmp = makeTemp('chiron-inc-patch-manifest-')
+    try {
+        const baseRoot = path.join(tmp, 'base', 'win-unpacked')
+        const newRoot = path.join(tmp, 'new', 'win-unpacked')
+        const oldBig = crypto.randomBytes(80 * 1024)
+        const newBig = Buffer.concat([oldBig.subarray(0, 40 * 1024), crypto.randomBytes(1024), oldBig.subarray(41 * 1024)])
+        writeTree(baseRoot, {'Chiron.exe': oldBig})
+        writeTree(newRoot, {'Chiron.exe': newBig})
+        const mod = await import(pathToFileURL(path.resolve(__dirname, '../../../scripts/build-file-manifest.mjs')).href)
+        const {manifest: raw} = await mod.buildFileManifest({
+            releaseDir: tmp,
+            rootDir: newRoot,
+            version: '2.0.0',
+            baseVersion: '1.0.0',
+            baseRootDir: baseRoot,
+        })
+        assert.ok(raw.patches && raw.patches.entries.length === 1)
+        const ok = inc.validateFilesManifest(raw, {version: '2.0.0'})
+        assert.equal(ok.ok, true, JSON.stringify(ok.errors))
+        assert.equal(ok.manifest.patches.baseVersion, '1.0.0')
+        assert.equal(ok.manifest.patches.entries[0].path, 'Chiron.exe')
+        assert.equal(
+            ok.manifest.patches.entries[0].toSha256,
+            raw.files.find((f) => f.path === 'Chiron.exe').sha256,
+        )
+
+        const reject = (mutator, code) => {
+            const copy = JSON.parse(JSON.stringify(raw))
+            mutator(copy)
+            const res = inc.validateFilesManifest(copy, {version: '2.0.0'})
+            assert.equal(res.ok, false, `应拒绝：${code}`)
+            assert.ok(
+                res.errors.some((e) => e.includes(code)),
+                `缺少错误码 ${code}：${res.errors.join(',')}`,
+            )
+        }
+        reject((m) => {
+            m.patches.baseVersion = '9.9.9'
+        }, 'patches:base-version-mismatch')
+        reject((m) => {
+            m.patches.entries[0].toSha256 = '0'.repeat(64)
+        }, 'patches:entry-mismatch')
+        reject((m) => {
+            m.patches.entries[0].offset = m.patches.archive.size
+        }, 'patches:entry-range')
+        reject((m) => {
+            m.patches.entries[0].method = 5
+        }, 'patches:entry-method')
+        reject((m) => {
+            m.patches.entries[0].path = 'missing.bin'
+        }, 'patches:entry-unknown')
+        reject((m) => {
+            m.patches.entries.push({...m.patches.entries[0]})
+        }, 'patches:entry-duplicate')
+        reject((m) => {
+            m.patches.archive.name = m.archives[0].name
+        }, 'patches:archive-name')
+        reject((m) => {
+            m.patches.baseVersion = '../x'
+        }, 'patches:base-version')
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('补丁选择：本地旧文件哈希匹配 fromSha256 时才挂 patch 并计入补丁下载量', async () => {
+    const tmp = makeTemp('chiron-inc-patch-plan-')
+    try {
+        const baseRoot = path.join(tmp, 'base', 'win-unpacked')
+        const newRoot = path.join(tmp, 'new', 'win-unpacked')
+        const oldBig = crypto.randomBytes(80 * 1024)
+        const newBig = Buffer.concat([oldBig.subarray(0, 40 * 1024), crypto.randomBytes(1024), oldBig.subarray(41 * 1024)])
+        writeTree(baseRoot, {'Chiron.exe': oldBig, 'resources/app.js': Buffer.from('old-small-content')})
+        writeTree(newRoot, {'Chiron.exe': newBig, 'resources/app.js': Buffer.from('new-small-content')})
+        const mod = await import(pathToFileURL(path.resolve(__dirname, '../../../scripts/build-file-manifest.mjs')).href)
+        const {manifest: raw} = await mod.buildFileManifest({
+            releaseDir: tmp,
+            rootDir: newRoot,
+            version: '2.0.0',
+            baseVersion: '1.0.0',
+            baseRootDir: baseRoot,
+        })
+        const validated = inc.validateFilesManifest(raw, {version: '2.0.0'})
+        assert.equal(validated.ok, true, JSON.stringify(validated.errors))
+        const manifest = validated.manifest
+        const patchEntry = manifest.patches.entries.find((p) => p.path === 'Chiron.exe')
+        assert.ok(patchEntry)
+
+        // 本机有旧版 Chiron.exe（大小与新版本不同）+ 已是新版的 app.js
+        const installRoot = path.join(tmp, 'installed')
+        writeTree(installRoot, {'Chiron.exe': oldBig, 'resources/app.js': Buffer.from('new-small-content')})
+        const scan = await inc.scanInstallFiles({installRoot, manifest})
+        assert.equal(scan.status.get('Chiron.exe').exists, true)
+        assert.equal(scan.status.get('Chiron.exe').sha256, patchEntry.fromSha256, '有补丁候选时大小不同也要算出本地 sha256')
+
+        const plan = inc.computeIncrementalPlan({manifest, status: scan.status, baselinePaths: []})
+        assert.equal(plan.mode, 'incremental')
+        assert.equal(plan.download.length, 1)
+        assert.equal(plan.download[0].path, 'Chiron.exe')
+        assert.ok(plan.download[0].patch, '旧文件哈希匹配时应选补丁')
+        assert.equal(plan.patchCount, 1)
+        assert.equal(plan.downloadBytes, patchEntry.patchSize)
+        assert.equal(plan.downloadCompressed, patchEntry.csize)
+
+        // 本地旧文件被替换成别的字节：哈希不匹配 → 不选补丁，按完整条目计下载量
+        const otherRoot = path.join(tmp, 'other')
+        writeTree(otherRoot, {
+            'Chiron.exe': crypto.randomBytes(80 * 1024),
+            'resources/app.js': Buffer.from('new-small-content')
+        })
+        const otherScan = await inc.scanInstallFiles({installRoot: otherRoot, manifest})
+        const otherPlan = inc.computeIncrementalPlan({manifest, status: otherScan.status, baselinePaths: []})
+        assert.equal(otherPlan.download[0].patch, undefined)
+        assert.equal(otherPlan.patchCount, 0)
+        assert.equal(otherPlan.downloadBytes, manifest.files.find((f) => f.path === 'Chiron.exe').size)
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})
+
+test('planPatchDownloads：补丁条目映射到补丁归档并合并 Range；缺 patches 元数据拒绝', () => {
+    const manifest = {
+        archives: [{name: 'Chiron-2.0.0-win-x64.files.zip', size: 1000}],
+        files: [{
+            path: 'a.bin',
+            size: 100,
+            sha256: 'a'.repeat(64),
+            archive: 'Chiron-2.0.0-win-x64.files.zip',
+            offset: 0,
+            csize: 100,
+            method: 0
+        }],
+        patches: {
+            baseVersion: '1.0.0',
+            archive: {name: 'Chiron-2.0.0-win-x64.files-patches.zip', size: 4096, sha256: 'b'.repeat(64)},
+            entries: [{
+                path: 'a.bin',
+                fromSha256: 'c'.repeat(64),
+                toSha256: 'a'.repeat(64),
+                size: 100,
+                patchSize: 40,
+                offset: 100,
+                csize: 40,
+                method: 0,
+            }],
+        },
+    }
+    const target = {
+        path: 'a.bin',
+        size: 100,
+        sha256: 'a'.repeat(64),
+        archive: manifest.archives[0].name,
+        offset: 0,
+        csize: 100,
+        method: 0,
+        patch: {
+            archive: manifest.patches.archive.name,
+            archiveSize: 4096,
+            archiveSha256: 'b'.repeat(64),
+            offset: 100,
+            csize: 40,
+            method: 0,
+            patchSize: 40,
+            fromSha256: 'c'.repeat(64),
+            toSha256: 'a'.repeat(64),
+        },
+    }
+    const plan = inc.planPatchDownloads({manifest, files: [target]})
+    assert.equal(plan.ranges.length, 1)
+    const range = plan.ranges[0]
+    assert.equal(range.archive, manifest.patches.archive.name)
+    assert.equal(range.start, 100)
+    assert.equal(range.end, 139)
+    assert.equal(range.length, 40)
+    assert.equal(range.entries[0].target, target)
+    assert.equal(plan.totalBytes, 40)
+    assert.deepEqual(inc.planPatchDownloads({manifest, files: [{path: 'a.bin'}]}).ranges, [])
+    assert.throws(() => inc.planPatchDownloads({manifest: {archives: [], files: []}, files: []}), /patches-missing/)
+})
+
+test('applyPatchEntry：流式应用 CHRPAT01 补丁重建新文件，旧文件变化或补丁头部损坏即拒绝', async () => {
+    const zlib = require('node:zlib')
+    const patchMod = require('../update-patch.cjs')
+    const tmp = makeTemp('chiron-inc-patch-apply-')
+    try {
+        const oldBuf = crypto.randomBytes(300 * 1024)
+        const newBuf = Buffer.concat([oldBuf.subarray(0, 120 * 1024), crypto.randomBytes(3000), oldBuf.subarray(130 * 1024)])
+        const patchBuf = patchMod.createPatch(oldBuf, newBuf)
+        const deflated = zlib.deflateRawSync(patchBuf)
+        const archivePath = path.join(tmp, 'patches.bin')
+        // 前置 64 字节垃圾偏移验证 sourceOffset 生效；STORE 与 DEFLATE 两条补丁分别验证。
+        fs.writeFileSync(archivePath, Buffer.concat([crypto.randomBytes(64), patchBuf, deflated]))
+        writeTree(path.join(tmp, 'old'), {'Chiron.exe': oldBuf})
+        const oldPath = path.join(tmp, 'old', 'Chiron.exe')
+        const staging = path.join(tmp, 'staging')
+        const fromSha = crypto.createHash('sha256').update(oldBuf).digest('hex')
+        const toSha = crypto.createHash('sha256').update(newBuf).digest('hex')
+
+        for (const [method, offset, csize] of [[0, 64, patchBuf.length], [8, 64 + patchBuf.length, deflated.length]]) {
+            const dest = path.join(staging, `out-${method}.bin`)
+            const result = await inc.applyPatchEntry({
+                sourceFile: archivePath,
+                sourceOffset: offset,
+                csize,
+                method,
+                patchSize: patchBuf.length,
+                fromSha256: fromSha,
+                expectedSize: newBuf.length,
+                expectedSha256: toSha,
+                oldPath,
+                destPath: dest,
+            })
+            assert.equal(result.bytes, newBuf.length)
+            assert.equal(result.sha256, toSha)
+            assert.deepEqual(fs.readFileSync(dest), newBuf)
+        }
+
+        // 旧文件内容变化：抛 code=patch-old-mismatch，不留目标/临时文件
+        const changedOld = path.join(tmp, 'changed', 'Chiron.exe')
+        writeTree(path.join(tmp, 'changed'), {'Chiron.exe': crypto.randomBytes(300 * 1024)})
+        const badDest = path.join(staging, 'bad-old.bin')
+        await assert.rejects(
+            inc.applyPatchEntry({
+                sourceFile: archivePath,
+                sourceOffset: 64,
+                csize: patchBuf.length,
+                method: 0,
+                patchSize: patchBuf.length,
+                fromSha256: fromSha,
+                expectedSize: newBuf.length,
+                expectedSha256: toSha,
+                oldPath: changedOld,
+                destPath: badDest,
+            }),
+            (err) => err.code === 'patch-old-mismatch',
+        )
+        assert.equal(fs.existsSync(badDest), false)
+
+        // 补丁字节被篡改（头部旧哈希不符）：拒绝且不留目标/临时文件
+        const tampered = Buffer.from(patchBuf)
+        tampered[10] = tampered[10] === 0x30 ? 0x31 : 0x30
+        const badArchive = path.join(tmp, 'tampered.bin')
+        fs.writeFileSync(badArchive, tampered)
+        const badDest2 = path.join(staging, 'bad-patch.bin')
+        await assert.rejects(
+            inc.applyPatchEntry({
+                sourceFile: badArchive,
+                sourceOffset: 0,
+                csize: tampered.length,
+                method: 0,
+                patchSize: tampered.length,
+                fromSha256: fromSha,
+                expectedSize: newBuf.length,
+                expectedSha256: toSha,
+                oldPath,
+                destPath: badDest2,
+            }),
+            /patch-header-mismatch/,
+        )
+        assert.equal(fs.existsSync(badDest2), false)
+        assert.equal(
+            fs.readdirSync(staging).filter((n) => n.includes('.part-')).length,
+            0,
+            '失败后不留临时文件',
+        )
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true})
+    }
+})

@@ -14,7 +14,7 @@ const os = require('node:os')
 const path = require('node:path')
 const {execFileSync} = require('node:child_process')
 
-const {verifySignature} = require('../update-manifest.cjs')
+const {verifySignature, installerDigestPayload, sha512Base64} = require('../update-manifest.cjs')
 const {signatureUrlForInstaller} = require('../update-check.cjs')
 const {UPDATE_PUBKEY} = require('../update-pubkey.cjs')
 
@@ -36,7 +36,7 @@ test('signatureUrlForInstaller 只在 GitHub HTTPS 发布地址后追加 .sig', 
     assert.equal(signatureUrlForInstaller(''), '')
 })
 
-test('sign-update.mjs：生成的 .sig 可通过 verifySignature；缺失私钥时拒绝产出', () => {
+test('sign-update.mjs：安装器 .sig 对 sha512 摘要签名；缺失私钥时拒绝产出', () => {
     const {publicKey, privateKey} = crypto.generateKeyPairSync('ed25519')
     const privateKeyBase64 = privateKey.export({format: 'der', type: 'pkcs8'}).toString('base64')
     const publicKeyBase64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
@@ -56,8 +56,18 @@ test('sign-update.mjs：生成的 .sig 可通过 verifySignature；缺失私钥�
             stdio: 'pipe',
         })
         const signature = fs.readFileSync(`${installer}.sig`, 'utf8').trim()
-        assert.equal(verifySignature(bytes, signature, publicKeyBase64).ok, true)
-        assert.equal(verifySignature(Buffer.from('tampered'), signature, publicKeyBase64).ok, false)
+        const payload = installerDigestPayload(sha512Base64(bytes))
+        assert.equal(verifySignature(payload, signature, publicKeyBase64).ok, true)
+        assert.equal(
+            verifySignature(
+                installerDigestPayload(sha512Base64(Buffer.from('tampered'))),
+                signature,
+                publicKeyBase64,
+            ).ok,
+            false,
+        )
+        // 新签名不再是整包字节的消息：旧协议验证必然失败，客户端会走摘要协议。
+        assert.equal(verifySignature(bytes, signature, publicKeyBase64).ok, false)
 
         assert.throws(() =>
             execFileSync(process.execPath, [script, installer], {
