@@ -1,0 +1,33 @@
+[package]
+name = "chiron-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Transport-agnostic client for the Chiron gateway (native HTTP/SSE; wasm-ready API)"
+
+[dependencies]
+async-trait = "0.1"
+chiron-contract = { path = "../chiron-contract" }
+futures-core = "0.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-native-roots",
+] }
+tokio = { version = "1", features = ["time"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum = "0.8"
+chiron-gateway = { path = "../chiron-gateway" }
+tokio = { version = "1", features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }

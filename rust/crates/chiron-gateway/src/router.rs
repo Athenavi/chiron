@@ -4,9 +4,13 @@
 //! - `GET {health_path}`：健康检查；
 //! - `GET|POST|DELETE {auth_session_path}`：会话读取 / 签发 / 登出；
 //! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建，需要 Bearer 令牌
-//!   与 `chat:read` / `chat:write` 权限；
+//!   与 `chat:read` / `chat:write` 权限；只读写当前 `AuthUser` 的 `id` + `tenant_id` 范围内的会话；
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
-//! - `GET {events_path}`：SSE 事件流（契约保持不变，未加鉴权）。
+//! - `GET {events_path}`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限。
+//!
+//! SSE 鉴权只接受 `Authorization: Bearer` 头，**不**支持把令牌放进 URL query（避免令牌进入
+//! 访问日志/历史记录）。浏览器原生 `EventSource` 无法设置该请求头，因此当前浏览器直连 SSE
+//! 不可用；后续应由同源 `HttpOnly` Cookie 或 `fetch` 流式读取解决，而不是增加 query token。
 //!
 //! 安全相关中间件：
 //! - [`RequestBodyLimitLayer`]：限制流式请求体大小；
@@ -19,7 +23,6 @@
 //! 的常量，不泄漏内部细节。
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -30,10 +33,9 @@ use axum::extract::connect_info::{ConnectInfo, MockConnectInfo};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event, Sse};
+use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures_util::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -339,7 +341,7 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-/// 会话资源鉴权：解析 Bearer 令牌并校验 RBAC 权限点。
+/// 认证与授权：解析 Bearer 令牌并校验 RBAC 权限点，成功时返回当前认证用户。
 ///
 /// 失败时返回统一的 401（令牌缺失/无效）或 403（角色缺少权限）响应，
 /// 文案只来自 [`crate::config`]，不包含令牌、角色或内部错误细节。
@@ -347,7 +349,7 @@ fn require_permission(
     state: &AppState,
     headers: &HeaderMap,
     permission: &str,
-) -> Result<(), Response> {
+) -> Result<AuthUser, Response> {
     let unauthorized = || {
         error_response(
             StatusCode::UNAUTHORIZED,
@@ -368,7 +370,7 @@ fn require_permission(
             ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
         ));
     }
-    Ok(())
+    Ok(user)
 }
 
 /// 签发会话令牌，返回 `{"success":true,"data":{"token","user"}}`。
@@ -456,7 +458,8 @@ async fn create_auth_session(State(state): State<AppState>, request: Request) ->
 /// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出。
 ///
 /// 注意：本实现只认 Bearer 令牌。旧 Go 还会从 `HttpOnly` Cookie 读令牌（供 `EventSource`
-/// 使用），等 SSE 侧需要浏览器直连时再补，不在本次最小闭环内。
+/// 使用），当前尚未实现；浏览器 `EventSource` 也不能设置 Authorization 头或使用 URL query
+/// token。SSE 鉴权与这里一致，只接受 Bearer 请求头。
 async fn read_auth_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(token) = bearer_token(&headers) else {
         return error_response(
@@ -525,14 +528,15 @@ async fn list_sessions(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
-        return response;
-    }
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
     let (limit, offset) = match parse_pagination(&params) {
         Ok(pagination) => pagination,
         Err(response) => return response,
     };
-    match state.session_store().try_list(limit, offset) {
+    match state.session_store().try_list(&user, limit, offset) {
         Some(page) => success_json(StatusCode::OK, page),
         None => internal_error(),
     }
@@ -553,9 +557,10 @@ async fn create_session(
     headers: HeaderMap,
     request: Request,
 ) -> Response {
-    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
-        return response;
-    }
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
     let max_body_bytes = state.config().max_body_bytes;
     let body = match read_json_body(request, max_body_bytes).await {
         Ok(value) => value,
@@ -576,7 +581,10 @@ async fn create_session(
             );
         }
     };
-    match state.session_store().try_create(NewSession { title }) {
+    match state
+        .session_store()
+        .try_create(&user, NewSession { title })
+    {
         Some(record) => success_json(StatusCode::CREATED, record),
         None => internal_error(),
     }
@@ -594,10 +602,11 @@ async fn read_session(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
-        return response;
-    }
-    match state.session_store().get(&id) {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    match state.session_store().get(&user, &id) {
         Some(record) => success_json(StatusCode::OK, record),
         None => session_not_found(),
     }
@@ -615,10 +624,11 @@ async fn delete_session(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
-        return response;
-    }
-    if state.session_store().delete(&id) {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if state.session_store().delete(&user, &id) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         session_not_found()
@@ -640,12 +650,18 @@ async fn not_found() -> Response {
 }
 
 /// `GET {events_path}`：SSE 事件流，先发 `ready`，随后按心跳间隔发存活帧并转发总线事件。
-async fn events(
-    State(state): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+///
+/// 需要有效 Bearer 令牌与 `chat:read` 权限：令牌缺失/无效/已吊销统一 401，角色无权限 403；
+/// 鉴权成功后的流行为与之前一致。注意浏览器 `EventSource` 不能设置 Authorization 头，
+/// 本实现不接受 URL query token。
+async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        return response;
+    }
     let receiver = state.event_bus().subscribe();
     Sse::new(sse_stream(
         receiver,
         state.config().effective_heartbeat_interval(),
     ))
+    .into_response()
 }

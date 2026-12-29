@@ -303,6 +303,10 @@ mod tests {
     use super::*;
     use std::fs;
 
+    use chiron_gateway::SqliteAuthStore;
+    use chiron_gateway::auth::{AuthStore, NewUser};
+    use chiron_store::{NewUser as StoreNewUser, SessionScope};
+
     #[test]
     fn runtime_serves_health_on_loopback_and_shuts_down() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -378,6 +382,152 @@ mod tests {
         (status, body.to_owned())
     }
 
+    /// 发一个 SSE 请求并读到第一帧（或连接关闭/超时），返回状态码、响应头文本与已读正文。
+    fn sse_first_frame(
+        addr: SocketAddr,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> (u16, String, String) {
+        let mut stream =
+            TcpStream::connect_timeout(&addr, HEALTH_PROBE_TIMEOUT).expect("connect gateway");
+        stream
+            .set_read_timeout(Some(HEALTH_PROBE_TIMEOUT))
+            .expect("set read timeout");
+        stream
+            .set_write_timeout(Some(HEALTH_PROBE_TIMEOUT))
+            .expect("set write timeout");
+        let mut request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: text/event-stream\r\n"
+        );
+        if let Some(token) = bearer {
+            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        request.push_str("\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .expect("write gateway request");
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    response.extend_from_slice(&chunk[..read]);
+                    if String::from_utf8_lossy(&response).contains("event: ready") {
+                        break;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => panic!("read gateway response: {error}"),
+            }
+        }
+        let text = String::from_utf8_lossy(&response).into_owned();
+        let (head, body) = text
+            .split_once("\r\n\r\n")
+            .expect("http response must contain headers");
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|raw| raw.parse::<u16>().ok())
+            .expect("http response must contain a status code");
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    /// 在数据目录里预置两个不属于本地 owner 的持久化账号：同租户成员与租户 2 成员。
+    fn seed_other_accounts(data_dir: &Path) -> (String, String) {
+        let store =
+            Arc::new(SqliteStore::open(data_dir.join(STORE_FILE_NAME)).expect("open seed store"));
+        let auth = SqliteAuthStore::new(Arc::clone(&store));
+        let other = auth
+            .create_user(NewUser::with_password("other@example.com", "other-pass"))
+            .expect("create other user");
+        let other_token = auth.try_issue_token(&other).expect("issue other token");
+        let tenant_user = store
+            .create_user(
+                StoreNewUser::new("tenant2@example.com", "")
+                    .with_name("Tenant Two")
+                    .with_tenant_id(2),
+            )
+            .expect("create tenant user");
+        assert_eq!(tenant_user.tenant_id, 2);
+        let tenant_auth = auth
+            .find_by_identifier("tenant2@example.com")
+            .expect("find tenant user");
+        assert_eq!(tenant_auth.tenant_id, 2);
+        let tenant_token = auth
+            .try_issue_token(&tenant_auth)
+            .expect("issue tenant token");
+        (other_token, tenant_token)
+    }
+
+    #[test]
+    fn runtime_requires_auth_for_sessions_and_sse_and_streams_to_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("start local service");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("service becomes ready");
+
+        for (method, path, bearer) in [
+            ("GET", "/v1/sessions", None),
+            ("GET", "/v1/events", None),
+            ("GET", "/v1/events", Some("chiron_not-a-real-token")),
+        ] {
+            let (status, body) = http_request(info.gateway_addr, method, path, bearer, None);
+            assert_eq!(status, 401, "{body}");
+            let json: serde_json::Value = serde_json::from_str(&body).expect("error json");
+            assert_eq!(json["code"], "unauthorized");
+        }
+
+        let (status, body) =
+            http_request(info.gateway_addr, "POST", "/v1/auth/session", None, None);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("auth json");
+        let token = body["data"]["token"].as_str().expect("token").to_owned();
+
+        let (status, head, body) = sse_first_frame(info.gateway_addr, "/v1/events", Some(&token));
+        assert_eq!(status, 200, "{head}\n{body}");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: text/event-stream"),
+            "unexpected SSE headers: {head}"
+        );
+        assert!(body.contains("event: ready"), "missing ready frame: {body}");
+
+        let (status, body) =
+            http_request(info.gateway_addr, "GET", "/v1/sessions", Some(&token), None);
+        assert_eq!(status, 200, "{body}");
+
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "DELETE",
+            "/v1/auth/session",
+            Some(&token),
+            None,
+        );
+        assert_eq!(status, 204, "{body}");
+        let (status, body) =
+            http_request(info.gateway_addr, "GET", "/v1/events", Some(&token), None);
+        assert_eq!(status, 401, "{body}");
+        let (status, body) =
+            http_request(info.gateway_addr, "GET", "/v1/sessions", Some(&token), None);
+        assert_eq!(status, 401, "{body}");
+
+        runtime.shutdown();
+        fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
+        dir.close().expect("cleanup temporary directory");
+    }
+
     #[test]
     fn runtime_persists_owner_token_and_sessions_across_restart() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -396,6 +546,9 @@ mod tests {
             .as_str()
             .expect("owner id")
             .to_owned();
+        let owner_tenant = body["data"]["user"]["tenant_id"]
+            .as_i64()
+            .expect("owner tenant");
         let token = body["data"]["token"].as_str().expect("token").to_owned();
         let (status, body) = http_request(
             info.gateway_addr,
@@ -466,7 +619,137 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(store.count_sessions(true).expect("count sessions"), 1);
+        let owner_scope = SessionScope::new(&owner_id, owner_tenant);
+        assert_eq!(
+            store
+                .count_sessions_scoped(&owner_scope, true)
+                .expect("count owner sessions"),
+            1
+        );
+        drop(store);
+        fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
+        dir.close().expect("cleanup temporary directory");
+    }
+
+    #[test]
+    fn runtime_persisted_sessions_are_visible_only_to_owner_after_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).expect("create temp data dir");
+        let (other_token, tenant_token) = seed_other_accounts(&data_dir);
+
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("start first runtime");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("first runtime becomes ready");
+        let (status, body) =
+            http_request(info.gateway_addr, "POST", "/v1/auth/session", None, None);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("auth json");
+        let owner_token = body["data"]["token"].as_str().expect("token").to_owned();
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "POST",
+            "/v1/sessions",
+            Some(&owner_token),
+            Some(r#"{"title":"owner persisted"}"#),
+        );
+        assert_eq!(status, 201, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("session json");
+        let session_id = body["data"]["id"].as_str().expect("session id").to_owned();
+        runtime.shutdown();
+        drop(runtime);
+
+        // 重启后 owner 仍能读取；同租户的另一个账号与跨租户账号都不能看到/删除它。
+        let mut runtime = ServiceRuntime::start(&data_dir).expect("restart runtime");
+        let info = runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("second runtime becomes ready");
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "GET",
+            &format!("/v1/sessions/{session_id}"),
+            Some(&owner_token),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let session: serde_json::Value = serde_json::from_str(&body).expect("session json");
+        assert_eq!(session["data"]["title"], "owner persisted");
+
+        for token in [&other_token, &tenant_token] {
+            let (status, body) =
+                http_request(info.gateway_addr, "GET", "/v1/sessions", Some(token), None);
+            assert_eq!(status, 200, "{body}");
+            let page: serde_json::Value = serde_json::from_str(&body).expect("page json");
+            assert_eq!(
+                page["data"]["total"], 0,
+                "foreign account must not list owner session"
+            );
+            let (status, body) = http_request(
+                info.gateway_addr,
+                "GET",
+                &format!("/v1/sessions/{session_id}"),
+                Some(token),
+                None,
+            );
+            assert_eq!(status, 404, "{body}");
+            let (status, body) = http_request(
+                info.gateway_addr,
+                "DELETE",
+                &format!("/v1/sessions/{session_id}"),
+                Some(token),
+                None,
+            );
+            assert_eq!(status, 404, "{body}");
+        }
+
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "GET",
+            &format!("/v1/sessions/{session_id}"),
+            Some(&owner_token),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = http_request(
+            info.gateway_addr,
+            "GET",
+            "/v1/sessions",
+            Some(&owner_token),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let page: serde_json::Value = serde_json::from_str(&body).expect("page json");
+        assert_eq!(page["data"]["total"], 1);
+        runtime.shutdown();
+        drop(runtime);
+
+        // 关闭内嵌服务后直接打开同一份 SQLite：归属确实持久化在库里。
+        let store = SqliteStore::open(data_dir.join(STORE_FILE_NAME)).expect("open closed store");
+        let owner = store
+            .find_user_by_email(chiron_gateway::config::LOCAL_OWNER_EMAIL)
+            .expect("find owner")
+            .expect("owner exists");
+        let owner_scope = SessionScope::new(&owner.id, owner.tenant_id);
+        assert_eq!(
+            store
+                .count_sessions_scoped(&owner_scope, true)
+                .expect("count owner sessions"),
+            1
+        );
+        let other = store
+            .find_user_by_email("other@example.com")
+            .expect("find other")
+            .expect("other exists");
+        let other_scope = SessionScope::new(&other.id, other.tenant_id);
+        assert_eq!(
+            store
+                .count_sessions_scoped(&other_scope, true)
+                .expect("count other sessions"),
+            0
+        );
         drop(store);
         fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
         dir.close().expect("cleanup temporary directory");

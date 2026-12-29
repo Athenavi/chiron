@@ -60,6 +60,7 @@ enough for identification.
   (`frontend-vue/electron/update-pubkey.cjs`) before launching the installer.
   Windows Authenticode signing is wired into the release workflow when the
   `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` secrets are configured. The marketplace
-  plugin signing root is not yet built in (see `docs/plan.md`, H51); until then,
-  treat the GitHub release channel as the trust root.
+  plugin signing root is not yet built in (see
+  `docs/prd-gpui-kit-rewrite.md` §10); until then, treat the GitHub release
+  channel as the trust root.
 - Bundled third-party components and licenses are listed in `THIRD_PARTY_NOTICES.md`.

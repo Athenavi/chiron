@@ -1,6 +1,6 @@
 # docker-compose.prod.yml —— 生产编排最小集（OPS-1）
 #
-# 形态 B（容器化，见 docs/ops-runbook.md 第 1 节）的参考编排：
+# 形态 B（容器化）的生产参考编排：
 #   caddy（TLS/反代，唯一对外端口）→ gateway → python-engine → pageindex-service
 #   postgres / redis 只在 compose 网络内可达；migrate 是一次性 job。
 #
@@ -11,7 +11,7 @@
 #
 # 口径：
 #   * 只有 caddy 发布端口（80/443）；gateway/engine/pageindex 不映射到宿主；
-#   * 所有持久化目录都是 named volume，备份/恢复按 docs/ops-runbook.md 第 3 节走
+#   * 所有持久化目录都是 named volume，备份/恢复需按实际部署流程执行
 #     `scripts/backup.sh` / `scripts/restore.sh`；
 #   * 生产密钥只从 `--env-file`（默认文件名之外的独立文件）读取；compose 里的
 #     `:?` 会让缺值直接报错，而不是带着空密钥启动；

@@ -9,6 +9,37 @@ pub const DEFAULT_USER_ROLE: &str = "member";
 /// 新建用户未指定租户时使用的默认租户 id。
 pub const DEFAULT_USER_TENANT_ID: i64 = 1;
 
+/// 会话归属范围：属主用户 id + 租户 id。
+///
+/// 作用域 API 只读写同时匹配两者且归属明确的会话；迁移前没有归属的旧会话不会被任何
+/// 作用域看到（fail-closed），只能通过未作用域的旧 API 读取或迁移。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionScope {
+    owner_id: String,
+    tenant_id: i64,
+}
+
+impl SessionScope {
+    /// 构造归属范围。属主 id 不得为空白、租户 id 必须为正，仓储调用时会校验。
+    pub fn new(owner_id: impl Into<String>, tenant_id: i64) -> Self {
+        Self {
+            owner_id: owner_id.into(),
+            tenant_id,
+        }
+    }
+
+    /// 属主用户 id。
+    pub fn owner_id(&self) -> &str {
+        &self.owner_id
+    }
+
+    /// 租户 id。
+    pub fn tenant_id(&self) -> i64 {
+        self.tenant_id
+    }
+}
+
 /// 会话元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,12 +56,20 @@ pub struct Session {
     pub updated_at: i64,
     /// 是否已归档。
     pub archived: bool,
+    /// 属主用户 id；v4 迁移前没有归属的旧会话为 `None`。
+    pub owner_id: Option<String>,
+    /// 租户 id；v4 迁移前没有归属的旧会话为 `None`。
+    pub tenant_id: Option<i64>,
 }
 
 /// [`crate::SqliteStore::create_session`] 的输入。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// 新建会话必须给出明确归属，没有默认归属，避免静默写入无人负责/跨用户的命名空间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewSession {
+    /// 归属范围（属主用户 id + 租户 id）。
+    pub scope: SessionScope,
     /// 指定 id；`None` 时由 [`crate::new_id`] 生成。
     pub id: Option<String>,
     /// 会话标题。
@@ -40,9 +79,10 @@ pub struct NewSession {
 }
 
 impl NewSession {
-    /// 以标题创建输入。
-    pub fn new(title: impl Into<String>) -> Self {
+    /// 以归属范围与标题创建输入。
+    pub fn new(scope: SessionScope, title: impl Into<String>) -> Self {
         Self {
+            scope,
             id: None,
             title: title.into(),
             model: None,

@@ -1,22 +1,28 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    chiron-web 的 wasm 构建脚本（输出 dist/：wasm + js 绑定 + index.html）。
+    Build chiron-web as WebAssembly (dist/: wasm + JS bindings + index.html).
 
 .DESCRIPTION
-    顶部变量集中了所有路径/名字，脚本正文不出现魔法路径。
-    不启用 gpui-kit 的 web-threads 特性，也不需要 nightly / -Z build-std：
-    目标保持 wasm32-unknown-unknown，用稳定工具链即可。
+    All names and paths are defined in the configuration block below; the script
+    body contains no magic paths. Do not enable the gpui-kit web-threads feature
+    and do not require nightly / -Z build-std: the target stays
+    wasm32-unknown-unknown on the stable toolchain.
+
+    This script is intentionally ASCII-only. Windows PowerShell 5.1 decodes
+    BOM-less scripts with the system ANSI code page, so non-ASCII characters in
+    comments or strings would break parsing; the repository also forbids a UTF-8
+    BOM (scripts/check_source_encoding.py).
 
 .EXAMPLE
-    # PowerShell
-    pwsh -File scripts/build-wasm.ps1
-    # Git Bash
-    powershell -File scripts/build-wasm.ps1 -BuildProfile dev
+    # Windows PowerShell 5.1 or PowerShell 7+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-wasm.ps1 -BuildProfile dev
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-wasm.ps1 -BuildProfile release
 
 .NOTES
-    Cargo 产物写到 target 目录（默认 rust/target，可由 CARGO_TARGET_DIR 覆盖），
-    wasm-bindgen 再把 JS 绑定、wasm 与页面输出到本 crate 的 dist/。
+    Cargo artifacts go to the target directory (default rust/target, override
+    with CARGO_TARGET_DIR). wasm-bindgen then writes the JS bindings, wasm and
+    page to this crate's dist/ directory.
 #>
 [CmdletBinding()]
 param(
@@ -28,20 +34,21 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------------------
-# 集中配置：改这里即可，不要往脚本正文里塞路径/名字。
-# 每项都对应 src/config.rs（或 web/index.html）里的常量，改一处要三处同步。
+# Central configuration: change values here, never inline paths/names below.
+# Each value mirrors a constant in src/config.rs (or web/index.html); keep
+# all three in sync.
 # ---------------------------------------------------------------------------
-$CrateName          = 'chiron-web'              # config.rs: APP_NAME 的 crate 形态
+$CrateName          = 'chiron-web'              # config.rs: crate form of APP_NAME
 $WasmTarget         = 'wasm32-unknown-unknown'  # config.rs: WASM_TARGET
 $WasmArtifactStem   = 'chiron_web'              # config.rs: WASM_ARTIFACT_STEM
 $OutputDirName      = 'dist'                    # config.rs: BUILD_OUTPUT_DIR_NAME
 $PageRelativePath   = 'web/index.html'          # config.rs: INDEX_PAGE_RELATIVE_PATH
 $LogPrefix          = '[chiron-web]'            # config.rs: LOG_PREFIX
-$WasmBindgenVersion = '0.2.130'                 # 与 Cargo.lock 里的 wasm-bindgen 版本对齐
-$EnableWebThreads   = $false                    # 固定 false：不启用 gpui-kit 的 web-threads
+$WasmBindgenVersion = '0.2.130'                 # matches wasm-bindgen in Cargo.lock
+$EnableWebThreads   = $false                    # fixed false: no gpui-kit web-threads
 
 # ---------------------------------------------------------------------------
-# 由上面的变量推导出的路径（脚本正文只用这些名字）
+# Paths derived from the values above.
 # ---------------------------------------------------------------------------
 $CrateDir        = Split-Path -Parent $PSScriptRoot
 $WorkspaceDir    = (Resolve-Path (Join-Path $CrateDir '..\..')).Path
@@ -60,31 +67,31 @@ function Write-Log([string]$Message) {
 }
 
 if ($EnableWebThreads) {
-    throw 'web-threads 未启用（chiron-web 只使用稳定工具链 + wasm32-unknown-unknown）。'
+    throw 'web-threads is not enabled (chiron-web uses stable toolchain + wasm32-unknown-unknown only).'
 }
 
-# --- 1. 构建 wasm 产物 ------------------------------------------------------
+# --- 1. Build the wasm artifact ---------------------------------------------
 Write-Log "cargo build -p $CrateName --target $WasmTarget ($BuildProfile)"
 & cargo build --manifest-path $WorkspaceToml -p $CrateName --target $WasmTarget @ProfileArgs --target-dir $TargetDir
 if ($LASTEXITCODE -ne 0) {
-    throw "cargo build 失败（exit code $LASTEXITCODE）"
+    throw "cargo build failed (exit code $LASTEXITCODE)"
 }
 if (-not (Test-Path -LiteralPath $WasmInput)) {
-    throw "未找到 wasm 产物：$WasmInput"
+    throw "wasm artifact not found: $WasmInput"
 }
 
-# --- 2. 生成浏览器绑定（--target web）--------------------------------------
+# --- 2. Generate browser bindings (--target web) ----------------------------
 if (-not (Get-Command 'wasm-bindgen' -ErrorAction SilentlyContinue)) {
-    throw "未找到 wasm-bindgen CLI，请先安装：cargo install wasm-bindgen-cli --version $WasmBindgenVersion"
+    throw "wasm-bindgen CLI not found. Install it with: cargo install wasm-bindgen-cli --version $WasmBindgenVersion"
 }
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 Write-Log "wasm-bindgen --target web -> $OutputDir"
 & wasm-bindgen --target web --no-typescript --out-dir $OutputDir --out-name $WasmArtifactStem $WasmInput
 if ($LASTEXITCODE -ne 0) {
-    throw "wasm-bindgen 失败（exit code $LASTEXITCODE）"
+    throw "wasm-bindgen failed (exit code $LASTEXITCODE)"
 }
 
-# --- 3. 拷贝页面 ------------------------------------------------------------
+# --- 3. Copy the page -------------------------------------------------------
 Copy-Item -LiteralPath $PagePath -Destination $OutputPagePath -Force
 Write-Log "index.html -> $OutputPagePath"
-Write-Log "完成，输出目录：$OutputDir"
+Write-Log "done, output directory: $OutputDir"

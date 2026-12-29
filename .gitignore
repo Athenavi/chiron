@@ -198,3 +198,4 @@ Thumbs.db
 /tmp/
 
 rust/target/
+/rust/crates/chiron-web/dist/

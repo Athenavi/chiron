@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -31,6 +31,31 @@ const V3_USER_COLUMNS: &[(&str, &str)] = &[
         "INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1))",
     ),
 ];
+
+/// 版本 4 为 `sessions` 增加的归属列（列名、列定义）。
+///
+/// 旧会话升级后两列均为 `NULL`：作用域查询按 `owner_id` + `tenant_id` 等值匹配，永远看不到它们，
+/// 即 fail-closed；旧会话数据仍可通过未作用域的旧 API 读取，供迁移/恢复工具使用。
+const V4_SESSION_COLUMNS: &[(&str, &str)] = &[("owner_id", "TEXT"), ("tenant_id", "INTEGER")];
+
+/// 版本 4 的索引与写入触发器。
+///
+/// 触发器只约束 v4 之后的新写入（迁移前已存在的无归属行不受影响，继续保持隔离）；
+/// 属主/租户任一缺失、属主空白或租户非正都会被数据库拒绝，避免绕过仓储 API 写入“公共会话”。
+const MIGRATION_V4_OBJECTS: &str = "
+CREATE INDEX IF NOT EXISTS idx_sessions_owner_created
+    ON sessions (tenant_id, owner_id, created_at DESC, id DESC);
+
+CREATE TRIGGER IF NOT EXISTS sessions_require_owner_insert
+BEFORE INSERT ON sessions
+WHEN NEW.owner_id IS NULL
+    OR trim(NEW.owner_id) = ''
+    OR NEW.tenant_id IS NULL
+    OR NEW.tenant_id <= 0
+BEGIN
+    SELECT RAISE(ABORT, 'sessions require owner_id and a positive tenant_id');
+END;
+";
 
 /// 读取数据库当前的 schema 版本（`PRAGMA user_version`）。
 pub(crate) fn current_version(conn: &Connection) -> StoreResult<u32> {
@@ -62,8 +87,11 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 3 {
         apply_v3(conn)?;
     }
+    if current < 4 {
+        apply_v4(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 3, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 4, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -107,6 +135,31 @@ fn apply_v3(conn: &mut Connection) -> StoreResult<()> {
     Ok(())
 }
 
+/// 应用版本 4：为 `sessions` 补齐归属列，并安装归属索引与“新会话必须有归属”的写入触发器。
+///
+/// 整个升级（补列、建索引/触发器、推进版本号）在单个事务内完成，失败则整体回滚。
+/// 已存在的旧会话保持 `owner_id` / `tenant_id` 为 `NULL`，不会被任何作用域看到。
+fn apply_v4(conn: &mut Connection) -> StoreResult<()> {
+    let tx = conn.transaction()?;
+    let existing = {
+        let mut stmt = tx.prepare("PRAGMA table_info(sessions)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    // 列名与定义都是上面的内部常量，不包含调用方输入。
+    for (column, definition) in V4_SESSION_COLUMNS {
+        if !existing.iter().any(|name| name == column) {
+            tx.execute_batch(&format!(
+                "ALTER TABLE sessions ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    tx.execute_batch(MIGRATION_V4_OBJECTS)?;
+    tx.execute_batch("PRAGMA user_version = 4;")?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
 fn apply_script(conn: &mut Connection, script: &str, set_version_sql: &str) -> StoreResult<()> {
     let tx = conn.transaction()?;
@@ -118,7 +171,7 @@ fn apply_script(conn: &mut Connection, script: &str, set_version_sql: &str) -> S
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::OptionalExtension;
+    use rusqlite::{OptionalExtension, params};
 
     use super::*;
 
@@ -197,6 +250,18 @@ mod tests {
             })
             .expect("v1 session survives upgrade");
         assert_eq!(title, "v1");
+        let (owner, tenant): (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT owner_id, tenant_id FROM sessions WHERE id = 'old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("legacy session ownership");
+        assert_eq!(
+            (owner, tenant),
+            (None, None),
+            "upgraded legacy sessions must carry no owner/tenant"
+        );
         for table in ["users", "auth_tokens", "settings"] {
             let count: i64 = conn
                 .query_row(
@@ -266,8 +331,24 @@ mod tests {
         conn
     }
 
+    fn open_v3() -> Connection {
+        let mut conn = open_v2();
+        apply_v3(&mut conn).expect("apply v3");
+        conn
+    }
+
     fn user_columns(conn: &Connection) -> Vec<String> {
         let mut stmt = conn.prepare("PRAGMA table_info(users)").expect("prepare");
+        stmt.query_map([], |row| row.get::<_, String>(1))
+            .expect("query columns")
+            .map(|row| row.expect("column name"))
+            .collect()
+    }
+
+    fn session_columns(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(sessions)")
+            .expect("prepare");
         stmt.query_map([], |row| row.get::<_, String>(1))
             .expect("query columns")
             .map(|row| row.expect("column name"))
@@ -287,8 +368,8 @@ mod tests {
         )
         .expect("seed v2 rows");
 
-        assert_eq!(apply(&mut conn).expect("upgrade"), 3);
-        assert_eq!(current_version(&conn).expect("version"), 3);
+        assert_eq!(apply(&mut conn).expect("upgrade"), SCHEMA_VERSION);
+        assert_eq!(current_version(&conn).expect("version"), SCHEMA_VERSION);
         let columns = user_columns(&conn);
         for column in [
             "name",
@@ -355,13 +436,13 @@ mod tests {
             [],
         )
         .expect("seed v2 user");
-        assert_eq!(apply(&mut conn).expect("first upgrade"), 3);
+        assert_eq!(apply(&mut conn).expect("first upgrade"), SCHEMA_VERSION);
         let columns_before = user_columns(&conn);
 
         // 模拟版本号丢失后重放迁移：补列步骤必须逐列判断，不能因列已存在而失败。
         conn.execute_batch("PRAGMA user_version = 2;")
             .expect("reset version");
-        assert_eq!(apply(&mut conn).expect("replay"), 3);
+        assert_eq!(apply(&mut conn).expect("replay"), SCHEMA_VERSION);
         assert_eq!(user_columns(&conn), columns_before);
         let name: String = conn
             .query_row("SELECT name FROM users WHERE id = 'u1'", [], |row| {
@@ -400,12 +481,255 @@ mod tests {
 
         conn.execute_batch("DROP TRIGGER block_user_updates;")
             .expect("drop trigger");
-        assert_eq!(apply(&mut conn).expect("retry"), 3);
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
         let name: String = conn
             .query_row("SELECT name FROM users WHERE id = 'u1'", [], |row| {
                 row.get(0)
             })
             .expect("read backfilled user");
         assert_eq!(name, "u1@example.com");
+    }
+
+    #[test]
+    fn upgrades_v2_sessions_without_losing_data_or_exposing_them() {
+        let mut conn = open_v2();
+        conn.execute_batch(
+            "INSERT INTO sessions (id, title, model, created_at, updated_at, archived)
+                 VALUES ('v2-session', 'v2 title', 'm', 1, 2, 0);
+             INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+                 VALUES ('v2-message', 'v2-session', 1, 'user', 'from v2', 3, NULL);
+             INSERT INTO turns (id, session_id, status, started_at)
+                 VALUES ('v2-turn', 'v2-session', 'running', 4);
+             INSERT INTO run_events (session_id, turn_id, kind, payload, created_at)
+                 VALUES ('v2-session', 'v2-turn', 'run_event', '{}', 5);",
+        )
+        .expect("seed v2 rows");
+
+        assert_eq!(apply(&mut conn).expect("upgrade"), SCHEMA_VERSION);
+
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id = 'v2-session'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("v2 session survives");
+        assert_eq!(title, "v2 title");
+        let children: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT
+                     (SELECT COUNT(*) FROM messages WHERE session_id = 'v2-session'),
+                     (SELECT COUNT(*) FROM turns WHERE session_id = 'v2-session'),
+                     (SELECT COUNT(*) FROM run_events WHERE session_id = 'v2-session')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("v2 children survive");
+        assert_eq!(children, (1, 1, 1));
+        let ownership: (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT owner_id, tenant_id FROM sessions WHERE id = 'v2-session'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("legacy ownership");
+        assert_eq!(ownership, (None, None));
+        let scoped: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE owner_id = ?1 AND tenant_id = ?2",
+                params!["alice", 1],
+                |row| row.get(0),
+            )
+            .expect("scoped count");
+        assert_eq!(scoped, 0, "v2 sessions must stay invisible to scoped reads");
+    }
+
+    #[test]
+    fn upgrades_v3_sessions_without_exposing_them_and_requires_owner_on_insert() {
+        let mut conn = open_v3();
+        conn.execute_batch(
+            "INSERT INTO sessions (id, title, created_at, updated_at, archived)
+                 VALUES ('v3-session', 'v3 title', 10, 20, 0);",
+        )
+        .expect("seed v3 session");
+
+        assert_eq!(apply(&mut conn).expect("upgrade"), SCHEMA_VERSION);
+        let columns = session_columns(&conn);
+        assert!(columns.iter().any(|name| name == "owner_id"));
+        assert!(columns.iter().any(|name| name == "tenant_id"));
+
+        let (title, owner, tenant): (String, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT title, owner_id, tenant_id FROM sessions WHERE id = 'v3-session'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("legacy row");
+        assert_eq!(title, "v3 title");
+        assert_eq!(
+            (owner, tenant),
+            (None, None),
+            "v3 sessions must not be claimed by any user or tenant"
+        );
+        for (owner_id, tenant_id) in [("alice", 1_i64), ("owner@chiron.local", 1), ("alice", 2)] {
+            let visible: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sessions WHERE owner_id = ?1 AND tenant_id = ?2",
+                    params![owner_id, tenant_id],
+                    |row| row.get(0),
+                )
+                .expect("scoped count");
+            assert_eq!(
+                visible, 0,
+                "legacy session leaked to {owner_id}/{tenant_id}"
+            );
+        }
+
+        for sql in [
+            "INSERT INTO sessions (id, title, created_at, updated_at, archived)
+             VALUES ('missing-owner', 'x', 1, 2, 0)",
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('blank-owner', 'x', 1, 2, 0, '   ', 1)",
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('missing-tenant', 'x', 1, 2, 0, 'alice', NULL)",
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('zero-tenant', 'x', 1, 2, 0, 'alice', 0)",
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('negative-tenant', 'x', 1, 2, 0, 'alice', -1)",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "unowned insert must be rejected: {sql}"
+            );
+        }
+
+        conn.execute(
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('owned', 'owned', 1, 2, 0, 'alice', 1)",
+            [],
+        )
+        .expect("owned insert must succeed");
+        let visible: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE owner_id = ?1 AND tenant_id = ?2",
+                params!["alice", 1],
+                |row| row.get(0),
+            )
+            .expect("scoped count");
+        assert_eq!(visible, 1, "owned session must be visible to its scope");
+    }
+
+    #[test]
+    fn v4_upgrade_can_be_replayed_without_duplicating_columns() {
+        let mut conn = open_v3();
+        conn.execute(
+            "INSERT INTO sessions (id, title, created_at, updated_at, archived)
+             VALUES ('legacy', 'legacy', 1, 2, 0)",
+            [],
+        )
+        .expect("seed v3 session");
+        assert_eq!(apply(&mut conn).expect("first upgrade"), SCHEMA_VERSION);
+        let columns_before = session_columns(&conn);
+
+        conn.execute_batch("PRAGMA user_version = 3;")
+            .expect("reset version");
+        assert_eq!(apply(&mut conn).expect("replay"), SCHEMA_VERSION);
+        assert_eq!(session_columns(&conn), columns_before);
+        let ownership: (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT owner_id, tenant_id FROM sessions WHERE id = 'legacy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("legacy ownership");
+        assert_eq!(ownership, (None, None));
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'trigger' AND name = 'sessions_require_owner_insert'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("trigger count");
+        assert_eq!(triggers, 1);
+        assert!(
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at, archived)
+                 VALUES ('unowned', 'x', 1, 2, 0)",
+                [],
+            )
+            .is_err(),
+            "replayed trigger must still reject unowned inserts"
+        );
+    }
+
+    #[test]
+    fn failed_v4_migration_rolls_back_columns_and_version() {
+        let mut conn = open_v3();
+        conn.execute(
+            "INSERT INTO sessions (id, title, created_at, updated_at, archived)
+             VALUES ('legacy', 'legacy', 1, 2, 0)",
+            [],
+        )
+        .expect("seed v3 session");
+        // 同名对象会让 v4 的索引创建失败（IF NOT EXISTS 仍会因命名冲突报错）。
+        conn.execute_batch("CREATE VIEW idx_sessions_owner_created AS SELECT 1;")
+            .expect("create conflicting view");
+
+        let err = apply(&mut conn).expect_err("v4 must fail");
+        assert!(
+            matches!(err, StoreError::Sqlite(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(current_version(&conn).expect("version"), 3);
+        let columns = session_columns(&conn);
+        assert!(
+            !columns.iter().any(|name| name == "owner_id")
+                && !columns.iter().any(|name| name == "tenant_id"),
+            "failed v4 must not leave columns behind: {columns:?}"
+        );
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'trigger' AND name = 'sessions_require_owner_insert'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("trigger count");
+        assert_eq!(triggers, 0, "failed v4 must not leave triggers behind");
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id = 'legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("legacy row survives rollback");
+        assert_eq!(title, "legacy");
+
+        conn.execute_batch("DROP VIEW idx_sessions_owner_created;")
+            .expect("drop conflicting view");
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
+        let ownership: (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT owner_id, tenant_id FROM sessions WHERE id = 'legacy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("legacy ownership");
+        assert_eq!(ownership, (None, None));
+        assert!(
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at, archived)
+                 VALUES ('unowned', 'x', 1, 2, 0)",
+                [],
+            )
+            .is_err(),
+            "retried migration must install the ownership trigger"
+        );
     }
 }

@@ -40,7 +40,7 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
     let path = dir.join("chiron.db");
     {
         let store = SqliteStore::open(&path).expect("open store");
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(SCHEMA_VERSION, 4);
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
         for _ in 0..3 {
             assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);
@@ -121,6 +121,7 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn v1_database_upgrades_to_latest_and_keeps_existing_data() {
     const V1_SCHEMA: &str = include_str!("../src/schema.sql");
     let dir = temp_dir("v1-upgrade");
@@ -155,6 +156,8 @@ fn v1_database_upgrades_to_latest_and_keeps_existing_data() {
     assert_eq!(session.title, "old title");
     assert_eq!(session.model.as_deref(), Some("m-old"));
     assert_eq!((session.created_at, session.updated_at), (100, 200));
+    assert_eq!(session.owner_id, None);
+    assert_eq!(session.tenant_id, None);
 
     let messages = store.list_messages("s-old").expect("old messages");
     assert_eq!(messages.len(), 1);
@@ -321,7 +324,7 @@ fn v2_database_upgrades_to_v3_with_gateway_user_defaults() {
     }
 
     let store = SqliteStore::open(&path).expect("upgrade on open");
-    assert_eq!(store.schema_version().expect("version"), 3);
+    assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
     let user = store
         .get_user("legacy")
         .expect("get upgraded user")

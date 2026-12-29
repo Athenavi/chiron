@@ -89,6 +89,22 @@ async fn bootstrap_owner_token(app: &Router) -> String {
         .to_owned()
 }
 
+async fn create_session_via_http(app: &Router, token: &str, title: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": title })),
+            token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id must be a string")
+        .to_owned()
+}
+
 /// 与网关相同的 SHA-256 十六进制摘要，仅用于核对落库内容。
 fn token_digest(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
@@ -450,37 +466,221 @@ fn sqlite_adapters_roundtrip_and_reject_invalid_inputs() {
     assert!(auth.find_by_id(&created.id).is_some());
     assert!(auth.find_by_id("usr_missing").is_none());
 
-    let first = sessions.create(NewSession {
-        title: "  first  ".to_owned(),
-    });
+    let other = auth
+        .create_user(NewUser::with_password("other@example.com", "other-pass"))
+        .expect("create other user");
+
+    let first = sessions.create(
+        &created,
+        NewSession {
+            title: "  first  ".to_owned(),
+        },
+    );
     assert_eq!(first.title, "first");
     assert!(first.id.starts_with("sess_"));
     assert!(first.created_at.ends_with('Z'));
-    assert_eq!(sessions.get(&first.id), Some(first.clone()));
-    assert_eq!(sessions.get("sess_missing"), None);
+    assert_eq!(sessions.get(&created, &first.id), Some(first.clone()));
+    assert_eq!(sessions.get(&created, "sess_missing"), None);
+    assert_eq!(sessions.get(&other, &first.id), None);
+    assert_eq!(sessions.list(&other, 10, 0).total, 0);
+    assert!(sessions.rename(&other, &first.id, "hijacked").is_none());
+    assert_eq!(
+        sessions.get(&created, &first.id).expect("owner get").title,
+        "first"
+    );
+    assert_eq!(
+        sessions
+            .rename(&created, &first.id, "renamed")
+            .expect("owner rename")
+            .title,
+        "renamed"
+    );
 
-    let defaulted = sessions.create(NewSession {
-        title: "   ".to_owned(),
-    });
+    let defaulted = sessions.create(
+        &created,
+        NewSession {
+            title: "   ".to_owned(),
+        },
+    );
     assert_eq!(defaulted.title, DEFAULT_SESSION_TITLE);
-    let oversized = sessions.create(NewSession {
-        title: "x".repeat(SESSION_TITLE_MAX_CHARS + 10),
-    });
+    let oversized = sessions.create(
+        &created,
+        NewSession {
+            title: "x".repeat(SESSION_TITLE_MAX_CHARS + 10),
+        },
+    );
     assert_eq!(oversized.title.chars().count(), SESSION_TITLE_MAX_CHARS);
 
-    let page = sessions.list(2, 0);
+    let page = sessions.list(&created, 2, 0);
     assert_eq!(page.total, 3);
     assert_eq!(page.items.len(), 2);
     assert_eq!(page.items[0].id, oversized.id);
-    let beyond = sessions.list(2, 2);
+    let beyond = sessions.list(&created, 2, 2);
     assert_eq!(beyond.total, 3);
     assert_eq!(beyond.items.len(), 1);
     assert_eq!(beyond.items[0].id, first.id);
 
-    assert!(sessions.delete(&first.id));
-    assert!(!sessions.delete(&first.id));
-    assert!(sessions.get(&first.id).is_none());
-    assert_eq!(sessions.list(10, 0).total, 2);
+    assert!(!sessions.delete(&other, &first.id));
+    assert!(sessions.delete(&created, &first.id));
+    assert!(!sessions.delete(&created, &first.id));
+    assert!(sessions.get(&created, &first.id).is_none());
+    assert_eq!(sessions.list(&created, 10, 0).total, 2);
+}
+
+#[tokio::test]
+async fn sqlite_sessions_are_isolated_by_account_and_tenant_across_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+
+    let (alice_token, bob_token, carol_token) = {
+        let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+        let auth = SqliteAuthStore::new(Arc::clone(&store));
+        let alice = auth
+            .create_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .expect("create alice");
+        let bob = auth
+            .create_user(NewUser::with_password("bob@example.com", "bob-pass"))
+            .expect("create bob");
+        let carol_record = store
+            .create_user(
+                StoreNewUser::new("carol@example.com", "")
+                    .with_name("Carol")
+                    .with_tenant_id(7),
+            )
+            .expect("create carol");
+        assert_eq!(carol_record.tenant_id, 7);
+        let carol = auth
+            .find_by_identifier("carol@example.com")
+            .expect("find carol");
+        assert_eq!(carol.tenant_id, 7);
+        (
+            auth.try_issue_token(&alice).expect("alice token"),
+            auth.try_issue_token(&bob).expect("bob token"),
+            auth.try_issue_token(&carol).expect("carol token"),
+        )
+    };
+
+    let (alice_id, bob_id, carol_id) = {
+        let store = Arc::new(SqliteStore::open(&path).expect("reopen store"));
+        let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+        let app = app_from(state, LOOPBACK_PEER);
+
+        let alice_id = create_session_via_http(&app, &alice_token, "alice only").await;
+        let bob_id = create_session_via_http(&app, &bob_token, "bob only").await;
+        let carol_id = create_session_via_http(&app, &carol_token, "carol only").await;
+
+        for (token, expected_id) in [
+            (&alice_token, &alice_id),
+            (&bob_token, &bob_id),
+            (&carol_token, &carol_id),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(with_bearer("GET", "/v1/sessions", token))
+                .await
+                .expect("request must not fail");
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = read_json(response).await;
+            assert_eq!(body["data"]["total"], 1);
+            assert_eq!(body["data"]["items"][0]["id"], expected_id.as_str());
+        }
+
+        // Same-tenant and cross-tenant accounts cannot read or delete each other's sessions.
+        for (token, foreign_id) in [
+            (&bob_token, &alice_id),
+            (&carol_token, &alice_id),
+            (&alice_token, &bob_id),
+            (&carol_token, &bob_id),
+            (&alice_token, &carol_id),
+            (&bob_token, &carol_id),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(with_bearer(
+                    "GET",
+                    &format!("/v1/sessions/{foreign_id}"),
+                    token,
+                ))
+                .await
+                .expect("request must not fail");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            let response = app
+                .clone()
+                .oneshot(with_bearer(
+                    "DELETE",
+                    &format!("/v1/sessions/{foreign_id}"),
+                    token,
+                ))
+                .await
+                .expect("request must not fail");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        drop(app);
+        drop(store);
+        (alice_id, bob_id, carol_id)
+    };
+
+    // "Restart": reopen the same file with fresh AppState and the persisted tokens.
+    let store = Arc::new(SqliteStore::open(&path).expect("restart reopen"));
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    let app = app_from(state, LOOPBACK_PEER);
+    for (token, expected_id, expected_title) in [
+        (&alice_token, &alice_id, "alice only"),
+        (&bob_token, &bob_id, "bob only"),
+        (&carol_token, &carol_id, "carol only"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(with_bearer(
+                "GET",
+                &format!("/v1/sessions/{expected_id}"),
+                token,
+            ))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(read_json(response).await["data"]["title"], expected_title);
+
+        let response = app
+            .clone()
+            .oneshot(with_bearer("GET", "/v1/sessions", token))
+            .await
+            .expect("request must not fail");
+        let body = read_json(response).await;
+        assert_eq!(body["data"]["total"], 1);
+        assert_eq!(body["data"]["items"][0]["id"], expected_id.as_str());
+    }
+
+    // Ownership survived the restart: cross-user/cross-tenant access is still denied.
+    let foreign_delete = app
+        .clone()
+        .oneshot(with_bearer(
+            "DELETE",
+            &format!("/v1/sessions/{alice_id}"),
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(foreign_delete.status(), StatusCode::NOT_FOUND);
+    let foreign_tenant = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{alice_id}"),
+            &carol_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(foreign_tenant.status(), StatusCode::NOT_FOUND);
+    let owner_get = app
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{alice_id}"),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(owner_get.status(), StatusCode::OK);
 }
 
 #[tokio::test]

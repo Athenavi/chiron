@@ -8,12 +8,13 @@
 ## 1. 当前基线
 
 - 最新 `main` 已提取并合入（`c98b7af`），最新旧栈更新在分支上都可见；旧项目文档按既定清理决策保持删除。
-- Rust workspace 共 8 个 crate：`chiron-contract`、`chiron-desktop`、`chiron-engine`、
+- Rust workspace 共 9 个 crate：`chiron-contract`、`chiron-client`、`chiron-desktop`、`chiron-engine`、
   `chiron-gateway`、`chiron-platform`、`chiron-store`、`chiron-ui`、`chiron-web`。
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
-- 已完成两批 M1/M2 垂直切片：可交互 `AppShell`、桌面组合根（单实例 + SQLite + 回环网关）、
-  SQLite v3 持久化、网关 Argon2id/摘要令牌/RBAC、引擎 AgentRuntime 与 OpenAI-compatible 流式
-  Provider、wasm 应用壳启动接线。**这些是垂直切片，不代表 M1/M2 已经出口。**
+- 已完成三批 M1/M2 垂直切片：可交互 `AppShell`、桌面组合根（单实例 + SQLite + 回环网关）、
+  SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
+  `chiron-client`（native HTTP+SSE，wasm 可编译）、引擎 AgentRuntime 与 OpenAI-compatible 流式
+  Provider、wasm 应用壳及 Chrome/Edge 真实 headless smoke。**这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
 
@@ -22,6 +23,7 @@
 - 生命周期与配置：`rust/crates/chiron-desktop/src/{main.rs,runtime.rs,config.rs}`。
 - 网关：`rust/crates/chiron-gateway/src/{router.rs,auth.rs,sqlite.rs,session.rs,rbac.rs,events.rs}`。
 - 存储：`rust/crates/chiron-store/src/{migrations.rs,schema.sql,schema_v2.sql,store.rs,model.rs}`。
+- 客户端：`rust/crates/chiron-client/src/{lib.rs,client.rs,http.rs,native_sse.rs,config.rs,error.rs}`。
 - 引擎：`rust/crates/chiron-engine/src/{provider.rs,tool.rs,runtime.rs,openai.rs,client.rs,sse.rs}`。
 - UI/Web：`rust/crates/chiron-ui/src/{shell.rs,theme.rs,tokens.rs,i18n.rs}`、
   `rust/crates/chiron-web/src/lib.rs`、`rust/crates/chiron-web/web/index.html`。
@@ -36,6 +38,8 @@ cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check -p chiron-web --target wasm32-unknown-unknown
+cargo check -p chiron-client --target wasm32-unknown-unknown
+$env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps
 ```
 
 仓库根：
@@ -48,15 +52,20 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 
 ## 4. 未完成事项（按优先级）
 
-1. **网关安全闭环**：`/v1/events` SSE 仍无鉴权；会话尚无 owner/tenant 隔离；令牌轮换/登录限流、
+1. **网关/安全**：SSE 已鉴权但 `EventBus` 仍是全局广播，缺按会话/owner/tenant 过滤；消息、回合、
+   事件仓储 API 未作用域化；旧会话迁移后无归属、HTTP 层不可见，需设计显式认领/迁移；浏览器
+   EventSource 不能用 Authorization header，后续需同源 Cookie 或 fetch 流式方案。令牌轮换/登录限流、
    旧 bcrypt 兼容与登录后升级 Argon2、未知用户 dummy Argon2 尚未实现。
 2. **引擎到产品链路**：OpenAI-compatible Provider 与 AgentRuntime 有测试但尚未接入网关路由、
-   Provider 配置/凭据管理和 UI；工具调用审批门需由 UI/网关提供真实实现；重试、断流恢复、
+   `chiron-client` 也尚未注入 UI/桌面；Provider 配置/凭据管理未落地；工具调用审批门需由 UI/网关
+   提供真实实现；重试、断流恢复、
    压缩/预算/持久化尚未接线。
-3. **桌面/UI**：UI 业务页面仍是壳；桌面未把服务地址/令牌暴露给 UI；真实窗口、托盘、快捷键、
+3. **桌面/UI**：UI 业务页面仍是壳；桌面未把服务地址/令牌暴露给 UI（client 已可用但未接线）；
+   真实窗口、托盘、快捷键、
    DPAPI/Windows Hello、自动更新、IME/高 DPI/RTL 未做人工验收。
-4. **Web**：尚未在浏览器做 wasm runtime smoke；debug wasm 包体很大，release 体积/性能未测；
-   wasm 字体只验证了启动接线和静态契约。
+4. **Web/客户端**：Chrome/Edge headless smoke 已通过（dev wasm 约 149.6MiB，WebGPU），但 release
+   体积/性能、WebGL2 回退、Firefox/Safari、真实桌面浏览器交互/IME/RTL/高 DPR 未测；`chiron-client`
+   的 wasm 仅能编译，HTTP/SSE 后端为 Unavailable。
 5. **旧栈清理**：按 PRD §11 门禁和删除批次（B0/B1 已在做，B2–B7 仍待 parity）推进，不能提前删除。
 
 ## 5. 环境注意

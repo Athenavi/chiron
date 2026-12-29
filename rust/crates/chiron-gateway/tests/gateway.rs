@@ -182,11 +182,17 @@ async fn events_returns_sse_with_ready_and_heartbeat() {
         sse_heartbeat_interval: Duration::from_millis(20),
         ..Config::default()
     };
-    let app = router(AppState::new(config));
+    let state = AppState::new(config).with_auth_store(auth_store_with(
+        "sse@example.com",
+        ROLE_MEMBER,
+        "sse-pass",
+    ));
+    let app = router(state);
+    let token = login_token(&app, "sse@example.com", "sse-pass").await;
 
     let response = app
         .clone()
-        .oneshot(request("GET", "/v1/events"))
+        .oneshot(with_bearer("GET", "/v1/events", &token))
         .await
         .expect("request must not fail");
 
@@ -217,12 +223,25 @@ async fn events_are_relayed_from_the_injected_bus() {
         sse_heartbeat_interval: Duration::from_secs(30),
         ..Config::default()
     };
-    let state = AppState::new(config);
+    let state = AppState::new(config).with_auth_store(auth_store_with(
+        "sse@example.com",
+        ROLE_MEMBER,
+        "sse-pass",
+    ));
     let bus = state.event_bus().clone();
     let app = router(state);
+    let token = login_token(&app, "sse@example.com", "sse-pass").await;
 
     let response = app
+        .clone()
         .oneshot(request("GET", "/v1/events"))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/events", &token))
         .await
         .expect("request must not fail");
     let mut body = response.into_body();
@@ -249,17 +268,22 @@ async fn every_sse_subscriber_receives_published_events() {
         sse_heartbeat_interval: Duration::from_secs(30),
         ..Config::default()
     };
-    let state = AppState::new(config);
+    let state = AppState::new(config).with_auth_store(auth_store_with(
+        "sse@example.com",
+        ROLE_MEMBER,
+        "sse-pass",
+    ));
     let bus = state.event_bus().clone();
     let app = router(state);
+    let token = login_token(&app, "sse@example.com", "sse-pass").await;
 
     let first = app
         .clone()
-        .oneshot(request("GET", "/v1/events"))
+        .oneshot(with_bearer("GET", "/v1/events", &token))
         .await
         .expect("request must not fail");
     let second = app
-        .oneshot(request("GET", "/v1/events"))
+        .oneshot(with_bearer("GET", "/v1/events", &token))
         .await
         .expect("request must not fail");
     let mut first_body = first.into_body();
@@ -278,6 +302,69 @@ async fn every_sse_subscriber_receives_published_events() {
             "every subscriber must receive the event, got: {frame}"
         );
     }
+}
+
+#[tokio::test]
+async fn events_require_valid_bearer_and_chat_read_permission() {
+    let app = router(AppState::default().with_auth_store(auth_store_with(
+        "reader@example.com",
+        ROLE_MEMBER,
+        "reader-pass",
+    )));
+
+    // 缺失、无效、已吊销的令牌都返回同一种 401 形状。
+    let missing = app
+        .clone()
+        .oneshot(request("GET", "/v1/events"))
+        .await
+        .expect("request must not fail");
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    let missing_body = read_json(missing).await;
+    assert_eq!(missing_body["success"], false);
+    assert_eq!(missing_body["code"], "unauthorized");
+    assert_eq!(missing_body["error"], missing_body["message"]);
+
+    let invalid = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/events", "chiron_not-a-real-token"))
+        .await
+        .expect("request must not fail");
+    assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read_json(invalid).await, missing_body);
+
+    let token = login_token(&app, "reader@example.com", "reader-pass").await;
+    let revoke = app
+        .clone()
+        .oneshot(with_bearer("DELETE", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(revoke.status(), StatusCode::NO_CONTENT);
+    let revoked = app
+        .oneshot(with_bearer("GET", "/v1/events", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read_json(revoked).await, missing_body);
+
+    // 令牌有效但角色没有 chat:read：403，且不透露权限点细节。
+    let forbidden_app = app_from(
+        AppState::default().with_auth_store(auth_store_with(
+            "guest@example.com",
+            "intruder",
+            "guest-pass",
+        )),
+        REMOTE_PEER,
+    );
+    let forbidden_token = login_token(&forbidden_app, "guest@example.com", "guest-pass").await;
+    let forbidden = forbidden_app
+        .oneshot(with_bearer("GET", "/v1/events", &forbidden_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let body = read_json(forbidden).await;
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], "forbidden");
+    assert!(!body.to_string().contains("chat:read"));
 }
 
 #[tokio::test]
@@ -846,6 +933,7 @@ async fn session_store_is_injectable() {
     // 注入自定义实现：路由必须读写注入的那份存储。
     let store = Arc::new(InMemorySessionStore::new());
     let state = AppState::default().with_session_store(store.clone());
+    let auth = state.auth_store().clone();
     let app = app_from(state, LOOPBACK_PEER);
     let token = bootstrap_owner_token(&app).await;
 
@@ -859,10 +947,154 @@ async fn session_store_is_injectable() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let body = read_json(response).await;
 
-    let page = store.list(10, 0);
+    let user = auth.resolve_token(&token).expect("owner token resolves");
+    let page = store.list(&user, 10, 0);
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].title, "injected");
     assert_eq!(body["data"]["id"], page.items[0].id.as_str());
+}
+
+#[tokio::test]
+async fn sessions_are_isolated_between_authenticated_accounts() {
+    let auth = Arc::new(
+        InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .with_user(NewUser::with_password("bob@example.com", "bob-pass")),
+    );
+    let app = app_from(AppState::default().with_auth_store(auth), REMOTE_PEER);
+    let alice_token = login_token(&app, "alice@example.com", "alice-pass").await;
+    let bob_token = login_token(&app, "bob@example.com", "bob-pass").await;
+
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "alice only" })),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let alice_id = read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+
+    // Bob's list excludes Alice's session.
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/sessions", &bob_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 0);
+    assert!(body["data"]["items"].as_array().is_some_and(Vec::is_empty));
+
+    // Reading another user's session is indistinguishable from a missing id.
+    let foreign_get = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{alice_id}"),
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(foreign_get.status(), StatusCode::NOT_FOUND);
+    let foreign_body = read_json(foreign_get).await;
+    assert_eq!(foreign_body["code"], "not_found");
+    let missing_get = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/sessions/sess_missing", &bob_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(missing_get.status(), StatusCode::NOT_FOUND);
+    assert_eq!(read_json(missing_get).await, foreign_body);
+
+    // Bob cannot delete Alice's session; Alice still sees it afterwards.
+    let foreign_delete = app
+        .clone()
+        .oneshot(with_bearer(
+            "DELETE",
+            &format!("/v1/sessions/{alice_id}"),
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(foreign_delete.status(), StatusCode::NOT_FOUND);
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{alice_id}"),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(read_json(response).await["data"]["title"], "alice only");
+
+    // Bob's own session stays invisible to Alice, and both lists report one own record.
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "bob only" })),
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bob_id = read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/sessions", &alice_token))
+        .await
+        .expect("request must not fail");
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0]["id"], alice_id.as_str());
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/sessions", &bob_token))
+        .await
+        .expect("request must not fail");
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0]["id"], bob_id.as_str());
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{bob_id}"),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // The owner of a session can delete it; the other account's record is untouched.
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "DELETE",
+            &format!("/v1/sessions/{alice_id}"),
+            &alice_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = app
+        .oneshot(with_bearer(
+            "GET",
+            &format!("/v1/sessions/{bob_id}"),
+            &bob_token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 // ---------------------------------------------------------------------------

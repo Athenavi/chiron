@@ -1,0 +1,93 @@
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use chiron_client::{
+    ChironClient, ClientConfig, ClientError, CreateSessionRequest, HttpChironClient,
+};
+use chiron_gateway::{AppState, router};
+use futures_util::StreamExt;
+use tokio::sync::oneshot;
+
+#[tokio::test]
+async fn client_and_gateway_round_trip_auth_sessions_and_sse() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test gateway");
+    let addr = listener.local_addr().expect("gateway address");
+    let state = AppState::default();
+    let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .expect("serve test gateway");
+    });
+
+    let config = ClientConfig::new(&format!("http://{addr}")).expect("valid gateway URL");
+    let client = HttpChironClient::new(config).expect("client initializes");
+    assert!(!client.is_authenticated());
+
+    let owner = client
+        .bootstrap_local()
+        .await
+        .expect("local owner bootstrap");
+    assert_eq!(owner.email, "owner@chiron.local");
+    assert_eq!(owner.role, "owner");
+    assert!(client.is_authenticated());
+
+    let created = client
+        .create_session(&CreateSessionRequest::new("client gateway smoke"))
+        .await
+        .expect("create session through client");
+    assert_eq!(created.title, "client gateway smoke");
+
+    let page = client
+        .list_sessions(20, 0)
+        .await
+        .expect("list sessions through client");
+    assert_eq!(page.total, Some(1));
+    assert_eq!(page.sessions.len(), 1);
+    assert_eq!(page.sessions[0].id, created.id);
+
+    let fetched = client
+        .get_session(&created.id)
+        .await
+        .expect("read session through client");
+    assert_eq!(fetched, created);
+
+    let mut events = client
+        .subscribe_events()
+        .await
+        .expect("authenticated SSE subscription");
+    let ready = tokio::time::timeout(Duration::from_secs(2), events.next())
+        .await
+        .expect("ready event timeout")
+        .expect("SSE stream ended before ready")
+        .expect("ready event error");
+    assert_eq!(ready.event, "ready");
+
+    state.event_bus().publish("client-gateway-event");
+    let event = tokio::time::timeout(Duration::from_secs(2), events.next())
+        .await
+        .expect("broadcast timeout")
+        .expect("SSE stream ended before broadcast")
+        .expect("broadcast event error");
+    assert_eq!(event.event, "message");
+    assert_eq!(event.data, "client-gateway-event");
+    drop(events);
+
+    client.logout().await.expect("logout through client");
+    assert!(!client.is_authenticated());
+    assert!(matches!(
+        client.list_sessions(20, 0).await,
+        Err(ClientError::Unauthenticated(_))
+    ));
+
+    let _ = shutdown_tx.send(());
+    server.await.expect("join gateway task");
+}

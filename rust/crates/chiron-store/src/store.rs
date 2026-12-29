@@ -12,23 +12,44 @@ use crate::error::{StoreError, StoreResult};
 use crate::migrations;
 use crate::model::{
     AuthToken, DEFAULT_USER_ROLE, Message, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn,
-    NewUser, RunEvent, Session, Setting, Turn, TurnOutcome, TurnStatus, User, UserUpdate,
+    NewUser, RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus, User,
+    UserUpdate,
 };
 
-const SELECT_SESSION_SQL: &str =
-    "SELECT id, title, model, created_at, updated_at, archived FROM sessions WHERE id = ?1";
-const LIST_SESSIONS_SQL: &str = "SELECT id, title, model, created_at, updated_at, archived
+const SELECT_SESSION_SQL: &str = "SELECT id, title, model, created_at, updated_at, archived,
+            owner_id, tenant_id
+     FROM sessions WHERE id = ?1";
+const LIST_SESSIONS_SQL: &str = "SELECT id, title, model, created_at, updated_at, archived,
+            owner_id, tenant_id
      FROM sessions
      WHERE (?1 OR archived = 0)
      ORDER BY updated_at DESC, id DESC
      LIMIT ?2 OFFSET ?3";
 const LIST_SESSIONS_BY_CREATED_SQL: &str =
-    "SELECT id, title, model, created_at, updated_at, archived
+    "SELECT id, title, model, created_at, updated_at, archived, owner_id, tenant_id
      FROM sessions
      WHERE (?1 OR archived = 0)
      ORDER BY created_at DESC, rowid DESC
      LIMIT ?2 OFFSET ?3";
 const COUNT_SESSIONS_SQL: &str = "SELECT COUNT(*) FROM sessions WHERE (?1 OR archived = 0)";
+const SELECT_SESSION_SCOPED_SQL: &str = "SELECT id, title, model, created_at, updated_at, archived,
+            owner_id, tenant_id
+     FROM sessions
+     WHERE id = ?1 AND owner_id = ?2 AND tenant_id = ?3";
+const LIST_SESSIONS_SCOPED_SQL: &str =
+    "SELECT id, title, model, created_at, updated_at, archived, owner_id, tenant_id
+     FROM sessions
+     WHERE (?1 OR archived = 0) AND owner_id = ?2 AND tenant_id = ?3
+     ORDER BY updated_at DESC, id DESC
+     LIMIT ?4 OFFSET ?5";
+const LIST_SESSIONS_BY_CREATED_SCOPED_SQL: &str =
+    "SELECT id, title, model, created_at, updated_at, archived, owner_id, tenant_id
+     FROM sessions
+     WHERE (?1 OR archived = 0) AND owner_id = ?2 AND tenant_id = ?3
+     ORDER BY created_at DESC, rowid DESC
+     LIMIT ?4 OFFSET ?5";
+const COUNT_SESSIONS_SCOPED_SQL: &str = "SELECT COUNT(*) FROM sessions
+     WHERE (?1 OR archived = 0) AND owner_id = ?2 AND tenant_id = ?3";
 const LIST_MESSAGES_SQL: &str = "SELECT id, session_id, seq, role, content, created_at, metadata
      FROM messages
      WHERE session_id = ?1
@@ -139,8 +160,12 @@ impl SqliteStore {
 
     // ---------------------------------------------------------------- sessions
 
-    /// 创建会话；`new.id` 为 `None` 时自动生成 id。
+    /// 创建包含明确归属的会话；`new.id` 为 `None` 时自动生成 id。
+    ///
+    /// `new.scope` 的属主为空白或租户非正时返回 [`StoreError::InvalidInput`]；
+    /// 数据库触发器也会拒绝无归属的新会话。
     pub fn create_session(&self, new: NewSession) -> StoreResult<Session> {
+        validate_scope(&new.scope)?;
         let id = match new.id {
             Some(id) => id,
             None => new_id(),
@@ -158,11 +183,14 @@ impl SqliteStore {
             created_at: now,
             updated_at: now,
             archived: false,
+            owner_id: Some(new.scope.owner_id().to_owned()),
+            tenant_id: Some(new.scope.tenant_id()),
         };
         let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO sessions (id, title, model, created_at, updated_at, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO sessions
+                (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 session.id,
                 session.title,
@@ -170,21 +198,44 @@ impl SqliteStore {
                 session.created_at,
                 session.updated_at,
                 session.archived,
+                session.owner_id,
+                session.tenant_id,
             ],
         )?;
         Ok(session)
     }
 
-    /// 按 id 读取会话；不存在时返回 `None`。
+    /// 按 id 读取会话（未作用域，兼容旧调用方）；不存在时返回 `None`。
+    ///
+    /// 未作用域读取会跨用户/租户并包含迁移前的无归属旧会话，**不能**用作鉴权边界；
+    /// 新代码使用 [`SqliteStore::get_session_scoped`]。
+    #[deprecated(note = "unscoped read crosses owner/tenant boundaries; use get_session_scoped")]
     pub fn get_session(&self, id: &str) -> StoreResult<Option<Session>> {
         let conn = self.lock()?;
         query_one(&conn, SELECT_SESSION_SQL, params![id], session_from_row)
     }
 
-    /// 列出会话，按 `updated_at` 降序（同毫秒再按 id 降序）。
+    /// 按归属范围读取会话；不存在或不属于该范围时返回 `None`。
+    pub fn get_session_scoped(
+        &self,
+        scope: &SessionScope,
+        id: &str,
+    ) -> StoreResult<Option<Session>> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        query_one(
+            &conn,
+            SELECT_SESSION_SCOPED_SQL,
+            params![id, scope.owner_id(), scope.tenant_id()],
+            session_from_row,
+        )
+    }
+
+    /// 列出全部会话（未作用域，兼容旧调用方），按 `updated_at` 降序（同毫秒再按 id 降序）。
     ///
     /// `include_archived` 为 `false` 时只返回未归档会话；`limit` 传 `-1` 表示不限条数，
     /// `offset` 必须非负。
+    #[deprecated(note = "unscoped list crosses owner/tenant boundaries; use list_sessions_scoped")]
     pub fn list_sessions(
         &self,
         include_archived: bool,
@@ -210,9 +261,39 @@ impl SqliteStore {
         )
     }
 
-    /// 按创建时间倒序分页列出会话（同毫秒按插入顺序倒序），供网关会话列表使用。
+    /// 按归属范围列出会话，按 `updated_at` 降序（同毫秒再按 id 降序）。
+    ///
+    /// 分页参数与 [`SqliteStore::list_sessions`] 相同。
+    pub fn list_sessions_scoped(
+        &self,
+        scope: &SessionScope,
+        include_archived: bool,
+        limit: i64,
+        offset: i64,
+    ) -> StoreResult<Vec<Session>> {
+        validate_scope(scope)?;
+        validate_pagination(limit, offset)?;
+        let conn = self.lock()?;
+        query_all(
+            &conn,
+            LIST_SESSIONS_SCOPED_SQL,
+            params![
+                include_archived,
+                scope.owner_id(),
+                scope.tenant_id(),
+                limit,
+                offset
+            ],
+            session_from_row,
+        )
+    }
+
+    /// 按创建时间倒序分页列出全部会话（未作用域，兼容旧调用方）。
     ///
     /// 参数与 [`SqliteStore::list_sessions`] 相同：`limit` 传 `-1` 表示不限条数，`offset` 非负。
+    #[deprecated(
+        note = "unscoped list crosses owner/tenant boundaries; use list_sessions_by_created_scoped"
+    )]
     pub fn list_sessions_by_created(
         &self,
         include_archived: bool,
@@ -238,7 +319,35 @@ impl SqliteStore {
         )
     }
 
-    /// 统计会话总数；`include_archived` 为 `false` 时只统计未归档会话。
+    /// 按归属范围、按创建时间倒序分页列出会话（同毫秒按插入顺序倒序），供网关会话列表使用。
+    pub fn list_sessions_by_created_scoped(
+        &self,
+        scope: &SessionScope,
+        include_archived: bool,
+        limit: i64,
+        offset: i64,
+    ) -> StoreResult<Vec<Session>> {
+        validate_scope(scope)?;
+        validate_pagination(limit, offset)?;
+        let conn = self.lock()?;
+        query_all(
+            &conn,
+            LIST_SESSIONS_BY_CREATED_SCOPED_SQL,
+            params![
+                include_archived,
+                scope.owner_id(),
+                scope.tenant_id(),
+                limit,
+                offset
+            ],
+            session_from_row,
+        )
+    }
+
+    /// 统计全部会话总数（未作用域，兼容旧调用方）；`include_archived` 为 `false` 时只统计未归档会话。
+    #[deprecated(
+        note = "unscoped count crosses owner/tenant boundaries; use count_sessions_scoped"
+    )]
     pub fn count_sessions(&self, include_archived: bool) -> StoreResult<usize> {
         let conn = self.lock()?;
         let count: i64 = conn.query_row(COUNT_SESSIONS_SQL, params![include_archived], |row| {
@@ -248,7 +357,27 @@ impl SqliteStore {
             .map_err(|_| StoreError::InvalidInput(format!("invalid session count: {count}")))
     }
 
-    /// 修改会话标题并刷新 `updated_at`；返回更新后的会话。
+    /// 按归属范围统计会话总数；`include_archived` 为 `false` 时只统计未归档会话。
+    pub fn count_sessions_scoped(
+        &self,
+        scope: &SessionScope,
+        include_archived: bool,
+    ) -> StoreResult<usize> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        let count: i64 = conn.query_row(
+            COUNT_SESSIONS_SCOPED_SQL,
+            params![include_archived, scope.owner_id(), scope.tenant_id()],
+            |row| row.get(0),
+        )?;
+        usize::try_from(count)
+            .map_err(|_| StoreError::InvalidInput(format!("invalid session count: {count}")))
+    }
+
+    /// 修改会话标题并刷新 `updated_at`（未作用域，兼容旧调用方）；返回更新后的会话。
+    #[deprecated(
+        note = "unscoped update crosses owner/tenant boundaries; use rename_session_scoped"
+    )]
     pub fn rename_session(&self, id: &str, title: &str) -> StoreResult<Session> {
         let now = now_ms();
         let conn = self.lock()?;
@@ -263,7 +392,37 @@ impl SqliteStore {
             .ok_or_else(|| StoreError::not_found("session", id))
     }
 
-    /// 刷新会话的 `updated_at`，返回新的时间戳（Unix 毫秒）。
+    /// 按归属范围修改会话标题并刷新 `updated_at`；不在该范围内按不存在处理。
+    pub fn rename_session_scoped(
+        &self,
+        scope: &SessionScope,
+        id: &str,
+        title: &str,
+    ) -> StoreResult<Session> {
+        validate_scope(scope)?;
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET title = ?2, updated_at = ?3
+             WHERE id = ?1 AND owner_id = ?4 AND tenant_id = ?5",
+            params![id, title, now, scope.owner_id(), scope.tenant_id()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::not_found("session", id));
+        }
+        query_one(
+            &conn,
+            SELECT_SESSION_SCOPED_SQL,
+            params![id, scope.owner_id(), scope.tenant_id()],
+            session_from_row,
+        )?
+        .ok_or_else(|| StoreError::not_found("session", id))
+    }
+
+    /// 刷新会话的 `updated_at`（未作用域，兼容旧调用方），返回新的时间戳（Unix 毫秒）。
+    #[deprecated(
+        note = "unscoped update crosses owner/tenant boundaries; use touch_session_scoped"
+    )]
     pub fn touch_session(&self, id: &str) -> StoreResult<i64> {
         let now = now_ms();
         let conn = self.lock()?;
@@ -277,7 +436,26 @@ impl SqliteStore {
         Ok(now)
     }
 
-    /// 归档（`archived = true`）或取消归档会话，并刷新 `updated_at`。
+    /// 按归属范围刷新会话的 `updated_at`，返回新的时间戳（Unix 毫秒）；不在该范围内按不存在处理。
+    pub fn touch_session_scoped(&self, scope: &SessionScope, id: &str) -> StoreResult<i64> {
+        validate_scope(scope)?;
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET updated_at = ?2
+             WHERE id = ?1 AND owner_id = ?3 AND tenant_id = ?4",
+            params![id, now, scope.owner_id(), scope.tenant_id()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::not_found("session", id));
+        }
+        Ok(now)
+    }
+
+    /// 归档（`archived = true`）或取消归档会话并刷新 `updated_at`（未作用域，兼容旧调用方）。
+    #[deprecated(
+        note = "unscoped update crosses owner/tenant boundaries; use archive_session_scoped"
+    )]
     pub fn archive_session(&self, id: &str, archived: bool) -> StoreResult<Session> {
         let now = now_ms();
         let conn = self.lock()?;
@@ -292,12 +470,55 @@ impl SqliteStore {
             .ok_or_else(|| StoreError::not_found("session", id))
     }
 
-    /// 删除会话；消息、回合与运行事件由外键 `ON DELETE CASCADE` 一并删除。
+    /// 按归属范围归档（`archived = true`）或取消归档会话并刷新 `updated_at`。
+    pub fn archive_session_scoped(
+        &self,
+        scope: &SessionScope,
+        id: &str,
+        archived: bool,
+    ) -> StoreResult<Session> {
+        validate_scope(scope)?;
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET archived = ?2, updated_at = ?3
+             WHERE id = ?1 AND owner_id = ?4 AND tenant_id = ?5",
+            params![id, archived, now, scope.owner_id(), scope.tenant_id()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::not_found("session", id));
+        }
+        query_one(
+            &conn,
+            SELECT_SESSION_SCOPED_SQL,
+            params![id, scope.owner_id(), scope.tenant_id()],
+            session_from_row,
+        )?
+        .ok_or_else(|| StoreError::not_found("session", id))
+    }
+
+    /// 删除会话（未作用域，兼容旧调用方）；消息、回合与运行事件由外键 `ON DELETE CASCADE` 一并删除。
     ///
     /// 返回 `true` 表示确实删除了一个会话。
+    #[deprecated(
+        note = "unscoped delete crosses owner/tenant boundaries; use delete_session_scoped"
+    )]
     pub fn delete_session(&self, id: &str) -> StoreResult<bool> {
         let conn = self.lock()?;
         let changed = conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    /// 按归属范围删除会话；消息、回合与运行事件由外键 `ON DELETE CASCADE` 一并删除。
+    ///
+    /// 返回 `true` 表示该范围内确实删除了一个会话；不存在或不属于该范围返回 `false`。
+    pub fn delete_session_scoped(&self, scope: &SessionScope, id: &str) -> StoreResult<bool> {
+        validate_scope(scope)?;
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM sessions WHERE id = ?1 AND owner_id = ?2 AND tenant_id = ?3",
+            params![id, scope.owner_id(), scope.tenant_id()],
+        )?;
         Ok(changed > 0)
     }
 
@@ -926,6 +1147,37 @@ where
     Ok(items)
 }
 
+/// 校验会话归属范围：属主不能为空白，租户必须为正。
+fn validate_scope(scope: &SessionScope) -> StoreResult<()> {
+    if scope.owner_id().trim().is_empty() {
+        return Err(StoreError::InvalidInput(
+            "session owner_id must not be blank".to_owned(),
+        ));
+    }
+    if scope.tenant_id() <= 0 {
+        return Err(StoreError::InvalidInput(format!(
+            "tenant_id must be positive, got {}",
+            scope.tenant_id()
+        )));
+    }
+    Ok(())
+}
+
+/// 校验分页参数：`limit >= -1`（`-1` 表示不限），`offset >= 0`。
+fn validate_pagination(limit: i64, offset: i64) -> StoreResult<()> {
+    if limit < -1 {
+        return Err(StoreError::InvalidInput(format!(
+            "limit must be >= -1, got {limit}"
+        )));
+    }
+    if offset < 0 {
+        return Err(StoreError::InvalidInput(format!(
+            "offset must be >= 0, got {offset}"
+        )));
+    }
+    Ok(())
+}
+
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: row.get(0)?,
@@ -934,6 +1186,8 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
         archived: row.get::<_, i64>(5)? != 0,
+        owner_id: row.get(6)?,
+        tenant_id: row.get(7)?,
     })
 }
 

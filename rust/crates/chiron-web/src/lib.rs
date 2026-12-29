@@ -184,6 +184,16 @@ mod tests {
     }
 
     #[test]
+    fn page_hides_loading_notice_after_platform_canvas_appears() {
+        // 状态提示只在 wasm 加载阶段可见；平台创建 canvas 后隐藏，不能永久盖住 AppShell 状态栏。
+        assert!(PAGE.contains("new MutationObserver"));
+        assert!(PAGE.contains("document.querySelector(\"body > canvas\")"));
+        assert!(PAGE.contains("status.hidden = true"));
+        // 缺省 favicon 请求会制造一条与功能无关的 404/console 错误，页面显式给空图标。
+        assert!(PAGE.contains("rel=\"icon\" href=\"data:,\""));
+    }
+
+    #[test]
     fn build_script_uses_same_names_as_runtime_config() {
         assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::WASM_TARGET)));
         assert!(BUILD_SCRIPT.contains(&format!("'{0}'", config::WASM_ARTIFACT_STEM)));

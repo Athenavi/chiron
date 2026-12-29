@@ -1,7 +1,8 @@
 //! `chiron-store::SqliteStore` 适配器：把网关的认证与会话存储 trait 落到同一份 SQLite 数据库。
 //!
 //! - [`SqliteAuthStore`]：用户记录、Argon2id 口令校验、SHA-256 令牌摘要与 TTL；
-//! - [`SqliteSessionStore`]：网关会话写入 `sessions` 表，毫秒时间戳映射为 RFC 3339；
+//! - [`SqliteSessionStore`]：网关会话按已认证用户的 `id` + `tenant_id` 作用域读写 `sessions`
+//!   表，毫秒时间戳映射为 RFC 3339；跨用户/跨租户查询在 SQL 层即被过滤；
 //! - 两者都只共享调用方注入的 `Arc<SqliteStore>`，不自行打开数据库，也不缓存认证状态。
 //!
 //! 持久化错误一律 fail-closed：可失败的 `try_*` 方法返回 `None`，路由据此返回统一 500；
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 use chiron_store::{
     NewAuthToken, NewSession as StoreNewSession, NewUser as StoreNewUser, Session as StoreSession,
-    SqliteStore, StoreError, User as StoreUser,
+    SessionScope as StoreSessionScope, SqliteStore, StoreError, User as StoreUser,
 };
 
 use crate::auth::{
@@ -231,8 +232,8 @@ impl SqliteSessionStore {
 }
 
 impl SessionStore for SqliteSessionStore {
-    fn list(&self, limit: usize, offset: usize) -> SessionPage {
-        self.try_list(limit, offset).unwrap_or(SessionPage {
+    fn list(&self, user: &AuthUser, limit: usize, offset: usize) -> SessionPage {
+        self.try_list(user, limit, offset).unwrap_or(SessionPage {
             items: Vec::new(),
             total: 0,
             limit,
@@ -240,13 +241,14 @@ impl SessionStore for SqliteSessionStore {
         })
     }
 
-    fn try_list(&self, limit: usize, offset: usize) -> Option<SessionPage> {
+    fn try_list(&self, user: &AuthUser, limit: usize, offset: usize) -> Option<SessionPage> {
+        let scope = store_scope(user);
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
-        let total = self.store.count_sessions(true).ok()?;
+        let total = self.store.count_sessions_scoped(&scope, true).ok()?;
         let sessions = self
             .store
-            .list_sessions_by_created(true, limit_i64, offset_i64)
+            .list_sessions_by_created_scoped(&scope, true, limit_i64, offset_i64)
             .ok()?;
         Some(SessionPage {
             items: sessions
@@ -259,8 +261,8 @@ impl SessionStore for SqliteSessionStore {
         })
     }
 
-    fn create(&self, input: NewSession) -> SessionRecord {
-        match self.try_create(input.clone()) {
+    fn create(&self, user: &AuthUser, input: NewSession) -> SessionRecord {
+        match self.try_create(user, input.clone()) {
             Some(record) => record,
             None => {
                 let timestamp = now_rfc3339();
@@ -274,26 +276,41 @@ impl SessionStore for SqliteSessionStore {
         }
     }
 
-    fn try_create(&self, input: NewSession) -> Option<SessionRecord> {
+    fn try_create(&self, user: &AuthUser, input: NewSession) -> Option<SessionRecord> {
         let title = session_title(&input.title);
-        let new_session = StoreNewSession::new(title).with_id(prefixed_id(SESSION_ID_PREFIX));
+        let new_session =
+            StoreNewSession::new(store_scope(user), title).with_id(prefixed_id(SESSION_ID_PREFIX));
         self.store
             .create_session(new_session)
             .ok()
             .map(session_record_from_store)
     }
 
-    fn get(&self, id: &str) -> Option<SessionRecord> {
+    fn get(&self, user: &AuthUser, id: &str) -> Option<SessionRecord> {
         self.store
-            .get_session(id)
+            .get_session_scoped(&store_scope(user), id)
             .ok()
             .flatten()
             .map(session_record_from_store)
     }
 
-    fn delete(&self, id: &str) -> bool {
-        self.store.delete_session(id).unwrap_or(false)
+    fn rename(&self, user: &AuthUser, id: &str, title: &str) -> Option<SessionRecord> {
+        self.store
+            .rename_session_scoped(&store_scope(user), id, title)
+            .ok()
+            .map(session_record_from_store)
     }
+
+    fn delete(&self, user: &AuthUser, id: &str) -> bool {
+        self.store
+            .delete_session_scoped(&store_scope(user), id)
+            .unwrap_or(false)
+    }
+}
+
+/// 把已认证用户映射为存储层归属范围；空用户 id / 非正租户由存储层校验并拒绝。
+fn store_scope(user: &AuthUser) -> StoreSessionScope {
+    StoreSessionScope::new(&user.id, user.tenant_id)
 }
 
 /// SQLite 用户记录 → 网关对外用户视图；口令哈希只用于推导 `password_set`，不进入响应。

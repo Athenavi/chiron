@@ -2,11 +2,13 @@
 //!
 //! 提供的能力（路径均可通过 [`config`] 配置）：
 //! - `GET /healthz`：健康检查，返回 `{"status":"ok"}`；
-//! - `GET /v1/events`：SSE 事件流，先发 `ready`，随后按配置间隔发心跳，并转发 broadcast 总线事件；
+//! - `GET /v1/events`：SSE 事件流，需要有效 Bearer 令牌与 `chat:read` 权限；先发 `ready`，
+//!   随后按配置间隔发心跳，并转发 broadcast 总线事件（不接受 URL query token）；
 //! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（默认内存实现，见 [`auth`]；
 //!   桌面端通过 [`AppState::with_sqlite_store`] 使用 SQLite 持久化）；
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
-//!   会话资源需要有效 Bearer 令牌，并按 [`rbac`] 校验 `chat:read` / `chat:write` 权限；
+//!   会话资源需要有效 Bearer 令牌，按 [`rbac`] 校验 `chat:read` / `chat:write` 权限，
+//!   并且只操作当前认证用户 `id` + `tenant_id` 范围内的记录；
 //! - 未匹配路由：JSON 404。
 //!
 //! 所有魔法值（地址、限额、超时、心跳、路径、文案）集中在 [`config`] 模块。

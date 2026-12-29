@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "chiron-desktop-local"
 version = "0.1.0"
 description = "Chiron 桌面端本地数据栈引导器（embedded PostgreSQL + Redis）"
-readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   # 配置：`app/config.py` 的 Settings 是 pydantic-settings 模型。

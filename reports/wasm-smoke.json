@@ -1,0 +1,1225 @@
+{
+  "label": "chrome-153-final",
+  "startedAt": "2026-12-29T18:28:11.979Z",
+  "url": "http://127.0.0.1:53451/",
+  "browserExe": "C:\\Users\\athenavi\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+  "browserCommand": "C:\\Users\\athenavi\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe --headless --remote-debugging-port=40522 --user-data-dir=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-smoke-profile-2s3Viy --window-size=1440,900 --force-device-scale-factor=1 --hide-scrollbars --disable-extensions --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --metrics-recording-only --no-first-run --no-default-browser-check --mute-audio --disable-features=Translate,OptimizationHints,MediaRouter about:blank",
+  "extraFlags": [],
+  "browserVersion": "Chrome/153.0.8010.53",
+  "browserStderrTail": [
+    "DevTools listening on ws://127.0.0.1:40522/devtools/browser/9769fbf4-d272-4af9-b01f-c54ce5c69445"
+  ],
+  "consoleEvents": [
+    {
+      "at": "2026-12-29T18:28:20.879Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.154Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.155Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.649Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.654Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.656Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.658Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:22.660Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.453Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '命'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.455Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '令'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.457Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '面'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.459Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '板'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.563Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.565Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.584Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.586Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.594Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '对'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.598Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '话'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.604Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '工'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.607Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '作'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.611Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '台'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.616Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '知'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.619Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '识'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.621Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '库'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.630Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '记'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.633Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '忆'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.639Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '技'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.641Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '能'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.648Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '代'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.651Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '理'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.658Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '插'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.661Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '件'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.668Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '市'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.670Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '场'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.677Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '媒'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.680Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '体'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.687Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '通'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.690Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '知'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.696Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '计'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.698Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '费'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.706Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '模'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.708Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '型'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.716Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '个'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.718Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '人'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.720Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '资'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.724Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '料'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.732Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '设'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.734Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '置'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.742Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '管'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.744Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '理'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.773Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.775Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.852Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '工'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.854Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '作'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.856Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '区'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.859Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '概'",
+      "url": null,
+      "lineNumber": 33
+    },
+    {
+      "at": "2026-12-29T18:28:23.862Z",
+      "type": "log",
+      "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '览'",
+      "url": null,
+      "lineNumber": 33
+    }
+  ],
+  "exceptionEvents": [],
+  "logEntries": [
+    {
+      "at": "2026-12-29T18:28:21.876Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:53451/chiron_web.js",
+      "lineNumber": 1987
+    }
+  ],
+  "networkRequests": [
+    {
+      "requestId": "0D267D15504A57C2AD1267410202C6F9",
+      "url": "http://127.0.0.1:53451/",
+      "method": "GET",
+      "type": "Document"
+    },
+    {
+      "requestId": "40932.2",
+      "url": "http://127.0.0.1:53451/chiron_web.js",
+      "method": "GET",
+      "type": "Script"
+    },
+    {
+      "requestId": "40932.3",
+      "url": "http://127.0.0.1:53451/chiron_web_bg.wasm",
+      "method": "GET",
+      "type": "Fetch"
+    }
+  ],
+  "networkResponses": [
+    {
+      "requestId": "0D267D15504A57C2AD1267410202C6F9",
+      "url": "http://127.0.0.1:53451/",
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/html",
+      "protocol": "http/1.0",
+      "fromDiskCache": false,
+      "fromServiceWorker": false,
+      "type": "Document"
+    },
+    {
+      "requestId": "40932.2",
+      "url": "http://127.0.0.1:53451/chiron_web.js",
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "text/javascript",
+      "protocol": "http/1.0",
+      "fromDiskCache": false,
+      "fromServiceWorker": false,
+      "type": "Script"
+    },
+    {
+      "requestId": "40932.3",
+      "url": "http://127.0.0.1:53451/chiron_web_bg.wasm",
+      "status": 200,
+      "statusText": "OK",
+      "mimeType": "application/wasm",
+      "protocol": "http/1.0",
+      "fromDiskCache": false,
+      "fromServiceWorker": false,
+      "type": "Fetch"
+    }
+  ],
+  "networkFailures": [],
+  "networkLoaded": [],
+  "probe": {
+    "title": "Chiron Web",
+    "url": "http://127.0.0.1:53451/",
+    "readyState": "complete",
+    "bodyChildren": [
+      {
+        "tag": "OUTPUT",
+        "id": "chiron-status",
+        "className": null
+      },
+      {
+        "tag": "SCRIPT",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "CANVAS",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "TEXTAREA",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      }
+    ],
+    "status": {
+      "state": "loaded",
+      "text": "[chiron-web] wasm loaded; initializing browser graphics…",
+      "hidden": true,
+      "display": "none",
+      "visibility": "visible",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0
+      }
+    },
+    "canvasCount": 1,
+    "canvasInfo": {
+      "width": 1418,
+      "height": 802,
+      "clientWidth": 1418,
+      "clientHeight": 802,
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "style": "width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none;",
+      "display": "block",
+      "position": "static",
+      "visibility": "visible",
+      "opacity": "1",
+      "tabIndex": -1,
+      "parent": "BODY",
+      "id": null,
+      "className": null
+    },
+    "paragraphs": [],
+    "bodyInnerText": "",
+    "webdriver": false,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36",
+    "devicePixelRatio": 1,
+    "viewport": {
+      "innerWidth": 1418,
+      "innerHeight": 802
+    },
+    "smokeErrors": [],
+    "smokeRejections": [],
+    "smokeConsoleCount": 57,
+    "smokeConsole": [
+      {
+        "level": "info",
+        "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '命'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '令'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '面'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '板'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '对'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '话'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '工'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '作'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '台'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '知'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '识'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '库'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '记'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '忆'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '技'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '能'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '代'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '理'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '插'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '件'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '市'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '场'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '媒'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '体'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '通'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '知'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '计'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '费'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '模'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '型'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '个'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '人'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '资'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '料'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '设'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '置'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '管'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '理'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '工'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '作'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '区'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '概'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '览'"
+      }
+    ]
+  },
+  "graphicsProbe": {
+    "webgl2": true,
+    "webgl1": true,
+    "webgpuApi": true,
+    "webgpu": true,
+    "webgl2Renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti Laptop GPU (0x00002F18) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "webgl2Vendor": "Google Inc. (NVIDIA)",
+    "webgl2Version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "webgl1Renderer": "WebKit WebGL",
+    "webgpuInfo": {
+      "vendor": "nvidia",
+      "architecture": "blackwell",
+      "device": "",
+      "description": ""
+    }
+  },
+  "axSummary": {
+    "totalNodes": 6,
+    "nonIgnoredNodes": 4,
+    "namedNodes": [
+      {
+        "role": "RootWebArea",
+        "name": "Chiron Web"
+      }
+    ]
+  },
+  "screenshot": {
+    "path": "D:\\desket\\compare\\chiron\\reports\\wasm-smoke.png",
+    "bytes": 30486
+  },
+  "timeline": {
+    "navigateRequestedAt": "2026-12-29T18:28:15.404Z",
+    "documentCompleteAt": "2026-12-29T18:28:15.640Z",
+    "documentCompleteMs": 236,
+    "settledAt": "2026-12-29T18:28:25.752Z",
+    "settledMs": 10348
+  },
+  "errors": [],
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36",
+  "protocolVersion": "1.3",
+  "targetBeforeNavigate": {
+    "title": "about:blank",
+    "url": "about:blank",
+    "type": "page"
+  },
+  "probeError": null,
+  "probeAfter": {
+    "title": "Chiron Web",
+    "url": "http://127.0.0.1:53451/",
+    "readyState": "complete",
+    "bodyChildren": [
+      {
+        "tag": "OUTPUT",
+        "id": "chiron-status",
+        "className": null
+      },
+      {
+        "tag": "SCRIPT",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "CANVAS",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "TEXTAREA",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      },
+      {
+        "tag": "DIV",
+        "id": null,
+        "className": null
+      }
+    ],
+    "status": {
+      "state": "loaded",
+      "text": "[chiron-web] wasm loaded; initializing browser graphics…",
+      "hidden": true,
+      "display": "none",
+      "visibility": "visible",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0
+      }
+    },
+    "canvasCount": 1,
+    "canvasInfo": {
+      "width": 1418,
+      "height": 802,
+      "clientWidth": 1418,
+      "clientHeight": 802,
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "style": "width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none;",
+      "display": "block",
+      "position": "static",
+      "visibility": "visible",
+      "opacity": "1",
+      "tabIndex": -1,
+      "parent": "BODY",
+      "id": null,
+      "className": null
+    },
+    "paragraphs": [],
+    "bodyInnerText": "",
+    "webdriver": false,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36",
+    "devicePixelRatio": 1,
+    "viewport": {
+      "innerWidth": 1418,
+      "innerHeight": 802
+    },
+    "smokeErrors": [],
+    "smokeRejections": [],
+    "smokeConsoleCount": 57,
+    "smokeConsole": [
+      {
+        "level": "info",
+        "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+      },
+      {
+        "level": "info",
+        "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "warn",
+        "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '命'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '令'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '面'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '板'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '对'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '话'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '工'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '作'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '台'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '知'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '识'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '库'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '记'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '忆'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '技'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '能'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '代'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '理'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '插'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '件'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '市'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '场'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '媒'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '体'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '通'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '知'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '计'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '费'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '模'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '型'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '个'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '人'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '资'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '料'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '设'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '置'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '管'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '理'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '首'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '页'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '工'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '作'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '区'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '概'"
+      },
+      {
+        "level": "log",
+        "text": "[DEBUG] cosmic_text::font::fallback: Failed to find any fallback for [Han] locale 'en-US': '览'"
+      }
+    ]
+  },
+  "network": [
+    {
+      "url": "http://127.0.0.1:53451/",
+      "method": "GET",
+      "type": "Document",
+      "status": 200,
+      "mimeType": "text/html",
+      "encodedDataLength": 4215
+    },
+    {
+      "url": "http://127.0.0.1:53451/chiron_web.js",
+      "method": "GET",
+      "type": "Script",
+      "status": 200,
+      "mimeType": "text/javascript",
+      "encodedDataLength": 187716
+    },
+    {
+      "url": "http://127.0.0.1:53451/chiron_web_bg.wasm",
+      "method": "GET",
+      "type": "Fetch",
+      "status": 200,
+      "mimeType": "application/wasm",
+      "encodedDataLength": 156838683
+    }
+  ],
+  "notFound": [],
+  "browserExitCode": 0,
+  "browserClosedByUs": true,
+  "classification": {
+    "pageLoaded": true,
+    "title": "Chiron Web",
+    "statusState": "loaded",
+    "statusText": "[chiron-web] wasm loaded; initializing browser graphics…",
+    "canvasCount": 1,
+    "platformCanvasPresent": true,
+    "graphicsFailureNoticePresent": false,
+    "graphicsFailureNotice": null,
+    "graphicsSuccessLogSeen": true,
+    "graphicsFailureLogSeen": false,
+    "wasmLoadFailure": false,
+    "scriptExceptions": 0,
+    "windowErrors": 0,
+    "unhandledRejections": 0,
+    "consoleErrors": 0,
+    "http404s": 0,
+    "outcome": "canvas-created"
+  },
+  "finalState": "canvas-created",
+  "finishedAt": "2026-12-29T18:28:32.057Z"
+}

@@ -997,6 +997,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "chiron-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chiron-contract",
+ "chiron-gateway",
+ "futures-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "chiron-contract"
 version = "0.1.0"
 dependencies = [

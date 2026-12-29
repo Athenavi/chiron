@@ -183,7 +183,7 @@ async def call_readonly(names: list[str]) -> None:
         "git_log": {"root": ".", "limit": 1},
         "glob_files": {"pattern": "README*", "root": "."},
         "grep_files": {"query": "def ", "root": "."},
-        "read_file": {"path": "README.md"},
+        "read_file": {"path": "SECURITY.md"},
         "search_files": {"root": "."},
         "job_output": {"job_id": "__nonexistent__"},
         "browser_tab_list": {},

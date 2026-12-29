@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
+    <!-- 内联空图标：避免浏览器额外请求 /favicon.ico 并在 console 留下 404。 -->
+    <link rel="icon" href="data:," />
     <!-- 与 src/config.rs 的 PAGE_TITLE 保持一致 -->
     <title>Chiron Web</title>
     <style>
@@ -77,6 +79,18 @@
         // wasm 入口已加载；图形初始化（含 WebGPU → WebGL2 回退）由 gpui_platform_web
         // 负责，失败时平台会自行把错误 <p> 追加到 body（上面的样式保证其可见）。
         setStatus("loaded", "wasm loaded; initializing browser graphics…");
+
+        // 平台图形初始化成功后，留在 body 里的平台自建 canvas 元素即 AppShell 的渲染面。
+        // 此时隐藏加载提示，避免它永久压在 AppShell 状态栏上；失败时平台追加的 <p> 不受影响。
+        const hideStatusWhenCanvasIsReady = () => {
+          if (document.querySelector("body > canvas")) {
+            status.hidden = true;
+            observer.disconnect();
+          }
+        };
+        const observer = new MutationObserver(hideStatusWhenCanvasIsReady);
+        observer.observe(document.body, { childList: true });
+        hideStatusWhenCanvasIsReady();
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         setStatus("error", `failed: ${detail}`);

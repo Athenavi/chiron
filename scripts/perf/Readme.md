@@ -86,7 +86,7 @@ PRD §4.4）；`手动/UI 驱动` = 需要人工或 UI 自动化脚本操作界�
 ## 4. 旧版基线采集步骤
 
 旧版是 Electron 桌面外壳 + 本地栈（Electron main/renderer/gpu/utility、网关、Python 引擎、
-PostgreSQL、Redis、PageIndex 等），完整清单见 PRD §11.3 与 `docs/architecture.md`。
+PostgreSQL、Redis、PageIndex 等），完整清单见 PRD §11.3。
 
 ### 4.1 准备
 
