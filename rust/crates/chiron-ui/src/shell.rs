@@ -14,15 +14,16 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::chat::{
-    self, ApprovalDecision, ChatFailure, ChatPhase, ChatState, MessagePhase, ReplyFailure,
-    ToolApprovalState, ToolCallCard, ToolCallStatus, TurnRequest, format_session_time,
-    message_role_label, user_display_name,
+    self, ApprovalDecision, ApprovalRequest, ChatFailure, ChatPhase, ChatState, MessagePhase,
+    ReplyFailure, ToolApprovalState, ToolCallCard, ToolCallStatus, TurnRequest,
+    format_session_time, message_role_label, user_display_name,
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
 use crate::tokens::{
     CONTROL_HEIGHT_SM, FONT_SIZE_2XL, FONT_SIZE_BASE, FONT_SIZE_LG, FONT_SIZE_SM, FONT_SIZE_XS,
-    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT, hex_to_rgb_u32, hex_to_u32,
+    LINE_HEIGHT_NORMAL, LINE_HEIGHT_SNUG, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT,
+    hex_to_rgb_u32, hex_to_u32,
 };
 
 actions!(chiron_ui, [ToggleCommandPalette]);
@@ -112,6 +113,20 @@ fn tool_text_summary(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// 共享的长文本换行样式：显式 `whitespace_normal`、相对行高、填满宽度并允许 flex 收缩。
+///
+/// GPUI 0.3（gpui-kit 1.2）在 `WhiteSpace::Normal` 且可用宽度确定时按 UAX #14 断行；
+/// URL、路径、连续 ASCII 等没有断行机会的超长 token 会按字素边界应急断行，因此不需要额外
+/// 的 CSS `word-break` 能力。前提是外层 flex 链每级都有确定宽度（`min_w_0`），否则文本的
+/// 最小内容宽度会把右侧详情面板撑出视口，再被父级 `overflow_hidden` 横向裁掉。
+fn wrap_text_block<T: gpui_kit::Styled>(element: T, line_height: f32) -> T {
+    element
+        .w_full()
+        .min_w_0()
+        .whitespace_normal()
+        .line_height(relative(line_height))
+}
+
 fn page_matches(lang: Lang, msg: Msg, query: &str) -> bool {
     let haystack = format!("{} {}", tr(lang, msg), msg.key()).to_lowercase();
     query
@@ -138,8 +153,25 @@ pub struct AppShell {
     input_placeholder_lang: Option<Lang>,
     pending_input_clear: bool,
     _input_subscription: Option<Subscription>,
+    /// 当前审批参数编辑框；一次只允许编辑一张工具卡。
+    approval_edit_input: Option<ApprovalEditInput>,
     /// 当前回合的会话级 SSE 消费任务；丢弃任务会取消 future 并关闭其订阅流。
     stream_task: Option<Task<()>>,
+}
+
+/// 一张工具卡的审批参数编辑输入框及其文本订阅。
+struct ApprovalEditInput {
+    tool_call_id: String,
+    state: Entity<TextareaState>,
+    placeholder_lang: Lang,
+    _subscription: Subscription,
+}
+
+/// 工具卡编辑区的操作按钮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditAction {
+    Apply,
+    Cancel,
 }
 
 impl AppShell {
@@ -161,6 +193,7 @@ impl AppShell {
             input_placeholder_lang: None,
             pending_input_clear: false,
             _input_subscription: None,
+            approval_edit_input: None,
             stream_task: None,
         }
     }
@@ -308,6 +341,65 @@ impl AppShell {
         self.stream_task = None;
     }
 
+    /// 释放已经不在 ChatState 编辑态中的参数输入框（提交成功、取消或会话/回合切换后）。
+    fn drop_closed_approval_edit_input(&mut self) {
+        if self.approval_edit_input.as_ref().is_some_and(|input| {
+            Some(input.tool_call_id.as_str()) != self.chat.editing_tool_call_id()
+        }) {
+            self.approval_edit_input = None;
+        }
+    }
+
+    /// 让审批参数编辑框与 ChatState 的当前编辑会话保持一致。
+    ///
+    /// 进入编辑时按工具卡原始 arguments JSON 创建真实 `TextareaState`，并把
+    /// `InputEvent::Change` 写回 ChatState；编辑态结束（提交成功、取消、切换会话/新回合/
+    /// 最终响应或工具结果到达）后立即释放实体与订阅。一次只允许存在一个编辑框。
+    fn sync_approval_edit_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tool_call_id) = self.chat.editing_tool_call_id().map(str::to_owned) else {
+            self.approval_edit_input = None;
+            return;
+        };
+        if let Some(input) = self.approval_edit_input.as_mut()
+            && input.tool_call_id == tool_call_id
+        {
+            if input.placeholder_lang != self.lang {
+                input.placeholder_lang = self.lang;
+                let placeholder = tr(self.lang, Msg::ChatApprovalEditPlaceholder);
+                let state = input.state.clone();
+                cx.defer_in(window, move |_shell, window, cx| {
+                    state.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                });
+            }
+            return;
+        }
+        let draft = self.chat.edit_draft().unwrap_or_default().to_owned();
+        let placeholder = tr(self.lang, Msg::ChatApprovalEditPlaceholder);
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(placeholder)
+                .auto_grow(3, 12)
+                .default_value(draft)
+        });
+        let subscription =
+            cx.subscribe(&state, |this: &mut Self, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    if this.chat.set_edit_draft(value) {
+                        cx.notify();
+                    }
+                }
+            });
+        self.approval_edit_input = Some(ApprovalEditInput {
+            tool_call_id,
+            state,
+            placeholder_lang: self.lang,
+            _subscription: subscription,
+        });
+    }
+
     /// 启动（或重试）hydration：在 UI 线程派发 future，完成后回到 UI 线程写状态并重绘。
     fn start_hydration(&mut self, cx: &mut Context<Self>) {
         self.stop_stream();
@@ -315,6 +407,7 @@ impl AppShell {
             return;
         };
         self.chat.begin_hydration();
+        self.approval_edit_input = None;
         cx.spawn(async move |this, cx| {
             let outcome = chat::hydrate(client.as_ref()).await;
             let _ = this.update(cx, |shell, cx| {
@@ -334,7 +427,9 @@ impl AppShell {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let Some(request) = self.chat.begin_message_load() else {
+        let request = self.chat.begin_message_load();
+        self.drop_closed_approval_edit_input();
+        let Some(request) = request else {
             return;
         };
         let session_id = request.session_id().to_owned();
@@ -389,6 +484,7 @@ impl AppShell {
         let Some(request) = self.chat.begin_turn() else {
             return;
         };
+        self.drop_closed_approval_edit_input();
         self.spawn_turn(client, request, cx);
     }
 
@@ -421,6 +517,7 @@ impl AppShell {
             let outcome = chat::run_turn_streaming(client.as_ref(), &session_id, |event| {
                 let _ = this.update(cx, |shell, cx| {
                     if shell.chat.apply_stream_event(&request, event) {
+                        shell.drop_closed_approval_edit_input();
                         shell.chat_scroll.scroll_to_bottom();
                         cx.notify();
                     }
@@ -429,6 +526,7 @@ impl AppShell {
             .await;
             let _ = this.update(cx, |shell, cx| {
                 if shell.chat.apply_turn(&request, outcome) {
+                    shell.drop_closed_approval_edit_input();
                     shell.chat_scroll.scroll_to_bottom();
                 }
                 cx.notify();
@@ -447,21 +545,65 @@ impl AppShell {
         decision: ApprovalDecision,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
+        if self.client.is_none() {
+            return;
+        }
+        let Some(request) = self.chat.begin_approval(tool_call_id, decision) else {
             return;
         };
-        let Some(request) = self.chat.begin_approval(tool_call_id, decision) else {
+        self.submit_approval(request, cx);
+    }
+
+    /// 进入某张工具卡的参数编辑态，并立即创建/聚焦真实输入框。
+    fn start_edit(&mut self, tool_call_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat.begin_edit(tool_call_id) {
+            return;
+        }
+        self.sync_approval_edit_input(window, cx);
+        if let Some(input) = self.approval_edit_input.as_ref() {
+            input.state.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// 校验当前编辑草稿并提交 `edit` 审批；非法 JSON/非对象只在本地报错，不发请求。
+    fn start_edit_approval(&mut self, tool_call_id: &str, cx: &mut Context<Self>) {
+        if self.client.is_none() {
+            return;
+        }
+        let Some(request) = self.chat.begin_edit_approval(tool_call_id) else {
+            // 本地校验失败：编辑态与错误由 ChatState 保存，重绘即可展示。
+            cx.notify();
+            return;
+        };
+        self.submit_approval(request, cx);
+    }
+
+    /// 把一份审批令牌交给 `ChironClient::respond_approval`；编辑决定携带解析后的 JSON object。
+    ///
+    /// 结果回写由 `ChatState::apply_approval` 的会话/回合/令牌守卫决定；成功结束编辑态并等待
+    /// 后续 `tool_result`，失败保留草稿并允许重试。提交中重复点击由状态机拒绝。
+    fn submit_approval(&mut self, request: ApprovalRequest, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
             return;
         };
         let session_id = request.session_id().to_owned();
         let tool_call_id = request.tool_call_id().to_owned();
         let decision = request.decision().as_str();
+        let arguments = request.arguments().cloned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let outcome =
-                chat::respond_approval(client.as_ref(), &session_id, &tool_call_id, decision).await;
+            let outcome = chat::respond_approval(
+                client.as_ref(),
+                &session_id,
+                &tool_call_id,
+                decision,
+                arguments,
+            )
+            .await;
             let _ = this.update(cx, |shell, cx| {
                 if shell.chat.apply_approval(&request, outcome) {
+                    shell.drop_closed_approval_edit_input();
                     cx.notify();
                 }
             });
@@ -1117,6 +1259,9 @@ impl AppShell {
             .id("chat-page")
             .flex_row_dir(cx)
             .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
             .gap_4()
             .overflow_hidden()
             .child(self.chat_sessions_panel(cx))
@@ -1215,6 +1360,8 @@ impl AppShell {
                     .id("chat-account")
                     .accessibility_id("chat-account")
                     .v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
@@ -1224,6 +1371,9 @@ impl AppShell {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_size(px(FONT_SIZE_BASE))
                             .font_semibold()
                             .text_color(gpui_kit::rgb(color_u32(theme.text)))
@@ -1232,6 +1382,9 @@ impl AppShell {
                     .when(show_email, |this| {
                         this.child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
                                 .text_size(px(FONT_SIZE_XS))
                                 .text_color(gpui_kit::rgb(color_u32(theme.muted)))
                                 .child(email.to_owned()),
@@ -1295,8 +1448,9 @@ impl AppShell {
                 div()
                     .v_flex()
                     .flex_1()
-                    .min_h(px(0.0))
+                    .min_h_0()
                     .w_full()
+                    .min_w_0()
                     .gap_4()
                     .children(blocks)
                     .into_any_element()
@@ -1306,6 +1460,8 @@ impl AppShell {
             .id("chat-detail-panel")
             .v_flex()
             .flex_1()
+            .min_w_0()
+            .min_h_0()
             .h_full()
             .gap_4()
             .p_4()
@@ -1313,13 +1469,15 @@ impl AppShell {
             .border_1()
             .border_color(gpui_kit::rgb(color_u32(theme.border)))
             .bg(gpui_kit::rgb(color_u32(theme.surface)))
+            .overflow_hidden()
             .children(header)
             .child(
                 div()
                     .v_flex()
                     .flex_1()
-                    .min_h(px(0.0))
+                    .min_h_0()
                     .w_full()
+                    .min_w_0()
                     .child(content),
             )
     }
@@ -1332,13 +1490,18 @@ impl AppShell {
             div()
                 .v_flex()
                 .w_full()
+                .min_w_0()
+                .flex_none()
                 .gap_1()
                 .child(
-                    div()
-                        .text_size(px(FONT_SIZE_LG))
-                        .font_semibold()
-                        .text_color(gpui_kit::rgb(color_u32(theme.text)))
-                        .child(session_title(session)),
+                    wrap_text_block(
+                        div()
+                            .text_size(px(FONT_SIZE_LG))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text))),
+                        LINE_HEIGHT_NORMAL,
+                    )
+                    .child(session_title(session)),
                 )
                 .children(session_time(session).map(|time| {
                     div()
@@ -1361,7 +1524,8 @@ impl AppShell {
             .accessibility_id("chat-session-detail")
             .v_flex()
             .flex_1()
-            .min_h(px(0.0))
+            .min_h_0()
+            .min_w_0()
             .w_full()
             .gap_3()
             .children(blocks)
@@ -1378,10 +1542,12 @@ impl AppShell {
                 .accessibility_id("chat-messages-loading")
                 .v_flex()
                 .flex_1()
-                .min_h(px(0.0))
+                .min_h_0()
                 .w_full()
+                .min_w_0()
                 .px_3()
                 .py_4()
+                .whitespace_normal()
                 .text_size(px(FONT_SIZE_SM))
                 .text_color(gpui_kit::rgb(color_u32(theme.muted)))
                 .child(tr(lang, Msg::ChatLoadingMessages))
@@ -1391,8 +1557,9 @@ impl AppShell {
                 .accessibility_id("chat-messages-error")
                 .v_flex()
                 .flex_1()
-                .min_h(px(0.0))
+                .min_h_0()
                 .w_full()
+                .min_w_0()
                 .items_start()
                 .gap_3()
                 .px_3()
@@ -1418,8 +1585,9 @@ impl AppShell {
                     div()
                         .v_flex()
                         .flex_1()
-                        .min_h(px(0.0))
+                        .min_h_0()
                         .w_full()
+                        .min_w_0()
                         .child(self.chat_panel_message(
                             "chat-messages-empty",
                             tr(lang, Msg::ChatEmptyMessages),
@@ -1451,8 +1619,9 @@ impl AppShell {
                         .aria_label(tr(lang, Msg::ChatMessages))
                         .v_flex()
                         .flex_1()
-                        .min_h(px(0.0))
+                        .min_h_0()
                         .w_full()
+                        .min_w_0()
                         .gap_2()
                         .overflow_y_scroll()
                         .children(rows)
@@ -1496,6 +1665,9 @@ impl AppShell {
             .aria_label(role_label.clone())
             .v_flex()
             .w_full()
+            .min_w_0()
+            // 转录容器纵向滚动：每条消息保持自然高度，不允许被 flex 压缩后裁切。
+            .flex_none()
             .gap_1()
             .px_3()
             .py_2()
@@ -1523,17 +1695,22 @@ impl AppShell {
                     })),
             )
             // 原文纯文本：GPUI 文本元素不会把内容解释为 Markdown、HTML 或可点击组件。
+            // 宽度约束 + 自动换行让长消息随气泡宽度折行；GPUI 0.3 对无断行机会的超长 token
+            // 也有按字素边界的应急断行，见 `wrap_text_block`。
             .child(
-                div()
-                    .w_full()
-                    .text_size(px(FONT_SIZE_BASE))
-                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
-                    .child(message.content.clone()),
+                wrap_text_block(
+                    div()
+                        .text_size(px(FONT_SIZE_BASE))
+                        .text_color(gpui_kit::rgb(color_u32(theme.text))),
+                    LINE_HEIGHT_NORMAL,
+                )
+                .child(message.content.clone()),
             )
     }
 
     /// 当前生成回合的临时工具卡：工具名/状态、参数、结果，以及等待审批时的
-    /// Approve / Reject 按钮（真实 on_click；提交中禁用防重入；失败显示错误并可重试）。
+    /// Approve / Reject / Edit 按钮与参数编辑区（真实 on_click/Textarea；提交中禁用防重入；
+    /// 失败显示本地化错误并可重试；提交成功后只显示已提交并等待 tool_result）。
     fn chat_tool_card(
         &self,
         index: usize,
@@ -1555,6 +1732,8 @@ impl AppShell {
             .aria_label(format!("{} {}", tr(lang, Msg::ChatToolCall), card.name()))
             .v_flex()
             .w_full()
+            .min_w_0()
+            .flex_none()
             .gap_2()
             .px_3()
             .py_2()
@@ -1567,15 +1746,20 @@ impl AppShell {
                     .flex_row_dir(cx)
                     .items_center()
                     .gap_2()
+                    .w_full()
+                    .min_w_0()
                     .child(
                         div()
                             .text_size(px(FONT_SIZE_XS))
                             .font_semibold()
                             .text_color(gpui_kit::rgb(color_u32(theme.info)))
+                            .flex_none()
                             .child(tr(lang, Msg::ChatToolCall)),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_size(px(FONT_SIZE_SM))
                             .font_semibold()
                             .text_color(gpui_kit::rgb(color_u32(theme.text)))
@@ -1586,6 +1770,7 @@ impl AppShell {
                         div()
                             .text_size(px(FONT_SIZE_XS))
                             .text_color(gpui_kit::rgb(color_u32(status_color)))
+                            .flex_none()
                             .child(tr(lang, card.status().message())),
                     ),
             );
@@ -1594,6 +1779,7 @@ impl AppShell {
                 div()
                     .v_flex()
                     .w_full()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
@@ -1602,11 +1788,13 @@ impl AppShell {
                             .child(tr(lang, Msg::ChatToolArguments)),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .text_size(px(FONT_SIZE_XS))
-                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
-                            .child(tool_text_summary(card.arguments(), 400)),
+                        wrap_text_block(
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(theme.text))),
+                            LINE_HEIGHT_SNUG,
+                        )
+                        .child(tool_text_summary(card.arguments(), 400)),
                     ),
             );
         }
@@ -1620,6 +1808,7 @@ impl AppShell {
                 div()
                     .v_flex()
                     .w_full()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
@@ -1628,20 +1817,27 @@ impl AppShell {
                             .child(tr(lang, Msg::ChatToolResult)),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .text_size(px(FONT_SIZE_XS))
-                            .text_color(gpui_kit::rgb(color_u32(result_color)))
-                            .child(tool_text_summary(result, 600)),
+                        wrap_text_block(
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(result_color))),
+                            LINE_HEIGHT_SNUG,
+                        )
+                        .child(tool_text_summary(result, 600)),
                     ),
             );
         }
         if card.status() == ToolCallStatus::AwaitingApproval {
             let state = card.approval_state();
+            let editing = self.chat.is_editing(card.id());
             if let ToolApprovalState::Failed { failure, .. } = state {
                 view = view.child(
                     div()
+                        .id(("chat-tool-error", index))
+                        .accessibility_id(format!("chat.tool.{index}.error"))
                         .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
                         .text_size(px(FONT_SIZE_XS))
                         .text_color(gpui_kit::rgb(color_u32(theme.danger)))
                         .child(tr(lang, failure.message())),
@@ -1656,23 +1852,32 @@ impl AppShell {
                 view = view.child(
                     div()
                         .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
                         .text_size(px(FONT_SIZE_XS))
                         .text_color(gpui_kit::rgb(color_u32(theme.muted)))
                         .child(tr(lang, label)),
                 );
             }
-            // 已提交成功时只显示“已提交，等待后续事件”，不再提供可点击按钮；提交中保留
-            // 禁用的按钮以体现防重复；空闲/失败时按钮可点击（失败即可重试）。
-            if !matches!(state, ToolApprovalState::Submitted(_)) {
+            // 编辑中只显示输入区与应用/取消按钮；已提交成功时只显示“已提交，等待后续
+            // 事件”，不再提供可点击按钮；提交中保留禁用的按钮以体现防重复；空闲/失败时
+            // 按钮可点击（失败即可重试）。同时只允许编辑一张卡，其他卡的 Edit 禁用。
+            if editing {
+                view = view.child(self.chat_tool_editor(index, card, cx));
+            } else if !matches!(state, ToolApprovalState::Submitted(_)) {
                 let responding = matches!(
                     state,
                     ToolApprovalState::Idle | ToolApprovalState::Failed { .. }
                 );
+                let edit_enabled = responding && self.chat.editing_tool_call_id().is_none();
                 view = view.child(
                     div()
                         .flex_row_dir(cx)
                         .items_center()
                         .gap_2()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
                         .child(self.chat_approval_button(
                             index,
                             ApprovalDecision::Approve,
@@ -1686,6 +1891,13 @@ impl AppShell {
                             card.id(),
                             responding,
                             cx,
+                        ))
+                        .child(self.chat_approval_button(
+                            index,
+                            ApprovalDecision::Edit,
+                            card.id(),
+                            edit_enabled,
+                            cx,
                         )),
                 );
             }
@@ -1693,8 +1905,92 @@ impl AppShell {
         view
     }
 
-    /// 工具卡上的审批按钮；仅在 `enabled` 时绑定真实 on_click 监听
-    /// （`start_approval` → `ChironClient::respond_approval(session, tool_call_id, decision, None, None)`）。
+    /// 工具卡里的参数编辑区：真实 GPUI `Textarea` + “应用编辑/取消编辑”按钮。
+    ///
+    /// 只有当前编辑卡会渲染；输入框、错误与按钮都有按卡索引唯一的 accessibility_id。
+    fn chat_tool_editor(
+        &self,
+        index: usize,
+        card: &ToolCallCard,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let state = card.approval_state();
+        let submitting = matches!(state, ToolApprovalState::Submitting(ApprovalDecision::Edit));
+        let mut editor = div()
+            .id(("chat-tool-edit", index))
+            .accessibility_id(format!("chat.tool.{index}.edit-panel"))
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(FONT_SIZE_XS))
+                    .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                    .child(tr(lang, Msg::ChatToolArguments)),
+            );
+        if let Some(input) = self
+            .approval_edit_input
+            .as_ref()
+            .map(|input| input.state.clone())
+        {
+            editor = editor.child(
+                Textarea::new(&input)
+                    .w_full()
+                    .min_w_0()
+                    // 提交中禁用输入，避免界面草稿与已发出的参数不一致。
+                    .disabled(submitting)
+                    .accessibility_id(format!("chat.tool.{index}.edit-input"))
+                    .aria_label(tr(lang, Msg::ChatToolArguments)),
+            );
+        }
+        if let Some(error) = self.chat.edit_error() {
+            editor = editor.child(
+                div()
+                    .id(("chat-tool-edit-error", index))
+                    .accessibility_id(format!("chat.tool.{index}.edit-error"))
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_size(px(FONT_SIZE_XS))
+                    .text_color(gpui_kit::rgb(color_u32(theme.danger)))
+                    .child(tr(lang, error.message())),
+            );
+        }
+        editor.child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .child(self.chat_edit_action_button(
+                    index,
+                    EditAction::Apply,
+                    card.id(),
+                    !submitting && card.can_respond(),
+                    cx,
+                ))
+                .child(self.chat_edit_action_button(
+                    index,
+                    EditAction::Cancel,
+                    card.id(),
+                    !submitting,
+                    cx,
+                )),
+        )
+    }
+
+    /// 工具卡上的审批按钮；仅在 `enabled` 时绑定真实 on_click 监听。
+    ///
+    /// 批准/拒绝走 `start_approval` → `ChironClient::respond_approval(session, tool_call_id,
+    /// decision, None, None)`；编辑先进入参数编辑态（`start_edit`），由“应用编辑”再提交
+    /// `edit` 决定与解析后的 JSON object 参数。
     fn chat_approval_button(
         &self,
         index: usize,
@@ -1708,20 +2004,24 @@ impl AppShell {
         let label = match decision {
             ApprovalDecision::Approve => tr(lang, Msg::ChatApprove),
             ApprovalDecision::Reject => tr(lang, Msg::ChatReject),
+            ApprovalDecision::Edit => tr(lang, Msg::ChatEdit),
         };
         let id = match decision {
             ApprovalDecision::Approve => ("chat-tool-approve", index),
             ApprovalDecision::Reject => ("chat-tool-reject", index),
+            ApprovalDecision::Edit => ("chat-tool-edit-trigger", index),
         };
         let suffix = match decision {
             ApprovalDecision::Approve => "approve",
             ApprovalDecision::Reject => "reject",
+            ApprovalDecision::Edit => "edit",
         };
         let (background, foreground) = if enabled {
             match decision {
                 ApprovalDecision::Approve => (theme.primary, theme.on_primary),
                 // 拒绝使用带危险色文字的次要按钮样式，避免与批准按钮混淆。
                 ApprovalDecision::Reject => (theme.surface, theme.danger),
+                ApprovalDecision::Edit => (theme.surface, theme.text),
             }
         } else {
             (theme.active, theme.muted)
@@ -1746,9 +2046,84 @@ impl AppShell {
                 this.cursor_pointer()
                     .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
                     .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
-                            this.start_approval(&tool_call_id, decision, cx);
+                        cx.listener(move |this, _: &ClickEvent, window, cx| match decision {
+                            ApprovalDecision::Edit => {
+                                this.start_edit(&tool_call_id, window, cx);
+                            }
+                            ApprovalDecision::Approve | ApprovalDecision::Reject => {
+                                this.start_approval(&tool_call_id, decision, cx);
+                            }
                         }),
+                    )
+            })
+            .child(label)
+    }
+
+    /// 编辑区的“应用编辑 / 取消编辑”按钮；禁用时不绑定 on_click，状态机同时拒绝重入。
+    fn chat_edit_action_button(
+        &self,
+        index: usize,
+        action: EditAction,
+        tool_call_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let (label, id, suffix, primary) = match action {
+            EditAction::Apply => (
+                tr(lang, Msg::ChatApplyEdit),
+                ("chat-tool-edit-apply", index),
+                "edit-apply",
+                true,
+            ),
+            EditAction::Cancel => (
+                tr(lang, Msg::ChatCancelEdit),
+                ("chat-tool-edit-cancel", index),
+                "edit-cancel",
+                false,
+            ),
+        };
+        let (background, foreground) = if enabled {
+            if primary {
+                (theme.primary, theme.on_primary)
+            } else {
+                (theme.surface, theme.text)
+            }
+        } else {
+            (theme.active, theme.muted)
+        };
+        let hover = theme.hover;
+        let tool_call_id = tool_call_id.to_owned();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .accessibility_id(format!("chat.tool.{index}.{suffix}"))
+            .aria_label(label)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(background)))
+            .text_size(px(FONT_SIZE_XS))
+            .text_color(gpui_kit::rgb(color_u32(foreground)))
+            .when(enabled, |this| {
+                this.cursor_pointer()
+                    .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
+                    .on_click(
+                        cx.listener(
+                            move |this, _: &ClickEvent, _: &mut Window, cx| match action {
+                                EditAction::Apply => this.start_edit_approval(&tool_call_id, cx),
+                                EditAction::Cancel => {
+                                    if this.chat.cancel_edit() {
+                                        this.approval_edit_input = None;
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        ),
                     )
             })
             .child(label)
@@ -1797,6 +2172,8 @@ impl AppShell {
             .aria_label(role_label)
             .v_flex()
             .w_full()
+            .min_w_0()
+            .flex_none()
             .gap_1()
             .px_3()
             .py_2()
@@ -1809,8 +2186,11 @@ impl AppShell {
                     .flex_row_dir(cx)
                     .items_center()
                     .gap_2()
+                    .w_full()
+                    .min_w_0()
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(FONT_SIZE_XS))
                             .font_semibold()
                             .text_color(gpui_kit::rgb(color_u32(theme.accent)))
@@ -1818,17 +2198,20 @@ impl AppShell {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(FONT_SIZE_XS))
                             .text_color(gpui_kit::rgb(color_u32(theme.muted)))
                             .child(tr(lang, Msg::ChatGenerating)),
                     ),
             )
             .child(
-                div()
-                    .w_full()
-                    .text_size(px(FONT_SIZE_BASE))
-                    .text_color(gpui_kit::rgb(color_u32(theme.text)))
-                    .child(text.to_owned()),
+                wrap_text_block(
+                    div()
+                        .text_size(px(FONT_SIZE_BASE))
+                        .text_color(gpui_kit::rgb(color_u32(theme.text))),
+                    LINE_HEIGHT_NORMAL,
+                )
+                .child(text.to_owned()),
             )
     }
 
@@ -1883,6 +2266,7 @@ impl AppShell {
             .v_flex()
             .flex_none()
             .w_full()
+            .min_w_0()
             .gap_2()
             .p_3()
             .rounded_lg()
@@ -1893,6 +2277,7 @@ impl AppShell {
                 this.child(
                     Textarea::new(&input)
                         .w_full()
+                        .min_w_0()
                         // 发送请求期间禁用输入；回复生成期间仍可继续编辑下一条草稿，
                         // 发送按钮由 can_send() 禁用，状态机也会拒绝重复发送。
                         .disabled(sending)
@@ -1906,6 +2291,8 @@ impl AppShell {
                         .id("chat-stop-error")
                         .accessibility_id("chat-stop-error")
                         .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
                         .text_size(px(FONT_SIZE_XS))
                         .text_color(gpui_kit::rgb(color_u32(theme.danger)))
                         .child(tr(lang, failure.message())),
@@ -1917,6 +2304,7 @@ impl AppShell {
                     .items_center()
                     .gap_2()
                     .w_full()
+                    .min_w_0()
                     .child(div().flex_1())
                     // 生成/等待审批期间提供真实可用的停止按钮；停止请求提交中或已接受、
                     // 等待 run_turn 最终响应时显示“停止中…”并禁用防重复。
@@ -2046,6 +2434,9 @@ impl AppShell {
         div()
             .id(id)
             .accessibility_id(id)
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
             .px_3()
             .py_4()
             .text_size(px(FONT_SIZE_SM))
@@ -2073,6 +2464,7 @@ impl AppShell {
             .aria_selected(selected)
             .v_flex()
             .w_full()
+            .min_w_0()
             .gap_1()
             .px_3()
             .py_2()
@@ -2092,6 +2484,9 @@ impl AppShell {
             .hover(move |style| style.bg(gpui_kit::rgb(color_u32(hover))))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
                     .text_size(px(FONT_SIZE_BASE))
                     .text_color(gpui_kit::rgb(color_u32(theme.text)))
                     .child(title),
@@ -2300,6 +2695,7 @@ impl AppShell {
         div()
             .v_flex()
             .flex_1()
+            .min_w_0()
             .h_full()
             .overflow_hidden()
             .p_6()
@@ -2511,6 +2907,8 @@ impl Render for AppShell {
         sync_layout_direction(self.lang, cx);
         // 真实输入组件只在首次渲染创建一次；重复渲染不会重复创建或发请求。
         self.ensure_chat_input(&mut *window, cx);
+        // 审批参数编辑框跟随 ChatState 的编辑会话创建/释放；编辑态结束时同步丢弃实体。
+        self.sync_approval_edit_input(&mut *window, cx);
         // 发送成功清空 ChatState.draft 后，在下一次渲染同步清空真实输入组件。
         if self.pending_input_clear {
             self.pending_input_clear = false;
@@ -2786,6 +3184,34 @@ mod tests {
         assert_eq!(super::tool_text_summary("short", 10), "short");
         assert_eq!(super::tool_text_summary("abcdef", 3), "abc…");
         assert_eq!(super::tool_text_summary("工具调用参数", 2), "工具…");
+    }
+
+    #[test]
+    fn wrap_text_block_pins_normal_wrapping_and_width_constraints() {
+        use gpui_kit::{Length, Styled as _, WhiteSpace, div, px, relative};
+
+        let mut block = super::wrap_text_block(div(), super::LINE_HEIGHT_NORMAL);
+        let style = block.style();
+        assert_eq!(
+            style.text.white_space,
+            Some(WhiteSpace::Normal),
+            "长文本必须显式允许自动换行"
+        );
+        assert_eq!(
+            style.text.line_height,
+            Some(relative(super::LINE_HEIGHT_NORMAL)),
+            "正文行高使用设计令牌"
+        );
+        assert_eq!(
+            style.size.width,
+            Some(Length::Definite(relative(1.0))),
+            "正文填满气泡宽度"
+        );
+        assert_eq!(
+            style.min_size.width,
+            Some(Length::Definite(px(0.0).into())),
+            "min_w_0 允许正文在 flex 链中收缩到可用宽度，从而触发换行"
+        );
     }
 
     #[test]

@@ -21,10 +21,10 @@ pub mod theme;
 pub mod tokens;
 
 pub use chat::{
-    ApprovalDecision, ApprovalFailure, ApprovalRequest, CancelFailure, CancelRequest,
-    ChatActionError, ChatFailure, ChatPhase, ChatState, CreateOutcome, HydrationOutcome,
-    MessageLoadRequest, MessagePhase, ReplyFailure, SendRequest, ToolApprovalState, ToolCallCard,
-    ToolCallStatus, TurnRequest,
+    ApprovalDecision, ApprovalEditError, ApprovalFailure, ApprovalRequest, CancelFailure,
+    CancelRequest, ChatActionError, ChatFailure, ChatPhase, ChatState, CreateOutcome,
+    HydrationOutcome, MessageLoadRequest, MessagePhase, ReplyFailure, SendRequest,
+    ToolApprovalState, ToolCallCard, ToolCallStatus, TurnRequest,
 };
 pub use i18n::{Lang, Msg, tr, tr_key};
 pub use shell::{AppShell, NAV_ITEMS};

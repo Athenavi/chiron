@@ -243,6 +243,18 @@ pub enum Msg {
     ChatApprove,
     /// 对话：拒绝工具调用按钮。
     ChatReject,
+    /// 对话：编辑工具参数按钮。
+    ChatEdit,
+    /// 对话：取消编辑工具参数按钮。
+    ChatCancelEdit,
+    /// 对话：应用编辑后的工具参数按钮。
+    ChatApplyEdit,
+    /// 对话：编辑工具参数的输入框占位。
+    ChatApprovalEditPlaceholder,
+    /// 对话：编辑审批参数不是合法 JSON。
+    ChatApprovalInvalidJson,
+    /// 对话：编辑审批参数不是 JSON 对象。
+    ChatApprovalObjectRequired,
     /// 对话：正在提交审批。
     ChatApprovalSubmitting,
     /// 对话：审批已提交，等待工具继续。
@@ -353,6 +365,12 @@ impl Msg {
         Self::ChatToolResult,
         Self::ChatApprove,
         Self::ChatReject,
+        Self::ChatEdit,
+        Self::ChatCancelEdit,
+        Self::ChatApplyEdit,
+        Self::ChatApprovalEditPlaceholder,
+        Self::ChatApprovalInvalidJson,
+        Self::ChatApprovalObjectRequired,
         Self::ChatApprovalSubmitting,
         Self::ChatApprovalSubmitted,
         Self::ChatApprovalFailed,
@@ -452,6 +470,12 @@ impl Msg {
             Self::ChatToolResult => "chat.tool_result",
             Self::ChatApprove => "chat.approve_action",
             Self::ChatReject => "chat.reject_action",
+            Self::ChatEdit => "chat.edit_action",
+            Self::ChatCancelEdit => "chat.cancel_edit_action",
+            Self::ChatApplyEdit => "chat.apply_edit_action",
+            Self::ChatApprovalEditPlaceholder => "chat.approval_edit_placeholder",
+            Self::ChatApprovalInvalidJson => "chat.approval_invalid_json",
+            Self::ChatApprovalObjectRequired => "chat.approval_object_required",
             Self::ChatApprovalSubmitting => "chat.approval_submitting",
             Self::ChatApprovalSubmitted => "chat.approval_submitted",
             Self::ChatApprovalFailed => "chat.approval_failed",
@@ -560,6 +584,12 @@ const TABLE_ZH: Table = &[
     ("chat.tool_result", "结果"),
     ("chat.approve_action", "批准"),
     ("chat.reject_action", "拒绝"),
+    ("chat.edit_action", "编辑"),
+    ("chat.cancel_edit_action", "取消编辑"),
+    ("chat.apply_edit_action", "应用编辑"),
+    ("chat.approval_edit_placeholder", "编辑参数 JSON…"),
+    ("chat.approval_invalid_json", "参数不是合法的 JSON"),
+    ("chat.approval_object_required", "参数必须是 JSON 对象"),
     ("chat.approval_submitting", "正在提交审批…"),
     ("chat.approval_submitted", "审批已提交，等待工具继续运行"),
     ("chat.approval_failed", "提交审批失败"),
@@ -675,6 +705,15 @@ const TABLE_EN: Table = &[
     ("chat.tool_result", "Result"),
     ("chat.approve_action", "Approve"),
     ("chat.reject_action", "Reject"),
+    ("chat.edit_action", "Edit"),
+    ("chat.cancel_edit_action", "Cancel edit"),
+    ("chat.apply_edit_action", "Apply edit"),
+    ("chat.approval_edit_placeholder", "Edit arguments JSON…"),
+    ("chat.approval_invalid_json", "Arguments aren't valid JSON"),
+    (
+        "chat.approval_object_required",
+        "Arguments must be a JSON object",
+    ),
     ("chat.approval_submitting", "Submitting approval…"),
     (
         "chat.approval_submitted",
@@ -797,6 +836,15 @@ const TABLE_AR: Table = &[
     ("chat.tool_result", "النتيجة"),
     ("chat.approve_action", "موافقة"),
     ("chat.reject_action", "رفض"),
+    ("chat.edit_action", "تعديل"),
+    ("chat.cancel_edit_action", "إلغاء التعديل"),
+    ("chat.apply_edit_action", "تطبيق التعديل"),
+    ("chat.approval_edit_placeholder", "عدّل وسائط JSON…"),
+    ("chat.approval_invalid_json", "الوسائط ليست JSON صالحًا"),
+    (
+        "chat.approval_object_required",
+        "يجب أن تكون الوسائط كائن JSON",
+    ),
     ("chat.approval_submitting", "جارٍ إرسال الموافقة…"),
     (
         "chat.approval_submitted",
@@ -909,7 +957,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 94, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 100, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

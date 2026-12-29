@@ -19,6 +19,8 @@
 //! 按 id 去重、按 `seq` 排序替换草稿（持久化的 tool 消息不会与临时卡片重复）；失败、取消或
 //! 客户端错误（含 503）会丢弃半截草稿并保留现有“重试回复”路径。审批通过
 //! [`ChatState::begin_approval`] / [`ChatState::apply_approval`] 提交并只推进审批交互状态；
+//! 编辑审批参数通过 [`ChatState::begin_edit`] 带入原参数、[`ChatState::begin_edit_approval`]
+//! 在本地校验 JSON object 后提交 `edit` 决定，失败保留草稿可重试。
 //! 停止按钮通过 [`ChatState::begin_cancel`] / [`ChatState::apply_cancel`] 调用
 //! `cancel_turn`，成功仅表示网关已接受，最终仍由 `run_turn` 的 `cancelled` 响应收尾。
 //! 切换/新建/重新 hydration/重新加载会话都会清空这些临时状态并让旧令牌失效。
@@ -123,6 +125,8 @@ pub enum ApprovalDecision {
     Approve,
     /// 拒绝工具调用。
     Reject,
+    /// 修改参数后批准工具调用（参数必须是 JSON object）。
+    Edit,
 }
 
 impl ApprovalDecision {
@@ -131,6 +135,26 @@ impl ApprovalDecision {
         match self {
             Self::Approve => "approve",
             Self::Reject => "reject",
+            Self::Edit => "edit",
+        }
+    }
+}
+
+/// 本地校验“编辑审批参数”失败的原因；不会发送网络请求。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalEditError {
+    /// 草稿不是合法 JSON。
+    InvalidJson,
+    /// 草稿是合法 JSON，但顶层不是对象（数组、字符串、数字、布尔或 null）。
+    NotObject,
+}
+
+impl ApprovalEditError {
+    /// 该错误对应的三语文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::InvalidJson => Msg::ChatApprovalInvalidJson,
+            Self::NotObject => Msg::ChatApprovalObjectRequired,
         }
     }
 }
@@ -294,7 +318,7 @@ impl ToolCallCard {
         self.approval
     }
 
-    /// 是否应显示可点击的 Approve / Reject 按钮（等待审批且没有提交中/已提交）。
+    /// 是否应显示可点击的 Approve / Reject / Edit 按钮（等待审批且没有提交中/已提交）。
     pub fn can_respond(&self) -> bool {
         self.status == ToolCallStatus::AwaitingApproval
             && matches!(
@@ -310,6 +334,7 @@ pub struct ApprovalRequest {
     session_id: String,
     tool_call_id: String,
     decision: ApprovalDecision,
+    arguments: Option<serde_json::Value>,
     epoch: u64,
     turn: u64,
 }
@@ -329,6 +354,19 @@ impl ApprovalRequest {
     pub fn decision(&self) -> ApprovalDecision {
         self.decision
     }
+
+    /// 编辑后的参数；仅 [`ApprovalDecision::Edit`] 请求携带，批准/拒绝为 `None`。
+    pub fn arguments(&self) -> Option<&serde_json::Value> {
+        self.arguments.as_ref()
+    }
+}
+
+/// 参数编辑态：一次只允许编辑一张工具卡，草稿与本地校验错误随会话/回合清空。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ApprovalEditState {
+    tool_call_id: String,
+    draft: String,
+    error: Option<ApprovalEditError>,
 }
 
 /// 一次取消回合请求的防陈旧令牌。
@@ -775,6 +813,7 @@ pub struct ChatState {
     draft: String,
     streaming: StreamingDraft,
     tools: StreamingTools,
+    approval_edit: Option<ApprovalEditState>,
     cancel_state: CancelState,
     cancel_error: Option<CancelFailure>,
     turn_serial: u64,
@@ -930,6 +969,7 @@ impl ChatState {
     fn clear_turn_transients(&mut self) {
         self.streaming = StreamingDraft::default();
         self.tools = StreamingTools::default();
+        self.approval_edit = None;
         self.cancel_state = CancelState::Idle;
         self.cancel_error = None;
     }
@@ -1240,20 +1280,199 @@ impl ChatState {
         }
         let text_changed = self.streaming.push_payload(&event.data);
         let tools_changed = self.tools.push_payload(&event.data);
-        text_changed || tools_changed
+        let edit_closed = self.close_edit_if_card_closed();
+        text_changed || tools_changed || edit_closed
+    }
+
+    /// 当前正在编辑参数的工具调用 id；没有编辑会话时为 `None`。
+    pub fn editing_tool_call_id(&self) -> Option<&str> {
+        self.approval_edit
+            .as_ref()
+            .map(|edit| edit.tool_call_id.as_str())
+    }
+
+    /// 指定工具卡是否正处于参数编辑态。
+    pub fn is_editing(&self, tool_call_id: &str) -> bool {
+        self.approval_edit
+            .as_ref()
+            .is_some_and(|edit| edit.tool_call_id == tool_call_id)
+    }
+
+    /// 当前编辑会话的 JSON 草稿；不在编辑态时为 `None`。
+    pub fn edit_draft(&self) -> Option<&str> {
+        self.approval_edit.as_ref().map(|edit| edit.draft.as_str())
+    }
+
+    /// 当前编辑会话的本地 JSON 校验错误；修改草稿或提交成功时清除。
+    pub fn edit_error(&self) -> Option<ApprovalEditError> {
+        self.approval_edit.as_ref().and_then(|edit| edit.error)
+    }
+
+    /// 进入参数编辑态：把工具卡当前的 arguments JSON 原文带入草稿。
+    ///
+    /// 只有正在生成且等待审批、仍可响应（空闲或失败可重试）的工具卡能进入编辑；一次只允许
+    /// 编辑一张卡，重复调用同一张卡保持草稿不变并返回 `true`，编辑另一张卡返回 `false`。
+    /// 进入编辑会清除该卡上一次批准/拒绝失败的状态；编辑提交失败后的重试直接复用当前草稿。
+    pub fn begin_edit(&mut self, tool_call_id: &str) -> bool {
+        if !self.generating {
+            return false;
+        }
+        if let Some(edit) = &self.approval_edit {
+            return edit.tool_call_id == tool_call_id;
+        }
+        let Some(card) = self.tools.cards.iter().find(|card| card.id == tool_call_id) else {
+            return false;
+        };
+        if !card.can_respond() {
+            return false;
+        }
+        let draft = card.arguments.clone();
+        if matches!(card.approval, ToolApprovalState::Failed { .. }) {
+            self.set_approval_state(tool_call_id, ToolApprovalState::Idle);
+        }
+        self.approval_edit = Some(ApprovalEditState {
+            tool_call_id: tool_call_id.to_owned(),
+            draft,
+            error: None,
+        });
+        true
+    }
+
+    /// 更新当前编辑草稿并清除本地校验错误。
+    ///
+    /// 不在编辑态、工具卡已不能响应或编辑正在提交时返回 `false` 且不改动草稿。
+    pub fn set_edit_draft(&mut self, draft: impl Into<String>) -> bool {
+        let Some(target) = self
+            .approval_edit
+            .as_ref()
+            .map(|edit| edit.tool_call_id.clone())
+        else {
+            return false;
+        };
+        let editable = self
+            .tools
+            .cards
+            .iter()
+            .find(|card| card.id == target)
+            .is_some_and(ToolCallCard::can_respond);
+        if !editable {
+            return false;
+        }
+        let Some(edit) = self.approval_edit.as_mut() else {
+            return false;
+        };
+        edit.draft = draft.into();
+        edit.error = None;
+        true
+    }
+
+    /// 取消当前参数编辑态并丢弃草稿；提交中不允许取消，返回是否真的结束了编辑会话。
+    pub fn cancel_edit(&mut self) -> bool {
+        let Some(edit) = self.approval_edit.as_ref() else {
+            return false;
+        };
+        let submitting = self
+            .tools
+            .cards
+            .iter()
+            .find(|card| card.id == edit.tool_call_id)
+            .is_some_and(|card| {
+                card.approval == ToolApprovalState::Submitting(ApprovalDecision::Edit)
+            });
+        if submitting {
+            return false;
+        }
+        self.approval_edit = None;
+        true
+    }
+
+    /// 校验当前编辑草稿并开始提交 `edit` 审批。
+    ///
+    /// 草稿必须是合法 JSON 且顶层为对象：非法 JSON 或非对象只在本地记录
+    /// [`ApprovalEditError`] 并返回 `None`，不会产生请求令牌；成功返回携带解析后
+    /// `arguments` 的 [`ApprovalRequest`]，卡片进入 `Submitting(Edit)` 防止重入。
+    pub fn begin_edit_approval(&mut self, tool_call_id: &str) -> Option<ApprovalRequest> {
+        if !self.generating {
+            return None;
+        }
+        let session_id = self.selected.clone()?;
+        let edit = self.approval_edit.as_ref()?;
+        if edit.tool_call_id != tool_call_id {
+            return None;
+        }
+        let draft = edit.draft.clone();
+        let card = self
+            .tools
+            .cards
+            .iter()
+            .find(|card| card.id == tool_call_id)?;
+        if !card.can_respond() {
+            return None;
+        }
+        let parsed = match serde_json::from_str::<serde_json::Value>(&draft) {
+            Ok(value) if value.is_object() => value,
+            Ok(_) => {
+                if let Some(edit) = self.approval_edit.as_mut() {
+                    edit.error = Some(ApprovalEditError::NotObject);
+                }
+                return None;
+            }
+            Err(_) => {
+                if let Some(edit) = self.approval_edit.as_mut() {
+                    edit.error = Some(ApprovalEditError::InvalidJson);
+                }
+                return None;
+            }
+        };
+        if let Some(edit) = self.approval_edit.as_mut() {
+            edit.error = None;
+        }
+        self.set_approval_state(
+            tool_call_id,
+            ToolApprovalState::Submitting(ApprovalDecision::Edit),
+        );
+        Some(ApprovalRequest {
+            session_id,
+            tool_call_id: tool_call_id.to_owned(),
+            decision: ApprovalDecision::Edit,
+            arguments: Some(parsed),
+            epoch: self.epoch,
+            turn: self.turn_serial,
+        })
+    }
+
+    /// 工具事件把正在编辑的卡推进出“等待审批”后丢弃编辑态，并告知界面需要重绘。
+    fn close_edit_if_card_closed(&mut self) -> bool {
+        let Some(edit) = self.approval_edit.as_ref() else {
+            return false;
+        };
+        let still_waiting = self.tools.cards.iter().any(|card| {
+            card.id == edit.tool_call_id && card.status == ToolCallStatus::AwaitingApproval
+        });
+        if still_waiting {
+            false
+        } else {
+            self.approval_edit = None;
+            true
+        }
     }
 
     /// 开始提交一次审批决定；仅当工具卡等待审批且没有提交中/已提交的请求时返回令牌。
     ///
     /// 返回令牌的同时卡片进入 [`ToolApprovalState::Submitting`]，重复点击返回 `None`，
     /// 因此同一审批不会被并发提交两次。成功/失败分别由 [`apply_approval`](Self::apply_approval)
-    /// 写入 `Submitted` 或 `Failed`（可重试）。
+    /// 写入 `Submitted` 或 `Failed`（可重试）。`Edit` 必须走
+    /// [`begin_edit_approval`](Self::begin_edit_approval) 以携带校验后的参数；正在编辑的
+    /// 工具卡也不能直接批准/拒绝，避免草稿与审批状态分叉。
     pub fn begin_approval(
         &mut self,
         tool_call_id: &str,
         decision: ApprovalDecision,
     ) -> Option<ApprovalRequest> {
-        if !self.generating {
+        if !self.generating || decision == ApprovalDecision::Edit {
+            return None;
+        }
+        if self.is_editing(tool_call_id) {
             return None;
         }
         let session_id = self.selected.clone()?;
@@ -1270,6 +1489,7 @@ impl ChatState {
             session_id,
             tool_call_id: tool_call_id.to_owned(),
             decision,
+            arguments: None,
             epoch: self.epoch,
             turn: self.turn_serial,
         })
@@ -1292,7 +1512,8 @@ impl ChatState {
     /// `false`。
     ///
     /// 成功时卡片进入 [`ToolApprovalState::Submitted`]（等待后续 `tool_result`），不伪造
-    /// 工具执行成功；失败时记录本地化错误并回到可重试状态，不改变工具卡状态。
+    /// 工具执行成功；失败时记录本地化错误并回到可重试状态，不改变工具卡状态。编辑审批
+    /// 成功会结束编辑态；失败则保留编辑态与草稿，供用户修改或原样重试。
     pub fn apply_approval(
         &mut self,
         request: &ApprovalRequest,
@@ -1318,6 +1539,7 @@ impl ChatState {
         {
             return false;
         }
+        let succeeded = outcome.is_ok();
         let next = match outcome {
             Ok(()) => ToolApprovalState::Submitted(request.decision),
             Err(failure) => ToolApprovalState::Failed {
@@ -1326,6 +1548,12 @@ impl ChatState {
             },
         };
         self.set_approval_state(&request.tool_call_id, next);
+        if succeeded
+            && request.decision == ApprovalDecision::Edit
+            && self.is_editing(&request.tool_call_id)
+        {
+            self.approval_edit = None;
+        }
         true
     }
 
@@ -1493,15 +1721,19 @@ pub(crate) async fn run_turn(
         .map_err(|error| ReplyFailure::from_client_error(&error))
 }
 
-/// 提交一次工具审批决定；`decision` 固定为 `approve` / `reject`，不发送编辑参数。
+/// 提交一次工具审批决定。
+///
+/// `decision` 为 `approve` / `reject` / `edit`；仅编辑审批携带解析并校验后的 JSON object
+/// 参数，`reason` 始终为 `None`。
 pub(crate) async fn respond_approval(
     client: &dyn ChironClient,
     session_id: &str,
     tool_call_id: &str,
     decision: &str,
+    arguments: Option<serde_json::Value>,
 ) -> Result<(), ApprovalFailure> {
     client
-        .respond_approval(session_id, tool_call_id, decision, None, None)
+        .respond_approval(session_id, tool_call_id, decision, arguments, None)
         .await
         .map_err(|error| ApprovalFailure::from_client_error(&error))
 }
@@ -4671,11 +4903,22 @@ mod tests {
     fn approval_and_cancel_futures_call_the_client_with_exact_arguments() {
         let fake = FakeClient::default();
         assert_eq!(
-            block_on(respond_approval(&fake, "sess_1", "call_1", "approve")),
+            block_on(respond_approval(&fake, "sess_1", "call_1", "approve", None)),
             Ok(())
         );
         assert_eq!(
-            block_on(respond_approval(&fake, "sess_1", "call_1", "reject")),
+            block_on(respond_approval(&fake, "sess_1", "call_1", "reject", None)),
+            Ok(())
+        );
+        let edited_arguments = serde_json::json!({ "path": "b.txt", "line": 2 });
+        assert_eq!(
+            block_on(respond_approval(
+                &fake,
+                "sess_1",
+                "call_1",
+                "edit",
+                Some(edited_arguments.clone()),
+            )),
             Ok(())
         );
         assert_eq!(block_on(cancel_turn(&fake, "sess_1")), Ok(()));
@@ -4697,8 +4940,15 @@ mod tests {
                         None,
                         None,
                     ),
+                    (
+                        "sess_1".to_owned(),
+                        "call_1".to_owned(),
+                        "edit".to_owned(),
+                        Some(edited_arguments.clone()),
+                        None,
+                    ),
                 ],
-                "审批只发送固定 decision，arguments/reason 必须为 None"
+                "批准/拒绝不携带 arguments，编辑必须精确回传解析后的 JSON object 且 reason 为 None"
             );
             assert_eq!(state.cancel_calls, vec!["sess_1".to_owned()]);
         });
@@ -4708,13 +4958,373 @@ mod tests {
             state.cancel_result = Err(http_status(404));
         });
         assert_eq!(
-            block_on(respond_approval(&failing, "sess_1", "call_1", "approve")),
+            block_on(respond_approval(
+                &failing, "sess_1", "call_1", "approve", None
+            )),
             Err(ApprovalFailure::Conflict)
         );
         assert_eq!(
             block_on(cancel_turn(&failing, "sess_1")),
             Err(CancelFailure::NoActiveTurn)
         );
+    }
+
+    #[test]
+    fn edit_approval_loads_arguments_validates_and_submits_parsed_object() {
+        let (mut state, _turn) = awaiting_approval_state();
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+        assert_eq!(state.edit_error(), None);
+        assert!(!state.begin_edit("missing"));
+
+        assert!(state.begin_edit("call_1"));
+        assert!(state.is_editing("call_1"));
+        assert_eq!(state.editing_tool_call_id(), Some("call_1"));
+        assert_eq!(
+            state.edit_draft(),
+            Some(r#"{"path":"a.txt"}"#),
+            "进入编辑态带入工具卡原始 arguments"
+        );
+        assert_eq!(state.edit_error(), None);
+
+        let edited_text = r#"{"path":"b.txt","options":{"force":true},"label":"编辑"}"#;
+        assert!(state.set_edit_draft(edited_text));
+        assert!(state.begin_edit("call_1"), "重复点击同一张卡保持草稿");
+        assert_eq!(state.edit_draft(), Some(edited_text));
+
+        // 编辑一张卡时，同一张卡不能绕过编辑流程直接批准/拒绝，也不能重复走通用审批。
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Approve)
+                .is_none()
+        );
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Reject)
+                .is_none()
+        );
+        assert!(
+            state
+                .begin_approval("call_1", ApprovalDecision::Edit)
+                .is_none()
+        );
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Idle
+        );
+
+        let edited = serde_json::json!({
+            "path": "b.txt",
+            "options": { "force": true },
+            "label": "编辑"
+        });
+        let request = state
+            .begin_edit_approval("call_1")
+            .expect("合法 JSON object 生成编辑令牌");
+        assert_eq!(request.session_id(), "sess_1");
+        assert_eq!(request.tool_call_id(), "call_1");
+        assert_eq!(request.decision(), ApprovalDecision::Edit);
+        assert_eq!(request.decision().as_str(), "edit");
+        assert_eq!(request.arguments(), Some(&edited));
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitting(ApprovalDecision::Edit)
+        );
+        assert_eq!(
+            state.editing_tool_call_id(),
+            Some("call_1"),
+            "提交中保留编辑草稿，等待结果"
+        );
+
+        // 提交中防重入；输入框与取消按钮同样不可用。
+        assert!(state.begin_edit_approval("call_1").is_none());
+        assert!(!state.set_edit_draft("{}"));
+        assert!(!state.cancel_edit());
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitting(ApprovalDecision::Edit)
+        );
+
+        // fake client 精确收到 ("edit", Some(Value), None)。
+        let fake = FakeClient::default();
+        assert_eq!(
+            block_on(respond_approval(
+                &fake,
+                request.session_id(),
+                request.tool_call_id(),
+                request.decision().as_str(),
+                request.arguments().cloned(),
+            )),
+            Ok(())
+        );
+        fake.read(|state| {
+            assert_eq!(
+                state.approval_calls,
+                vec![(
+                    "sess_1".to_owned(),
+                    "call_1".to_owned(),
+                    "edit".to_owned(),
+                    Some(edited.clone()),
+                    None,
+                )]
+            );
+        });
+
+        assert!(state.apply_approval(&request, Ok(())));
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitted(ApprovalDecision::Edit)
+        );
+        assert_eq!(
+            state.tool_cards()[0].status(),
+            ToolCallStatus::AwaitingApproval,
+            "审批提交成功仍等待 tool_result，不伪造工具执行完成"
+        );
+        assert_eq!(state.editing_tool_call_id(), None, "成功提交清空编辑态");
+        assert_eq!(state.edit_draft(), None);
+        assert_eq!(state.edit_error(), None);
+        assert!(state.begin_edit_approval("call_1").is_none());
+        assert!(
+            !state.apply_approval(&request, Ok(())),
+            "旧令牌不能重复生效"
+        );
+    }
+
+    #[test]
+    fn edit_approval_rejects_invalid_json_and_non_objects_without_requests() {
+        let (mut state, _turn) = awaiting_approval_state();
+        let fake = FakeClient::default();
+        assert!(state.begin_edit("call_1"));
+
+        let cases = [
+            (
+                "{not json",
+                ApprovalEditError::InvalidJson,
+                Msg::ChatApprovalInvalidJson,
+            ),
+            (
+                "",
+                ApprovalEditError::InvalidJson,
+                Msg::ChatApprovalInvalidJson,
+            ),
+            (
+                "[1,2,3]",
+                ApprovalEditError::NotObject,
+                Msg::ChatApprovalObjectRequired,
+            ),
+            (
+                "\"text\"",
+                ApprovalEditError::NotObject,
+                Msg::ChatApprovalObjectRequired,
+            ),
+            (
+                "42",
+                ApprovalEditError::NotObject,
+                Msg::ChatApprovalObjectRequired,
+            ),
+            (
+                "null",
+                ApprovalEditError::NotObject,
+                Msg::ChatApprovalObjectRequired,
+            ),
+            (
+                "true",
+                ApprovalEditError::NotObject,
+                Msg::ChatApprovalObjectRequired,
+            ),
+        ];
+        for (draft, expected_error, expected_message) in cases {
+            assert!(state.set_edit_draft(draft));
+            let submitted = state.begin_edit_approval("call_1");
+            // 模拟界面路径：只有状态机给出令牌时才会调用 client。非法草稿不应产生令牌。
+            if let Some(request) = &submitted {
+                let _ = block_on(respond_approval(
+                    &fake,
+                    request.session_id(),
+                    request.tool_call_id(),
+                    request.decision().as_str(),
+                    request.arguments().cloned(),
+                ));
+            }
+            assert!(submitted.is_none(), "非法草稿不得生成请求令牌: {draft}");
+            assert_eq!(state.edit_error(), Some(expected_error), "{draft}");
+            assert_eq!(expected_error.message(), expected_message);
+            assert_eq!(
+                state.edit_draft(),
+                Some(draft),
+                "非法草稿保留在输入框中供修正"
+            );
+            assert_eq!(
+                state.tool_cards()[0].approval_state(),
+                ToolApprovalState::Idle,
+                "本地校验失败不改变审批状态: {draft}"
+            );
+
+            assert!(state.set_edit_draft(r#"{"path":"fixed.txt"}"#));
+            assert_eq!(state.edit_error(), None, "修改草稿清除本地校验错误");
+        }
+
+        fake.read(|state| {
+            assert!(
+                state.approval_calls.is_empty(),
+                "非法 JSON / 非 object 在本地拒绝，不调用 client"
+            );
+        });
+
+        assert!(state.set_edit_draft(r#"{"path":"fixed.txt"}"#));
+        let request = state
+            .begin_edit_approval("call_1")
+            .expect("修正为 JSON object 后可以提交");
+        assert_eq!(
+            request.arguments(),
+            Some(&serde_json::json!({"path":"fixed.txt"}))
+        );
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitting(ApprovalDecision::Edit)
+        );
+    }
+
+    #[test]
+    fn edit_approval_failure_keeps_draft_and_retry_succeeds() {
+        let (mut state, _turn) = awaiting_approval_state();
+        assert!(state.begin_edit("call_1"));
+        let edited = r#"{"path":"b.txt","mode":"edit"}"#;
+        assert!(state.set_edit_draft(edited));
+
+        for (failure, message) in [
+            (
+                ApprovalFailure::Unauthenticated,
+                Msg::ChatApprovalUnauthenticated,
+            ),
+            (ApprovalFailure::NotFound, Msg::ChatApprovalNotFound),
+            (ApprovalFailure::Conflict, Msg::ChatApprovalConflict),
+            (ApprovalFailure::Other, Msg::ChatApprovalFailed),
+        ] {
+            let request = state.begin_edit_approval("call_1").expect("重试令牌");
+            assert!(state.apply_approval(&request, Err(failure)));
+            let card = &state.tool_cards()[0];
+            assert_eq!(card.status(), ToolCallStatus::AwaitingApproval);
+            assert_eq!(
+                card.approval_state(),
+                ToolApprovalState::Failed {
+                    decision: ApprovalDecision::Edit,
+                    failure
+                }
+            );
+            assert!(card.can_respond(), "失败后保持可重试");
+            assert_eq!(failure.message(), message);
+            assert_eq!(
+                state.editing_tool_call_id(),
+                Some("call_1"),
+                "失败保留编辑态"
+            );
+            assert_eq!(state.edit_draft(), Some(edited), "失败保留编辑文本");
+            assert_eq!(
+                state.edit_error(),
+                None,
+                "服务端错误由 Failed 状态展示，不重复报本地 JSON 错"
+            );
+            assert!(
+                !state.apply_approval(&request, Ok(())),
+                "失败后的旧令牌不能覆盖可重试状态"
+            );
+        }
+
+        let retry = state.begin_edit_approval("call_1").expect("失败后原样重试");
+        assert_eq!(
+            retry.arguments(),
+            Some(&serde_json::json!({"path":"b.txt","mode":"edit"}))
+        );
+        assert!(state.apply_approval(&retry, Ok(())));
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Submitted(ApprovalDecision::Edit)
+        );
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+    }
+
+    #[test]
+    fn edit_state_is_single_card_and_clears_on_cancel_session_turn_and_tool_result() {
+        // 两张等待审批卡：一次只允许编辑一张，取消后另一张带入自己的 arguments。
+        let (mut state, turn) = awaiting_approval_state();
+        assert!(state.apply_stream_event(
+            &turn,
+            &approval_event(3, "turn_1:3", "call_2", "write_file", r#"{"path":"b.txt"}"#),
+        ));
+        assert_eq!(state.tool_cards().len(), 2);
+        assert!(state.begin_edit("call_1"));
+        assert!(
+            !state.begin_edit("call_2"),
+            "已有编辑卡时不能同时编辑另一张"
+        );
+        assert_eq!(state.edit_draft(), Some(r#"{"path":"a.txt"}"#));
+
+        assert!(state.cancel_edit());
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+        assert!(!state.cancel_edit());
+        assert!(state.begin_edit("call_2"));
+        assert_eq!(state.edit_draft(), Some(r#"{"path":"b.txt"}"#));
+        assert!(state.set_edit_draft(r#"{"path":"c.txt"}"#));
+
+        // 切换会话清空编辑态与工具卡。
+        assert!(state.select("sess_2"));
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+        assert_eq!(state.edit_error(), None);
+        assert!(state.tool_cards().is_empty());
+
+        // 同一会话重新加载消息同样清空编辑态。
+        let (mut state, _turn) = awaiting_approval_state();
+        assert!(state.begin_edit("call_1"));
+        assert!(state.set_edit_draft(r#"{"path":"draft.txt"}"#));
+        let reload = state.begin_message_load().expect("重新加载令牌");
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+        assert!(state.apply_message_load(&reload, Ok(Vec::new())));
+
+        // 最终响应清空编辑态；随后开始的新回合也没有旧编辑态。
+        let (mut state, turn) = awaiting_approval_state();
+        assert!(state.begin_edit("call_1"));
+        assert!(state.set_edit_draft("[1,2]"));
+        assert!(state.apply_turn(&turn, Ok(turn_result("completed", Vec::new(), None))));
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+        assert_eq!(state.edit_error(), None);
+        assert!(state.begin_turn().is_some(), "最终响应后可以开始新回合");
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+
+        // tool_result 把正在编辑的卡推进出“等待审批”时，编辑态也随之清空。
+        let (mut state, turn) = awaiting_approval_state();
+        assert!(state.begin_edit("call_1"));
+        assert!(state.set_edit_draft(r#"{"path":"x.txt"}"#));
+        assert!(state.apply_stream_event(
+            &turn,
+            &tool_result_event(3, "turn_1:3", "call_1", "read_file", "ok", Some(false)),
+        ));
+        assert_eq!(state.tool_cards()[0].status(), ToolCallStatus::Succeeded);
+        assert_eq!(state.editing_tool_call_id(), None);
+        assert_eq!(state.edit_draft(), None);
+
+        // 进入编辑会清除该卡上一次批准/拒绝失败的状态，重新带入原始 arguments。
+        let (mut state, _turn) = awaiting_approval_state();
+        let approve = state
+            .begin_approval("call_1", ApprovalDecision::Approve)
+            .expect("批准令牌");
+        assert!(state.apply_approval(&approve, Err(ApprovalFailure::NotFound)));
+        assert!(matches!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Failed { .. }
+        ));
+        assert!(state.begin_edit("call_1"));
+        assert_eq!(
+            state.tool_cards()[0].approval_state(),
+            ToolApprovalState::Idle
+        );
+        assert_eq!(state.edit_draft(), Some(r#"{"path":"a.txt"}"#));
     }
 
     #[test]

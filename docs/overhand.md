@@ -8,10 +8,10 @@
 ## 1. 当前基线
 
 - 最新 `main` 已提取并合入（`c98b7af`），最新旧栈更新在分支上都可见；旧项目文档按既定清理决策保持删除。
-- Rust workspace 共 9 个 crate：`chiron-contract`、`chiron-client`、`chiron-desktop`、`chiron-engine`、
-  `chiron-gateway`、`chiron-platform`、`chiron-store`、`chiron-ui`、`chiron-web`。
+- Rust workspace 共 10 个 crate：`chiron-contract`、`chiron-client`、`chiron-cli`、`chiron-desktop`、
+  `chiron-engine`、`chiron-gateway`、`chiron-platform`、`chiron-store`、`chiron-ui`、`chiron-web`。
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
-- 已完成十批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复、工具/审批卡与停止按钮的 Chat）、桌面组合根
+- 已完成十一批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复、工具/审批卡含 edit 与停止按钮的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
@@ -20,7 +20,8 @@
   同会话并发保护/启动 running 恢复、桌面受限工作区工具、最新 release + 真实网关浏览器 smoke、
   网关 Agent 回合执行与桌面 OpenAI 环境注入、
   引擎 AgentRuntime 与 OpenAI-compatible 流式
-  Provider、wasm 应用壳及 Chrome/Edge 的 dev/release 真实 headless smoke。
+  Provider、真实 provider 经网关的本地 stub 端到端测试、wasm 应用壳及 Chrome/Edge 的 dev/release
+  真实 headless smoke、第 10 个 crate `chiron-cli`（serve/migrate/health）。
   **这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
@@ -35,6 +36,7 @@
 - UI/Web：`rust/crates/chiron-ui/src/{shell.rs,theme.rs,tokens.rs,i18n.rs}`、
   `rust/crates/chiron-web/src/lib.rs`、`rust/crates/chiron-web/web/index.html`。
 - 契约快照与提取：`contracts/*.json`、`scripts/extract_contracts.py`。
+- 运维 CLI：`rust/crates/chiron-cli/src/{main.rs,args.rs,server.rs,migrate.rs,health.rs,provider.rs}`。
 
 ## 3. 验证命令
 
@@ -67,15 +69,15 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    旧 bcrypt 兼容与登录后升级 Argon2、未知用户 dummy Argon2 尚未实现。
 2. **引擎到产品链路**：文本回合执行已接网关/客户端/Chat，会话 SSE 已实时推送 text/工具/审批事件；
    工具注册已接桌面受限工作区三工具（list/read/write）；审批 approve/reject/edit 路由与 Chat 的
-   approve/reject/停止交互已具备；工具调用历史持久化/回放、同会话 409 串行化、启动 running 恢复
-   已实现；仍缺 edit 参数 UI、thinking/usage 展示、更多生产工具（shell/Git/网络）、审批票据/
-   active 占用的跨进程协调；
+   approve/reject/edit/停止交互已具备；工具调用历史持久化/回放、同会话 409 串行化、启动 running
+   恢复已实现；真实 OpenAiCompatibleProvider 经网关/审批/错误路径已用本地 SSE stub 端到端测试；
+   仍缺 thinking/usage 展示、更多生产工具（shell/Git/网络）、审批票据/active 占用的跨进程协调；
    Provider 配置目前只有桌面环境变量，凭据持久化/设置页未落地；真实外部 LLM 未测试；重试、断流恢复、
    压缩/预算/持久化尚未接线。
 3. **桌面/UI**：桌面与 Web 入口均已注入真实 `HttpChironClient`（失败时降级）；Chat 已能加载/显示
    消息、发送后自动生成回合、按 SSE text 增量流式显示并由最终响应校准，展示临时工具卡、
-   审批批准/拒绝并支持停止按钮；桌面具备受限工作区工具；但无 edit 参数 UI、thinking/usage 展示、
-   Markdown/附件，真实网关 smoke 发现长 assistant 消息被单行裁切；
+   审批批准/拒绝/编辑并支持停止按钮；桌面具备受限工作区工具；但无 thinking/usage 展示、
+   Markdown/附件；长 assistant 消息换行/滚动修复已提交，尚未在最新浏览器/真实窗口复验；
    Chat 默认 HTTP 超时 30s，可能短于网关 300s 回合超时；
    桌面在窗口打开前
    最多等待本地服务就绪 10s（不等待外部网络），启动失败仅日志降级、无窗口内错误提示；
@@ -84,8 +86,11 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 4. **Web/客户端**：Chrome/Edge 的 AppShell headless smoke 已通过，最新 release wasm 24.067MiB，
    无网关降级与真实网关同源 bootstrap/会话/消息成功路径均已验证（含 Home 最近会话与 Chat 转录）；
    尚未在浏览器验证 run_turn/SSE 流式/工具卡/审批/取消；WebGL2 回退、Firefox/Safari、真实桌面浏览器
-   交互/IME/RTL/高 DPR、长时性能未测；Chat 长消息换行/裁切问题待修。
-5. **旧栈清理**：按 PRD §11 门禁和删除批次（B0/B1 已在做，B2–B7 仍待 parity）推进，不能提前删除。
+   交互/IME/RTL/高 DPR、长时性能未测；最新换行/edit 改动后的 release wasm 未重建。
+5. **CLI**：`chiron-cli` 已有 serve/migrate/health（回环默认、非回环显式开关、SQLite、可选 OpenAI
+   文本 provider、Ctrl-C 关闭）；仍缺 start/stop/status/import-legacy/守护进程化，且不注册桌面
+   工作区工具，非回环部署受本地引导闸门限制。
+6. **旧栈清理**：按 PRD §11 门禁和删除批次（B0/B1 已在做，B2–B7 仍待 parity）推进，不能提前删除。
 
 ## 5. 环境注意
 

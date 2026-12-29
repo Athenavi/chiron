@@ -1,0 +1,342 @@
+//! 服务装配与生命周期：打开 SQLite、构造持久化 `AppState`、注入 Agent、绑定并运行网关。
+//!
+//! 服务器只在 `bind` 成功后开始监听；`Gateway::serve` 用 `axum::serve` +
+//! `into_make_service_with_connect_info::<SocketAddr>()` 提供 `chiron-gateway` 的全部现有
+//! 路由（健康检查、认证、会话、消息、回合、审批、取消与 SSE 事件），因此请求来源
+//! `ConnectInfo` 与本地 owner 回环引导闸门保持与网关一致。
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chiron_gateway::{AppState, Config};
+use chiron_store::SqliteStore;
+use tokio::net::TcpListener;
+use tracing::{info, warn};
+
+use crate::args::ServeOptions;
+use crate::error::CliError;
+use crate::provider::{AgentMode, load_agent_mode};
+
+/// 收到关闭信号后等待进行中请求收尾的最长时间。
+///
+/// 超时后会关闭剩余连接（包括不会自行结束的 SSE 长连接）并正常返回，保证 Ctrl-C 一定能退出。
+pub const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(10);
+
+/// 校验监听地址：回环地址始终允许，非回环地址必须显式允许。
+///
+/// `0.0.0.0`、`::` 等未指定地址与任何非回环 IP 都视为非回环；`::ffff:127.0.0.1` 这类
+/// IPv4 映射地址先规范化再判断。未授权时返回 [`CliError::Usage`]（退出码 2）。
+pub fn validate_bind(bind: SocketAddr, allow_non_loopback: bool) -> Result<(), CliError> {
+    if allow_non_loopback || bind.ip().to_canonical().is_loopback() {
+        Ok(())
+    } else {
+        Err(CliError::usage(format!(
+            "refusing to bind non-loopback address {bind}; pass --allow-non-loopback to allow it"
+        )))
+    }
+}
+
+/// `serve` 的库级装配参数（由 CLI 参数与环境变量解析得到，便于测试注入）。
+#[derive(Debug, Clone)]
+pub struct ServerOptions {
+    /// 数据目录；数据库位于 `<data_dir>/chiron.db`。
+    pub data_dir: PathBuf,
+    /// 监听地址；端口 0 表示由系统分配端口。
+    pub bind: SocketAddr,
+    /// 是否允许非回环绑定（默认拒绝）。
+    pub allow_non_loopback: bool,
+    /// Agent 配置；禁用时服务仍启动，`turns` 返回 503。
+    pub agent: AgentMode,
+}
+
+impl ServerOptions {
+    /// 从 `serve` 参数和解析好的 Agent 模式构造服务装配参数。
+    pub fn from_serve(options: &ServeOptions, agent: AgentMode) -> Self {
+        Self {
+            data_dir: options.data_dir.clone(),
+            bind: options.bind,
+            allow_non_loopback: options.allow_non_loopback,
+            agent,
+        }
+    }
+}
+
+/// `serve` 正常结束后的报告。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeReport {
+    /// 实际监听地址（`--bind 127.0.0.1:0` 时为系统分配的端口）。
+    pub local_addr: SocketAddr,
+    /// SQLite 数据库路径。
+    pub database_path: PathBuf,
+    /// Agent 是否已注入。
+    pub agent_enabled: bool,
+}
+
+/// 已绑定 TCP 但尚未开始处理请求的网关实例。
+///
+/// 由 [`bind`] 创建；调用 [`Gateway::serve`] 开始服务。`Drop` 会关闭监听 socket 与数据库连接。
+pub struct Gateway {
+    listener: TcpListener,
+    state: AppState,
+    local_addr: SocketAddr,
+    database_path: PathBuf,
+    agent_enabled: bool,
+}
+
+impl Gateway {
+    /// 实际监听地址；`--bind 127.0.0.1:0` 时由系统分配端口。
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// SQLite 数据库路径。
+    pub fn database_path(&self) -> &Path {
+        &self.database_path
+    }
+
+    /// 是否已注入可用的 Agent；`false` 时 `/v1/sessions/{id}/turns` 返回 503。
+    pub fn agent_enabled(&self) -> bool {
+        self.agent_enabled
+    }
+
+    /// 运行网关直到 `shutdown` 完成，然后优雅关闭。
+    ///
+    /// `shutdown` 完成后停止接受新连接，最多等待 [`SHUTDOWN_GRACE_PERIOD`] 让进行中的请求
+    /// 结束；超时后关闭剩余连接（包括 SSE 长连接）并返回成功。服务自身（accept/serve）的 I/O
+    /// 错误返回 [`CliError::Runtime`]。`shutdown` 是任意 future，便于测试注入
+    /// `tokio::sync::oneshot` 等通道。
+    pub async fn serve<F>(self, shutdown: F) -> Result<(), CliError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let Gateway {
+            listener,
+            state,
+            local_addr,
+            ..
+        } = self;
+
+        // 关闭信号触发时用独立的一次性通道通知外层开始计时；真正的优雅关闭仍由 axum 的
+        // `with_graceful_shutdown` 执行。
+        let (drain_tx, mut drain_rx) = tokio::sync::oneshot::channel::<()>();
+        let shutdown = async move {
+            shutdown.await;
+            // 外层可能已返回（服务先结束）；接收端关闭时忽略发送失败。
+            let _ = drain_tx.send(());
+        };
+        let app = chiron_gateway::router(state);
+        let server = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .into_future();
+        tokio::pin!(server);
+
+        // `biased` 保证已完成的 `server` 优先返回：不会出现“drain 分支命中后又去轮询已经
+        // 结束的 server future”的情况。`drain_rx` 完成后 server 仍在排空连接。
+        tokio::select! {
+            biased;
+            result = &mut server => return serve_result(result),
+            _ = &mut drain_rx => {}
+        }
+
+        info!(
+            %local_addr,
+            grace_secs = SHUTDOWN_GRACE_PERIOD.as_secs(),
+            "draining in-flight requests"
+        );
+        match tokio::time::timeout(SHUTDOWN_GRACE_PERIOD, server.as_mut()).await {
+            Ok(result) => serve_result(result),
+            Err(_) => {
+                warn!(
+                    %local_addr,
+                    grace_secs = SHUTDOWN_GRACE_PERIOD.as_secs(),
+                    "graceful shutdown timed out; closing remaining connections"
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+/// 打开（必要时创建/迁移）SQLite、构造持久化 `AppState`、注入 Agent 并绑定 TCP。
+///
+/// 顺序与安全约束：
+/// 1. 先做回环校验（未授权的非回环地址在产生任何文件/端口副作用前被拒绝）；
+/// 2. 先绑定端口，端口冲突时不会创建/迁移数据库；
+/// 3. `SqliteStore::open` 自动创建目录并迁移；
+/// 4. `AppState::with_sqlite_store` 是启动恢复入口：把遗留的 `running` 回合标记为 `failed`
+///    （原因见 `chiron_gateway::config::TURN_RECOVERY_REASON`），不会续跑旧回合。同一数据库
+///    上只应在启动时构造一次；
+/// 5. Agent 启用时用 `chiron-engine` 的 `OpenAiCompatibleProvider` 构造 Provider，经
+///    `AppState::with_provider` 注入（模型名用于 `turns.model`）；禁用时记录原因并保持
+///    `turns` 返回 503。CLI 不注册任何桌面工作区工具（工具注册表为空），因此启用后只有
+///    文本对话；审批、取消等路由照常存在，但没有工具调用时不会产生审批票据。
+///
+/// 返回的 [`Gateway`] 尚未开始处理请求；调用 [`Gateway::serve`] 启动。
+pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
+    validate_bind(options.bind, options.allow_non_loopback)?;
+
+    let listener = TcpListener::bind(options.bind)
+        .await
+        .map_err(|error| CliError::runtime(format!("failed to bind {}: {error}", options.bind)))?;
+    let local_addr = listener.local_addr().map_err(|error| {
+        CliError::runtime(format!(
+            "failed to read the local address of the listener for {}: {error}",
+            options.bind
+        ))
+    })?;
+
+    let database_path = crate::database_path(&options.data_dir);
+    let store = SqliteStore::open(&database_path).map_err(|error| {
+        CliError::runtime(format!(
+            "failed to open or migrate SQLite database '{}': {error}",
+            database_path.display()
+        ))
+    })?;
+    let config = Config {
+        bind_addr: local_addr,
+        ..Config::default()
+    };
+    let state = AppState::with_sqlite_store(config, Arc::new(store));
+
+    let (state, agent_enabled) = match &options.agent {
+        AgentMode::Enabled(settings) => {
+            let provider = settings.build_provider().map_err(|error| {
+                CliError::runtime(format!(
+                    "failed to build the OpenAI-compatible provider: {error}"
+                ))
+            })?;
+            info!(
+                model = %settings.model(),
+                "OpenAI-compatible agent enabled (desktop workspace tools are not registered)"
+            );
+            (
+                state.with_provider(Arc::new(provider), Some(settings.model().to_owned())),
+                true,
+            )
+        }
+        AgentMode::Disabled(reason) => {
+            warn!(
+                reason = %reason,
+                "agent disabled; POST /v1/sessions/{{id}}/turns will return 503"
+            );
+            (state, false)
+        }
+    };
+
+    Ok(Gateway {
+        listener,
+        state,
+        local_addr,
+        database_path,
+        agent_enabled,
+    })
+}
+
+/// `serve` 的库级入口：装配并运行到 `shutdown` 完成。
+///
+/// 绑定成功后记录实际监听地址、workspace（即 `--data-dir`）与 SQLite 路径；日志只记录模型名
+/// 或禁用原因，不记录 API key 或完整 Provider 配置。返回值可用于测试与运维观测。
+pub async fn serve_with_shutdown<F>(
+    options: &ServerOptions,
+    shutdown: F,
+) -> Result<ServeReport, CliError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let gateway = bind(options).await?;
+    let local_addr = gateway.local_addr();
+    let database_path = gateway.database_path().to_path_buf();
+    let agent_enabled = gateway.agent_enabled();
+    info!(
+        %local_addr,
+        workspace = %options.data_dir.display(),
+        database = %database_path.display(),
+        agent_enabled,
+        "chiron gateway listening"
+    );
+    gateway.serve(shutdown).await?;
+    info!(
+        %local_addr,
+        workspace = %options.data_dir.display(),
+        database = %database_path.display(),
+        "chiron gateway stopped"
+    );
+    Ok(ServeReport {
+        local_addr,
+        database_path,
+        agent_enabled,
+    })
+}
+
+/// 二进制 `serve` 入口：读取 OpenAI 环境变量（缺失/非法只禁用 Agent），运行到 Ctrl-C。
+pub async fn serve(options: &ServeOptions) -> Result<ServeReport, CliError> {
+    let agent = load_agent_mode();
+    let server_options = ServerOptions::from_serve(options, agent);
+    serve_with_shutdown(&server_options, ctrl_c()).await
+}
+
+fn serve_result(result: Result<(), std::io::Error>) -> Result<(), CliError> {
+    result.map_err(|error| CliError::runtime(format!("gateway server error: {error}")))
+}
+
+/// 等待 Ctrl-C；信号注册失败时记录告警并继续运行（不触发关闭）。
+async fn ctrl_c() {
+    match tokio::signal::ctrl_c().await {
+        Ok(()) => info!("received ctrl-c, shutting down gracefully"),
+        Err(error) => {
+            warn!(%error, "failed to listen for ctrl-c; the server keeps running until the process is terminated");
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_addresses_are_always_allowed() {
+        for bind in [
+            "127.0.0.1:8080",
+            "127.0.0.2:1",
+            "[::1]:8080",
+            "[::ffff:127.0.0.1]:8080",
+        ] {
+            let addr: SocketAddr = bind.parse().expect("loopback address");
+            assert!(validate_bind(addr, false).is_ok(), "{bind} must be allowed");
+            assert!(validate_bind(addr, true).is_ok(), "{bind} must be allowed");
+        }
+    }
+
+    #[test]
+    fn non_loopback_addresses_require_explicit_opt_in() {
+        for bind in [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.168.1.20:8080",
+            "8.8.8.8:80",
+            "0.0.0.0:0",
+        ] {
+            let addr: SocketAddr = bind.parse().expect("non-loopback address");
+            let error = validate_bind(addr, false).expect_err("must be refused by default");
+            assert!(matches!(error, CliError::Usage(_)));
+            assert_eq!(error.exit_code(), crate::EXIT_USAGE);
+            let message = error.to_string();
+            assert!(message.contains("non-loopback"), "{bind}: {message}");
+            assert!(
+                message.contains("--allow-non-loopback"),
+                "{bind}: {message}"
+            );
+            assert!(
+                validate_bind(addr, true).is_ok(),
+                "{bind} must be allowed with the explicit opt-in"
+            );
+        }
+    }
+}
