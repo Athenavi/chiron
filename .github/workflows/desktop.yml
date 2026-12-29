@@ -46,9 +46,6 @@ jobs:
     env:
       WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
       WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-      # 自动更新签名私钥（Ed25519 PKCS8 DER base64）：未配置时 Sign update installer 失败，
-      # 拒绝产出客户端无法验证的发布包（见 docs/release-signing.md 第 9 节）。
-      CHIRON_UPDATE_SIGNING_KEY: ${{ secrets.CHIRON_UPDATE_SIGNING_KEY }}
     strategy:
       fail-fast: false
       matrix:
@@ -94,7 +91,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: frontend-vue/.nvmrc
-          cache: pnpm
+          # cache 按 ref 隔离：tag 每次必然 miss，却要在 Post step 上传 ~300MB（约 13s）。
+          # 只在分支 / PR 构建启用 pnpm 缓存；tag 发布不启用，少一份缓存占用也不拖尾。
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
           cache-dependency-path: frontend-vue/pnpm-lock.yaml
 
       # Go **只用来建随包的网关**（`resources/chiron(.exe)`，本地模式的唯一业务入口）。
@@ -295,6 +294,7 @@ jobs:
       # 正式 CA 证书不触发，行为与之前一致。
       - name: Prepare code signing certificate
         if: ${{ env.WIN_CSC_LINK != '' }}
+        timeout-minutes: 2
         shell: pwsh
         run: |
           $link = $env:WIN_CSC_LINK
@@ -367,6 +367,12 @@ jobs:
         run: pnpm exec electron-builder --${{ matrix.platform }} --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # electron-builder 为 7z payload 默认用最高档 -mx=9（app-builder-lib
+          # out/targets/archive.js 的 compute7zCompressArgs），1.6GB 随包资产在 2 核
+          # runner 上单是这一步压缩就要约 10 分钟（V1.261229.5 的 Package 共 662s）。
+          # 3 档走 HC4 快速匹配，时间约为 1/3；安装包会增大约 5–10%（~25–50MB）。
+          # 更看重体积可调到 5–7；0 等于不压缩（安装包 ~1.6GB）。
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: '3'
 
       # 文件级增量更新清单 `files.json` + 完整文件归档 `*.files.zip`：
       # 扫描 `release/win-unpacked/` 的每个文件登记 path/size/sha256 与归档偏移；
@@ -374,6 +380,7 @@ jobs:
       # 为 `files.json` 产出 `files.json.sig`）。workflow_dispatch 时没有 tag 版本，
       # 脚本回退读 `release/latest.yml` 的 version。
       - name: Build incremental update manifest
+        timeout-minutes: 5
         shell: bash
         env:
           VERSION: ${{ steps.ver.outputs.version }}
@@ -396,6 +403,9 @@ jobs:
         shell: bash
         run: node scripts/sign-update.mjs --dir frontend-vue/release
         env:
+          # 自动更新签名私钥（Ed25519 PKCS8 DER base64）：只在这一步暴露，不放在 job 级
+          # env —— 否则 pnpm install / vite build 等任何构建脚本都能读到。未配置时本步
+          # 失败，拒绝产出客户端无法验证的发布包（见 docs/release-signing.md 第 9 节）。
           CHIRON_UPDATE_SIGNING_KEY: ${{ secrets.CHIRON_UPDATE_SIGNING_KEY }}
 
       # 出包后独立验签：抓的是「构建日志说签名成功、用户装上仍红屏」——证书链不完整
@@ -672,7 +682,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: frontend-vue/.nvmrc
-          cache: pnpm
+          # 同 build job：tag 上 pnpm 缓存按 ref 隔离，只会白传 ~300MB。
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
           cache-dependency-path: frontend-vue/pnpm-lock.yaml
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
