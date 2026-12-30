@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::client::{MessageListResponse, MessageSummary, TurnResult};
+use crate::client::{MessageListResponse, MessageSummary, MessageToolCall, TurnResult};
 use crate::config::ClientConfig;
 use crate::error::ClientError;
 
@@ -748,6 +748,21 @@ struct WireMessage {
     content: String,
     #[serde(default, rename = "created_at", alias = "createdAt")]
     created_at: Option<WireTimestamp>,
+    #[serde(default, rename = "tool_calls", alias = "toolCalls")]
+    tool_calls: Vec<WireMessageToolCall>,
+    #[serde(default, rename = "tool_call_id", alias = "toolCallId")]
+    tool_call_id: Option<String>,
+    #[serde(default, rename = "is_error", alias = "isError")]
+    is_error: Option<bool>,
+}
+
+/// One historical tool call in either wire naming convention. Its fields have the same
+/// spelling in snake_case and camelCase.
+#[derive(Deserialize)]
+struct WireMessageToolCall {
+    id: String,
+    name: String,
+    arguments: String,
 }
 
 impl WireMessage {
@@ -759,6 +774,17 @@ impl WireMessage {
             role: self.role,
             content: self.content,
             created_at: wire_timestamp_to_millis(self.created_at, "message")?,
+            tool_calls: self
+                .tool_calls
+                .into_iter()
+                .map(|call| MessageToolCall {
+                    id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                })
+                .collect(),
+            tool_call_id: self.tool_call_id,
+            is_error: self.is_error,
         })
     }
 }
@@ -1810,6 +1836,9 @@ mod tests {
             role: "user".to_owned(),
             content: "hello".to_owned(),
             created_at: 1_700_000_000_000,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            is_error: None,
         };
         let value = serde_json::to_value(&summary).expect("serialize message");
         assert_eq!(
@@ -1834,6 +1863,223 @@ mod tests {
         let value = serde_json::to_value(&page).expect("serialize page");
         assert_eq!(value["messages"][0]["sessionId"], "sess_1");
         assert_eq!(value["total"], 5);
+    }
+
+    #[test]
+    fn message_tool_fields_accept_snake_case_and_camel_case_wire_names() {
+        let gateway = serde_json::json!({
+            "success": true,
+            "data": {
+                "items": [
+                    {
+                        "id": "msg_a",
+                        "session_id": "sess_1",
+                        "seq": 1,
+                        "role": "assistant",
+                        "content": "",
+                        "created_at": "1970-01-01T00:00:00Z",
+                        "tool_calls": [
+                            {"id": "call_1", "name": "echo", "arguments": "{\"value\":\"original\"}"},
+                            {"id": "call_2", "name": "read", "arguments": "{}"}
+                        ]
+                    },
+                    {
+                        "id": "msg_t",
+                        "session_id": "sess_1",
+                        "seq": 2,
+                        "role": "tool",
+                        "content": "tool output",
+                        "created_at": "1970-01-01T00:00:01Z",
+                        "tool_call_id": "call_1",
+                        "is_error": true
+                    }
+                ],
+                "total": 2
+            }
+        });
+        let page = parse_message_list(gateway).expect("gateway snake_case tool fields");
+        assert_eq!(
+            page.messages[0].tool_calls,
+            vec![
+                MessageToolCall {
+                    id: "call_1".to_owned(),
+                    name: "echo".to_owned(),
+                    arguments: "{\"value\":\"original\"}".to_owned(),
+                },
+                MessageToolCall {
+                    id: "call_2".to_owned(),
+                    name: "read".to_owned(),
+                    arguments: "{}".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(page.messages[0].tool_call_id, None);
+        assert_eq!(page.messages[0].is_error, None);
+        assert_eq!(page.messages[1].tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(page.messages[1].is_error, Some(true));
+        assert!(page.messages[1].tool_calls.is_empty());
+
+        let camel = serde_json::json!({
+            "messages": [
+                {
+                    "id": "msg_ac",
+                    "sessionId": "sess_2",
+                    "seq": 3,
+                    "role": "assistant",
+                    "content": "checking",
+                    "createdAt": 10,
+                    "toolCalls": [
+                        {"id": "call_3", "name": "search", "arguments": "{\"q\":\"x\"}"}
+                    ]
+                },
+                {
+                    "id": "msg_tc",
+                    "sessionId": "sess_2",
+                    "seq": 4,
+                    "role": "tool",
+                    "content": "found",
+                    "createdAt": 11,
+                    "toolCallId": "call_3",
+                    "isError": false
+                }
+            ],
+            "total": 2
+        });
+        let page = parse_message_list(camel).expect("contract camelCase tool fields");
+        assert_eq!(
+            page.messages[0].tool_calls,
+            vec![MessageToolCall {
+                id: "call_3".to_owned(),
+                name: "search".to_owned(),
+                arguments: "{\"q\":\"x\"}".to_owned(),
+            }]
+        );
+        assert_eq!(page.messages[1].tool_call_id.as_deref(), Some("call_3"));
+        assert_eq!(page.messages[1].is_error, Some(false));
+
+        let turn = parse_turn_result(serde_json::json!({
+            "success": true,
+            "data": {
+                "turn_id": "turn_tools",
+                "status": "completed",
+                "messages": [{
+                    "id": "msg_a",
+                    "session_id": "sess_1",
+                    "seq": 1,
+                    "role": "assistant",
+                    "content": "",
+                    "created_at": "1970-01-01T00:00:00Z",
+                    "toolCalls": [
+                        {"id": "call_1", "name": "echo", "arguments": "{\"value\":\"original\"}"}
+                    ]
+                }, {
+                    "id": "msg_t",
+                    "sessionId": "sess_1",
+                    "seq": 2,
+                    "role": "tool",
+                    "content": "tool output",
+                    "createdAt": 1000,
+                    "toolCallId": "call_1",
+                    "isError": false
+                }],
+                "input_tokens": 1,
+                "output_tokens": 2,
+                "error": null
+            }
+        }))
+        .expect("turn result carries tool fields");
+        assert_eq!(turn.messages[0].tool_calls.len(), 1);
+        assert_eq!(turn.messages[0].tool_calls[0].id, "call_1");
+        assert_eq!(turn.messages[1].tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(turn.messages[1].is_error, Some(false));
+    }
+
+    #[test]
+    fn message_tool_fields_serialize_camel_case_and_old_fixtures_keep_defaults() {
+        let arguments = "{\"value\":\"line1\\nline2\"}".to_owned();
+        let call = MessageToolCall {
+            id: "call_1".to_owned(),
+            name: "echo".to_owned(),
+            arguments: arguments.clone(),
+        };
+        let assistant = MessageSummary {
+            id: "msg_a".to_owned(),
+            session_id: "sess_1".to_owned(),
+            seq: 1,
+            role: "assistant".to_owned(),
+            content: String::new(),
+            created_at: 1_700_000_000_000,
+            tool_calls: vec![call.clone()],
+            tool_call_id: None,
+            is_error: None,
+        };
+        let value = serde_json::to_value(&assistant).expect("serialize assistant DTO");
+        assert_eq!(
+            value["toolCalls"],
+            serde_json::json!([{
+                "id": "call_1",
+                "name": "echo",
+                "arguments": "{\"value\":\"line1\\nline2\"}",
+            }])
+        );
+        assert!(value.get("toolCallId").is_none());
+        assert!(value.get("isError").is_none());
+        assert_eq!(value["content"], "");
+        assert_eq!(
+            serde_json::from_value::<MessageSummary>(value.clone()).expect("round-trip assistant"),
+            assistant
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageToolCall>(value["toolCalls"][0].clone())
+                .expect("round-trip tool call"),
+            call
+        );
+
+        let tool = MessageSummary {
+            id: "msg_t".to_owned(),
+            session_id: "sess_1".to_owned(),
+            seq: 2,
+            role: "tool".to_owned(),
+            content: "tool output".to_owned(),
+            created_at: 1_700_000_001_000,
+            tool_calls: Vec::new(),
+            tool_call_id: Some("call_1".to_owned()),
+            is_error: Some(true),
+        };
+        let value = serde_json::to_value(&tool).expect("serialize tool DTO");
+        assert_eq!(value["toolCallId"], "call_1");
+        assert_eq!(value["isError"], true);
+        assert!(value.get("toolCalls").is_none());
+        assert_eq!(
+            serde_json::from_value::<MessageSummary>(value).expect("round-trip tool"),
+            tool
+        );
+
+        // Old gateway / contract fixtures without any tool fields keep empty defaults.
+        let legacy_gateway = parse_message(serde_json::json!({
+            "id": "msg_old",
+            "session_id": "sess_1",
+            "seq": 1,
+            "role": "assistant",
+            "content": "legacy",
+            "created_at": "2023-11-14T22:13:20Z"
+        }))
+        .expect("legacy gateway fixture");
+        assert!(legacy_gateway.tool_calls.is_empty());
+        assert_eq!(legacy_gateway.tool_call_id, None);
+        assert_eq!(legacy_gateway.is_error, None);
+        let legacy_contract: MessageSummary = serde_json::from_value(serde_json::json!({
+            "id": "msg_old",
+            "sessionId": "sess_1",
+            "seq": 1,
+            "role": "assistant",
+            "content": "legacy",
+            "createdAt": 1
+        }))
+        .expect("legacy contract fixture");
+        assert!(legacy_contract.tool_calls.is_empty());
+        assert_eq!(legacy_contract.tool_call_id, None);
+        assert_eq!(legacy_contract.is_error, None);
     }
 
     #[test]
@@ -1968,6 +2214,9 @@ mod tests {
                 role: "assistant".to_owned(),
                 content: "hello".to_owned(),
                 created_at: 42,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                is_error: None,
             }],
             input_tokens: 1,
             output_tokens: 2,

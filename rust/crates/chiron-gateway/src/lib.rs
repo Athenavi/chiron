@@ -10,6 +10,8 @@
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
 //! - `GET|POST /v1/sessions/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条 `role=user`
 //!   消息（只接受 `{"content":"..."}`，空/超长 400，未知或他人会话 404，存储失败 500）；
+//!   消息响应不包含原始 `metadata`，只按角色投影严格校验的白名单工具字段（assistant 的
+//!   `tool_calls`、tool 的 `tool_call_id` / `is_error`），普通消息字段保持不变；
 //! - `POST /v1/sessions/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（请求体只接受
 //!   `{}`），需要 `chat:write`；成功返回 200 与回合结果（Provider 失败也是 200 + `failed`
 //!   回合），未注入 Agent/Provider 时 503，没有 `user` 消息 400，未知或他人会话 404；
@@ -69,7 +71,7 @@ pub use router::router;
 pub use server::{init_tracing, serve};
 pub use session::{
     AgentMessageRecord, InMemorySessionStore, MessageList, MessageOutcome, MessageRecord,
-    SessionRecord, SessionStore,
+    MessageToolCall, SessionRecord, SessionStore,
 };
 pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 

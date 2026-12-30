@@ -9,21 +9,24 @@
 //! `assistant` / `tool` 消息只能由 Agent 回合经 [`SessionStore::try_append_agent_message`]
 //! 内部写入，HTTP 入口不暴露这些角色。
 //!
-//! 消息的内部 `metadata`（Agent 历史回放所需的工具调用/结果信息）只经
+//! 消息的原始 `metadata`（Agent 历史回放所需的工具调用/结果 JSON）只经
 //! [`SessionStore::try_list_agent_messages`] / [`SessionStore::try_append_agent_message_with_metadata`]
-//! 读写；对外 [`MessageRecord`]、[`SessionStore::try_list_messages`] 与 HTTP 响应都不携带它。
+//! 读写，原始文本永不进入对外响应。[`MessageRecord`]、[`SessionStore::try_list_messages`]
+//! 与 HTTP 响应只按角色投影严格校验的白名单工具字段：`assistant` 可带 `tool_calls`
+//! （`id` / `name` / `arguments`），`tool` 可带 `tool_call_id` / `is_error`；未知 metadata 键、
+//! 角色不匹配或损坏的 metadata 均被安全忽略。
 //!
 //! 时间戳使用 RFC 3339 UTC 字符串（秒精度），不引入 `chrono` 依赖。
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::config::{
-    DEFAULT_SESSION_TITLE, MESSAGE_ID_PREFIX, MESSAGE_ROLE_USER, SESSION_ID_PREFIX,
-    SESSION_TITLE_MAX_CHARS,
+    DEFAULT_SESSION_TITLE, MESSAGE_ID_PREFIX, MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_TOOL,
+    MESSAGE_ROLE_USER, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS,
 };
 use crate::id::prefixed_id;
 
@@ -60,9 +63,25 @@ pub struct SessionPage {
     pub offset: usize,
 }
 
+/// 工具调用在对外消息中的白名单投影（字段与引擎 `ToolCall` 对齐）。
+///
+/// `arguments` 保留内部 metadata 中的原始 JSON 字符串，不做解析或语义改写。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageToolCall {
+    /// 工具调用 id（非空）。
+    pub id: String,
+    /// 工具名（非空）。
+    pub name: String,
+    /// 原始 JSON 参数文本。
+    pub arguments: String,
+}
+
 /// 一条对话消息的对外视图（`id` / `role` / `content` / `created_at` 对齐旧 Go `Message`）。
 ///
 /// `content` 原样保存与返回，不做 Markdown/HTML 解释；时间戳为 RFC 3339 UTC（秒精度）。
+/// 原始 `metadata` 永不序列化；只按角色投影严格校验的白名单工具字段：`assistant` 可带
+/// `tool_calls`，`tool` 可带 `tool_call_id` / `is_error`。普通消息与缺少有效工具 metadata 的
+/// 消息不输出这些可选字段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MessageRecord {
     /// 消息 id。
@@ -77,12 +96,91 @@ pub struct MessageRecord {
     pub content: String,
     /// 创建时间（RFC 3339 UTC）。
     pub created_at: String,
+    /// assistant 消息携带的工具调用（仅 assistant 角色 metadata 校验通过时存在）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<MessageToolCall>,
+    /// tool 消息对应的工具调用 id（仅 tool 角色 metadata 校验通过时存在）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// tool 消息是否为错误结果（仅 tool 角色 metadata 校验通过时存在）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+}
+
+impl MessageRecord {
+    /// 按消息角色从内部 `metadata` 投影白名单工具字段；原始 metadata 不保留。
+    ///
+    /// 角色不匹配、metadata 缺失/空白/非法或字段不合法时保持空默认值，不 panic。
+    pub(crate) fn project_tool_metadata(&mut self, metadata: Option<&str>) {
+        self.tool_calls = parse_assistant_tool_calls(&self.role, metadata).unwrap_or_default();
+        self.tool_call_id = None;
+        self.is_error = None;
+        if let Some((tool_call_id, is_error)) = parse_tool_result(&self.role, metadata) {
+            self.tool_call_id = Some(tool_call_id);
+            self.is_error = Some(is_error);
+        }
+    }
+}
+
+/// `messages.metadata` 中 assistant 工具调用的落库/解析形态。
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct AssistantToolCallsMetadata {
+    pub(crate) tool_calls: Vec<MessageToolCall>,
+}
+
+/// `messages.metadata` 中工具结果的落库/解析形态。
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ToolResultMetadata {
+    pub(crate) tool_call_id: String,
+    pub(crate) is_error: bool,
+}
+
+/// 仅对 `assistant` 角色解析 metadata 中的工具调用白名单。
+///
+/// 缺失、空白、非法 JSON、字段类型不符，或任一调用缺 `id` / `name` 时返回 `None`（不 panic）；
+/// 解析成功时只保留 `id` / `name` / `arguments`，未知键与额外字段被忽略。该规则同时供 Agent
+/// 历史回放与对外消息投影使用，避免两处解析漂移。
+pub(crate) fn parse_assistant_tool_calls(
+    role: &str,
+    metadata: Option<&str>,
+) -> Option<Vec<MessageToolCall>> {
+    if role != MESSAGE_ROLE_ASSISTANT {
+        return None;
+    }
+    let raw = metadata.filter(|raw| !raw.trim().is_empty())?;
+    let metadata = serde_json::from_str::<AssistantToolCallsMetadata>(raw).ok()?;
+    metadata
+        .tool_calls
+        .into_iter()
+        .map(|call| {
+            if call.id.trim().is_empty() || call.name.trim().is_empty() {
+                None
+            } else {
+                Some(call)
+            }
+        })
+        .collect()
+}
+
+/// 仅对 `tool` 角色解析 metadata 中的 `tool_call_id` / `is_error`。
+///
+/// 缺失、空白、非法 JSON、字段缺失/类型不符或 `tool_call_id` 为空白时返回 `None`；未知键
+/// 被忽略。对外投影只在该严格解析成功时输出字段，旧消息不会用消息 id 或默认 `false`
+/// 伪造工具调用信息（Agent 历史回放的回退规则由调用方单独应用）。
+pub(crate) fn parse_tool_result(role: &str, metadata: Option<&str>) -> Option<(String, bool)> {
+    if role != MESSAGE_ROLE_TOOL {
+        return None;
+    }
+    let raw = metadata.filter(|raw| !raw.trim().is_empty())?;
+    let metadata = serde_json::from_str::<ToolResultMetadata>(raw).ok()?;
+    (!metadata.tool_call_id.trim().is_empty()).then_some((metadata.tool_call_id, metadata.is_error))
 }
 
 /// Agent 历史回放使用的内部消息视图：在对外消息字段之外附带原始 `metadata`。
 ///
 /// 只用于网关内部与 [`SessionStore`] 实现之间传递；`metadata` 是 `messages.metadata` 列的
-/// 原始 JSON 文本，不会出现在 [`MessageRecord`] 或任何 HTTP 响应中。
+/// 原始 JSON 文本，只供历史回放与白名单投影解析，不会原样出现在 [`MessageRecord`] 或任何
+/// HTTP 响应中。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMessageRecord {
     /// 消息 id（旧工具消息缺失元数据时用作 `tool_call_id` 回退）。
@@ -227,9 +325,10 @@ pub trait SessionStore: Send + Sync {
     /// 供 Agent 历史回放读取当前用户/租户某个会话的消息（含内部 `metadata`）。
     ///
     /// 只在网关内部使用；对外消息接口仍走 [`SessionStore::try_list_messages`] 与
-    /// [`MessageRecord`]，不会泄露 `metadata`。默认实现委托 [`SessionStore::try_list_messages`]
-    /// 并把 `metadata` 视为缺失（`None`），以兼容只实现旧消息方法的存储；SQLite 适配器直接
-    /// 读取 `messages.metadata`。作用域语义与 [`SessionStore::try_list_messages`] 相同。
+    /// [`MessageRecord`]，不会泄露原始 `metadata`（对外只投影白名单工具字段）。默认实现委托
+    /// [`SessionStore::try_list_messages`] 并把 `metadata` 视为缺失（`None`），以兼容只实现旧
+    /// 消息方法的存储；SQLite 适配器直接读取 `messages.metadata`。作用域语义与
+    /// [`SessionStore::try_list_messages`] 相同。
     fn try_list_agent_messages(
         &self,
         user: &AuthUser,
@@ -276,9 +375,10 @@ pub trait SessionStore: Send + Sync {
     }
     /// 与 [`SessionStore::try_append_agent_message`] 相同，但附带写入 `messages.metadata`。
     ///
-    /// `metadata` 是 Agent 历史回放用的内部 JSON 文本（不进入 [`MessageRecord`] 或 HTTP
-    /// 响应）；`None` 时不写元数据。默认实现忽略 `metadata` 并委托旧方法，以兼容未实现该
-    /// 能力的存储；SQLite 适配器把它写入 `messages.metadata`。
+    /// `metadata` 是 Agent 历史回放用的内部 JSON 文本；原始文本不进入 [`MessageRecord`] 或
+    /// HTTP 响应（对外只按角色投影白名单工具字段）。`None` 时不写元数据。默认实现忽略
+    /// `metadata` 并委托旧方法，以兼容未实现该能力的存储；SQLite 适配器把它写入
+    /// `messages.metadata`。
     fn try_append_agent_message_with_metadata(
         &self,
         user: &AuthUser,
@@ -494,6 +594,9 @@ impl SessionStore for InMemorySessionStore {
             role: MESSAGE_ROLE_USER.to_owned(),
             content: content.to_owned(),
             created_at: created_at.clone(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            is_error: None,
         };
         stored.record.updated_at = created_at;
         stored.messages.push(message.clone());
@@ -831,8 +934,24 @@ mod tests {
         assert_eq!(first.seq, 1);
         assert_eq!(first.role, MESSAGE_ROLE_USER);
         assert_eq!(first.content, first_content);
+        assert!(first.tool_calls.is_empty());
+        assert_eq!(first.tool_call_id, None);
+        assert_eq!(first.is_error, None);
         assert!(first.created_at.ends_with('Z'));
         assert_eq!(first.created_at.len(), 20);
+        let encoded = serde_json::to_value(&first).expect("serialize user message");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "id": first.id.clone(),
+                "session_id": first.session_id.clone(),
+                "seq": first.seq,
+                "role": MESSAGE_ROLE_USER,
+                "content": first_content,
+                "created_at": first.created_at.clone(),
+            }),
+            "ordinary messages keep their original public fields"
+        );
         assert_eq!(
             store
                 .get(&alice, &session.id)
@@ -1070,5 +1189,175 @@ mod tests {
             ),
             MessageOutcome::Unavailable
         );
+    }
+
+    fn public_message(role: &str, content: &str, metadata: Option<&str>) -> MessageRecord {
+        let mut record = MessageRecord {
+            id: "msg_1".to_owned(),
+            session_id: "sess_1".to_owned(),
+            seq: 1,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            is_error: None,
+        };
+        record.project_tool_metadata(metadata);
+        record
+    }
+
+    #[test]
+    fn tool_metadata_projection_is_whitelisted_role_scoped_and_safe() {
+        let assistant_metadata = r#"{
+            "secret": "assistant-secret",
+            "tool_calls": [
+                {"id": "call_1", "name": "echo", "arguments": "{\"value\":\"original\"}", "extra": "hidden"},
+                {"id": "call_2", "name": "read", "arguments": "{}"}
+            ]
+        }"#;
+        let assistant = public_message("assistant", "", Some(assistant_metadata));
+        assert_eq!(
+            assistant.tool_calls,
+            vec![
+                MessageToolCall {
+                    id: "call_1".to_owned(),
+                    name: "echo".to_owned(),
+                    arguments: r#"{"value":"original"}"#.to_owned(),
+                },
+                MessageToolCall {
+                    id: "call_2".to_owned(),
+                    name: "read".to_owned(),
+                    arguments: "{}".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(assistant.tool_call_id, None);
+        assert_eq!(assistant.is_error, None);
+        let encoded = serde_json::to_value(&assistant).expect("serialize assistant message");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "id": "msg_1",
+                "session_id": "sess_1",
+                "seq": 1,
+                "role": "assistant",
+                "content": "",
+                "created_at": "2026-01-01T00:00:00Z",
+                "tool_calls": [
+                    {"id": "call_1", "name": "echo", "arguments": "{\"value\":\"original\"}"},
+                    {"id": "call_2", "name": "read", "arguments": "{}"}
+                ]
+            })
+        );
+        let encoded = encoded.to_string();
+        assert!(!encoded.contains("secret"));
+        assert!(!encoded.contains("hidden"));
+        assert!(!encoded.contains("metadata"));
+
+        let tool = public_message(
+            "tool",
+            "tool output",
+            Some(r#"{"tool_call_id":"call_1","is_error":true,"secret":"tool-secret"}"#),
+        );
+        assert!(tool.tool_calls.is_empty());
+        assert_eq!(tool.tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(tool.is_error, Some(true));
+        let encoded = serde_json::to_value(&tool).expect("serialize tool message");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "id": "msg_1",
+                "session_id": "sess_1",
+                "seq": 1,
+                "role": "tool",
+                "content": "tool output",
+                "created_at": "2026-01-01T00:00:00Z",
+                "tool_call_id": "call_1",
+                "is_error": true
+            })
+        );
+
+        // 旧 tool 消息没有 metadata 时不输出字段，也不伪造消息 id 或 is_error=false。
+        let legacy_tool = public_message("tool", "legacy output", None);
+        assert_eq!(legacy_tool.tool_call_id, None);
+        assert_eq!(legacy_tool.is_error, None);
+        let encoded = serde_json::to_value(&legacy_tool).expect("serialize legacy tool message");
+        let keys = encoded
+            .as_object()
+            .expect("message object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec!["id", "session_id", "seq", "role", "content", "created_at"]
+        );
+
+        // 角色隔离：user 消息即使带工具 metadata 也不投影任何工具字段。
+        let user = public_message(
+            "user",
+            "hello",
+            Some(
+                r#"{"tool_calls":[{"id":"x","name":"echo","arguments":"{}"}],"tool_call_id":"x","is_error":true}"#,
+            ),
+        );
+        assert!(user.tool_calls.is_empty());
+        assert_eq!(user.tool_call_id, None);
+        assert_eq!(user.is_error, None);
+
+        // assistant 不会接受 tool 结果 metadata；tool 不会接受 assistant 工具调用 metadata。
+        let assistant = public_message(
+            "assistant",
+            "plain",
+            Some(r#"{"tool_call_id":"call_1","is_error":true}"#),
+        );
+        assert!(assistant.tool_calls.is_empty());
+        assert_eq!(assistant.tool_call_id, None);
+        assert_eq!(assistant.is_error, None);
+        let tool = public_message(
+            "tool",
+            "output",
+            Some(r#"{"tool_calls":[{"id":"call_1","name":"echo","arguments":"{}"}]}"#),
+        );
+        assert!(tool.tool_calls.is_empty());
+        assert_eq!(tool.tool_call_id, None);
+        assert_eq!(tool.is_error, None);
+    }
+
+    #[test]
+    fn malformed_tool_metadata_projects_no_fields_and_never_panics() {
+        for metadata in [
+            "not-json",
+            "",
+            "   ",
+            "{}",
+            r#"{"tool_calls":null}"#,
+            r#"{"tool_calls":[{"id":"ok","name":"echo","arguments":"{}"},{"id":"","name":"bad","arguments":"{}"}]}"#,
+            r#"{"tool_calls":[{"id":"ok","name":"  ","arguments":"{}"}]}"#,
+            r#"{"tool_calls":[{"id":"ok","name":"echo","arguments":{}}]}"#,
+        ] {
+            let assistant = public_message("assistant", "keep me", Some(metadata));
+            assert!(
+                assistant.tool_calls.is_empty(),
+                "assistant metadata must fall back safely: {metadata}"
+            );
+        }
+        for metadata in [
+            "not-json",
+            "",
+            "   ",
+            "{}",
+            r#"{"tool_call_id":"call_1"}"#,
+            r#"{"tool_call_id":"call_1","is_error":"yes"}"#,
+            r#"{"tool_call_id":"call_1","is_error":1}"#,
+            r#"{"tool_call_id":7,"is_error":true}"#,
+            r#"{"tool_call_id":"   ","is_error":true}"#,
+        ] {
+            let tool = public_message("tool", "tool output", Some(metadata));
+            assert!(tool.tool_calls.is_empty());
+            assert_eq!(tool.tool_call_id, None, "tool metadata: {metadata}");
+            assert_eq!(tool.is_error, None, "tool metadata: {metadata}");
+        }
     }
 }

@@ -160,18 +160,41 @@ async fn messages_accept_contract_numeric_timestamps_and_camel_case() {
                         "role": "user",
                         "content": "contract",
                         "createdAt": 11
+                    },
+                    {
+                        "id": "msg_c2",
+                        "sessionId": "sess_c",
+                        "seq": 2,
+                        "role": "assistant",
+                        "content": "",
+                        "createdAt": 12,
+                        "toolCalls": [{
+                            "id": "call_c",
+                            "name": "echo",
+                            "arguments": "{\"value\":\"camel\"}"
+                        }]
+                    },
+                    {
+                        "id": "msg_c3",
+                        "sessionId": "sess_c",
+                        "seq": 3,
+                        "role": "tool",
+                        "content": "tool result",
+                        "createdAt": 13,
+                        "toolCallId": "call_c",
+                        "isError": true
                     }
                 ],
-                "total": 1
+                "total": 3
             })
             .to_string(),
         ),
         StubResponse::json(
             201,
             json!({
-                "id": "msg_c2",
+                "id": "msg_c4",
                 "sessionId": "sess_c",
-                "seq": 2,
+                "seq": 4,
                 "role": "user",
                 "content": "sent",
                 "createdAt": 22
@@ -190,18 +213,37 @@ async fn messages_accept_contract_numeric_timestamps_and_camel_case() {
         .list_messages("sess_c")
         .await
         .expect("camelCase list");
-    assert_eq!(page.total, 1);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.messages.len(), 3);
     assert_eq!(page.messages[0].session_id, "sess_c");
     assert_eq!(page.messages[0].created_at, 11);
     assert_eq!(page.messages[0].seq, 1);
+    assert!(page.messages[0].tool_calls.is_empty());
+    assert_eq!(page.messages[0].tool_call_id, None);
+    assert_eq!(page.messages[0].is_error, None);
+    assert_eq!(
+        page.messages[1].tool_calls,
+        vec![chiron_client::MessageToolCall {
+            id: "call_c".to_owned(),
+            name: "echo".to_owned(),
+            arguments: "{\"value\":\"camel\"}".to_owned(),
+        }]
+    );
+    assert_eq!(page.messages[1].created_at, 12);
+    assert_eq!(page.messages[2].tool_call_id.as_deref(), Some("call_c"));
+    assert_eq!(page.messages[2].is_error, Some(true));
+    assert_eq!(page.messages[2].created_at, 13);
 
     let sent = client
         .send_message("sess_c", "sent")
         .await
         .expect("camelCase send");
-    assert_eq!(sent.id, "msg_c2");
+    assert_eq!(sent.id, "msg_c4");
     assert_eq!(sent.session_id, "sess_c");
     assert_eq!(sent.created_at, 22);
+    assert!(sent.tool_calls.is_empty());
+    assert_eq!(sent.tool_call_id, None);
+    assert_eq!(sent.is_error, None);
 }
 
 #[tokio::test]

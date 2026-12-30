@@ -75,7 +75,7 @@ mod wasm;
 pub use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
 
 pub use crate::client::{
-    ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult,
+    ChironClient, EventStream, MessageListResponse, MessageSummary, MessageToolCall, TurnResult,
     subscribe_events_for_session,
 };
 pub use crate::config::{

@@ -763,6 +763,9 @@ async fn delete_session(
 
 /// `GET /v1/sessions/{id}/messages`：按 `seq` 升序列出当前用户/租户会话的全部消息。
 ///
+/// 响应不含原始 `metadata`，只输出 [`crate::MessageRecord`] 的白名单字段（assistant 的
+/// `tool_calls`、tool 的 `tool_call_id` / `is_error`）；普通消息字段保持不变。
+///
 /// 状态码：
 /// - 200：`{"success":true,"data":{"items":[...],"total":N}}`；
 /// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；

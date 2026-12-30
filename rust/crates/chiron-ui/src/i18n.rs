@@ -241,6 +241,8 @@ pub enum Msg {
     ChatToolSucceeded,
     /// 对话：工具卡状态——失败。
     ChatToolFailed,
+    /// 对话：历史工具卡状态——未完成（没有对应结果）。
+    ChatToolIncomplete,
     /// 对话：工具参数标签。
     ChatToolArguments,
     /// 对话：工具结果标签。
@@ -376,6 +378,7 @@ impl Msg {
         Self::ChatToolAwaitingApproval,
         Self::ChatToolSucceeded,
         Self::ChatToolFailed,
+        Self::ChatToolIncomplete,
         Self::ChatToolArguments,
         Self::ChatToolResult,
         Self::ChatApprove,
@@ -487,6 +490,7 @@ impl Msg {
             Self::ChatToolAwaitingApproval => "chat.tool_awaiting_approval",
             Self::ChatToolSucceeded => "chat.tool_succeeded",
             Self::ChatToolFailed => "chat.tool_failed",
+            Self::ChatToolIncomplete => "chat.tool_incomplete",
             Self::ChatToolArguments => "chat.tool_arguments",
             Self::ChatToolResult => "chat.tool_result",
             Self::ChatApprove => "chat.approve_action",
@@ -607,6 +611,7 @@ const TABLE_ZH: Table = &[
     ("chat.tool_awaiting_approval", "等待审批"),
     ("chat.tool_succeeded", "调用成功"),
     ("chat.tool_failed", "调用失败"),
+    ("chat.tool_incomplete", "未完成"),
     ("chat.tool_arguments", "参数"),
     ("chat.tool_result", "结果"),
     ("chat.approve_action", "批准"),
@@ -734,6 +739,7 @@ const TABLE_EN: Table = &[
     ("chat.tool_awaiting_approval", "Awaiting approval"),
     ("chat.tool_succeeded", "Succeeded"),
     ("chat.tool_failed", "Failed"),
+    ("chat.tool_incomplete", "Incomplete"),
     ("chat.tool_arguments", "Arguments"),
     ("chat.tool_result", "Result"),
     ("chat.approve_action", "Approve"),
@@ -871,6 +877,7 @@ const TABLE_AR: Table = &[
     ("chat.tool_awaiting_approval", "بانتظار الموافقة"),
     ("chat.tool_succeeded", "نجح الاستدعاء"),
     ("chat.tool_failed", "فشل الاستدعاء"),
+    ("chat.tool_incomplete", "غير مكتمل"),
     ("chat.tool_arguments", "الوسائط"),
     ("chat.tool_result", "النتيجة"),
     ("chat.approve_action", "موافقة"),
@@ -999,7 +1006,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 106, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 107, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

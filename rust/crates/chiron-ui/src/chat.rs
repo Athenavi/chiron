@@ -29,7 +29,7 @@
 //! `cancel_turn`，成功仅表示网关已接受，最终仍由 `run_turn` 的 `cancelled` 响应收尾。
 //! 切换/新建/重新 hydration/重新加载会话都会清空这些临时状态并让旧令牌失效。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use chiron_client::{
     AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream, MessageSummary,
@@ -255,6 +255,155 @@ impl ToolCallStatus {
             Self::Failed => Msg::ChatToolFailed,
         }
     }
+}
+
+/// 历史工具调用在只读转录中的展示状态。
+///
+/// 与当前生成回合的 [`ToolCallStatus`] 不同，历史卡没有“等待审批/调用中”状态，只区分
+/// 成功、失败与未完成（没有配对到工具结果）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryToolStatus {
+    /// 已配对到结果，且结果未标记为错误。
+    Succeeded,
+    /// 已配对到结果，且结果标记为 `is_error = true`。
+    Failed,
+    /// 没有配对到任何工具结果。
+    Incomplete,
+}
+
+impl HistoryToolStatus {
+    /// 历史工具卡状态对应的三语文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::Succeeded => Msg::ChatToolSucceeded,
+            Self::Failed => Msg::ChatToolFailed,
+            Self::Incomplete => Msg::ChatToolIncomplete,
+        }
+    }
+}
+
+/// 历史工具调用配对到的工具结果（只读展示用的摘要来源）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryToolResult {
+    /// 工具结果正文（来自 `role = "tool"` 消息的 `content`）。
+    pub content: String,
+    /// 结果是否失败；旧数据没有该字段时为 `None`，按成功展示。
+    pub is_error: Option<bool>,
+}
+
+impl HistoryToolResult {
+    /// 该结果的展示状态；只有明确 `is_error = true` 才显示失败。
+    pub fn status(&self) -> HistoryToolStatus {
+        if self.is_error == Some(true) {
+            HistoryToolStatus::Failed
+        } else {
+            HistoryToolStatus::Succeeded
+        }
+    }
+}
+
+/// 持久化转录中的一条只读历史工具调用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryToolCall {
+    /// 工具调用 id（来自 assistant 的 `tool_calls[].id`）。
+    pub id: String,
+    /// 工具名。
+    pub name: String,
+    /// 原始 JSON 参数文本。
+    pub arguments: String,
+    /// 按对话顺序配对到的工具结果；缺失时为 `None`（显示未完成）。
+    pub result: Option<HistoryToolResult>,
+}
+
+impl HistoryToolCall {
+    /// 历史工具调用的展示状态。
+    pub fn status(&self) -> HistoryToolStatus {
+        self.result
+            .as_ref()
+            .map_or(HistoryToolStatus::Incomplete, HistoryToolResult::status)
+    }
+
+    /// 配对到的工具结果。
+    pub fn result(&self) -> Option<&HistoryToolResult> {
+        self.result.as_ref()
+    }
+}
+
+/// 历史转录的一条渲染行：普通消息或只读历史工具卡。
+///
+/// 由 [`history_rows`] 从消息列表纯函数生成；不依赖 gpui，也不包含审批或发送状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryRow<'a> {
+    /// 原样渲染的普通消息（包括旧数据或未配对的 tool 消息）。
+    Message(&'a MessageSummary),
+    /// assistant 的工具调用及其配对结果；只读，不连接任何审批逻辑。
+    ToolCall(HistoryToolCall),
+}
+
+/// 把持久化消息列表归约为历史渲染行。
+///
+/// 配对规则：
+/// - assistant 带 `tool_calls` 且正文为空白时不再生成 assistant 气泡；正文非空时保留正文
+///   气泡，并在其后为每个调用生成一张只读历史工具卡；
+/// - tool 消息只与当前最近一条 assistant 消息（工具调用批次）中尚未配对的相同
+///   `tool_call_id` 调用配对，按调用顺序消费，每个结果最多使用一次；新的 assistant 或
+///   user 消息结束上一批未配对调用，避免重复 `tool_call_id` 跨回合串线；
+/// - 已配对的 tool 消息不再产生独立的“工具”气泡；未配对、旧数据或没有有效
+///   `tool_call_id` 的 tool 消息与其他角色一样原样作为普通消息显示；
+/// - 没有工具调用的普通消息保持原有顺序和内容。
+pub fn history_rows(messages: &[MessageSummary]) -> Vec<HistoryRow<'_>> {
+    let mut rows = Vec::with_capacity(messages.len());
+    let mut pending: BTreeMap<String, VecDeque<usize>> = BTreeMap::new();
+    for message in messages {
+        let role = message.role.trim();
+        if role.eq_ignore_ascii_case("assistant") {
+            // 新 assistant 消息开启新的工具调用批次；上一批未配对的调用保持“未完成”。
+            pending.clear();
+            if message.tool_calls.is_empty() {
+                rows.push(HistoryRow::Message(message));
+                continue;
+            }
+            if !message.content.trim().is_empty() {
+                rows.push(HistoryRow::Message(message));
+            }
+            for call in &message.tool_calls {
+                let row_index = rows.len();
+                rows.push(HistoryRow::ToolCall(HistoryToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    result: None,
+                }));
+                pending
+                    .entry(call.id.clone())
+                    .or_default()
+                    .push_back(row_index);
+            }
+        } else if role.eq_ignore_ascii_case("tool") {
+            let matched = message
+                .tool_call_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .and_then(|id| pending.get_mut(id))
+                .and_then(VecDeque::pop_front);
+            if let Some(row_index) = matched {
+                if let Some(HistoryRow::ToolCall(call)) = rows.get_mut(row_index) {
+                    call.result = Some(HistoryToolResult {
+                        content: message.content.clone(),
+                        is_error: message.is_error,
+                    });
+                }
+            } else {
+                rows.push(HistoryRow::Message(message));
+            }
+        } else {
+            if role.eq_ignore_ascii_case("user") {
+                pending.clear();
+            }
+            rows.push(HistoryRow::Message(message));
+        }
+    }
+    rows
 }
 
 /// 工具卡上的审批交互状态。
@@ -1955,7 +2104,9 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use async_trait::async_trait;
-    use chiron_client::{EventStream, MessageListResponse, SessionListResponse, SseEvent};
+    use chiron_client::{
+        EventStream, MessageListResponse, MessageToolCall, SessionListResponse, SseEvent,
+    };
 
     use super::*;
 
@@ -1994,6 +2145,43 @@ mod tests {
             role: role.to_owned(),
             content: content.to_owned(),
             created_at,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            is_error: None,
+        }
+    }
+
+    fn tool_call(id: &str, name: &str, arguments: &str) -> MessageToolCall {
+        MessageToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        }
+    }
+
+    fn assistant_message(
+        id: &str,
+        seq: i64,
+        content: &str,
+        tool_calls: Vec<MessageToolCall>,
+    ) -> MessageSummary {
+        MessageSummary {
+            tool_calls,
+            ..message(id, "sess_1", seq, "assistant", content, seq * 1_000)
+        }
+    }
+
+    fn tool_message(
+        id: &str,
+        seq: i64,
+        tool_call_id: Option<&str>,
+        content: &str,
+        is_error: Option<bool>,
+    ) -> MessageSummary {
+        MessageSummary {
+            tool_call_id: tool_call_id.map(str::to_owned),
+            is_error,
+            ..message(id, "sess_1", seq, "tool", content, seq * 1_000)
         }
     }
 
@@ -6236,5 +6424,258 @@ mod tests {
             assert!(label.contains(&usage.input_tokens.to_string()));
             assert!(label.contains(&usage.output_tokens.to_string()));
         }
+    }
+
+    #[test]
+    fn history_rows_skip_blank_assistant_tool_bubbles_and_pair_results_in_order() {
+        let messages = vec![
+            message("u1", "sess_1", 1, "user", "run tools", 1_000),
+            assistant_message(
+                "a1",
+                2,
+                "  \n ",
+                vec![
+                    tool_call("call_list", "list_files", r#"{"path":".","depth":2}"#),
+                    tool_call(
+                        "call_read",
+                        "read_file",
+                        r#"{"path":"notes/read-target.txt"}"#,
+                    ),
+                ],
+            ),
+            tool_message("t1", 3, Some("call_list"), "listing", Some(false)),
+            tool_message("t2", 4, Some("call_read"), "read failed", Some(true)),
+            message("a2", "sess_1", 5, "assistant", "final answer", 5_000),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], HistoryRow::Message(&messages[0]));
+        let HistoryRow::ToolCall(list) = &rows[1] else {
+            panic!("expected a list_files history tool card");
+        };
+        assert_eq!(list.id, "call_list");
+        assert_eq!(list.name, "list_files");
+        assert_eq!(list.arguments, r#"{"path":".","depth":2}"#);
+        assert_eq!(list.status(), HistoryToolStatus::Succeeded);
+        assert_eq!(list.status().message(), Msg::ChatToolSucceeded);
+        let list_result = list.result().expect("paired list_files result");
+        assert_eq!(list_result.content, "listing");
+        assert_eq!(list_result.is_error, Some(false));
+
+        let HistoryRow::ToolCall(read) = &rows[2] else {
+            panic!("expected a read_file history tool card");
+        };
+        assert_eq!(read.id, "call_read");
+        assert_eq!(read.name, "read_file");
+        assert_eq!(read.arguments, r#"{"path":"notes/read-target.txt"}"#);
+        assert_eq!(read.status(), HistoryToolStatus::Failed);
+        assert_eq!(read.status().message(), Msg::ChatToolFailed);
+        let read_result = read.result().expect("paired read_file result");
+        assert_eq!(read_result.content, "read failed");
+        assert_eq!(read_result.is_error, Some(true));
+        assert_eq!(rows[3], HistoryRow::Message(&messages[4]));
+        assert!(
+            rows.iter().all(|row| !matches!(
+                row,
+                HistoryRow::Message(message) if message.id == "a1"
+            )),
+            "blank assistant content with tool_calls must not render as an empty bubble"
+        );
+        assert!(
+            rows.iter().all(|row| !matches!(
+                row,
+                HistoryRow::Message(message) if message.role == "tool"
+            )),
+            "paired tool results must not render as standalone tool bubbles"
+        );
+    }
+
+    #[test]
+    fn history_rows_keep_assistant_text_before_tool_cards() {
+        let messages = vec![
+            assistant_message(
+                "a1",
+                1,
+                "I will check the file",
+                vec![tool_call("call_1", "read_file", "{}")],
+            ),
+            tool_message("t1", 2, Some("call_1"), "file contents", Some(false)),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], HistoryRow::Message(&messages[0]));
+        let HistoryRow::ToolCall(call) = &rows[1] else {
+            panic!("expected a history tool card after the assistant text");
+        };
+        assert_eq!(call.name, "read_file");
+        assert_eq!(
+            call.result().map(|result| result.content.as_str()),
+            Some("file contents")
+        );
+    }
+
+    #[test]
+    fn history_rows_mark_unmatched_calls_incomplete_and_keep_orphan_tools() {
+        let messages = vec![
+            assistant_message("a1", 1, "", vec![tool_call("call_missing", "search", "{}")]),
+            tool_message("t_orphan", 2, Some("other"), "orphan result", Some(false)),
+            tool_message("t_legacy", 3, None, "legacy tool output", None),
+            tool_message("t_blank_id", 4, Some("  "), "blank id output", Some(true)),
+            message("u1", "sess_1", 5, "user", "next turn", 5_000),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 5);
+        let HistoryRow::ToolCall(call) = &rows[0] else {
+            panic!("expected a history tool card for the unmatched call");
+        };
+        assert!(call.result().is_none());
+        assert_eq!(call.status(), HistoryToolStatus::Incomplete);
+        assert_eq!(call.status().message(), Msg::ChatToolIncomplete);
+        for (row, message) in rows[1..].iter().zip(&messages[1..]) {
+            assert_eq!(row, &HistoryRow::Message(message));
+        }
+    }
+
+    #[test]
+    fn history_rows_do_not_cross_turns_for_duplicate_tool_call_ids() {
+        let messages = vec![
+            assistant_message(
+                "a1",
+                1,
+                "",
+                vec![tool_call("call_dup", "echo", r#"{"turn":1}"#)],
+            ),
+            tool_message("t1", 2, Some("call_dup"), "first result", Some(false)),
+            message("u2", "sess_1", 3, "user", "again", 3_000),
+            assistant_message(
+                "a2",
+                4,
+                "",
+                vec![tool_call("call_dup", "echo", r#"{"turn":2}"#)],
+            ),
+            tool_message("t2", 5, Some("call_dup"), "second result", Some(true)),
+            tool_message("t3", 6, Some("call_dup"), "extra result", None),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 4);
+        let HistoryRow::ToolCall(first) = &rows[0] else {
+            panic!("expected the first tool card");
+        };
+        assert_eq!(first.name, "echo");
+        assert_eq!(first.arguments, r#"{"turn":1}"#);
+        assert_eq!(
+            first.result().map(|result| result.content.as_str()),
+            Some("first result")
+        );
+        assert_eq!(first.status(), HistoryToolStatus::Succeeded);
+        assert_eq!(rows[1], HistoryRow::Message(&messages[2]));
+        let HistoryRow::ToolCall(second) = &rows[2] else {
+            panic!("expected the second tool card");
+        };
+        assert_eq!(second.arguments, r#"{"turn":2}"#);
+        assert_eq!(
+            second.result().map(|result| result.content.as_str()),
+            Some("second result")
+        );
+        assert_eq!(second.status(), HistoryToolStatus::Failed);
+        assert_eq!(
+            rows[3],
+            HistoryRow::Message(&messages[5]),
+            "an extra duplicate result stays an orphan tool bubble"
+        );
+
+        // 上一回合缺少结果的调用不能吞掉下一回合同 id 调用的结果。
+        let messages = vec![
+            assistant_message("a_old", 1, "", vec![tool_call("shared", "echo", "{}")]),
+            message("u2", "sess_1", 2, "user", "next turn", 2_000),
+            assistant_message("a_new", 3, "", vec![tool_call("shared", "echo", "{}")]),
+            tool_message("t_new", 4, Some("shared"), "new turn result", Some(false)),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 3);
+        let HistoryRow::ToolCall(old) = &rows[0] else {
+            panic!("expected the unmatched old tool card");
+        };
+        assert!(old.result().is_none());
+        assert_eq!(old.status(), HistoryToolStatus::Incomplete);
+        assert_eq!(rows[1], HistoryRow::Message(&messages[1]));
+        let HistoryRow::ToolCall(new) = &rows[2] else {
+            panic!("expected the new tool card");
+        };
+        assert_eq!(
+            new.result().map(|result| result.content.as_str()),
+            Some("new turn result")
+        );
+    }
+
+    #[test]
+    fn history_rows_consume_each_tool_result_once_in_call_order() {
+        let messages = vec![
+            assistant_message(
+                "a1",
+                1,
+                "",
+                vec![
+                    tool_call("dup", "echo", r#"{"n":1}"#),
+                    tool_call("dup", "echo", r#"{"n":2}"#),
+                ],
+            ),
+            tool_message("t1", 2, Some("dup"), "one", Some(false)),
+            tool_message("t2", 3, Some("dup"), "two", Some(true)),
+            tool_message("t3", 4, Some("dup"), "three", None),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 3);
+        let HistoryRow::ToolCall(first) = &rows[0] else {
+            panic!("expected the first duplicate-id tool card");
+        };
+        assert_eq!(first.arguments, r#"{"n":1}"#);
+        assert_eq!(
+            first.result().map(|result| result.content.as_str()),
+            Some("one")
+        );
+        assert_eq!(first.status(), HistoryToolStatus::Succeeded);
+        let HistoryRow::ToolCall(second) = &rows[1] else {
+            panic!("expected the second duplicate-id tool card");
+        };
+        assert_eq!(second.arguments, r#"{"n":2}"#);
+        assert_eq!(
+            second.result().map(|result| result.content.as_str()),
+            Some("two")
+        );
+        assert_eq!(second.status(), HistoryToolStatus::Failed);
+        assert_eq!(rows[2], HistoryRow::Message(&messages[3]));
+    }
+
+    #[test]
+    fn history_rows_keep_plain_and_legacy_transcripts_unchanged() {
+        let messages = vec![
+            message("u1", "sess_1", 1, "user", "hello", 1_000),
+            message("a1", "sess_1", 2, "assistant", "hi", 2_000),
+            message("a2", "sess_1", 3, "assistant", "", 3_000),
+            tool_message("t1", 4, None, "legacy tool", None),
+            message("s1", "sess_1", 5, "system", "sys", 5_000),
+            message("x1", "sess_1", 6, "custom", "custom", 6_000),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), messages.len());
+        for (row, message) in rows.iter().zip(&messages) {
+            assert_eq!(row, &HistoryRow::Message(message));
+        }
+    }
+
+    #[test]
+    fn history_rows_show_paired_result_without_error_flag_as_succeeded() {
+        let messages = vec![
+            assistant_message("a1", 1, "", vec![tool_call("call_old", "legacy", "{}")]),
+            tool_message("t1", 2, Some("call_old"), "legacy result", None),
+        ];
+        let rows = history_rows(&messages);
+        assert_eq!(rows.len(), 1);
+        let HistoryRow::ToolCall(call) = &rows[0] else {
+            panic!("expected a legacy paired tool card");
+        };
+        assert_eq!(call.status(), HistoryToolStatus::Succeeded);
+        assert_eq!(call.result().and_then(|result| result.is_error), None);
     }
 }

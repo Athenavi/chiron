@@ -921,7 +921,7 @@ fn assert_persisted_tool_messages(
     );
 }
 
-async fn assert_public_messages(h: &Harness, expected: &[(&str, &str)]) {
+async fn assert_public_messages(h: &Harness, expected: &[(&str, &str)], tool_error: Option<bool>) {
     let (status, body) = send(
         &h.app,
         with_token(
@@ -940,6 +940,38 @@ async fn assert_public_messages(h: &Harness, expected: &[(&str, &str)]) {
             item.get("metadata").is_none(),
             "internal metadata must not leak to clients: {item}"
         );
+        match *role {
+            "assistant" if tool_error.is_some() && content.is_empty() => {
+                assert_eq!(
+                    item["tool_calls"],
+                    json!([{
+                        "id": TOOL_CALL_ID,
+                        "name": TOOL_NAME,
+                        "arguments": TOOL_ARGUMENTS,
+                    }])
+                );
+                assert!(item.get("tool_call_id").is_none());
+                assert!(item.get("is_error").is_none());
+            }
+            "tool" => {
+                assert_eq!(item["tool_call_id"], TOOL_CALL_ID);
+                assert_eq!(
+                    item["is_error"],
+                    tool_error.expect("tool flow must declare is_error")
+                );
+                assert!(item.get("tool_calls").is_none());
+            }
+            _ => assert_eq!(
+                item.as_object()
+                    .expect("message object")
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|key| matches!(*key, "tool_calls" | "tool_call_id" | "is_error"))
+                    .count(),
+                0,
+                "plain messages must not expose tool fields: {item}"
+            ),
+        }
     }
 }
 
@@ -1129,15 +1161,37 @@ async fn real_openai_provider_approval_flow_streams_over_sse_and_persists_tool_h
     assert_eq!(messages[0]["role"], "assistant");
     assert_eq!(messages[0]["content"], "");
     assert_eq!(messages[0]["seq"], 2);
+    assert_eq!(
+        messages[0]["tool_calls"],
+        json!([{
+            "id": TOOL_CALL_ID,
+            "name": TOOL_NAME,
+            "arguments": TOOL_ARGUMENTS,
+        }])
+    );
+    assert!(messages[0].get("metadata").is_none());
+    assert!(messages[0].get("tool_call_id").is_none());
+    assert!(messages[0].get("is_error").is_none());
     assert_eq!(messages[1]["role"], "tool");
     assert_eq!(messages[1]["content"], TOOL_RESULT);
     assert_eq!(messages[1]["seq"], 3);
+    assert_eq!(messages[1]["tool_call_id"], TOOL_CALL_ID);
+    assert_eq!(messages[1]["is_error"], false);
+    assert!(messages[1].get("metadata").is_none());
+    assert!(messages[1].get("tool_calls").is_none());
     assert_eq!(messages[2]["role"], "assistant");
     assert_eq!(
         messages[2]["content"], FINAL_TEXT,
         "final assistant content must be the concatenation of streamed deltas"
     );
     assert_eq!(messages[2]["seq"], 4);
+    for key in ["tool_calls", "tool_call_id", "is_error", "metadata"] {
+        assert!(
+            messages[2].get(key).is_none(),
+            "plain assistant messages must not expose {key}: {}",
+            messages[2]
+        );
+    }
 
     // 收齐事件总线剩余负载，逐个与 SSE 帧对齐。
     for expected in &remaining {
@@ -1211,6 +1265,7 @@ async fn real_openai_provider_approval_flow_streams_over_sse_and_persists_tool_h
             ("tool", TOOL_RESULT),
             ("assistant", FINAL_TEXT),
         ],
+        Some(false),
     )
     .await;
 }
@@ -1310,10 +1365,29 @@ async fn real_openai_provider_rejected_tool_result_is_replayed_and_persisted_as_
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["role"], "assistant");
     assert_eq!(messages[0]["content"], "");
+    assert_eq!(
+        messages[0]["tool_calls"],
+        json!([{
+            "id": TOOL_CALL_ID,
+            "name": TOOL_NAME,
+            "arguments": TOOL_ARGUMENTS,
+        }])
+    );
+    assert!(messages[0].get("metadata").is_none());
     assert_eq!(messages[1]["role"], "tool");
     assert_eq!(messages[1]["content"], denial.as_str());
+    assert_eq!(messages[1]["tool_call_id"], TOOL_CALL_ID);
+    assert_eq!(messages[1]["is_error"], true);
+    assert!(messages[1].get("metadata").is_none());
     assert_eq!(messages[2]["role"], "assistant");
     assert_eq!(messages[2]["content"], REJECT_FINAL);
+    for key in ["tool_calls", "tool_call_id", "is_error", "metadata"] {
+        assert!(
+            messages[2].get(key).is_none(),
+            "plain assistant messages must not expose {key}: {}",
+            messages[2]
+        );
+    }
 
     // 回合请求返回时所有事件都已发布到总线。
     while let Ok(event) = subscription.try_recv() {
@@ -1371,6 +1445,7 @@ async fn real_openai_provider_rejected_tool_result_is_replayed_and_persisted_as_
             ("tool", denial.as_str()),
             ("assistant", REJECT_FINAL),
         ],
+        Some(true),
     )
     .await;
 }
@@ -1498,5 +1573,5 @@ async fn real_openai_provider_http_error_fails_the_turn_without_persisting_an_as
         subscription.try_recv(),
         Err(EventTryRecvError::Empty)
     ));
-    assert_public_messages(&h, &[("user", USER_PROMPT)]).await;
+    assert_public_messages(&h, &[("user", USER_PROMPT)], None).await;
 }

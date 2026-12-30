@@ -9,7 +9,8 @@
 //!   Agent 历史回放经 [`SqliteSessionStore::try_list_agent_messages`] 读取
 //!   `list_messages_for` 返回的 `messages.metadata`，写入经
 //!   [`SqliteSessionStore::try_append_agent_message_with_metadata`] 交给 `append_message_for`；
-//!   对外 [`crate::MessageRecord`] 不包含 metadata；
+//!   原始 metadata 不进入对外响应，[`crate::MessageRecord`] 只按角色投影严格校验的白名单
+//!   工具字段（assistant 的 `tool_calls`、tool 的 `tool_call_id` / `is_error`）；
 //! - 两者都只共享调用方注入的 `Arc<SqliteStore>`，不自行打开数据库，也不缓存认证状态。
 //!
 //! 持久化错误一律 fail-closed：可失败的会话 `try_*` 方法返回 `None`，消息方法返回
@@ -641,16 +642,23 @@ fn session_record_from_store(session: StoreSession) -> SessionRecord {
     }
 }
 
-/// SQLite 消息记录 → 网关消息视图：毫秒时间戳映射为 RFC 3339 UTC（秒精度）。
+/// SQLite 消息记录 → 网关消息视图：毫秒时间戳映射为 RFC 3339 UTC（秒精度），并按角色从
+/// `messages.metadata` 投影白名单工具字段；原始 metadata 不进入返回值。
 fn message_record_from_store(message: StoreMessage) -> MessageRecord {
-    MessageRecord {
+    let metadata = message.metadata;
+    let mut record = MessageRecord {
         id: message.id,
         session_id: message.session_id,
         seq: message.seq,
         role: message.role,
         content: message.content,
         created_at: ms_to_rfc3339(message.created_at),
-    }
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        is_error: None,
+    };
+    record.project_tool_metadata(metadata.as_deref());
+    record
 }
 
 /// SQLite 内部消息记录 → Agent 历史回放视图（保留 `metadata`，不丢给对外响应）。

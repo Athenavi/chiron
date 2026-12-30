@@ -25,7 +25,8 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> 
 ///
 /// The gateway returns `created_at` as an RFC 3339 string; the client converts it to Unix
 /// milliseconds. Serialized field names are camelCase (`sessionId`, `createdAt`), matching
-/// the contract DTOs.
+/// the contract DTOs. Empty optional tool fields are omitted when serialized, so transcripts
+/// without tool calls keep their original wire shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageSummary {
@@ -41,6 +42,30 @@ pub struct MessageSummary {
     pub content: String,
     /// Creation time as Unix milliseconds.
     pub created_at: i64,
+    /// Tool calls made by this assistant message, in conversation order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<MessageToolCall>,
+    /// Tool call id answered by this tool-result message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Whether this tool-result message represents an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+}
+
+/// One historical tool call attached to an assistant message.
+///
+/// `arguments` is the raw JSON string preserved verbatim by the gateway; the UI is responsible
+/// for any display truncation. Serialized field names are already lower-case in camelCase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageToolCall {
+    /// Tool call id.
+    pub id: String,
+    /// Tool name.
+    pub name: String,
+    /// Raw JSON arguments string, preserved verbatim.
+    pub arguments: String,
 }
 
 /// A session transcript, in the order returned by the gateway (ascending `seq`).

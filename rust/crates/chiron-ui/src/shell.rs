@@ -14,9 +14,10 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::chat::{
-    self, ApprovalDecision, ApprovalRequest, ChatFailure, ChatPhase, ChatState, MessagePhase,
-    ReplyFailure, ToolApprovalState, ToolCallCard, ToolCallStatus, TurnRequest,
-    format_session_time, message_role_label, user_display_name,
+    self, ApprovalDecision, ApprovalRequest, ChatFailure, ChatPhase, ChatState, HistoryRow,
+    HistoryToolCall, HistoryToolStatus, MessagePhase, ReplyFailure, ToolApprovalState,
+    ToolCallCard, ToolCallStatus, TurnRequest, format_session_time, history_rows,
+    message_role_label, user_display_name,
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::theme::{ChironTheme, ThemeName, theme_for};
@@ -1632,13 +1633,17 @@ impl AppShell {
                         ))
                         .into_any_element()
                 } else {
-                    let mut rows = self
-                        .chat
-                        .messages()
-                        .iter()
+                    let history = history_rows(self.chat.messages());
+                    let mut rows = history
+                        .into_iter()
                         .enumerate()
-                        .map(|(index, message)| {
-                            self.chat_message_row(index, message, cx).into_any_element()
+                        .map(|(index, row)| match row {
+                            HistoryRow::Message(message) => {
+                                self.chat_message_row(index, message, cx).into_any_element()
+                            }
+                            HistoryRow::ToolCall(call) => self
+                                .chat_history_tool_card(index, &call, cx)
+                                .into_any_element(),
                         })
                         .collect::<Vec<_>>();
                     // 临时工具卡只用于展示当前生成回合的 tool_call/approval/tool_result；
@@ -1749,6 +1754,135 @@ impl AppShell {
                 )
                 .child(message.content.clone()),
             )
+    }
+
+    /// 持久化历史中的只读工具卡：工具名、状态、参数与配对结果。
+    ///
+    /// 与当前回合的 [`Self::chat_tool_card`] 不同：这里不渲染 Approve / Reject / Edit
+    /// 按钮，也不绑定任何点击、审批或编辑逻辑；没有结果时状态明确显示“未完成”。长参数/
+    /// 结果沿用 400/600 字符摘要与自动换行，accessibility id 使用独立前缀与行索引，避免与
+    /// 实时工具卡冲突。
+    fn chat_history_tool_card(
+        &self,
+        index: usize,
+        call: &HistoryToolCall,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let lang = self.lang;
+        let status = call.status();
+        let status_color = match status {
+            HistoryToolStatus::Succeeded => theme.success,
+            HistoryToolStatus::Failed => theme.danger,
+            HistoryToolStatus::Incomplete => theme.warning,
+        };
+        let mut view = div()
+            .id(("chat-history-tool", index))
+            .role(Role::ListItem)
+            .accessibility_id(format!("chat.history-tool.{index}"))
+            .aria_label(format!("{} {}", tr(lang, Msg::ChatToolCall), call.name))
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::rgb(color_u32(theme.border)))
+            .bg(gpui_kit::rgb(color_u32(theme.code_bg)))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.info)))
+                            .flex_none()
+                            .child(tr(lang, Msg::ChatToolCall)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_size(px(FONT_SIZE_SM))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(color_u32(theme.text)))
+                            .child(call.name.clone()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(status_color)))
+                            .flex_none()
+                            .child(tr(lang, status.message())),
+                    ),
+            );
+        if !call.arguments.trim().is_empty() {
+            view = view.child(
+                div()
+                    .id(("chat-history-tool-arguments", index))
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .accessibility_id(format!("chat.history-tool.{index}.arguments"))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatToolArguments)),
+                    )
+                    .child(
+                        wrap_text_block(
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(theme.text))),
+                            LINE_HEIGHT_SNUG,
+                        )
+                        .child(tool_text_summary(&call.arguments, 400)),
+                    ),
+            );
+        }
+        if let Some(result) = call.result() {
+            let result_color = if status == HistoryToolStatus::Failed {
+                theme.danger
+            } else {
+                theme.text
+            };
+            view = view.child(
+                div()
+                    .id(("chat-history-tool-result", index))
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .accessibility_id(format!("chat.history-tool.{index}.result"))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(gpui_kit::rgb(color_u32(theme.muted)))
+                            .child(tr(lang, Msg::ChatToolResult)),
+                    )
+                    .child(
+                        wrap_text_block(
+                            div()
+                                .text_size(px(FONT_SIZE_XS))
+                                .text_color(gpui_kit::rgb(color_u32(result_color))),
+                            LINE_HEIGHT_SNUG,
+                        )
+                        .child(tool_text_summary(&result.content, 600)),
+                    ),
+            );
+        }
+        view
     }
 
     /// 当前生成回合的临时工具卡：工具名/状态、参数、结果，以及等待审批时的

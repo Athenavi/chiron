@@ -91,6 +91,17 @@ async fn read_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).expect("body must be valid json")
 }
 
+fn sorted_keys(value: &Value) -> Vec<&str> {
+    let mut keys = value
+        .as_object()
+        .expect("message object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    keys
+}
+
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let response = app
         .clone()
@@ -2278,6 +2289,261 @@ async fn registered_tool_without_approval_runs_and_persists_the_tool_flow() {
 }
 
 #[tokio::test]
+async fn public_messages_replay_multiple_tool_calls_from_a_real_turn() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let registry = tool_registry(vec![
+        (
+            RecordingTool::new("first_tool", "first result", Arc::clone(&calls)),
+            false,
+        ),
+        (
+            RecordingTool::new("second_tool", "second result", Arc::clone(&calls)),
+            false,
+        ),
+    ]);
+    let first_arguments = r#"{"value":"one","nested":{"count":1}}"#;
+    let second_arguments = r#"{"value":"two"}"#;
+    let multi_tool_step: MockStep = Ok(vec![
+        ProviderEvent::ToolCall(ToolCall::new("call_a", "first_tool", first_arguments)),
+        ProviderEvent::ToolCall(ToolCall::new("call_b", "second_tool", second_arguments)),
+        ProviderEvent::Finished {
+            finish_reason: Some("tool_calls".to_owned()),
+            usage: Usage {
+                input_tokens: 10,
+                output_tokens: 4,
+            },
+        },
+    ]);
+    let mock = Arc::new(MockProvider::new(vec![
+        multi_tool_step,
+        text_step("both tools finished", 6, 3),
+    ]));
+    let (_dir, store, state) = sqlite_state(
+        Some(
+            AgentService::new(mock.clone())
+                .with_model("multi-tool-model")
+                .with_tools(registry),
+        ),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let session_id = create_session(&app, &token, "multi tool transcript").await;
+    append_user_message(&app, &token, &session_id, "run both tools").await;
+
+    let data = turns_ok(&app, &token, &session_id).await;
+    assert_eq!(data["status"], "completed");
+    let turn_messages = data["messages"].as_array().expect("turn messages");
+    assert_eq!(turn_messages.len(), 4);
+    assert_eq!(
+        turn_messages
+            .iter()
+            .map(|message| message["role"].as_str().expect("role"))
+            .collect::<Vec<_>>(),
+        vec!["assistant", "tool", "tool", "assistant"]
+    );
+    assert_eq!(
+        turn_messages
+            .iter()
+            .map(|message| message["seq"].as_i64().expect("seq"))
+            .collect::<Vec<_>>(),
+        vec![2, 3, 4, 5]
+    );
+    assert_eq!(turn_messages[0]["content"], "");
+    assert_eq!(
+        turn_messages[0]["tool_calls"],
+        json!([
+            {
+                "id": "call_a",
+                "name": "first_tool",
+                "arguments": first_arguments,
+            },
+            {
+                "id": "call_b",
+                "name": "second_tool",
+                "arguments": second_arguments,
+            },
+        ]),
+        "assistant tool calls must preserve order and raw argument strings"
+    );
+    assert_eq!(turn_messages[1]["content"], "first result");
+    assert_eq!(turn_messages[1]["tool_call_id"], "call_a");
+    assert_eq!(turn_messages[1]["is_error"], false);
+    assert_eq!(turn_messages[2]["content"], "second result");
+    assert_eq!(turn_messages[2]["tool_call_id"], "call_b");
+    assert_eq!(turn_messages[2]["is_error"], false);
+    assert_eq!(turn_messages[3]["content"], "both tools finished");
+
+    for message in turn_messages {
+        assert!(
+            message.get("metadata").is_none(),
+            "raw metadata must never be serialized: {message}"
+        );
+    }
+    assert_eq!(
+        sorted_keys(&turn_messages[0]),
+        vec![
+            "content",
+            "created_at",
+            "id",
+            "role",
+            "seq",
+            "session_id",
+            "tool_calls",
+        ]
+    );
+    for message in &turn_messages[1..=2] {
+        assert_eq!(
+            sorted_keys(message),
+            vec![
+                "content",
+                "created_at",
+                "id",
+                "is_error",
+                "role",
+                "seq",
+                "session_id",
+                "tool_call_id",
+            ]
+        );
+        assert!(message.get("tool_calls").is_none());
+    }
+    assert_eq!(
+        sorted_keys(&turn_messages[3]),
+        vec!["content", "created_at", "id", "role", "seq", "session_id"]
+    );
+
+    // GET /messages exposes the same whitelisted projection in conversation order.
+    let (status, list) = send(
+        &app,
+        with_token(
+            request("GET", &format!("/v1/sessions/{session_id}/messages")),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let items = list["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 5);
+    assert_eq!(items[0]["role"], "user");
+    assert_eq!(items[0]["content"], "run both tools");
+    assert_eq!(
+        &items[1..],
+        turn_messages,
+        "GET /messages must replay exactly the turn's whitelisted message records"
+    );
+    for item in items {
+        assert!(item.get("metadata").is_none(), "{item}");
+    }
+
+    // Unauthorized readers keep the existing 404 and see no tool arguments or results.
+    let (_bob, bob_token) =
+        seed_password_user(&store, "bob-multi@example.com", "bob-pass", "member");
+    let (status, body) = send(
+        &app,
+        with_token(
+            request("GET", &format!("/v1/sessions/{session_id}/messages")),
+            &bob_token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+    let body = body.to_string();
+    for leaked in [
+        first_arguments,
+        second_arguments,
+        "first result",
+        "second result",
+    ] {
+        assert!(
+            !body.contains(leaked),
+            "scoped error leaked {leaked}: {body}"
+        );
+    }
+
+    // Internal metadata is still stored verbatim for Agent history replay.
+    let scope = SessionScope::new(&owner_id, owner_tenant);
+    let stored = store
+        .list_messages_for(&scope, &session_id)
+        .expect("stored messages");
+    assert_eq!(stored.len(), 5);
+    assert_eq!(stored[0].metadata, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            stored[1]
+                .metadata
+                .as_deref()
+                .expect("assistant metadata must be stored")
+        )
+        .expect("assistant metadata json"),
+        json!({
+            "tool_calls": [
+                {"id": "call_a", "name": "first_tool", "arguments": first_arguments},
+                {"id": "call_b", "name": "second_tool", "arguments": second_arguments},
+            ]
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            stored[2]
+                .metadata
+                .as_deref()
+                .expect("first tool metadata must be stored")
+        )
+        .expect("first tool metadata json"),
+        json!({"tool_call_id": "call_a", "is_error": false})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            stored[3]
+                .metadata
+                .as_deref()
+                .expect("second tool metadata must be stored")
+        )
+        .expect("second tool metadata json"),
+        json!({"tool_call_id": "call_b", "is_error": false})
+    );
+    assert_eq!(stored[4].metadata, None);
+
+    // Both tool calls came from one assistant step and their results replayed in order.
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].messages,
+        vec![
+            ProviderMessage::User("run both tools".to_owned()),
+            ProviderMessage::Assistant {
+                content: String::new(),
+                tool_calls: vec![
+                    ToolCall::new("call_a", "first_tool", first_arguments),
+                    ToolCall::new("call_b", "second_tool", second_arguments),
+                ],
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call_a".to_owned(),
+                content: "first result".to_owned(),
+                is_error: false,
+            },
+            ProviderMessage::Tool {
+                tool_call_id: "call_b".to_owned(),
+                content: "second result".to_owned(),
+                is_error: false,
+            },
+        ]
+    );
+    assert_eq!(
+        recorded_calls(&calls),
+        vec![
+            json!({"value": "one", "nested": {"count": 1}}),
+            json!({"value": "two"}),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn approval_route_approve_executes_tool_and_persists_events() {
     let mut h = start_approval_turn().await;
     assert_eq!(h.approval["type"], "approval");
@@ -3271,7 +3537,7 @@ async fn tool_history_replays_assistant_tool_calls_and_tool_results_across_resta
     assert_eq!(data["status"], "completed");
     assert_eq!(data["messages"][0]["content"], "second turn reply");
 
-    // 对外 HTTP 形状不泄漏内部 metadata。
+    // 对外 HTTP 形状只投影白名单工具字段，不泄漏内部 metadata。
     let (status, list) = send(
         &app,
         with_token(
@@ -3283,25 +3549,69 @@ async fn tool_history_replays_assistant_tool_calls_and_tool_results_across_resta
     assert_eq!(status, StatusCode::OK, "{list}");
     let items = list["data"]["items"].as_array().expect("items");
     assert_eq!(items.len(), 5);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item["role"].as_str().expect("role"))
+            .collect::<Vec<_>>(),
+        vec!["user", "assistant", "tool", "assistant", "assistant"]
+    );
     for item in items {
         assert!(
             item.get("metadata").is_none(),
             "metadata must not leak to clients: {item}"
         );
-        let mut keys = item
-            .as_object()
-            .expect("message object")
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        keys.sort_unstable();
+    }
+    assert_eq!(
+        items[1]["tool_calls"],
+        json!([{
+            "id": "call_1",
+            "name": "guarded",
+            "arguments": "{\"value\":\"original\"}",
+        }])
+    );
+    assert!(items[1].get("tool_call_id").is_none());
+    assert!(items[1].get("is_error").is_none());
+    assert!(items[2].get("tool_calls").is_none());
+    assert_eq!(items[2]["tool_call_id"], "call_1");
+    assert_eq!(items[2]["is_error"], false);
+    for item in [&items[0], &items[3], &items[4]] {
         assert_eq!(
-            keys,
+            sorted_keys(item),
             vec!["content", "created_at", "id", "role", "seq", "session_id"]
         );
     }
+    assert_eq!(
+        sorted_keys(&items[1]),
+        vec![
+            "content",
+            "created_at",
+            "id",
+            "role",
+            "seq",
+            "session_id",
+            "tool_calls",
+        ]
+    );
+    assert_eq!(
+        sorted_keys(&items[2]),
+        vec![
+            "content",
+            "created_at",
+            "id",
+            "is_error",
+            "role",
+            "seq",
+            "session_id",
+            "tool_call_id",
+        ]
+    );
     for message in data["messages"].as_array().expect("turn messages") {
         assert!(message.get("metadata").is_none());
+        assert_eq!(
+            sorted_keys(message),
+            vec!["content", "created_at", "id", "role", "seq", "session_id"]
+        );
     }
 
     let requests = mock.recorded_requests();
@@ -3686,6 +3996,48 @@ async fn legacy_and_invalid_metadata_history_falls_back_without_blocking_text_tu
     assert_eq!(data["status"], "completed");
     assert_eq!(data["messages"][0]["content"], "plain answer");
 
+    // 旧消息、损坏 metadata 与部分非法 metadata：GET /messages 仍 200，且只安全回退为普通字段。
+    let (status, list) = send(
+        &app,
+        with_token(
+            request("GET", &format!("/v1/sessions/{session_id}/messages")),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let items = list["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 7);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item["role"].as_str().expect("role"))
+            .collect::<Vec<_>>(),
+        vec![
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "tool",
+            "assistant",
+            "assistant"
+        ]
+    );
+    for item in items {
+        assert!(
+            item.get("metadata").is_none(),
+            "raw metadata must not leak: {item}"
+        );
+        assert_eq!(
+            sorted_keys(item),
+            vec!["content", "created_at", "id", "role", "seq", "session_id"],
+            "legacy/corrupt metadata must not add or forge tool fields: {item}"
+        );
+    }
+    let serialized = list.to_string();
+    assert!(!serialized.contains("not-json"));
+    assert!(!serialized.contains("\"tool_calls\""));
+
     let requests = mock.recorded_requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(
@@ -3725,7 +4077,7 @@ async fn legacy_and_invalid_metadata_history_falls_back_without_blocking_text_tu
 }
 
 #[test]
-fn sqlite_agent_metadata_roundtrip_is_scoped_and_absent_from_public_messages() {
+fn sqlite_agent_metadata_roundtrip_is_scoped_and_projects_whitelisted_fields() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Arc::new(SqliteStore::open(dir.path().join("chiron.db")).expect("open store"));
     store.migrate().expect("migrate");
@@ -3748,9 +4100,9 @@ fn sqlite_agent_metadata_roundtrip_is_scoped_and_absent_from_public_messages() {
             },
         )
         .expect("create alice session");
-    let assistant_metadata =
-        r#"{"tool_calls":[{"id":"call_1","name":"echo","arguments":"{\"value\":\"x\"}"}]}"#;
-    let tool_metadata = r#"{"tool_call_id":"call_1","is_error":true}"#;
+    let assistant_metadata = r#"{"secret":"assistant-secret","tool_calls":[{"id":"call_1","name":"echo","arguments":"{\"value\":\"x\"}","hidden":"argument-secret"}],"unknown":{"nested":true}}"#;
+    let tool_metadata =
+        r#"{"secret":"tool-secret","tool_call_id":"call_1","is_error":true,"unknown":true}"#;
 
     // 其他用户写入带 metadata 的 Agent 消息仍按不可见处理，不产生任何行。
     assert_eq!(
@@ -3825,7 +4177,7 @@ fn sqlite_agent_metadata_roundtrip_is_scoped_and_absent_from_public_messages() {
         ]
     );
 
-    // 对外消息列表与序列化保持原形状，不包含 metadata。
+    // 对外消息列表只携带白名单工具字段，不包含原始 metadata 或未知键。
     let MessageOutcome::Ok(public) = sessions.try_list_messages(&alice, &session.id) else {
         panic!("owner must list public messages");
     };
@@ -3844,17 +4196,137 @@ fn sqlite_agent_metadata_roundtrip_is_scoped_and_absent_from_public_messages() {
             "role": "assistant",
             "content": "",
             "created_at": assistant.created_at.clone(),
+            "tool_calls": [{
+                "id": "call_1",
+                "name": "echo",
+                "arguments": "{\"value\":\"x\"}",
+            }],
+        })
+    );
+    let encoded_assistant = encoded.to_string();
+    assert!(!encoded_assistant.contains("secret"));
+    assert!(!encoded_assistant.contains("hidden"));
+    assert!(!encoded_assistant.contains("metadata"));
+    let encoded_tool = serde_json::to_value(&public.items[1]).expect("serialize tool message");
+    assert_eq!(
+        encoded_tool,
+        json!({
+            "id": tool.id.clone(),
+            "session_id": session.id.clone(),
+            "seq": 2,
+            "role": "tool",
+            "content": "tool result",
+            "created_at": tool.created_at.clone(),
+            "tool_call_id": "call_1",
+            "is_error": true,
+        })
+    );
+    let encoded_legacy = serde_json::to_value(&public.items[2]).expect("serialize legacy message");
+    assert_eq!(
+        encoded_legacy,
+        json!({
+            "id": legacy.id.clone(),
+            "session_id": session.id.clone(),
+            "seq": 3,
+            "role": "assistant",
+            "content": "legacy answer",
+            "created_at": legacy.created_at.clone(),
         })
     );
 
-    // metadata 确实落在 messages.metadata 列，旧接口写入的消息保持 NULL。
+    // 角色隔离：user / assistant / tool 上放错角色的 metadata 不会被投影成工具字段。
     let scope = SessionScope::new(&alice.id, alice.tenant_id);
+    let user_metadata = r#"{"tool_calls":[{"id":"forged","name":"forged","arguments":"{}"}],"tool_call_id":"forged","is_error":true,"secret":"user-secret"}"#;
+    let assistant_wrong_metadata =
+        r#"{"secret":"assistant-wrong-secret","tool_call_id":"forged","is_error":true}"#;
+    let tool_wrong_metadata = r#"{"secret":"tool-wrong-secret","tool_calls":[{"id":"forged","name":"forged","arguments":"{}"}]}"#;
+    let forged_user = store
+        .append_message_for(
+            &scope,
+            &session.id,
+            StoreNewMessage::new("user", "user with tool metadata").with_metadata(user_metadata),
+        )
+        .expect("seed user with metadata");
+    let forged_assistant = store
+        .append_message_for(
+            &scope,
+            &session.id,
+            StoreNewMessage::new("assistant", "assistant with tool-result metadata")
+                .with_metadata(assistant_wrong_metadata),
+        )
+        .expect("seed assistant with tool metadata");
+    let forged_tool = store
+        .append_message_for(
+            &scope,
+            &session.id,
+            StoreNewMessage::new("tool", "tool with assistant metadata")
+                .with_metadata(tool_wrong_metadata),
+        )
+        .expect("seed tool with assistant metadata");
+    let MessageOutcome::Ok(public_after_roles) = sessions.try_list_messages(&alice, &session.id)
+    else {
+        panic!("owner must list public messages after role-mismatch records");
+    };
+    assert_eq!(public_after_roles.items.len(), 6);
+    for (message, secret) in public_after_roles.items[3..].iter().zip([
+        "user-secret",
+        "assistant-wrong-secret",
+        "tool-wrong-secret",
+    ]) {
+        let encoded = serde_json::to_value(message).expect("serialize role-mismatch message");
+        let object = encoded.as_object().expect("message object");
+        let mut keys = object.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["content", "created_at", "id", "role", "seq", "session_id"],
+            "role-mismatch metadata must not add tool fields: {encoded}"
+        );
+        assert!(!encoded.to_string().contains(secret), "{encoded}");
+    }
+    let MessageOutcome::Ok(agent_after_roles) =
+        sessions.try_list_agent_messages(&alice, &session.id)
+    else {
+        panic!("owner must list agent messages after role-mismatch records");
+    };
+    assert_eq!(agent_after_roles.len(), 6);
+    assert_eq!(
+        agent_after_roles[3].metadata.as_deref(),
+        Some(user_metadata)
+    );
+    assert_eq!(
+        agent_after_roles[4].metadata.as_deref(),
+        Some(assistant_wrong_metadata)
+    );
+    assert_eq!(
+        agent_after_roles[5].metadata.as_deref(),
+        Some(tool_wrong_metadata)
+    );
+    for (public, stored) in
+        public_after_roles.items[3..]
+            .iter()
+            .zip([&forged_user, &forged_assistant, &forged_tool])
+    {
+        assert_eq!(public.id, stored.id);
+        assert_eq!(public.session_id, stored.session_id);
+        assert_eq!(public.seq, stored.seq);
+        assert_eq!(public.role, stored.role);
+        assert_eq!(public.content, stored.content);
+    }
+
+    // metadata 确实落在 messages.metadata 列，旧接口写入的消息保持 NULL。
     let stored = store
         .list_messages_for(&scope, &session.id)
         .expect("stored messages");
     assert_eq!(stored[0].metadata.as_deref(), Some(assistant_metadata));
     assert_eq!(stored[1].metadata.as_deref(), Some(tool_metadata));
     assert_eq!(stored[2].metadata, None);
+    assert_eq!(stored[3].metadata.as_deref(), Some(user_metadata));
+    assert_eq!(
+        stored[4].metadata.as_deref(),
+        Some(assistant_wrong_metadata)
+    );
+    assert_eq!(stored[5].metadata.as_deref(), Some(tool_wrong_metadata));
     assert_eq!(
         sessions.try_list_agent_messages(&bob, &session.id),
         MessageOutcome::NotFound

@@ -30,8 +30,9 @@
 //!   `{"tool_calls":[{"id":"...","name":"...","arguments":"..."}]}`（字段与引擎 `ToolCall`
 //!   对齐），映射为 `Assistant { content, tool_calls }`；没有工具调用时不写 metadata。
 //! - `tool` 的 `messages.metadata` 形如 `{"tool_call_id":"...","is_error":true}`，映射为
-//!   `Tool { tool_call_id, is_error }`；metadata 只存在 `messages.metadata` 列，不进入
-//!   [`MessageRecord`] 或任何 HTTP 响应。
+//!   `Tool { tool_call_id, is_error }`；metadata 只存在 `messages.metadata` 列，原始 JSON
+//!   不进入 [`MessageRecord`] 或任何 HTTP 响应；对外只按角色投影白名单工具字段（见
+//!   [`crate::session`]）。
 //! - **有损回退**：旧消息（metadata 缺失/为空）或 metadata 非法时，assistant 的 `tool_calls`
 //!   回退为空（即使正文非空），tool 的 `tool_call_id` 回退为消息 id、`is_error` 回退为
 //!   `false`；非法 metadata 会记录一条不含正文/参数/元数据内容的 warn，不 panic、不阻塞
@@ -100,7 +101,7 @@ use chiron_engine::{
     ApprovalRequest, CancelHandle, EventType, Provider, ProviderMessage, RunEvent, ToolApproval,
     ToolCall, ToolRegistry, TurnRequest, TurnStatus, Usage,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, warn};
@@ -118,8 +119,9 @@ use crate::config::{
 use crate::events::EventScope;
 use crate::id::prefixed_id;
 use crate::session::{
-    AgentMessageRecord, AgentMessageRole, MessageOutcome, MessageRecord, TurnFinish,
-    TurnTerminalStatus,
+    AgentMessageRecord, AgentMessageRole, AssistantToolCallsMetadata, MessageOutcome,
+    MessageRecord, MessageToolCall, ToolResultMetadata, TurnFinish, TurnTerminalStatus,
+    parse_assistant_tool_calls, parse_tool_result,
 };
 
 /// 可注入 [`AppState`] 的 Agent 服务：一个 Provider、工具注册表、回合模型名与需要脱敏的密钥。
@@ -903,27 +905,6 @@ impl TurnTask {
     }
 }
 
-/// `messages.metadata` 中 assistant 工具调用的落库形态（字段名与引擎 `ToolCall` 对齐）。
-#[derive(Debug, Serialize, Deserialize)]
-struct AssistantToolCallsMetadata {
-    tool_calls: Vec<StoredToolCall>,
-}
-
-/// 单条落库的工具调用；字段与 `chiron_engine::ToolCall` 的公开字段同名。
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredToolCall {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-/// `messages.metadata` 中工具结果消息的落库形态。
-#[derive(Debug, Serialize, Deserialize)]
-struct ToolResultMetadata {
-    tool_call_id: String,
-    is_error: bool,
-}
-
 /// 生成一条运行时消息要写入 `messages.metadata` 的 JSON 文本。
 ///
 /// 只有带工具调用的 assistant（`tool_calls`：`id` / `name` / `arguments`）与 tool 消息
@@ -936,7 +917,7 @@ fn provider_message_metadata(message: &ProviderMessage) -> Option<String> {
             let metadata = AssistantToolCallsMetadata {
                 tool_calls: tool_calls
                     .iter()
-                    .map(|call| StoredToolCall {
+                    .map(|call| MessageToolCall {
                         id: call.id.clone(),
                         name: call.name.clone(),
                         arguments: call.arguments.clone(),
@@ -958,33 +939,6 @@ fn provider_message_metadata(message: &ProviderMessage) -> Option<String> {
     }
 }
 
-/// 解析 assistant 的工具调用元数据；缺失/空白/非法时返回 `None`（调用方 warn 并回退）。
-fn parse_assistant_tool_calls(message: &AgentMessageRecord) -> Option<Vec<ToolCall>> {
-    let raw = message
-        .metadata
-        .as_deref()
-        .filter(|raw| !raw.trim().is_empty())?;
-    let metadata = serde_json::from_str::<AssistantToolCallsMetadata>(raw).ok()?;
-    metadata
-        .tool_calls
-        .into_iter()
-        .map(|call| {
-            (!call.id.trim().is_empty() && !call.name.trim().is_empty())
-                .then(|| ToolCall::new(call.id, call.name, call.arguments))
-        })
-        .collect()
-}
-
-/// 解析 tool 消息的调用 id 与错误标记；缺失/空白时返回 `None`（调用方回退消息 id 与非错误）。
-fn parse_tool_result(message: &AgentMessageRecord) -> Option<(String, bool)> {
-    let raw = message
-        .metadata
-        .as_deref()
-        .filter(|raw| !raw.trim().is_empty())?;
-    let metadata = serde_json::from_str::<ToolResultMetadata>(raw).ok()?;
-    (!metadata.tool_call_id.trim().is_empty()).then_some((metadata.tool_call_id, metadata.is_error))
-}
-
 /// 把持久化历史（含内部 metadata）映射为 Provider 消息。
 ///
 /// 映射与有损回退规则见模块文档：assistant 恢复 `tool_calls`（`id` / `name` / `arguments`），
@@ -997,23 +951,27 @@ fn provider_messages_from_history(history: &[AgentMessageRecord]) -> Vec<Provide
         match message.role.as_str() {
             MESSAGE_ROLE_USER => messages.push(ProviderMessage::User(message.content.clone())),
             MESSAGE_ROLE_ASSISTANT => {
-                let tool_calls = match parse_assistant_tool_calls(message) {
-                    Some(tool_calls) => tool_calls,
-                    None => {
-                        if message
-                            .metadata
-                            .as_deref()
-                            .is_some_and(|raw| !raw.trim().is_empty())
-                        {
-                            warn!(
-                                message_id = %message.id,
-                                seq = message.seq,
-                                "ignoring invalid assistant metadata in provider history"
-                            );
+                let tool_calls =
+                    match parse_assistant_tool_calls(&message.role, message.metadata.as_deref()) {
+                        Some(tool_calls) => tool_calls
+                            .into_iter()
+                            .map(|call| ToolCall::new(call.id, call.name, call.arguments))
+                            .collect(),
+                        None => {
+                            if message
+                                .metadata
+                                .as_deref()
+                                .is_some_and(|raw| !raw.trim().is_empty())
+                            {
+                                warn!(
+                                    message_id = %message.id,
+                                    seq = message.seq,
+                                    "ignoring invalid assistant metadata in provider history"
+                                );
+                            }
+                            Vec::new()
                         }
-                        Vec::new()
-                    }
-                };
+                    };
                 if message.content.is_empty() && tool_calls.is_empty() {
                     warn!(
                         message_id = %message.id,
@@ -1029,23 +987,24 @@ fn provider_messages_from_history(history: &[AgentMessageRecord]) -> Vec<Provide
             }
             MESSAGE_ROLE_SYSTEM => messages.push(ProviderMessage::System(message.content.clone())),
             MESSAGE_ROLE_TOOL => {
-                let (tool_call_id, is_error) = match parse_tool_result(message) {
-                    Some(fields) => fields,
-                    None => {
-                        if message
-                            .metadata
-                            .as_deref()
-                            .is_some_and(|raw| !raw.trim().is_empty())
-                        {
-                            warn!(
-                                message_id = %message.id,
-                                seq = message.seq,
-                                "ignoring invalid tool metadata in provider history"
-                            );
+                let (tool_call_id, is_error) =
+                    match parse_tool_result(&message.role, message.metadata.as_deref()) {
+                        Some(fields) => fields,
+                        None => {
+                            if message
+                                .metadata
+                                .as_deref()
+                                .is_some_and(|raw| !raw.trim().is_empty())
+                            {
+                                warn!(
+                                    message_id = %message.id,
+                                    seq = message.seq,
+                                    "ignoring invalid tool metadata in provider history"
+                                );
+                            }
+                            (message.id.clone(), false)
                         }
-                        (message.id.clone(), false)
-                    }
-                };
+                    };
                 messages.push(ProviderMessage::Tool {
                     tool_call_id,
                     content: message.content.clone(),

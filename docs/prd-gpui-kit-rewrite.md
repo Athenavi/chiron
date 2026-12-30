@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成十七批 M1/M2 垂直切片（详见 §1.1）。
+并完成十八批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -74,6 +74,10 @@
   新增作用域消息 HTTP API：`GET|POST /v1/sessions/{id}/messages`（chat:read/write），
   支持读取按 seq 排序的消息与追加 user 消息（内容 ≤48KiB，拒绝未知字段，原文保存/返回），
   InMemory 与 SQLite 适配器共用同一鉴权语义，越权会话 404、存储故障 500 fail-closed。
+  对外消息（GET messages 与 turn 响应）按角色投影白名单工具字段：assistant 可带
+  `tool_calls`（`id`/`name`/`arguments` 原始 JSON 文本），tool 可带 `tool_call_id`/`is_error`；
+  与 Agent 历史回放共用严格解析，任一调用缺 id/name 时整份回退、坏/缺/角色不匹配的 metadata
+  安全忽略，未知键与原始 metadata 永不序列化；旧消息不伪造工具字段，鉴权与错误语义不变。
   新增文本回合执行 `POST /v1/sessions/{id}/turns`（空 JSON `{}`，chat:write）：用
   `AgentRuntime` + 注入的 Provider 对已落库消息运行回合，落库 turn、assistant/tool 消息与
   run_events，并以 `EventScope::for_session` 发布脱敏后的事件。AgentService 可通过
@@ -148,6 +152,12 @@
   Chat 还从最终 `TurnResult` 保存/展示当前会话 Token 用量（input/output，completed/failed/cancelled
   均以最终响应为准，SSE usage 不提前显示；新回合/重试/切换/新建/hydration/重载清空），增加
   `chat.usage*` 三语 key（103→106）；UI 测试 129→136。
+  Chat 还回放持久化历史工具调用：客户端 `MessageSummary` 新增 `tool_calls`/`tool_call_id`/`is_error`
+  （camelCase 公共 DTO；WireMessage 兼容 snake_case/camelCase 与旧响应），Chat 用纯函数按 assistant
+  工具调用批次 FIFO 配对结果并渲染只读历史卡；content 为空的 assistant 不再产生空气泡，已配对 tool
+  结果折叠进卡片，旧数据/孤立结果保留原气泡，重复 tool_call_id 不跨回合。历史卡显示工具名、
+  参数/结果摘要与成功/失败/未完成（新增 `chat.tool_incomplete`，三语 key 106→107），无任何审批
+  按钮；UI 测试 136→143。
   桌面入口已等待内嵌 SQLite/回环监听就绪（上限 10s，不等待外部网络）后创建真实
   `HttpChironClient` 并注入窗口；失败记录明确日志并降级静态壳。桌面支持 `CHIRON_OPENAI_API_KEY`/
   `CHIRON_OPENAI_MODEL`/可选 `CHIRON_OPENAI_BASE_URL` 和超时环境变量注入真实
@@ -211,6 +221,12 @@
   tool 结果保留；根因是网关消息投影/客户端消息 DTO 不携带 tool_calls）；同一条 assistant 消息的多个
   tool_calls 是顺序执行；等待审批时刷新未做运行时探索（网关无列出 pending approval 的 GET 路由，
   hydration 不恢复 SSE 临时审批卡）。
+  随后用当前 UI/client/gateway 代码重建 release wasm（25,343,769 B / 24.17MiB）验证历史工具调用回放：
+  Chrome 153 的 READ/WRITE/EDIT 三场景 116/116、Edge 159 的 READ 64/64 检查通过。READ 两个只读调用
+  完成/刷新后为两张只读历史卡、无审批按钮；WRITE 批准后为唯一 write_file 历史卡且无按钮；EDIT 后
+  历史卡参数为编辑后参数；完成后与刷新后均无空“助手”/重复工具气泡；0 个 HTTP 4xx/5xx、0 console.error、
+  0 未捕获异常；turn/GET 响应与只读 SQLite 均只见白名单字段、无原始 metadata，报告见
+  `reports/browser-e2e-history-smoke.md`。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
@@ -222,7 +238,7 @@
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
   B1 第二批清理了剩余项目级 README 引用（实际仅 `SkillsView.vue` 1 行注释需要更新，其余均为示例
   文件名/夹具/真实存在子文档；`.gitignore` 中残留 README 指代同步去掉），编码与门禁复检通过。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 688 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 700 passed / 0 failed；
   `cargo test --manifest-path vendor/gpui_platform_web/Cargo.toml --target-dir target` 22 passed /
   0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
@@ -239,17 +255,21 @@
   Chat 默认 30s 请求超时小于网关 300s 回合超时，长回合需显式调大或改流式。
   尚未用真实外部 LLM 端点测试，只有本地 OpenAI SSE stub 经真实 provider/gateway 的端到端测试；
   Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息、run_turn/SSE text+thinking/长消息换行/
-  工具卡/Approval/Reject/Edit/Stop 与 Token 用量（Chrome/Edge，最新 release 24.13MiB）；整段替换
+  工具卡/Approval/Reject/Edit/Stop 与 Token 用量（Chrome/Edge，最新 release 24.17MiB）；整段替换
   输入镜像缺陷已由本地 vendored patch 修复并在两浏览器回归（局部选区/插入/删除/IME 形状/中文/emoji
   由 15 项原生单测覆盖），但升级 gpui 或 gpui-kit 时该 `0.3.0` 补丁可能失效，须评估上游版本并重跑
-  回归；已在 Chrome/Edge 验证 `list_files`+`read_file` 只读工具与已落库会话的刷新/重启恢复，但刷新后
-  工具调用名称/参数不回放（显示空助手气泡）、Token 用量不持久化，待审批中刷新/重启恢复、并行工具
-  执行、审批超时/重试、等待审批时取消与断流重连尚未验证；一次探索性运行曾见
+  回归；已在 Chrome/Edge 验证 `list_files`+`read_file` 只读工具、刷新/重启恢复与历史工具卡（名称/
+  参数/结果回放，空气泡与重复工具气泡已修复），但 Token 用量不持久化，历史卡只读、不恢复待审批，
+  待审批中刷新/重启恢复、并行工具执行、审批超时/重试、等待审批时取消与断流重连尚未验证；工具
+  参数/结果仍全量进入消息 API/客户端，只在 UI 摘要截断；一次探索性运行曾见
   账号头短暂空白、正式 Chrome/Edge 重跑未复现，原因未定位；CLI 已用 `--web-dir` 原生托管 dist，
   并通过 `--workspace` 复用引擎工具集（本地 OpenAI stub 经真实 CLI 的 write_file 审批 E2E 已过），
   但仅实现 serve/migrate/health
   （无 start/stop/status/import-legacy；根内符号链接视为可信部署内容），
   非回环部署受本地引导闸门限制；Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
+  真实桌面窗口直接启动验收还发现：当前 debug `chiron-desktop` 注入真实客户端后，首次 hydration 在
+  GPUI 主线程调用 reqwest 触发 `there is no reactor running, must be called from the context of a
+  Tokio 1.x runtime` panic（未进入 Tokio runtime）；该既有组合根缺陷尚未修复，本轮浏览器验收走 Web 入口。
   登录失败限流仅在进程内、每个 AppState 一份，多实例/重启不共享且无全局 IP 限流；同一 NAT/反代出口
   共享 identifier 桶，取不到 peer 时退化为 identifier-only，随机 identifier 仍可触发 Argon2 CPU
   成本；旧 bcrypt 兼容已支持 `$2a$`/`$2b$`/`$2y$`，升级是尽力写入（失败保留旧摘要、下次重试；SQLite

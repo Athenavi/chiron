@@ -5,7 +5,7 @@ mod support;
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, HttpChironClient, MessageSummary, TurnResult,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use support::{StubResponse, StubServer};
 
 const TOKEN_ONE: &str = "chiron_turn_token_one_0123456789abcdef";
@@ -35,24 +35,6 @@ fn auth_envelope(token: &str) -> String {
     .to_string()
 }
 
-fn message_json(
-    id: &str,
-    session_id: &str,
-    seq: i64,
-    role: &str,
-    content: &str,
-    at: &str,
-) -> Value {
-    json!({
-        "id": id,
-        "session_id": session_id,
-        "seq": seq,
-        "role": role,
-        "content": content,
-        "created_at": at
-    })
-}
-
 #[tokio::test]
 async fn run_turn_posts_an_empty_object_and_maps_the_completed_turn() {
     let session_id = "sess/one?x#y z";
@@ -64,8 +46,29 @@ async fn run_turn_posts_an_empty_object_and_maps_the_completed_turn() {
             "turn_id": "turn_1",
             "status": "completed",
             "messages": [
-                message_json("msg_3", session_id, 3, "assistant", "Hello from the model", assistant_at),
-                message_json("msg_4", session_id, 4, "tool", "echo {\"ok\":true}", tool_at)
+                {
+                    "id": "msg_3",
+                    "session_id": session_id,
+                    "seq": 3,
+                    "role": "assistant",
+                    "content": "Hello from the model",
+                    "created_at": assistant_at,
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "name": "echo",
+                        "arguments": "{\"value\":\"hello\"}"
+                    }]
+                },
+                {
+                    "id": "msg_4",
+                    "session_id": session_id,
+                    "seq": 4,
+                    "role": "tool",
+                    "content": "echo {\"ok\":true}",
+                    "created_at": tool_at,
+                    "tool_call_id": "call_1",
+                    "is_error": false
+                }
             ],
             "input_tokens": 120,
             "output_tokens": 45,
@@ -100,6 +103,13 @@ async fn run_turn_posts_an_empty_object_and_maps_the_completed_turn() {
                 role: "assistant".to_owned(),
                 content: "Hello from the model".to_owned(),
                 created_at: 1_700_000_001_500,
+                tool_calls: vec![chiron_client::MessageToolCall {
+                    id: "call_1".to_owned(),
+                    name: "echo".to_owned(),
+                    arguments: "{\"value\":\"hello\"}".to_owned(),
+                }],
+                tool_call_id: None,
+                is_error: None,
             },
             MessageSummary {
                 id: "msg_4".to_owned(),
@@ -108,6 +118,9 @@ async fn run_turn_posts_an_empty_object_and_maps_the_completed_turn() {
                 role: "tool".to_owned(),
                 content: "echo {\"ok\":true}".to_owned(),
                 created_at: 1_700_000_002_000,
+                tool_calls: Vec::new(),
+                tool_call_id: Some("call_1".to_owned()),
+                is_error: Some(false),
             },
         ]
     );
@@ -179,6 +192,9 @@ async fn run_turn_accepts_camel_case_and_base_paths_but_requires_zero_or_more_me
                 role: "assistant".to_owned(),
                 content: "contract".to_owned(),
                 created_at: 22,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                is_error: None,
             }],
             input_tokens: 3,
             output_tokens: 4,

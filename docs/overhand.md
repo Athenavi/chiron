@@ -13,7 +13,7 @@
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
   `gpui_platform_web 0.3.0` 通过根 `rust/Cargo.toml` 的 `[patch.crates-io]` 使用本地
   `rust/vendor/gpui_platform_web/`（输入镜像修复；升级 gpui-kit/gpui 时须评估上游并重跑回归）。
-- 已完成十七批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
+- 已完成十八批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
@@ -32,7 +32,8 @@
   网关未知账号/无口令 dummy Argon2 时序均衡与口令登录失败限流、
   vendored gpui_platform_web 的选区受限输入镜像修复与 Chrome/Edge 一次 `Input.insertText` 回归、
   网关 bcrypt 0.19 旧摘要兼容与 Argon2id 升级、Chrome/Edge 只读工具及已落库会话的刷新/CLI 重启恢复
-  （各 57/57 检查）。
+  （各 57/57 检查）、历史工具调用回放（网关白名单投影、客户端 DTO、Chat 只读历史卡；
+  Chrome 116/116、Edge 64/64 真实浏览器验收通过，详见 §4.1）。
   **这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
@@ -100,23 +101,31 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    压缩/预算/持久化尚未接线。
 3. **桌面/UI**：桌面与 Web 入口均已注入真实 `HttpChironClient`（失败时降级）；Chat 已能加载/显示
    消息、发送后自动生成回合、按 SSE text 增量流式显示并由最终响应校准，展示临时工具卡、
-   审批批准/拒绝/编辑并支持停止按钮；桌面具备受限工作区工具；已有可折叠 thinking 过程卡与
+   审批批准/拒绝/编辑并支持停止按钮；持久化 assistant 工具调用与 tool 结果在完成后/刷新后
+   以只读历史工具卡回放（无空气泡/重复工具气泡，无审批按钮）；桌面具备受限工作区工具；已有
+   可折叠 thinking 过程卡与
    最终 Token 用量；但无 Markdown/附件；长 assistant 消息换行/流式 thinking 已在最新 release 的
-   Chrome/Edge 验证，真实桌面窗口视觉/IME 未验收；
+   Chrome/Edge 验证；直接启动当前 debug 桌面窗口仍有 §4.1 的 Tokio runtime panic（待修），
+   真实桌面窗口视觉/IME 未验收；
    Chat 默认 HTTP 超时 30s，可能短于网关 300s 回合超时；
    桌面在窗口打开前
    最多等待本地服务就绪 10s（不等待外部网络），启动失败仅日志降级、无窗口内错误提示；
    真实窗口、托盘、快捷键、
    DPAPI/Windows Hello、自动更新、IME/高 DPI/RTL 未做人工验收。
-4. **Web/客户端**：Chrome/Edge 的真实全链路 smoke 已通过（最新 release wasm 24.13MiB，真实
+4. **Web/客户端**：Chrome/Edge 的真实全链路 smoke 已通过（最新历史卡验收 release wasm 24.17MiB，真实
    `chiron-cli serve --web-dir` 同源托管 + 本地 OpenAI stub）：bootstrap/会话/messages/run_turn/
    SSE text+thinking/最终回复/长消息换行/Token 用量，以及 `--workspace` 下工具卡/Approve/Reject/
    Edit/Stop（Chrome/Edge 各四场景）均验证；随后只读工具（同一条 assistant 消息内 `list_files` +
    `read_file` 两个调用，无审批按钮/请求）与已落库会话恢复也通过：刷新、CLI 用同一 data-dir 重启并从
    新 origin 重开页面均恢复同一 5 条消息，重启后发送新消息完成第二回合（55/22）；各 57/57 检查，
    0 HTTP 错误/console.error/异常，DB 1 会话/7 消息/2 回合；报告
-   `reports/browser-e2e-persistence-smoke.md`。仍缺：刷新后持久化 tool-call 名称/参数不回放
-   （content 为空，显示空助手气泡）、Token 用量不持久化（按当前设计清空）、待审批中刷新/重启恢复
+   `reports/browser-e2e-persistence-smoke.md`。随后重建 release wasm（25,343,769 B / 24.17MiB）真实验收
+   历史工具调用回放：Chrome 的 READ/WRITE/EDIT 116/116、Edge 的 READ 64/64 通过；完成后与刷新后
+   均显示历史只读工具卡（工具名/参数/结果，成功/失败状态，无审批按钮），content 为空的 assistant
+   不再显示空气泡，已配对 tool 结果不重复为独立气泡，EDIT 历史参数为编辑后参数；报告
+   `reports/browser-e2e-history-smoke.md`。网关只按角色投影 assistant `tool_calls` 与 tool
+   `tool_call_id`/`is_error`，原始 metadata 不外泄。仍缺：Token 用量不持久化
+   （按当前设计清空）、待审批中刷新/重启恢复
    （未验证，网关无列出 pending approval 的 GET 路由）、并行工具执行（同消息多个 tool_calls 当前
    顺序执行）、审批超时/重试、等待审批时取消、断流重连/失败恢复。gpui-platform_web 0.3.0 整段替换
    共享前缀时丢前缀的输入镜像缺陷已由本地 vendored patch 修复，Chrome 153/Edge 159 各以一次
@@ -133,6 +142,27 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    Go/Python/编码/门禁验证通过）；第二批已清理剩余项目级 README 说明（仅 1 个 Vue 注释需改，
    其余均为夹具/示例/真实子文档；.gitignore 的 README 指代同步移除）；其余冗余注释、无引用死代码与
    B2–B7 业务删除仍按 PRD §11 门禁推进。
+
+## 4.1 历史工具回放边界与桌面启动缺口（当前快照）
+
+- 历史工具卡只读：不显示也不发送 Approve / Reject / Edit；待审批中刷新/重启恢复仍未实现
+  （网关无列出 pending approval 的 GET 路由，hydration 只恢复已落库消息）。
+- 工具参数与结果仍全量进入 `GET /v1/sessions/{id}/messages`、turn 响应和客户端 DTO；
+  Chat 展示时的 400/600 字符只是显示摘要，不是 API 限制或脱敏。
+- 历史配对按 assistant 工具调用批次进行：新的 assistant 或 user 消息会结束上一批未配对调用；
+  重复 `tool_call_id` 在批次内按顺序消费、不跨回合；未配对调用显示“未完成”，旧数据或孤立
+  tool 消息仍作为普通工具气泡原样显示。
+- 旧消息或损坏 metadata 安全回退：assistant 不输出 `tool_calls`，tool 不伪造
+  `tool_call_id`/`is_error`；角色不匹配的 metadata 同样忽略，原始 metadata 与未知键不进入响应。
+- 已在 Chrome 153 / Edge 159 验证 READ/WRITE/EDIT 的历史卡（116/116、64/64）；未做真实桌面窗口、
+  读屏/IME/高 DPI 人工验收。Token 用量不持久化；并行工具、审批超时/重试、等待审批时取消、
+  断流重连/失败恢复仍未实现或未验证。
+- 真实桌面启动缺口：直接运行当前 debug 构建的 `chiron-desktop`（注入真实客户端）时，首次
+  hydration 在 GPUI 主线程调用 `reqwest` 触发 panic
+  `there is no reactor running, must be called from the context of a Tokio 1.x runtime`
+  （`chiron-ui` hydrate → `reqwest::Client::execute_request` → `tokio::time::sleep`；桌面入口未在该线程
+  进入 Tokio runtime）。这是既有组合根问题，不是历史回放改动引入，尚未修复；目前浏览器验收走
+  Web 入口（`chiron-cli serve --web-dir`）。
 
 ## 5. 环境注意
 
