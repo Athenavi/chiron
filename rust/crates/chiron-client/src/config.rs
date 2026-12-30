@@ -1,6 +1,8 @@
 //! Client configuration, transport policy, and base URL validation.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use url::{Host, Url};
 
@@ -681,11 +683,25 @@ pub(crate) fn sse_backoff_delay(
 }
 
 /// A per-stream jitter seed derived from the current time.
+///
+/// wasm32 uses the browser's `Date.now()` plus a process-local counter: std's
+/// `SystemTime::now()` traps on wasm32-unknown-unknown.
 pub(crate) fn sse_jitter_seed() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let millis = js_sys::Date::now() as u64;
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        millis.rotate_left(17) ^ sequence.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
 }
 
 /// The stable error returned when an SSE stream produces no bytes within its idle timeout.
