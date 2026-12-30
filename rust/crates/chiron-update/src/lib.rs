@@ -8,17 +8,18 @@
 //!   RSA-3072 signature verification.
 //! - [`manifest`]: the signed update manifest envelope and strict validation.
 //! - [`client`]: startup update check and streaming download + SHA-256 check.
+//! - [`delta`]: deterministic content-defined `chrdelta-v1` patches.
 //! - [`apply`]: offline, backup-first file replacement with rollback.
 //! - [`generate`]: unsigned manifest payload generation for the release job.
 //!
-//! The first slice implements full-payload download/verification and the
-//! offline applier. Delta assets are represented in the manifest schema, but
-//! patch generation/application is stored as a later slice; no placeholder
-//! binary patch is accepted as a delta.
+//! Delta assets are generated and verified by this crate; they are still
+//! signed only through the release manifest. The desktop UI/startup wiring and
+//! post-start health rollback are outside this crate.
 
 pub mod apply;
 pub mod authenticode;
 pub mod client;
+pub mod delta;
 pub mod error;
 pub mod generate;
 pub mod hash;

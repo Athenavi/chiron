@@ -1,13 +1,17 @@
 use std::fs;
 use std::path::PathBuf;
 
+use chiron_update::delta::{DeltaMetadata, generate_delta};
 use chiron_update::error::UpdateError;
-use chiron_update::generate::{AssetInput, ManifestInput, build_manifest, manifest_payload_bytes};
+use chiron_update::generate::{
+    AssetInput, DeltaInput, ManifestInput, build_manifest, manifest_payload_bytes,
+};
 use chiron_update::trust::TrustAnchor;
 use chiron_update::{verify_manifest_envelope, windows_file_version_text};
 
 fn usage() -> &'static str {
-    "chiron-update-tool emit-manifest --stage-dir <dir> --version <semver> --full-asset <name> --full-path <file> --out <json> [--installer-asset <name> --installer-path <file>] [--min-updater-version <semver>] [--notes <text>] [--published-at <text>]\n\
+    "chiron-update-tool emit-manifest --stage-dir <dir> --version <semver> --full-asset <name> --full-path <file> --out <json> [--installer-asset <name> --installer-path <file>] [--delta-metadata <json>]... [--min-updater-version <semver>] [--notes <text>] [--published-at <text>]\n\
+     chiron-update-tool generate-delta --asset <name> --base-version <semver> --base-dir <dir> --target-version <semver> --target-dir <dir> --out <bin> --metadata-out <json>\n\
      chiron-update-tool verify --envelope <chiron-update.json>\n\
      chiron-update-tool verify-file --path <signed.exe>\n\
      chiron-update-tool version --version <semver>"
@@ -42,6 +46,7 @@ fn run() -> Result<(), UpdateError> {
             let mut notes: Option<String> = None;
             let mut published_at: Option<String> = None;
             let mut out: Option<PathBuf> = None;
+            let mut delta_metadata_paths: Vec<PathBuf> = Vec::new();
             while let Some(flag) = args.next() {
                 match flag.as_str() {
                     "--stage-dir" => stage_dir = Some(PathBuf::from(take_value(&mut args, &flag)?)),
@@ -58,6 +63,9 @@ fn run() -> Result<(), UpdateError> {
                     "--notes" => notes = Some(take_value(&mut args, &flag)?),
                     "--published-at" => published_at = Some(take_value(&mut args, &flag)?),
                     "--out" => out = Some(PathBuf::from(take_value(&mut args, &flag)?)),
+                    "--delta-metadata" => {
+                        delta_metadata_paths.push(PathBuf::from(take_value(&mut args, &flag)?))
+                    }
                     "--help" | "-h" => {
                         println!("{}", usage());
                         return Ok(());
@@ -75,9 +83,34 @@ fn run() -> Result<(), UpdateError> {
                     ));
                 }
             };
+            let version =
+                version.ok_or_else(|| UpdateError::Manifest("missing --version".to_owned()))?;
+            let mut deltas = Vec::with_capacity(delta_metadata_paths.len());
+            for path in delta_metadata_paths {
+                let bytes = fs::read(&path)?;
+                let metadata: DeltaMetadata = serde_json::from_slice(&bytes).map_err(|error| {
+                    UpdateError::Delta(format!(
+                        "invalid delta metadata {}: {error}",
+                        path.display()
+                    ))
+                })?;
+                if metadata.target_version != version {
+                    return Err(UpdateError::Delta(format!(
+                        "delta {} targets {}, but the update version is {version}",
+                        path.display(),
+                        metadata.target_version
+                    )));
+                }
+                deltas.push(DeltaInput {
+                    base_version: metadata.base_version,
+                    base_tree_sha256: metadata.base_tree_sha256,
+                    algorithm: metadata.algorithm,
+                    asset: metadata.asset,
+                    path: metadata.asset_path,
+                });
+            }
             let manifest = build_manifest(ManifestInput {
-                version: version
-                    .ok_or_else(|| UpdateError::Manifest("missing --version".to_owned()))?,
+                version,
                 stage_dir: stage_dir
                     .ok_or_else(|| UpdateError::Manifest("missing --stage-dir".to_owned()))?,
                 full: AssetInput {
@@ -87,7 +120,7 @@ fn run() -> Result<(), UpdateError> {
                         .ok_or_else(|| UpdateError::Manifest("missing --full-path".to_owned()))?,
                 },
                 installer,
-                deltas: vec![],
+                deltas,
                 min_updater_version,
                 published_at,
                 notes,
@@ -132,6 +165,70 @@ fn run() -> Result<(), UpdateError> {
                 verified.manifest.full.asset,
                 verified.trust_anchor_sha256,
                 verified.payload_sha256,
+            );
+        }
+        "generate-delta" => {
+            let mut asset: Option<String> = None;
+            let mut base_version: Option<String> = None;
+            let mut base_dir: Option<PathBuf> = None;
+            let mut target_version: Option<String> = None;
+            let mut target_dir: Option<PathBuf> = None;
+            let mut out: Option<PathBuf> = None;
+            let mut metadata_out: Option<PathBuf> = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--asset" => asset = Some(take_value(&mut args, &flag)?),
+                    "--base-version" => base_version = Some(take_value(&mut args, &flag)?),
+                    "--base-dir" => base_dir = Some(PathBuf::from(take_value(&mut args, &flag)?)),
+                    "--target-version" => target_version = Some(take_value(&mut args, &flag)?),
+                    "--target-dir" => {
+                        target_dir = Some(PathBuf::from(take_value(&mut args, &flag)?))
+                    }
+                    "--out" => out = Some(PathBuf::from(take_value(&mut args, &flag)?)),
+                    "--metadata-out" => {
+                        metadata_out = Some(PathBuf::from(take_value(&mut args, &flag)?))
+                    }
+                    "--help" | "-h" => {
+                        println!("{}", usage());
+                        return Ok(());
+                    }
+                    other => return Err(UpdateError::Manifest(format!("unknown option {other}"))),
+                }
+            }
+            let asset = asset.ok_or_else(|| UpdateError::Manifest("missing --asset".to_owned()))?;
+            let base_version = base_version
+                .ok_or_else(|| UpdateError::Manifest("missing --base-version".to_owned()))?;
+            let base_dir =
+                base_dir.ok_or_else(|| UpdateError::Manifest("missing --base-dir".to_owned()))?;
+            let target_version = target_version
+                .ok_or_else(|| UpdateError::Manifest("missing --target-version".to_owned()))?;
+            let target_dir = target_dir
+                .ok_or_else(|| UpdateError::Manifest("missing --target-dir".to_owned()))?;
+            let out = out.ok_or_else(|| UpdateError::Manifest("missing --out".to_owned()))?;
+            let metadata_out = metadata_out
+                .ok_or_else(|| UpdateError::Manifest("missing --metadata-out".to_owned()))?;
+            let metadata = generate_delta(
+                &asset,
+                &base_version,
+                &base_dir,
+                &target_version,
+                &target_dir,
+                &out,
+            )?;
+            let payload = serde_json::to_vec_pretty(&metadata).map_err(|error| {
+                UpdateError::Manifest(format!("serialize delta metadata: {error}"))
+            })?;
+            if let Some(parent) = metadata_out.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&metadata_out, payload)?;
+            println!(
+                "wrote delta {} (size {}, replaced {}, deleted {}, unchanged {})",
+                out.display(),
+                metadata.size,
+                metadata.replace_files,
+                metadata.delete_files,
+                metadata.unchanged_files
             );
         }
         "verify-file" => {

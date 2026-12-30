@@ -55,6 +55,9 @@ pub enum UpdateError {
     #[error("invalid apply plan: {0}")]
     Plan(String),
 
+    #[error("delta error: {0}")]
+    Delta(String),
+
     #[error("apply failed: {0}")]
     Apply(String),
 

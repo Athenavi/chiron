@@ -17,6 +17,11 @@ on:
         required: false
         default: false
         type: boolean
+      delta_base_tag:
+        description: 'Optional older release tag (e.g. V2.270101.1) to build a chrdelta-v1 patch from'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -108,6 +113,7 @@ jobs:
     env:
       VERSION: ${{ needs.build.outputs.version }}
       TAG: ${{ needs.build.outputs.tag }}
+      DELTA_BASE_TAG: ${{ inputs.delta_base_tag }}
       GH_TOKEN: ${{ github.token }}
       CHIRON_RELEASE_PFX_BASE64: ${{ secrets.CHIRON_RELEASE_PFX_BASE64 }}
       CHIRON_RELEASE_PFX_PASSWORD: ${{ secrets.CHIRON_RELEASE_PFX_PASSWORD }}
@@ -211,6 +217,40 @@ jobs:
           Compress-Archive -Path 'dist/windows/stage/*' -DestinationPath $payload -CompressionLevel Optimal -Force
           $installer = "dist/windows/chiron-desktop-$env:VERSION-win-x64-setup.exe"
           $tool = 'dist/windows/tools/chiron-update-tool.exe'
+          $deltaMetadata = @()
+          $deltaAssets = @()
+          $baseTag = [string]$env:DELTA_BASE_TAG
+          if (-not $baseTag -and $env:GITHUB_REF_TYPE -eq 'tag') {
+            $baseTag = @(gh release list --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName' 2>$null |
+              Where-Object { $_ -match '^V2' -and $_ -ne $env:TAG }) | Select-Object -First 1
+          }
+          if ($baseTag) {
+            if ($baseTag -notmatch '^V(\d+\.\d+\.\d+)$') { throw "invalid delta base tag: $baseTag" }
+            $baseVersion = $Matches[1]
+            $baseZip = "chiron-desktop-$baseVersion-win-x64-payload.zip"
+            $baseDir = "dist/windows/delta-base/$baseVersion"
+            New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
+            gh release download $baseTag --pattern $baseZip --dir (Split-Path -Parent $baseDir) --clobber
+            if ($LASTEXITCODE -ne 0) { throw "failed to download delta base payload from $baseTag" }
+            Expand-Archive -Path (Join-Path (Split-Path -Parent $baseDir) $baseZip) -DestinationPath (Join-Path $baseDir 'tree') -Force
+            $deltaAsset = "chiron-desktop-$env:VERSION-win-x64-delta-from-$baseVersion.bin"
+            $deltaPath = "dist/windows/$deltaAsset"
+            $deltaMeta = "dist/windows/delta-metadata-from-$baseVersion.json"
+            & $tool generate-delta `
+              --asset $deltaAsset `
+              --base-version $baseVersion `
+              --base-dir (Join-Path $baseDir 'tree') `
+              --target-version $env:VERSION `
+              --target-dir 'dist/windows/stage' `
+              --out $deltaPath `
+              --metadata-out $deltaMeta
+            if ($LASTEXITCODE -ne 0) { throw "delta generation failed (exit $LASTEXITCODE)" }
+            $deltaMetadata += $deltaMeta
+            $deltaAssets += $deltaPath
+            Write-Host "generated delta from $baseTag: $deltaPath ($((Get-Item $deltaPath).Length) bytes)"
+          }
+          $deltaArgs = @()
+          foreach ($metadataPath in $deltaMetadata) { $deltaArgs += @('--delta-metadata', $metadataPath) }
           & $tool emit-manifest `
             --stage-dir 'dist/windows/stage' `
             --version $env:VERSION `
@@ -218,6 +258,7 @@ jobs:
             --full-path $payload `
             --installer-asset "chiron-desktop-$env:VERSION-win-x64-setup.exe" `
             --installer-path $installer `
+            @deltaArgs `
             --min-updater-version '2.270101.1' `
             --notes "Chiron $env:TAG for Windows x64. See the GitHub Release page for details." `
             --out 'dist/windows/chiron-update.payload.json'
@@ -229,7 +270,7 @@ jobs:
             $installer,
             $payload,
             'dist/windows/chiron-update.json'
-          )
+          ) + $deltaAssets
           $lines = foreach ($asset in $assets) {
             $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $(Split-Path -Leaf $asset)"
@@ -296,6 +337,7 @@ jobs:
             dist/windows/chiron-desktop-${{ env.VERSION }}-win-x64-payload.zip
             dist/windows/chiron-update.json
             dist/windows/SHA256SUMS.txt
+            dist/windows/*.bin
 
       - name: Create draft GitHub Release
         if: github.ref_type == 'tag'
@@ -318,9 +360,10 @@ jobs:
           ) | Set-Content -LiteralPath $notesPath -Encoding utf8
           $installer = "dist/windows/chiron-desktop-$env:VERSION-win-x64-setup.exe"
           $payload = "dist/windows/chiron-desktop-$env:VERSION-win-x64-payload.zip"
+          $deltaAssets = @(Get-ChildItem -Path 'dist/windows' -Filter '*.bin' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
           gh release create $tag $installer $payload --draft --title "Chiron $tag" --notes-file $notesPath
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
           # The signed manifest is uploaded last so a partial upload never
           # exposes a manifest referring to missing assets.
-          gh release upload $tag 'dist/windows/chiron-update.json' 'dist/windows/SHA256SUMS.txt'
+          gh release upload $tag 'dist/windows/chiron-update.json' 'dist/windows/SHA256SUMS.txt' @deltaAssets
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }

@@ -91,6 +91,9 @@ directly by the release crates:
 | `tracing-subscriber` | 0.3.24 | MIT | Eliza Weisman, David Barsky, Tokio Contributors — https://github.com/tokio-rs/tracing |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | Microsoft Corporation (Copyright (c) Microsoft Corporation) — https://github.com/microsoft/windows-rs |
 | `embed-resource` | 3.0.12 | MIT | nabijaczleweli and contributors — https://github.com/nabijaczleweli/rust-embed-resource (build-time only; not linked into the shipped binaries) |
+| `zstd` | 0.14.6 | BSD-3-Clause | gyscos and contributors — https://github.com/gyscos/zstd-rs |
+| `zstd-safe` | 8.5.0 | BSD-3-Clause | gyscos and contributors — https://github.com/gyscos/zstd-rs |
+| `zstd-sys` | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | gyscos and contributors — https://github.com/gyscos/zstd-rs |
 
 All other direct dependencies of the two new crates were already present in
 `rust/Cargo.lock` and are not new third-party packages. This section documents the
