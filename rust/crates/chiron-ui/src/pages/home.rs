@@ -40,6 +40,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_client::{
@@ -649,12 +650,20 @@ fn last_seven_days_query(now_ms: i64) -> UsageQuery {
     UsageQuery::new().from_ms(from).to_ms(to)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .unwrap_or(0)
+}
+
+/// 浏览器墙钟。裸 wasm 的 `SystemTime::now()` 会直接 trap；`Date.now()` 是真实的当前时间，
+/// 不依赖宿主额外注入，因此 Web 端的“最近 7 天”用量窗口与桌面端语义一致。
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> i64 {
+    js_sys::Date::now() as i64
 }
 
 /// Home 页面的独立 GPUI 实体。

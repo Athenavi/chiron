@@ -29,26 +29,11 @@
 //! # wasm 与时钟
 //!
 //! “近 7 天 / 近 30 天”需要一个“当前时间”。裸 `wasm32-unknown-unknown` 的
-//! `std::time::SystemTime::now()` 会直接 trap，因此默认 [`SystemUsageClock`] 在 wasm 上返回
-//! `None`；此时相对区间会在页面内显示真实错误（不发送请求），而“全部”和“自定义 Unix ms”
-//! 仍然可用。Web 宿主若能从 `Date.now()` 读取墙钟，可用
-//! [`BillingPage::with_client_and_clock`] 注入自己的 [`UsageClock`]。
-//!
-//! ```ignore
-//! // 在 chiron-web 等已有 js_sys 依赖的宿主 crate 中：
-//! use chiron_ui::pages::billing::{BillingPage, UsageClock};
-//!
-//! struct WebClock;
-//! impl UsageClock for WebClock {
-//!     fn now_ms(&self) -> Option<i64> {
-//!         Some(js_sys::Date::now() as i64)
-//!     }
-//! }
-//!
-//! let page = cx.new(|_| {
-//!     BillingPage::with_client_and_clock(client.clone(), theme, lang, Arc::new(WebClock))
-//! });
-//! ```
+//! `std::time::SystemTime::now()` 会直接 trap，因此默认 [`SystemUsageClock`] 在 wasm 上使用
+//! 浏览器的 `Date.now()`（通过 `js-sys`）读取真实墙钟；桌面端读取系统时间。自定义
+//! [`UsageClock`] 仍可经 [`BillingPage::with_client_and_clock`] 注入（例如测试或非浏览器
+//! 宿主）；若注入的时钟返回 `None`，相对区间会在页面内显示真实错误（不发送请求），而
+//! “全部”和“自定义 Unix ms”仍然可用。
 //!
 //! # 数据语义
 //!
@@ -106,8 +91,8 @@ pub trait UsageClock: 'static {
     fn now_ms(&self) -> Option<i64>;
 }
 
-/// 默认时钟：桌面/原生读取系统时间；wasm32 返回 `None`（std 的 `SystemTime::now` 在
-/// `wasm32-unknown-unknown` 上会 trap），由宿主注入 [`UsageClock`] 后启用相对区间。
+/// 默认时钟：桌面/原生读取系统时间；wasm32 读取浏览器 `Date.now()`（std 的
+/// `SystemTime::now` 在 `wasm32-unknown-unknown` 上会 trap）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemUsageClock;
 
@@ -122,7 +107,7 @@ impl UsageClock for SystemUsageClock {
 
     #[cfg(target_arch = "wasm32")]
     fn now_ms(&self) -> Option<i64> {
-        None
+        Some(js_sys::Date::now() as i64)
     }
 }
 

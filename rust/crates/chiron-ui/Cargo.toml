@@ -13,5 +13,9 @@ gpui-kit = { workspace = true, default-features = false, features = ["gpui-pre",
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# 浏览器墙钟（Date.now）；std::time::SystemTime::now 在 wasm32-unknown-unknown 上会 trap。
+js-sys = "0.3"
+
 [dev-dependencies]
 async-trait = "0.1"
