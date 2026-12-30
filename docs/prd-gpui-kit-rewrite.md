@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成十六批 M1/M2 垂直切片（详见 §1.1）。
+并完成十七批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -54,7 +54,7 @@
 - **网关**：口令改为 Argon2id + OS 随机盐，令牌与资源 id 改用 OS CSPRNG，令牌表只存 SHA-256 摘要；
   `/v1/sessions` 与 `/v1/events` 全部接入 Bearer 鉴权与最小 RBAC（`rbac` 模块）；
   会话按 `AuthUser.user_id + tenant_id` 隔离，越权访问统一 404，新增 401/403/吊销/跨租户回归测试。
-  口令登录加固：不存在的账号、无口令账号与损坏/非 argon2id PHC 均执行固定参数的 dummy Argon2id
+  口令登录加固：不存在的账号、无口令账号与损坏/不支持的哈希均执行固定参数的 dummy Argon2id
   后返回与错误口令完全相同的 401；InMemory 与 SQLite 均释放存储锁后再校验。按“规范化 identifier +
   canonical peer IP”（不信任 X-Forwarded-For，取不到 peer 时只用 identifier）做进程内有界固定窗口
   失败限流：默认 10 次/900 秒、最多 10000 个 key，超限统一 429 + `Retry-After`，不调用校验也不签发
@@ -62,6 +62,12 @@
   `CHIRON_GATEWAY_LOGIN_RATE_LIMIT_{MAX_ATTEMPTS,WINDOW_SECS,MAX_KEYS}` 覆盖并校验必须为正数；
   空凭据本地 owner 引导、半凭据 400、GET/DELETE auth、会话/SSE/回合/审批/取消路径不受影响。
   gateway 测试 151→166，新增时序、统一响应、限流阈值/隔离/恢复/淘汰与回归覆盖。
+  旧 bcrypt 兼容：新增 `bcrypt 0.19`（依赖解析 0.19.3），仅兼容导入口令的 `$2a$`/`$2b$`/`$2y$` 摘要；
+  `$2x$`/`$2$`、未知算法与损坏摘要仍走 dummy Argon2id 后失败。bcrypt 校验及成功后的重哈希均在存储锁外；
+  正确口令才会触发升级，以当前 Argon2id 参数重哈希，InMemory 用比较并交换、SQLite 重读确认后只更新该
+  用户（`update_user` 无原子 CAS，与并发改密之间仍有极小窗口）；升级失败/并发冲突时本次登录成功、
+  保留旧摘要并在下次登录重试，日志仅含 user_id 与固定文案。错误口令不升级，401/限流/令牌/其他路由
+  语义不变；gateway 测试 166→172。
   EventBus 改为显式 `EventScope`（tenant 必填，可选 user/session），移除无作用域的
   `publish(String)`/`subscribe()`；SSE 订阅按已认证用户过滤，支持可选 `?session_id=` 收窄，
   同租户不同用户/不同租户/会话不匹配与 lag 后均不泄漏。
@@ -193,6 +199,18 @@
   `rust/vendor/gpui_platform_web/PATCHES.md` 与 `THIRD_PARTY_NOTICES.md`。vendor 另加空 `[workspace]`
   便于独立测试，并把因 registry manifest 缺 path-only dev-deps 而上游原生测试无法编译的
   `glyph_cache`/`run_replacements` 收紧为仅 wasm。
+  随后在 Chrome 153/Edge 159 复跑只读工具与已落库恢复（release wasm 仍是 25,301,203 B / 24.13MiB，真实
+  CLI + 本地 stub）：一条 assistant 消息内 `list_files` + `read_file` 两个调用在两浏览器均显示两张工具卡
+  与结果、无审批按钮/请求；刷新后经真实 bootstrap 与 GET sessions/messages 自动恢复同一会话的 5 条消息
+  （user、空 content 的 assistant tool-call、tool、tool、assistant），刷新到重启之间没有重放回合；停止
+  CLI 后用同一 data-dir/workspace 重启，从新 origin 重新 bootstrap 并恢复同样 5 条，随后发送新消息完成
+  第二个文本回合（55/22）。两浏览器各 57/57 项检查，0 个 HTTP 4xx/5xx、0 console.error、0 未捕获异常；
+  只读 DB 核对 1 会话/7 消息/2 completed 回合，工作区未变，报告见
+  `reports/browser-e2e-persistence-smoke.md`。同时记录了限制：Token 用量只在内存，刷新/重启后清空；
+  持久化 assistant tool-call 消息 content 为空，刷新后显示空“助手”气泡，工具名称/参数不回放（只有
+  tool 结果保留；根因是网关消息投影/客户端消息 DTO 不携带 tool_calls）；同一条 assistant 消息的多个
+  tool_calls 是顺序执行；等待审批时刷新未做运行时探索（网关无列出 pending approval 的 GET 路由，
+  hydration 不恢复 SSE 临时审批卡）。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
@@ -204,7 +222,7 @@
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
   B1 第二批清理了剩余项目级 README 引用（实际仅 `SkillsView.vue` 1 行注释需要更新，其余均为示例
   文件名/夹具/真实存在子文档；`.gitignore` 中残留 README 指代同步去掉），编码与门禁复检通过。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 682 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 688 passed / 0 failed；
   `cargo test --manifest-path vendor/gpui_platform_web/Cargo.toml --target-dir target` 22 passed /
   0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
@@ -224,8 +242,9 @@
   工具卡/Approval/Reject/Edit/Stop 与 Token 用量（Chrome/Edge，最新 release 24.13MiB）；整段替换
   输入镜像缺陷已由本地 vendored patch 修复并在两浏览器回归（局部选区/插入/删除/IME 形状/中文/emoji
   由 15 项原生单测覆盖），但升级 gpui 或 gpui-kit 时该 `0.3.0` 补丁可能失效，须评估上游版本并重跑
-  回归；尚未在浏览器验证 list_files/read_file、多工具并行、审批超时/重试、等待审批中取消、刷新重启与
-  断流重连；一次探索性运行曾见
+  回归；已在 Chrome/Edge 验证 `list_files`+`read_file` 只读工具与已落库会话的刷新/重启恢复，但刷新后
+  工具调用名称/参数不回放（显示空助手气泡）、Token 用量不持久化，待审批中刷新/重启恢复、并行工具
+  执行、审批超时/重试、等待审批时取消与断流重连尚未验证；一次探索性运行曾见
   账号头短暂空白、正式 Chrome/Edge 重跑未复现，原因未定位；CLI 已用 `--web-dir` 原生托管 dist，
   并通过 `--workspace` 复用引擎工具集（本地 OpenAI stub 经真实 CLI 的 write_file 审批 E2E 已过），
   但仅实现 serve/migrate/health
@@ -233,7 +252,9 @@
   非回环部署受本地引导闸门限制；Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
   登录失败限流仅在进程内、每个 AppState 一份，多实例/重启不共享且无全局 IP 限流；同一 NAT/反代出口
   共享 identifier 桶，取不到 peer 时退化为 identifier-only，随机 identifier 仍可触发 Argon2 CPU
-  成本；令牌轮换与旧 bcrypt 兼容/登录后升级 Argon2 未做。
+  成本；旧 bcrypt 兼容已支持 `$2a$`/`$2b$`/`$2y$`，升级是尽力写入（失败保留旧摘要、下次重试；SQLite
+  与并发改密仍有极小 TOCTOU），bcrypt 耗时随摘要 cost 与 Argon2id 不同且只使用口令前 72 字节；
+  令牌轮换尚未实现。
 
 ---
 

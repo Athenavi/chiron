@@ -1,0 +1,3815 @@
+{
+  "meta": {
+    "title": "Chiron real-browser E2E: read-only tools, refresh/restart persistence, second turn",
+    "browser": "edge",
+    "browserVersionText": "159.0.4402.78",
+    "browserExecutable": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "viewport": {
+      "width": 1418,
+      "height": 802,
+      "dpr": 1
+    },
+    "harness": "raw CDP, temporary Node driver; loopback OpenAI-compatible SSE stub",
+    "startedAt": "2026-12-30T00:46:25.668Z",
+    "repo": "D:/desket/compare/chiron",
+    "model": "chiron-persistence-e2e-model",
+    "userMessage1": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+    "userMessage2": "RESTART_CASE 重启后发送的新消息：请直接回复文本，确认会话仍然可用。",
+    "workspaceInitial": {
+      "notes/read-target.txt": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+      "alpha.txt": "ALPHA_FILE_FOR_LIST_FILES\n"
+    },
+    "expected": {
+      "firstTurnTokens": {
+        "input": 300,
+        "output": 80
+      },
+      "secondTurnTokens": {
+        "input": 55,
+        "output": 22
+      },
+      "transcriptAfterFirstTurn": [
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "assistant"
+      ],
+      "transcriptAfterSecondTurn": [
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "assistant",
+        "user",
+        "assistant"
+      ],
+      "readFinalText": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+      "restartFinalText": "重启后第二轮成功：CLI 用同一 data-dir 重新启动，历史会话仍在，新消息已得到新的助手回复。RESTART_SECOND_TURN_OK"
+    },
+    "releaseDist": {
+      "chiron_web.js": {
+        "bytes": 176091,
+        "sha256": "88f07e32ced6aa50c3423970fa1ee7d5969e6f96217c229e255f0386365c436a"
+      },
+      "chiron_web_bg.wasm": {
+        "bytes": 25301203,
+        "sha256": "0cd9881f7c7927d43cf36746215a588c3166993e55b9830863b7af5659892a61"
+      },
+      "index.html": {
+        "bytes": 3988,
+        "sha256": "eb72efda4a15c7eee3d585c1b61d65d7f42b27e843a1cd1690e0994537a757c8"
+      }
+    },
+    "git": {
+      "head": "1542787e5f491f7b9e2f35b4393ef239aacb7c35088846fab09b6ecc1445e605",
+      "branch": "gpui-kit"
+    },
+    "stubPort": 16494,
+    "browserArgs": [
+      "--headless",
+      "--remote-debugging-port=0",
+      "--user-data-dir=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\profile",
+      "--window-size=1440,900",
+      "--force-device-scale-factor=1",
+      "--hide-scrollbars",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-default-apps",
+      "--disable-sync",
+      "--metrics-recording-only",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--mute-audio",
+      "--disable-features=Translate,OptimizationHints,MediaRouter",
+      "about:blank"
+    ],
+    "browserVersion": {
+      "protocolVersion": "1.3",
+      "product": "Edg/159.0.4402.78",
+      "revision": "@61046c966d521af1a09faa023fb22cbcbb7fe70e",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "jsVersion": "15.9.17.7"
+    },
+    "origin1": "http://127.0.0.1:16497",
+    "origin2": "http://127.0.0.1:48867",
+    "gatewayTokenFingerprints": [
+      {
+        "length": 71,
+        "sha256Prefix": "f6121432f4d02d65"
+      },
+      {
+        "length": 71,
+        "sha256Prefix": "7821f65d40a2d9de"
+      },
+      {
+        "length": 71,
+        "sha256Prefix": "c99102de1eef1969"
+      }
+    ]
+  },
+  "phases": [
+    {
+      "name": "stub-ready",
+      "at": "2026-12-30T00:46:27.403Z",
+      "port": 16494,
+      "host": "127.0.0.1"
+    },
+    {
+      "name": "cli-first-ready",
+      "at": "2026-12-30T00:46:27.803Z",
+      "port": 16497,
+      "healthExit": 0
+    },
+    {
+      "name": "browser-ready",
+      "at": "2026-12-30T00:46:30.558Z",
+      "pid": 28336,
+      "product": "Edg/159.0.4402.78"
+    },
+    {
+      "name": "initial-hydrate",
+      "at": "2026-12-30T00:46:42.213Z",
+      "bootstrapStatus": 200,
+      "sessionsStatus": 200,
+      "canvas": {
+        "canvas": true,
+        "canvasRect": {
+          "x": 0,
+          "y": 0,
+          "width": 1418,
+          "height": 802
+        },
+        "title": "Chiron Web",
+        "readyState": "complete",
+        "status": {
+          "hidden": true,
+          "state": "loaded",
+          "display": "none",
+          "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+        },
+        "graphicsFailure": []
+      }
+    },
+    {
+      "name": "session-created",
+      "at": "2026-12-30T00:46:44.796Z",
+      "sessionId": "sess_35e44cd769b7b66377b0229175a13854"
+    },
+    {
+      "name": "read-tools-requested",
+      "at": "2026-12-30T00:46:47.886Z",
+      "stubRequestCount": 2
+    },
+    {
+      "name": "first-turn-complete",
+      "at": "2026-12-30T00:46:51.351Z",
+      "status": 200,
+      "turnId": "turn_488dbfc58b193fed92de20c2a8cf9638"
+    },
+    {
+      "name": "reload-verified",
+      "at": "2026-12-30T00:46:56.818Z",
+      "bootstrapStatus": 200,
+      "sessionsStatus": 200,
+      "messagesStatus": 200
+    },
+    {
+      "name": "cli-first-stopped",
+      "at": "2026-12-30T00:46:56.840Z",
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    {
+      "name": "cli-second-ready",
+      "at": "2026-12-30T00:46:57.280Z",
+      "port": 48867,
+      "healthExit": 0
+    },
+    {
+      "name": "restart-verified",
+      "at": "2026-12-30T00:47:03.461Z",
+      "bootstrapStatus": 200,
+      "sessionsStatus": 200,
+      "messagesStatus": 200
+    },
+    {
+      "name": "second-turn-complete",
+      "at": "2026-12-30T00:47:06.258Z",
+      "status": 200,
+      "turnId": "turn_5e512bb628ae4bbb1cc66900fef3c0aa"
+    },
+    {
+      "name": "cli-second-stopped",
+      "at": "2026-12-30T00:47:06.291Z",
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    {
+      "name": "stub-stopped",
+      "at": "2026-12-30T00:47:06.954Z",
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    {
+      "name": "browser-closed",
+      "at": "2026-12-30T00:47:07.698Z",
+      "code": 0,
+      "signal": null,
+      "timedOut": false
+    }
+  ],
+  "snapshots": {
+    "initial-home": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 4,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "initial-chat-empty": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 4,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "new-session-empty": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 7,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "read-case-typed": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 61,
+        "selectionStart": 61,
+        "selectionEnd": 61,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 7,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 61,
+            "selectionStart": 61,
+            "selectionEnd": 61,
+            "at": 1798591605425
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 61,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591605393
+          }
+        ],
+        "keydowns": []
+      }
+    },
+    "read-case-tools": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 61,
+        "selectionStart": 61,
+        "selectionEnd": 61,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 8,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 61,
+            "selectionStart": 61,
+            "selectionEnd": 61,
+            "at": 1798591605425
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 61,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591605393
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "shiftKey": false,
+            "target": "TEXTAREA",
+            "at": 1798591605859
+          }
+        ]
+      }
+    },
+    "read-case-final": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 61,
+        "selectionStart": 61,
+        "selectionEnd": 61,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 10,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 61,
+            "selectionStart": 61,
+            "selectionEnd": 61,
+            "at": 1798591605425
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 61,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591605393
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "shiftKey": false,
+            "target": "TEXTAREA",
+            "at": 1798591605859
+          }
+        ]
+      }
+    },
+    "reloaded-home": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "reloaded-chat": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "reloaded-top": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "restarted-home": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "restarted-chat": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "restarted-top": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    "restart-second-typed": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 40,
+        "selectionStart": 40,
+        "selectionEnd": 40,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 5,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 40,
+            "selectionStart": 40,
+            "selectionEnd": 40,
+            "at": 1798591624054
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 40,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591624040
+          }
+        ],
+        "keydowns": []
+      }
+    },
+    "second-turn-final": {
+      "title": "Chiron Web",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/",
+      "search": "",
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1418,
+        "height": 802
+      },
+      "textareaCount": 1,
+      "activeTag": "TEXTAREA",
+      "textarea": {
+        "valueLength": 40,
+        "selectionStart": 40,
+        "selectionEnd": 40,
+        "focused": true
+      },
+      "status": {
+        "hidden": true,
+        "state": "loaded",
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "graphicsFailure": [],
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "resourceCount": 8,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 40,
+            "selectionStart": 40,
+            "selectionEnd": 40,
+            "at": 1798591624054
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 40,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591624040
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "shiftKey": false,
+            "target": "TEXTAREA",
+            "at": 1798591624446
+          }
+        ]
+      }
+    }
+  },
+  "storageAudits": [
+    {
+      "label": "initial-home",
+      "at": "2026-12-30T00:46:36.932Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "initial-chat-empty",
+      "at": "2026-12-30T00:46:43.155Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "new-session-empty",
+      "at": "2026-12-30T00:46:44.644Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "read-case-typed",
+      "at": "2026-12-30T00:46:45.855Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "read-case-tools",
+      "at": "2026-12-30T00:46:47.692Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "read-case-final",
+      "at": "2026-12-30T00:46:51.142Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "reloaded-home",
+      "at": "2026-12-30T00:46:54.337Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "reloaded-chat",
+      "at": "2026-12-30T00:46:55.658Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "reloaded-top",
+      "at": "2026-12-30T00:46:56.251Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "restarted-home",
+      "at": "2026-12-30T00:47:00.965Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "restarted-chat",
+      "at": "2026-12-30T00:47:02.262Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "restarted-top",
+      "at": "2026-12-30T00:47:02.870Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "restart-second-typed",
+      "at": "2026-12-30T00:47:04.443Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    },
+    {
+      "label": "second-turn-final",
+      "at": "2026-12-30T00:47:06.037Z",
+      "localStorageKeys": [],
+      "sessionStorageKeys": [],
+      "cookieLength": 0,
+      "storageLeakCount": 0,
+      "resourceLeakCount": 0,
+      "urlPath": "/"
+    }
+  ],
+  "network": [
+    {
+      "seq": 1,
+      "requestId": "67A916DBABEA9D8236A5A2A657926B7D",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "resourceType": "Document",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:30.604Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "text/html",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:30.638Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:30.741Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 3988,
+      "encodedDataBytes": 0,
+      "encodedDataLength": 4270
+    },
+    {
+      "seq": 2,
+      "requestId": "42964.2",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "resourceType": "Script",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:30.747Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "text/javascript",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:30.754Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:30.758Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 3,
+      "dataBytes": 176091,
+      "encodedDataBytes": 176091,
+      "encodedDataLength": 176381
+    },
+    {
+      "seq": 3,
+      "requestId": "42964.3",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:30.760Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "application/wasm",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "25301203",
+        "content-type": "application/wasm",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:30.766Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:32.967Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 600,
+      "dataBytes": 25301203,
+      "encodedDataBytes": 25301203,
+      "encodedDataLength": 25301496
+    },
+    {
+      "seq": 4,
+      "requestId": "42964.4",
+      "method": "POST",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "resourceType": "Fetch",
+      "postData": "{\"mode\":\"local\"}",
+      "startedAt": "2026-12-30T00:46:35.583Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "302"
+      },
+      "responseAt": "2026-12-30T00:46:35.608Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:35.610Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 302,
+      "encodedDataBytes": 302,
+      "encodedDataLength": 411,
+      "authToken": {
+        "tokenLength": 71,
+        "tokenSha256Prefix": "f6121432f4d02d65"
+      },
+      "bodyKind": "authSession",
+      "responseJson": {
+        "success": true,
+        "user": {
+          "id": "usr_df810d316fdf3c7a81dac3fdf0862f0f",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "nickname": "Local",
+          "role": "owner",
+          "tenant_id": 1,
+          "password_set": false,
+          "must_change_password": false
+        },
+        "token": {
+          "tokenLength": 71,
+          "tokenSha256Prefix": "f6121432f4d02d65"
+        },
+        "rawChars": 302
+      }
+    },
+    {
+      "seq": 5,
+      "requestId": "42964.5",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:35.625Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "69"
+      },
+      "responseAt": "2026-12-30T00:46:35.638Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:35.639Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 69,
+      "encodedDataBytes": 69,
+      "encodedDataLength": 177,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [],
+          "total": 0,
+          "limit": 100,
+          "offset": 0
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 6,
+      "requestId": "42964.6",
+      "method": "POST",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions",
+      "resourceType": "Fetch",
+      "postData": "{\"title\":\"\"}",
+      "startedAt": "2026-12-30T00:46:43.456Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 201,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "164"
+      },
+      "responseAt": "2026-12-30T00:46:43.464Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:43.465Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 164,
+      "encodedDataBytes": 164,
+      "encodedDataLength": 278,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "id": "sess_35e44cd769b7b66377b0229175a13854",
+          "title": "New session",
+          "created_at": "2026-12-30T00:46:43Z",
+          "updated_at": "2026-12-30T00:46:43Z"
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 7,
+      "requestId": "42964.7",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:43.473Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "209"
+      },
+      "responseAt": "2026-12-30T00:46:43.483Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:43.485Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 209,
+      "encodedDataBytes": 209,
+      "encodedDataLength": 318,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "sess_35e44cd769b7b66377b0229175a13854",
+              "title": "New session",
+              "created_at": "2026-12-30T00:46:43Z",
+              "updated_at": "2026-12-30T00:46:43Z"
+            }
+          ],
+          "total": 1,
+          "limit": 100,
+          "offset": 0
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 8,
+      "requestId": "42964.8",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:43.492Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "46"
+      },
+      "responseAt": "2026-12-30T00:46:43.686Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:43.688Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 46,
+      "encodedDataBytes": 46,
+      "encodedDataLength": 154,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [],
+          "total": 0
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 9,
+      "requestId": "42964.9",
+      "method": "POST",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "resourceType": "Fetch",
+      "postData": "{\"content\":\"READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。\"}",
+      "startedAt": "2026-12-30T00:46:45.911Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 201,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "312"
+      },
+      "responseAt": "2026-12-30T00:46:45.923Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:45.925Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 312,
+      "encodedDataBytes": 312,
+      "encodedDataLength": 426,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "id": "msg_01cdbc8c06a931930d5aa7035161391d",
+          "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+          "seq": 1,
+          "role": "user",
+          "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+          "created_at": "2026-12-30T00:46:45Z"
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 10,
+      "requestId": "42964.10",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/events",
+      "pathWithQuery": "/v1/events?session_id=sess_35e44cd769b7b66377b0229175a13854",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:46.035Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 200,
+      "mimeType": "text/event-stream",
+      "responseHeaders": {
+        "transfer-encoding": "chunked",
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream"
+      },
+      "responseAt": "2026-12-30T00:46:46.053Z",
+      "finished": false,
+      "finishedAt": "2026-12-30T00:46:49.836Z",
+      "failed": true,
+      "canceled": true,
+      "errorText": "net::ERR_ABORTED",
+      "dataEvents": 6,
+      "dataBytes": 2253,
+      "encodedDataBytes": 2321,
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 11,
+      "requestId": "42964.11",
+      "method": "POST",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/turns",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/turns",
+      "resourceType": "Fetch",
+      "postData": "{}",
+      "startedAt": "2026-12-30T00:46:46.064Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5b4c1566ba69ce7a",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "1503"
+      },
+      "responseAt": "2026-12-30T00:46:49.829Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:49.830Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 1503,
+      "encodedDataBytes": 1503,
+      "encodedDataLength": 1613,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "turn_id": "turn_488dbfc58b193fed92de20c2a8cf9638",
+          "status": "completed",
+          "messages": [
+            {
+              "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 2,
+              "role": "assistant",
+              "content": "",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 3,
+              "role": "tool",
+              "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 4,
+              "role": "tool",
+              "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 5,
+              "role": "assistant",
+              "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+              "created_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "input_tokens": 300,
+          "output_tokens": 80,
+          "error": null
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 12,
+      "requestId": "2A9E685AA9C161B98EC5C4E7440D2A96",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "resourceType": "Document",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:51.398Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "text/html",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:51.417Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:51.539Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 3988,
+      "encodedDataBytes": 0,
+      "encodedDataLength": 4270
+    },
+    {
+      "seq": 13,
+      "requestId": "42964.13",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "resourceType": "Script",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:51.543Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "text/javascript",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:51.576Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:51.579Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 4,
+      "dataBytes": 176091,
+      "encodedDataBytes": 176091,
+      "encodedDataLength": 176381
+    },
+    {
+      "seq": 14,
+      "requestId": "42964.14",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:51.580Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "application/wasm",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "25301203",
+        "content-type": "application/wasm",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:51.605Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:52.391Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 545,
+      "dataBytes": 25301203,
+      "encodedDataBytes": 25301203,
+      "encodedDataLength": 25301496
+    },
+    {
+      "seq": 15,
+      "requestId": "42964.15",
+      "method": "POST",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "resourceType": "Fetch",
+      "postData": "{\"mode\":\"local\"}",
+      "startedAt": "2026-12-30T00:46:53.167Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "302"
+      },
+      "responseAt": "2026-12-30T00:46:53.185Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:53.212Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 302,
+      "encodedDataBytes": 302,
+      "encodedDataLength": 411,
+      "authToken": {
+        "tokenLength": 71,
+        "tokenSha256Prefix": "7821f65d40a2d9de"
+      },
+      "bodyKind": "authSession",
+      "responseJson": {
+        "success": true,
+        "user": {
+          "id": "usr_df810d316fdf3c7a81dac3fdf0862f0f",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "nickname": "Local",
+          "role": "owner",
+          "tenant_id": 1,
+          "password_set": false,
+          "must_change_password": false
+        },
+        "token": {
+          "tokenLength": 71,
+          "tokenSha256Prefix": "7821f65d40a2d9de"
+        },
+        "rawChars": 302
+      }
+    },
+    {
+      "seq": 16,
+      "requestId": "42964.16",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:53.222Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5e8ac3f9eb96889c",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "209"
+      },
+      "responseAt": "2026-12-30T00:46:53.234Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:53.236Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 209,
+      "encodedDataBytes": 209,
+      "encodedDataLength": 318,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "sess_35e44cd769b7b66377b0229175a13854",
+              "title": "New session",
+              "created_at": "2026-12-30T00:46:43Z",
+              "updated_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 1,
+          "limit": 100,
+          "offset": 0
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 17,
+      "requestId": "42964.17",
+      "method": "GET",
+      "origin": "http://127.0.0.1:16497",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:53.242Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "5e8ac3f9eb96889c",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "1677"
+      },
+      "responseAt": "2026-12-30T00:46:53.257Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:53.258Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 1677,
+      "encodedDataBytes": 1677,
+      "encodedDataLength": 1787,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "msg_01cdbc8c06a931930d5aa7035161391d",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 1,
+              "role": "user",
+              "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+              "created_at": "2026-12-30T00:46:45Z"
+            },
+            {
+              "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 2,
+              "role": "assistant",
+              "content": "",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 3,
+              "role": "tool",
+              "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 4,
+              "role": "tool",
+              "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 5,
+              "role": "assistant",
+              "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+              "created_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 5
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 18,
+      "requestId": "73326BE80DAAB95F70C572D4986DCD22",
+      "method": "GET",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "resourceType": "Document",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:57.316Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "text/html",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:57.334Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:57.397Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 3988,
+      "encodedDataBytes": 0,
+      "encodedDataLength": 4270
+    },
+    {
+      "seq": 19,
+      "requestId": "42964.19",
+      "method": "GET",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "resourceType": "Script",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:57.400Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "text/javascript",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:57.429Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:57.431Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 3,
+      "dataBytes": 176091,
+      "encodedDataBytes": 176091,
+      "encodedDataLength": 176381
+    },
+    {
+      "seq": 20,
+      "requestId": "42964.20",
+      "method": "GET",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:57.432Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "application/wasm",
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "25301203",
+        "content-type": "application/wasm",
+        "x-frame-options": "DENY"
+      },
+      "responseAt": "2026-12-30T00:46:57.521Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:58.607Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 430,
+      "dataBytes": 25301203,
+      "encodedDataBytes": 25301203,
+      "encodedDataLength": 25301496
+    },
+    {
+      "seq": 21,
+      "requestId": "42964.21",
+      "method": "POST",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "resourceType": "Fetch",
+      "postData": "{\"mode\":\"local\"}",
+      "startedAt": "2026-12-30T00:46:59.812Z",
+      "authorizationHeaderPresent": false,
+      "authorizationScheme": null,
+      "authorizationSha256Prefix": null,
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "302"
+      },
+      "responseAt": "2026-12-30T00:46:59.832Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:59.833Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 302,
+      "encodedDataBytes": 302,
+      "encodedDataLength": 411,
+      "authToken": {
+        "tokenLength": 71,
+        "tokenSha256Prefix": "c99102de1eef1969"
+      },
+      "bodyKind": "authSession",
+      "responseJson": {
+        "success": true,
+        "user": {
+          "id": "usr_df810d316fdf3c7a81dac3fdf0862f0f",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "nickname": "Local",
+          "role": "owner",
+          "tenant_id": 1,
+          "password_set": false,
+          "must_change_password": false
+        },
+        "token": {
+          "tokenLength": 71,
+          "tokenSha256Prefix": "c99102de1eef1969"
+        },
+        "rawChars": 302
+      }
+    },
+    {
+      "seq": 22,
+      "requestId": "42964.22",
+      "method": "GET",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:59.839Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "6bdfc55d8622bc10",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "209"
+      },
+      "responseAt": "2026-12-30T00:46:59.854Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:59.856Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 209,
+      "encodedDataBytes": 209,
+      "encodedDataLength": 318,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "sess_35e44cd769b7b66377b0229175a13854",
+              "title": "New session",
+              "created_at": "2026-12-30T00:46:43Z",
+              "updated_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 1,
+          "limit": 100,
+          "offset": 0
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 23,
+      "requestId": "42964.23",
+      "method": "GET",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:46:59.861Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "6bdfc55d8622bc10",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "1677"
+      },
+      "responseAt": "2026-12-30T00:46:59.873Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:46:59.874Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 1677,
+      "encodedDataBytes": 1677,
+      "encodedDataLength": 1787,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "msg_01cdbc8c06a931930d5aa7035161391d",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 1,
+              "role": "user",
+              "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+              "created_at": "2026-12-30T00:46:45Z"
+            },
+            {
+              "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 2,
+              "role": "assistant",
+              "content": "",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 3,
+              "role": "tool",
+              "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 4,
+              "role": "tool",
+              "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 5,
+              "role": "assistant",
+              "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+              "created_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 5
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 24,
+      "requestId": "42964.24",
+      "method": "POST",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/messages",
+      "resourceType": "Fetch",
+      "postData": "{\"content\":\"RESTART_CASE 重启后发送的新消息：请直接回复文本，确认会话仍然可用。\"}",
+      "startedAt": "2026-12-30T00:47:04.483Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "6bdfc55d8622bc10",
+      "status": 201,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "287"
+      },
+      "responseAt": "2026-12-30T00:47:04.494Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:47:04.497Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 287,
+      "encodedDataBytes": 287,
+      "encodedDataLength": 401,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "id": "msg_73c2da761caaee4e96b70dd28c56972a",
+          "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+          "seq": 6,
+          "role": "user",
+          "content": "RESTART_CASE 重启后发送的新消息：请直接回复文本，确认会话仍然可用。",
+          "created_at": "2026-12-30T00:47:04Z"
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 25,
+      "requestId": "42964.25",
+      "method": "GET",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/v1/events",
+      "pathWithQuery": "/v1/events?session_id=sess_35e44cd769b7b66377b0229175a13854",
+      "resourceType": "Fetch",
+      "postData": null,
+      "startedAt": "2026-12-30T00:47:04.503Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "6bdfc55d8622bc10",
+      "status": 200,
+      "mimeType": "text/event-stream",
+      "responseHeaders": {
+        "transfer-encoding": "chunked",
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream"
+      },
+      "responseAt": "2026-12-30T00:47:04.554Z",
+      "finished": false,
+      "finishedAt": "2026-12-30T00:47:04.796Z",
+      "failed": true,
+      "canceled": true,
+      "errorText": "net::ERR_ABORTED",
+      "dataEvents": 4,
+      "dataBytes": 760,
+      "encodedDataBytes": 429,
+      "authorizationMatchesIssuedToken": true
+    },
+    {
+      "seq": 26,
+      "requestId": "42964.26",
+      "method": "POST",
+      "origin": "http://127.0.0.1:48867",
+      "pathname": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/turns",
+      "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/turns",
+      "resourceType": "Fetch",
+      "postData": "{}",
+      "startedAt": "2026-12-30T00:47:04.573Z",
+      "authorizationHeaderPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationSha256Prefix": "6bdfc55d8622bc10",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "481"
+      },
+      "responseAt": "2026-12-30T00:47:04.793Z",
+      "finished": true,
+      "finishedAt": "2026-12-30T00:47:04.795Z",
+      "failed": false,
+      "canceled": false,
+      "errorText": null,
+      "dataEvents": 1,
+      "dataBytes": 481,
+      "encodedDataBytes": 481,
+      "encodedDataLength": 590,
+      "responseJson": {
+        "success": true,
+        "data": {
+          "turn_id": "turn_5e512bb628ae4bbb1cc66900fef3c0aa",
+          "status": "completed",
+          "messages": [
+            {
+              "id": "msg_a6f8f6d12ed5cf44240eb350fc1cfc4f",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 7,
+              "role": "assistant",
+              "content": "重启后第二轮成功：CLI 用同一 data-dir 重新启动，历史会话仍在，新消息已得到新的助手回复。RESTART_SECOND_TURN_OK",
+              "created_at": "2026-12-30T00:47:04Z"
+            }
+          ],
+          "input_tokens": 55,
+          "output_tokens": 22,
+          "error": null
+        }
+      },
+      "bodyKind": "json",
+      "authorizationMatchesIssuedToken": true
+    }
+  ],
+  "console": [
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell",
+      "at": "2026-12-30T00:46:33.098Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:16497/",
+      "at": "2026-12-30T00:46:33.119Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_",
+      "at": "2026-12-30T00:46:34.329Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu",
+      "at": "2026-12-30T00:46:34.330Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:34.553Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:34.554Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:34.555Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:34.556Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:34.558Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell",
+      "at": "2026-12-30T00:46:52.431Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:16497/",
+      "at": "2026-12-30T00:46:52.432Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_",
+      "at": "2026-12-30T00:46:53.003Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu",
+      "at": "2026-12-30T00:46:53.004Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:53.013Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:53.014Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:53.016Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:53.016Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:53.017Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell",
+      "at": "2026-12-30T00:46:58.657Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:48867/",
+      "at": "2026-12-30T00:46:58.659Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_",
+      "at": "2026-12-30T00:46:59.654Z"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu",
+      "at": "2026-12-30T00:46:59.655Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:59.662Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:59.664Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:59.665Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:59.666Z"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters",
+      "at": "2026-12-30T00:46:59.667Z"
+    }
+  ],
+  "exceptions": [],
+  "logEntries": [
+    {
+      "level": "warning",
+      "source": "rendering",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "at": "2026-12-30T00:46:34.043Z"
+    },
+    {
+      "level": "warning",
+      "source": "rendering",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "at": "2026-12-30T00:46:52.724Z"
+    },
+    {
+      "level": "warning",
+      "source": "rendering",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "at": "2026-12-30T00:46:59.395Z"
+    }
+  ],
+  "stub": {
+    "port": 16494,
+    "host": "127.0.0.1",
+    "apiKeyConfigured": true,
+    "requests": [
+      {
+        "seq": 0,
+        "receivedAt": "2026-12-30T00:46:46.081Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationBearerOk": true,
+        "contentType": "application/json",
+        "accept": "text/event-stream",
+        "userAgent": "chiron-engine/0.1.0",
+        "model": "chiron-persistence-e2e-model",
+        "stream": true,
+        "streamOptions": {
+          "include_usage": true
+        },
+        "toolsPresent": true,
+        "toolNames": [
+          "list_files",
+          "read_file",
+          "write_file"
+        ],
+        "requestBodyContainsApiKey": false,
+        "requestChars": 2756,
+        "messages": [
+          {
+            "role": "user",
+            "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+            "contentChars": 61,
+            "toolCallId": null,
+            "toolCalls": []
+          }
+        ],
+        "responseKind": "read_tools",
+        "finalDelayMs": 0,
+        "chunks": [
+          {
+            "kind": "tool_header_0",
+            "chars": 382,
+            "at": "2026-12-30T00:46:46.082Z"
+          },
+          {
+            "kind": "tool_arguments_0_0",
+            "chars": 291,
+            "at": "2026-12-30T00:46:46.154Z"
+          },
+          {
+            "kind": "tool_arguments_0_1",
+            "chars": 289,
+            "at": "2026-12-30T00:46:46.225Z"
+          },
+          {
+            "kind": "tool_header_1",
+            "chars": 381,
+            "at": "2026-12-30T00:46:46.296Z"
+          },
+          {
+            "kind": "tool_arguments_1_0",
+            "chars": 295,
+            "at": "2026-12-30T00:46:46.367Z"
+          },
+          {
+            "kind": "tool_arguments_1_1",
+            "chars": 293,
+            "at": "2026-12-30T00:46:46.439Z"
+          },
+          {
+            "kind": "finish_reason",
+            "chars": 225,
+            "at": "2026-12-30T00:46:46.511Z"
+          },
+          {
+            "kind": "usage",
+            "chars": 230,
+            "at": "2026-12-30T00:46:46.512Z"
+          },
+          {
+            "kind": "done",
+            "chars": 14,
+            "at": "2026-12-30T00:46:46.512Z"
+          }
+        ],
+        "completed": true,
+        "finalText": null,
+        "finishReason": "tool_calls",
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 30
+        },
+        "toolCalls": [
+          {
+            "id": "call_read_list_1",
+            "name": "list_files",
+            "arguments": "{\"path\":\".\",\"depth\":2}"
+          },
+          {
+            "id": "call_read_file_1",
+            "name": "read_file",
+            "arguments": "{\"path\":\"notes/read-target.txt\"}"
+          }
+        ]
+      },
+      {
+        "seq": 1,
+        "receivedAt": "2026-12-30T00:46:46.528Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationBearerOk": true,
+        "contentType": "application/json",
+        "accept": "text/event-stream",
+        "userAgent": "chiron-engine/0.1.0",
+        "model": "chiron-persistence-e2e-model",
+        "stream": true,
+        "streamOptions": {
+          "include_usage": true
+        },
+        "toolsPresent": true,
+        "toolNames": [
+          "list_files",
+          "read_file",
+          "write_file"
+        ],
+        "requestBodyContainsApiKey": false,
+        "requestChars": 3564,
+        "messages": [
+          {
+            "role": "user",
+            "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+            "contentChars": 61,
+            "toolCallId": null,
+            "toolCalls": []
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "contentChars": 0,
+            "toolCallId": null,
+            "toolCalls": [
+              {
+                "id": "call_read_list_1",
+                "type": "function",
+                "name": "list_files",
+                "arguments": "{\"path\":\".\",\"depth\":2}"
+              },
+              {
+                "id": "call_read_file_1",
+                "type": "function",
+                "name": "read_file",
+                "arguments": "{\"path\":\"notes/read-target.txt\"}"
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+            "contentChars": 261,
+            "toolCallId": "call_read_list_1",
+            "toolCalls": []
+          },
+          {
+            "role": "tool",
+            "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+            "contentChars": 71,
+            "toolCallId": "call_read_file_1",
+            "toolCalls": []
+          }
+        ],
+        "responseKind": "read_final",
+        "finalDelayMs": 3000,
+        "chunks": [
+          {
+            "kind": "text",
+            "chars": 303,
+            "at": "2026-12-30T00:46:49.530Z"
+          },
+          {
+            "kind": "text",
+            "chars": 317,
+            "at": "2026-12-30T00:46:49.622Z"
+          },
+          {
+            "kind": "text",
+            "chars": 248,
+            "at": "2026-12-30T00:46:49.713Z"
+          },
+          {
+            "kind": "finish_reason",
+            "chars": 219,
+            "at": "2026-12-30T00:46:49.804Z"
+          },
+          {
+            "kind": "usage",
+            "chars": 230,
+            "at": "2026-12-30T00:46:49.804Z"
+          },
+          {
+            "kind": "done",
+            "chars": 14,
+            "at": "2026-12-30T00:46:49.805Z"
+          }
+        ],
+        "completed": true,
+        "finalText": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+        "finishReason": "stop",
+        "usage": {
+          "input_tokens": 180,
+          "output_tokens": 50
+        }
+      },
+      {
+        "seq": 2,
+        "receivedAt": "2026-12-30T00:47:04.593Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorizationPresent": true,
+        "authorizationScheme": "Bearer",
+        "authorizationBearerOk": true,
+        "contentType": "application/json",
+        "accept": "text/event-stream",
+        "userAgent": "chiron-engine/0.1.0",
+        "model": "chiron-persistence-e2e-model",
+        "stream": true,
+        "streamOptions": {
+          "include_usage": true
+        },
+        "toolsPresent": true,
+        "toolNames": [
+          "list_files",
+          "read_file",
+          "write_file"
+        ],
+        "requestBodyContainsApiKey": false,
+        "requestChars": 3824,
+        "messages": [
+          {
+            "role": "user",
+            "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+            "contentChars": 61,
+            "toolCallId": null,
+            "toolCalls": []
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "contentChars": 0,
+            "toolCallId": null,
+            "toolCalls": [
+              {
+                "id": "call_read_list_1",
+                "type": "function",
+                "name": "list_files",
+                "arguments": "{\"path\":\".\",\"depth\":2}"
+              },
+              {
+                "id": "call_read_file_1",
+                "type": "function",
+                "name": "read_file",
+                "arguments": "{\"path\":\"notes/read-target.txt\"}"
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+            "contentChars": 261,
+            "toolCallId": "call_read_list_1",
+            "toolCalls": []
+          },
+          {
+            "role": "tool",
+            "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+            "contentChars": 71,
+            "toolCallId": "call_read_file_1",
+            "toolCalls": []
+          },
+          {
+            "role": "assistant",
+            "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+            "contentChars": 155,
+            "toolCallId": null,
+            "toolCalls": []
+          },
+          {
+            "role": "user",
+            "content": "RESTART_CASE 重启后发送的新消息：请直接回复文本，确认会话仍然可用。",
+            "contentChars": 40,
+            "toolCallId": null,
+            "toolCalls": []
+          }
+        ],
+        "responseKind": "restart_text",
+        "finalDelayMs": 0,
+        "chunks": [
+          {
+            "kind": "text",
+            "chars": 302,
+            "at": "2026-12-30T00:47:04.594Z"
+          },
+          {
+            "kind": "text",
+            "chars": 252,
+            "at": "2026-12-30T00:47:04.685Z"
+          },
+          {
+            "kind": "finish_reason",
+            "chars": 219,
+            "at": "2026-12-30T00:47:04.776Z"
+          },
+          {
+            "kind": "usage",
+            "chars": 228,
+            "at": "2026-12-30T00:47:04.776Z"
+          },
+          {
+            "kind": "done",
+            "chars": 14,
+            "at": "2026-12-30T00:47:04.777Z"
+          }
+        ],
+        "completed": true,
+        "finalText": "重启后第二轮成功：CLI 用同一 data-dir 重新启动，历史会话仍在，新消息已得到新的助手回复。RESTART_SECOND_TURN_OK",
+        "finishReason": "stop",
+        "usage": {
+          "input_tokens": 55,
+          "output_tokens": 22
+        }
+      }
+    ],
+    "exit": {
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    }
+  },
+  "cli": {
+    "first": {
+      "pid": 19984,
+      "port": 16497,
+      "origin": "http://127.0.0.1:16497",
+      "health": {
+        "exitCode": 0,
+        "stdout": "health check passed: http://127.0.0.1:16497/healthz returned HTTP 200 with {\"status\":\"ok\"}",
+        "stderr": "",
+        "error": null
+      },
+      "startupMatchedLines": [
+        "2026-12-30T00:46:27.509805Z  INFO chiron_cli::server: serving static chiron-web assets on the gateway origin web_dir=\\\\?\\D:\\desket\\compare\\chiron\\rust\\crates\\chiron-web\\dist",
+        "2026-12-30T00:46:27.600830Z  INFO chiron_cli::server: OpenAI-compatible agent enabled with workspace tools model=chiron-persistence-e2e-model workspace=\\\\?\\C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\workspace workspace_tools=true tool_count=3",
+        "2026-12-30T00:46:27.601121Z  INFO chiron_cli::server: chiron gateway listening local_addr=127.0.0.1:16497 data_dir=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\data workspace=\"\\\\\\\\?\\\\C:\\\\Users\\\\athenavi\\\\AppData\\\\Local\\\\Temp\\\\chiron-browser-e2e-persistence\\\\runs\\\\edge-20261230-084624\\\\workspace\" database=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\data\\chiron.db web_dir=\"\\\\\\\\?\\\\D:\\\\desket\\\\compare\\\\chiron\\\\rust\\\\crates\\\\chiron-web\\\\dist\" agent_enabled=true workspace_tools_enabled=true"
+      ],
+      "exit": {
+        "code": null,
+        "signal": "SIGTERM",
+        "timedOut": false
+      }
+    },
+    "second": {
+      "pid": 18424,
+      "port": 48867,
+      "origin": "http://127.0.0.1:48867",
+      "health": {
+        "exitCode": 0,
+        "stdout": "health check passed: http://127.0.0.1:48867/healthz returned HTTP 200 with {\"status\":\"ok\"}",
+        "stderr": "",
+        "error": null
+      },
+      "startupMatchedLines": [
+        "2026-12-30T00:46:56.973257Z  INFO chiron_cli::server: serving static chiron-web assets on the gateway origin web_dir=\\\\?\\D:\\desket\\compare\\chiron\\rust\\crates\\chiron-web\\dist",
+        "2026-12-30T00:46:57.036968Z  INFO chiron_cli::server: OpenAI-compatible agent enabled with workspace tools model=chiron-persistence-e2e-model workspace=\\\\?\\C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\workspace workspace_tools=true tool_count=3",
+        "2026-12-30T00:46:57.037269Z  INFO chiron_cli::server: chiron gateway listening local_addr=127.0.0.1:48867 data_dir=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\data workspace=\"\\\\\\\\?\\\\C:\\\\Users\\\\athenavi\\\\AppData\\\\Local\\\\Temp\\\\chiron-browser-e2e-persistence\\\\runs\\\\edge-20261230-084624\\\\workspace\" database=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\data\\chiron.db web_dir=\"\\\\\\\\?\\\\D:\\\\desket\\\\compare\\\\chiron\\\\rust\\\\crates\\\\chiron-web\\\\dist\" agent_enabled=true workspace_tools_enabled=true"
+      ],
+      "exit": {
+        "code": null,
+        "signal": "SIGTERM",
+        "timedOut": false
+      }
+    }
+  },
+  "turns": {
+    "first": {
+      "request": {
+        "seq": 11,
+        "method": "POST",
+        "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/turns",
+        "status": 200,
+        "mimeType": "application/json",
+        "failed": false,
+        "errorText": null,
+        "finished": true
+      },
+      "response": {
+        "success": true,
+        "data": {
+          "turn_id": "turn_488dbfc58b193fed92de20c2a8cf9638",
+          "status": "completed",
+          "messages": [
+            {
+              "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 2,
+              "role": "assistant",
+              "content": "",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 3,
+              "role": "tool",
+              "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 4,
+              "role": "tool",
+              "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 5,
+              "role": "assistant",
+              "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+              "created_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "input_tokens": 300,
+          "output_tokens": 80,
+          "error": null
+        }
+      },
+      "bodyCaptureError": null
+    },
+    "second": {
+      "request": {
+        "seq": 26,
+        "method": "POST",
+        "pathWithQuery": "/v1/sessions/sess_35e44cd769b7b66377b0229175a13854/turns",
+        "status": 200,
+        "mimeType": "application/json",
+        "failed": false,
+        "errorText": null,
+        "finished": true
+      },
+      "response": {
+        "success": true,
+        "data": {
+          "turn_id": "turn_5e512bb628ae4bbb1cc66900fef3c0aa",
+          "status": "completed",
+          "messages": [
+            {
+              "id": "msg_a6f8f6d12ed5cf44240eb350fc1cfc4f",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 7,
+              "role": "assistant",
+              "content": "重启后第二轮成功：CLI 用同一 data-dir 重新启动，历史会话仍在，新消息已得到新的助手回复。RESTART_SECOND_TURN_OK",
+              "created_at": "2026-12-30T00:47:04Z"
+            }
+          ],
+          "input_tokens": 55,
+          "output_tokens": 22,
+          "error": null
+        }
+      },
+      "bodyCaptureError": null
+    }
+  },
+  "reload": {
+    "bootstrap": {
+      "status": 200,
+      "path": "/v1/auth/session",
+      "authorizationHeaderPresent": false,
+      "body": {
+        "success": true,
+        "user": {
+          "id": "usr_df810d316fdf3c7a81dac3fdf0862f0f",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "nickname": "Local",
+          "role": "owner",
+          "tenant_id": 1,
+          "password_set": false,
+          "must_change_password": false
+        },
+        "token": {
+          "tokenLength": 71,
+          "tokenSha256Prefix": "7821f65d40a2d9de"
+        },
+        "rawChars": 302
+      }
+    },
+    "sessions": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "sess_35e44cd769b7b66377b0229175a13854",
+              "title": "New session",
+              "created_at": "2026-12-30T00:46:43Z",
+              "updated_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 1,
+          "limit": 100,
+          "offset": 0
+        }
+      }
+    },
+    "messages": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "msg_01cdbc8c06a931930d5aa7035161391d",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 1,
+              "role": "user",
+              "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+              "created_at": "2026-12-30T00:46:45Z"
+            },
+            {
+              "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 2,
+              "role": "assistant",
+              "content": "",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 3,
+              "role": "tool",
+              "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 4,
+              "role": "tool",
+              "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 5,
+              "role": "assistant",
+              "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+              "created_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 5
+        }
+      }
+    },
+    "bodyCaptureErrors": []
+  },
+  "restart": {
+    "cliExit": {
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    "health": {
+      "exitCode": 0,
+      "stdout": "health check passed: http://127.0.0.1:48867/healthz returned HTTP 200 with {\"status\":\"ok\"}",
+      "stderr": "",
+      "error": null
+    },
+    "bootstrap": {
+      "status": 200,
+      "path": "/v1/auth/session",
+      "authorizationHeaderPresent": false,
+      "body": {
+        "success": true,
+        "user": {
+          "id": "usr_df810d316fdf3c7a81dac3fdf0862f0f",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "nickname": "Local",
+          "role": "owner",
+          "tenant_id": 1,
+          "password_set": false,
+          "must_change_password": false
+        },
+        "token": {
+          "tokenLength": 71,
+          "tokenSha256Prefix": "c99102de1eef1969"
+        },
+        "rawChars": 302
+      }
+    },
+    "sessions": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "sess_35e44cd769b7b66377b0229175a13854",
+              "title": "New session",
+              "created_at": "2026-12-30T00:46:43Z",
+              "updated_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 1,
+          "limit": 100,
+          "offset": 0
+        }
+      }
+    },
+    "messages": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "data": {
+          "items": [
+            {
+              "id": "msg_01cdbc8c06a931930d5aa7035161391d",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 1,
+              "role": "user",
+              "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+              "created_at": "2026-12-30T00:46:45Z"
+            },
+            {
+              "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 2,
+              "role": "assistant",
+              "content": "",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 3,
+              "role": "tool",
+              "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 4,
+              "role": "tool",
+              "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+              "created_at": "2026-12-30T00:46:49Z"
+            },
+            {
+              "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+              "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+              "seq": 5,
+              "role": "assistant",
+              "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+              "created_at": "2026-12-30T00:46:49Z"
+            }
+          ],
+          "total": 5
+        }
+      }
+    },
+    "bodyCaptureErrors": []
+  },
+  "workspace": {
+    "initial": {
+      "notes/read-target.txt": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+      "alpha.txt": "ALPHA_FILE_FOR_LIST_FILES\n"
+    },
+    "finalFiles": {
+      "alpha.txt": {
+        "bytes": 26,
+        "sha256": "52a10f5527657ae253314bd7a6cd217413293e4c5212a73fae0344a909971e10"
+      },
+      "notes/read-target.txt": {
+        "bytes": 95,
+        "sha256": "cd1ab01a996eb40b06588171871c246160d37205913902b0a210cdd38a75c3a9"
+      }
+    },
+    "notesReadTarget": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n"
+  },
+  "db": {
+    "openMode": "read-only",
+    "databaseCopiedFrom": null,
+    "integrity": [
+      "ok"
+    ],
+    "userVersion": 4,
+    "sessions": [
+      {
+        "id": "sess_35e44cd769b7b66377b0229175a13854",
+        "title": "New session",
+        "model": null,
+        "created_at": 1798591603456,
+        "updated_at": 1798591624782
+      }
+    ],
+    "messages": [
+      {
+        "id": "msg_01cdbc8c06a931930d5aa7035161391d",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 1,
+        "role": "user",
+        "content": "READ_CASE 请只读查看工作区文件，先列出目录再读取 notes/read-target.txt，不要写入任何文件。",
+        "created_at": 1798591605910
+      },
+      {
+        "id": "msg_39ca6c09914a3390fe7ad59fa05e9e6b",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 2,
+        "role": "assistant",
+        "content": "",
+        "created_at": 1798591609811
+      },
+      {
+        "id": "msg_3da474811bee5ed8beb1c4b3a7d3a354",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 3,
+        "role": "tool",
+        "content": "{\"path\":\".\",\"depth\":2,\"limit\":100,\"entries\":[{\"name\":\"alpha.txt\",\"path\":\"alpha.txt\",\"type\":\"file\",\"size\":26},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"read-target.txt\",\"path\":\"notes/read-target.txt\",\"type\":\"file\",\"size\":95}],\"truncated\":false}",
+        "created_at": 1798591609814
+      },
+      {
+        "id": "msg_b3c3015fffa62e4725e314b83a267c04",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 4,
+        "role": "tool",
+        "content": "CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件\n第二行：READ_ONLY_FILE_CONTENT_MARKER\n",
+        "created_at": 1798591609815
+      },
+      {
+        "id": "msg_00bd999b5303b380a34ecd37a91b16b3",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 5,
+        "role": "assistant",
+        "content": "只读工具已完成：list_files 与 read_file 均成功，没有审批按钮，也没有审批请求。\nread_file 返回：CHIRON_READ_TARGET_7f3a9c2e 只读工具预置文件 / 第二行：READ_ONLY_FILE_CONTENT_MARKER\nREAD_CASE_FINAL_OK",
+        "created_at": 1798591609817
+      },
+      {
+        "id": "msg_73c2da761caaee4e96b70dd28c56972a",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 6,
+        "role": "user",
+        "content": "RESTART_CASE 重启后发送的新消息：请直接回复文本，确认会话仍然可用。",
+        "created_at": 1798591624484
+      },
+      {
+        "id": "msg_a6f8f6d12ed5cf44240eb350fc1cfc4f",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "seq": 7,
+        "role": "assistant",
+        "content": "重启后第二轮成功：CLI 用同一 data-dir 重新启动，历史会话仍在，新消息已得到新的助手回复。RESTART_SECOND_TURN_OK",
+        "created_at": 1798591624782
+      }
+    ],
+    "turns": [
+      {
+        "id": "turn_488dbfc58b193fed92de20c2a8cf9638",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "status": "completed",
+        "error": null,
+        "input_tokens": 300,
+        "output_tokens": 80,
+        "started_at": 1798591606069,
+        "finished_at": 1798591609819
+      },
+      {
+        "id": "turn_5e512bb628ae4bbb1cc66900fef3c0aa",
+        "session_id": "sess_35e44cd769b7b66377b0229175a13854",
+        "status": "completed",
+        "error": null,
+        "input_tokens": 55,
+        "output_tokens": 22,
+        "started_at": 1798591624578,
+        "finished_at": 1798591624783
+      }
+    ],
+    "runEventSequence": [
+      "usage",
+      "tool_call",
+      "tool_call",
+      "tool_result",
+      "tool_result",
+      "text",
+      "text",
+      "text",
+      "usage",
+      "done",
+      "text",
+      "text",
+      "usage",
+      "done"
+    ],
+    "runEventCounts": [
+      {
+        "kind": "usage",
+        "count": 3
+      },
+      {
+        "kind": "tool_call",
+        "count": 2
+      },
+      {
+        "kind": "tool_result",
+        "count": 2
+      },
+      {
+        "kind": "text",
+        "count": 5
+      },
+      {
+        "kind": "done",
+        "count": 2
+      }
+    ]
+  },
+  "checks": {
+    "staticAssets200": true,
+    "initialBootstrap200WithoutAuthorization": true,
+    "initialSessions200": true,
+    "createSession201": true,
+    "newSessionMessages200": true,
+    "firstTurnRequest200": true,
+    "firstTurnCompleted": true,
+    "firstTurnTokens300And80": true,
+    "firstTurnRolesAssistantToolToolAssistant": true,
+    "firstTurnFinalAssistantContainsMarker": true,
+    "firstUpstreamOnlyUserAndTools": true,
+    "firstUpstreamTwoToolCallsInOneMessage": true,
+    "secondUpstreamHasAssistantAndTwoToolResults": true,
+    "secondUpstreamAssistantToolCallsMatch": true,
+    "secondUpstreamToolResultsContainListingAndFile": true,
+    "toolResultsPersistedInTranscript": true,
+    "noApprovalRequestInBrowser": true,
+    "reloadBootstrap200WithoutAuth": true,
+    "reloadSessions200": true,
+    "reloadMessages200": true,
+    "reloadTranscriptRolesRestored": true,
+    "reloadTranscriptContentMatches": true,
+    "reloadProtectedRequestsBearer": true,
+    "reloadProtectedRequestsUseSingleToken": true,
+    "noTurnsBetweenReloadAndRestart": true,
+    "cliRestartHealthPassed": true,
+    "restartBootstrap200WithoutAuth": true,
+    "restartSessions200": true,
+    "restartSameSingleSession": true,
+    "restartMessages200": true,
+    "restartTranscriptRolesRestored": true,
+    "restartTranscriptContentMatches": true,
+    "restartProtectedRequestsBearer": true,
+    "restartProtectedRequestsUseSingleToken": true,
+    "secondMessage201": true,
+    "secondTurnRequest200": true,
+    "secondTurnCompleted": true,
+    "secondTurnTokens55And22": true,
+    "secondTurnAssistantMatchesStub": true,
+    "thirdUpstreamHasRestoredContextPlusNewUser": true,
+    "secondStubKind": true,
+    "allUpstreamAuthBearerOk": true,
+    "noStubApiKeyInUpstreamBody": true,
+    "noClientStorageOfSecrets": true,
+    "noHttp4xxOr5xx": true,
+    "noConsoleErrors": true,
+    "noRuntimeExceptions": true,
+    "noWindowErrorsOrUnhandledRejections": true,
+    "noLogErrors": true,
+    "noUnexpectedLoadingFailures": true,
+    "dbIntegrityOk": true,
+    "dbOneSession": true,
+    "dbSevenMessagesExpectedRoles": true,
+    "dbTwoCompletedTurnsWithTokens": true,
+    "workspaceFilesUntouched": true,
+    "logsAndEvidenceContainNoSecrets": true,
+    "allProtectedRequestsUseBearer": true
+  },
+  "cleanup": {
+    "browserClosedByUs": true,
+    "browserExit": {
+      "code": 0,
+      "signal": null,
+      "timedOut": false
+    },
+    "cliFirstExit": {
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    "cliSecondExit": {
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    "stubExit": {
+      "code": null,
+      "signal": "SIGTERM",
+      "timedOut": false
+    },
+    "runRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624",
+    "runRootRemoved": true
+  },
+  "browserCloseResult": {},
+  "browserExit": {
+    "code": 0,
+    "signal": null,
+    "timedOut": false
+  },
+  "screenshots": [
+    {
+      "name": "03-read-tools",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\03-read-tools.png",
+      "bytes": 88810,
+      "sha256": "4b11f2e9a4e4a8cf4d0ed784a4c3cf2d1bef7c4658a2b687d19022db5541e872",
+      "at": "2026-12-30T00:46:47.886Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-read-tools.png",
+      "reportBytes": 88810,
+      "reportSha256": "4b11f2e9a4e4a8cf4d0ed784a4c3cf2d1bef7c4658a2b687d19022db5541e872"
+    },
+    {
+      "name": "04-read-final",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\04-read-final.png",
+      "bytes": 97098,
+      "sha256": "69838d1cab3b84135732308ed43e0f6394ac5ec337853d52270b88e97d0a53e1",
+      "at": "2026-12-30T00:46:51.351Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-read-final.png",
+      "reportBytes": 97098,
+      "reportSha256": "69838d1cab3b84135732308ed43e0f6394ac5ec337853d52270b88e97d0a53e1"
+    },
+    {
+      "name": "06-reloaded-chat",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\06-reloaded-chat.png",
+      "bytes": 95093,
+      "sha256": "ebf3b77c614e8f6b8cb52fc10ccf6d6f9ae430f294680e3afb215ddb7c8b4e5b",
+      "at": "2026-12-30T00:46:55.873Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-reloaded.png",
+      "reportBytes": 95093,
+      "reportSha256": "ebf3b77c614e8f6b8cb52fc10ccf6d6f9ae430f294680e3afb215ddb7c8b4e5b"
+    },
+    {
+      "name": "06b-reloaded-top",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\06b-reloaded-top.png",
+      "bytes": 88732,
+      "sha256": "9b4c9465058b5f5f570968433b27e4c8bd0bea8887c986042961cd901d5875f3",
+      "at": "2026-12-30T00:46:56.453Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-reloaded-top.png",
+      "reportBytes": 88732,
+      "reportSha256": "9b4c9465058b5f5f570968433b27e4c8bd0bea8887c986042961cd901d5875f3"
+    },
+    {
+      "name": "08-restarted-chat",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\08-restarted-chat.png",
+      "bytes": 95093,
+      "sha256": "ebf3b77c614e8f6b8cb52fc10ccf6d6f9ae430f294680e3afb215ddb7c8b4e5b",
+      "at": "2026-12-30T00:47:02.490Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-restarted.png",
+      "reportBytes": 95093,
+      "reportSha256": "ebf3b77c614e8f6b8cb52fc10ccf6d6f9ae430f294680e3afb215ddb7c8b4e5b"
+    },
+    {
+      "name": "08b-restarted-top",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\08b-restarted-top.png",
+      "bytes": 88732,
+      "sha256": "9b4c9465058b5f5f570968433b27e4c8bd0bea8887c986042961cd901d5875f3",
+      "at": "2026-12-30T00:47:03.094Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-restarted-top.png",
+      "reportBytes": 88732,
+      "reportSha256": "9b4c9465058b5f5f570968433b27e4c8bd0bea8887c986042961cd901d5875f3"
+    },
+    {
+      "name": "09-second-turn",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\09-second-turn.png",
+      "bytes": 103486,
+      "sha256": "7a532ba517f005782504c88d367871b17ce3249dc8bf4768d2a8399197a0e74d",
+      "at": "2026-12-30T00:47:06.258Z",
+      "reportFile": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge-second-turn.png",
+      "reportBytes": 103486,
+      "reportSha256": "7a532ba517f005782504c88d367871b17ce3249dc8bf4768d2a8399197a0e74d"
+    }
+  ],
+  "allScreenshots": [
+    {
+      "name": "00-initial-home",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\00-initial-home.png",
+      "bytes": 33708,
+      "sha256": "d859f922684812ef064fc6e0c2c389120f56937ac7b4eab906541a78ce0cbd49",
+      "at": "2026-12-30T00:46:42.213Z"
+    },
+    {
+      "name": "01-chat-empty",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\01-chat-empty.png",
+      "bytes": 36248,
+      "sha256": "821ef728b4bf0c39b6535806b0f711b1c0054162c121a9e1b1bc443646caef6d",
+      "at": "2026-12-30T00:46:43.300Z"
+    },
+    {
+      "name": "02-new-session-empty",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\02-new-session-empty.png",
+      "bytes": 47720,
+      "sha256": "d23c561447b899457ddb321f6bd02f483f52d38f3397844cb04ef4de1301b188",
+      "at": "2026-12-30T00:46:44.796Z"
+    },
+    {
+      "name": "03-read-tools",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\03-read-tools.png",
+      "bytes": 88810,
+      "sha256": "4b11f2e9a4e4a8cf4d0ed784a4c3cf2d1bef7c4658a2b687d19022db5541e872",
+      "at": "2026-12-30T00:46:47.886Z"
+    },
+    {
+      "name": "04-read-final",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\04-read-final.png",
+      "bytes": 97098,
+      "sha256": "69838d1cab3b84135732308ed43e0f6394ac5ec337853d52270b88e97d0a53e1",
+      "at": "2026-12-30T00:46:51.351Z"
+    },
+    {
+      "name": "05-reloaded-home",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\05-reloaded-home.png",
+      "bytes": 35858,
+      "sha256": "443196a067efc7a2e4b13d09ef8518acccaa900a24acf2d46656245be3df99d4",
+      "at": "2026-12-30T00:46:54.514Z"
+    },
+    {
+      "name": "06-reloaded-chat",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\06-reloaded-chat.png",
+      "bytes": 95093,
+      "sha256": "ebf3b77c614e8f6b8cb52fc10ccf6d6f9ae430f294680e3afb215ddb7c8b4e5b",
+      "at": "2026-12-30T00:46:55.873Z"
+    },
+    {
+      "name": "06b-reloaded-top",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\06b-reloaded-top.png",
+      "bytes": 88732,
+      "sha256": "9b4c9465058b5f5f570968433b27e4c8bd0bea8887c986042961cd901d5875f3",
+      "at": "2026-12-30T00:46:56.453Z"
+    },
+    {
+      "name": "07-restarted-home",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\07-restarted-home.png",
+      "bytes": 35858,
+      "sha256": "443196a067efc7a2e4b13d09ef8518acccaa900a24acf2d46656245be3df99d4",
+      "at": "2026-12-30T00:47:01.129Z"
+    },
+    {
+      "name": "08-restarted-chat",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\08-restarted-chat.png",
+      "bytes": 95093,
+      "sha256": "ebf3b77c614e8f6b8cb52fc10ccf6d6f9ae430f294680e3afb215ddb7c8b4e5b",
+      "at": "2026-12-30T00:47:02.490Z"
+    },
+    {
+      "name": "08b-restarted-top",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\08b-restarted-top.png",
+      "bytes": 88732,
+      "sha256": "9b4c9465058b5f5f570968433b27e4c8bd0bea8887c986042961cd901d5875f3",
+      "at": "2026-12-30T00:47:03.094Z"
+    },
+    {
+      "name": "09-second-turn",
+      "file": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-browser-e2e-persistence\\runs\\edge-20261230-084624\\shots\\09-second-turn.png",
+      "bytes": 103486,
+      "sha256": "7a532ba517f005782504c88d367871b17ce3249dc8bf4768d2a8399197a0e74d",
+      "at": "2026-12-30T00:47:06.258Z"
+    }
+  ],
+  "hookPhases": [
+    {
+      "label": "initial-home",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "initial-chat-empty",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "new-session-empty",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "read-case-typed",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 61,
+            "selectionStart": 61,
+            "selectionEnd": 61,
+            "at": 1798591605425
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 61,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591605393
+          }
+        ],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "read-case-tools",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 61,
+            "selectionStart": 61,
+            "selectionEnd": 61,
+            "at": 1798591605425
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 61,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591605393
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "shiftKey": false,
+            "target": "TEXTAREA",
+            "at": 1798591605859
+          }
+        ]
+      }
+    },
+    {
+      "label": "read-case-final",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 61,
+            "selectionStart": 61,
+            "selectionEnd": 61,
+            "at": 1798591605425
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 61,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591605393
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "shiftKey": false,
+            "target": "TEXTAREA",
+            "at": 1798591605859
+          }
+        ]
+      }
+    },
+    {
+      "label": "reloaded-home",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "reloaded-chat",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "reloaded-top",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "restarted-home",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "restarted-chat",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "restarted-top",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [],
+        "beforeinputs": [],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "restart-second-typed",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 40,
+            "selectionStart": 40,
+            "selectionEnd": 40,
+            "at": 1798591624054
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 40,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591624040
+          }
+        ],
+        "keydowns": []
+      }
+    },
+    {
+      "label": "second-turn-final",
+      "hooks": {
+        "errors": [],
+        "unhandled": [],
+        "inputEvents": [
+          {
+            "valueLength": 40,
+            "selectionStart": 40,
+            "selectionEnd": 40,
+            "at": 1798591624054
+          }
+        ],
+        "beforeinputs": [
+          {
+            "inputType": "insertText",
+            "dataChars": 40,
+            "valueLengthBefore": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": 1798591624040
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "shiftKey": false,
+            "target": "TEXTAREA",
+            "at": 1798591624446
+          }
+        ]
+      }
+    }
+  ],
+  "resultSummary": {
+    "sessionId": "sess_35e44cd769b7b66377b0229175a13854",
+    "firstTurn": {
+      "status": "completed",
+      "inputTokens": 300,
+      "outputTokens": 80,
+      "roleCount": 4
+    },
+    "reloadMessages": 5,
+    "restartMessages": 5,
+    "secondTurn": {
+      "status": "completed",
+      "inputTokens": 55,
+      "outputTokens": 22,
+      "roleCount": 1
+    },
+    "dbMessageCount": 7,
+    "dbTurnCount": 2,
+    "browserRequestCount": 26,
+    "browserFailedRequests": 2,
+    "abnormalLoadingFailures": 0,
+    "consoleErrors": 0,
+    "exceptions": 0,
+    "windowErrors": 0,
+    "unhandledRejections": 0,
+    "httpErrorCount": 0,
+    "stubRequestCount": 3,
+    "storageLeakTotal": 0,
+    "stubKeyInEvidence": false,
+    "issuedTokensInEvidence": 0
+  },
+  "finishedAt": "2026-12-30T00:47:07.773Z",
+  "fatalError": null,
+  "overallPassed": true,
+  "evidencePath": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-persistence-edge.json",
+  "manualVisualReview": {
+    "reviewedAt": "2026-12-30T00:55:56Z",
+    "method": "Agent visual inspection of the actual canvas screenshots (read_image); no DOM/AX text assertions were used for AppShell UI copy.",
+    "observations": {
+      "readToolsBothCardsFullyVisible": true,
+      "readToolsNoApprovalButtonsVisible": true,
+      "readToolsTwoResultsVisible": true,
+      "readToolsComposerShowsStopAndGenerating": true,
+      "readFinalTokenUsage300And80Visible": true,
+      "readFinalFinalReplyVisible": true,
+      "reloadedNoTokenUsageLineVisible": true,
+      "restartedNoTokenUsageLineVisible": true,
+      "reloadedTopShowsUserEmptyAssistantAndTwoToolMessages": true,
+      "reloadedBottomShowsFinalAssistantAndToolMessages": true,
+      "restartedTopShowsSameRestoredTranscript": true,
+      "restartedBottomShowsFinalAssistantAndToolMessages": true,
+      "secondTurnTokenUsage55And22Visible": true,
+      "secondTurnNewUserAndAssistantVisible": true,
+      "persistedAssistantToolCallMessageRendersAsEmptyAssistantBubble": true,
+      "reloadedAndRestartedScreenshotsIdenticalWithinBrowser": true
+    },
+    "notes": [
+      "Token usage is visible after each completed turn (300/80 and 55/22) and absent after Page.reload and after CLI restart + navigation.",
+      "The persisted assistant message that carried tool_calls has empty content, so after hydration it renders as an empty assistant bubble; tool names/arguments are only shown by transient tool cards during the live turn, while tool results are persisted."
+    ]
+  }
+}

@@ -5,12 +5,17 @@
 //! [`crate::SqliteAuthStore`] 通过同一个 [`AuthStore`] trait 接入，路由与处理器无需改动。
 //!
 //! 安全边界：
-//! - 口令使用 Argon2id（v0x13，参数集中在 [`crate::config`]）哈希，每个口令独立随机盐，
+//! - 新口令使用 Argon2id（v0x13，参数集中在 [`crate::config`]）哈希，每个口令独立随机盐，
 //!   以 PHC 字符串保存；校验由 `argon2` 库完成恒定时间比较。
-//! - 不存在账号、无口令账号（如本地 owner）与损坏的哈希也执行同参数的 dummy Argon2id
-//!   校验，避免通过响应时间区分账号状态；校验结果恒为失败，dummy 串不进入日志或响应。
-//! - 查询用户与口令哈希后在释放存储锁的前提下执行 Argon2；SQLite 查询返回拥有所有权的
-//!   用户记录后即释放连接锁，Argon2 期间不持有任何存储锁。
+//! - 兼容旧 Go 网关的 bcrypt 摘要（Go 默认 `$2a$`，另支持常见的 `$2b$`/`$2y$`）。
+//!   bcrypt 校验成功后，在存储锁外按当前 Argon2id 配置重哈希同一口令，并尽力替换该用户
+//!   的摘要；升级失败或并发冲突时本次登录仍成功，下次登录再试。
+//! - 不存在账号、无口令账号（如本地 owner）与损坏/不支持的哈希也执行同参数的 dummy
+//!   Argon2id 校验，避免通过响应时间区分账号状态；校验结果恒为失败，dummy 串不进入日志或
+//!   响应。格式正确但口令不符的 bcrypt 摘要已由 bcrypt 自身付出校验成本，其耗时由摘要中的
+//!   cost（Go 默认 12）决定，与 Argon2id 不同，这是兼容已有口令的已知限制。
+//! - 查询用户与口令哈希后在释放存储锁的前提下执行 bcrypt/Argon2；SQLite 查询返回拥有
+//!   所有权的用户记录后即释放连接锁，校验与升级重哈希期间不持有任何存储锁。
 //! - 会话令牌由操作系统 CSPRNG 生成；内存存储只保存令牌的 SHA-256 摘要，不保存明文，
 //!   解析与吊销通过摘要查找完成。
 //! - 对外只暴露 [`AuthUser`]；口令与摘要不会出现在 `Debug` 输出或 HTTP 响应中。
@@ -119,6 +124,9 @@ pub trait AuthStore: Send + Sync {
     /// 按邮箱或用户名查询用户（大小写不敏感）。
     fn find_by_identifier(&self, identifier: &str) -> Option<AuthUser>;
     /// 校验口令；成功返回对应用户，失败返回 `None`。
+    ///
+    /// 旧 bcrypt 摘要校验成功后，实现应尽力把该用户的摘要升级为当前 Argon2id 参数；
+    /// 升级失败或并发冲突不得让本次校验失败，下次登录会再次尝试。
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser>;
     /// 新建用户；标识为空或重复时返回 `None`。
     fn create_user(&self, user: NewUser) -> Option<AuthUser>;
@@ -199,6 +207,27 @@ impl InMemoryAuthStore {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    /// 在写锁外把已验证的旧 bcrypt 摘要重哈希为 Argon2id，再以比较并交换方式写回。
+    ///
+    /// 只有当前摘要仍等于刚刚校验通过的 bcrypt 摘要时才替换，避免覆盖并发升级或并发的
+    /// 口令哈希更新。重哈希失败时保留旧摘要并记录不含口令/摘要的告警，本次登录仍成功，
+    /// 下次登录会重试升级。
+    fn upgrade_legacy_password_hash(&self, user_id: &str, verified_hash: &str, password: &str) {
+        let Some(upgraded_hash) = hash_password(password) else {
+            tracing::warn!(
+                user_id,
+                "legacy bcrypt login: Argon2id rehash failed; next login will retry upgrade"
+            );
+            return;
+        };
+        let mut inner = self.write_lock();
+        if let Some(stored) = inner.users.get_mut(user_id)
+            && stored.password_hash.as_deref() == Some(verified_hash)
+        {
+            stored.password_hash = Some(upgraded_hash);
+        }
+    }
 }
 
 impl AuthStore for InMemoryAuthStore {
@@ -241,7 +270,7 @@ impl AuthStore for InMemoryAuthStore {
 
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
         // 取出口令哈希与用户后立刻释放读锁；存在、无口令与不存在账号都在锁外走同一
-        // Argon2 校验路径，不按账号状态提前返回。
+        // Argon2/dummy 校验路径，不按账号状态提前返回。旧 bcrypt 校验也在锁外执行。
         let (password_hash, user) = {
             let inner = self.read_lock();
             match inner.find_by_identifier(identifier) {
@@ -249,10 +278,15 @@ impl AuthStore for InMemoryAuthStore {
                 None => (None, None),
             }
         };
-        if verify_stored_password(password_hash.as_deref(), password) {
-            user
-        } else {
-            None
+        match verify_stored_password(password_hash.as_deref(), password) {
+            StoredPasswordMatch::Verified => user,
+            StoredPasswordMatch::VerifiedLegacyBcrypt => {
+                let user = user?;
+                let verified_hash = password_hash.as_deref()?;
+                self.upgrade_legacy_password_hash(&user.id, verified_hash, password);
+                Some(user)
+            }
+            StoredPasswordMatch::Rejected => None,
         }
     }
 
@@ -393,19 +427,82 @@ pub(crate) fn verify_password_hash(password_hash: &str, password: &str) -> bool 
         .is_ok()
 }
 
-/// 校验存储的 PHC 串；缺失或损坏的哈希也要执行一次等参数 dummy Argon2id 后返回失败。
+/// 存储口令摘要的校验结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoredPasswordMatch {
+    /// 当前 Argon2id 摘要校验通过，无需升级。
+    Verified,
+    /// 旧 bcrypt 摘要校验通过；调用方应在存储锁外重哈希并尽力持久化升级。
+    VerifiedLegacyBcrypt,
+    /// 口令不符、无口令、未知或损坏的摘要；调用方统一按失败处理。
+    Rejected,
+}
+
+/// 旧 bcrypt 摘要前缀白名单。
 ///
-/// 调用方必须在任何存储锁之外调用本函数。
-pub(crate) fn verify_stored_password(password_hash: Option<&str>, password: &str) -> bool {
-    let parsed = password_hash.and_then(|hash| PasswordHash::new(hash).ok());
-    match parsed {
-        Some(parsed) if parsed.algorithm.as_str() == "argon2id" => Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .is_ok(),
+/// `$2a$` 是旧 Go 网关默认输出，`$2b$`/`$2y$` 是其他常见实现（含旧 PHP）的输出。
+/// `$2x$` 是历史实现缺陷兼容变体、`$2$` 更旧，均不纳入兼容面，按未知摘要处理。
+fn is_supported_bcrypt_hash(hash: &str) -> bool {
+    hash.starts_with("$2a$") || hash.starts_with("$2b$") || hash.starts_with("$2y$")
+}
+
+/// 与不存在账号相同的失败路径：执行一次等参数 dummy Argon2id，结果恒被忽略。
+fn spend_dummy_argon2id(password: &str) {
+    let _ = verify_password_hash(DUMMY_PASSWORD_HASH, password);
+}
+
+/// 校验存储的摘要，并区分 Argon2id 成功与需要升级的旧 bcrypt 成功。
+///
+/// - 受支持的 bcrypt 摘要由 `bcrypt` crate 校验（恒定时间比较；与 Go 一样只取口令前 72 字节）。
+///   格式正确但口令不符时已由 bcrypt 付出校验成本；格式损坏时补做 dummy Argon2id。
+/// - Argon2id 摘要按 PHC 内参数校验；未知算法、缺失/损坏的 PHC 与无口令都执行 dummy
+///   Argon2id 后失败，避免通过快速返回区分账号状态。
+///
+/// 调用方必须在任何存储锁之外调用本函数。返回值不包含口令或摘要，不会进入日志。
+pub(crate) fn verify_stored_password(
+    password_hash: Option<&str>,
+    password: &str,
+) -> StoredPasswordMatch {
+    let Some(hash) = password_hash else {
+        spend_dummy_argon2id(password);
+        return StoredPasswordMatch::Rejected;
+    };
+
+    if is_supported_bcrypt_hash(hash) {
+        return match bcrypt::verify(password, hash) {
+            Ok(true) => StoredPasswordMatch::VerifiedLegacyBcrypt,
+            Ok(false) => StoredPasswordMatch::Rejected,
+            Err(_) => {
+                spend_dummy_argon2id(password);
+                StoredPasswordMatch::Rejected
+            }
+        };
+    }
+
+    let parsed = match PasswordHash::new(hash) {
+        Ok(parsed)
+            if parsed.algorithm.as_str() == "argon2id"
+                && parsed.salt.is_some()
+                && parsed.hash.is_some() =>
+        {
+            parsed
+        }
         _ => {
-            // 结果恒为失败；完整性校验必须执行，不能让不存在的账号提前返回。
-            let _ = verify_password_hash(DUMMY_PASSWORD_HASH, password);
-            false
+            spend_dummy_argon2id(password);
+            return StoredPasswordMatch::Rejected;
+        }
+    };
+    if Params::try_from(&parsed).is_err() {
+        spend_dummy_argon2id(password);
+        return StoredPasswordMatch::Rejected;
+    }
+    match Argon2::default().verify_password(password.as_bytes(), &parsed) {
+        Ok(()) => StoredPasswordMatch::Verified,
+        Err(argon2::password_hash::Error::Password) => StoredPasswordMatch::Rejected,
+        Err(_) => {
+            // 结构/参数错误会在昂贵计算前返回；与其它损坏摘要一样补做 dummy。
+            spend_dummy_argon2id(password);
+            StoredPasswordMatch::Rejected
         }
     }
 }
@@ -421,8 +518,38 @@ mod tests {
 
     use super::*;
 
+    const LEGACY_PASSWORD: &str = "legacy-bcrypt-pass";
+    /// Go 1.26 `bcrypt.GenerateFromPassword([]byte("legacy-bcrypt-pass"), 4)` 的输出。
+    ///
+    /// 旧网关默认 cost 12 生成的也是 `$2a$` 前缀、同一校验路径；这里用 cost 4 避免
+    /// 未优化测试构建中 cost 12 的 Blowfish 计算拖慢整个测试套件。
+    const GO_BCRYPT_2A_COST_4_HASH: &str =
+        "$2a$04$DFFg92B.As/usiIxMrN9.evLhrJdsU9q2JuNLmjBVn/gZ/wI.KYiS";
+    /// 同一口令的 Python bcrypt cost 4 `$2b$` 摘要。
+    const BCRYPT_2B_COST_4_HASH: &str =
+        "$2b$04$d/sC8FmmEb4LOet8UaR0sOgcrfUz3UEJoL9kuENRYmviDKo2Ms4AS";
+    /// 同一 ASCII 摘要的 `$2y$` 前缀形式（`$2b$`/`$2y$` 仅在非 ASCII 口令上有历史差异）。
+    const BCRYPT_2Y_COST_4_HASH: &str =
+        "$2y$04$d/sC8FmmEb4LOet8UaR0sOgcrfUz3UEJoL9kuENRYmviDKo2Ms4AS";
+
     fn store_with_member() -> InMemoryAuthStore {
         InMemoryAuthStore::new().with_user(NewUser::with_password("alice@example.com", "s3cret"))
+    }
+
+    /// 预置一个口令摘要为指定字符串的账号，用于模拟旧 bcrypt 摘要与损坏摘要。
+    fn store_with_password_hash(email: &str, hash: &str) -> (InMemoryAuthStore, AuthUser) {
+        let store = InMemoryAuthStore::new()
+            .with_user(NewUser::with_password(email, "placeholder-password"));
+        let user = store
+            .find_by_identifier(email)
+            .expect("seeded user must exist");
+        store
+            .write_lock()
+            .users
+            .get_mut(&user.id)
+            .expect("seeded stored user must exist")
+            .password_hash = Some(hash.to_owned());
+        (store, user)
     }
 
     fn stored_password_hash(store: &InMemoryAuthStore, user_id: &str) -> Option<String> {
@@ -637,12 +764,21 @@ mod tests {
 
     #[test]
     fn missing_passwordless_and_corrupt_hashes_share_the_failing_verification_path() {
-        assert!(!verify_stored_password(None, "anything"));
-        assert!(!verify_stored_password(
+        for hash in [
+            None,
             Some("not-a-phc-string"),
-            "anything"
-        ));
-        assert!(!verify_stored_password(Some(""), "anything"));
+            Some(""),
+            Some("$argon2id$v=19$m=19456,t=2,p=1$"),
+            Some("$2a$12$too-short"),
+            Some("$2b$04$!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"),
+            Some("$2y$04$"),
+        ] {
+            assert_eq!(
+                verify_stored_password(hash, "anything"),
+                StoredPasswordMatch::Rejected,
+                "unexpected result for {hash:?}"
+            );
+        }
 
         let store = InMemoryAuthStore::new();
         let owner = store.ensure_local_owner();
@@ -652,13 +788,14 @@ mod tests {
 
     #[test]
     fn missing_passwordless_and_wrong_password_attempts_spend_argon2_work() {
-        let store = InMemoryAuthStore::new()
-            .with_user(NewUser::with_password("alice@example.com", "s3cret"));
+        let (store, _) = store_with_password_hash("corrupt@example.com", "$2a$12$too-short");
+        let store = store.with_user(NewUser::with_password("alice@example.com", "s3cret"));
         let owner = store.ensure_local_owner();
         for (identifier, label) in [
             ("alice@example.com", "wrong password"),
             ("missing@example.com", "unknown account"),
             (owner.email.as_str(), "passwordless owner"),
+            ("corrupt@example.com", "corrupt bcrypt hash"),
         ] {
             let started = Instant::now();
             assert!(store.verify_password(identifier, "wrong").is_none());
@@ -667,6 +804,104 @@ mod tests {
                 "{label} skipped its Argon2 verification"
             );
         }
+    }
+
+    #[test]
+    fn legacy_bcrypt_logins_upgrade_to_configured_argon2id_in_memory() {
+        for (label, email, bcrypt_hash) in [
+            (
+                "go $2a$ cost 4",
+                "go-legacy@example.com",
+                GO_BCRYPT_2A_COST_4_HASH,
+            ),
+            (
+                "python $2b$ cost 4",
+                "php-b@example.com",
+                BCRYPT_2B_COST_4_HASH,
+            ),
+            (
+                "php $2y$ cost 4",
+                "php-y@example.com",
+                BCRYPT_2Y_COST_4_HASH,
+            ),
+        ] {
+            let (store, seeded) = store_with_password_hash(email, bcrypt_hash);
+            assert_eq!(
+                stored_password_hash(&store, &seeded.id).as_deref(),
+                Some(bcrypt_hash)
+            );
+
+            assert!(
+                store.verify_password(email, "wrong-password").is_none(),
+                "{label}: wrong password must fail"
+            );
+            assert_eq!(
+                stored_password_hash(&store, &seeded.id).as_deref(),
+                Some(bcrypt_hash),
+                "{label}: wrong password must not upgrade"
+            );
+
+            let logged_in = store
+                .verify_password(&email.to_ascii_uppercase(), LEGACY_PASSWORD)
+                .unwrap_or_else(|| panic!("{label}: correct password must verify"));
+            assert_eq!(logged_in, seeded);
+
+            let upgraded = stored_password_hash(&store, &seeded.id).expect("upgraded hash");
+            assert!(
+                upgraded.starts_with("$argon2id$v=19$"),
+                "{label}: {upgraded}"
+            );
+            assert_ne!(upgraded, bcrypt_hash);
+            assert!(verify_password_hash(&upgraded, LEGACY_PASSWORD));
+            let parsed = PasswordHash::new(&upgraded).expect("upgraded hash must be valid PHC");
+            assert_eq!(parsed.algorithm.as_str(), "argon2id");
+            assert_eq!(
+                parsed.version.map(|version| version.to_string()),
+                Some("19".to_owned())
+            );
+            let params = Params::try_from(&parsed).expect("upgraded params must parse");
+            assert_eq!(params.m_cost(), ARGON2_MEMORY_KIB);
+            assert_eq!(params.t_cost(), ARGON2_ITERATIONS);
+            assert_eq!(params.p_cost(), ARGON2_PARALLELISM);
+
+            let token = store.issue_token(&logged_in);
+            assert!(token.starts_with(AUTH_TOKEN_PREFIX));
+            assert_eq!(store.resolve_token(&token), Some(logged_in.clone()));
+
+            assert!(
+                store.verify_password(email, "wrong-password").is_none(),
+                "{label}: wrong password must still fail after upgrade"
+            );
+            let second_login = store
+                .verify_password(email, LEGACY_PASSWORD)
+                .unwrap_or_else(|| panic!("{label}: second login with upgraded hash must verify"));
+            assert_eq!(second_login, seeded);
+            assert_eq!(
+                stored_password_hash(&store, &seeded.id).as_deref(),
+                Some(upgraded.as_str()),
+                "{label}: Argon2id login must not rehash again"
+            );
+        }
+    }
+
+    #[test]
+    fn bcrypt_upgrade_does_not_overwrite_a_concurrently_changed_hash() {
+        let (store, user) = store_with_password_hash("race@example.com", BCRYPT_2B_COST_4_HASH);
+        let replacement = hash_password("a-new-password").expect("replacement hash");
+        store
+            .write_lock()
+            .users
+            .get_mut(&user.id)
+            .expect("stored user")
+            .password_hash = Some(replacement.clone());
+
+        store.upgrade_legacy_password_hash(&user.id, BCRYPT_2B_COST_4_HASH, LEGACY_PASSWORD);
+
+        assert_eq!(
+            stored_password_hash(&store, &user.id),
+            Some(replacement),
+            "a stale bcrypt upgrade must not overwrite a newer password hash"
+        );
     }
 
     #[test]
@@ -686,6 +921,13 @@ mod tests {
         assert!(!debug_store.contains(&password_hash));
         assert!(!debug_store.contains("$argon2id$"));
         assert!(!format!("{user:?}").contains("argon2"));
+
+        let (legacy_store, _) =
+            store_with_password_hash("legacy@example.com", BCRYPT_2B_COST_4_HASH);
+        let debug_legacy = format!("{legacy_store:?}");
+        assert!(!debug_legacy.contains(BCRYPT_2B_COST_4_HASH));
+        assert!(!debug_legacy.contains("$2b$"));
+        assert!(!debug_legacy.contains(LEGACY_PASSWORD));
     }
 
     #[test]

@@ -13,7 +13,7 @@
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
   `gpui_platform_web 0.3.0` 通过根 `rust/Cargo.toml` 的 `[patch.crates-io]` 使用本地
   `rust/vendor/gpui_platform_web/`（输入镜像修复；升级 gpui-kit/gpui 时须评估上游并重跑回归）。
-- 已完成十六批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
+- 已完成十七批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
@@ -30,7 +30,9 @@
   Chat Token 用量展示、Chrome/Edge 四场景真实浏览器工具闭环（Approve/Reject/Edit/Stop）、
   edit 审批历史 tool_calls 参数一致性修复、旧栈 README 引用 B1 第二批清理、
   网关未知账号/无口令 dummy Argon2 时序均衡与口令登录失败限流、
-  vendored gpui_platform_web 的选区受限输入镜像修复与 Chrome/Edge 一次 `Input.insertText` 回归。
+  vendored gpui_platform_web 的选区受限输入镜像修复与 Chrome/Edge 一次 `Input.insertText` 回归、
+  网关 bcrypt 0.19 旧摘要兼容与 Argon2id 升级、Chrome/Edge 只读工具及已落库会话的刷新/CLI 重启恢复
+  （各 57/57 检查）。
   **这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
@@ -77,12 +79,15 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    （旧 API 仍保留并标 deprecated）；消息/assistant/tool 内部写入与引擎落库、metadata 历史回放已接；
    同会话并发返回 409、启动恢复 running 回合并标记 failed；旧会话迁移后无归属、HTTP 层不可见，
    需设计显式认领/迁移；客户端 wasm 已用
-   fetch 流式 SSE（不依赖 EventSource）。已加入未知/无口令/损坏 PHC 的 dummy Argon2 时序均衡
+   fetch 流式 SSE（不依赖 EventSource）。已加入未知/无口令/损坏摘要的 dummy Argon2 时序均衡
    （锁外校验）与带口令登录失败限流（默认 10 次/15 分钟、最多 10k 个 key；
    identifier+canonical peer IP 固定窗口，429+`Retry-After`，成功清除/过期恢复，容量满淘汰最早窗口；
-   配置为 `CHIRON_GATEWAY_LOGIN_RATE_LIMIT_*`，见 `login_rate_limit.rs`）。限流仅在进程内，多实例/
-   重启不共享，无全局 IP 限流或随机 identifier 的 CPU 防护；同一 NAT/反代出口共享 identifier 桶，
-   取不到 peer 时退化为 identifier-only。令牌轮换、旧 bcrypt 兼容与登录后升级 Argon2 尚未实现。
+   配置为 `CHIRON_GATEWAY_LOGIN_RATE_LIMIT_*`，见 `login_rate_limit.rs`）。`bcrypt 0.19` 兼容
+   `$2a$`/`$2b$`/`$2y$` 旧摘要，正确口令后重哈希为当前 Argon2id 并尽力写回（InMemory CAS；SQLite
+   重读后更新，与并发改密有极小 TOCTOU；失败保留旧摘要、下次登录重试；日志不含口令/哈希），bcrypt
+   耗时随摘要 cost 与 Argon2id 不同且只取前 72 字节。限流仅在进程内，多实例/重启不共享，无全局 IP
+   限流或随机 identifier 的 CPU 防护；同一 NAT/反代出口共享 identifier 桶，取不到 peer 时退化为
+   identifier-only。令牌轮换尚未实现。
 2. **引擎到产品链路**：文本回合执行已接网关/客户端/Chat，会话 SSE 已实时推送 text/工具/审批事件；
    受限工作区三工具（list/read/write）已下沉 `chiron-engine::workspace`，桌面与 CLI `--workspace`
    共用；审批 approve/reject/edit 路由与 Chat 的
@@ -106,8 +111,14 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 4. **Web/客户端**：Chrome/Edge 的真实全链路 smoke 已通过（最新 release wasm 24.13MiB，真实
    `chiron-cli serve --web-dir` 同源托管 + 本地 OpenAI stub）：bootstrap/会话/messages/run_turn/
    SSE text+thinking/最终回复/长消息换行/Token 用量，以及 `--workspace` 下工具卡/Approve/Reject/
-   Edit/Stop（Chrome/Edge 各四场景）均验证；尚未在浏览器验证 list_files/read_file、多工具并行、
-   审批超时/重试、等待审批中取消、刷新重启、断流重连/失败恢复。gpui-platform_web 0.3.0 整段替换
+   Edit/Stop（Chrome/Edge 各四场景）均验证；随后只读工具（同一条 assistant 消息内 `list_files` +
+   `read_file` 两个调用，无审批按钮/请求）与已落库会话恢复也通过：刷新、CLI 用同一 data-dir 重启并从
+   新 origin 重开页面均恢复同一 5 条消息，重启后发送新消息完成第二回合（55/22）；各 57/57 检查，
+   0 HTTP 错误/console.error/异常，DB 1 会话/7 消息/2 回合；报告
+   `reports/browser-e2e-persistence-smoke.md`。仍缺：刷新后持久化 tool-call 名称/参数不回放
+   （content 为空，显示空助手气泡）、Token 用量不持久化（按当前设计清空）、待审批中刷新/重启恢复
+   （未验证，网关无列出 pending approval 的 GET 路由）、并行工具执行（同消息多个 tool_calls 当前
+   顺序执行）、审批超时/重试、等待审批时取消、断流重连/失败恢复。gpui-platform_web 0.3.0 整段替换
    共享前缀时丢前缀的输入镜像缺陷已由本地 vendored patch 修复，Chrome 153/Edge 159 各以一次
    `Input.insertText` 替换通过 28/28 检查（报告 `reports/browser-e2e-input-fix.md`）；补丁只在
    `gpui_platform_web 0.3.0` 下生效，升级 gpui-kit/gpui 时须重跑该回归并评估删除 vendor；

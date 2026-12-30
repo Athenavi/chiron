@@ -23,11 +23,12 @@ use chiron_store::{
     Message as StoreMessage, NewAuthToken, NewEvent as StoreNewEvent,
     NewMessage as StoreNewMessage, NewSession as StoreNewSession, NewTurn as StoreNewTurn,
     NewUser as StoreNewUser, Session as StoreSession, SessionScope as StoreSessionScope,
-    SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome, User as StoreUser,
+    SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome, User as StoreUser, UserUpdate,
 };
 
 use crate::auth::{
-    AuthStore, AuthUser, NewUser, hash_password, token_digest, verify_stored_password,
+    AuthStore, AuthUser, NewUser, StoredPasswordMatch, hash_password, token_digest,
+    verify_stored_password,
 };
 use crate::config::{
     AUTH_TOKEN_PREFIX, AUTH_TOKEN_RANDOM_BYTES, AUTH_TOKEN_TTL, DEFAULT_TENANT_ID,
@@ -84,6 +85,55 @@ impl SqliteAuthStore {
             },
         }
     }
+
+    /// 把已通过校验的旧 bcrypt 摘要升级为当前配置的 Argon2id。
+    ///
+    /// `legacy_hash` 必须是本次校验通过的摘要。Argon2 重哈希在此处完成，期间不持有
+    /// [`SqliteStore`] 的连接锁；写回前重新读取该用户，仅当库中摘要仍是同一旧摘要时才
+    /// 调用 [`SqliteStore::update_user`] 只更新 `password_hash`。这样并发升级不会互相
+    /// 覆盖，也不会把旧摘要写到已经改密的账号上。
+    ///
+    /// `SqliteStore::update_user` 是按 id 的无条件更新，重读与写回之间仍存在极小的 TOCTOU
+    /// 窗口；当前网关没有其它并发的口令哈希写入路径。升级（重哈希、重读或写入）失败时
+    /// 仅记录不含口令/摘要的告警并保留旧摘要：本次登录已经成功，下次登录会再次尝试。
+    fn upgrade_legacy_password_hash(&self, user: &StoreUser, legacy_hash: &str, password: &str) {
+        let Some(upgraded_hash) = hash_password(password) else {
+            tracing::warn!(
+                user_id = %user.id,
+                "legacy bcrypt login: Argon2id rehash failed; next login will retry upgrade"
+            );
+            return;
+        };
+        match self.store.get_user(&user.id) {
+            Ok(Some(current)) if current.password_hash.as_deref() == Some(legacy_hash) => {
+                if self
+                    .store
+                    .update_user(
+                        &user.id,
+                        UserUpdate::new().with_password_hash(upgraded_hash),
+                    )
+                    .is_err()
+                {
+                    tracing::warn!(
+                        user_id = %user.id,
+                        "legacy bcrypt login: password hash upgrade failed; next login will retry"
+                    );
+                }
+            }
+            Ok(_) => {
+                tracing::info!(
+                    user_id = %user.id,
+                    "legacy bcrypt login: password hash changed concurrently; skipping upgrade"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    user_id = %user.id,
+                    "legacy bcrypt login: could not re-read user for password hash upgrade; next login will retry"
+                );
+            }
+        }
+    }
 }
 
 impl AuthStore for SqliteAuthStore {
@@ -129,20 +179,25 @@ impl AuthStore for SqliteAuthStore {
 
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
         // 查询返回拥有所有权的用户记录，SqliteStore 内部的连接锁已在此前释放；
-        // 存在、无口令、不存在与查询失败都在锁外走同一条 Argon2/dummy 校验路径。
+        // 存在、无口令、不存在与查询失败都在锁外走同一条 Argon2/dummy/bcrypt 校验路径。
         let user = self
             .store
             .find_user_by_identifier(identifier)
             .ok()
             .flatten();
-        let verified = verify_stored_password(
+        match verify_stored_password(
             user.as_ref().and_then(|user| user.password_hash.as_deref()),
             password,
-        );
-        if !verified {
-            return None;
+        ) {
+            StoredPasswordMatch::Verified => user.map(auth_user_from_store),
+            StoredPasswordMatch::VerifiedLegacyBcrypt => {
+                let user = user?;
+                let legacy_hash = user.password_hash.as_deref()?;
+                self.upgrade_legacy_password_hash(&user, legacy_hash, password);
+                Some(auth_user_from_store(user))
+            }
+            StoredPasswordMatch::Rejected => None,
         }
-        user.map(auth_user_from_store)
     }
 
     fn create_user(&self, user: NewUser) -> Option<AuthUser> {

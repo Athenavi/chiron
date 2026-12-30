@@ -4,15 +4,20 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::Duration;
 
+use argon2::Params;
+use argon2::password_hash::PasswordHash;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use chiron_gateway::auth::{AuthStore, NewUser};
 use chiron_gateway::config::{
-    AUTH_TOKEN_TTL, Config, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL, MESSAGE_ID_PREFIX,
-    MESSAGE_ROLE_USER, ROLE_MEMBER, ROLE_OWNER, SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
+    ARGON2_ITERATIONS, ARGON2_MEMORY_KIB, ARGON2_OUTPUT_LEN, ARGON2_PARALLELISM, AUTH_TOKEN_TTL,
+    Config, DEFAULT_SESSION_TITLE, ERROR_CODE_TOO_MANY_REQUESTS, ERROR_CODE_UNAUTHORIZED,
+    ERROR_MESSAGE_INVALID_CREDENTIALS, LOCAL_OWNER_EMAIL, MESSAGE_ID_PREFIX, MESSAGE_ROLE_USER,
+    ROLE_MEMBER, ROLE_OWNER, SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
 };
 use chiron_gateway::router::router;
 use chiron_gateway::session::{MessageList, MessageOutcome, NewSession, SessionStore};
@@ -25,6 +30,18 @@ use tower::ServiceExt;
 
 /// 本机回环来源地址，用于触发本地 owner 免口令引导。
 const LOOPBACK_PEER: &str = "127.0.0.1:50000";
+/// 非本机来源地址，用于口令登录与限流测试。
+const REMOTE_PEER: &str = "203.0.113.7:41000";
+/// 旧 bcrypt 兼容测试统一使用的口令。
+const LEGACY_PASSWORD: &str = "legacy-bcrypt-pass";
+/// Go 1.26 `bcrypt.GenerateFromPassword([]byte("legacy-bcrypt-pass"), 4)` 的输出。
+///
+/// 旧 Go 网关默认成本 12 生成的也是 `$2a$` 前缀；测试用成本 4 避免未优化构建中
+/// Blowfish 计算过慢。
+const GO_BCRYPT_2A_COST_4_HASH: &str =
+    "$2a$04$DFFg92B.As/usiIxMrN9.evLhrJdsU9q2JuNLmjBVn/gZ/wI.KYiS";
+/// 同一口令的 `$2b$` cost 4 摘要。
+const BCRYPT_2B_COST_4_HASH: &str = "$2b$04$d/sC8FmmEb4LOet8UaR0sOgcrfUz3UEJoL9kuENRYmviDKo2Ms4AS";
 
 fn request(method: &str, uri: &str) -> Request<Body> {
     Request::builder()
@@ -73,6 +90,20 @@ async fn read_body(response: Response<Body>) -> Bytes {
 async fn read_json(response: Response<Body>) -> Value {
     let bytes = read_body(response).await;
     serde_json::from_slice(&bytes).expect("body must be valid json")
+}
+
+/// 发起一次口令登录，返回状态码与 JSON 响应体。
+async fn password_login(app: &Router, identifier: &str, password: &str) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            "/v1/auth/session",
+            &json!({ "email": identifier, "password": password }),
+        ))
+        .await
+        .expect("request must not fail");
+    let status = response.status();
+    (status, read_json(response).await)
 }
 
 async fn bootstrap_owner_token(app: &Router) -> String {
@@ -1257,4 +1288,361 @@ async fn sqlite_storage_errors_fail_closed_without_leaking_details() {
     let body = read_json(response).await;
     assert_eq!(body["code"], "internal_error");
     assert_eq!(body["message"], "internal server error");
+}
+
+#[tokio::test]
+async fn sqlite_legacy_bcrypt_login_upgrades_to_argon2id_and_issues_tokens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+    let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+    let legacy = store
+        .create_user(
+            StoreNewUser::new("legacy@example.com", "")
+                .with_name("Legacy User")
+                .with_password_hash(GO_BCRYPT_2A_COST_4_HASH),
+        )
+        .expect("create legacy user");
+    let untouched = store
+        .create_user(
+            StoreNewUser::new("untouched@example.com", "")
+                .with_password_hash(BCRYPT_2B_COST_4_HASH),
+        )
+        .expect("create second legacy user");
+    let untouched_hash = untouched.password_hash.clone().expect("untouched hash");
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    let app = app_from(state, REMOTE_PEER);
+
+    // 错误口令失败且不升级摘要。
+    let (status, body) = password_login(&app, "legacy@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], ERROR_CODE_UNAUTHORIZED);
+    assert_eq!(body["error"], ERROR_MESSAGE_INVALID_CREDENTIALS);
+    assert_eq!(body["message"], ERROR_MESSAGE_INVALID_CREDENTIALS);
+    assert!(body.get("data").is_none());
+    assert_eq!(
+        store
+            .get_user(&legacy.id)
+            .expect("get legacy user")
+            .expect("legacy user exists")
+            .password_hash
+            .as_deref(),
+        Some(GO_BCRYPT_2A_COST_4_HASH)
+    );
+
+    // 正确口令：登录成功并签发正常会话令牌，同时只把该用户的摘要升级为配置参数的 Argon2id。
+    let (status, body) = password_login(&app, "legacy@example.com", LEGACY_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = body["data"]["token"]
+        .as_str()
+        .expect("token must be a string")
+        .to_owned();
+    assert!(token.starts_with("chiron_"));
+    assert_eq!(body["data"]["user"]["id"], legacy.id.as_str());
+    assert_eq!(body["data"]["user"]["email"], "legacy@example.com");
+    assert_eq!(body["data"]["user"]["password_set"], true);
+
+    let upgraded_user = store
+        .get_user(&legacy.id)
+        .expect("get upgraded user")
+        .expect("upgraded user exists");
+    let upgraded_hash = upgraded_user
+        .password_hash
+        .clone()
+        .expect("upgraded hash must exist");
+    assert_ne!(upgraded_hash, GO_BCRYPT_2A_COST_4_HASH);
+    assert!(
+        upgraded_hash.starts_with("$argon2id$v=19$"),
+        "{upgraded_hash}"
+    );
+    assert!(!upgraded_hash.contains(LEGACY_PASSWORD));
+    let parsed = PasswordHash::new(&upgraded_hash).expect("upgraded hash must be valid PHC");
+    assert_eq!(parsed.algorithm.as_str(), "argon2id");
+    assert_eq!(
+        parsed.version.map(|version| version.to_string()),
+        Some("19".to_owned())
+    );
+    let params = Params::try_from(&parsed).expect("upgraded params must parse");
+    assert_eq!(params.m_cost(), ARGON2_MEMORY_KIB);
+    assert_eq!(params.t_cost(), ARGON2_ITERATIONS);
+    assert_eq!(params.p_cost(), ARGON2_PARALLELISM);
+    assert_eq!(
+        parsed.hash.as_ref().map(|hash| hash.len()),
+        Some(ARGON2_OUTPUT_LEN)
+    );
+    assert_eq!(
+        store
+            .get_user(&untouched.id)
+            .expect("get untouched user")
+            .expect("untouched user exists")
+            .password_hash
+            .as_deref(),
+        Some(untouched_hash.as_str()),
+        "upgrade must only update the logging-in user's id"
+    );
+
+    // 旧 bcrypt 登录成功签发的令牌是普通会话令牌，可直接读取会话与创建会话。
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = read_json(response).await;
+    assert_eq!(session["data"]["user"]["id"], legacy.id.as_str());
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "after bcrypt upgrade" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let _ = read_json(response).await;
+
+    // 关闭并重开数据库：升级后的摘要已落盘，第二次登录使用 Argon2id 摘要且不再改写它。
+    drop(app);
+    drop(store);
+    let store = Arc::new(SqliteStore::open(&path).expect("reopen store"));
+    assert_eq!(
+        store
+            .get_user(&legacy.id)
+            .expect("get reopened user")
+            .expect("reopened user exists")
+            .password_hash
+            .as_deref(),
+        Some(upgraded_hash.as_str())
+    );
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    let app = app_from(state, REMOTE_PEER);
+
+    let (status, _) = password_login(&app, "legacy@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = password_login(&app, "legacy@example.com", LEGACY_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    let second_token = body["data"]["token"]
+        .as_str()
+        .expect("second token must be a string")
+        .to_owned();
+    assert!(second_token.starts_with("chiron_"));
+    assert_eq!(
+        store
+            .get_user(&legacy.id)
+            .expect("get user after second login")
+            .expect("user exists after second login")
+            .password_hash
+            .as_deref(),
+        Some(upgraded_hash.as_str()),
+        "second login must reuse the upgraded Argon2id hash"
+    );
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/auth/session", &second_token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_json(response).await;
+}
+
+#[tokio::test]
+async fn sqlite_legacy_bcrypt_failures_are_rate_limited_and_success_clears_the_budget() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+    let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+    let limited = store
+        .create_user(
+            StoreNewUser::new("limited@example.com", "").with_password_hash(BCRYPT_2B_COST_4_HASH),
+        )
+        .expect("create limited user");
+    let clearing = store
+        .create_user(
+            StoreNewUser::new("clearing@example.com", "").with_password_hash(BCRYPT_2B_COST_4_HASH),
+        )
+        .expect("create clearing user");
+    let config = Config {
+        login_rate_limit_max_attempts: 2,
+        login_rate_limit_window: Duration::from_secs(60),
+        ..Config::default()
+    };
+    let state = AppState::with_sqlite_store(config, Arc::clone(&store));
+    let app = app_from(state, REMOTE_PEER);
+
+    // 两次 bcrypt 失败各占用一个名额；第三次直接 429，不再校验或升级摘要。
+    let (status, _) = password_login(&app, "limited@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = password_login(&app, "limited@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = password_login(&app, "limited@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["code"], ERROR_CODE_TOO_MANY_REQUESTS);
+    assert_eq!(
+        store
+            .get_user(&limited.id)
+            .expect("get limited user")
+            .expect("limited user exists")
+            .password_hash
+            .as_deref(),
+        Some(BCRYPT_2B_COST_4_HASH)
+    );
+    let (status, _) = password_login(&app, "limited@example.com", LEGACY_PASSWORD).await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "even the correct password must be rejected before verification while limited"
+    );
+    assert_eq!(
+        store
+            .get_user(&limited.id)
+            .expect("get limited user")
+            .expect("limited user exists")
+            .password_hash
+            .as_deref(),
+        Some(BCRYPT_2B_COST_4_HASH),
+        "a rate-limited attempt must not upgrade the hash"
+    );
+
+    // 另一个键：bcrypt 失败占一个名额后，正确口令仍可校验；成功会清除限流并完成升级。
+    let (status, _) = password_login(&app, "clearing@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = password_login(&app, "clearing@example.com", LEGACY_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["data"]["token"]
+            .as_str()
+            .is_some_and(|token| token.starts_with("chiron_"))
+    );
+    let upgraded = store
+        .get_user(&clearing.id)
+        .expect("get clearing user")
+        .expect("clearing user exists")
+        .password_hash
+        .expect("upgraded hash");
+    assert!(upgraded.starts_with("$argon2id$v=19$"), "{upgraded}");
+
+    // 成功已清除计数：之后两次错误口令各占一个名额（401），第三次才 429。
+    let (status, _) = password_login(&app, "clearing@example.com", "wrong-password").await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a successful bcrypt login must clear the failure budget"
+    );
+    let (status, _) = password_login(&app, "clearing@example.com", "wrong-password").await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the failure budget must start over after a successful login"
+    );
+    let (status, _) = password_login(&app, "clearing@example.com", "wrong-password").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        store
+            .get_user(&clearing.id)
+            .expect("get clearing user")
+            .expect("clearing user exists")
+            .password_hash
+            .as_deref(),
+        Some(upgraded.as_str()),
+        "failed Argon2id logins must not rewrite the upgraded hash"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_corrupt_bcrypt_hashes_get_the_same_401_as_unknown_and_passwordless_accounts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+    let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+    let corrupt_hash = format!("$2a$12${}", "!".repeat(53));
+    assert_eq!(corrupt_hash.len(), 60);
+    let corrupt = store
+        .create_user(
+            StoreNewUser::new("corrupt@example.com", "").with_password_hash(corrupt_hash.clone()),
+        )
+        .expect("create corrupt-hash user");
+    store
+        .create_user(StoreNewUser::new("passwordless@example.com", ""))
+        .expect("create passwordless user");
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    let app = app_from(state, REMOTE_PEER);
+
+    let mut bodies = Vec::new();
+    for (identifier, password) in [
+        ("corrupt@example.com", "anything"),
+        ("passwordless@example.com", "anything"),
+        ("missing@example.com", "anything"),
+    ] {
+        let (status, body) = password_login(&app, identifier, password).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{identifier}");
+        assert_eq!(body["code"], ERROR_CODE_UNAUTHORIZED);
+        assert_eq!(body["error"], ERROR_MESSAGE_INVALID_CREDENTIALS);
+        assert_eq!(body["message"], ERROR_MESSAGE_INVALID_CREDENTIALS);
+        assert!(body.get("data").is_none());
+        bodies.push(body);
+    }
+    assert!(
+        bodies.windows(2).all(|pair| pair[0] == pair[1]),
+        "corrupt bcrypt, passwordless and unknown accounts must share one response body: {bodies:?}"
+    );
+    let raw = serde_json::to_string(&bodies).expect("bodies must serialize");
+    assert!(!raw.contains("argon2"));
+    assert!(!raw.contains("bcrypt"));
+    assert!(!raw.contains(&corrupt_hash));
+    assert_eq!(
+        store
+            .get_user(&corrupt.id)
+            .expect("get corrupt-hash user")
+            .expect("corrupt-hash user exists")
+            .password_hash
+            .as_deref(),
+        Some(corrupt_hash.as_str()),
+        "a failed corrupt bcrypt verification must not rewrite the stored hash"
+    );
+}
+
+#[test]
+fn sqlite_concurrent_bcrypt_logins_all_succeed_and_converge_to_argon2id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+    let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+    let legacy = store
+        .create_user(
+            StoreNewUser::new("race@example.com", "").with_password_hash(BCRYPT_2B_COST_4_HASH),
+        )
+        .expect("create legacy user");
+    let auth = Arc::new(SqliteAuthStore::new(Arc::clone(&store)));
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let auth = Arc::clone(&auth);
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                auth.verify_password("race@example.com", LEGACY_PASSWORD)
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("login thread must not panic"))
+        .collect();
+    for result in &results {
+        let user = result
+            .as_ref()
+            .expect("every concurrent legacy login must succeed");
+        assert_eq!(user.id, legacy.id);
+        assert!(user.password_set);
+    }
+
+    let final_hash = store
+        .get_user(&legacy.id)
+        .expect("get final user")
+        .expect("final user exists")
+        .password_hash
+        .expect("final hash");
+    assert!(final_hash.starts_with("$argon2id$v=19$"), "{final_hash}");
+    assert!(
+        auth.verify_password("race@example.com", LEGACY_PASSWORD)
+            .is_some(),
+        "the upgraded hash must still verify the original password"
+    );
+    assert!(auth.verify_password("race@example.com", "wrong").is_none());
 }
