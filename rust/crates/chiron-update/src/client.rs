@@ -234,11 +234,22 @@ impl UpdateClient {
             });
         }
         let bytes = read_limited(response, MAX_MANIFEST_BYTES as usize).await?;
-        let verified = verify_manifest_envelope(&bytes, &self.trust)?;
+        self.check_envelope(&bytes)
+    }
+
+    /// Verifies a manifest envelope with the client's compiled-in trust anchors
+    /// and applies the same channel/version/updater rules as [`Self::check`].
+    /// This is the offline entry point used by the update tool and tests; it
+    /// never touches the network.
+    pub fn check_envelope(&self, envelope_bytes: &[u8]) -> Result<CheckOutcome, UpdateError> {
+        let verified = verify_manifest_envelope(envelope_bytes, &self.trust)?;
         self.check_verified(verified)
     }
 
-    fn check_verified(&self, verified: VerifiedManifest) -> Result<CheckOutcome, UpdateError> {
+    /// Applies the check rules to an already verified manifest. Callers must
+    /// only pass a [`VerifiedManifest`] produced by
+    /// [`verify_manifest_envelope`] or [`Self::check_envelope`].
+    pub fn check_verified(&self, verified: VerifiedManifest) -> Result<CheckOutcome, UpdateError> {
         let manifest = verified.manifest;
         if manifest.channel != PRODUCTION_CHANNEL {
             return Err(UpdateError::UnsupportedChannel(manifest.channel));
@@ -265,6 +276,10 @@ impl UpdateClient {
             payload_sha256: verified.payload_sha256,
             trust_anchor_sha256: verified.trust_anchor_sha256,
         })))
+    }
+
+    pub fn current_version(&self) -> &Version {
+        &self.current_version
     }
 
     /// Downloads one declared asset, verifies its exact size and SHA-256, then
