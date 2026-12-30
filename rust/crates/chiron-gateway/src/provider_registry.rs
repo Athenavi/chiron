@@ -7,7 +7,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use chiron_engine::{ApiKey, OpenAiCompatibleConfig, OpenAiCompatibleProvider, Provider};
+use chiron_engine::{
+    ApiKey, OpenAiCompatibleConfig, OpenAiCompatibleProvider, Provider, ProviderError,
+    ProviderFuture, ProviderInfo, ProviderRequest,
+};
 use chiron_store::{ProviderKind, ProviderRecord};
 
 use crate::AppState;
@@ -20,6 +23,29 @@ pub(crate) struct BuiltProvider {
     pub(crate) model: String,
     /// 需要在错误/事件中精确脱敏的密钥（仅进程内使用）。
     pub(crate) redacted_secrets: Vec<String>,
+}
+
+/// 无可用 Provider 时的占位实现。
+///
+/// 仅用于让 Agent 运行时（会话占用、工具注册、审批登记等）在尚未配置 Provider 时仍然
+/// 存在；真实回合选择 Provider 时若数据库注册表无默认、且没有环境变量回退，调用方在
+/// 构造 Provider 前就会拒绝，不会调用本占位实现的 `stream`。直接调用时明确失败，不伪造
+/// 任何模型输出。
+struct UnconfiguredProvider;
+
+impl Provider for UnconfiguredProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderFuture<'_> {
+        Box::pin(async { Err(ProviderError::new("no model provider is configured")) })
+    }
+
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo::unknown()
+    }
+}
+
+/// 构造“无回退 Provider”的占位实例。
+pub(crate) fn unconfigured_provider() -> Arc<dyn Provider> {
+    Arc::new(UnconfiguredProvider)
 }
 
 impl fmt::Debug for BuiltProvider {

@@ -538,7 +538,7 @@ pub(crate) async fn upload_media(
         return internal_error();
     };
     // 媒体路由有独立的请求体上限，不能用其它路由的 64 KiB 通用上限来截断合法上传。
-    let body = match read_json_body(request, MEDIA_UPLOAD_BODY_MAX_BYTES).await {
+    let body = match read_json_body(request, state.config().media_upload_body_max_bytes).await {
         Ok(value) => value,
         Err(response) => return response,
     };

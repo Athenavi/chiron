@@ -7,6 +7,10 @@ use reqwest::Response;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 
 use crate::client::EventStream;
+use crate::config::{
+    ClientTransportPolicy, sse_backoff_delay, sse_idle_timeout_error, sse_jitter_seed,
+    sse_reconnect_base,
+};
 use crate::error::{ClientError, TransportErrorKind};
 use crate::http::{HttpChironClient, map_transport_error};
 use crate::protocol::{
@@ -22,21 +26,30 @@ pub(crate) struct EventConnection {
 }
 
 impl EventConnection {
-    async fn next_event(&mut self, max_bytes: usize) -> Result<Option<SseEvent>, ClientError> {
+    async fn next_event(
+        &mut self,
+        max_bytes: usize,
+        idle_timeout: Duration,
+    ) -> Result<Option<SseEvent>, ClientError> {
         loop {
             if let Some(event) = self.parser.pop_event() {
                 return Ok(Some(event));
             }
-            match self.response.chunk().await {
-                Ok(Some(chunk)) => self.parser.feed(&chunk, max_bytes)?,
-                Ok(None) => return Ok(None),
-                Err(error) => return Err(map_transport_error(error)),
+            match tokio::time::timeout(idle_timeout, self.response.chunk()).await {
+                Ok(Ok(Some(chunk))) => self.parser.feed(&chunk, max_bytes)?,
+                Ok(Ok(None)) => return Ok(None),
+                Ok(Err(error)) => return Err(map_transport_error(error)),
+                Err(_) => return Err(sse_idle_timeout_error(idle_timeout)),
             }
         }
     }
 
     fn last_event_id(&self) -> Option<&str> {
         self.parser.last_event_id()
+    }
+
+    fn retry_delay(&self) -> Option<Duration> {
+        self.parser.retry_delay()
     }
 }
 
@@ -112,34 +125,51 @@ pub(crate) async fn open_event_stream(
 
 struct SseState {
     client: HttpChironClient,
+    policy: ClientTransportPolicy,
     connection: Option<EventConnection>,
     session_id: Option<String>,
     last_event_id: Option<String>,
-    reconnect_delay: Duration,
+    server_retry: Option<Duration>,
+    reconnect_attempts: u32,
+    last_reconnect_error: Option<ClientError>,
+    jitter_seed: u64,
     finished: bool,
 }
 
-/// What one poll of the active connection produced.
-enum Step {
-    Item(Result<Option<SseEvent>, ClientError>),
-    NoConnection,
+/// Whether a stream error may be retried by reconnecting with `Last-Event-ID`.
+///
+/// Authentication, authorization, malformed responses, and size violations are terminal.
+/// Transport failures and retryable HTTP statuses (429 and 5xx) are transient.
+fn is_retryable_stream_error(error: &ClientError) -> bool {
+    match error {
+        ClientError::Transport { .. } => true,
+        ClientError::HttpStatus { status, .. } => *status == 429 || *status >= 500,
+        _ => false,
+    }
 }
 
-/// Wrap an already-open connection in a stream that reconnects after a clean EOF.
+/// Wrap an already-open connection in a stream that reconnects after a clean EOF or a
+/// transient read/reconnect failure.
 ///
-/// Clean EOF waits `sse_reconnect_delay` and reconnects with `Last-Event-ID`. Read errors
-/// and failed reconnect attempts are yielded once as `Err` and finish the stream.
+/// Reconnect attempts use bounded exponential backoff with jitter. The attempt counter
+/// resets only after a real event is delivered; repeated empty connections eventually stop
+/// with the last error. Authentication and protocol errors remain terminal.
 pub(crate) fn event_stream(
     client: HttpChironClient,
     connection: EventConnection,
     session_id: Option<String>,
 ) -> EventStream {
+    let policy = client.config_ref().policy().clone();
     let state = SseState {
-        reconnect_delay: client.config_ref().sse_reconnect_delay(),
         client,
+        policy,
         connection: Some(connection),
         session_id,
         last_event_id: None,
+        server_retry: None,
+        reconnect_attempts: 0,
+        last_reconnect_error: None,
+        jitter_seed: sse_jitter_seed(),
         finished: false,
     };
     Box::pin(stream::unfold(state, |mut state| async move {
@@ -148,66 +178,101 @@ pub(crate) fn event_stream(
     }))
 }
 
+async fn reconnect(state: &mut SseState) -> Option<Result<SseEvent, ClientError>> {
+    loop {
+        if state.reconnect_attempts >= state.policy.sse_reconnect_max_attempts() {
+            state.finished = true;
+            let error =
+                state
+                    .last_reconnect_error
+                    .take()
+                    .unwrap_or_else(|| ClientError::Transport {
+                        kind: TransportErrorKind::Request,
+                        message: "event stream reconnect attempts exhausted".to_owned(),
+                    });
+            return Some(Err(error));
+        }
+        let base = sse_reconnect_base(
+            state.server_retry,
+            state.policy.sse_reconnect_delay(),
+            state.policy.sse_reconnect_max_delay(),
+        );
+        let delay = sse_backoff_delay(
+            base,
+            state.policy.sse_reconnect_max_delay(),
+            state.reconnect_attempts,
+            state.jitter_seed,
+        );
+        tokio::time::sleep(delay).await;
+        state.reconnect_attempts = state.reconnect_attempts.saturating_add(1);
+        match open_event_stream(
+            &state.client,
+            state.session_id.as_deref(),
+            state.last_event_id.as_deref(),
+        )
+        .await
+        {
+            Ok(connection) => {
+                state.connection = Some(connection);
+                return None;
+            }
+            Err(error) => {
+                if !is_retryable_stream_error(&error) {
+                    state.finished = true;
+                    return Some(Err(error));
+                }
+                state.last_reconnect_error = Some(error);
+            }
+        }
+    }
+}
+
 async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError>> {
     loop {
         if state.finished {
             return None;
         }
-        let max_bytes = state.client.config_ref().max_response_bytes();
-        let step = match state.connection.as_mut() {
-            Some(connection) => Step::Item(connection.next_event(max_bytes).await),
-            None => Step::NoConnection,
-        };
-        match step {
-            Step::Item(Ok(Some(event))) => {
-                if let Some(id) = &event.id {
-                    state.last_event_id = Some(id.clone());
+        if let Some(connection) = state.connection.as_mut() {
+            let max_bytes = state.policy.max_sse_event_bytes();
+            let idle_timeout = state.policy.sse_idle_timeout();
+            let step = connection.next_event(max_bytes, idle_timeout).await;
+            state.server_retry = connection.retry_delay().or(state.server_retry);
+            match step {
+                Ok(Some(event)) => {
+                    if let Some(id) = &event.id {
+                        state.last_event_id = Some(id.clone());
+                    }
+                    state.reconnect_attempts = 0;
+                    state.last_reconnect_error = None;
+                    return Some(Ok(event));
                 }
-                return Some(Ok(event));
-            }
-            Step::Item(Ok(None)) => {
-                let last_id = state
-                    .connection
-                    .take()
-                    .and_then(|connection| connection.last_event_id().map(str::to_owned));
-                if last_id.is_some() {
-                    state.last_event_id = last_id;
+                Ok(None) => {
+                    if let Some(connection) = state.connection.take() {
+                        if let Some(retry) = connection.retry_delay() {
+                            state.server_retry = Some(retry);
+                        }
+                        if let Some(id) = connection.last_event_id() {
+                            state.last_event_id = Some(id.to_owned());
+                        }
+                    }
+                    if let Some(outcome) = reconnect(state).await {
+                        return Some(outcome);
+                    }
                 }
-                tokio::time::sleep(state.reconnect_delay).await;
-                match open_event_stream(
-                    &state.client,
-                    state.session_id.as_deref(),
-                    state.last_event_id.as_deref(),
-                )
-                .await
-                {
-                    Ok(connection) => state.connection = Some(connection),
-                    Err(error) => {
+                Err(error) => {
+                    state.connection = None;
+                    if !is_retryable_stream_error(&error) {
                         state.finished = true;
                         return Some(Err(error));
                     }
-                }
-            }
-            Step::Item(Err(error)) => {
-                state.connection = None;
-                state.finished = true;
-                return Some(Err(error));
-            }
-            Step::NoConnection => {
-                match open_event_stream(
-                    &state.client,
-                    state.session_id.as_deref(),
-                    state.last_event_id.as_deref(),
-                )
-                .await
-                {
-                    Ok(connection) => state.connection = Some(connection),
-                    Err(error) => {
-                        state.finished = true;
-                        return Some(Err(error));
+                    state.last_reconnect_error = Some(error);
+                    if let Some(outcome) = reconnect(state).await {
+                        return Some(outcome);
                     }
                 }
             }
+        } else if let Some(outcome) = reconnect(state).await {
+            return Some(outcome);
         }
     }
 }

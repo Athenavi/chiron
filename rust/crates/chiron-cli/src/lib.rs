@@ -19,6 +19,7 @@
 //! `chiron-gateway` / `chiron-engine`，工作区工具直接复用 engine 模块，不复制实现。
 
 pub mod args;
+mod config_file;
 pub mod error;
 pub mod health;
 pub mod migrate;

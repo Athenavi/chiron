@@ -56,12 +56,13 @@ pub use agents::{
 };
 pub use audit::{
     ADMIN_USER_DEFAULT_PAGE_LIMIT, ADMIN_USER_PAGE_MAX_LIMIT, ADMIN_USER_SEARCH_MAX_CHARS,
-    ASSIGNABLE_ROLES, AUDIT_ACTION_USER_ROLE_UPDATED, AUDIT_DEFAULT_PAGE_LIMIT,
-    AUDIT_DETAILS_MAX_BYTES, AUDIT_DETAILS_MAX_STRING_CHARS, AUDIT_FIELD_MAX_CHARS,
-    AUDIT_PAGE_MAX_LIMIT, AUDIT_TARGET_USER, AdminUserPage, AdminUserRecord, AuditEvent, AuditPage,
-    NewAuditEvent, ROLE_ADMIN, ROLE_LEGACY_USER, ROLE_MEMBER, ROLE_OWNER, ROLE_READONLY,
-    RoleChangeOutcome, is_admin_role, is_assignable_role, sanitize_audit_details,
-    validate_admin_user_pagination, validate_audit_pagination,
+    ASSIGNABLE_ROLES, AUDIT_ACTION_SETTING_UPDATED, AUDIT_ACTION_USER_ROLE_UPDATED,
+    AUDIT_DEFAULT_PAGE_LIMIT, AUDIT_DETAILS_MAX_BYTES, AUDIT_DETAILS_MAX_STRING_CHARS,
+    AUDIT_FIELD_MAX_CHARS, AUDIT_PAGE_MAX_LIMIT, AUDIT_TARGET_SETTING, AUDIT_TARGET_USER,
+    AdminUserPage, AdminUserRecord, AuditEvent, AuditPage, NewAuditEvent, ROLE_ADMIN,
+    ROLE_LEGACY_USER, ROLE_MEMBER, ROLE_OWNER, ROLE_READONLY, RoleChangeOutcome, SettingCasOutcome,
+    is_admin_role, is_assignable_role, sanitize_audit_details, validate_admin_user_pagination,
+    validate_audit_pagination,
 };
 pub use error::{StoreError, StoreResult};
 pub use knowledge::{

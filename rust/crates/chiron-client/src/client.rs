@@ -1808,6 +1808,10 @@ pub trait ChironClient: Send + Sync {
     /// gateway error. Gateway-level failures stay errors: 401 drops the token, 400/403/404/409
     /// (`agent_disabled`)/413/500/503 map to [`ClientError::HttpStatus`].
     ///
+    /// This is also a blocking turn request and uses the configured turn timeout (330 seconds
+    /// by default), not the finite-request timeout. Messages over the shared 48 KiB limit are
+    /// rejected locally as [`ClientError::Config`] before the request is sent.
+    ///
     /// This is one-shot: the profile is not bound to the new session, so later Chat turns in
     /// that session do not receive the profile's instructions. There is no asynchronous run,
     /// cancellation, or run-history endpoint.
@@ -1911,8 +1915,10 @@ pub trait ChironClient: Send + Sync {
     /// Append a user message: `POST /v1/sessions/{id}/messages` with `{"content":"..."}`.
     ///
     /// The gateway validates and stores the content verbatim, and the returned summary is
-    /// the message record the server created. The id is treated as one opaque path segment
-    /// and percent-encoded. A 401 drops the stored token and returns
+    /// the message record the server created. Content over the shared 48 KiB message limit
+    /// is rejected locally with [`ClientError::Config`] before a request is sent; the
+    /// gateway re-validates the same limit and remains the authority. The id is treated as
+    /// one opaque path segment and percent-encoded. A 401 drops the stored token and returns
     /// [`ClientError::Unauthenticated`].
     async fn send_message(
         &self,
@@ -1924,9 +1930,12 @@ pub trait ChironClient: Send + Sync {
     ///
     /// The gateway executes the stored session transcript (model, tools, approvals) and
     /// returns the completed, failed, or cancelled turn with the assistant/tool messages it
-    /// produced. The id is treated as one opaque path segment and percent-encoded. A 401
-    /// drops the stored token and returns [`ClientError::Unauthenticated`]; gateway failures
-    /// such as 404 or 503 keep the token and map to [`ClientError::HttpStatus`].
+    /// produced. This blocking request uses the configured turn timeout (by default 330
+    /// seconds, covering the gateway's 300-second Agent budget plus margin), not the shorter
+    /// finite-request timeout. The id is treated as one opaque path segment and
+    /// percent-encoded. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; gateway failures such as 404 or 503 keep the token
+    /// and map to [`ClientError::HttpStatus`].
     async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError>;
 
     /// Request cancellation of a session's running turn:
@@ -1970,11 +1979,15 @@ pub trait ChironClient: Send + Sync {
     /// When a token is held it is sent as `Authorization: Bearer` (the gateway is adding
     /// `chat:read` protection to this endpoint). The call resolves once the response headers
     /// have arrived; HTTP and connection errors are returned directly. A clean server-side
-    /// EOF on either transport reconnects after `ClientConfig::sse_reconnect_delay` and
-    /// sends `Last-Event-ID` when an event id was seen. Read errors and failed reconnect
-    /// attempts are yielded as `Err` and end the stream. A 401 while connecting or
-    /// reconnecting drops the token and yields [`ClientError::Unauthenticated`]. Dropping
-    /// the stream closes the connection (on wasm32 it aborts the active fetch).
+    /// EOF, a transient transport/read failure, or an idle timeout reconnects with bounded
+    /// exponential backoff and jitter, sending `Last-Event-ID` when an event id was seen. A
+    /// valid server `retry:` field overrides the base delay within the client's bounds;
+    /// `ClientTransportPolicy::sse_idle_timeout` bounds the time between any bytes, including
+    /// comments/heartbeats. Authentication and protocol/size errors are terminal; exhausted
+    /// reconnect attempts yield the last error once and end the stream. A 401 while
+    /// connecting or reconnecting drops the token and yields
+    /// [`ClientError::Unauthenticated`]. Dropping the stream closes the connection (on
+    /// wasm32 it aborts the active fetch).
     async fn subscribe_events(&self) -> Result<EventStream, ClientError>;
 
     /// Open the gateway event stream scoped to one session:

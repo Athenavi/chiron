@@ -27,6 +27,10 @@ pub const DEFAULT_BIND_ADDR: SocketAddr =
 
 /// 默认请求体上限：64 KiB。
 pub const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024;
+/// 运行时设置允许的最大普通请求体上限（16 MiB）。
+pub const MAX_BODY_BYTES_LIMIT: usize = 16 * 1024 * 1024;
+/// 运行时设置允许的媒体上传路由请求体上限（不超过媒体路由的固定安全上限）。
+pub const MEDIA_UPLOAD_BODY_MAX_BYTES_LIMIT: usize = crate::media::MEDIA_UPLOAD_BODY_MAX_BYTES;
 
 /// 单条消息正文上限（UTF-8 字节）。
 ///
@@ -129,26 +133,26 @@ pub const ENV_TURN_TIMEOUT_SECS: &str = "CHIRON_GATEWAY_TURN_TIMEOUT_SECS";
 pub const ENV_SSE_HEARTBEAT_SECS: &str = "CHIRON_GATEWAY_SSE_HEARTBEAT_SECS";
 /// CORS 允许来源环境变量，逗号分隔；不设置即不启用 CORS。
 pub const ENV_CORS_ORIGINS: &str = "CHIRON_GATEWAY_CORS_ORIGINS";
-/// 健康检查路径环境变量。
-pub const ENV_HEALTH_PATH: &str = "CHIRON_GATEWAY_HEALTH_PATH";
-/// SSE 路径环境变量。
-pub const ENV_EVENTS_PATH: &str = "CHIRON_GATEWAY_EVENTS_PATH";
-/// 鉴权会话路径环境变量。
-pub const ENV_AUTH_SESSION_PATH: &str = "CHIRON_GATEWAY_AUTH_SESSION_PATH";
-/// 会话资源路径环境变量。
-pub const ENV_SESSIONS_PATH: &str = "CHIRON_GATEWAY_SESSIONS_PATH";
-/// 当前用户偏好路径环境变量。
-pub const ENV_PREFERENCES_PATH: &str = "CHIRON_GATEWAY_PREFERENCES_PATH";
-/// 当前用户 token 用量路径环境变量。
-pub const ENV_USAGE_PATH: &str = "CHIRON_GATEWAY_USAGE_PATH";
-/// 当前用户系统通知路径环境变量。
-pub const ENV_NOTIFICATIONS_PATH: &str = "CHIRON_GATEWAY_NOTIFICATIONS_PATH";
-/// Models 只读路径环境变量。
-pub const ENV_MODELS_PATH: &str = "CHIRON_GATEWAY_MODELS_PATH";
-/// 工作区 API 根路径环境变量。
-pub const ENV_WORKSPACE_PATH: &str = "CHIRON_GATEWAY_WORKSPACE_PATH";
-/// 知识库 API 根路径环境变量。
-pub const ENV_KNOWLEDGE_PATH: &str = "CHIRON_GATEWAY_KNOWLEDGE_PATH";
+/// 已移除的路由路径环境变量。
+///
+/// 路由路径是客户端/服务端协议契约，不再是部署配置；这些名字仅用于在仍被设置时给出
+/// 明确的启动错误，而不是像过去那样被静默忽略。迁移后如需路径前缀，应走版本化的
+/// 单一网关前缀方案，而不是逐路由环境变量。
+pub const REMOVED_ROUTE_PATH_ENVS: [&str; 10] = [
+    "CHIRON_GATEWAY_HEALTH_PATH",
+    "CHIRON_GATEWAY_EVENTS_PATH",
+    "CHIRON_GATEWAY_AUTH_SESSION_PATH",
+    "CHIRON_GATEWAY_SESSIONS_PATH",
+    "CHIRON_GATEWAY_PREFERENCES_PATH",
+    "CHIRON_GATEWAY_USAGE_PATH",
+    "CHIRON_GATEWAY_NOTIFICATIONS_PATH",
+    "CHIRON_GATEWAY_MODELS_PATH",
+    "CHIRON_GATEWAY_WORKSPACE_PATH",
+    "CHIRON_GATEWAY_KNOWLEDGE_PATH",
+];
+/// 已移除路由路径环境变量的统一迁移提示。
+pub const REMOVED_ROUTE_PATH_REASON: &str =
+    "route paths are fixed protocol constants; remove this variable";
 /// 部署级本地 Market JSON 索引路径环境变量；必须为绝对路径。
 pub const ENV_MARKET_INDEX: &str = "CHIRON_GATEWAY_MARKET_INDEX";
 /// 媒体字节目录环境变量（`/v1/media` 的真实文件存储）；必须为绝对路径。
@@ -284,6 +288,18 @@ pub const ERROR_MESSAGE_PROBE_IN_PROGRESS: &str = "a provider probe is already r
 pub const ERROR_CODE_INVALID_MODEL_PROVIDER: &str = "invalid_model_provider";
 /// 400 文案：模型 Provider 配置非法。
 pub const ERROR_MESSAGE_INVALID_MODEL_PROVIDER: &str = "model provider configuration is invalid";
+/// 400 错误码：未知运行时设置键。
+pub const ERROR_CODE_UNKNOWN_SETTING: &str = "unknown_setting";
+/// 400 文案：未知运行时设置键。
+pub const ERROR_MESSAGE_UNKNOWN_SETTING: &str = "runtime setting key is not supported";
+/// 400 错误码：运行时设置值类型或范围非法。
+pub const ERROR_CODE_INVALID_SETTING_VALUE: &str = "invalid_setting_value";
+/// 400 文案：运行时设置值类型或范围非法。
+pub const ERROR_MESSAGE_INVALID_SETTING_VALUE: &str = "runtime setting value is invalid";
+/// 409 错误码：运行时设置 revision 不匹配。
+pub const ERROR_CODE_SETTING_CONFLICT: &str = "setting_conflict";
+/// 409 文案：运行时设置 revision 不匹配。
+pub const ERROR_MESSAGE_SETTING_CONFLICT: &str = "runtime setting revision does not match";
 
 /// 409 错误码：模型 Provider 重名或默认 Provider 约束冲突。
 pub const ERROR_CODE_MODEL_PROVIDER_CONFLICT: &str = "model_provider_conflict";
@@ -469,6 +485,8 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     /// 请求体上限（字节）。
     pub max_body_bytes: usize,
+    /// 媒体上传路由专用请求体上限（字节，含 base64 与 JSON 包装余量）。
+    pub media_upload_body_max_bytes: usize,
     /// 请求超时。
     pub request_timeout: Duration,
     /// Agent 回合超时；到点通过运行时取消并以 `cancelled` 落库。
@@ -477,27 +495,6 @@ pub struct Config {
     pub sse_heartbeat_interval: Duration,
     /// CORS 允许来源；为空表示不安装 CORS 层。
     pub cors_origins: Vec<String>,
-    /// 健康检查路径。
-    pub health_path: String,
-    /// SSE 事件路径。
-    pub events_path: String,
-    /// 鉴权会话路径（`POST` 签发、`GET` 读取、`DELETE` 登出）。
-    pub auth_session_path: String,
-    /// 会话资源路径（列表与创建；单条记录为 `<path>/{id}`）。
-    pub sessions_path: String,
-    /// 当前用户偏好路径（`GET` 读取、`PUT` 覆盖保存）。
-    pub preferences_path: String,
-    /// 当前用户 token 用量路径（`GET` 只读）。
-    pub usage_path: String,
-    /// 当前用户系统通知路径（`GET` 列表、`POST` 单条已读 / 全部已读）。
-    pub notifications_path: String,
-    /// Models 只读路径（`GET` 读取当前配置、`<path>/probe` 做真实探活）。
-    pub models_path: String,
-    /// 工作区 API 根路径（`<path>/tree` 列目录、`<path>/file` 读文本文件）。
-    pub workspace_path: String,
-    /// 知识库 API 根路径（`<path>/bases` 知识库、`<path>/bases/{kb_id}/documents` 文档、
-    /// `<path>/search` 关键词检索）。
-    pub knowledge_path: String,
     /// 部署级本地 Market JSON 索引路径；`None` 表示 Market 目录未配置。
     ///
     /// 只由服务端配置/环境变量提供，绝不来自客户端；路径本身不会出现在 API 响应中。
@@ -521,20 +518,11 @@ impl Default for Config {
         Self {
             bind_addr: DEFAULT_BIND_ADDR,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            media_upload_body_max_bytes: crate::media::MEDIA_UPLOAD_BODY_MAX_BYTES,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             turn_timeout: DEFAULT_TURN_TIMEOUT,
             sse_heartbeat_interval: DEFAULT_SSE_HEARTBEAT_INTERVAL,
             cors_origins: Vec::new(),
-            health_path: DEFAULT_HEALTH_PATH.to_owned(),
-            events_path: DEFAULT_EVENTS_PATH.to_owned(),
-            auth_session_path: DEFAULT_AUTH_SESSION_PATH.to_owned(),
-            sessions_path: DEFAULT_SESSIONS_PATH.to_owned(),
-            preferences_path: DEFAULT_PREFERENCES_PATH.to_owned(),
-            usage_path: DEFAULT_USAGE_PATH.to_owned(),
-            notifications_path: DEFAULT_NOTIFICATIONS_PATH.to_owned(),
-            models_path: DEFAULT_MODELS_PATH.to_owned(),
-            workspace_path: DEFAULT_WORKSPACE_PATH.to_owned(),
-            knowledge_path: DEFAULT_KNOWLEDGE_PATH.to_owned(),
             market_index: None,
             media_root: None,
             local_bootstrap: DEFAULT_LOCAL_BOOTSTRAP,
@@ -548,7 +536,15 @@ impl Default for Config {
 impl Config {
     /// 从进程环境变量读取配置，任何非法取值都会返回错误（严格解析）。
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_lookup(|key| std::env::var(key).ok())
+        Self::default().with_env_overrides()
+    }
+
+    /// 在已有配置（例如来自 CLI JSON 配置文件）之上应用受支持的环境变量覆盖。
+    ///
+    /// 环境变量是过渡期兼容入口，优先级高于配置文件；已移除的路由路径变量会被明确拒绝，
+    /// 而不是静默忽略。CLI 的 `--bind` 仍由启动入口显式决定监听地址。
+    pub fn with_env_overrides(self) -> Result<Self, ConfigError> {
+        self.apply_lookup(|key| std::env::var(key).ok())
     }
 
     /// 用自定义查表函数读取配置，语义与 [`Config::from_env`] 完全一致，便于测试。
@@ -556,7 +552,15 @@ impl Config {
     where
         F: Fn(&'static str) -> Option<String>,
     {
-        let mut config = Self::default();
+        Self::default().apply_lookup(lookup)
+    }
+
+    /// 在已有配置上应用查表覆盖；测试与 CLI 的“配置文件 + 环境变量”叠加都走这里。
+    pub fn apply_lookup<F>(self, lookup: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&'static str) -> Option<String>,
+    {
+        let mut config = self;
 
         if let Some(raw) = read(&lookup, ENV_BIND_ADDR)? {
             config.bind_addr =
@@ -605,36 +609,6 @@ impl Config {
             config.cors_origins = parse_origins(&raw)?;
         }
 
-        if let Some(raw) = read(&lookup, ENV_HEALTH_PATH)? {
-            config.health_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_EVENTS_PATH)? {
-            config.events_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_AUTH_SESSION_PATH)? {
-            config.auth_session_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_SESSIONS_PATH)? {
-            config.sessions_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_PREFERENCES_PATH)? {
-            config.preferences_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_USAGE_PATH)? {
-            config.usage_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_NOTIFICATIONS_PATH)? {
-            config.notifications_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_MODELS_PATH)? {
-            config.models_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_WORKSPACE_PATH)? {
-            config.workspace_path = normalize_path(&raw);
-        }
-        if let Some(raw) = read(&lookup, ENV_KNOWLEDGE_PATH)? {
-            config.knowledge_path = normalize_path(&raw);
-        }
         if let Some(raw) = read(&lookup, ENV_MARKET_INDEX)? {
             config.market_index = Some(parse_market_index_path(&raw)?);
         }
@@ -657,6 +631,14 @@ impl Config {
         if let Some(raw) = read(&lookup, ENV_LOGIN_RATE_LIMIT_MAX_KEYS)? {
             config.login_rate_limit_max_keys =
                 parse_positive_usize(ENV_LOGIN_RATE_LIMIT_MAX_KEYS, &raw)?;
+        }
+        for key in REMOVED_ROUTE_PATH_ENVS {
+            if lookup(key).is_some() {
+                return Err(ConfigError::Unsupported {
+                    key,
+                    reason: REMOVED_ROUTE_PATH_REASON,
+                });
+            }
         }
 
         Ok(config)
@@ -840,7 +822,7 @@ fn parse_origins(raw: &str) -> Result<Vec<String>, ConfigError> {
     Ok(origins)
 }
 
-fn is_valid_origin(origin: &str) -> bool {
+pub(crate) fn is_valid_origin(origin: &str) -> bool {
     let Some(rest) = origin
         .strip_prefix(ORIGIN_SCHEME_HTTP)
         .or_else(|| origin.strip_prefix(ORIGIN_SCHEME_HTTPS))
@@ -882,6 +864,10 @@ mod tests {
         assert_eq!(config.bind_addr, DEFAULT_BIND_ADDR);
         assert_eq!(config.bind_addr.port(), DEFAULT_BIND_PORT);
         assert_eq!(config.max_body_bytes, DEFAULT_MAX_BODY_BYTES);
+        assert_eq!(
+            config.media_upload_body_max_bytes,
+            crate::media::MEDIA_UPLOAD_BODY_MAX_BYTES
+        );
         assert_eq!(config.request_timeout, DEFAULT_REQUEST_TIMEOUT);
         assert_eq!(config.turn_timeout, DEFAULT_TURN_TIMEOUT);
         assert_eq!(
@@ -889,15 +875,6 @@ mod tests {
             DEFAULT_SSE_HEARTBEAT_INTERVAL
         );
         assert!(config.cors_origins.is_empty());
-        assert_eq!(config.health_path, DEFAULT_HEALTH_PATH);
-        assert_eq!(config.events_path, DEFAULT_EVENTS_PATH);
-        assert_eq!(config.auth_session_path, DEFAULT_AUTH_SESSION_PATH);
-        assert_eq!(config.sessions_path, DEFAULT_SESSIONS_PATH);
-        assert_eq!(config.preferences_path, DEFAULT_PREFERENCES_PATH);
-        assert_eq!(config.usage_path, DEFAULT_USAGE_PATH);
-        assert_eq!(config.notifications_path, DEFAULT_NOTIFICATIONS_PATH);
-        assert_eq!(config.models_path, DEFAULT_MODELS_PATH);
-        assert_eq!(config.workspace_path, DEFAULT_WORKSPACE_PATH);
         assert_eq!(config.market_index, None);
         assert_eq!(config.local_bootstrap, DEFAULT_LOCAL_BOOTSTRAP);
         assert_eq!(
@@ -926,15 +903,6 @@ mod tests {
             (ENV_TURN_TIMEOUT_SECS, "42"),
             (ENV_SSE_HEARTBEAT_SECS, "2"),
             (ENV_CORS_ORIGINS, "https://a.example, https://b.example"),
-            (ENV_HEALTH_PATH, "healthz"),
-            (ENV_EVENTS_PATH, "/stream"),
-            (ENV_AUTH_SESSION_PATH, "/v1/auth"),
-            (ENV_SESSIONS_PATH, "v1/chat/sessions"),
-            (ENV_PREFERENCES_PATH, "/v1/user/prefs"),
-            (ENV_USAGE_PATH, "/v1/user/usage"),
-            (ENV_NOTIFICATIONS_PATH, "/v1/user/notifications"),
-            (ENV_MODELS_PATH, "/v1/user/models"),
-            (ENV_WORKSPACE_PATH, "/v1/workbench"),
             (ENV_LOCAL_BOOTSTRAP, "false"),
             (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "4"),
             (ENV_LOGIN_RATE_LIMIT_WINDOW_SECS, "90"),
@@ -954,15 +922,6 @@ mod tests {
                 "https://b.example".to_owned()
             ]
         );
-        assert_eq!(config.health_path, "/healthz");
-        assert_eq!(config.events_path, "/stream");
-        assert_eq!(config.auth_session_path, "/v1/auth");
-        assert_eq!(config.sessions_path, "/v1/chat/sessions");
-        assert_eq!(config.preferences_path, "/v1/user/prefs");
-        assert_eq!(config.usage_path, "/v1/user/usage");
-        assert_eq!(config.notifications_path, "/v1/user/notifications");
-        assert_eq!(config.models_path, "/v1/user/models");
-        assert_eq!(config.workspace_path, "/v1/workbench");
         assert!(!config.local_bootstrap);
         assert_eq!(config.login_rate_limit_max_attempts, 4);
         assert_eq!(config.login_rate_limit_window, Duration::from_secs(90));
@@ -982,7 +941,6 @@ mod tests {
             (ENV_TURN_TIMEOUT_SECS, "0"),
             (ENV_TURN_TIMEOUT_SECS, "nope"),
             (ENV_SSE_HEARTBEAT_SECS, "abc"),
-            (ENV_HEALTH_PATH, "   "),
             (ENV_CORS_ORIGINS, "https://a.example,bad origin"),
             (ENV_LOCAL_BOOTSTRAP, "maybe"),
             (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "0"),
@@ -1003,6 +961,35 @@ mod tests {
                 "unexpected error for {key}={value}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn removed_route_path_envs_are_rejected_instead_of_silently_ignored() {
+        for key in REMOVED_ROUTE_PATH_ENVS {
+            let error = Config::from_lookup(lookup_from(&[(key, "/elsewhere")]))
+                .expect_err("removed route path env must be rejected");
+            assert!(
+                matches!(error, ConfigError::Unsupported { key: rejected, .. } if rejected == key),
+                "unexpected error for {key}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn env_overrides_apply_on_top_of_a_config_file_base() {
+        let base = Config {
+            request_timeout: Duration::from_secs(30),
+            local_bootstrap: false,
+            ..Config::default()
+        };
+        let config = base
+            .apply_lookup(lookup_from(&[(ENV_REQUEST_TIMEOUT_SECS, "45")]))
+            .expect("env override");
+        assert_eq!(config.request_timeout, Duration::from_secs(45));
+        assert!(
+            !config.local_bootstrap,
+            "unset env must not reset file values"
+        );
     }
 
     #[test]

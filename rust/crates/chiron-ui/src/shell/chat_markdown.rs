@@ -105,10 +105,17 @@ pub(crate) fn markdown_style(theme: DshTheme) -> TextViewStyle {
         .bg(color(palette.markdown.citation))
         .text_color(color(palette.label.secondary))
         .border_color(color(palette.markdown.quote_bar));
-    let table = StyleRefinement::default().rounded(px(DSH_RADIUS_SM));
+    // gpui-base 的表框在未设置样式时会回落到 gpui-component 的 `Theme` surface（Chiron 未同步
+    // 该全局主题，暗色下会变成浅色底）。显式设置 DSH 表体表面；表体单元格保持透明以继承
+    // 表框背景，同时让表头行自己的 DSH 背景仍然可见（table_cell 同时作用于表头与表体）。
+    // gpui-base 1.2.0 只暴露 table / table_head / table_cell / table_row_hover，没有逐行
+    // 交替背景的样式入口，因此这里不伪造无法生效的斑马纹；正文行统一使用 DSH 表体背景。
+    let table = StyleRefinement::default()
+        .bg(color(palette.bg.layer_1))
+        .rounded(px(DSH_RADIUS_SM));
     let table_head = StyleRefinement::default()
         .bg(color(palette.bg.layer_2))
-        .text_color(color(palette.label.secondary))
+        .text_color(color(palette.label.primary))
         .font_weight(FontWeight(DSH_TYPE_BODY_STRONG.weight as f32));
     let table_cell = StyleRefinement::default().text_color(color(palette.label.primary));
     let strong = HighlightStyle {
@@ -182,7 +189,15 @@ mod tests {
     };
     use gpui_kit::base::text::MarkdownExtensions;
     use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
-    use gpui_kit::{FontWeight, px};
+    use gpui_kit::{FontWeight, Hsla, StyleRefinement, px};
+
+    fn solid_background(style: &StyleRefinement) -> Option<Hsla> {
+        style
+            .background
+            .as_ref()
+            .and_then(|fill| fill.color())
+            .and_then(|background| background.as_solid())
+    }
 
     #[test]
     fn markdown_style_uses_dsh_tokens_in_both_themes() {
@@ -205,6 +220,61 @@ mod tests {
                 Some(FontWeight(DSH_TYPE_CODE_INLINE.weight as f32))
             );
         }
+    }
+
+    #[test]
+    fn markdown_tables_use_dsh_surfaces_and_never_fall_back_to_the_theme_surface() {
+        for theme in [DSH_LIGHT, DSH_DARK] {
+            let palette = theme.palette;
+            let style = markdown_style(theme);
+
+            // Body rows inherit the table frame; header cells also use table_cell, so setting
+            // table_cell's own background would hide the header surface.
+            assert_eq!(
+                solid_background(style.table()),
+                Some(color(palette.bg.layer_1)),
+                "table body/frame must use the DSH surface, not gpui-base's theme fallback"
+            );
+            assert_eq!(
+                solid_background(style.table_head()),
+                Some(color(palette.bg.layer_2))
+            );
+            assert_eq!(solid_background(style.table_cell()), None);
+            assert_eq!(
+                style.table_head().text.color,
+                Some(color(palette.label.primary))
+            );
+            assert_eq!(style.table_head().text.font_weight, Some(FontWeight(600.0)));
+            assert_eq!(
+                style.table_cell().text.color,
+                Some(color(palette.label.primary))
+            );
+            assert_eq!(
+                style.table_row_hover(),
+                Some(color(palette.interactive.hover))
+            );
+
+            // Code block and inline code keep their explicit DSH surfaces alongside tables.
+            assert_eq!(
+                solid_background(style.code_block()),
+                Some(color(palette.bg.code))
+            );
+            assert_eq!(
+                style.code_block().text.color,
+                Some(color(palette.label.primary))
+            );
+            assert_eq!(
+                style.inline_code().color,
+                Some(color(palette.label.primary))
+            );
+        }
+
+        let dark = markdown_style(DSH_DARK);
+        assert_ne!(
+            solid_background(dark.table()),
+            Some(color(DSH_LIGHT.palette.bg.layer_1)),
+            "dark Markdown tables must not fall back to the light surface"
+        );
     }
 
     #[test]

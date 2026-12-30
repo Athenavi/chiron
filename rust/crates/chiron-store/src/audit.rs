@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{StoreError, StoreResult};
+use crate::model::Setting;
 use crate::store::{SqliteStore, new_id, now_ms};
 
 /// 审计事件列表默认分页大小。
@@ -46,6 +47,10 @@ pub const AUDIT_DETAILS_MAX_STRING_CHARS: usize = 512;
 pub const AUDIT_ACTION_USER_ROLE_UPDATED: &str = "admin.user.role_updated";
 /// 审计目标类型：用户。
 pub const AUDIT_TARGET_USER: &str = "user";
+/// 审计动作：管理员更新运行时设置（每次成功的设置写入都写一条）。
+pub const AUDIT_ACTION_SETTING_UPDATED: &str = "admin.setting.updated";
+/// 审计目标类型：运行时设置。
+pub const AUDIT_TARGET_SETTING: &str = "setting";
 /// 审计动作 / 目标类型最大字符数（与 schema v11 CHECK 一致）。
 pub const AUDIT_FIELD_MAX_CHARS: usize = 100;
 
@@ -218,6 +223,23 @@ pub enum RoleChangeOutcome {
     Forbidden,
     /// 目标是租户内最后一个 owner，降级会令租户失去 owner。
     LastOwner,
+}
+
+/// 带审计的设置 compare-and-swap 结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingCasOutcome {
+    /// 期望值匹配，设置与新审计事件已原子写入；`setting.value` 是写入后的 JSON。
+    Applied {
+        /// 写入后的设置记录。
+        setting: Setting,
+        /// 本次写入的审计事件。
+        audit: Box<AuditEvent>,
+    },
+    /// 期望值与当前记录不匹配（或期望“不存在”但当前已存在）；未写入任何内容。
+    Conflict {
+        /// 当前设置记录；`None` 表示当前不存在。
+        current: Option<Setting>,
+    },
 }
 
 /// 角色是否为管理角色（owner / admin）。
@@ -521,6 +543,77 @@ impl SqliteStore {
         let event = insert_audit_event(&tx, &new)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    /// 以 compare-and-swap 语义写入设置项，并在同一 IMMEDIATE 事务内追加审计事件。
+    ///
+    /// `expected` 为 `None` 表示期望设置键当前不存在（创建）；`Some(value)` 表示必须与当前
+    /// 存储的 JSON 值完全相等。匹配后写入 `value`，`updated_at` 取当前时间；任一步失败
+    /// （包括审计校验/插入失败）整个事务回滚。冲突时返回当前记录，不写入设置或审计。
+    pub fn compare_and_swap_setting_with_audit(
+        &self,
+        key: &str,
+        expected: Option<&Value>,
+        value: Value,
+        audit: NewAuditEvent,
+    ) -> StoreResult<SettingCasOutcome> {
+        if key.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "setting key must not be blank".to_owned(),
+            ));
+        }
+        validate_new_audit(&audit)?;
+        let _ = validate_audit_details(&audit.details)?;
+        let json = serde_json::to_string(&value)?;
+        let updated_at = now_ms();
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<(String, i64)> = {
+            let mut stmt =
+                tx.prepare("SELECT value, updated_at FROM settings WHERE \"key\" = ?1")?;
+            let mut rows = stmt.query(params![key])?;
+            match rows.next()? {
+                Some(row) => Some((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                None => None,
+            }
+        };
+        let current_setting = match current {
+            Some((raw, updated_at)) => Some(Setting {
+                key: key.to_owned(),
+                value: serde_json::from_str(&raw)?,
+                updated_at,
+            }),
+            None => None,
+        };
+        if current_setting.as_ref().map(|setting| &setting.value) != expected {
+            tx.rollback()?;
+            return Ok(SettingCasOutcome::Conflict {
+                current: current_setting,
+            });
+        }
+
+        let event = insert_audit_event(&tx, &audit)?;
+        if current_setting.is_some() {
+            tx.execute(
+                "UPDATE settings SET value = ?1, updated_at = ?2 WHERE \"key\" = ?3",
+                params![json, updated_at, key],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO settings (\"key\", value, updated_at) VALUES (?1, ?2, ?3)",
+                params![key, json, updated_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(SettingCasOutcome::Applied {
+            setting: Setting {
+                key: key.to_owned(),
+                value,
+                updated_at,
+            },
+            audit: Box::new(event),
+        })
     }
 
     /// 分页列出当前租户的审计事件（时间倒序，同毫秒按 id 倒序）。

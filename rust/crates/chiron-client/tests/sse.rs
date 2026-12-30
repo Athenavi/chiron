@@ -441,3 +441,234 @@ async fn unauthorized_session_subscription_reconnect_keeps_the_query_and_clears_
     let bearer = format!("Bearer {TOKEN}");
     assert_eq!(requests[2].header("authorization"), Some(bearer.as_str()));
 }
+
+#[tokio::test]
+async fn idle_event_stream_times_out_and_stops_after_configured_reconnect_attempts() {
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::sse(&[": heartbeat\n\n", ": heartbeat\n\n"])
+            .with_chunk_delay(Duration::from_millis(300)),
+        StubResponse::sse(&[": heartbeat\n\n", ": heartbeat\n\n"])
+            .with_chunk_delay(Duration::from_millis(300)),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_sse_idle_timeout(Duration::from_millis(80))
+        .expect("idle")
+        .with_sse_reconnect_delay(Duration::from_millis(10))
+        .expect("delay")
+        .with_sse_reconnect_max_delay(Duration::from_millis(20))
+        .expect("max delay")
+        .with_sse_reconnect_max_attempts(1)
+        .expect("attempts");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let mut stream = client.subscribe_events().await.expect("subscribe");
+    let error = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("idle timeout must complete")
+        .expect("stream item")
+        .expect_err("idle stream must eventually fail");
+    assert!(
+        matches!(
+            error,
+            ClientError::Transport {
+                kind: chiron_client::TransportErrorKind::Timeout,
+                ..
+            }
+        ),
+        "expected idle timeout, got {error:?}"
+    );
+    assert!(
+        stream.next().await.is_none(),
+        "the stream must finish after its reconnect budget is exhausted"
+    );
+    assert_eq!(
+        server.requests().len(),
+        3,
+        "login, initial SSE, and exactly one reconnect attempt"
+    );
+}
+
+#[tokio::test]
+async fn idle_timeout_reconnects_and_preserves_last_event_id() {
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::sse(&["id: 7\nevent: message\ndata: first\n\n", ": heartbeat\n\n"])
+            .with_chunk_delay(Duration::from_millis(300)),
+        StubResponse::sse(&["id: 8\nevent: message\ndata: second\n\n"]),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_sse_idle_timeout(Duration::from_millis(80))
+        .expect("idle")
+        .with_sse_reconnect_delay(Duration::from_millis(10))
+        .expect("delay")
+        .with_sse_reconnect_max_delay(Duration::from_millis(20))
+        .expect("max delay")
+        .with_sse_reconnect_max_attempts(2)
+        .expect("attempts");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let mut stream = client.subscribe_events().await.expect("subscribe");
+    let first = stream
+        .next()
+        .await
+        .expect("first item")
+        .expect("first event");
+    assert_eq!(first.data, "first");
+    assert_eq!(first.id.as_deref(), Some("7"));
+
+    let second = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("idle reconnect must complete")
+        .expect("second item")
+        .expect("second event");
+    assert_eq!(second.data, "second");
+    assert_eq!(second.id.as_deref(), Some("8"));
+    drop(stream);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3, "login and two SSE connections");
+    assert_eq!(requests[2].header("last-event-id"), Some("7"));
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(requests[2].header("authorization"), Some(bearer.as_str()));
+}
+
+#[tokio::test]
+async fn server_retry_shortens_the_next_reconnect() {
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::sse(&["retry: 1\nevent: message\ndata: first\n\n"]),
+        StubResponse::sse(&["id: 8\nevent: message\ndata: second\n\n"]),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_sse_reconnect_delay(Duration::from_secs(5))
+        .expect("delay")
+        .with_sse_reconnect_max_delay(Duration::from_secs(5))
+        .expect("max delay")
+        .with_sse_reconnect_max_attempts(2)
+        .expect("attempts");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let mut stream = client.subscribe_events().await.expect("subscribe");
+    let first = stream
+        .next()
+        .await
+        .expect("first item")
+        .expect("first event");
+    assert_eq!(first.data, "first");
+
+    let second = tokio::time::timeout(Duration::from_secs(1), stream.next())
+        .await
+        .expect("server retry must shorten the reconnect delay")
+        .expect("second item")
+        .expect("second event");
+    assert_eq!(second.data, "second");
+    drop(stream);
+
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn sse_event_size_limit_is_reported_without_retrying() {
+    let large = format!("data: {}\n\n", "x".repeat(64));
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::sse(&[large.as_str()]),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_max_sse_event_bytes(32)
+        .expect("event limit");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let mut stream = client.subscribe_events().await.expect("subscribe");
+    let error = stream
+        .next()
+        .await
+        .expect("stream item")
+        .expect_err("oversized event must fail");
+    assert_eq!(error, ClientError::ResponseTooLarge { limit: 32 });
+    assert!(stream.next().await.is_none());
+    assert_eq!(
+        server.requests().len(),
+        2,
+        "a size violation must not be retried"
+    );
+}
+
+#[tokio::test]
+async fn retryable_reconnect_errors_are_bounded_and_terminal_after_the_budget() {
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::sse(&["id: 1\nevent: message\ndata: first\n\n"]),
+        StubResponse::json(
+            503,
+            r#"{"success":false,"code":"unavailable","message":"try later"}"#,
+        ),
+        StubResponse::json(
+            503,
+            r#"{"success":false,"code":"unavailable","message":"try later"}"#,
+        ),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_sse_reconnect_delay(Duration::from_millis(1))
+        .expect("delay")
+        .with_sse_reconnect_max_delay(Duration::from_millis(2))
+        .expect("max delay")
+        .with_sse_reconnect_max_attempts(2)
+        .expect("attempts");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let mut stream = client.subscribe_events().await.expect("subscribe");
+    let first = stream
+        .next()
+        .await
+        .expect("first item")
+        .expect("first event");
+    assert_eq!(first.data, "first");
+
+    let error = stream
+        .next()
+        .await
+        .expect("terminal error item")
+        .expect_err("retry budget must finish with the last error");
+    assert!(
+        matches!(error, ClientError::HttpStatus { status: 503, .. }),
+        "expected the last 503, got {error:?}"
+    );
+    assert!(stream.next().await.is_none());
+    assert_eq!(
+        server.requests().len(),
+        4,
+        "login, initial SSE, and two bounded reconnect attempts"
+    );
+}

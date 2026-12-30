@@ -15,6 +15,7 @@ pub(crate) use parser::SseParser;
 
 mod parser {
     use std::collections::VecDeque;
+    use std::time::Duration;
 
     use super::SseEvent;
     use crate::error::ClientError;
@@ -33,6 +34,7 @@ mod parser {
         has_data: bool,
         event_bytes: usize,
         last_event_id: Option<String>,
+        retry: Option<Duration>,
         first_line: bool,
     }
 
@@ -52,6 +54,7 @@ mod parser {
                 has_data: false,
                 event_bytes: 0,
                 last_event_id: None,
+                retry: None,
                 first_line: true,
             }
         }
@@ -62,6 +65,11 @@ mod parser {
 
         pub(crate) fn last_event_id(&self) -> Option<&str> {
             self.last_event_id.as_deref()
+        }
+
+        /// The most recent valid server `retry:` value, in milliseconds.
+        pub(crate) fn retry_delay(&self) -> Option<Duration> {
+            self.retry
         }
 
         pub(crate) fn feed(&mut self, chunk: &[u8], max_bytes: usize) -> Result<(), ClientError> {
@@ -135,6 +143,15 @@ mod parser {
                     } else {
                         Some(value.to_owned())
                     };
+                }
+                "retry" => {
+                    let value = value.trim();
+                    if !value.is_empty()
+                        && value.bytes().all(|byte| byte.is_ascii_digit())
+                        && let Ok(millis) = value.parse::<u64>()
+                    {
+                        self.retry = Some(Duration::from_millis(millis));
+                    }
                 }
                 _ => {}
             }
@@ -302,6 +319,23 @@ mod parser {
                 .feed(b"data: no newline ever", 8)
                 .expect_err("line must exceed limit");
             assert_eq!(error, ClientError::ResponseTooLarge { limit: 8 });
+        }
+
+        #[test]
+        fn parses_and_keeps_valid_server_retry_values() {
+            let mut parser = SseParser::new();
+            feed_all(&mut parser, &[b"retry: 250\n\n"], 1024);
+            assert_eq!(parser.retry_delay(), Some(Duration::from_millis(250)));
+
+            // Invalid values are ignored and a later valid value wins.
+            feed_all(
+                &mut parser,
+                &[b"retry: nope\n\n", b"retry: -1\n\n", b"retry\n\n"],
+                1024,
+            );
+            assert_eq!(parser.retry_delay(), Some(Duration::from_millis(250)));
+            feed_all(&mut parser, &[b"retry: 5\n\n"], 1024);
+            assert_eq!(parser.retry_delay(), Some(Duration::from_millis(5)));
         }
     }
 }

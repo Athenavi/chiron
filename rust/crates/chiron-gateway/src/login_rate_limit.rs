@@ -12,8 +12,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
+
+use crate::settings::RuntimeSettings;
 
 /// 一次口令登录的限流键。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,34 +52,46 @@ struct Inner {
 
 /// 口令登录失败限流器；每个 [`crate::AppState`] 持有一份并用 `Arc` 在请求间共享。
 pub(crate) struct LoginRateLimiter {
-    max_attempts: u32,
-    window: Duration,
-    max_keys: usize,
+    settings: Arc<RwLock<RuntimeSettings>>,
     inner: Mutex<Inner>,
 }
 
 impl fmt::Debug for LoginRateLimiter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (max_attempts, window, max_keys) = self.limits();
         let inner = self.lock();
         f.debug_struct("LoginRateLimiter")
-            .field("max_attempts", &self.max_attempts)
-            .field("window", &self.window)
-            .field("max_keys", &self.max_keys)
+            .field("max_attempts", &max_attempts)
+            .field("window", &window)
+            .field("max_keys", &max_keys)
             .field("keys", &inner.entries.len())
             .finish()
     }
 }
 
 impl LoginRateLimiter {
-    /// 用配置构造；零值按 1 处理，避免直接构造的 [`crate::Config`] 绕过 `from_env` 校验后
-    /// 出现无界增长或窗口立即失效。
-    pub(crate) fn new(max_attempts: u32, window: Duration, max_keys: usize) -> Self {
+    /// 用共享运行时设置构造；每次尝试读取当前阈值/窗口/容量，支持热更新。
+    pub(crate) fn new(settings: Arc<RwLock<RuntimeSettings>>) -> Self {
         Self {
-            max_attempts: max_attempts.max(1),
-            window: window.max(Duration::from_millis(1)),
-            max_keys: max_keys.max(1),
+            settings,
             inner: Mutex::new(Inner::default()),
         }
+    }
+
+    /// 读取当前生效限制；零值按 1 处理，避免直接构造的 [`crate::Config`] 绕过校验后
+    /// 出现无界增长或窗口立即失效。
+    fn limits(&self) -> (u32, Duration, usize) {
+        let settings = self
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            settings.login_rate_limit_max_attempts().max(1),
+            settings
+                .login_rate_limit_window()
+                .max(Duration::from_millis(1)),
+            settings.login_rate_limit_max_keys().max(1),
+        )
     }
 
     /// 占用一次尝试名额。返回 `Err(retry_after)` 表示窗口内已达到阈值，调用方不应校验口令。
@@ -88,20 +102,22 @@ impl LoginRateLimiter {
         key: &LoginAttemptKey,
         now: Instant,
     ) -> Result<(), Duration> {
+        let (max_attempts, window, max_keys) = self.limits();
         let mut inner = self.lock();
-        self.purge_expired(&mut inner, now);
+        self.purge_expired(&mut inner, now, window);
 
         if let Some(entry) = inner.entries.get_mut(key) {
-            if entry.failures >= self.max_attempts {
-                return Err(self.remaining(entry.started, now));
+            if entry.failures >= max_attempts {
+                return Err(self.remaining(entry.started, now, window));
             }
             entry.failures = entry.failures.saturating_add(1);
             return Ok(());
         }
 
-        if inner.entries.len() >= self.max_keys
-            && let Some((_, evicted)) = inner.order.pop_first()
-        {
+        while inner.entries.len() >= max_keys {
+            let Some((_, evicted)) = inner.order.pop_first() else {
+                break;
+            };
             inner.entries.remove(&evicted);
         }
         let order = inner.next_order;
@@ -126,13 +142,13 @@ impl LoginRateLimiter {
         }
     }
 
-    fn purge_expired(&self, inner: &mut Inner, now: Instant) {
+    fn purge_expired(&self, inner: &mut Inner, now: Instant, window: Duration) {
         while let Some((&order, oldest)) = inner.order.first_key_value() {
             let Some(entry) = inner.entries.get(oldest) else {
                 inner.order.remove(&order);
                 continue;
             };
-            if now.saturating_duration_since(entry.started) < self.window {
+            if now.saturating_duration_since(entry.started) < window {
                 break;
             }
             let oldest = oldest.clone();
@@ -141,12 +157,10 @@ impl LoginRateLimiter {
         }
     }
 
-    fn remaining(&self, started: Instant, now: Instant) -> Duration {
+    fn remaining(&self, started: Instant, now: Instant, window: Duration) -> Duration {
         started
-            .checked_add(self.window)
-            .map_or(self.window, |deadline| {
-                deadline.saturating_duration_since(now)
-            })
+            .checked_add(window)
+            .map_or(window, |deadline| deadline.saturating_duration_since(now))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -157,8 +171,19 @@ impl LoginRateLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
 
     const WINDOW: Duration = Duration::from_secs(60);
+
+    fn test_limiter(max_attempts: u32, window: Duration, max_keys: usize) -> LoginRateLimiter {
+        let config = Config {
+            login_rate_limit_max_attempts: max_attempts,
+            login_rate_limit_window: window,
+            login_rate_limit_max_keys: max_keys,
+            ..Config::default()
+        };
+        LoginRateLimiter::new(Arc::new(RwLock::new(RuntimeSettings::from_config(&config))))
+    }
 
     fn key(identifier: &str, peer: &str) -> LoginAttemptKey {
         LoginAttemptKey::new(identifier, Some(peer.parse().expect("valid test peer")))
@@ -185,7 +210,7 @@ mod tests {
 
     #[test]
     fn blocks_after_threshold_and_recovers_after_window() {
-        let limiter = LoginRateLimiter::new(2, WINDOW, 16);
+        let limiter = test_limiter(2, WINDOW, 16);
         let key = key("alice@example.com", "203.0.113.7");
         let start = Instant::now();
 
@@ -210,7 +235,7 @@ mod tests {
 
     #[test]
     fn success_clears_reserved_failures() {
-        let limiter = LoginRateLimiter::new(2, WINDOW, 16);
+        let limiter = test_limiter(2, WINDOW, 16);
         let key = key("alice@example.com", "203.0.113.7");
         let start = Instant::now();
 
@@ -226,7 +251,7 @@ mod tests {
 
     #[test]
     fn capacity_evicts_oldest_key_and_stays_bounded() {
-        let limiter = LoginRateLimiter::new(1, WINDOW, 2);
+        let limiter = test_limiter(1, WINDOW, 2);
         let alice = key("alice@example.com", "203.0.113.7");
         let bob = key("bob@example.com", "203.0.113.7");
         let carol = key("carol@example.com", "203.0.113.7");
@@ -267,7 +292,7 @@ mod tests {
 
     #[test]
     fn expired_keys_are_purged_before_capacity_eviction() {
-        let limiter = LoginRateLimiter::new(1, WINDOW, 2);
+        let limiter = test_limiter(1, WINDOW, 2);
         let alice = key("alice@example.com", "203.0.113.7");
         let bob = key("bob@example.com", "203.0.113.7");
         let carol = key("carol@example.com", "203.0.113.7");

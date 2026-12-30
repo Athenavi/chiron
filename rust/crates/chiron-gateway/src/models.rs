@@ -50,6 +50,7 @@ use crate::config::{
 };
 use crate::error::error_response;
 use crate::provider_registry::{ProviderBuildError, build_provider, credential_configured};
+use crate::provider_registry::{ProviderResolveError, resolve_turn_provider};
 use crate::rbac;
 use crate::router::{parse_required_body, read_json_body, require_permission, success_json};
 
@@ -170,17 +171,49 @@ impl From<ProviderProbeReport> for ModelProbeResponse {
     }
 }
 
-/// `GET <models_path>`：读取当前注入 Provider 的只读配置。
+/// 实际回合会使用的 Provider：数据库默认优先，其次启动期环境变量回退；两者都无则为
+/// `None`。与回合执行共享 [`resolve_turn_provider`]，避免展示与实际路径分叉。
+fn effective_provider(
+    state: &AppState,
+) -> Result<Option<Arc<dyn chiron_engine::Provider>>, ProviderResolveError> {
+    if state.agent().is_none() {
+        // Turns require the Agent runtime shell (active-turn registry, tools, approvals);
+        // without it even a registered default provider cannot execute a turn.
+        return Ok(None);
+    }
+    match resolve_turn_provider(state)? {
+        Some(built) => Ok(Some(built.provider)),
+        None => Ok(state
+            .agent()
+            .filter(|agent| agent.has_fallback_provider())
+            .map(|agent| Arc::clone(agent.provider()))),
+    }
+}
+
+/// `GET <models_path>`：读取当前实际生效 Provider 的只读配置。
 ///
-/// 状态码：200（含 `configured:false` 的明确未配置状态）；401 未认证；403 缺少 `chat:read`。
+/// 状态码：200（含 `configured:false` 的明确未配置状态）；401 未认证；403 缺少
+/// `chat:read`；数据库默认 Provider 构造失败时 503 `provider_unavailable`；存储不可用
+/// 时 500。
 pub(crate) async fn read_models(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(response) = require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
         return response;
     }
-    let payload = match state.agent() {
-        Some(agent) => ModelsResponse {
+    let provider = match effective_provider(&state) {
+        Ok(provider) => provider,
+        Err(ProviderResolveError::Store) => return internal_error(),
+        Err(ProviderResolveError::Provider(_)) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ERROR_CODE_PROVIDER_UNAVAILABLE,
+                ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
+            );
+        }
+    };
+    let payload = match provider {
+        Some(provider) => ModelsResponse {
             configured: true,
-            provider: Some(ProviderView::from(agent.provider_info())),
+            provider: Some(ProviderView::from(provider.info())),
             reason: None,
         },
         None => ModelsResponse::not_configured(),
@@ -188,7 +221,8 @@ pub(crate) async fn read_models(State(state): State<AppState>, headers: HeaderMa
     success_json(StatusCode::OK, payload)
 }
 
-/// `POST <models_path>/probe`：对注入 Provider 做一次最小真实探活。
+/// `POST <models_path>/probe`：对实际生效 Provider（数据库默认优先，其次环境变量回退）
+/// 做一次最小真实探活。
 ///
 /// 状态码：
 /// - 200：探活已执行，`data.status` 为真实 `ok` / `failed` / `unsupported`；
@@ -199,14 +233,25 @@ pub(crate) async fn probe_models(State(state): State<AppState>, headers: HeaderM
     if let Err(response) = require_permission(&state, &headers, rbac::PERM_ADMIN_WRITE) {
         return response;
     }
-    let Some(agent) = state.agent().cloned() else {
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ERROR_CODE_PROVIDER_UNAVAILABLE,
-            ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
-        );
+    let provider = match effective_provider(&state) {
+        Ok(Some(provider)) => provider,
+        Ok(None) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ERROR_CODE_PROVIDER_UNAVAILABLE,
+                ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
+            );
+        }
+        Err(ProviderResolveError::Store) => return internal_error(),
+        Err(ProviderResolveError::Provider(_)) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ERROR_CODE_PROVIDER_UNAVAILABLE,
+                ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
+            );
+        }
     };
-    let info = agent.provider_info();
+    let info = provider.info();
     if !info.probe_supported {
         return success_json(
             StatusCode::OK,
@@ -222,7 +267,7 @@ pub(crate) async fn probe_models(State(state): State<AppState>, headers: HeaderM
     };
     let timeout = state.config().request_timeout.min(MODELS_PROBE_TIMEOUT);
     let started = Instant::now();
-    let report = match tokio::time::timeout(timeout, agent.probe_provider()).await {
+    let report = match tokio::time::timeout(timeout, provider.probe()).await {
         Ok(report) => report,
         Err(_) => {
             let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

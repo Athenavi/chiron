@@ -44,7 +44,10 @@ use crate::client::{
     NotificationsReadAllResult, TurnResult, UpdateProfileRequest, UsageQuery, UsageSummary,
     UserPreferences,
 };
-use crate::config::ClientConfig;
+use crate::config::{
+    ClientConfig, ClientTransportPolicy, sse_backoff_delay, sse_idle_timeout_error,
+    sse_jitter_seed, sse_reconnect_base,
+};
 use crate::error::{ClientError, TransportErrorKind};
 use crate::knowledge::{
     CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest, KnowledgeBase, KnowledgeBasePage,
@@ -136,6 +139,7 @@ impl HttpChironClient {
     ///
     /// When `read_success_body` is false, a 2xx response is accepted as soon as its status
     /// is known and its payload is never read (matching the native transport).
+    #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
         method: &str,
@@ -144,6 +148,7 @@ impl HttpChironClient {
         body: Option<Vec<u8>>,
         extra_secrets: &[&str],
         read_success_body: bool,
+        timeout: Duration,
     ) -> Result<Option<Vec<u8>>, ClientError> {
         let window = browser_window()?;
         let used_token = auth.resolve(&self.auth)?;
@@ -156,7 +161,7 @@ impl HttpChironClient {
             url,
             headers,
             body.as_deref(),
-            self.config.request_timeout(),
+            timeout,
             &secrets,
         )
         .await?;
@@ -172,7 +177,8 @@ impl HttpChironClient {
                 Ok(None)
             }
         } else {
-            let error_body = read_body_limited(&response, limit, &pending, &secrets)
+            let error_limit = self.config.max_error_bytes();
+            let error_body = read_body_limited(&response, error_limit, &pending, &secrets)
                 .await
                 .ok();
             Err(self.auth.map_http_error(
@@ -192,8 +198,36 @@ impl HttpChironClient {
         body: Vec<u8>,
         extra_secrets: &[&str],
     ) -> Result<Value, ClientError> {
+        self.send_json_with_timeout(
+            method,
+            url,
+            auth,
+            body,
+            extra_secrets,
+            self.config.request_timeout(),
+        )
+        .await
+    }
+
+    async fn send_json_with_timeout(
+        &self,
+        method: &str,
+        url: Url,
+        auth: RequestAuth<'_>,
+        body: Vec<u8>,
+        extra_secrets: &[&str],
+        timeout: Duration,
+    ) -> Result<Value, ClientError> {
         let bytes = self
-            .execute(method, url.as_str(), auth, Some(body), extra_secrets, true)
+            .execute(
+                method,
+                url.as_str(),
+                auth,
+                Some(body),
+                extra_secrets,
+                true,
+                timeout,
+            )
             .await?
             .unwrap_or_default();
         parse_json_body(&bytes)
@@ -206,7 +240,15 @@ impl HttpChironClient {
         auth: RequestAuth<'_>,
     ) -> Result<Value, ClientError> {
         let bytes = self
-            .execute(method, url.as_str(), auth, None, &[], true)
+            .execute(
+                method,
+                url.as_str(),
+                auth,
+                None,
+                &[],
+                true,
+                self.config.request_timeout(),
+            )
             .await?
             .unwrap_or_default();
         parse_json_body(&bytes)
@@ -219,7 +261,15 @@ impl HttpChironClient {
         auth: RequestAuth<'_>,
     ) -> Result<(), ClientError> {
         let _bytes = self
-            .execute(method, url.as_str(), auth, None, &[], false)
+            .execute(
+                method,
+                url.as_str(),
+                auth,
+                None,
+                &[],
+                false,
+                self.config.request_timeout(),
+            )
             .await?;
         Ok(())
     }
@@ -238,6 +288,7 @@ impl HttpChironClient {
                 Some(body),
                 &[],
                 false,
+                self.config.request_timeout(),
             )
             .await?;
         Ok(())
@@ -1171,12 +1222,13 @@ impl ChironClient for HttpChironClient {
     async fn run_agent(&self, id: &str, message: &str) -> Result<AgentRunResult, ClientError> {
         let body = protocol::run_agent_body(message)?;
         let value = self
-            .send_json(
+            .send_json_with_timeout(
                 "POST",
                 protocol::agent_run_endpoint(&self.config, id),
                 RequestAuth::Stored,
                 body,
                 &[],
+                self.config.turn_timeout(),
             )
             .await?;
         parse_agent_run_result(value)
@@ -1270,12 +1322,13 @@ impl ChironClient for HttpChironClient {
     async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError> {
         let body = protocol::run_turn_body()?;
         let value = self
-            .send_json(
+            .send_json_with_timeout(
                 "POST",
                 protocol::turns_endpoint(&self.config, session_id),
                 RequestAuth::Stored,
                 body,
                 &[],
+                self.config.turn_timeout(),
             )
             .await?;
         parse_turn_result(value)
@@ -1509,6 +1562,15 @@ impl PendingFetch {
     fn disarm_timeout(&mut self) {
         self.timeout_guard = None;
     }
+
+    /// Arm a timeout that aborts the active fetch if no SSE bytes arrive in time.
+    fn arm_timeout(&mut self, window: &Window, timeout: Duration) -> Result<(), ClientError> {
+        self.timeout_guard = None;
+        let guard = TimeoutGuard::arm(window, &self.controller, timeout)?;
+        self.timeout = timeout;
+        self.timeout_guard = Some(guard);
+        Ok(())
+    }
 }
 
 impl Drop for PendingFetch {
@@ -1711,16 +1773,34 @@ struct BrowserEventConnection {
 }
 
 impl BrowserEventConnection {
-    async fn next_event(&mut self, max_bytes: usize) -> Result<Option<SseEvent>, ClientError> {
+    async fn next_event(
+        &mut self,
+        max_bytes: usize,
+        idle_timeout: Duration,
+    ) -> Result<Option<SseEvent>, ClientError> {
         loop {
             if let Some(event) = self.parser.pop_event() {
                 return Ok(Some(event));
             }
+            let window = browser_window()?;
+            self.pending.arm_timeout(&window, idle_timeout)?;
             let promise = self.reader.read();
             let value = match JsFuture::from(promise).await {
                 Ok(value) => value,
-                Err(error) => return Err(body_read_error(&error, &self.pending, &[])),
+                Err(error) => {
+                    let timed_out = self.pending.timed_out();
+                    self.pending.disarm_timeout();
+                    if timed_out {
+                        return Err(sse_idle_timeout_error(idle_timeout));
+                    }
+                    return Err(body_read_error(&error, &self.pending, &[]));
+                }
             };
+            let timed_out = self.pending.timed_out();
+            self.pending.disarm_timeout();
+            if timed_out {
+                return Err(sse_idle_timeout_error(idle_timeout));
+            }
             let chunk: ReadableStreamReadResult = value.unchecked_into();
             if chunk.get_done().unwrap_or(false) {
                 return Ok(None);
@@ -1736,6 +1816,10 @@ impl BrowserEventConnection {
 
     fn last_event_id(&self) -> Option<&str> {
         self.parser.last_event_id()
+    }
+
+    fn retry_delay(&self) -> Option<Duration> {
+        self.parser.retry_delay()
     }
 }
 
@@ -1781,7 +1865,7 @@ async fn open_event_stream(
     .await?;
     check_response(&response)?;
     if !(200..300).contains(&response.status()) {
-        let limit = config.max_response_bytes();
+        let limit = config.max_error_bytes();
         let error_body = read_body_limited(&response, limit, &pending, &secrets)
             .await
             .ok();
@@ -1836,29 +1920,52 @@ async fn wait_before_reconnect(delay: Duration) -> Result<(), ClientError> {
 
 struct SseState {
     client: HttpChironClient,
+    policy: ClientTransportPolicy,
     connection: Option<BrowserEventConnection>,
     session_id: Option<String>,
     last_event_id: Option<String>,
-    reconnect_delay: Duration,
+    server_retry: Option<Duration>,
+    reconnect_attempts: u32,
+    last_reconnect_error: Option<ClientError>,
+    jitter_seed: u64,
     finished: bool,
 }
 
-/// Wrap an already-open connection in a stream that reconnects after a clean EOF.
+/// Whether a stream error may be retried by reconnecting with `Last-Event-ID`.
 ///
-/// Clean EOF waits `sse_reconnect_delay` and reconnects with `Last-Event-ID`. Read errors
-/// and failed reconnect attempts are yielded once as `Err` and finish the stream.
-/// Dropping the stream aborts the active fetch.
+/// Authentication, authorization, malformed responses, and size violations are terminal.
+/// Transport failures and retryable HTTP statuses (429 and 5xx) are transient.
+fn is_retryable_stream_error(error: &ClientError) -> bool {
+    match error {
+        ClientError::Transport { .. } => true,
+        ClientError::HttpStatus { status, .. } => *status == 429 || *status >= 500,
+        _ => false,
+    }
+}
+
+/// Wrap an already-open connection in a stream that reconnects after a clean EOF or a
+/// transient read/reconnect failure.
+///
+/// Reconnect attempts use bounded exponential backoff with jitter. The attempt counter
+/// resets only after a real event is delivered; repeated empty connections eventually stop
+/// with the last error. Authentication and protocol errors remain terminal. Dropping the
+/// stream aborts the active fetch.
 fn event_stream(
     client: HttpChironClient,
     connection: BrowserEventConnection,
     session_id: Option<String>,
 ) -> EventStream {
+    let policy = client.config_ref().policy().clone();
     let state = SseState {
-        reconnect_delay: client.config_ref().sse_reconnect_delay(),
         client,
+        policy,
         connection: Some(connection),
         session_id,
         last_event_id: None,
+        server_retry: None,
+        reconnect_attempts: 0,
+        last_reconnect_error: None,
+        jitter_seed: sse_jitter_seed(),
         finished: false,
     };
     Box::pin(stream::unfold(state, |mut state| async move {
@@ -1867,67 +1974,104 @@ fn event_stream(
     }))
 }
 
+async fn reconnect(state: &mut SseState) -> Option<Result<SseEvent, ClientError>> {
+    loop {
+        if state.reconnect_attempts >= state.policy.sse_reconnect_max_attempts() {
+            state.finished = true;
+            let error =
+                state
+                    .last_reconnect_error
+                    .take()
+                    .unwrap_or_else(|| ClientError::Transport {
+                        kind: TransportErrorKind::Request,
+                        message: "event stream reconnect attempts exhausted".to_owned(),
+                    });
+            return Some(Err(error));
+        }
+        let base = sse_reconnect_base(
+            state.server_retry,
+            state.policy.sse_reconnect_delay(),
+            state.policy.sse_reconnect_max_delay(),
+        );
+        let delay = sse_backoff_delay(
+            base,
+            state.policy.sse_reconnect_max_delay(),
+            state.reconnect_attempts,
+            state.jitter_seed,
+        );
+        if let Err(error) = wait_before_reconnect(delay).await {
+            state.finished = true;
+            return Some(Err(error));
+        }
+        state.reconnect_attempts = state.reconnect_attempts.saturating_add(1);
+        match open_event_stream(
+            &state.client,
+            state.session_id.as_deref(),
+            state.last_event_id.as_deref(),
+        )
+        .await
+        {
+            Ok(connection) => {
+                state.connection = Some(connection);
+                return None;
+            }
+            Err(error) => {
+                if !is_retryable_stream_error(&error) {
+                    state.finished = true;
+                    return Some(Err(error));
+                }
+                state.last_reconnect_error = Some(error);
+            }
+        }
+    }
+}
+
 async fn next_event(state: &mut SseState) -> Option<Result<SseEvent, ClientError>> {
     loop {
         if state.finished {
             return None;
         }
-        let max_bytes = state.client.config_ref().max_response_bytes();
-        let step = match state.connection.as_mut() {
-            Some(connection) => Some(connection.next_event(max_bytes).await),
-            None => None,
-        };
-        match step {
-            Some(Ok(Some(event))) => {
-                if let Some(id) = &event.id {
-                    state.last_event_id = Some(id.clone());
+        if let Some(connection) = state.connection.as_mut() {
+            let max_bytes = state.policy.max_sse_event_bytes();
+            let idle_timeout = state.policy.sse_idle_timeout();
+            let step = connection.next_event(max_bytes, idle_timeout).await;
+            state.server_retry = connection.retry_delay().or(state.server_retry);
+            match step {
+                Ok(Some(event)) => {
+                    if let Some(id) = &event.id {
+                        state.last_event_id = Some(id.clone());
+                    }
+                    state.reconnect_attempts = 0;
+                    state.last_reconnect_error = None;
+                    return Some(Ok(event));
                 }
-                return Some(Ok(event));
-            }
-            Some(Ok(None)) => {
-                let last_id = state
-                    .connection
-                    .take()
-                    .and_then(|connection| connection.last_event_id().map(str::to_owned));
-                if last_id.is_some() {
-                    state.last_event_id = last_id;
+                Ok(None) => {
+                    if let Some(connection) = state.connection.take() {
+                        if let Some(retry) = connection.retry_delay() {
+                            state.server_retry = Some(retry);
+                        }
+                        if let Some(id) = connection.last_event_id() {
+                            state.last_event_id = Some(id.to_owned());
+                        }
+                    }
+                    if let Some(outcome) = reconnect(state).await {
+                        return Some(outcome);
+                    }
                 }
-                if let Err(error) = wait_before_reconnect(state.reconnect_delay).await {
-                    state.finished = true;
-                    return Some(Err(error));
-                }
-                match open_event_stream(
-                    &state.client,
-                    state.session_id.as_deref(),
-                    state.last_event_id.as_deref(),
-                )
-                .await
-                {
-                    Ok(connection) => state.connection = Some(connection),
-                    Err(error) => {
+                Err(error) => {
+                    state.connection = None;
+                    if !is_retryable_stream_error(&error) {
                         state.finished = true;
                         return Some(Err(error));
                     }
+                    state.last_reconnect_error = Some(error);
+                    if let Some(outcome) = reconnect(state).await {
+                        return Some(outcome);
+                    }
                 }
             }
-            Some(Err(error)) => {
-                state.connection = None;
-                state.finished = true;
-                return Some(Err(error));
-            }
-            None => match open_event_stream(
-                &state.client,
-                state.session_id.as_deref(),
-                state.last_event_id.as_deref(),
-            )
-            .await
-            {
-                Ok(connection) => state.connection = Some(connection),
-                Err(error) => {
-                    state.finished = true;
-                    return Some(Err(error));
-                }
-            },
+        } else if let Some(outcome) = reconnect(state).await {
+            return Some(outcome);
         }
     }
 }

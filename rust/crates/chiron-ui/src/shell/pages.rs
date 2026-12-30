@@ -480,7 +480,7 @@ impl AppShell {
                 .child(name.display_name()),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_theme(name);
+                this.request_theme_preference(name, cx);
                 cx.notify();
             }))
     }
@@ -531,8 +531,7 @@ impl AppShell {
                 .child(lang.display_name()),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_lang(lang);
-                super::sync_layout_direction(lang, cx);
+                this.request_language_preference(lang, cx);
                 cx.notify();
             }))
     }

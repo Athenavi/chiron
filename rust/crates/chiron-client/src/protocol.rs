@@ -9,7 +9,8 @@ use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use chiron_contract::{
-    AuthSessionRequest, AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary,
+    AuthSessionRequest, AuthUser, CreateSessionRequest, MESSAGE_CONTENT_MAX_BYTES,
+    SessionListResponse, SessionSummary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -290,32 +291,32 @@ impl RequestAuth<'_> {
 
 /// Endpoint URL for auth session operations (`/v1/auth/session`).
 pub(crate) fn auth_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&AUTH_SESSION_PATH)
+    config.endpoint_url(&AUTH_SESSION_PATH)
 }
 
 /// Endpoint URL for the current user's profile (`/v1/auth/profile`).
 pub(crate) fn profile_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&AUTH_PROFILE_PATH)
+    config.endpoint_url(&AUTH_PROFILE_PATH)
 }
 
 /// Endpoint URL for the current user's password (`/v1/auth/password`).
 pub(crate) fn password_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&AUTH_PASSWORD_PATH)
+    config.endpoint_url(&AUTH_PASSWORD_PATH)
 }
 
 /// Endpoint URL for the session collection (`/v1/sessions`).
 pub(crate) fn sessions_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&SESSIONS_PATH)
+    config.endpoint_url(&SESSIONS_PATH)
 }
 
 /// Endpoint URL for one session (`/v1/sessions/{id}`, id percent-encoded).
 pub(crate) fn session_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "sessions", id])
+    config.endpoint_url(&["v1", "sessions", id])
 }
 
 /// Endpoint URL for the current user's preferences (`/v1/preferences`).
 pub(crate) fn preferences_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&PREFERENCES_PATH)
+    config.endpoint_url(&PREFERENCES_PATH)
 }
 
 /// Endpoint URL for the current user's token usage (`/v1/usage?from=&to=`).
@@ -323,7 +324,7 @@ pub(crate) fn preferences_endpoint(config: &ClientConfig) -> Url {
 /// Only the requested bounds are appended, using form-url encoding; with no bounds the URL
 /// carries no query string at all.
 pub(crate) fn usage_endpoint(config: &ClientConfig, query: &UsageQuery) -> Url {
-    let mut url = config.endpoint(&USAGE_PATH);
+    let mut url = config.endpoint_url(&USAGE_PATH);
     if query.from.is_some() || query.to.is_some() {
         let mut pairs = url.query_pairs_mut();
         if let Some(from) = query.from {
@@ -338,12 +339,12 @@ pub(crate) fn usage_endpoint(config: &ClientConfig, query: &UsageQuery) -> Url {
 
 /// Endpoint URL for the gateway's read-only provider configuration (`/v1/models`).
 pub(crate) fn models_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&MODELS_PATH)
+    config.endpoint_url(&MODELS_PATH)
 }
 
 /// Endpoint URL for a real provider probe (`/v1/models/probe`).
 pub(crate) fn models_probe_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "models", "probe"])
+    config.endpoint_url(&["v1", "models", "probe"])
 }
 
 /// JSON body of `POST /v1/models/probe`; the gateway currently ignores the body, and an empty
@@ -354,22 +355,22 @@ pub(crate) fn probe_models_body() -> Result<Vec<u8>, ClientError> {
 
 /// Endpoint URL for the deployment-level provider registry (`/v1/models/providers`).
 pub(crate) fn providers_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&MODELS_PROVIDERS_PATH)
+    config.endpoint_url(&MODELS_PROVIDERS_PATH)
 }
 
 /// Endpoint URL for one provider (`/v1/models/providers/{id}`, id percent-encoded).
 pub(crate) fn provider_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "models", "providers", id])
+    config.endpoint_url(&["v1", "models", "providers", id])
 }
 
 /// Endpoint URL for setting one provider as default (`.../{id}/default`).
 pub(crate) fn provider_default_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "models", "providers", id, "default"])
+    config.endpoint_url(&["v1", "models", "providers", id, "default"])
 }
 
 /// Endpoint URL for probing one registered provider (`.../{id}/probe`).
 pub(crate) fn provider_probe_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "models", "providers", id, "probe"])
+    config.endpoint_url(&["v1", "models", "providers", id, "probe"])
 }
 
 /// JSON body for creating / updating a registered provider.
@@ -388,7 +389,7 @@ pub(crate) fn notifications_page_endpoint(
     offset: u32,
     unread_only: bool,
 ) -> Url {
-    let mut url = config.endpoint(&NOTIFICATIONS_PATH);
+    let mut url = config.endpoint_url(&NOTIFICATIONS_PATH);
     {
         let mut pairs = url.query_pairs_mut();
         pairs
@@ -404,30 +405,30 @@ pub(crate) fn notifications_page_endpoint(
 /// Endpoint URL for marking one notification read
 /// (`/v1/notifications/{id}/read`, id percent-encoded as one path segment).
 pub(crate) fn notification_read_endpoint(config: &ClientConfig, notification_id: &str) -> Url {
-    config.endpoint(&["v1", "notifications", notification_id, "read"])
+    config.endpoint_url(&["v1", "notifications", notification_id, "read"])
 }
 
 /// Endpoint URL for marking all notifications read (`/v1/notifications/read-all`).
 pub(crate) fn notifications_read_all_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "notifications", "read-all"])
+    config.endpoint_url(&["v1", "notifications", "read-all"])
 }
 
 /// Endpoint URL for deleting one notification
 /// (`/v1/notifications/{id}`, id percent-encoded as one path segment).
 pub(crate) fn notification_item_endpoint(config: &ClientConfig, notification_id: &str) -> Url {
-    config.endpoint(&["v1", "notifications", notification_id])
+    config.endpoint_url(&["v1", "notifications", notification_id])
 }
 
 /// Endpoint URL for clearing the signed-in user's read notifications
 /// (`/v1/notifications/clear-read`).
 pub(crate) fn notifications_clear_read_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "notifications", "clear-read"])
+    config.endpoint_url(&["v1", "notifications", "clear-read"])
 }
 
 /// Endpoint URL for clearing all of the signed-in user's notifications
 /// (`/v1/notifications/clear-all`).
 pub(crate) fn notifications_clear_all_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "notifications", "clear-all"])
+    config.endpoint_url(&["v1", "notifications", "clear-all"])
 }
 
 /// Endpoint URL for the current user's memory page:
@@ -436,7 +437,7 @@ pub(crate) fn notifications_clear_all_endpoint(config: &ClientConfig) -> Url {
 /// `limit` and `offset` are always sent; other filters only when present. Every value is
 /// percent-encoded through `query_pairs_mut`. A blank keyword is omitted.
 pub(crate) fn memories_endpoint(config: &ClientConfig, query: &MemoryQuery) -> Url {
-    let mut url = config.endpoint(&MEMORIES_PATH);
+    let mut url = config.endpoint_url(&MEMORIES_PATH);
     {
         let mut pairs = url.query_pairs_mut();
         pairs
@@ -465,17 +466,17 @@ pub(crate) fn memories_endpoint(config: &ClientConfig, query: &MemoryQuery) -> U
 
 /// Endpoint URL for one memory (`/v1/memories/{id}`, id percent-encoded as one segment).
 pub(crate) fn memory_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "memories", id])
+    config.endpoint_url(&["v1", "memories", id])
 }
 
 /// Endpoint URL for the memory collection without query parameters (`POST /v1/memories`).
 pub(crate) fn memories_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&MEMORIES_PATH)
+    config.endpoint_url(&MEMORIES_PATH)
 }
 
 /// Endpoint URL for purging the current user's memories (`/v1/memories/purge`).
 pub(crate) fn memories_purge_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "memories", "purge"])
+    config.endpoint_url(&["v1", "memories", "purge"])
 }
 
 /// Endpoint URL for a page of the signed-in user's skills
@@ -503,18 +504,18 @@ pub(crate) fn skills_endpoint(config: &ClientConfig, query: &SkillQuery) -> Url 
 
 /// Endpoint URL of the skills collection (`/v1/skills`).
 pub(crate) fn skills_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "skills"])
+    config.endpoint_url(&["v1", "skills"])
 }
 
 /// Endpoint URL of one skill (`/v1/skills/{id}`, id percent-encoded).
 pub(crate) fn skill_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "skills", id])
+    config.endpoint_url(&["v1", "skills", id])
 }
 
 /// Endpoint URL for one page of the deployment-configured local Market catalog
 /// (`/v1/market/catalog?limit=&offset=[&q=][&kind=]`).
 pub(crate) fn market_catalog_endpoint(config: &ClientConfig, query: &MarketQuery) -> Url {
-    let mut url = config.endpoint(&["v1", "market", "catalog"]);
+    let mut url = config.endpoint_url(&["v1", "market", "catalog"]);
     {
         let mut pairs = url.query_pairs_mut();
         pairs
@@ -537,7 +538,7 @@ pub(crate) fn market_catalog_endpoint(config: &ClientConfig, query: &MarketQuery
 
 /// Endpoint URL for installing one Market entry (`/v1/market/items/{id}/install`).
 pub(crate) fn market_install_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "market", "items", id, "install"])
+    config.endpoint_url(&["v1", "market", "items", id, "install"])
 }
 
 /// JSON body for `POST /v1/market/items/{id}/install`; installation takes its data from the
@@ -571,17 +572,17 @@ pub(crate) fn agents_endpoint(config: &ClientConfig, query: &AgentQuery) -> Url 
 
 /// Endpoint URL of the agents collection (`/v1/agents`).
 pub(crate) fn agents_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&AGENTS_PATH)
+    config.endpoint_url(&AGENTS_PATH)
 }
 
 /// Endpoint URL of one agent profile (`/v1/agents/{id}`, id percent-encoded).
 pub(crate) fn agent_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "agents", id])
+    config.endpoint_url(&["v1", "agents", id])
 }
 
 /// Endpoint URL for a one-shot agent run (`/v1/agents/{id}/run`).
 pub(crate) fn agent_run_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "agents", id, "run"])
+    config.endpoint_url(&["v1", "agents", id, "run"])
 }
 
 /// Endpoint URL for a page of the signed-in user's media metadata
@@ -606,17 +607,17 @@ pub(crate) fn media_endpoint(config: &ClientConfig, query: &MediaQuery) -> Url {
 
 /// Endpoint URL of the media collection (`/v1/media`).
 pub(crate) fn media_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&MEDIA_PATH)
+    config.endpoint_url(&MEDIA_PATH)
 }
 
 /// Endpoint URL of one media asset (`/v1/media/{id}`, id percent-encoded).
 pub(crate) fn media_item_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "media", id])
+    config.endpoint_url(&["v1", "media", id])
 }
 
 /// Endpoint URL for one media asset's content (`/v1/media/{id}/content`, id percent-encoded).
 pub(crate) fn media_content_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "media", id, "content"])
+    config.endpoint_url(&["v1", "media", id, "content"])
 }
 
 /// Endpoint URL for a page of tenant users (`/v1/admin/users?limit=&offset=[&q=]`).
@@ -644,12 +645,12 @@ pub(crate) fn admin_users_endpoint(config: &ClientConfig, query: &AdminUserQuery
 
 /// Endpoint URL of the admin users collection (`/v1/admin/users`).
 pub(crate) fn admin_users_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "admin", "users"])
+    config.endpoint_url(&["v1", "admin", "users"])
 }
 
 /// Endpoint URL of one admin-managed user (`/v1/admin/users/{id}`, id percent-encoded).
 pub(crate) fn admin_user_endpoint(config: &ClientConfig, id: &str) -> Url {
-    config.endpoint(&["v1", "admin", "users", id])
+    config.endpoint_url(&["v1", "admin", "users", id])
 }
 
 /// Endpoint URL for a page of the tenant audit log (`/v1/admin/audit?limit=&offset=`).
@@ -666,7 +667,7 @@ pub(crate) fn admin_audit_endpoint(config: &ClientConfig, query: &AuditQuery) ->
 
 /// Endpoint URL of the tenant audit collection (`/v1/admin/audit`).
 pub(crate) fn admin_audit_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "admin", "audit"])
+    config.endpoint_url(&["v1", "admin", "audit"])
 }
 
 /// JSON body for `PATCH /v1/admin/users/{id}`: exactly `{"role":"..."}`.
@@ -705,12 +706,12 @@ pub(crate) fn knowledge_bases_endpoint(
 
 /// Endpoint URL of the knowledge base collection (`/v1/knowledge/bases`).
 pub(crate) fn knowledge_bases_collection_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "knowledge", "bases"])
+    config.endpoint_url(&["v1", "knowledge", "bases"])
 }
 
 /// Endpoint URL of one knowledge base (`/v1/knowledge/bases/{kb_id}`, id percent-encoded).
 pub(crate) fn knowledge_base_endpoint(config: &ClientConfig, kb_id: &str) -> Url {
-    config.endpoint(&["v1", "knowledge", "bases", kb_id])
+    config.endpoint_url(&["v1", "knowledge", "bases", kb_id])
 }
 
 /// Endpoint URL for a page of document summaries in one knowledge base
@@ -722,7 +723,7 @@ pub(crate) fn knowledge_documents_endpoint(
     offset: u32,
     search: Option<&str>,
 ) -> Url {
-    let mut url = config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents"]);
+    let mut url = config.endpoint_url(&["v1", "knowledge", "bases", kb_id, "documents"]);
     {
         let mut pairs = url.query_pairs_mut();
         pairs
@@ -738,12 +739,12 @@ pub(crate) fn knowledge_documents_endpoint(
 /// Endpoint URL of the document collection under one knowledge base
 /// (`/v1/knowledge/bases/{kb_id}/documents`, kb id percent-encoded).
 pub(crate) fn knowledge_documents_collection_endpoint(config: &ClientConfig, kb_id: &str) -> Url {
-    config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents"])
+    config.endpoint_url(&["v1", "knowledge", "bases", kb_id, "documents"])
 }
 
 /// Endpoint URL of one document (`/v1/knowledge/bases/{kb_id}/documents/{doc_id}`).
 pub(crate) fn knowledge_document_endpoint(config: &ClientConfig, kb_id: &str, doc_id: &str) -> Url {
-    config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents", doc_id])
+    config.endpoint_url(&["v1", "knowledge", "bases", kb_id, "documents", doc_id])
 }
 
 /// Endpoint URL for keyword search
@@ -752,7 +753,7 @@ pub(crate) fn knowledge_search_endpoint(
     config: &ClientConfig,
     query: &KnowledgeSearchQuery,
 ) -> Url {
-    let mut url = config.endpoint(&["v1", "knowledge", "search"]);
+    let mut url = config.endpoint_url(&["v1", "knowledge", "search"]);
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("q", &query.query);
@@ -781,7 +782,7 @@ pub(crate) fn workspace_tree_endpoint(
     depth: u32,
     limit: u32,
 ) -> Url {
-    let mut url = config.endpoint(&["v1", "workspace", "tree"]);
+    let mut url = config.endpoint_url(&["v1", "workspace", "tree"]);
     url.query_pairs_mut()
         .append_pair("path", path)
         .append_pair("depth", &depth.to_string())
@@ -793,24 +794,24 @@ pub(crate) fn workspace_tree_endpoint(
 ///
 /// The relative path is appended as a single percent-encoded query value.
 pub(crate) fn workspace_file_endpoint(config: &ClientConfig, path: &str) -> Url {
-    let mut url = config.endpoint(&["v1", "workspace", "file"]);
+    let mut url = config.endpoint_url(&["v1", "workspace", "file"]);
     url.query_pairs_mut().append_pair("path", path);
     url
 }
 
 /// Endpoint URL for a session's messages (`/v1/sessions/{id}/messages`, id percent-encoded).
 pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url {
-    config.endpoint(&["v1", "sessions", session_id, "messages"])
+    config.endpoint_url(&["v1", "sessions", session_id, "messages"])
 }
 
 /// Endpoint URL for starting a turn (`/v1/sessions/{id}/turns`, id percent-encoded).
 pub(crate) fn turns_endpoint(config: &ClientConfig, session_id: &str) -> Url {
-    config.endpoint(&["v1", "sessions", session_id, "turns"])
+    config.endpoint_url(&["v1", "sessions", session_id, "turns"])
 }
 
 /// Endpoint URL for a paginated session list (`/v1/sessions?limit=&offset=`).
 pub(crate) fn sessions_page_endpoint(config: &ClientConfig, limit: u32, offset: u32) -> Url {
-    let mut url = config.endpoint(&SESSIONS_PATH);
+    let mut url = config.endpoint_url(&SESSIONS_PATH);
     url.query_pairs_mut()
         .append_pair("limit", &limit.to_string())
         .append_pair("offset", &offset.to_string());
@@ -819,7 +820,7 @@ pub(crate) fn sessions_page_endpoint(config: &ClientConfig, limit: u32, offset: 
 
 /// Endpoint URL for the SSE stream (`/v1/events`).
 pub(crate) fn events_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&EVENTS_PATH)
+    config.endpoint_url(&EVENTS_PATH)
 }
 
 /// Endpoint URL for one session's SSE stream (`/v1/events?session_id=<encoded>`).
@@ -933,6 +934,11 @@ struct SendMessageBody<'a> {
 
 /// JSON body for appending a user message (`{"content":"..."}`).
 pub(crate) fn send_message_body(content: &str) -> Result<Vec<u8>, ClientError> {
+    if content.len() > MESSAGE_CONTENT_MAX_BYTES {
+        return Err(ClientError::Config(format!(
+            "message content must be at most {MESSAGE_CONTENT_MAX_BYTES} bytes"
+        )));
+    }
     serialize_request_body(&SendMessageBody { content })
 }
 
@@ -948,7 +954,7 @@ pub(crate) fn run_turn_body() -> Result<Vec<u8>, ClientError> {
 /// Endpoint URL for cancelling a session's running turn
 /// (`/v1/sessions/{id}/cancel`, id percent-encoded).
 pub(crate) fn cancel_turn_endpoint(config: &ClientConfig, session_id: &str) -> Url {
-    config.endpoint(&["v1", "sessions", session_id, "cancel"])
+    config.endpoint_url(&["v1", "sessions", session_id, "cancel"])
 }
 
 /// Endpoint URL for answering a tool approval
@@ -958,7 +964,7 @@ pub(crate) fn approval_endpoint(
     session_id: &str,
     tool_call_id: &str,
 ) -> Url {
-    config.endpoint(&["v1", "sessions", session_id, "approvals", tool_call_id])
+    config.endpoint_url(&["v1", "sessions", session_id, "approvals", tool_call_id])
 }
 
 /// Body of `POST /v1/sessions/{id}/cancel`; the gateway rejects unknown fields.
@@ -3455,6 +3461,15 @@ mod tests {
             serde_json::from_slice(&send_message_body(content).expect("send message body"))
                 .expect("json");
         assert_eq!(body, serde_json::json!({ "content": content }));
+        assert!(
+            send_message_body(&"x".repeat(MESSAGE_CONTENT_MAX_BYTES)).is_ok(),
+            "the exact 48 KiB boundary must remain valid"
+        );
+        let oversized = "x".repeat(MESSAGE_CONTENT_MAX_BYTES + 1);
+        assert!(matches!(
+            send_message_body(&oversized),
+            Err(ClientError::Config(_))
+        ));
 
         assert_eq!(
             serde_json::from_slice::<Value>(&run_turn_body().expect("run turn body"))

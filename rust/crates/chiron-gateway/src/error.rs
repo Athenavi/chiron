@@ -24,6 +24,14 @@ pub enum ConfigError {
         /// 期望格式说明。
         reason: &'static str,
     },
+    /// 已移除的配置环境变量仍被设置；应改用配置文件/管理 API 或固定契约。
+    #[error("environment variable {key} is no longer supported: {reason}")]
+    Unsupported {
+        /// 已移除的环境变量名。
+        key: &'static str,
+        /// 迁移指引。
+        reason: &'static str,
+    },
 }
 
 /// 服务启动/运行期错误。

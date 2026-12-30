@@ -4,7 +4,8 @@
 //!
 //! - [`AgentsPage`]：公开 GPUI 实体（`Entity<AgentsPage>`），构造参数为
 //!   `(client, DshTheme, Lang)`，提供 `set_theme` / `set_theme_name` / `set_lang`、
-//!   `refresh` 与 `ensure_loaded`，并通过 [`AgentsEvent`] 向宿主上报未认证。
+//!   `refresh` 与 `ensure_loaded`，并通过 [`AgentsEvent`] 向宿主上报未认证与真实
+//!   one-shot 新建的会话。
 //! - [`AgentsController`]：无 GPUI 依赖的状态机：加载 / 分页（加载更多）/ 启用状态筛选 /
 //!   关键词搜索 / 创建 / 编辑 / 启停 / 删除二次确认 / 真实 one-shot 运行 / 未认证与错误态，
 //!   可在无窗口环境测试。
@@ -51,8 +52,9 @@
 //! Provider（由网关在执行前读取并校验启用状态，不写入消息历史、不绑定后续 Chat 回合）；
 //! `instructions` 是不可信文本，只交给模型，不会被执行、加载为脚本或授予权限。
 //! 运行会新建一个归属当前用户、标题为 Profile 名称的会话并保存 user / assistant 消息，
-//! 该会话会出现在 Chat 的会话列表中；页面在结果里如实显示会话 id 作为查看线索（本页不内嵌
-//! Chat 导航，也不伪造历史列表）。
+//! 该会话会出现在 Chat 的会话列表中；页面在结果里如实显示会话 id 作为查看线索，并在拿到真实
+//! 会话后发出 [`AgentsEvent::SessionCreated`]，由 Shell 通过 `GET /v1/sessions` 刷新 Chat
+//! 的会话列表（本页不内嵌 Chat 导航，也不伪造历史列表或本地 session）。
 //!
 //! # 视觉
 //!
@@ -68,10 +70,11 @@
 //! ```ignore
 //! // 构造（client 需已注入；theme / lang 取 AppShell 当前值）
 //! let agents = cx.new(|_| AgentsPage::new(client.clone(), dsh_theme, lang));
-//! // 订阅未认证事件，交给现有登录流程：
+//! // 订阅未认证事件，并让 Shell 刷新 Chat 会话列表：
 //! let _sub = cx.subscribe(&agents, |shell: &mut AppShell, _page, event: &AgentsEvent, cx| {
 //!     match event {
 //!         AgentsEvent::Unauthenticated => { /* 切到登录流程 / 标记 auth_required */ }
+//!         AgentsEvent::SessionCreated => { /* 真实 GET /v1/sessions 刷新 Chat 列表 */ }
 //!     }
 //!     cx.notify();
 //! });
@@ -1115,11 +1118,16 @@ fn run_result_block(
 // 事件与控制器
 // ---------------------------------------------------------------------------------------------
 
-/// 页面发往宿主的唯一事件。
+/// 页面发往宿主的事件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentsEvent {
     /// 任一请求收到 401 或客户端确认未认证；Shell 应切到登录流程。
     Unauthenticated,
+    /// 一次真实 one-shot 已被控制器接受并返回了非空会话 id；Shell 应重新读取会话列表。
+    ///
+    /// 事件只表示“服务端已经产生真实会话”，不携带/不预置本地 `SessionSummary`；新会话
+    /// 只能由 Shell 自己调用 `GET /v1/sessions` 后出现。
+    SessionCreated,
 }
 
 /// 列表加载阶段。
@@ -1166,7 +1174,7 @@ pub struct AgentsApplied {
     pub accepted: bool,
     /// 请求成功且控制器状态已反映服务端结果。
     pub succeeded: bool,
-    /// 需要转发给宿主的认证事件（仅未认证时存在）。
+    /// 需要转发给宿主的事件（未认证，或 one-shot 已产生真实会话）。
     pub event: Option<AgentsEvent>,
 }
 
@@ -1716,8 +1724,9 @@ impl AgentsController {
 
     /// 收回一次运行结果；过期 epoch、目标已变更或返回的 agent id 不一致时不应用。
     ///
-    /// `Ok` 且 `agent_id` 匹配：进入 [`AgentsRunPhase::Completed`]；`Err`：进入
-    /// [`AgentsRunPhase::Failed`] 并保留运行面板，401 同时返回
+    /// `Ok` 且 `agent_id` 匹配：进入 [`AgentsRunPhase::Completed`]；若返回了非空
+    /// `session_id`，同时给出 [`AgentsEvent::SessionCreated`] 供 Shell 真实刷新会话列表。
+    /// `Err`：进入 [`AgentsRunPhase::Failed`] 并保留运行面板，401 同时返回
     /// [`AgentsEvent::Unauthenticated`]。
     pub fn apply_run(
         &mut self,
@@ -1732,8 +1741,13 @@ impl AgentsController {
         }
         match result {
             Ok(run) if run.agent_id == id => {
+                let created = !run.session_id.trim().is_empty();
                 self.run_phase = AgentsRunPhase::Completed(run);
-                AgentsApplied::apply(true, None)
+                AgentsApplied {
+                    accepted: true,
+                    succeeded: true,
+                    event: created.then_some(AgentsEvent::SessionCreated),
+                }
             }
             Ok(_) => {
                 // 服务端返回了别的 Agent：视为不一致，不展示为本次运行结果。
@@ -4488,7 +4502,7 @@ mod tests {
         let result = run_result(&id, "sess_real", "completed", "real profile reply");
         let applied = controller.apply_run(epoch, &id, Ok(result.clone()));
         assert!(applied.accepted && applied.succeeded);
-        assert_eq!(applied.event, None);
+        assert_eq!(applied.event, Some(AgentsEvent::SessionCreated));
         assert_eq!(
             controller.run_phase(),
             &AgentsRunPhase::Completed(result.clone())
@@ -4525,6 +4539,37 @@ mod tests {
             Some("agent_2")
         );
         assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
+    }
+
+    #[test]
+    fn run_success_requests_session_refresh_only_with_a_real_session_id() {
+        let (mut controller, _source) = FakeSource::controller();
+        let generation = controller.begin_refresh();
+        controller.apply_list(
+            generation,
+            0,
+            Ok(page(vec![agent("agent_1", "One", true)], 1, 0)),
+        );
+        let target = controller.items()[0].clone();
+        assert!(controller.open_run(&target));
+
+        // A turn-level failure still returned a real persisted session id.
+        let (epoch, id) = controller.begin_run().expect("run starts");
+        let failed_turn = run_result(&id, "sess_failed_turn", "failed", "");
+        let applied = controller.apply_run(epoch, &id, Ok(failed_turn.clone()));
+        assert!(applied.accepted && applied.succeeded);
+        assert_eq!(applied.event, Some(AgentsEvent::SessionCreated));
+        assert_eq!(
+            controller.run_phase(),
+            &AgentsRunPhase::Completed(failed_turn)
+        );
+
+        // An accepted response without a real session id must not ask Shell to refresh.
+        let (epoch, id) = controller.begin_run().expect("second run starts");
+        let applied =
+            controller.apply_run(epoch, &id, Ok(run_result(&id, "   ", "completed", "reply")));
+        assert!(applied.accepted && applied.succeeded);
+        assert_eq!(applied.event, None);
     }
 
     #[test]

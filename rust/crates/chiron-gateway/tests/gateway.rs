@@ -913,25 +913,20 @@ async fn cors_preflight_allows_auth_and_event_stream_headers() {
 }
 
 #[tokio::test]
-async fn paths_come_from_config() {
-    let config = Config {
-        health_path: "custom/health".to_owned(),
-        ..Config::default()
-    };
-
-    let app = router(AppState::new(config.clone()));
+async fn health_route_is_a_fixed_protocol_contract() {
+    let app = router(AppState::default());
     let response = app
+        .clone()
         .oneshot(request("GET", "/custom/health"))
         .await
         .expect("request must not fail");
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
-    let app = router(AppState::new(config));
     let response = app
         .oneshot(request("GET", "/healthz"))
         .await
         .expect("request must not fail");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 // ---------------------------------------------------------------------------
@@ -2269,12 +2264,8 @@ async fn deleting_a_session_cascades_its_messages_in_memory() {
 }
 
 #[tokio::test]
-async fn message_routes_follow_the_configured_sessions_path() {
-    let config = Config {
-        sessions_path: "custom/chat/sessions".to_owned(),
-        ..Config::default()
-    };
-    let app = app_from(AppState::new(config), LOOPBACK_PEER);
+async fn message_routes_use_the_fixed_sessions_path() {
+    let app = app_from(AppState::default(), LOOPBACK_PEER);
     let token = bootstrap_owner_token(&app).await;
 
     let response = app
@@ -2285,17 +2276,27 @@ async fn message_routes_follow_the_configured_sessions_path() {
         ))
         .await
         .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "fixed path" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::CREATED);
     let session_id = read_json(response).await["data"]["id"]
         .as_str()
         .expect("session id")
         .to_owned();
 
-    let custom_uri = format!("/custom/chat/sessions/{session_id}/messages");
+    let messages_uri = format!("/v1/sessions/{session_id}/messages");
     let response = app
         .clone()
         .oneshot(with_token(
-            post_json(&custom_uri, &json!({ "content": "under custom path" })),
+            post_json(&messages_uri, &json!({ "content": "under fixed path" })),
             &token,
         ))
         .await
@@ -2303,21 +2304,21 @@ async fn message_routes_follow_the_configured_sessions_path() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let body = read_json(response).await;
     assert_eq!(body["data"]["seq"], 1);
-    assert_eq!(body["data"]["content"], "under custom path");
+    assert_eq!(body["data"]["content"], "under fixed path");
 
     let response = app
         .clone()
-        .oneshot(with_bearer("GET", &custom_uri, &token))
+        .oneshot(with_bearer("GET", &messages_uri, &token))
         .await
         .expect("request must not fail");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(read_json(response).await["data"]["total"], 1);
 
-    // 默认 /v1/sessions 下没有挂消息路由。
+    // 旧的自定义路径不再注册。
     let response = app
         .oneshot(with_bearer(
             "GET",
-            &format!("/v1/sessions/{session_id}/messages"),
+            &format!("/custom/chat/sessions/{session_id}/messages"),
             &token,
         ))
         .await

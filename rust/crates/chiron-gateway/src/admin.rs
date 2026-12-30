@@ -44,15 +44,18 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::config::{
-    ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN, ERROR_CODE_NOT_FOUND,
+    ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN, ERROR_CODE_INVALID_SETTING_VALUE,
+    ERROR_CODE_NOT_FOUND, ERROR_CODE_SETTING_CONFLICT, ERROR_CODE_UNKNOWN_SETTING,
     ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INVALID_REQUEST_BODY,
-    ERROR_MESSAGE_NOT_FOUND,
+    ERROR_MESSAGE_INVALID_SETTING_VALUE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_SETTING_CONFLICT,
+    ERROR_MESSAGE_UNKNOWN_SETTING,
 };
 use crate::error::error_response;
 use crate::rbac;
 use crate::router::{
     internal_error, parse_required_body, read_json_body, require_permission, success_json,
 };
+use crate::settings::{RuntimeSettingUpdateError, update_runtime_setting};
 
 /// 管理员用户列表 / 角色修改的根路径。
 pub const ADMIN_USERS_PATH: &str = "/v1/admin/users";
@@ -60,6 +63,10 @@ pub const ADMIN_USERS_PATH: &str = "/v1/admin/users";
 pub const ADMIN_USER_ITEM_PATH: &str = "/v1/admin/users/{id}";
 /// 当前租户审计列表路径。
 pub const ADMIN_AUDIT_PATH: &str = "/v1/admin/audit";
+/// 运行时设置列表 / 批量读取路径（`GET`，需要 `admin:read`）。
+pub const ADMIN_SETTINGS_PATH: &str = "/v1/admin/settings";
+/// 单个运行时设置更新路径（`PUT`，需要 `admin:write`）。
+pub const ADMIN_SETTING_ITEM_PATH: &str = "/v1/admin/settings/{key}";
 
 /// 管理员用户列表默认分页大小。
 pub const ADMIN_USERS_DEFAULT_LIMIT: u32 = ADMIN_USER_DEFAULT_PAGE_LIMIT as u32;
@@ -452,6 +459,87 @@ pub(crate) async fn list_admin_audit(State(state): State<AppState>, request: Req
         | AdminOutcome::Forbidden
         | AdminOutcome::Conflict => internal_error(),
     }
+}
+
+/// `GET /v1/admin/settings`：读取全部白名单运行时设置的生效/持久化/默认视图。
+///
+/// 需要 `admin:read`（owner/admin）。响应逐键包含 `effective`、`stored`、`default`、
+/// `source`（`default`/`config`/`database`）、`requiresRestart`、`restartPending`、
+/// `revision`、`updatedAt`。不包含任何秘密值；这些设置键本身也不允许保存秘密。
+pub(crate) async fn list_admin_settings(
+    State(state): State<AppState>,
+    request: Request,
+) -> Response {
+    if let Err(response) = require_permission(&state, request.headers(), rbac::PERM_ADMIN_READ) {
+        return response;
+    }
+    let view = match state.runtime_settings().read() {
+        Ok(settings) => settings.view_all(),
+        Err(_) => return internal_error(),
+    };
+    success_json(StatusCode::OK, view)
+}
+
+/// `PUT /v1/admin/settings/{key}`：以 CAS 语义更新一个运行时设置并写审计。
+///
+/// 需要 `admin:write`（owner/admin）。请求体：
+/// `{"value": <类型化值>, "expectedRevision": <u64>}`；首次写入用 `0`。成功 200 返回
+/// 单个设置视图；未知键/非法值 400；revision 不匹配 409；存储未注入或失败 500。
+/// 热更新键立即生效；需重启键返回 `effective` 旧值、`stored` 新值和
+/// `restartPending: true`，下次启动按新值构建 tower 层。
+pub(crate) async fn update_admin_setting(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, request.headers(), rbac::PERM_ADMIN_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Path(key) = match path {
+        Ok(path) => path,
+        Err(_) => return bad_request(ERROR_MESSAGE_INVALID_REQUEST_BODY),
+    };
+    let body = match read_json_body(request, state.config().max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: UpdateSettingRequest = match parse_required_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    match update_runtime_setting(
+        &state,
+        &user,
+        &key,
+        payload.value,
+        payload.expected_revision,
+    ) {
+        Ok(view) => success_json(StatusCode::OK, view),
+        Err(RuntimeSettingUpdateError::UnknownKey) => error_response(
+            StatusCode::BAD_REQUEST,
+            ERROR_CODE_UNKNOWN_SETTING,
+            ERROR_MESSAGE_UNKNOWN_SETTING,
+        ),
+        Err(RuntimeSettingUpdateError::InvalidValue(_)) => error_response(
+            StatusCode::BAD_REQUEST,
+            ERROR_CODE_INVALID_SETTING_VALUE,
+            ERROR_MESSAGE_INVALID_SETTING_VALUE,
+        ),
+        Err(RuntimeSettingUpdateError::Conflict { .. }) => error_response(
+            StatusCode::CONFLICT,
+            ERROR_CODE_SETTING_CONFLICT,
+            ERROR_MESSAGE_SETTING_CONFLICT,
+        ),
+        Err(RuntimeSettingUpdateError::Unavailable) => internal_error(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateSettingRequest {
+    value: serde_json::Value,
+    expected_revision: u64,
 }
 
 #[cfg(test)]

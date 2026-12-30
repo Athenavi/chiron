@@ -663,6 +663,12 @@ impl DeleteSessionRequest {
     }
 }
 
+/// 一次会话列表刷新请求的防陈旧令牌。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionListRefreshRequest {
+    serial: u64,
+}
+
 /// 一次启动 hydration 的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HydrationOutcome {
@@ -1118,6 +1124,8 @@ pub struct ChatState {
     session_operation: SessionOperation,
     /// 会话管理请求的防陈旧令牌；hydration/登出/新建/提交都会推进它。
     session_serial: u64,
+    /// 仅刷新会话列表的请求令牌；hydration/认证清理/新建/会话变更都会推进它。
+    session_list_serial: u64,
 }
 
 /// 当前回合停止请求的阶段。
@@ -1424,6 +1432,43 @@ impl ChatState {
         self.session_serial = self.session_serial.wrapping_add(1);
     }
 
+    /// 让所有在途的会话列表刷新结果失效。
+    fn invalidate_session_list_refresh(&mut self) {
+        self.session_list_serial = self.session_list_serial.wrapping_add(1);
+    }
+
+    /// 开始一次真实的会话列表刷新；只有 Chat 已就绪时可用。
+    ///
+    /// 同一时刻允许有多个在途刷新，但只有最后一次 [begin](Self::begin_session_list_refresh)
+    /// 对应的结果会被 [apply](Self::apply_session_list_refresh) 接受，避免旧列表覆盖新列表。
+    pub fn begin_session_list_refresh(&mut self) -> Option<SessionListRefreshRequest> {
+        if self.phase != ChatPhase::Ready {
+            return None;
+        }
+        self.session_list_serial = self.session_list_serial.wrapping_add(1);
+        Some(SessionListRefreshRequest {
+            serial: self.session_list_serial,
+        })
+    }
+
+    /// 应用一次真实 `list_sessions` 结果；过期请求或 Chat 未就绪时忽略并返回 `false`。
+    ///
+    /// 成功只替换会话列表，保留当前选中会话、转录、草稿、发送/生成状态与用量；不发起
+    /// 任何消息加载，也不在本地补造会话。失败时保留原列表，供调用方处理 401 等错误。
+    pub fn apply_session_list_refresh(
+        &mut self,
+        request: &SessionListRefreshRequest,
+        outcome: Result<Vec<SessionSummary>, ChatFailure>,
+    ) -> bool {
+        if self.phase != ChatPhase::Ready || request.serial != self.session_list_serial {
+            return false;
+        }
+        if let Ok(sessions) = outcome {
+            self.sessions = sessions;
+        }
+        true
+    }
+
     /// 当前是否允许发送：列表已就绪、已选中会话、消息已加载且输入非空。
     pub fn can_send(&self) -> bool {
         self.phase == ChatPhase::Ready
@@ -1489,6 +1534,7 @@ impl ChatState {
     /// 进入加载态并清除上一轮操作错误；在结果到达前保留已有数据。
     pub fn begin_hydration(&mut self) {
         self.invalidate_session_action();
+        self.invalidate_session_list_refresh();
         self.phase = ChatPhase::Loading;
         self.action_error = None;
         self.creating = false;
@@ -1501,6 +1547,7 @@ impl ChatState {
     /// hydration。这里不会伪造登录态，也不会保留上一个用户的会话缓存。
     pub fn clear_authentication(&mut self) {
         self.invalidate_session_action();
+        self.invalidate_session_list_refresh();
         self.phase = ChatPhase::Static;
         self.user = None;
         self.sessions.clear();
@@ -1517,6 +1564,7 @@ impl ChatState {
     /// 列表阶段失败前已解析出的用户。
     pub fn apply_hydration(&mut self, outcome: HydrationOutcome) {
         self.invalidate_session_action();
+        self.invalidate_session_list_refresh();
         self.creating = false;
         self.action_error = None;
         match outcome {
@@ -1675,6 +1723,7 @@ impl ChatState {
         }
         match outcome {
             Ok(summary) if summary.id != request.session_id => {
+                self.invalidate_session_list_refresh();
                 if let SessionOperation::Rename {
                     submitting, error, ..
                 } = &mut self.session_operation
@@ -1684,6 +1733,7 @@ impl ChatState {
                 }
             }
             Ok(summary) => {
+                self.invalidate_session_list_refresh();
                 if let Some(existing) = self
                     .sessions
                     .iter_mut()
@@ -1785,6 +1835,7 @@ impl ChatState {
         }
         match outcome {
             Ok(()) => {
+                self.invalidate_session_list_refresh();
                 if let Some(index) = self
                     .sessions
                     .iter()
@@ -1834,6 +1885,7 @@ impl ChatState {
                 self.action_error = Some(ChatActionError::Create(failure));
             }
             CreateOutcome::Created { summary, refreshed } => {
+                self.invalidate_session_list_refresh();
                 self.selected = Some(summary.id.clone());
                 self.invalidate_messages(MessagePhase::Loading);
                 match refreshed {
@@ -2440,6 +2492,17 @@ pub(crate) async fn hydrate(client: &dyn ChironClient) -> HydrationOutcome {
             failure: ChatFailure::from_client_error(&error),
         },
     }
+}
+
+/// 只重新读取第一页会话列表（不解析用户、不扰动选中会话/转录/回合状态）。
+pub(crate) async fn refresh_sessions(
+    client: &dyn ChironClient,
+) -> Result<Vec<SessionSummary>, ChatFailure> {
+    client
+        .list_sessions(SESSION_PAGE_LIMIT, 0)
+        .await
+        .map(|response| response.sessions)
+        .map_err(|error| ChatFailure::from_client_error(&error))
 }
 
 /// 创建会话（空标题由网关填默认标题）并刷新第一页列表；刷新失败不回滚已创建的会话。
@@ -7597,5 +7660,135 @@ mod tests {
             );
             assert_eq!(state.delete_calls, vec!["sess_2".to_owned()]);
         });
+    }
+
+    #[test]
+    fn session_list_refresh_replaces_only_the_list_and_preserves_the_transcript() {
+        let mut state = loaded_state();
+        state.set_draft("keep this draft");
+        let selected = state.selected_id().map(str::to_owned);
+        let transcript = state.messages().to_vec();
+        let message_phase = *state.message_phase();
+        let fresh = vec![
+            session("sess_agent", "Agent run", 1_700_000_900_000),
+            session("sess_1", "First chat", 1_700_000_000_000),
+            session("sess_2", "Second chat", 1_700_000_200_000),
+        ];
+
+        let request = state
+            .begin_session_list_refresh()
+            .expect("ready chat can refresh sessions");
+        assert!(state.apply_session_list_refresh(&request, Ok(fresh.clone())));
+
+        assert_eq!(state.sessions(), fresh.as_slice());
+        assert_eq!(state.selected_id(), selected.as_deref());
+        assert_eq!(state.messages(), transcript.as_slice());
+        assert_eq!(state.message_phase(), &message_phase);
+        assert_eq!(state.draft(), "keep this draft");
+        assert_eq!(state.user(), Some(&owner()));
+    }
+
+    #[test]
+    fn session_list_refresh_requires_ready_and_discards_stale_or_invalidated_results() {
+        let mut state = ready_state();
+        let first = state
+            .begin_session_list_refresh()
+            .expect("first refresh token");
+        let second = state
+            .begin_session_list_refresh()
+            .expect("second refresh token");
+        assert!(
+            !state.apply_session_list_refresh(&first, Ok(vec![session("sess_stale", "Stale", 1)]))
+        );
+        assert!(state.apply_session_list_refresh(&second, Ok(vec![session("sess_new", "New", 2)])));
+        assert_eq!(state.sessions().len(), 1);
+        assert_eq!(state.sessions()[0].id, "sess_new");
+
+        // Switching sessions does not invalidate an independent list refresh.
+        let request = state.begin_session_list_refresh().expect("refresh token");
+        assert!(state.select("sess_new"));
+        assert!(
+            state.apply_session_list_refresh(&request, Ok(vec![session("sess_new", "New", 2)]))
+        );
+
+        state.begin_hydration();
+        assert!(state.begin_session_list_refresh().is_none());
+        state.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: vec![session("sess_after_hydration", "Hydrated", 3)],
+        });
+        assert!(
+            !state.apply_session_list_refresh(&request, Ok(vec![session("sess_old", "Old", 1)]))
+        );
+
+        let request = state.begin_session_list_refresh().expect("refresh token");
+        state.clear_authentication();
+        assert!(
+            !state.apply_session_list_refresh(&request, Ok(vec![session("sess_old", "Old", 1)]))
+        );
+    }
+
+    #[test]
+    fn session_list_refresh_does_not_overwrite_newer_session_mutations_and_keeps_old_list_on_error()
+    {
+        let mut state = loaded_state();
+        let before = state.sessions().to_vec();
+        let request = state.begin_session_list_refresh().expect("refresh token");
+        assert!(state.apply_session_list_refresh(&request, Err(ChatFailure::Other)));
+        assert_eq!(state.sessions(), before.as_slice());
+        assert_eq!(state.messages().len(), 2);
+
+        let request = state.begin_session_list_refresh().expect("refresh token");
+        assert!(state.begin_rename("sess_2"));
+        assert!(state.set_rename_draft("Renamed on server"));
+        let rename = state.begin_rename_submit().expect("rename token");
+        let renamed = session("sess_2", "Renamed on server", 44);
+        assert!(state.apply_rename(&rename, Ok(renamed.clone())));
+        assert!(!state.apply_session_list_refresh(
+            &request,
+            Ok(vec![session("sess_2", "Old title from stale list", 2)])
+        ));
+        assert_eq!(state.sessions()[1], renamed);
+    }
+
+    #[test]
+    fn failed_session_mutation_does_not_discard_an_in_flight_list_refresh() {
+        let mut state = loaded_state();
+        let refresh = state.begin_session_list_refresh().expect("refresh token");
+        assert!(state.begin_rename("sess_2"));
+        assert!(state.set_rename_draft("Will fail"));
+        let rename = state.begin_rename_submit().expect("rename token");
+        assert!(state.apply_rename(&rename, Err(SessionActionFailure::Forbidden)));
+
+        let refreshed = vec![
+            session("sess_agent", "Agent run", 3),
+            session("sess_1", "First chat", 1),
+            session("sess_2", "Second chat", 2),
+        ];
+        assert!(state.apply_session_list_refresh(&refresh, Ok(refreshed.clone())));
+        assert_eq!(state.sessions(), refreshed.as_slice());
+        assert_eq!(state.rename_error(), Some(SessionActionFailure::Forbidden));
+    }
+
+    #[test]
+    fn session_list_refresh_future_uses_the_real_client_and_maps_auth_failure() {
+        let fake = FakeClient::new(|state| {
+            state.sessions_result = Ok(vec![
+                session("sess_agent", "Agent run", 1_700_000_900_000),
+                session("sess_1", "First chat", 1_700_000_000_000),
+            ]);
+        });
+        let sessions = block_on(refresh_sessions(&fake)).expect("first page");
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].id, "sess_agent");
+        fake.read(|state| assert_eq!(state.list_calls, 1));
+
+        let expired = FakeClient::new(|state| {
+            state.sessions_result = Err(ClientError::Unauthenticated("expired".to_owned()));
+        });
+        assert_eq!(
+            block_on(refresh_sessions(&expired)),
+            Err(ChatFailure::Unauthenticated)
+        );
     }
 }

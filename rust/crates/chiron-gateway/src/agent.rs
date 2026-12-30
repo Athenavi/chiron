@@ -135,6 +135,7 @@ use crate::session::{
 /// `turns` 的审批与取消路由使用。`Debug` 不输出 Provider 细节、工具参数/定义或任何密钥。
 pub struct AgentService {
     provider: Arc<dyn Provider>,
+    fallback_provider_configured: bool,
     model: Option<String>,
     redacted_secrets: Vec<String>,
     tools: Arc<ToolRegistry>,
@@ -146,11 +147,33 @@ impl AgentService {
     pub fn new(provider: Arc<dyn Provider>) -> Self {
         Self {
             provider,
+            fallback_provider_configured: true,
             model: None,
             redacted_secrets: Vec::new(),
             tools: Arc::new(ToolRegistry::new()),
             turns: Arc::new(TurnRegistry::new()),
         }
+    }
+
+    /// 构造没有环境变量回退 Provider 的 Agent 运行时壳。
+    ///
+    /// 运行时仍可通过数据库注册表的默认 Provider 执行回合；只有注册表也没有可用默认时，
+    /// 回合在创建 turns 记录前返回“Agent 未配置”。占位 Provider 不会发起网络请求或伪造
+    /// 模型输出。
+    pub fn new_unconfigured() -> Self {
+        Self {
+            provider: crate::provider_registry::unconfigured_provider(),
+            fallback_provider_configured: false,
+            model: None,
+            redacted_secrets: Vec::new(),
+            tools: Arc::new(ToolRegistry::new()),
+            turns: Arc::new(TurnRegistry::new()),
+        }
+    }
+
+    /// 是否存在可用的启动期 Provider 回退（由环境变量构造）。
+    pub fn has_fallback_provider(&self) -> bool {
+        self.fallback_provider_configured
     }
 
     /// 设置写入 `turns.model` 的模型名（空白视为未设置）。
@@ -703,6 +726,11 @@ pub(crate) async fn execute_turn_with_instructions(
             return Err(TurnFailure::ProviderUnavailable);
         }
     };
+    if selected_provider.is_none() && !agent.has_fallback_provider() {
+        // 既没有已注册的默认 Provider，也没有启动期环境变量 Provider：与未注入 Agent
+        // 保持相同的 503 语义，不创建回合记录/消息。
+        return Err(TurnFailure::AgentUnavailable);
+    }
     let turn_model = selected_provider
         .as_ref()
         .map(|selected| selected.model.clone())
@@ -820,7 +848,11 @@ impl TurnTask {
         let timer = {
             let cancel = cancel.clone();
             let timed_out = Arc::clone(&timed_out);
-            let timeout = state.config().turn_timeout;
+            let timeout = state
+                .runtime_settings()
+                .read()
+                .map(|settings| settings.turn_timeout())
+                .unwrap_or(state.config().turn_timeout);
             tokio::spawn(async move {
                 tokio::time::sleep(timeout).await;
                 timed_out.store(true, Ordering::SeqCst);

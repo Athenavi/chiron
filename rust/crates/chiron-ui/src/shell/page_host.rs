@@ -13,7 +13,7 @@ use crate::components::{apply_type, color};
 use crate::dsh_tokens::{
     DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_SMALL,
 };
-use crate::i18n::{Msg, tr};
+use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
 use crate::pages::admin::{AdminEvent, AdminPage};
 use crate::pages::agents::{AgentsEvent, AgentsPage};
@@ -31,6 +31,7 @@ use crate::pages::profile::{ProfileEvent, ProfilePage};
 use crate::pages::settings::{SettingsEvent, SettingsPage};
 use crate::pages::skills::{SkillFailure, SkillLoad, SkillsPage};
 use crate::pages::workbench::WorkbenchPage;
+use crate::theme::ThemeName;
 
 use super::{AppShell, sync_layout_direction};
 
@@ -167,6 +168,62 @@ impl AppShell {
         {
             self.create_settings_page(cx);
         }
+    }
+
+    /// 是否有已认证身份可用于读取/写入偏好。
+    ///
+    /// 认证前不创建 SettingsPage，避免把未认证的 `get_preferences` 401 误当成
+    /// “需要重新登录”并打断启动 hydration。
+    fn preferences_identity_ready(&self) -> bool {
+        self.client.is_some()
+            && !self.auth_required
+            && (self.auth_user.is_some() || self.chat.user().is_some())
+    }
+
+    /// 顶栏/侧栏/静态 Settings 共用：取得唯一的偏好页面实体（按需创建）。
+    fn ensure_settings_preferences_page(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SettingsPage>> {
+        if self.pages.settings.is_none() {
+            if !self.preferences_identity_ready() {
+                return None;
+            }
+            self.create_settings_page(cx);
+        }
+        self.pages.settings.as_ref().map(|slot| slot.entity.clone())
+    }
+
+    /// 顶栏/侧栏/静态 Settings 的统一主题请求。
+    ///
+    /// - 有真实 client：交给 SettingsPage 的单一保存状态机（含加载排队、令牌竞态、
+    ///   失败回滚、服务端确认后回写 Shell/全部页面）。
+    /// - 无 client（静态/离线演示壳）：保持本地切换，不伪造持久化。
+    /// - 有 client 但身份尚未就绪：忽略，绝不先本地改后被服务端偏好覆盖。
+    pub fn request_theme_preference(&mut self, theme: ThemeName, cx: &mut Context<Self>) -> bool {
+        if self.client.is_none() {
+            self.set_theme(theme);
+            return true;
+        }
+        let Some(page) = self.ensure_settings_preferences_page(cx) else {
+            return false;
+        };
+        page.update(cx, |page, cx| page.request_theme(theme, cx));
+        true
+    }
+
+    /// 顶栏/侧栏/静态 Settings 的统一语言请求；规则同 [`Self::request_theme_preference`]。
+    pub fn request_language_preference(&mut self, language: Lang, cx: &mut Context<Self>) -> bool {
+        if self.client.is_none() {
+            self.set_lang(language);
+            sync_layout_direction(language, cx);
+            return true;
+        }
+        let Some(page) = self.ensure_settings_preferences_page(cx) else {
+            return false;
+        };
+        page.update(cx, |page, cx| page.request_language(language, cx));
+        true
     }
 
     fn create_home_page(&mut self, cx: &mut Context<Self>) {
@@ -337,6 +394,7 @@ impl AppShell {
             &page,
             |shell: &mut AppShell, _page, event: &AgentsEvent, cx| match event {
                 AgentsEvent::Unauthenticated => shell.mark_auth_required(cx),
+                AgentsEvent::SessionCreated => shell.refresh_chat_sessions_from_agent(cx),
             },
         );
         self.pages.agents = Some(PageSlot::new(page, Some(subscription)));

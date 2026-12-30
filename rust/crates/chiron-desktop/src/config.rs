@@ -1,219 +1,917 @@
-use serde::{Deserialize, Serialize};
 use std::{
     env,
     ffi::OsString,
-    fmt, fs,
-    io::{self, Write},
+    fmt, fs, io,
     path::{Component, Path, PathBuf},
-    process,
-    time::{SystemTime, UNIX_EPOCH},
 };
+
+use chiron_client::ClientConfig;
+use chiron_platform::PlatformError;
+use chiron_platform::paths;
+use chiron_platform::secret::validate_secret_key;
+use chiron_platform::url_policy::{UrlPolicy, is_loopback_host};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const APP_NAME: &str = "Chiron";
 pub const DEFAULT_CONFIG_FILE_NAME: &str = "config.json";
 pub const APP_DATA_DIR_NAME: &str = "Chiron";
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const LEGACY_CONFIG_SCHEMA_VERSION: u32 = 1;
+
 pub const CONFIG_PATH_ENV: &str = "CHIRON_CONFIG_PATH";
 pub const DATA_DIR_ENV: &str = "CHIRON_DATA_DIR";
+
+/// Legacy product environment variables. They are accepted for one transition
+/// window with an explicit warning; they are never required and never persisted
+/// as their environment provenance.
 pub const API_BASE_URL_ENV: &str = "CHIRON_API_BASE_URL";
 pub const REQUEST_TIMEOUT_ENV: &str = "CHIRON_REQUEST_TIMEOUT_SECS";
+pub const OPENAI_MODEL_ENV: &str = "CHIRON_OPENAI_MODEL";
+pub const OPENAI_BASE_URL_ENV: &str = "CHIRON_OPENAI_BASE_URL";
+pub const OPENAI_CONNECT_TIMEOUT_ENV: &str = "CHIRON_OPENAI_CONNECT_TIMEOUT_SECS";
+pub const OPENAI_RESPONSE_TIMEOUT_ENV: &str = "CHIRON_OPENAI_RESPONSE_TIMEOUT_SECS";
+pub const OPENAI_IDLE_TIMEOUT_ENV: &str = "CHIRON_OPENAI_IDLE_TIMEOUT_SECS";
+pub const WORKSPACE_ROOT_ENV: &str = "CHIRON_WORKSPACE_ROOT";
+pub const MARKET_INDEX_ENV: &str = "CHIRON_GATEWAY_MARKET_INDEX";
+pub const MEDIA_ROOT_ENV: &str = "CHIRON_GATEWAY_MEDIA_ROOT";
+
 pub const APPDATA_ENV: &str = "APPDATA";
 pub const HOME_ENV: &str = "HOME";
-pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8000";
+pub const LOG_DIR_NAME: &str = "logs";
+pub const LOG_FILE_NAME: &str = "chiron-desktop.log";
+pub const STARTUP_FAILURE_LOG_FILE_NAME: &str = "startup.log";
+
+pub const LEGACY_DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8000";
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 pub const MIN_REQUEST_TIMEOUT_SECS: u64 = 1;
 pub const MAX_REQUEST_TIMEOUT_SECS: u64 = 600;
-pub const CORRUPT_FILE_PREFIX: &str = "config.corrupt-";
-pub const TEMP_FILE_SUFFIX: &str = ".tmp";
-pub const HTTP_SCHEME_PREFIX: &str = "http://";
-pub const HTTPS_SCHEME_PREFIX: &str = "https://";
+
+pub const DEFAULT_READY_TIMEOUT_SECS: u64 = 10;
+pub const MIN_READY_TIMEOUT_SECS: u64 = 1;
+pub const MAX_READY_TIMEOUT_SECS: u64 = 120;
+pub const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
+pub const MIN_SHUTDOWN_TIMEOUT_SECS: u64 = 1;
+pub const MAX_SHUTDOWN_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_RETRY_ATTEMPTS: u32 = 2;
+pub const MIN_RETRY_ATTEMPTS: u32 = 1;
+pub const MAX_RETRY_ATTEMPTS: u32 = 10;
+pub const DEFAULT_RETRY_DELAY_MILLIS: u64 = 250;
+pub const MAX_RETRY_DELAY_MILLIS: u64 = 5_000;
+
+pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub const DEFAULT_AGENT_CONNECT_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_AGENT_RESPONSE_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_AGENT_IDLE_TIMEOUT_SECS: u64 = 120;
+pub const MIN_AGENT_TIMEOUT_SECS: u64 = 1;
+pub const MAX_AGENT_TIMEOUT_SECS: u64 = 86_400;
+pub const DEPLOYMENT_PATH_MAX_BYTES: usize = 4096;
+
 pub const ERR_PATH_EMPTY: &str = "config path is empty";
 pub const ERR_PATH_NOT_ABSOLUTE: &str = "config path must be absolute";
 pub const ERR_PATH_PARENT: &str = "config path must not contain '..'";
-pub const CORRUPT_LOG_PREFIX: &str = "unreadable config moved to ";
+pub const ERR_PATH_NO_FILE: &str = "config path must name a file";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Config {
-    pub api_base_url: String,
-    pub request_timeout_secs: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
 }
 
-impl Default for Config {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionMode {
+    #[default]
+    Local,
+    Remote,
+}
+
+/// 桌面连接配置槽。
+///
+/// `Local` 是唯一被当前运行时支持的取值，始终连接内嵌回环网关；因此 local
+/// 模式下 `api_url` 必须为空、`allow_insecure` 必须为 false。`Remote` 可以
+/// 被持久化和结构校验，但当前构建会在启动时以 `RemoteUnavailable` 明确拒绝，
+/// 不会静默忽略或退回本地。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectionSettings {
+    pub mode: ConnectionMode,
+    /// 仅远程模式使用；必须是带 host 的绝对 http(s) URL，且不得包含 userinfo、query、fragment。
+    pub api_url: Option<String>,
+    /// 仅允许“远程模式 + 明文 http”的显式选择。生产远程应使用 HTTPS 和受信任证书。
+    pub allow_insecure: bool,
+}
+
+impl Default for ConnectionSettings {
     fn default() -> Self {
         Self {
-            api_base_url: DEFAULT_API_BASE_URL.to_owned(),
+            mode: ConnectionMode::Local,
+            api_url: None,
+            allow_insecure: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartupSettings {
+    /// 每次等待内嵌网关就绪的上限（秒）。
+    pub ready_timeout_secs: u64,
+    /// 退出时等待服务线程结束的上限（秒）；超时后不再阻塞 join。
+    pub shutdown_timeout_secs: u64,
+    /// 就绪等待的总尝试次数；仅对超时重试，对明确的启动失败立即返回。
+    pub retry_attempts: u32,
+    /// 就绪等待重试间隔（毫秒）。
+    pub retry_delay_millis: u64,
+}
+
+impl Default for StartupSettings {
+    fn default() -> Self {
+        Self {
+            ready_timeout_secs: DEFAULT_READY_TIMEOUT_SECS,
+            shutdown_timeout_secs: DEFAULT_SHUTDOWN_TIMEOUT_SECS,
+            retry_attempts: DEFAULT_RETRY_ATTEMPTS,
+            retry_delay_millis: DEFAULT_RETRY_DELAY_MILLIS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingSettings {
+    pub level: LogLevel,
+    /// 默认启用；设为 false 时只保留 stderr，且 file_path 必须为空。
+    pub file_enabled: bool,
+    /// 为空时使用 `<data_dir>/logs/chiron-desktop.log`；非空必须是绝对文件路径。
+    pub file_path: Option<PathBuf>,
+}
+
+impl Default for LoggingSettings {
+    fn default() -> Self {
+        Self {
+            level: LogLevel::Info,
+            file_enabled: true,
+            file_path: None,
+        }
+    }
+}
+
+impl LoggingSettings {
+    /// 生效的日志文件路径；没有启用文件日志时返回 `None`。
+    pub fn effective_file_path(&self, data_dir: &Path) -> Option<PathBuf> {
+        if !self.file_enabled {
+            return None;
+        }
+        Some(
+            self.file_path
+                .clone()
+                .unwrap_or_else(|| data_dir.join(LOG_DIR_NAME).join(LOG_FILE_NAME)),
+        )
+    }
+}
+
+/// 旧的进程内 OpenAI-compatible 回退 Provider 配置。
+///
+/// 这**不是**网关数据库中的默认 Provider，也不是对 `model_providers` 表的替代。
+/// 仅当数据库没有启用的默认 Provider 时，桌面历史上注入的该 Provider 才可能被
+/// 网关使用。它保留给尚未迁移到注册表的旧部署；`credential_ref` 指向 DPAPI
+/// 秘密存储中的条目，配置文件本身永远不承载 API key。API key 仍可经旧的
+/// `CHIRON_OPENAI_API_KEY` 仅作为首次导入/过渡来源，并会明确记录警告。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderFallbackSettings {
+    pub enabled: bool,
+    /// 启用时必须是非空模型名；未启用时允许为空，便于预先准备配置。
+    pub model: Option<String>,
+    /// 模型端点；采用与客户端相同的安全策略：HTTPS，或回环 HTTP（`ClientConfig::new`）。
+    pub base_url: String,
+    /// DPAPI secret key（不是秘密值）；为空时只能临时使用旧环境变量。
+    pub credential_ref: Option<String>,
+    pub connect_timeout_secs: u64,
+    pub response_timeout_secs: u64,
+    pub idle_timeout_secs: u64,
+}
+
+impl Default for ProviderFallbackSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: None,
+            base_url: DEFAULT_OPENAI_BASE_URL.to_owned(),
+            credential_ref: None,
+            connect_timeout_secs: DEFAULT_AGENT_CONNECT_TIMEOUT_SECS,
+            response_timeout_secs: DEFAULT_AGENT_RESPONSE_TIMEOUT_SECS,
+            idle_timeout_secs: DEFAULT_AGENT_IDLE_TIMEOUT_SECS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeploymentSettings {
+    /// 部署级 Market 索引路径（管理员配置）；必须为绝对路径且不超过 4096 字节。
+    pub market_index_path: Option<PathBuf>,
+    /// 部署级 Media 根目录（管理员配置）；必须为绝对路径且不超过 4096 字节。
+    pub media_root_path: Option<PathBuf>,
+}
+
+/// 类型化的 `config.json` schema v2。
+///
+/// 数据根和配置路径不是该结构中的字段：数据根由配置文件所在目录派生，配置
+/// 路径由启动引导决定；若把它们写进同一个文件会形成循环定位或第二份权威。
+/// 启动引导与派生关系由 [`ConfigPaths`] 负责。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopSettings {
+    pub version: u32,
+    pub request_timeout_secs: u64,
+    pub connection: ConnectionSettings,
+    pub startup: StartupSettings,
+    pub logging: LoggingSettings,
+    pub provider_fallback: ProviderFallbackSettings,
+    /// 为空时使用 `<data_dir>/workspace`。非空必须是安全的绝对目录路径。
+    pub workspace_root: Option<PathBuf>,
+    pub deployment: DeploymentSettings,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_SCHEMA_VERSION,
             request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,
+            connection: ConnectionSettings::default(),
+            startup: StartupSettings::default(),
+            logging: LoggingSettings::default(),
+            provider_fallback: ProviderFallbackSettings::default(),
+            workspace_root: None,
+            deployment: DeploymentSettings::default(),
         }
     }
 }
 
-#[derive(Debug)]
-pub enum ConfigError {
-    Io(io::Error),
-    Json(serde_json::Error),
-    InvalidEnv { key: &'static str, value: String },
-    InvalidBaseUrl,
-    InvalidTimeout,
-    InvalidPath(&'static str),
+/// 配置路径与由它派生的数据根（SQLite、锁、日志、工作区、DPAPI secrets 的父目录）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigPaths {
+    pub config_path: PathBuf,
+    pub data_dir: PathBuf,
 }
 
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(err) => write!(f, "config io error: {err}"),
-            Self::Json(err) => write!(f, "config json error: {err}"),
-            Self::InvalidEnv { key, value } => write!(f, "invalid env {key}={value}"),
-            Self::InvalidBaseUrl => write!(f, "api_base_url must start with http:// or https://"),
-            Self::InvalidTimeout => write!(f, "request_timeout_secs is out of range"),
-            Self::InvalidPath(msg) => write!(f, "invalid config path: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for ConfigError {}
-
-impl From<io::Error> for ConfigError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<serde_json::Error> for ConfigError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::Json(err)
-    }
-}
-
-impl Config {
-    pub fn load() -> Result<(Self, PathBuf), ConfigError> {
-        let path = config_path_from_env()?;
-        let config = Self::load_from(&path)?;
-        Ok((config, path))
+impl ConfigPaths {
+    /// 从进程环境解析启动引导；仅 `CHIRON_CONFIG_PATH`/`CHIRON_DATA_DIR` 参与，
+    /// 优先级为 `CHIRON_CONFIG_PATH` > `CHIRON_DATA_DIR` > `APPDATA` > `HOME` > 临时目录。
+    pub fn resolve() -> Result<Self, ConfigError> {
+        Self::resolve_from_lookup(|key| env::var_os(key))
     }
 
-    pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
-        Self::load_from_lookup(path, |key| env::var(key).ok())
+    pub fn resolve_from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<OsString>,
+    {
+        let config_path = if let Some(raw) =
+            lookup(CONFIG_PATH_ENV).filter(|value| !is_blank_os(value))
+        {
+            PathBuf::from(raw)
+        } else if let Some(data_dir) = lookup(DATA_DIR_ENV).filter(|value| !is_blank_os(value)) {
+            PathBuf::from(data_dir).join(DEFAULT_CONFIG_FILE_NAME)
+        } else {
+            let base = lookup(APPDATA_ENV)
+                .filter(|value| !is_blank_os(value))
+                .or_else(|| lookup(HOME_ENV).filter(|value| !is_blank_os(value)))
+                .map(PathBuf::from)
+                .unwrap_or_else(env::temp_dir);
+            base.join(APP_DATA_DIR_NAME).join(DEFAULT_CONFIG_FILE_NAME)
+        };
+        Self::from_config_path(config_path)
     }
 
-    /// 配置文件所在目录；桌面本地数据（SQLite、单实例锁）都放在这里。
-    pub fn data_dir_for(config_path: &Path) -> Result<PathBuf, ConfigError> {
-        validate_config_path(config_path)?;
-        config_path
+    /// 由显式配置文件路径派生数据根；配置的父目录就是数据根。
+    pub fn from_config_path(config_path: PathBuf) -> Result<Self, ConfigError> {
+        validate_config_path(&config_path)?;
+        let data_dir = config_path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(Path::to_path_buf)
-            .ok_or(ConfigError::InvalidPath(ERR_PATH_EMPTY))
+            .ok_or(ConfigError::InvalidPath(ERR_PATH_EMPTY))?;
+        Ok(Self {
+            config_path,
+            data_dir,
+        })
     }
+}
 
-    fn load_from_lookup<F: Fn(&str) -> Option<String>>(
-        path: &Path,
+/// 加载结果：设置、派生路径、可展示的警告以及是否需要把旧格式/恢复后的默认值
+/// 原子写回为 v2。环境 override 生效时不会自动写回，以免把临时覆盖固化成文件。
+#[derive(Debug, Clone)]
+pub struct LoadedDesktopConfig {
+    pub settings: DesktopSettings,
+    pub paths: ConfigPaths,
+    pub warnings: Vec<String>,
+    pub migrated_from_schema: Option<u32>,
+    pub recovered_from_corrupt: Option<PathBuf>,
+    pub needs_persist: bool,
+}
+
+impl LoadedDesktopConfig {
+    /// 如果配置来自旧版本、损坏恢复或不存在，就原子写出当前 v2。
+    /// 返回是否实际发生写入。任何写入错误原样返回，不破坏原文件。
+    pub fn persist_if_needed(&mut self) -> Result<bool, ConfigError> {
+        if !self.needs_persist {
+            return Ok(false);
+        }
+        self.settings.save_to(&self.paths.config_path)?;
+        self.needs_persist = false;
+        Ok(true)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("config schema error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported config version {0}; this build supports version {CONFIG_SCHEMA_VERSION}")]
+    UnsupportedVersion(u32),
+    #[error("invalid config field '{field}': {reason}")]
+    InvalidSetting { field: &'static str, reason: String },
+    #[error("invalid legacy environment variable {key}: {reason}")]
+    InvalidEnv { key: &'static str, reason: String },
+    #[error("settings are invalid after applying legacy environment override(s) {keys}: {reason}")]
+    InvalidLegacyOverrides { keys: String, reason: String },
+    #[error("invalid config path: {0}")]
+    InvalidPath(&'static str),
+    #[error("remote connection mode is not enabled in this build")]
+    RemoteUnavailable,
+    #[error("platform error: {0}")]
+    Platform(#[from] PlatformError),
+}
+
+impl DesktopSettings {
+    /// 从已解析路径加载；`lookup` 只用于兼容旧产品环境变量，便于测试注入。
+    pub fn load_from_path<F>(
+        paths: &ConfigPaths,
         lookup: F,
-    ) -> Result<Self, ConfigError> {
-        validate_config_path(path)?;
-        let mut config = match fs::read_to_string(path) {
-            Ok(raw) => match serde_json::from_str::<Self>(&raw) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    let backup = backup_path(path);
-                    fs::rename(path, &backup)?;
-                    eprintln!(
-                        "{}: {CORRUPT_LOG_PREFIX}{} ({err})",
-                        APP_NAME,
+    ) -> Result<LoadedDesktopConfig, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        validate_config_path(&paths.config_path)?;
+        if paths.data_dir.as_os_str().is_empty() {
+            return Err(ConfigError::InvalidPath(ERR_PATH_EMPTY));
+        }
+
+        let mut warnings = Vec::new();
+        let mut migrated_from_schema = None;
+        let mut recovered_from_corrupt = None;
+        let mut needs_persist = false;
+
+        let mut settings = match fs::read(&paths.config_path) {
+            Ok(raw) => match serde_json::from_slice::<Value>(&raw) {
+                Ok(value) => {
+                    let (settings, migrated, legacy_notes) = parse_config_value(value)?;
+                    if migrated {
+                        migrated_from_schema = Some(LEGACY_CONFIG_SCHEMA_VERSION);
+                        needs_persist = true;
+                        warnings.push(format!(
+                            "legacy config schema is being migrated in memory to version {CONFIG_SCHEMA_VERSION}"
+                        ));
+                        for note in legacy_notes {
+                            warnings.push(format!("legacy config migration: {note}"));
+                        }
+                    }
+                    settings
+                }
+                Err(error) => {
+                    let backup = paths::backup_corrupt(&paths.config_path)?;
+                    warnings.push(format!(
+                        "config was not valid JSON ({error}); moved to {} and defaults were loaded",
                         backup.display()
-                    );
-                    Self::default()
+                    ));
+                    recovered_from_corrupt = Some(backup);
+                    needs_persist = true;
+                    DesktopSettings::default()
                 }
             },
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(err) => return Err(ConfigError::Io(err)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                needs_persist = true;
+                DesktopSettings::default()
+            }
+            Err(error) => return Err(ConfigError::Io(error)),
         };
-        config.apply_env_lookup(lookup)?;
-        Ok(config)
+
+        let env_override_keys = apply_legacy_env_overrides(&mut settings, &lookup, &mut warnings)?;
+        let env_overrides_applied = !env_override_keys.is_empty();
+        if env_overrides_applied {
+            if needs_persist {
+                warnings.push(
+                    "auto-writing schema v2 is deferred while legacy environment overrides are active"
+                        .to_owned(),
+                );
+            }
+            needs_persist = false;
+        }
+        if let Err(error) = settings.validate() {
+            if env_overrides_applied {
+                return Err(ConfigError::InvalidLegacyOverrides {
+                    keys: env_override_keys.join(", "),
+                    reason: error.to_string(),
+                });
+            }
+            return Err(error);
+        }
+
+        Ok(LoadedDesktopConfig {
+            settings,
+            paths: paths.clone(),
+            warnings,
+            migrated_from_schema,
+            recovered_from_corrupt,
+            needs_persist,
+        })
     }
 
-    pub fn apply_env_lookup<F: Fn(&str) -> Option<String>>(
-        &mut self,
-        lookup: F,
-    ) -> Result<(), ConfigError> {
-        if let Some(value) = lookup(API_BASE_URL_ENV).filter(|v| !v.trim().is_empty()) {
-            self.api_base_url = value.trim().to_owned();
+    /// 检查设置在当前构建中是否可执行。Remote 槽可保存/校验，但本构建没有远程
+    /// HTTP 客户端运行时，因此必须在启动时明确拒绝，而不是退回本地。
+    pub fn ensure_runtime_supported(&self) -> Result<(), ConfigError> {
+        match self.connection.mode {
+            ConnectionMode::Local => Ok(()),
+            ConnectionMode::Remote => Err(ConfigError::RemoteUnavailable),
         }
-        if let Some(value) = lookup(REQUEST_TIMEOUT_ENV).filter(|v| !v.trim().is_empty()) {
-            self.request_timeout_secs =
-                value.trim().parse().map_err(|_| ConfigError::InvalidEnv {
-                    key: REQUEST_TIMEOUT_ENV,
-                    value,
-                })?;
-        }
-        self.validate()
     }
 
+    /// 对齐字段与交叉字段校验；不访问文件系统或网络。
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if !(self.api_base_url.starts_with(HTTP_SCHEME_PREFIX)
-            || self.api_base_url.starts_with(HTTPS_SCHEME_PREFIX))
-        {
-            return Err(ConfigError::InvalidBaseUrl);
+        if self.version != CONFIG_SCHEMA_VERSION {
+            return Err(invalid(
+                "version",
+                format!("must be {CONFIG_SCHEMA_VERSION}"),
+            ));
         }
-        if !(MIN_REQUEST_TIMEOUT_SECS..=MAX_REQUEST_TIMEOUT_SECS)
-            .contains(&self.request_timeout_secs)
-        {
-            return Err(ConfigError::InvalidTimeout);
+        ensure_range(
+            "request_timeout_secs",
+            self.request_timeout_secs,
+            MIN_REQUEST_TIMEOUT_SECS,
+            MAX_REQUEST_TIMEOUT_SECS,
+        )?;
+
+        self.validate_connection()?;
+
+        ensure_range(
+            "startup.ready_timeout_secs",
+            self.startup.ready_timeout_secs,
+            MIN_READY_TIMEOUT_SECS,
+            MAX_READY_TIMEOUT_SECS,
+        )?;
+        ensure_range(
+            "startup.shutdown_timeout_secs",
+            self.startup.shutdown_timeout_secs,
+            MIN_SHUTDOWN_TIMEOUT_SECS,
+            MAX_SHUTDOWN_TIMEOUT_SECS,
+        )?;
+        if !(MIN_RETRY_ATTEMPTS..=MAX_RETRY_ATTEMPTS).contains(&self.startup.retry_attempts) {
+            return Err(invalid(
+                "startup.retry_attempts",
+                format!("must be between {MIN_RETRY_ATTEMPTS} and {MAX_RETRY_ATTEMPTS}"),
+            ));
+        }
+        if self.startup.retry_delay_millis > MAX_RETRY_DELAY_MILLIS {
+            return Err(invalid(
+                "startup.retry_delay_millis",
+                format!("must be at most {MAX_RETRY_DELAY_MILLIS}"),
+            ));
+        }
+
+        if let Some(path) = &self.logging.file_path {
+            if !self.logging.file_enabled {
+                return Err(invalid(
+                    "logging.file_path",
+                    "must be null when logging.file_enabled is false".to_owned(),
+                ));
+            }
+            validate_file_path("logging.file_path", path)?;
+        }
+
+        self.validate_provider_fallback()?;
+
+        if let Some(path) = &self.workspace_root {
+            validate_directory_path("workspace_root", path)?;
+            if path.file_name().is_none() || path.parent().is_none() {
+                return Err(invalid(
+                    "workspace_root",
+                    "must not be a filesystem root".to_owned(),
+                ));
+            }
+        }
+        if let Some(path) = &self.deployment.market_index_path {
+            validate_deployment_path("deployment.market_index_path", path)?;
+        }
+        if let Some(path) = &self.deployment.media_root_path {
+            validate_deployment_path("deployment.media_root_path", path)?;
         }
         Ok(())
     }
 
-    #[allow(dead_code)]
+    fn validate_connection(&self) -> Result<(), ConfigError> {
+        match self.connection.mode {
+            ConnectionMode::Local => {
+                if self.connection.api_url.is_some() {
+                    return Err(invalid(
+                        "connection.api_url",
+                        "must be null in local mode; local mode always uses the embedded loopback gateway"
+                            .to_owned(),
+                    ));
+                }
+                if self.connection.allow_insecure {
+                    return Err(invalid(
+                        "connection.allow_insecure",
+                        "must be false in local mode".to_owned(),
+                    ));
+                }
+            }
+            ConnectionMode::Remote => {
+                let Some(raw) = &self.connection.api_url else {
+                    return Err(invalid(
+                        "connection.api_url",
+                        "is required in remote mode".to_owned(),
+                    ));
+                };
+                let scheme = validate_url_setting(
+                    "connection.api_url",
+                    raw,
+                    self.connection.allow_insecure,
+                )?;
+                match (scheme.as_str(), self.connection.allow_insecure) {
+                    ("http", false) => {
+                        return Err(invalid(
+                            "connection.api_url",
+                            "plaintext http is rejected for remote mode unless connection.allow_insecure is explicitly true"
+                                .to_owned(),
+                        ));
+                    }
+                    ("https", true) => {
+                        return Err(invalid(
+                            "connection.allow_insecure",
+                            "is only valid for a remote http URL; remove it for https".to_owned(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_provider_fallback(&self) -> Result<(), ConfigError> {
+        let provider = &self.provider_fallback;
+        validate_url_setting("provider_fallback.base_url", &provider.base_url, false)?;
+        if let Some(model) = &provider.model {
+            if model.trim().is_empty() {
+                return Err(invalid(
+                    "provider_fallback.model",
+                    "must not be blank".to_owned(),
+                ));
+            }
+            if model.trim() != model {
+                return Err(invalid(
+                    "provider_fallback.model",
+                    "must not have leading or trailing whitespace".to_owned(),
+                ));
+            }
+        }
+        if provider.enabled && provider.model.as_deref().is_none_or(str::is_empty) {
+            return Err(invalid(
+                "provider_fallback.model",
+                "is required when provider_fallback.enabled is true".to_owned(),
+            ));
+        }
+        if let Some(reference) = &provider.credential_ref {
+            validate_secret_key(reference)
+                .map_err(|error| invalid("provider_fallback.credential_ref", error.to_string()))?;
+        }
+        ensure_range(
+            "provider_fallback.connect_timeout_secs",
+            provider.connect_timeout_secs,
+            MIN_AGENT_TIMEOUT_SECS,
+            MAX_AGENT_TIMEOUT_SECS,
+        )?;
+        ensure_range(
+            "provider_fallback.response_timeout_secs",
+            provider.response_timeout_secs,
+            MIN_AGENT_TIMEOUT_SECS,
+            MAX_AGENT_TIMEOUT_SECS,
+        )?;
+        ensure_range(
+            "provider_fallback.idle_timeout_secs",
+            provider.idle_timeout_secs,
+            MIN_AGENT_TIMEOUT_SECS,
+            MAX_AGENT_TIMEOUT_SECS,
+        )?;
+        Ok(())
+    }
+
+    /// 原子写出 v2。调用方仍负责确保单实例/初始化顺序；本函数只做校验与写入。
     pub fn save_to(&self, path: &Path) -> Result<(), ConfigError> {
         validate_config_path(path)?;
         self.validate()?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = temp_path_for(path);
-        let data = serde_json::to_vec_pretty(self)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(&data)?;
-        file.sync_all()?;
-        if let Err(err) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(ConfigError::Io(err));
-        }
+        let mut data = serde_json::to_vec_pretty(self)?;
+        data.push(b'\n');
+        paths::atomic_write(path, &data)?;
         Ok(())
     }
 }
 
-fn config_path_from_env() -> Result<PathBuf, ConfigError> {
-    if let Some(raw) = env::var(CONFIG_PATH_ENV)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    {
-        let path = PathBuf::from(raw);
-        validate_config_path(&path)?;
-        return Ok(path);
+fn parse_config_value(value: Value) -> Result<(DesktopSettings, bool, Vec<String>), ConfigError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("version", "config root must be a JSON object".to_owned()))?;
+    let version = match object.get("version") {
+        Some(raw) => Some(
+            raw.as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| invalid("version", "must be a non-negative integer".to_owned()))?,
+        ),
+        None => None,
+    };
+
+    match version {
+        Some(CONFIG_SCHEMA_VERSION) => {
+            let settings: DesktopSettings = serde_json::from_value(value)?;
+            Ok((settings, false, Vec::new()))
+        }
+        Some(LEGACY_CONFIG_SCHEMA_VERSION) | None => {
+            if version.is_none() {
+                let v2_only_fields: Vec<String> = object
+                    .keys()
+                    .filter(|key| {
+                        matches!(
+                            key.as_str(),
+                            "connection"
+                                | "startup"
+                                | "logging"
+                                | "provider_fallback"
+                                | "workspace_root"
+                                | "deployment"
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                if !v2_only_fields.is_empty() {
+                    return Err(invalid(
+                        "version",
+                        format!(
+                            "missing schema version for v2 field(s): {}",
+                            v2_only_fields.join(", ")
+                        ),
+                    ));
+                }
+            }
+            let mut legacy_value = value;
+            if let Some(legacy_object) = legacy_value.as_object_mut() {
+                let unknown: Vec<String> = legacy_object
+                    .keys()
+                    .filter(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "version" | "api_base_url" | "request_timeout_secs"
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                legacy_object.remove("version");
+                let legacy: LegacyConfigV1 = serde_json::from_value(legacy_value)?;
+                let mut settings = DesktopSettings::default();
+                let mut notes = Vec::new();
+                if !unknown.is_empty() {
+                    notes.push(format!("ignored field(s): {}", unknown.join(", ")));
+                }
+                if let Some(url) = legacy.api_base_url {
+                    let url = url.trim();
+                    if url.is_empty()
+                        || url == LEGACY_DEFAULT_API_BASE_URL
+                        || legacy_url_is_loopback(url)
+                    {
+                        notes.push(
+                            "the old inert loopback/default api_base_url was dropped; the previous runtime ignored it and local mode always uses the embedded loopback gateway"
+                                .to_owned(),
+                        );
+                    } else {
+                        settings.connection.mode = ConnectionMode::Remote;
+                        settings.connection.api_url = Some(url.to_owned());
+                        notes.push(
+                            "api_base_url was moved to connection.api_url with mode=remote; remote mode is not enabled in this build"
+                                .to_owned(),
+                        );
+                    }
+                }
+                if let Some(timeout) = legacy.request_timeout_secs {
+                    settings.request_timeout_secs = timeout;
+                }
+                return Ok((settings, true, notes));
+            }
+            unreachable!("config root was checked as object")
+        }
+        Some(other) => Err(ConfigError::UnsupportedVersion(other)),
     }
-    Ok(default_config_path())
 }
 
-fn default_config_path() -> PathBuf {
-    default_config_path_from_lookup(|key| env::var_os(key))
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LegacyConfigV1 {
+    api_base_url: Option<String>,
+    request_timeout_secs: Option<u64>,
 }
 
-fn default_config_path_from_lookup<F>(lookup: F) -> PathBuf
+fn apply_legacy_env_overrides<F>(
+    settings: &mut DesktopSettings,
+    lookup: &F,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<&'static str>, ConfigError>
 where
-    F: Fn(&str) -> Option<OsString>,
+    F: Fn(&str) -> Option<String>,
 {
-    if let Some(data_dir) = lookup(DATA_DIR_ENV).filter(|value| !value.is_empty()) {
-        return PathBuf::from(data_dir).join(DEFAULT_CONFIG_FILE_NAME);
+    let mut applied = Vec::new();
+    let mut override_value = |key: &'static str| -> Option<String> {
+        let value = legacy_env(lookup, key)?;
+        applied.push(key);
+        warnings.push(format!(
+            "legacy environment override {key} is applied with highest priority; migrate it to config.json (schema {CONFIG_SCHEMA_VERSION})"
+        ));
+        Some(value)
+    };
+
+    if let Some(raw) = override_value(REQUEST_TIMEOUT_ENV) {
+        settings.request_timeout_secs =
+            raw.parse::<u64>().map_err(|_| ConfigError::InvalidEnv {
+                key: REQUEST_TIMEOUT_ENV,
+                reason: "must be an unsigned integer number of seconds".to_owned(),
+            })?;
     }
-    let base = lookup(APPDATA_ENV)
+    if let Some(raw) = override_value(API_BASE_URL_ENV) {
+        settings.connection.mode = ConnectionMode::Remote;
+        settings.connection.api_url = Some(raw);
+    }
+
+    let mut provider_override = false;
+    if let Some(raw) = override_value(OPENAI_MODEL_ENV) {
+        settings.provider_fallback.model = Some(raw);
+        provider_override = true;
+    }
+    if let Some(raw) = override_value(OPENAI_BASE_URL_ENV) {
+        settings.provider_fallback.base_url = raw;
+        provider_override = true;
+    }
+    if let Some(raw) = override_value(OPENAI_CONNECT_TIMEOUT_ENV) {
+        settings.provider_fallback.connect_timeout_secs =
+            parse_split_timeout(OPENAI_CONNECT_TIMEOUT_ENV, &raw)?;
+        provider_override = true;
+    }
+    if let Some(raw) = override_value(OPENAI_RESPONSE_TIMEOUT_ENV) {
+        settings.provider_fallback.response_timeout_secs =
+            parse_split_timeout(OPENAI_RESPONSE_TIMEOUT_ENV, &raw)?;
+        provider_override = true;
+    }
+    if let Some(raw) = override_value(OPENAI_IDLE_TIMEOUT_ENV) {
+        settings.provider_fallback.idle_timeout_secs =
+            parse_split_timeout(OPENAI_IDLE_TIMEOUT_ENV, &raw)?;
+        provider_override = true;
+    }
+    if provider_override {
+        settings.provider_fallback.enabled = true;
+    }
+
+    if let Some(raw) = override_value(WORKSPACE_ROOT_ENV) {
+        settings.workspace_root = Some(PathBuf::from(raw));
+    }
+    if let Some(raw) = override_value(MARKET_INDEX_ENV) {
+        settings.deployment.market_index_path = Some(PathBuf::from(raw));
+    }
+    if let Some(raw) = override_value(MEDIA_ROOT_ENV) {
+        settings.deployment.media_root_path = Some(PathBuf::from(raw));
+    }
+
+    drop(override_value);
+    Ok(applied)
+}
+
+fn parse_split_timeout(key: &'static str, raw: &str) -> Result<u64, ConfigError> {
+    let value = raw.parse::<u64>().map_err(|_| ConfigError::InvalidEnv {
+        key,
+        reason: "must be an unsigned integer number of seconds".to_owned(),
+    })?;
+    if !(MIN_AGENT_TIMEOUT_SECS..=MAX_AGENT_TIMEOUT_SECS).contains(&value) {
+        return Err(ConfigError::InvalidEnv {
+            key,
+            reason: format!(
+                "must be between {MIN_AGENT_TIMEOUT_SECS} and {MAX_AGENT_TIMEOUT_SECS} seconds"
+            ),
+        });
+    }
+    Ok(value)
+}
+
+fn legacy_env<F>(lookup: &F, key: &str) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(key)
+        .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .or_else(|| lookup(HOME_ENV).filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    base.join(APP_DATA_DIR_NAME).join(DEFAULT_CONFIG_FILE_NAME)
+}
+
+fn validate_parameter(field: &'static str, path: &Path) -> Result<(), ConfigError> {
+    if path.as_os_str().is_empty() {
+        return Err(invalid(field, "must not be empty".to_owned()));
+    }
+    if !path.is_absolute() {
+        return Err(invalid(field, "must be an absolute path".to_owned()));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(invalid(field, "must not contain '..'".to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_file_path(field: &'static str, path: &Path) -> Result<(), ConfigError> {
+    validate_parameter(field, path)?;
+    if path.file_name().is_none() {
+        return Err(invalid(field, "must name a file".to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_directory_path(field: &'static str, path: &Path) -> Result<(), ConfigError> {
+    validate_parameter(field, path)?;
+    if path.parent().is_none() || path.file_name().is_none() {
+        return Err(invalid(field, "must not be a filesystem root".to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_deployment_path(field: &'static str, path: &Path) -> Result<(), ConfigError> {
+    validate_directory_path(field, path)?;
+    if path.to_string_lossy().len() > DEPLOYMENT_PATH_MAX_BYTES {
+        return Err(invalid(
+            field,
+            format!("must be at most {DEPLOYMENT_PATH_MAX_BYTES} bytes"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_url_setting(
+    field: &'static str,
+    raw: &str,
+    allow_insecure: bool,
+) -> Result<String, ConfigError> {
+    if raw.is_empty() {
+        return Err(invalid(field, "must not be empty".to_owned()));
+    }
+    if raw.trim() != raw {
+        return Err(invalid(
+            field,
+            "must not have leading or trailing whitespace".to_owned(),
+        ));
+    }
+    let parsed = UrlPolicy::default()
+        .validate(raw)
+        .map_err(|error| invalid(field, format!("URL policy rejected the value: {error}")))?;
+    let validation = if allow_insecure {
+        ClientConfig::new_allow_insecure(raw)
+    } else {
+        ClientConfig::new(raw)
+    };
+    validation.map_err(|error| {
+        invalid(
+            field,
+            format!("client URL validation rejected the value: {error}"),
+        )
+    })?;
+    Ok(parsed.scheme)
+}
+
+fn legacy_url_is_loopback(raw: &str) -> bool {
+    UrlPolicy::default()
+        .validate(raw)
+        .is_ok_and(|base| is_loopback_host(&base.host))
+}
+
+fn invalid(field: &'static str, reason: String) -> ConfigError {
+    ConfigError::InvalidSetting { field, reason }
+}
+
+fn ensure_range(field: &'static str, value: u64, min: u64, max: u64) -> Result<(), ConfigError> {
+    if !(min..=max).contains(&value) {
+        return Err(invalid(field, format!("must be between {min} and {max}")));
+    }
+    Ok(())
 }
 
 fn validate_config_path(path: &Path) -> Result<(), ConfigError> {
@@ -223,218 +921,526 @@ fn validate_config_path(path: &Path) -> Result<(), ConfigError> {
     if !path.is_absolute() {
         return Err(ConfigError::InvalidPath(ERR_PATH_NOT_ABSOLUTE));
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
         return Err(ConfigError::InvalidPath(ERR_PATH_PARENT));
+    }
+    if path.file_name().is_none() {
+        return Err(ConfigError::InvalidPath(ERR_PATH_NO_FILE));
     }
     Ok(())
 }
 
-fn backup_path(path: &Path) -> PathBuf {
-    path.with_file_name(format!(
-        "{CORRUPT_FILE_PREFIX}{}-{}.json",
-        now_secs(),
-        process::id()
-    ))
+fn is_blank_os(value: &OsString) -> bool {
+    value.to_string_lossy().trim().is_empty()
 }
 
-fn temp_path_for(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!(
-        "{name}.{}.{}{TEMP_FILE_SUFFIX}",
-        process::id(),
-        now_nanos()
-    ))
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn now_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
+impl fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        })
+    }
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
-    fn temp_path(tag: &str) -> PathBuf {
-        let dir = env::temp_dir().join(format!(
-            "chiron-desktop-test-{tag}-{}-{}",
-            process::id(),
-            now_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir.join(DEFAULT_CONFIG_FILE_NAME)
+    fn workspace_fixture(tag: &str) -> (tempfile::TempDir, ConfigPaths) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(tag).join(DEFAULT_CONFIG_FILE_NAME);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let paths = ConfigPaths::from_config_path(path).unwrap();
+        (dir, paths)
     }
 
-    fn cleanup(path: &Path) {
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    fn load_without_env(paths: &ConfigPaths) -> LoadedDesktopConfig {
+        DesktopSettings::load_from_path(paths, |_| None).unwrap()
     }
 
     #[test]
-    fn atomic_save_round_trip() {
-        let path = temp_path("roundtrip");
-        let config = Config {
-            api_base_url: "https://example.test".into(),
-            request_timeout_secs: 12,
-        };
-        config.save_to(&path).unwrap();
-        let loaded = Config::load_from_lookup(&path, |_| None).unwrap();
-        assert_eq!(loaded, config);
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    fn schema_v2_round_trip_is_atomic_and_carries_version() {
+        let (_dir, paths) = workspace_fixture("roundtrip");
+        let mut settings = DesktopSettings::default();
+        settings.request_timeout_secs = 45;
+        settings.startup.retry_attempts = 3;
+        settings.logging.level = LogLevel::Debug;
+        settings.provider_fallback.enabled = true;
+        settings.provider_fallback.model = Some("gpt-test".to_owned());
+        settings.save_to(&paths.config_path).unwrap();
+
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.config_path).unwrap()).unwrap();
+        assert_eq!(raw["version"], 2);
+        assert_eq!(raw["request_timeout_secs"], 45);
+        assert_eq!(raw["startup"]["retry_attempts"], 3);
+        assert_eq!(raw["provider_fallback"]["model"], "gpt-test");
+        assert!(raw.get("data_dir").is_none());
+        assert_eq!(
+            fs::read_dir(paths.config_path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings, settings);
+        assert!(loaded.migrated_from_schema.is_none());
+        assert!(!loaded.needs_persist);
+    }
+
+    #[test]
+    fn missing_config_uses_defaults_and_persist_if_needed_creates_v2() {
+        let (_dir, paths) = workspace_fixture("missing");
+        let mut loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings, DesktopSettings::default());
+        assert!(loaded.needs_persist);
+        assert!(loaded.persist_if_needed().unwrap());
+        assert!(!loaded.persist_if_needed().unwrap());
+        let raw = fs::read_to_string(&paths.config_path).unwrap();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["version"], 2);
+    }
+
+    #[test]
+    fn legacy_v1_default_url_is_dropped_and_timeout_is_migrated() {
+        let (_dir, paths) = workspace_fixture("legacy");
+        fs::write(
+            &paths.config_path,
+            br#"{"api_base_url":"http://127.0.0.1:8000","request_timeout_secs":17}"#,
+        )
+        .unwrap();
+
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.migrated_from_schema, Some(1));
+        assert_eq!(loaded.settings.version, 2);
+        assert_eq!(loaded.settings.request_timeout_secs, 17);
+        assert_eq!(loaded.settings.connection.mode, ConnectionMode::Local);
+        assert!(loaded.settings.connection.api_url.is_none());
+        assert!(loaded.needs_persist);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("schema"))
+        );
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("api_base_url"))
+        );
+    }
+
+    #[test]
+    fn explicit_version_1_is_still_accepted_during_migration() {
+        let (_dir, paths) = workspace_fixture("legacy-explicit-version");
+        fs::write(
+            &paths.config_path,
+            br#"{"version":1,"request_timeout_secs":22}"#,
+        )
+        .unwrap();
+
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.migrated_from_schema, Some(1));
+        assert_eq!(loaded.settings.request_timeout_secs, 22);
+        assert!(loaded.needs_persist);
+    }
+
+    #[test]
+    fn legacy_v1_custom_url_becomes_remote_and_runtime_rejects_it() {
+        let (_dir, paths) = workspace_fixture("legacy-custom");
+        fs::write(
+            &paths.config_path,
+            br#"{"api_base_url":"https://gateway.example.test"}"#,
+        )
+        .unwrap();
+
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings.connection.mode, ConnectionMode::Remote);
+        assert_eq!(
+            loaded.settings.connection.api_url.as_deref(),
+            Some("https://gateway.example.test")
+        );
         assert!(matches!(
-            config.save_to(Path::new(DEFAULT_CONFIG_FILE_NAME)),
-            Err(ConfigError::InvalidPath(_))
+            loaded.settings.ensure_runtime_supported(),
+            Err(ConfigError::RemoteUnavailable)
         ));
-        cleanup(&path);
     }
 
     #[test]
-    fn corrupt_config_is_backed_up() {
-        let path = temp_path("corrupt");
-        fs::write(&path, "{not valid json").unwrap();
-        let loaded = Config::load_from_lookup(&path, |_| None).unwrap();
-        assert_eq!(loaded, Config::default());
-        let has_backup = fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(CORRUPT_FILE_PREFIX)
-            });
-        assert!(has_backup);
-        cleanup(&path);
+    fn legacy_v1_custom_loopback_url_is_dropped_with_a_migration_note() {
+        let (_dir, paths) = workspace_fixture("legacy-custom-loopback");
+        fs::write(
+            &paths.config_path,
+            br#"{"api_base_url":"http://127.0.0.1:9000"}"#,
+        )
+        .unwrap();
+
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings.connection.mode, ConnectionMode::Local);
+        assert!(loaded.settings.connection.api_url.is_none());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("api_base_url"))
+        );
+        assert!(loaded.settings.validate().is_ok());
     }
 
     #[test]
-    fn env_overrides_are_validated() {
-        let mut config = Config::default();
-        config
-            .apply_env_lookup(|key| match key {
-                API_BASE_URL_ENV => Some("https://example.test".into()),
-                REQUEST_TIMEOUT_ENV => Some("45".into()),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(config.api_base_url, "https://example.test");
-        assert_eq!(config.request_timeout_secs, 45);
-        let err = Config::default()
-            .apply_env_lookup(|key| match key {
-                REQUEST_TIMEOUT_ENV => Some("nope".into()),
-                _ => None,
-            })
-            .unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidEnv { .. }));
-        let err = Config::default()
-            .apply_env_lookup(|key| match key {
-                API_BASE_URL_ENV => Some("ftp://example.test".into()),
-                _ => None,
-            })
-            .unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidBaseUrl));
-        let err = Config::default()
-            .apply_env_lookup(|key| match key {
-                REQUEST_TIMEOUT_ENV => Some("601".into()),
-                _ => None,
-            })
-            .unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidTimeout));
-        let mut untouched = Config::default();
-        untouched
-            .apply_env_lookup(|key| match key {
-                API_BASE_URL_ENV => Some("  ".into()),
-                REQUEST_TIMEOUT_ENV => Some(String::new()),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(untouched, Config::default());
+    fn legacy_v1_unknown_fields_are_reported_not_silently_reenabled() {
+        let (_dir, paths) = workspace_fixture("legacy-unknown");
+        fs::write(
+            &paths.config_path,
+            br#"{"api_base_url":"http://127.0.0.1:8000","old_flag":true}"#,
+        )
+        .unwrap();
+
+        let loaded = load_without_env(&paths);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("old_flag"))
+        );
+        assert!(loaded.settings.validate().is_ok());
     }
 
     #[test]
-    fn rejects_unsafe_paths_and_urls() {
-        let traversal = env::temp_dir().join("..").join("evil.json");
+    fn invalid_json_is_backed_up_and_safe_defaults_are_loaded() {
+        let (_dir, paths) = workspace_fixture("corrupt");
+        fs::write(&paths.config_path, b"{not valid json").unwrap();
+
+        let mut loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings, DesktopSettings::default());
+        let backup = loaded.recovered_from_corrupt.clone().unwrap();
+        assert!(backup.is_file());
+        assert!(
+            backup
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("config.json.corrupt-")
+        );
+        assert!(!paths.config_path.exists());
+        assert!(loaded.needs_persist);
+        assert!(loaded.persist_if_needed().unwrap());
+        assert!(paths.config_path.is_file());
+    }
+
+    #[test]
+    fn non_utf8_config_is_also_backed_up_as_corrupt() {
+        let (_dir, paths) = workspace_fixture("corrupt-bytes");
+        fs::write(&paths.config_path, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+
+        let mut loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings, DesktopSettings::default());
+        let backup = loaded.recovered_from_corrupt.clone().unwrap();
+        assert!(backup.is_file());
+        assert!(!paths.config_path.exists());
+        assert!(loaded.persist_if_needed().unwrap());
+        assert!(paths.config_path.is_file());
+    }
+
+    #[test]
+    fn unsupported_versions_and_schema_errors_do_not_silently_reset_the_file() {
+        let (_dir, paths) = workspace_fixture("unsupported");
+        fs::write(&paths.config_path, br#"{"version":3}"#).unwrap();
+        let error = DesktopSettings::load_from_path(&paths, |_| None).unwrap_err();
+        assert!(matches!(error, ConfigError::UnsupportedVersion(3)));
+        assert!(paths.config_path.is_file());
+
+        fs::write(&paths.config_path, br#"{"version":2,"unknown":true}"#).unwrap();
+        let error = DesktopSettings::load_from_path(&paths, |_| None).unwrap_err();
+        assert!(matches!(error, ConfigError::Json(_)));
+        assert!(paths.config_path.is_file());
+    }
+
+    #[test]
+    fn remote_slot_validates_but_requires_explicit_http_opt_in() {
+        let mut settings = DesktopSettings::default();
+        settings.connection.mode = ConnectionMode::Remote;
         assert!(matches!(
-            Config::load_from_lookup(&traversal, |_| None),
-            Err(ConfigError::InvalidPath(_))
+            settings.validate(),
+            Err(ConfigError::InvalidSetting {
+                field: "connection.api_url",
+                ..
+            })
         ));
+
+        settings.connection.api_url = Some("http://gateway.example.test".to_owned());
         assert!(matches!(
-            Config::load_from_lookup(Path::new(DEFAULT_CONFIG_FILE_NAME), |_| None),
-            Err(ConfigError::InvalidPath(_))
+            settings.validate(),
+            Err(ConfigError::InvalidSetting {
+                field: "connection.api_url",
+                ..
+            })
         ));
-        let bad = Config {
-            api_base_url: "ftp://example.test".into(),
-            ..Config::default()
-        };
-        assert!(matches!(bad.validate(), Err(ConfigError::InvalidBaseUrl)));
+        settings.connection.allow_insecure = true;
+        settings.validate().unwrap();
+        assert!(matches!(
+            settings.ensure_runtime_supported(),
+            Err(ConfigError::RemoteUnavailable)
+        ));
+
+        settings.connection.api_url = Some("https://gateway.example.test".to_owned());
+        assert!(matches!(
+            settings.validate(),
+            Err(ConfigError::InvalidSetting {
+                field: "connection.allow_insecure",
+                ..
+            })
+        ));
+
+        settings.connection.api_url = Some("https://user:pass@gateway.example.test".to_owned());
+        settings.connection.allow_insecure = false;
+        assert!(settings.validate().is_err());
+        settings.connection.api_url = Some("https://169.254.169.254".to_owned());
+        assert!(settings.validate().is_err());
     }
 
     #[test]
-    fn data_dir_is_derived_from_config_path() {
-        let root = env::temp_dir().join(format!(
-            "chiron-desktop-data-dir-{}-{}",
-            process::id(),
-            now_nanos()
-        ));
-        let config_path = root.join("profile").join(DEFAULT_CONFIG_FILE_NAME);
-        let data_dir = Config::data_dir_for(&config_path).unwrap();
-        assert_eq!(data_dir, root.join("profile"));
+    fn local_slot_rejects_dead_remote_values() {
+        let mut settings = DesktopSettings::default();
+        settings.connection.api_url = Some("https://gateway.example.test".to_owned());
         assert!(matches!(
-            Config::data_dir_for(Path::new(DEFAULT_CONFIG_FILE_NAME)),
-            Err(ConfigError::InvalidPath(_))
+            settings.validate(),
+            Err(ConfigError::InvalidSetting {
+                field: "connection.api_url",
+                ..
+            })
+        ));
+        settings.connection.api_url = None;
+        settings.connection.allow_insecure = true;
+        assert!(matches!(
+            settings.validate(),
+            Err(ConfigError::InvalidSetting {
+                field: "connection.allow_insecure",
+                ..
+            })
         ));
     }
 
     #[test]
-    fn default_config_path_respects_data_dir_override() {
-        let base = env::temp_dir().join("chiron-desktop-default-path");
-        let override_dir = base.join("custom-data");
-        let path = default_config_path_from_lookup(|key| match key {
-            DATA_DIR_ENV => Some(override_dir.clone().into_os_string()),
+    fn field_bounds_and_paths_are_validated() {
+        let mut settings = DesktopSettings::default();
+        settings.request_timeout_secs = MAX_REQUEST_TIMEOUT_SECS + 1;
+        assert!(settings.validate().is_err());
+
+        let mut settings = DesktopSettings::default();
+        settings.startup.ready_timeout_secs = 0;
+        assert!(settings.validate().is_err());
+
+        let mut settings = DesktopSettings::default();
+        settings.startup.shutdown_timeout_secs = MAX_SHUTDOWN_TIMEOUT_SECS + 1;
+        assert!(settings.validate().is_err());
+
+        let mut settings = DesktopSettings::default();
+        settings.startup.retry_attempts = 0;
+        assert!(settings.validate().is_err());
+
+        let mut settings = DesktopSettings::default();
+        settings.logging.file_enabled = false;
+        settings.logging.file_path = Some(env::temp_dir().join("not-allowed.log"));
+        assert!(settings.validate().is_err());
+
+        let mut settings = DesktopSettings::default();
+        settings.workspace_root = Some(PathBuf::from("relative/workspace"));
+        assert!(settings.validate().is_err());
+
+        let mut settings = DesktopSettings::default();
+        settings.deployment.media_root_path = Some(PathBuf::from("relative/media"));
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn provider_fallback_validation_keeps_secrets_out_of_config() {
+        let mut settings = DesktopSettings::default();
+        settings.provider_fallback.enabled = true;
+        assert!(settings.validate().is_err());
+        settings.provider_fallback.model = Some("gpt-test".to_owned());
+        settings.provider_fallback.credential_ref = Some("provider.fallback".to_owned());
+        settings.validate().unwrap();
+
+        let serialized = serde_json::to_string(&settings).unwrap();
+        assert!(!serialized.contains("api_key"));
+        assert!(!serialized.contains("sk-"));
+
+        settings.provider_fallback.base_url = "http://llm.example.test/v1".to_owned();
+        assert!(settings.validate().is_err());
+        settings.provider_fallback.base_url = "http://127.0.0.1:11434/v1".to_owned();
+        settings.validate().unwrap();
+        settings.provider_fallback.base_url = DEFAULT_OPENAI_BASE_URL.to_owned();
+
+        settings.provider_fallback.credential_ref = Some("../escape".to_owned());
+        assert!(settings.validate().is_err());
+        settings.provider_fallback.credential_ref = None;
+        settings.provider_fallback.connect_timeout_secs = 0;
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_env_overrides_are_applied_with_warnings_and_not_persisted() {
+        let (_dir, paths) = workspace_fixture("legacy-env");
+        let workspace = env::temp_dir().join("chiron-config-workspace");
+        let market = env::temp_dir().join("chiron-config-market.json");
+        let media = env::temp_dir().join("chiron-config-media");
+        let loaded = DesktopSettings::load_from_path(&paths, |key| match key {
+            REQUEST_TIMEOUT_ENV => Some("45".to_owned()),
+            API_BASE_URL_ENV => Some("https://gateway.example.test".to_owned()),
+            OPENAI_MODEL_ENV => Some("gpt-test".to_owned()),
+            OPENAI_BASE_URL_ENV => Some("https://llm.example.test/v1".to_owned()),
+            OPENAI_CONNECT_TIMEOUT_ENV => Some("3".to_owned()),
+            OPENAI_RESPONSE_TIMEOUT_ENV => Some("44".to_owned()),
+            OPENAI_IDLE_TIMEOUT_ENV => Some("91".to_owned()),
+            WORKSPACE_ROOT_ENV => Some(workspace.to_string_lossy().into_owned()),
+            MARKET_INDEX_ENV => Some(market.to_string_lossy().into_owned()),
+            MEDIA_ROOT_ENV => Some(media.to_string_lossy().into_owned()),
             _ => None,
-        });
-        assert_eq!(path, override_dir.join(DEFAULT_CONFIG_FILE_NAME));
+        })
+        .unwrap();
+
+        let settings = &loaded.settings;
+        assert_eq!(settings.request_timeout_secs, 45);
+        assert_eq!(settings.connection.mode, ConnectionMode::Remote);
+        assert_eq!(
+            settings.connection.api_url.as_deref(),
+            Some("https://gateway.example.test")
+        );
+        assert!(settings.provider_fallback.enabled);
+        assert_eq!(
+            settings.provider_fallback.model.as_deref(),
+            Some("gpt-test")
+        );
+        assert_eq!(
+            settings.provider_fallback.base_url,
+            "https://llm.example.test/v1"
+        );
+        assert_eq!(settings.provider_fallback.connect_timeout_secs, 3);
+        assert_eq!(settings.provider_fallback.response_timeout_secs, 44);
+        assert_eq!(settings.provider_fallback.idle_timeout_secs, 91);
+        assert_eq!(
+            settings.workspace_root.as_deref(),
+            Some(workspace.as_path())
+        );
+        assert_eq!(
+            settings.deployment.market_index_path.as_deref(),
+            Some(market.as_path())
+        );
+        assert_eq!(
+            settings.deployment.media_root_path.as_deref(),
+            Some(media.as_path())
+        );
+        assert!(!loaded.needs_persist);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(REQUEST_TIMEOUT_ENV))
+        );
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(OPENAI_MODEL_ENV))
+        );
+    }
+
+    #[test]
+    fn invalid_legacy_env_reports_the_key_without_echoing_a_value() {
+        let (_dir, paths) = workspace_fixture("legacy-env-invalid");
+        let error = DesktopSettings::load_from_path(&paths, |key| {
+            (key == OPENAI_CONNECT_TIMEOUT_ENV).then(|| "not-a-timeout".to_owned())
+        })
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(OPENAI_CONNECT_TIMEOUT_ENV));
+        assert!(!message.contains("not-a-timeout"));
+
+        let error = DesktopSettings::load_from_path(&paths, |key| {
+            (key == API_BASE_URL_ENV).then(|| "https://user:do-not-log@example.test".to_owned())
+        })
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(API_BASE_URL_ENV));
+        assert!(!message.contains("do-not-log"));
+    }
+
+    #[test]
+    fn config_paths_are_bootstrap_only_and_preserve_the_data_dir_relation() {
+        let base = env::temp_dir().join("chiron-config-paths");
+        let config_path = base.join("profile").join(DEFAULT_CONFIG_FILE_NAME);
+        let paths = ConfigPaths::resolve_from_lookup(|key| match key {
+            CONFIG_PATH_ENV => Some(config_path.clone().into_os_string()),
+            DATA_DIR_ENV => Some(base.join("ignored").into_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(paths.config_path, config_path);
+        assert_eq!(paths.data_dir, base.join("profile"));
+
+        let data_dir = base.join("data");
+        let paths = ConfigPaths::resolve_from_lookup(|key| match key {
+            DATA_DIR_ENV => Some(data_dir.clone().into_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(paths.config_path, data_dir.join(DEFAULT_CONFIG_FILE_NAME));
+        assert_eq!(paths.data_dir, data_dir);
 
         let app_data = base.join("appdata");
-        let path = default_config_path_from_lookup(|key| match key {
+        let paths = ConfigPaths::resolve_from_lookup(|key| match key {
             APPDATA_ENV => Some(app_data.clone().into_os_string()),
             _ => None,
-        });
+        })
+        .unwrap();
         assert_eq!(
-            path,
+            paths.config_path,
             app_data
                 .join(APP_DATA_DIR_NAME)
                 .join(DEFAULT_CONFIG_FILE_NAME)
         );
 
-        let home = base.join("home");
-        let path = default_config_path_from_lookup(|key| match key {
-            HOME_ENV => Some(home.clone().into_os_string()),
+        let paths = ConfigPaths::resolve_from_lookup(|key| match key {
+            APPDATA_ENV => Some(OsString::new()),
+            HOME_ENV => Some(base.join("home").into_os_string()),
             _ => None,
-        });
-        assert_eq!(
-            path,
-            home.join(APP_DATA_DIR_NAME).join(DEFAULT_CONFIG_FILE_NAME)
-        );
+        })
+        .unwrap();
+        assert_eq!(paths.data_dir, base.join("home").join(APP_DATA_DIR_NAME));
+        assert!(matches!(
+            ConfigPaths::resolve_from_lookup(|key| {
+                (key == CONFIG_PATH_ENV).then(|| OsString::from("relative.json"))
+            }),
+            Err(ConfigError::InvalidPath(ERR_PATH_NOT_ABSOLUTE))
+        ));
+    }
 
-        let path = default_config_path_from_lookup(|key| match key {
-            DATA_DIR_ENV => Some(OsString::new()),
-            APPDATA_ENV => Some(app_data.clone().into_os_string()),
-            _ => None,
-        });
+    #[test]
+    fn logging_path_defaults_under_data_dir() {
+        let settings = DesktopSettings::default();
+        let data_dir = Path::new("C:\\profile-fake").to_path_buf();
         assert_eq!(
-            path,
-            app_data
-                .join(APP_DATA_DIR_NAME)
-                .join(DEFAULT_CONFIG_FILE_NAME)
+            settings.logging.effective_file_path(&data_dir),
+            Some(data_dir.join(LOG_DIR_NAME).join(LOG_FILE_NAME))
         );
+        let mut logging = settings.logging.clone();
+        logging.file_path = Some(env::temp_dir().join("custom-chiron.log"));
+        assert_eq!(
+            logging.effective_file_path(&data_dir),
+            logging.file_path.clone()
+        );
+        logging.file_enabled = false;
+        assert!(logging.effective_file_path(&data_dir).is_none());
     }
 }

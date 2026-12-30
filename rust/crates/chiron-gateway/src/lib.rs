@@ -85,6 +85,7 @@ pub mod rbac;
 pub mod router;
 pub mod server;
 pub mod session;
+pub mod settings;
 pub mod skills;
 pub mod sqlite;
 pub mod usage;
@@ -96,8 +97,8 @@ use chiron_engine::Provider;
 use chiron_engine::workspace::Workspace;
 
 pub use admin::{
-    ADMIN_AUDIT_PATH, ADMIN_USER_ITEM_PATH, ADMIN_USERS_PATH, AdminOutcome, AdminStore,
-    SqliteAdminStore,
+    ADMIN_AUDIT_PATH, ADMIN_SETTING_ITEM_PATH, ADMIN_SETTINGS_PATH, ADMIN_USER_ITEM_PATH,
+    ADMIN_USERS_PATH, AdminOutcome, AdminStore, SqliteAdminStore,
 };
 pub use agent::{AgentService, FailClosedApprovalGate, TurnResponse};
 pub use agents::{AgentOutcome, AgentStore, SqliteAgentStore};
@@ -126,6 +127,10 @@ pub use session::{
     AgentMessageRecord, InMemorySessionStore, MessageList, MessageOutcome, MessageRecord,
     MessageToolCall, SessionRecord, SessionStore,
 };
+pub use settings::{
+    RuntimeSettingUpdateError, RuntimeSettingView, RuntimeSettingsView, SETTINGS_SCHEMA_VERSION,
+    SettingKey,
+};
 pub use skills::{SkillOutcome, SkillStore};
 pub use sqlite::{
     SqliteAuthStore, SqliteKnowledgeStore, SqliteNotificationStore, SqlitePreferencesStore,
@@ -136,8 +141,22 @@ pub use usage::{
     UsageTotals,
 };
 
+/// 当前是否至少有一条可用的 Provider 路径（启动期环境变量回退或已注册默认 Provider）。
+///
+/// 需要 Agent 运行时壳已注入；不会发起网络请求，只校验/构造 Provider 配置。
+pub fn runtime_provider_available(state: &AppState) -> bool {
+    state.agent().is_some_and(|agent| {
+        agent.has_fallback_provider()
+            || provider_registry::resolve_turn_provider(state)
+                .ok()
+                .flatten()
+                .is_some()
+    })
+}
+
 use crate::login_rate_limit::LoginRateLimiter;
 use crate::preferences::InMemoryPreferencesStore as DefaultPreferencesStore;
+use crate::settings::{RuntimeSettings, RuntimeSettingsLoadError};
 
 /// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储 + 可选 Agent 服务 + 进程内登录限流。
 ///
@@ -162,6 +181,8 @@ pub struct AppState {
     media_store: Option<Arc<dyn MediaStore>>,
     plugin_preferences: Option<Arc<dyn PluginPreferenceStore>>,
     model_providers: Option<Arc<chiron_store::SqliteStore>>,
+    settings_store: Option<Arc<chiron_store::SqliteStore>>,
+    runtime_settings: Arc<std::sync::RwLock<RuntimeSettings>>,
     workspace: Option<Arc<Workspace>>,
     agent: Option<Arc<AgentService>>,
     probe: Arc<models::ProbeGate>,
@@ -178,11 +199,10 @@ impl Default for AppState {
 impl AppState {
     /// 用配置构造默认状态：新建事件总线 + 内存认证与会话存储。
     pub fn new(config: Config) -> Self {
-        let login_limiter = Arc::new(LoginRateLimiter::new(
-            config.login_rate_limit_max_attempts,
-            config.login_rate_limit_window,
-            config.login_rate_limit_max_keys,
-        ));
+        let runtime_settings = Arc::new(std::sync::RwLock::new(RuntimeSettings::from_config(
+            &config,
+        )));
+        let login_limiter = Arc::new(LoginRateLimiter::new(Arc::clone(&runtime_settings)));
         Self {
             events: EventBus::new(config::SSE_BROADCAST_CAPACITY),
             config,
@@ -199,6 +219,8 @@ impl AppState {
             media_store: None,
             plugin_preferences: None,
             model_providers: None,
+            settings_store: None,
+            runtime_settings,
             workspace: None,
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
@@ -225,6 +247,34 @@ impl AppState {
     /// 同一数据库上只应在启动时构造一次：若本进程已有回合正在运行（`turns.status = running`），
     /// 再次构造会把它们当作遗留回合标记为 `failed`；请勿在已有 active 回合时重建状态。
     pub fn with_sqlite_store(config: Config, store: Arc<chiron_store::SqliteStore>) -> Self {
+        let runtime = match RuntimeSettings::load_from_store(&store, &config) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::error!(%error, "failed to load persisted runtime settings; using startup config");
+                RuntimeSettings::from_config(&config)
+            }
+        };
+        Self::with_sqlite_store_and_runtime(config, store, runtime)
+    }
+
+    /// 与 [`AppState::with_sqlite_store`] 相同，但持久化运行时设置损坏/含未知键时返回错误。
+    ///
+    /// CLI 生产入口使用本方法，确保损坏配置在绑定端口/开始服务前以明确错误失败，而不是
+    /// 回退默认值；桌面可逐步迁移到本方法。
+    pub fn with_sqlite_store_checked(
+        config: Config,
+        store: Arc<chiron_store::SqliteStore>,
+    ) -> Result<Self, RuntimeSettingsLoadError> {
+        let runtime = RuntimeSettings::load_from_store(&store, &config)?;
+        Ok(Self::with_sqlite_store_and_runtime(config, store, runtime))
+    }
+
+    fn with_sqlite_store_and_runtime(
+        config: Config,
+        store: Arc<chiron_store::SqliteStore>,
+        runtime: RuntimeSettings,
+    ) -> Self {
+        let config = runtime.effective_config(&config);
         let events = EventBus::new(config::SSE_BROADCAST_CAPACITY);
         match store.recover_running_turns(config::TURN_RECOVERY_REASON) {
             Ok(0) => tracing::debug!("no interrupted running agent turns to recover"),
@@ -251,6 +301,7 @@ impl AppState {
         let plugin_preferences: Arc<dyn PluginPreferenceStore> =
             Arc::new(SqlitePluginPreferenceStore::new(Arc::clone(&store)));
         let model_providers = Arc::clone(&store);
+        let settings_store = Arc::clone(&store);
         let media_store: Option<Arc<dyn MediaStore>> = match config.media_root.clone() {
             Some(root) => match chiron_store::MediaVault::open(Arc::clone(&store), root) {
                 Ok(vault) => Some(Arc::new(SqliteMediaStore::new(Arc::new(vault)))),
@@ -264,7 +315,14 @@ impl AppState {
             None => None,
         };
         let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
-        let mut state = Self::with_services(config, events, auth, sessions);
+        let runtime_settings = Arc::new(std::sync::RwLock::new(runtime));
+        let mut state = Self::with_services_and_runtime(
+            config,
+            events,
+            auth,
+            sessions,
+            Arc::clone(&runtime_settings),
+        );
         state.preferences = preferences;
         state.usage = Some(usage);
         state.notifications = Some(notifications);
@@ -276,6 +334,7 @@ impl AppState {
         state.media_store = media_store;
         state.plugin_preferences = Some(plugin_preferences);
         state.model_providers = Some(model_providers);
+        state.settings_store = Some(settings_store);
         state.sqlite_backed = true;
         state
     }
@@ -287,11 +346,20 @@ impl AppState {
         auth: Arc<dyn AuthStore>,
         sessions: Arc<dyn SessionStore>,
     ) -> Self {
-        let login_limiter = Arc::new(LoginRateLimiter::new(
-            config.login_rate_limit_max_attempts,
-            config.login_rate_limit_window,
-            config.login_rate_limit_max_keys,
-        ));
+        let runtime_settings = Arc::new(std::sync::RwLock::new(RuntimeSettings::from_config(
+            &config,
+        )));
+        Self::with_services_and_runtime(config, events, auth, sessions, runtime_settings)
+    }
+
+    fn with_services_and_runtime(
+        config: Config,
+        events: EventBus,
+        auth: Arc<dyn AuthStore>,
+        sessions: Arc<dyn SessionStore>,
+        runtime_settings: Arc<std::sync::RwLock<RuntimeSettings>>,
+    ) -> Self {
+        let login_limiter = Arc::new(LoginRateLimiter::new(Arc::clone(&runtime_settings)));
         Self {
             config,
             events,
@@ -308,6 +376,8 @@ impl AppState {
             media_store: None,
             plugin_preferences: None,
             model_providers: None,
+            settings_store: None,
+            runtime_settings,
             workspace: None,
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
@@ -496,6 +566,16 @@ impl AppState {
     /// 运行时配置。
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// 共享的类型化运行时设置（热更新项按请求读取；重启项保留当前生效值）。
+    pub fn runtime_settings(&self) -> &Arc<std::sync::RwLock<RuntimeSettings>> {
+        &self.runtime_settings
+    }
+
+    /// 运行时设置的 SQLite 持久化源；内存状态为 `None`。
+    pub(crate) fn settings_store(&self) -> Option<&Arc<chiron_store::SqliteStore>> {
+        self.settings_store.as_ref()
     }
 
     /// 认证存储。

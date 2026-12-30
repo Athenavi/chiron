@@ -51,6 +51,8 @@ pub fn validate_bind(bind: SocketAddr, allow_non_loopback: bool) -> Result<(), C
 pub struct ServerOptions {
     /// 数据目录；数据库位于 `<data_dir>/chiron.db`。
     pub data_dir: PathBuf,
+    /// 可选的类型化 JSON 启动配置文件路径。
+    pub config: Option<PathBuf>,
     /// 可选的现有工作区目录（`--workspace`）。
     ///
     /// 在 `bind` 中、绑定端口与打开数据库之前校验并 canonicalize；非法路径返回
@@ -77,6 +79,7 @@ impl ServerOptions {
     pub fn from_serve(options: &ServeOptions, agent: AgentMode) -> Self {
         Self {
             data_dir: options.data_dir.clone(),
+            config: options.config.clone(),
             workspace: options.workspace.clone(),
             web_dir: options.web_dir.clone(),
             bind: options.bind,
@@ -230,7 +233,41 @@ impl Gateway {
 ///    原因并保持 `turns` 返回 503；已校验的工作区仍通过工作区 API 可用，只是不注入工具。
 ///
 /// 返回的 [`Gateway`] 尚未开始处理请求；调用 [`Gateway::serve`] 启动。
+fn resolve_config(options: &ServerOptions) -> Result<Config, CliError> {
+    let config = resolve_config_with(options, |key| std::env::var(key).ok())?;
+    let deprecated: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.to_str().map(str::to_owned))
+        .filter(|key| key.starts_with("CHIRON_GATEWAY_"))
+        .collect();
+    if !deprecated.is_empty() {
+        tracing::warn!(
+            variables = ?deprecated,
+            "CHIRON_GATEWAY_* environment overrides are deprecated; prefer --config or /v1/admin/settings"
+        );
+    }
+    Ok(config)
+}
+
+fn resolve_config_with<F>(options: &ServerOptions, lookup: F) -> Result<Config, CliError>
+where
+    F: Fn(&'static str) -> Option<String>,
+{
+    if lookup(chiron_gateway::config::ENV_BIND_ADDR).is_some() {
+        return Err(CliError::usage(
+            "CHIRON_GATEWAY_BIND_ADDR is not supported by 'chiron-cli serve'; use --bind <ADDR>",
+        ));
+    }
+    let mut config = Config::default();
+    if let Some(path) = &options.config {
+        crate::config_file::apply_file(&mut config, path)?;
+    }
+    config
+        .apply_lookup(lookup)
+        .map_err(|error| CliError::usage(format!("invalid gateway configuration: {error}")))
+}
+
 pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
+    let base_config = resolve_config(options)?;
     validate_bind(options.bind, options.allow_non_loopback)?;
 
     let workspace = match &options.workspace {
@@ -273,15 +310,11 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
             database_path.display()
         ))
     })?;
-    let config = Config {
-        bind_addr: local_addr,
-        ..Config::default()
-    }
-    .with_market_index_from_env()
-    .map_err(|error| CliError::runtime(format!("invalid Market configuration: {error}")))?
-    .with_media_root_from_env()
-    .map_err(|error| CliError::runtime(format!("invalid Media configuration: {error}")))?;
-    let state = AppState::with_sqlite_store(config, Arc::new(store));
+    let mut config = base_config;
+    config.bind_addr = local_addr;
+    let state = AppState::with_sqlite_store_checked(config, Arc::new(store)).map_err(|error| {
+        CliError::runtime(format!("invalid persisted runtime settings: {error}"))
+    })?;
     // --workspace 同时是鉴权的只读工作区 API 根目录：即使 Agent 未启用也可浏览/预览，
     // 未提供时工作区 API 返回 503，绝不回退到数据目录或进程当前目录。
     let state = match &workspace {
@@ -292,57 +325,59 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
     let workspace_dir = workspace
         .as_ref()
         .map(|workspace| workspace.root().to_path_buf());
-    let (state, agent_enabled, workspace_tools_enabled) = match &options.agent {
+    let registry = workspace
+        .as_ref()
+        .map(|workspace| workspace::tool_registry(Arc::clone(workspace)));
+    let tool_count = registry
+        .as_ref()
+        .map_or(0, |registry| registry.definitions().len());
+    let mut agent = match &options.agent {
         AgentMode::Enabled(settings) => {
             let provider = settings.build_provider().map_err(|error| {
                 CliError::runtime(format!(
                     "failed to build the OpenAI-compatible provider: {error}"
                 ))
             })?;
-            let mut agent = AgentService::new(Arc::new(provider))
+            info!(
+                model = %settings.model(),
+                workspace_tools = registry.is_some(),
+                tool_count,
+                "OpenAI-compatible environment fallback provider enabled"
+            );
+            AgentService::new(Arc::new(provider))
                 .with_model(settings.model().to_owned())
-                .with_redacted_secret(settings.api_key_for_redaction());
-            let registry = workspace
-                .as_ref()
-                .map(|workspace| workspace::tool_registry(Arc::clone(workspace)));
-            let tool_count = registry
-                .as_ref()
-                .map_or(0, |registry| registry.definitions().len());
-            if let Some(registry) = registry {
-                agent = agent.with_tools(registry);
-            }
-            match &workspace {
-                Some(workspace) => info!(
-                    model = %settings.model(),
-                    workspace = %workspace.root().display(),
-                    workspace_tools = true,
-                    tool_count,
-                    "OpenAI-compatible agent enabled with workspace tools"
-                ),
-                None => info!(
-                    model = %settings.model(),
-                    workspace_tools = false,
-                    "OpenAI-compatible agent enabled without workspace tools"
-                ),
-            }
-            (state.with_agent(agent), true, tool_count > 0)
+                .with_redacted_secret(settings.api_key_for_redaction())
         }
         AgentMode::Disabled(reason) => {
-            if let Some(workspace) = &workspace {
-                info!(
-                    workspace = %workspace.root().display(),
-                    workspace_tools = false,
-                    workspace_api = true,
-                    "workspace validated; workspace tools disabled because the agent is not enabled"
-                );
-            }
-            warn!(
+            info!(
                 reason = %reason,
-                "agent disabled; POST /v1/sessions/{{id}}/turns will return 503"
+                "environment fallback provider is not configured; database default provider may still enable turns"
             );
-            (state, false, false)
+            AgentService::new_unconfigured()
         }
     };
+    if let Some(registry) = registry {
+        agent = agent.with_tools(registry);
+    }
+    let state = state.with_agent(agent);
+    let agent_enabled = chiron_gateway::runtime_provider_available(&state);
+    let workspace_tools_enabled = tool_count > 0;
+    if agent_enabled {
+        info!(
+            workspace = workspace_dir
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .as_deref()
+                .unwrap_or("-"),
+            workspace_tools = workspace_tools_enabled,
+            tool_count,
+            "agent runtime enabled; turns can use a configured provider"
+        );
+    } else {
+        warn!(
+            "no usable model provider is configured (environment fallback or database default); POST /v1/sessions/{{id}}/turns will return 503"
+        );
+    }
 
     Ok(Gateway {
         listener,
@@ -466,5 +501,43 @@ mod tests {
                 "{bind} must be allowed with the explicit opt-in"
             );
         }
+    }
+
+    #[test]
+    fn gateway_env_overrides_are_applied_or_rejected_clearly() {
+        let options = ServerOptions {
+            data_dir: PathBuf::from("data"),
+            config: None,
+            workspace: None,
+            web_dir: None,
+            bind: "127.0.0.1:8080".parse().expect("bind"),
+            allow_non_loopback: false,
+            agent: AgentMode::Disabled("test".to_owned()),
+        };
+        let config = resolve_config_with(&options, |key| {
+            (key == chiron_gateway::config::ENV_LOCAL_BOOTSTRAP).then(|| "false".to_owned())
+        })
+        .expect("env override");
+        assert!(
+            !config.local_bootstrap,
+            "CHIRON_GATEWAY_LOCAL_BOOTSTRAP=false must be applied"
+        );
+
+        let error = resolve_config_with(&options, |key| {
+            (key == "CHIRON_GATEWAY_SESSIONS_PATH").then(|| "/renamed".to_owned())
+        })
+        .expect_err("removed route path env must be rejected");
+        let message = error.to_string();
+        assert!(message.contains("no longer supported"), "{message}");
+        assert!(
+            message.contains("CHIRON_GATEWAY_SESSIONS_PATH"),
+            "{message}"
+        );
+
+        let error = resolve_config_with(&options, |key| {
+            (key == chiron_gateway::config::ENV_BIND_ADDR).then(|| "127.0.0.1:9000".to_owned())
+        })
+        .expect_err("bind env must be rejected by the CLI");
+        assert!(error.to_string().contains("--bind"), "{error}");
     }
 }

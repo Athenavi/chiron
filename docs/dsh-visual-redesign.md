@@ -54,10 +54,10 @@
 | 1 | 静态色阶、语义色、明暗主题兼容层、字号/行高/圆角/间距/阴影/动效/布局 token 与守卫测试 | `chiron-ui/src/{tokens.rs,theme.rs,dsh_tokens.rs,dsh_theme.rs}` | 已完成并提交（`84a19a9`） |
 | 2 | 基础组件与线性图标：Button/IconButton/Input/Textarea、Menu、Modal、Tooltip、Pill、DisclosureRow、CodeBlock 等 | `chiron-ui/src/components/*`、`icons.rs`、`dsh_icon_data.rs` | 已完成（第二波；组件 API 已冻结） |
 | 3 | AppFrame：移除全局标题栏/状态栏，三栏布局、可折叠 Sidebar、Chat 会话区迁入侧栏、Header/Tab、Home Hero | 拆分 `shell.rs` 为 frame/sidebar/header/page 模块 | 代码已迁移（第三波）；Chrome/Edge 基线验收通过（`f5699d3`）；真实桌面窗口视觉/IME 仍待 CUA 授权 |
-| 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版（第三波）+ 助手 Markdown/会话重命名与删除（第四波）；既有 Chat 状态机/SSE/审批/历史回放保持；新功能最终浏览器验收待做 |
+| 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版（第三波）+ 助手 Markdown/会话重命名与删除（第四波）；既有 Chat 状态机/SSE/审批/历史回放保持；第四波 E2E 初验完成，2 个 bug 修复待复验 |
 | 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 第一切片全部落地；第四波补齐 Agents 运行、Profile 改名/改密与 Shell 同步、Notifications 删除/清空、Plugins 工具启停、Models Provider 管理与默认切换、Media 文件上传/图片预览、Chat 会话管理与 Markdown、Market→Skills 缓存刷新；完整 parity 仍未完成 |
 | 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | Web 真实 Chrome/Edge 基线各 16/16 页、9/9 动作通过（`f5699d3`）；wasm 时钟阻断已修；桌面残留单实例锁自动恢复（本轮）；真实桌面窗口视觉/IME 仍待 CUA 授权 |
-| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace **1249 passed / 0 failed / 17 ignored（81 个测试结果套件）**，UI **410 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过；基线 Chrome/Edge 各 16/16 页、9/9 动作通过（`f5699d3`）；第四波新功能最终 E2E 与真实桌面窗口验收待做 |
+| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过；`f5699d3` 基线 E2E 与 `5d8c655` 第四波 E2E（各 16/16 基线与 90/90 技术动作；功能 64通过/4失败/8未覆盖，2 个 bug 已修复待复验）已入库；真实桌面窗口验收待做 |
 
 ### 第一波（2026-12-30，已完成并提交 `84a19a9`）
 
@@ -137,7 +137,7 @@
   此前阻断证据保存在 `reports/dsh-visual-e2e-wasm-clock-blocker.*`。
 - **Chat**：真实会话重命名/删除（PATCH/DELETE、单飞、当前会话处理、删除当前运行中/待审批会话的保护）；
   助手正文改为真实 gpui-base `TextView::markdown`（标题/列表/表格/代码块/链接/引用），禁用 raw HTML，
-  只保留 http/https 链接，不发起远程图片请求；代码高亮暂关闭。新功能最终浏览器验收待做。
+  只保留 http/https 链接，不发起远程图片请求；代码高亮暂关闭。第四波 E2E 初验完成，2 个 bug 修复待复验。
 - **Profile**：真实显示名修改（`PATCH /v1/auth/profile`）与改密（`POST /v1/auth/password`，Argon2id；
   保留当前令牌、吊销该用户其他令牌；无口令账号经当前会话认证后可首设）；成功事件
   `ProfileEvent::ProfileUpdated` 同步 Shell `auth_user` 与 Chat 用户。未做邮箱/用户名修改、2FA、
@@ -159,12 +159,41 @@
 - **Agents**：UI 对已启用 Profile 发起真实同步 one-shot（`POST /v1/agents/{id}/run`），消息 ≤48 KiB、
   单飞、真实结果与错误分类；无异步/取消/历史；model/tools 仍只保存不生效。
 - **Market → Skills**：安装成功发 `MarketEvent::SkillsChanged`，PageHost 标记 `skills_stale` 并在
-  Skills 下次激活时消费一次、真实重新拉取；避免隐藏页请求与渲染循环；最终浏览器复验待做。
+  Skills 下次激活时消费一次、真实重新拉取；避免隐藏页请求与渲染循环；第四波 E2E 已验证 2→3 条且手动刷新无循环。
 - **启动可靠性**：过崩溃残留的单实例锁已清理；本轮为桌面补自动安全恢复（仅对已确认死亡/PID 复用/
   可证明无持有者的锁清删重试，活锁不抢）；最终测试与构建结果见 §6。
-- **文档/旧栈**：PRD 已重写精简为 v1.2（1000+→457 行），overhand 交接稿精简为 91 行（213→91）；
+- **文档/旧栈**：PRD 已重写精简为 v1.2，overhand 交接稿已重写为当前接手稿；
   旧栈 B2–B6 仍受 parity 门禁限制，未删除；[旧栈退役就绪盘点](../reports/legacy-retirement-readiness.md)
-  结论为 B2–B6 全部未达门禁、当前无可安全删除项。全 workspace 与门禁数字见 §6；最终浏览器 E2E 与桌面验收待完成。
+  结论为 B2–B6 全部未达门禁、当前无可安全删除项。全 workspace 与门禁数字见 §6；第四波 Chrome/Edge E2E 初验已完成，桌面验收待完成。
+
+### 配置统一与生产基础第一波（2026-12-31，代码与门禁完成）
+
+- **后端配置**：gateway/store 新增类型化运行时设置，经 `GET /v1/admin/settings` /
+  `PUT /v1/admin/settings/{key}` 管理，当前 10 个白名单键；带 revision/CAS、RBAC、审计，复用
+  settings/audit 表（无迁移）。`local_bootstrap`、`turn_timeout_secs`、SSE heartbeat 与登录限流
+  可热更新；body/request timeout/CORS 标记需重启。CLI 新增 `--config <FILE>`；旧 `CHIRON_GATEWAY_*`
+  作为显式 deprecation override（不再静默忽略），10 个路由路径 env 收回契约；
+  `CHIRON_GATEWAY_LOCAL_BOOTSTRAP=false` 已由真实 CLI 子进程验证可禁用本地 owner 登录。
+- **Provider/Agent 去 env**：CLI 与桌面始终注入 AgentService；无 env 时由数据库默认 Provider 驱动，
+  无可用 Provider 时创建回合前返回 503；`GET /v1/models` 与回合解析同源。无 env + SQLite keyless
+  DB Provider 的模型列表/回合集成测试通过。带密钥 Provider 仍只支持 `apiKeyEnv`；DPAPI
+  `credential_ref` 只在桌面 provider_fallback 路径接入，registry 待接。
+- **桌面/平台**：`config.json` schema v2（类型化、原子写、损坏备份、旧 v1 迁移、legacy env 显式警告）；
+  正常桌面 0 个必需自定义 env，仅可选 `CHIRON_CONFIG_PATH`/`CHIRON_DATA_DIR` bootstrap。启动重试
+  与关闭有界；stderr/文件/启动失败日志；remote 配置校验通过时仍明确报“未启用”，不假装已连接。
+- **客户端**：`ClientEndpoint`/`ClientTransportPolicy`；请求 30s、回合/Agent 330s、错误体 64KiB、
+  SSE event 1MiB、idle 45s、重连指数退避+抖动 max 5 并尊重 `retry:`；非回环明文 HTTP 默认拒绝
+  （显式 opt-in，不关闭 TLS 校验）；消息 48KiB 共享常量。
+- **UI 与 E2E 修复**：主题/语言顶栏/侧栏切换统一走 Preferences 保存状态机，默认主题/语言单一来源；
+  Memory 限额复用 client 常量、Admin/Settings 过期声明修正；Agents 新建会话成功后真实刷新 Chat
+  会话列表；暗色 Markdown 表格使用 DSH 主题背景/文字/边框。两个 E2E bug 已加单测，待真实浏览器复验。
+- **验证**：全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；
+  fmt、全 workspace clippy、rustdoc、client+web wasm 通过。第四波 E2E 在 `5d8c655` 上完成并入库：
+  Chrome/Edge 各 16/16 基线页、90/90 技术动作；功能/UI 断言 64通过/4失败/8未覆盖；2 个 bug 修复待复验。
+  详见 [第四波 E2E 报告](../reports/dsh-visual-e2e-fourth-wave.md)。
+- **未完成**：Remote 运行时/cloud 设备桥/CUA（用户已选新建 Rust `chiron-server`）；安装器/自签名/
+  GitHub Release 更新与差异更新；网关 Provider 注册表 DPAPI `credential_ref`；token 持久化；
+  UI local-owner 登录隐藏（缺 capabilities API）；桌面窗口/IME/CUA 真实验收。
 
 ## 4. 当前已知阻塞/缺口
 
@@ -195,22 +224,25 @@
 
 ### 4.2 关键待办
 
-- **浏览器基线已通过；第四波最终 E2E 待跑**：`f5699d3` 的 Chrome/Edge 基线各 16/16 页、9/9 动作通过，
-  修掉了 wasm 时钟阻断；第四波新增/修改的页面能力仍需在最终构建后做真实浏览器验收。真实桌面窗口
-  截图/点击/IME 仍因 CUA 授权超时未验收。
-- **已知浏览器发现（基线报告）**：Skills 缓存 bug（第四波修复，待最终 E2E 复验）；Settings 阿拉伯语
-  名称缺字（字体/回退待修；`ar` 切换与 RTL 未覆盖）；首载/reload 并发两次 local owner bootstrap
-  （均 200，多余/竞态，低优先）；Chrome 登出 204 被 CDP 记为 `ERR_ABORTED`（遥测差异，不影响登出）。
-- **会话/安全边界**：本地 owner 免密 bootstrap 在设置密码后仍可用（仅回环；CLI 尚未消费
-  `CHIRON_GATEWAY_LOCAL_BOOTSTRAP` 来禁用）；模型 Provider 注册表为部署级且当前由 `admin:write`
-  管理，多租户团队落地前需平台 owner 闸门/审计；Provider 密钥仍仅支持环境变量名引用。
+- **第四波 E2E 初验完成；2 个 bug 修复待复验**：`f5699d3` 基线各 16/16 页、9/9 动作通过；`5d8c655`
+  第四波 Chrome 153/Edge 159 各 16/16 基线页、90/90 技术动作通过；功能/UI 断言 64通过/4失败/8未覆盖。
+  报告见 [第四波 E2E](../reports/dsh-visual-e2e-fourth-wave.md)。真实桌面窗口截图/点击/IME 仍因 CUA
+  授权超时未验收。
+- **已知浏览器发现**：`f5699d3` 基线的 Skills 缓存 bug 已在 `5d8c655` 复验通过（安装后 2→3 条，手动
+  刷新无循环）。`5d8c655` 第四波 E2E 新确认：Agents 新建会话需 reload 才进 Chat 列表、暗色 Markdown
+  表格白底浅字；两者已修复并有单测，待真实浏览器复验。Settings 阿拉伯语名称缺字（字体/回退待修；
+  `ar` RTL 未覆盖）、首载/reload 并发两次 local owner bootstrap、Chrome 登出 204 的 CDP 遥测差异仍存在。
+- **会话/安全边界**：本地 owner 免密 bootstrap 默认开启，已可通过类型化运行时设置 `local_bootstrap`
+  （热更新）或旧 env 覆盖关闭；桌面 UI 尚未暴露此开关。模型 Provider 注册表为部署级，当前由
+  `admin:write` 管理，多租户团队落地前需平台 owner 闸门/审计；Provider 密钥仍仅支持环境变量名引用
+  （桌面 fallback 已接 DPAPI `credential_ref`）。settings 无 tenant 维，团队前需收窄。
 - **完整 parity**：§4.1 的“明确未完成/限制”仍需逐页补齐；不得把“第一切片”写成“页面完成”。重点
   包括 MCP/外部插件、Chat 附件/Token 持久化/审批恢复/断流恢复、Workbench 编辑/搜索/Git/终端、
   Knowledge 上传与向量检索、Memory 自动抽取、Admin 其余分区、Billing 价格/预算/导出、Agents
   异步/历史、Market 远程源与插件/Agent 安装、密钥池/会话模型选择、Profile 2FA/API keys。
 - **测试环境**：全量构建曾在高内存压力下出现缓存/分配异常；并行时限制 job 数，最终以单次干净全量
-  回归为准。第四波全 workspace 已复跑：**1249 passed / 0 failed / 17 ignored**，UI **410 passed**（见 §6）。
-- **文档/旧栈**：PRD 已重写精简（v1.2），overhand 交接稿精简为 91 行；旧栈 B2–B6 仍受 PRD §11
+  回归为准。配置实现波次全 workspace 已复跑：**1319 passed / 0 failed / 17 ignored**，UI **423 passed**（见 §6）。
+- **文档/旧栈**：PRD 已重写精简（v1.2），overhand 交接稿已重写；旧栈 B2–B6 仍受 PRD §11
   parity/灰度门禁限制，未删除；[退役就绪盘点](../reports/legacy-retirement-readiness.md) 结论是
   B2–B6 全部未达门禁、暂无可安全删除项（4 个卫生候补仅记录）；B7 待门禁满足后收尾。
 
@@ -252,4 +284,11 @@ SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 work
   **1249 passed / 0 failed / 17 ignored（81 个测试结果套件）**，UI **410 passed**；fmt、
   全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过。单实例修复
   定向测试 platform 49、desktop 27 通过。第四波最终浏览器 E2E 与真实桌面窗口验收尚未完成。
-  旧栈 B2–B6 未删，PRD 已重写为 v1.2、交接稿精简为 91 行。
+  旧栈 B2–B6 未删，PRD 与交接稿已重写。
+- 2026-12-31（配置统一与生产基础第一波）：完成类型化运行时设置管理 API/CLI `--config`/旧 env 显式化、
+  Provider/Agent 去 env 依赖、桌面 config v2/DPAPI 回退/启动日志、客户端 endpoint+transport policy/
+  SSE 退避/安全 HTTP 默认值、UI 主题语言持久化与 Memory/Admin 修复；修复第四波 E2E 的两个真实 bug
+  （Agents 新建会话刷新 Chat 列表、暗色 Markdown 表格可读性）。全 workspace **1319 passed / 0 failed /
+  17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt/clippy/rustdoc/wasm 全通过。第四波 E2E
+  （5d8c655）Chrome/Edge 各 16/16 页 + 90/90 技术动作；两处 bug 修复待真实浏览器复验。Remote/CUA、
+  安装/增量更新、DPAPI registry 凭据、token 持久化与桌面真机验收仍待做。

@@ -123,7 +123,8 @@ impl AppShell {
                             .size(ButtonSize::Sm)
                             .accessibility_id("toggle-theme")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_theme();
+                                let next = this.next_theme();
+                                this.request_theme_preference(next, cx);
                                 cx.notify();
                             })),
                     ),
@@ -1149,7 +1150,8 @@ impl AppShell {
                         .size(ButtonSize::Sm)
                         .accessibility_id("sidebar-toggle-theme")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_theme();
+                            let next = this.next_theme();
+                            this.request_theme_preference(next, cx);
                             cx.notify();
                         })),
                 )
@@ -1163,8 +1165,8 @@ impl AppShell {
                     .size(ButtonSize::Sm)
                     .accessibility_id("sidebar-cycle-language")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.cycle_language();
-                        super::sync_layout_direction(this.lang, cx);
+                        let next = this.next_language();
+                        this.request_language_preference(next, cx);
                         cx.notify();
                     })),
                 )
@@ -1184,7 +1186,8 @@ impl AppShell {
                         .aria_label(theme_label)
                         .accessibility_id("sidebar-toggle-theme")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_theme();
+                            let next = this.next_theme();
+                            this.request_theme_preference(next, cx);
                             cx.notify();
                         })),
                 )
@@ -1196,8 +1199,8 @@ impl AppShell {
                         .aria_label(language_label)
                         .accessibility_id("sidebar-cycle-language")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.cycle_language();
-                            super::sync_layout_direction(this.lang, cx);
+                            let next = this.next_language();
+                            this.request_language_preference(next, cx);
                             cx.notify();
                         })),
                 )

@@ -3,7 +3,10 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard,
+    mpsc::{self, Receiver, RecvTimeoutError},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -12,7 +15,8 @@ use chiron_store::SqliteStore;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::agent::{AgentMode, OpenAiEnvConfig};
+use crate::agent::{AgentMode, OpenAiProviderConfig};
+use crate::config::DesktopSettings;
 
 /// 本地 SQLite 数据库文件名。
 pub const STORE_FILE_NAME: &str = "chiron.db";
@@ -142,50 +146,123 @@ impl ServiceStatus {
     }
 }
 
+/// 桌面传入本地服务的类型化运行选项。
+#[derive(Debug, Clone)]
+pub struct ServiceOptions {
+    pub workspace_root: Option<PathBuf>,
+    pub market_index: Option<PathBuf>,
+    pub media_root: Option<PathBuf>,
+    pub shutdown_timeout: Duration,
+}
+
+impl ServiceOptions {
+    pub fn from_settings(settings: &DesktopSettings) -> Self {
+        Self {
+            workspace_root: settings.workspace_root.clone(),
+            market_index: settings.deployment.market_index_path.clone(),
+            media_root: settings.deployment.media_root_path.clone(),
+            shutdown_timeout: Duration::from_secs(settings.startup.shutdown_timeout_secs),
+        }
+    }
+
+    #[cfg(test)]
+    fn for_tests() -> Self {
+        Self {
+            workspace_root: None,
+            market_index: None,
+            media_root: None,
+            shutdown_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
 /// 桌面本地服务句柄；drop 时会请求优雅关闭并等待服务线程退出。
 #[must_use = "dropping the runtime shuts down the local service"]
 pub struct ServiceRuntime {
     shutdown: Option<watch::Sender<bool>>,
     thread: Option<JoinHandle<()>>,
+    done: Receiver<()>,
     status: ServiceStatus,
+    shutdown_timeout: Duration,
 }
 
 impl ServiceRuntime {
-    /// 在后台线程启动本地服务并立即返回；就绪结果通过日志与 [`ServiceStatus`] 暴露。
-    pub fn start(data_dir: impl AsRef<Path>) -> Result<Self, ServiceError> {
-        Self::start_with_agent(data_dir, crate::agent::load())
+    #[cfg(test)]
+    pub(crate) fn start_default(data_dir: impl AsRef<Path>) -> Result<Self, ServiceError> {
+        Self::start_with_options(
+            data_dir,
+            AgentMode::Disabled("test: default service provider".to_owned()),
+            ServiceOptions::for_tests(),
+        )
     }
 
+    #[cfg(test)]
     fn start_with_agent(
         data_dir: impl AsRef<Path>,
         agent_mode: AgentMode,
     ) -> Result<Self, ServiceError> {
-        Self::start_with_agent_and_workspace(data_dir, agent_mode, None)
+        Self::start_with_options(data_dir, agent_mode, ServiceOptions::for_tests())
     }
 
-    /// 与 [`ServiceRuntime::start`] 相同，但允许测试显式指定工作区根目录，避免依赖进程环境
-    /// 或写入真实 appdata 下的工作区。
+    /// 仅测试使用：显式指定工作区根，避免依赖进程环境或写入真实 appdata 下的工作区。
+    #[cfg(test)]
     pub(crate) fn start_with_agent_and_workspace(
         data_dir: impl AsRef<Path>,
         agent_mode: AgentMode,
         workspace_override: Option<PathBuf>,
+    ) -> Result<Self, ServiceError> {
+        Self::start_with_options(
+            data_dir,
+            agent_mode,
+            ServiceOptions {
+                workspace_root: workspace_override,
+                ..ServiceOptions::for_tests()
+            },
+        )
+    }
+
+    /// 以类型化设置启动本地服务；Agent 由调用方基于同一份设置解析后传入。
+    pub fn start(
+        data_dir: impl AsRef<Path>,
+        settings: &DesktopSettings,
+        agent_mode: AgentMode,
+    ) -> Result<Self, ServiceError> {
+        Self::start_with_options(
+            data_dir,
+            agent_mode,
+            ServiceOptions::from_settings(settings),
+        )
+    }
+
+    fn start_with_options(
+        data_dir: impl AsRef<Path>,
+        agent_mode: AgentMode,
+        options: ServiceOptions,
     ) -> Result<Self, ServiceError> {
         let data_dir = data_dir.as_ref().to_path_buf();
         let status = ServiceStatus {
             state: Arc::new(ServiceState::new()),
         };
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (done_tx, done_rx) = mpsc::channel();
+        let ServiceOptions {
+            workspace_root,
+            market_index,
+            media_root,
+            shutdown_timeout,
+        } = options;
 
         let worker_status = status.clone();
         let worker_dir = data_dir.clone();
-        let worker_workspace = workspace_override;
         let thread = thread::Builder::new()
             .name(SERVICE_THREAD_NAME.to_owned())
             .spawn(move || {
                 if let Err(error) = run_service(
                     &worker_dir,
                     agent_mode,
-                    worker_workspace,
+                    workspace_root,
+                    market_index,
+                    media_root,
                     shutdown_rx,
                     &worker_status,
                 ) {
@@ -196,12 +273,15 @@ impl ServiceRuntime {
                     );
                     worker_status.state.set_failed(error.to_string());
                 }
+                let _ = done_tx.send(());
             })?;
 
         Ok(Self {
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
+            done: done_rx,
             status,
+            shutdown_timeout,
         })
     }
 
@@ -210,21 +290,41 @@ impl ServiceRuntime {
         self.status.clone()
     }
 
-    /// 请求优雅关闭并等待后台线程退出；重复调用是空操作。
-    pub fn shutdown(&mut self) {
+    /// 请求优雅关闭，并有界等待后台线程退出；重复调用是空操作。
+    /// 返回 `true` 仅表示线程在 `shutdown_timeout` 内正常结束；超时后 detach，
+    /// 不再阻塞退出流程。
+    pub fn shutdown(&mut self) -> bool {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(true);
         }
-        let had_thread = self.thread.is_some();
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            warn!("local service thread panicked during shutdown");
+        let Some(thread) = self.thread.take() else {
+            self.status.state.set_stopped();
+            return true;
+        };
+        let completed = match self.done.recv_timeout(self.shutdown_timeout) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
+            Err(RecvTimeoutError::Timeout) => false,
+        };
+        let mut clean = completed;
+        if completed {
+            if thread.join().is_err() {
+                warn!("local service thread panicked during shutdown");
+                clean = false;
+            }
+        } else {
+            // 不在此处调用 join：线程可能被阻塞的数据库迁移/外部调用卡住，主线程必须能退出。
+            drop(thread);
         }
         self.status.state.set_stopped();
-        if had_thread {
+        if completed && clean {
             info!("local service runtime shut down");
+        } else if !completed {
+            warn!(
+                timeout = ?self.shutdown_timeout,
+                "local service did not stop within the configured timeout; detaching its thread"
+            );
         }
+        clean
     }
 }
 
@@ -238,11 +338,13 @@ fn run_service(
     data_dir: &Path,
     agent_mode: AgentMode,
     workspace_override: Option<PathBuf>,
+    market_index: Option<PathBuf>,
+    media_root: Option<PathBuf>,
     mut shutdown: watch::Receiver<bool>,
     status: &ServiceStatus,
 ) -> Result<(), ServiceError> {
     let database_path = data_dir.join(STORE_FILE_NAME);
-    let agent_workspace = prepare_agent_workspace(data_dir, workspace_override.as_deref());
+    let agent_workspace = prepare_agent_workspace(data_dir, workspace_override);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(SERVICE_WORKER_THREADS)
         .thread_name("chiron-gateway")
@@ -267,18 +369,17 @@ fn run_service(
         }
 
         // gateway::serve waits for Ctrl-C and hides the ephemeral port; the desktop owns shutdown.
-        let gateway_config = chiron_gateway::Config {
+        let mut gateway_config = chiron_gateway::Config {
             bind_addr: gateway_addr,
             ..chiron_gateway::Config::default()
-        }
-        .with_market_index_from_env()
-        .map_err(|error| ServiceError::Startup(format!("invalid Market configuration: {error}")))?
-        .with_media_root_from_env()
-        .map_err(|error| ServiceError::Startup(format!("invalid Media configuration: {error}")))?;
+        };
+        // 部署路径由 DesktopSettings 显式给出；不再在运行时读取网关的环境异步钩子。
+        gateway_config.market_index = market_index;
+        gateway_config.media_root = media_root;
         // 认证 / 会话存储与运行时迁移共用同一个 SqliteStore；网关只持有它的 Arc 克隆。
         let state = chiron_gateway::AppState::with_sqlite_store(gateway_config, Arc::clone(&store));
-        // CHIRON_WORKSPACE_ROOT（未设置时为 <data_dir>/workspace）同时作为鉴权的只读
-        // 工作区 API 根目录注入网关；工作区不可用时保持 None，接口返回 503。
+        // 配置的工作区（未配置时为 <data_dir>/workspace）同时作为鉴权的只读工作区
+        // API 根目录注入网关；工作区不可用时保持 None，接口返回 503。
         let state = match &agent_workspace {
             Some(workspace) => state.with_workspace(Arc::clone(workspace)),
             None => state,
@@ -323,19 +424,16 @@ fn run_service(
 
 /// 解析并创建工作区；失败时只记录原因并返回 `None`，服务继续启动。
 ///
-/// 成功日志只包含规范化后的工作区路径，不记录文件内容或密钥。`workspace_override` 仅由测试
-/// 显式提供；生产启动使用 `CHIRON_WORKSPACE_ROOT`，未设置时回退到 `<data_dir>/workspace`。
+/// 成功日志只包含规范化后的工作区路径，不记录文件内容或密钥。`workspace_override`
+/// 由类型化设置或测试显式给出；未设置时使用 `<data_dir>/workspace`，不会读取进程环境。
 /// 成功解析的工作区既注入 Agent 工具，也通过 `AppState::with_workspace` 提供给鉴权的
 /// 只读 Workspace API（`/v1/workspace/tree`、`/v1/workspace/file`）。
 fn prepare_agent_workspace(
     data_dir: &Path,
-    workspace_override: Option<&Path>,
+    workspace_override: Option<PathBuf>,
 ) -> Option<Arc<workspace::Workspace>> {
-    let env_override = match workspace_override {
-        Some(path) => Some(path.as_os_str().to_os_string()),
-        None => workspace::workspace_root_override_from_env(),
-    };
-    match workspace::prepare_workspace(data_dir, env_override.as_deref()) {
+    match workspace::prepare_workspace(data_dir, workspace_override.as_deref().map(Path::as_os_str))
+    {
         Ok(workspace) => {
             info!(
                 workspace = %workspace.root().display(),
@@ -355,21 +453,23 @@ fn prepare_agent_workspace(
 
 /// 把启动时解析出的 Agent 配置接到网关状态上。
 ///
-/// Provider 未配置或初始化失败时保持服务可用（`turns` 返回 503），只记录不含密钥的日志。
-/// Provider 可用但工作区不可用时仍启用 Agent，只是不注入任何工具（模型看不到文件工具定义，
-/// 普通对话继续可用）。
+/// 网关始终获得一个 [`AgentService`](chiron_gateway::AgentService)，这样数据库默认 Provider
+/// 无需任何启动期环境变量也能服务回合（网关在创建回合时再解析 Provider）。启动期 Provider 未配置
+/// 或初始化失败时注入无回退 Provider 的占位服务（请求时无可用 Provider 仍返回 503），但工作区
+/// 工具仍注入，待数据库 Provider 生效后即可使用。只记录不含密钥的日志。
 fn apply_agent_mode(
     state: chiron_gateway::AppState,
     agent_mode: AgentMode,
     agent_workspace: Option<Arc<workspace::Workspace>>,
 ) -> chiron_gateway::AppState {
+    let fallback_workspace = agent_workspace.clone();
     match agent_mode {
         AgentMode::Disabled(reason) => {
             info!(
                 %reason,
-                "agent not enabled: POST /v1/sessions/{{id}}/turns will return 503"
+                "environment fallback provider unavailable; database default provider may still enable turns"
             );
-            state
+            state.with_agent(unconfigured_agent_service(agent_workspace))
         }
         AgentMode::Enabled(config) => match build_agent_service(&config, agent_workspace) {
             Ok(service) => {
@@ -384,18 +484,29 @@ fn apply_agent_mode(
             Err(error) => {
                 warn!(
                     %error,
-                    "agent not enabled: provider initialization failed; turns will return 503"
+                    "environment fallback provider initialization failed; database default provider may still enable turns"
                 );
-                state
+                state.with_agent(unconfigured_agent_service(fallback_workspace))
             }
         },
     }
 }
 
+/// 无启动期回退 Provider 的 Agent 服务；仍注入工作区工具，使数据库默认 Provider 生效后可执行工具。
+fn unconfigured_agent_service(
+    agent_workspace: Option<Arc<workspace::Workspace>>,
+) -> chiron_gateway::AgentService {
+    let mut service = chiron_gateway::AgentService::new_unconfigured();
+    if let Some(workspace) = agent_workspace {
+        service = service.with_tools(workspace::tool_registry(workspace));
+    }
+    service
+}
+
 /// 构造 Agent 服务；Provider 启用且工作区可用时创建工具注册表并通过
 /// `AgentService::with_tools` 注入，否则保持空表。
 fn build_agent_service(
-    config: &OpenAiEnvConfig,
+    config: &OpenAiProviderConfig,
     agent_workspace: Option<Arc<workspace::Workspace>>,
 ) -> Result<chiron_gateway::AgentService, ProviderError> {
     let provider = config.build_provider()?;
@@ -459,7 +570,7 @@ mod tests {
     fn runtime_serves_health_on_loopback_and_shuts_down() {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("start local service");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start local service");
 
         let info = runtime
             .status()
@@ -489,7 +600,8 @@ mod tests {
         let not_a_directory = dir.path().join("not-a-directory");
         fs::write(&not_a_directory, b"file").expect("write blocking file");
 
-        let mut runtime = ServiceRuntime::start(&not_a_directory).expect("service thread starts");
+        let mut runtime =
+            ServiceRuntime::start_default(&not_a_directory).expect("service thread starts");
         let error = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -513,7 +625,7 @@ mod tests {
         let data_dir = dir.path().join("data");
         let io = io_runtime();
 
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("start first runtime");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start first runtime");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -549,7 +661,7 @@ mod tests {
 
         // 用同一数据目录重启并换一个全新的客户端（不共享内存令牌）：
         // 重新 bootstrap 仍解析到同一个 owner，并能读到刚才的会话。
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("restart runtime");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("restart runtime");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -719,7 +831,7 @@ mod tests {
     fn runtime_requires_auth_for_sessions_and_sse_and_streams_to_owner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("start local service");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start local service");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -780,7 +892,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
 
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("start first runtime");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start first runtime");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -811,7 +923,7 @@ mod tests {
         drop(runtime);
 
         // 用同一个数据目录重启：内嵌网关必须重新接上同一份 SQLite 数据。
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("start second runtime");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start second runtime");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -885,7 +997,7 @@ mod tests {
         fs::create_dir_all(&data_dir).expect("create temp data dir");
         let (other_token, tenant_token) = seed_other_accounts(&data_dir);
 
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("start first runtime");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start first runtime");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -909,7 +1021,7 @@ mod tests {
         drop(runtime);
 
         // 重启后 owner 仍能读取；同租户的另一个账号与跨租户账号都不能看到/删除它。
-        let mut runtime = ServiceRuntime::start(&data_dir).expect("restart runtime");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("restart runtime");
         let info = runtime
             .status()
             .wait_ready(Duration::from_secs(10))
@@ -1059,21 +1171,11 @@ mod tests {
     }
 
     fn enabled_agent_mode() -> AgentMode {
-        let mode = crate::agent::mode_from_lookup(|key| match key {
-            crate::agent::OPENAI_API_KEY_ENV => Some("sk-desktop-workspace-test-secret".to_owned()),
-            crate::agent::OPENAI_MODEL_ENV => Some("gpt-test".to_owned()),
-            crate::agent::OPENAI_BASE_URL_ENV => Some("https://gateway.example.test/v1".to_owned()),
-            _ => None,
-        });
-        assert!(
-            matches!(&mode, AgentMode::Enabled(_)),
-            "test provider environment must enable the agent"
-        );
-        mode
+        crate::agent::test_enabled_mode()
     }
 
     #[tokio::test]
-    async fn enabled_agent_gets_workspace_tools_and_unavailable_workspace_leaves_it_untooled() {
+    async fn agent_service_is_always_installed_and_workspace_tools_follow_the_workspace() {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
         let workspace =
@@ -1090,9 +1192,23 @@ mod tests {
             AgentMode::Disabled("test: no provider".to_owned()),
             Some(Arc::clone(&workspace)),
         );
-        assert!(
-            disabled.agent().is_none(),
-            "disabled provider must not install an agent or tools"
+        let disabled_agent = disabled
+            .agent()
+            .expect("unconfigured agent service must still be installed for database providers");
+        assert!(!disabled_agent.has_fallback_provider());
+        let disabled_definitions = disabled_agent.tools().definitions();
+        let disabled_tools: Vec<&str> = disabled_definitions
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect();
+        assert_eq!(
+            disabled_tools,
+            vec![
+                workspace::LIST_FILES_TOOL,
+                workspace::READ_FILE_TOOL,
+                workspace::WRITE_FILE_TOOL,
+            ],
+            "database-provider agents must still receive the workspace tools"
         );
 
         let with_tools = apply_agent_mode(state.clone(), enabled_agent_mode(), Some(workspace));
@@ -1165,5 +1281,44 @@ mod tests {
         );
         runtime.shutdown();
         fs::remove_dir_all(&data_dir).expect("cleanup temporary data directory");
+    }
+
+    #[test]
+    fn shutdown_reports_success_for_a_well_behaved_service() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let mut runtime = ServiceRuntime::start_default(&data_dir).expect("start service");
+        runtime
+            .status()
+            .wait_ready(Duration::from_secs(10))
+            .expect("service ready");
+        assert!(runtime.shutdown());
+        assert!(runtime.shutdown(), "repeated shutdown is a bounded no-op");
+    }
+
+    #[test]
+    fn shutdown_returns_at_its_deadline_instead_of_joining_a_stuck_worker() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            let _ = done_tx.send(());
+        });
+        let mut runtime = ServiceRuntime {
+            shutdown: None,
+            thread: Some(worker),
+            done: done_rx,
+            status: ServiceStatus {
+                state: Arc::new(ServiceState::new()),
+            },
+            shutdown_timeout: Duration::from_millis(20),
+        };
+
+        let started = Instant::now();
+        assert!(!runtime.shutdown());
+        assert!(
+            started.elapsed() < Duration::from_millis(120),
+            "shutdown must not block on an unresponsive service thread"
+        );
+        thread::sleep(Duration::from_millis(180));
     }
 }

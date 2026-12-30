@@ -49,10 +49,14 @@
 //!
 //! - session tokens are held privately, never placed in URLs, and redacted from `Debug`;
 //! - the bearer token is only sent in the `Authorization` header of the configured gateway;
-//! - base URLs are validated (`http`/`https`, no userinfo, query, or fragment);
-//! - requests have a total timeout (native builds also apply a connect timeout), response
-//!   bodies and SSE events have size limits, redirects are not followed, and the browser
-//!   transport rejects opaque or redirected responses;
+//! - base URLs are validated (`http`/`https`, no userinfo, query, or fragment); non-loopback
+//!   plain `http` requires an explicit `allow_insecure_http` opt-in and TLS verification is
+//!   never disabled;
+//! - finite requests and blocking turns have separate total timeouts (native builds also
+//!   apply a connect timeout); response/error bodies and SSE events have separate size
+//!   limits, SSE streams have an idle/heartbeat timeout and bounded reconnect backoff,
+//!   redirects are not followed, and the browser transport rejects opaque or redirected
+//!   responses;
 //! - server error messages are redacted (known secrets plus token-like substrings) and
 //!   truncated before becoming part of [`ClientError::HttpStatus`] or
 //!   [`ClientError::Unauthenticated`].
@@ -123,8 +127,10 @@ pub use crate::client::{
     subscribe_events_for_session,
 };
 pub use crate::config::{
-    ClientConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_REQUEST_TIMEOUT,
-    DEFAULT_SSE_RECONNECT_DELAY,
+    ClientConfig, ClientEndpoint, ClientTransportPolicy, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_MAX_ERROR_BYTES, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES,
+    DEFAULT_REQUEST_TIMEOUT, DEFAULT_SSE_IDLE_TIMEOUT, DEFAULT_SSE_RECONNECT_DELAY,
+    DEFAULT_SSE_RECONNECT_MAX_ATTEMPTS, DEFAULT_SSE_RECONNECT_MAX_DELAY, DEFAULT_TURN_TIMEOUT,
 };
 pub use crate::error::{ClientError, TransportErrorKind};
 pub use crate::knowledge::{

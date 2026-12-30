@@ -26,6 +26,7 @@ fn disabled_agent() -> AgentMode {
 fn options(data_dir: std::path::PathBuf) -> ServerOptions {
     ServerOptions {
         data_dir,
+        config: None,
         workspace: None,
         web_dir: None,
         bind: "127.0.0.1:0".parse().expect("valid loopback address"),

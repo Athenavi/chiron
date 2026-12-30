@@ -1,5 +1,6 @@
 mod agent;
 mod config;
+mod logging;
 mod runtime;
 mod ui_runtime;
 
@@ -8,138 +9,164 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{env, thread};
 
 use chiron_client::{ChironClient, ClientConfig, ClientError, HttpChironClient};
 use chiron_platform::PlatformError;
 use chiron_platform::single_instance;
 use chiron_ui::shell::AppShell;
 use chiron_ui::{Lang, ThemeName};
-use config::{APP_NAME, Config};
+use config::{APP_NAME, ConfigPaths, DesktopSettings, LoadedDesktopConfig, StartupSettings};
 use gpui_kit::{AppContext, QuitMode, TaskExt, TitlebarOptions, WindowOptions};
-use runtime::{ServiceInfo, ServiceRuntime, ServiceStatus};
+use runtime::{ServiceError, ServiceInfo, ServiceRuntime};
 use tracing::{error, info, warn};
 use ui_runtime::UiRuntime;
 
 const INSTANCE_NAME: &str = "chiron-desktop";
-const SERVICE_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
-    chiron_gateway::init_tracing();
-
-    let (config, config_path) = match Config::load() {
-        Ok(loaded) => loaded,
+    let paths = match ConfigPaths::resolve() {
+        Ok(paths) => paths,
         Err(error) => {
-            error!(%error, "failed to load Chiron config");
-            return ExitCode::FAILURE;
+            return fail_before_logging(None, &format!("failed to resolve Chiron paths: {error}"));
         }
     };
+    if let Err(error) = fs::create_dir_all(&paths.data_dir) {
+        return fail_before_logging(
+            None,
+            &format!(
+                "failed to create local data directory {}: {error}",
+                paths.data_dir.display()
+            ),
+        );
+    }
+
+    // 先取得单实例锁，再做任何可能写入磁盘的配置恢复/迁移。另一个实例持有锁时
+    // 不再读改 config.json，避免与正在运行的实例竞争。
+    let acquisition = match acquire_instance(&paths.data_dir) {
+        Ok(acquisition) => acquisition,
+        Err(error) => {
+            return fail_before_logging(
+                Some(&paths.data_dir),
+                &format!("failed to acquire single-instance lock: {error}"),
+            );
+        }
+    };
+    if acquisition.guard().is_none() {
+        log_running_instance(&paths.data_dir);
+        return ExitCode::SUCCESS;
+    }
+
+    let mut loaded = match DesktopSettings::load_from_path(&paths, |key| env::var(key).ok()) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return fail_before_logging(
+                Some(&paths.data_dir),
+                &format!("failed to load Chiron configuration: {error}"),
+            );
+        }
+    };
+    let log_file = match logging::init(&loaded.settings, &paths.data_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            return fail_before_logging(
+                Some(&paths.data_dir),
+                &format!("failed to initialize Chiron logging: {error}"),
+            );
+        }
+    };
+    log_startup_context(&loaded, log_file.as_deref(), &acquisition);
+    let _instance_guard = acquisition
+        .into_guard()
+        .expect("guard presence was checked before loading configuration");
+
+    if let Err(error) = loaded.settings.ensure_runtime_supported() {
+        error!(%error, "configured desktop connection mode is not available");
+        return fail_after_logging(&paths.data_dir, &error.to_string());
+    }
+
+    match loaded.persist_if_needed() {
+        Ok(true) => info!(
+            config = %loaded.paths.config_path.display(),
+            "desktop configuration persisted as schema v2"
+        ),
+        Ok(false) => {}
+        Err(error) => warn!(
+            %error,
+            config = %loaded.paths.config_path.display(),
+            "failed to persist the recovered/migrated configuration; continuing with in-memory settings"
+        ),
+    }
+
     if let Err(error) = chiron_contract::ContractBundle::load().and_then(|bundle| bundle.validate())
     {
         error!(%error, "invalid contracts");
-        return ExitCode::FAILURE;
-    }
-
-    let data_dir = match Config::data_dir_for(&config_path) {
-        Ok(data_dir) => data_dir,
-        Err(error) => {
-            error!(
-                %error,
-                config = %config_path.display(),
-                "failed to derive local data directory from config path"
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Err(error) = fs::create_dir_all(&data_dir) {
-        error!(
-            %error,
-            data_dir = %data_dir.display(),
-            "failed to create local data directory"
+        return fail_after_logging(
+            &paths.data_dir,
+            &format!("invalid bundled contracts: {error}"),
         );
-        return ExitCode::FAILURE;
     }
 
-    let acquisition = match acquire_instance(&data_dir) {
-        Ok(acquisition) => acquisition,
-        Err(error) => {
-            error!(
-                %error,
-                data_dir = %data_dir.display(),
-                "failed to acquire single-instance lock"
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Some(recovered) = acquisition.recovered_stale() {
-        match &recovered.info {
-            Some(info) => info!(
-                path = %recovered.path.display(),
-                previous_pid = info.pid,
-                lock_created_unix_secs = info.created_unix_secs,
-                reason = recovered.reason.as_str(),
-                "removed stale single-instance lock"
-            ),
-            None => info!(
-                path = %recovered.path.display(),
-                reason = recovered.reason.as_str(),
-                "removed unreadable stale single-instance lock"
-            ),
-        }
+    let agent = agent::resolve(&loaded.settings.provider_fallback, &paths.data_dir);
+    for warning in &agent.warnings {
+        warn!(%warning, "provider fallback warning");
     }
-    if let Some(retained) = acquisition.retained() {
-        match &retained.info {
-            Some(info) => warn!(
-                path = %retained.path.display(),
-                pid = info.pid,
-                reason = retained.reason.as_str(),
-                "single-instance lock retained"
-            ),
-            None => warn!(
-                path = %retained.path.display(),
-                reason = retained.reason.as_str(),
-                "single-instance lock retained"
-            ),
-        }
-    }
-    let _instance_guard = match acquisition.into_guard() {
-        Some(guard) => guard,
-        None => {
-            log_running_instance(&data_dir);
-            return ExitCode::SUCCESS;
-        }
-    };
 
-    // GPUI 的 `cx.spawn` 在 UI 主线程轮询；reqwest 与 Tokio 定时器需要该线程始终处于
-    // runtime context 中。让事件循环运行在此 runtime 内，而不是临时 `block_on` 网络调用。
-    let ui_runtime = match UiRuntime::new() {
-        Ok(ui_runtime) => ui_runtime,
-        Err(error) => {
-            error!(%error, "failed to create UI network runtime");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let mut runtime = match ServiceRuntime::start(&data_dir) {
+    let mut runtime = match ServiceRuntime::start(&paths.data_dir, &loaded.settings, agent.mode) {
         Ok(runtime) => runtime,
         Err(error) => {
             error!(
                 %error,
-                data_dir = %data_dir.display(),
+                data_dir = %paths.data_dir.display(),
                 "failed to start local service"
             );
-            return ExitCode::FAILURE;
+            return fail_after_logging(
+                &paths.data_dir,
+                &format!("failed to start the local service: {error}"),
+            );
         }
     };
-    spawn_readiness_logger(runtime.status());
 
-    // 只等待本地 SQLite 迁移与回环监听完成；不等待任何外部网络或 LLM。
-    let client =
-        connect_embedded_gateway(&runtime, Duration::from_secs(config.request_timeout_secs));
+    let client = match connect_embedded_gateway(
+        &runtime,
+        Duration::from_secs(loaded.settings.request_timeout_secs),
+        &loaded.settings.startup,
+    ) {
+        Ok(client) => client,
+        Err(error) => {
+            error!(%error, "embedded gateway did not become usable");
+            if !runtime.shutdown() {
+                warn!(
+                    timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+                    "local service exceeded the shutdown timeout during startup failure handling"
+                );
+            }
+            return fail_after_logging(&paths.data_dir, &error);
+        }
+    };
+
+    let ui_runtime = match UiRuntime::new() {
+        Ok(ui_runtime) => ui_runtime,
+        Err(error) => {
+            error!(%error, "failed to create UI network runtime");
+            if !runtime.shutdown() {
+                warn!(
+                    timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+                    "local service exceeded the shutdown timeout during UI runtime failure handling"
+                );
+            }
+            return fail_after_logging(
+                &paths.data_dir,
+                &format!("failed to create the UI network runtime: {error}"),
+            );
+        }
+    };
+
     info!(
-        config = %config_path.display(),
-        data_dir = %data_dir.display(),
-        chat_client = client.is_some(),
-        timeout_secs = config.request_timeout_secs,
+        config = %loaded.paths.config_path.display(),
+        data_dir = %paths.data_dir.display(),
+        mode = ?loaded.settings.connection.mode,
+        request_timeout_secs = loaded.settings.request_timeout_secs,
         "chiron-desktop starting"
     );
 
@@ -160,13 +187,8 @@ fn main() -> ExitCode {
                     },
                     cx,
                     move |_, cx| {
-                        let shell = match client {
-                            Some(client) => {
-                                AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client)
-                            }
-                            // 服务启动失败或客户端无法构造时保留原有的纯 shell 行为。
-                            None => AppShell::new(ThemeName::ChironDark, Lang::ZhCn),
-                        };
+                        let shell =
+                            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client);
                         cx.new(|_| shell)
                     },
                 )
@@ -176,48 +198,125 @@ fn main() -> ExitCode {
     // 先关闭 UI 网络 runtime，再停止内嵌网关，避免关闭期间还有新的客户端请求。
     drop(ui_runtime);
 
-    runtime.shutdown();
+    let shutdown_complete = runtime.shutdown();
+    if !shutdown_complete {
+        error!(
+            timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+            log = ?log_file,
+            "local service exceeded the configured shutdown timeout; exiting with failure"
+        );
+        return fail_after_logging(
+            &paths.data_dir,
+            "local service exceeded the configured shutdown timeout",
+        );
+    }
     info!("chiron-desktop exited");
     ExitCode::SUCCESS
 }
 
-/// 等待内嵌网关就绪并构造指向其回环地址的真实客户端。
-///
-/// 任何失败都会记录错误并返回 `None`，调用方以无 client 的静态壳继续启动。
+fn log_startup_context(
+    loaded: &LoadedDesktopConfig,
+    log_file: Option<&Path>,
+    acquisition: &single_instance::LockAcquisition,
+) {
+    info!(
+        config = %loaded.paths.config_path.display(),
+        data_dir = %loaded.paths.data_dir.display(),
+        log = ?log_file,
+        "desktop startup context resolved"
+    );
+    for warning in &loaded.warnings {
+        warn!(%warning, "configuration warning");
+    }
+    if let Some(version) = loaded.migrated_from_schema {
+        info!(
+            from = version,
+            to = loaded.settings.version,
+            "legacy desktop configuration was migrated in memory"
+        );
+    }
+    if let Some(path) = &loaded.recovered_from_corrupt {
+        warn!(
+            backup = %path.display(),
+            "corrupt desktop configuration was moved aside and defaults were loaded"
+        );
+    }
+    if let Some(recovered) = acquisition.recovered_stale() {
+        match &recovered.info {
+            Some(info) => info!(
+                path = %recovered.path.display(),
+                previous_pid = info.pid,
+                lock_created_unix_secs = info.created_unix_secs,
+                reason = recovered.reason.as_str(),
+                "removed stale single-instance lock"
+            ),
+            None => info!(
+                path = %recovered.path.display(),
+                reason = recovered.reason.as_str(),
+                "removed unreadable stale single-instance lock"
+            ),
+        }
+    }
+}
+
 fn connect_embedded_gateway(
     runtime: &ServiceRuntime,
     request_timeout: Duration,
-) -> Option<Arc<dyn ChironClient>> {
-    let info = match runtime.status().wait_ready(SERVICE_READY_TIMEOUT) {
-        Ok(info) => info,
-        Err(error) => {
-            error!(
+    startup: &StartupSettings,
+) -> Result<Arc<dyn ChironClient>, String> {
+    let info = wait_ready_with_retry(
+        startup,
+        |timeout| runtime.status().wait_ready(timeout),
+        |attempt, error| {
+            warn!(
                 %error,
-                timeout = ?SERVICE_READY_TIMEOUT,
-                "embedded service failed to become ready; opening window without chat client"
+                attempt,
+                total_attempts = startup.retry_attempts,
+                "embedded gateway is not ready yet; retrying after the configured delay"
             );
-            return None;
-        }
-    };
-    match build_gateway_client(info, request_timeout) {
-        Ok(client) => {
-            info!(
-                gateway_addr = %info.gateway_addr,
-                schema_version = info.schema_version,
-                request_timeout_secs = request_timeout.as_secs(),
-                "embedded gateway client ready"
-            );
-            Some(Arc::new(client))
-        }
-        Err(error) => {
-            error!(
-                gateway_addr = %info.gateway_addr,
-                %error,
-                "failed to create embedded gateway client; opening window without chat client"
-            );
-            None
+        },
+    )
+    .map_err(|error| format!("embedded gateway did not become ready: {error}"))?;
+
+    runtime::probe_health(info.gateway_addr)
+        .map_err(|error| format!("embedded gateway health check failed: {error}"))?;
+
+    let client = build_gateway_client(info, request_timeout)
+        .map_err(|error| format!("failed to create the embedded gateway client: {error}"))?;
+    info!(
+        gateway_addr = %info.gateway_addr,
+        schema_version = info.schema_version,
+        request_timeout_secs = request_timeout.as_secs(),
+        "embedded gateway client ready"
+    );
+    Ok(Arc::new(client))
+}
+
+/// 仅在就绪等待超时时重试；明确的启动失败/停止立即返回，避免掩盖真实错误。
+fn wait_ready_with_retry<W, R>(
+    startup: &StartupSettings,
+    mut wait: W,
+    mut on_retry: R,
+) -> Result<ServiceInfo, ServiceError>
+where
+    W: FnMut(Duration) -> Result<ServiceInfo, ServiceError>,
+    R: FnMut(u32, &ServiceError),
+{
+    let timeout = Duration::from_secs(startup.ready_timeout_secs);
+    let attempts = startup.retry_attempts.max(1);
+    for attempt in 1..=attempts {
+        match wait(timeout) {
+            Ok(info) => return Ok(info),
+            Err(error @ ServiceError::Timeout(_)) if attempt < attempts => {
+                on_retry(attempt, &error);
+                if startup.retry_delay_millis > 0 {
+                    thread::sleep(Duration::from_millis(startup.retry_delay_millis));
+                }
+            }
+            Err(error) => return Err(error),
         }
     }
+    Err(ServiceError::Timeout(timeout))
 }
 
 fn build_gateway_client(
@@ -241,57 +340,169 @@ fn log_running_instance(data_dir: &Path) {
         .ok()
         .and_then(|path| single_instance::read_lock_info(&path).ok().flatten());
     match holder {
-        Some(info) => info!(
-            pid = info.pid,
-            instance = INSTANCE_NAME,
-            "another Chiron instance is already running; exiting"
+        Some(info) => eprintln!(
+            "{APP_NAME}: another instance is already running (pid {}, instance {INSTANCE_NAME}); exiting",
+            info.pid
         ),
-        None => info!(
-            instance = INSTANCE_NAME,
-            lock_dir = %lock_dir.display(),
-            "another Chiron instance is already running; exiting"
+        None => eprintln!(
+            "{APP_NAME}: another instance is already running (instance {INSTANCE_NAME}, lock directory {}); exiting",
+            lock_dir.display()
         ),
     }
 }
 
-fn spawn_readiness_logger(status: ServiceStatus) {
-    let result = std::thread::Builder::new()
-        .name("chiron-service-ready".to_owned())
-        .spawn(move || match status.wait_ready(SERVICE_READY_TIMEOUT) {
-            Ok(info) => match runtime::probe_health(info.gateway_addr) {
-                Ok(()) => info!(
-                    gateway_addr = %info.gateway_addr,
-                    schema_version = info.schema_version,
-                    "embedded gateway health check passed"
-                ),
-                Err(error) => error!(
-                    gateway_addr = %info.gateway_addr,
-                    %error,
-                    "embedded gateway health check failed"
-                ),
-            },
-            Err(error) => warn!(%error, "local service did not become ready"),
-        });
-    if let Err(error) = result {
-        warn!(%error, "failed to spawn service readiness logger");
+fn fail_before_logging(data_dir: Option<&Path>, message: &str) -> ExitCode {
+    eprintln!("{APP_NAME}: {message}");
+    if let Some(data_dir) = data_dir {
+        record_startup_failure(data_dir, message);
+    }
+    ExitCode::FAILURE
+}
+
+fn fail_after_logging(data_dir: &Path, message: &str) -> ExitCode {
+    record_startup_failure(data_dir, message);
+    ExitCode::FAILURE
+}
+
+fn record_startup_failure(data_dir: &Path, message: &str) {
+    if let Err(error) = logging::record_startup_failure(data_dir, message) {
+        eprintln!("{APP_NAME}: also failed to append the startup failure log: {error}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config::ConnectionMode;
+
+    fn test_startup() -> StartupSettings {
+        StartupSettings {
+            ready_timeout_secs: 1,
+            shutdown_timeout_secs: 1,
+            retry_attempts: 3,
+            retry_delay_millis: 0,
+        }
+    }
+
+    fn test_info() -> ServiceInfo {
+        ServiceInfo {
+            gateway_addr: "127.0.0.1:43123".parse().expect("socket address"),
+            schema_version: 7,
+        }
+    }
 
     #[test]
     fn gateway_client_targets_the_embedded_loopback_url_and_configured_timeout() {
-        let info = ServiceInfo {
-            gateway_addr: "127.0.0.1:43123".parse().expect("socket address"),
-            schema_version: 7,
-        };
-        let client =
-            build_gateway_client(info, Duration::from_secs(12)).expect("build gateway client");
+        let client = build_gateway_client(test_info(), Duration::from_secs(12))
+            .expect("build gateway client");
         assert_eq!(client.config().base_url(), "http://127.0.0.1:43123/");
         assert_eq!(client.config().request_timeout(), Duration::from_secs(12));
         assert!(!client.is_authenticated());
+    }
+
+    #[test]
+    fn readiness_retries_only_timeouts_until_success() {
+        let startup = test_startup();
+        let mut waits = 0;
+        let mut retries = 0;
+        let info = wait_ready_with_retry(
+            &startup,
+            |_| {
+                waits += 1;
+                if waits < 3 {
+                    Err(ServiceError::Timeout(Duration::from_secs(1)))
+                } else {
+                    Ok(test_info())
+                }
+            },
+            |_, _| retries += 1,
+        )
+        .expect("third attempt succeeds");
+        assert_eq!(info, test_info());
+        assert_eq!(waits, 3);
+        assert_eq!(retries, 2);
+    }
+
+    #[test]
+    fn readiness_retry_is_bounded_and_non_timeout_errors_fail_immediately() {
+        let startup = test_startup();
+        let mut waits = 0;
+        let mut retries = 0;
+        let error = wait_ready_with_retry(
+            &startup,
+            |_| {
+                waits += 1;
+                Err::<ServiceInfo, _>(ServiceError::Timeout(Duration::from_secs(1)))
+            },
+            |_, _| retries += 1,
+        )
+        .expect_err("timeouts exhaust the attempts");
+        assert!(matches!(error, ServiceError::Timeout(_)));
+        assert_eq!(waits, startup.retry_attempts);
+        assert_eq!(retries, startup.retry_attempts - 1);
+
+        waits = 0;
+        retries = 0;
+        let error = wait_ready_with_retry(
+            &startup,
+            |_| {
+                waits += 1;
+                Err::<ServiceInfo, _>(ServiceError::Startup("locked store".to_owned()))
+            },
+            |_, _| retries += 1,
+        )
+        .expect_err("hard failures are not retried");
+        assert!(matches!(error, ServiceError::Startup(_)));
+        assert_eq!(waits, 1);
+        assert_eq!(retries, 0);
+    }
+
+    #[test]
+    fn failed_local_service_is_a_visible_startup_error_not_a_static_shell() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blocked = dir.path().join("not-a-directory");
+        fs::write(&blocked, b"file blocks directory creation").expect("write blocker");
+        let mut runtime = ServiceRuntime::start_default(&blocked).expect("worker starts");
+        let startup = test_startup();
+        let error = match connect_embedded_gateway(&runtime, Duration::from_secs(1), &startup) {
+            Ok(_) => panic!("unusable data dir must fail startup"),
+            Err(error) => error,
+        };
+        assert!(error.contains("embedded gateway did not become ready"));
+        assert!(runtime.shutdown());
+    }
+
+    #[test]
+    fn healthy_embedded_gateway_produces_a_real_client() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let settings = DesktopSettings::default();
+        let mut runtime = ServiceRuntime::start(
+            &data_dir,
+            &settings,
+            agent::AgentMode::Disabled("test: no provider".to_owned()),
+        )
+        .expect("start service");
+        let client = connect_embedded_gateway(&runtime, Duration::from_secs(3), &test_startup())
+            .expect("connect client");
+        assert!(!client.is_authenticated());
+        assert!(runtime.shutdown());
+        fs::remove_dir_all(&data_dir).expect("cleanup data");
+    }
+
+    #[test]
+    fn connection_mode_is_explicit_and_remote_is_rejected_in_this_slice() {
+        let mut settings = DesktopSettings::default();
+        assert_eq!(settings.connection.mode, ConnectionMode::Local);
+        settings.connection.mode = ConnectionMode::Remote;
+        settings.connection.api_url = Some("https://gateway.example.test".to_owned());
+        settings
+            .validate()
+            .expect("remote slot is structurally valid");
+        assert!(matches!(
+            settings.ensure_runtime_supported(),
+            Err(config::ConfigError::RemoteUnavailable)
+        ));
     }
 
     #[test]
@@ -299,7 +510,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_path = dir.path().join(config::DEFAULT_CONFIG_FILE_NAME);
         fs::write(&config_path, b"{}").expect("write temp config");
-        let data_dir = Config::data_dir_for(&config_path).expect("derive data dir");
+        let paths = ConfigPaths::from_config_path(config_path).expect("derive data dir");
+        let data_dir = paths.data_dir;
         assert_eq!(data_dir, dir.path());
 
         let guard = acquire_instance(&data_dir)
@@ -332,7 +544,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_path = dir.path().join(config::DEFAULT_CONFIG_FILE_NAME);
         fs::write(&config_path, b"{}").expect("write temp config");
-        let data_dir = Config::data_dir_for(&config_path).expect("derive data dir");
+        let paths = ConfigPaths::from_config_path(config_path).expect("derive data dir");
+        let data_dir = paths.data_dir;
         let lock_dir = data_dir.join(single_instance::LOCK_DIR_NAME);
         fs::create_dir_all(&lock_dir).expect("create lock dir");
 

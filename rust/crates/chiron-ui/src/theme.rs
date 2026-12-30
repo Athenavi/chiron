@@ -1,7 +1,8 @@
 //! Chiron 品牌主题颜色契约（DSH 视觉语汇）。
 //!
-//! PRD §7.8 的 `Chiron Light` / `Chiron Dark` 仍是默认品牌主题（跟随系统明暗），并与
-//! gpui-kit 内置主题共存。经过“DSH 全量视觉重构”后，主题的数值层由
+//! PRD §7.8 的 `Chiron Light` / `Chiron Dark` 仍是默认品牌主题，并与
+//! gpui-kit 内置主题共存。当前没有跟随系统明暗的自动模式，启动默认由各入口的
+//! `ShellSeed` 决定（见 [`ThemeName::DEFAULT`] 与 client 默认值的一致性测试）。经过“DSH 全量视觉重构”后，主题的数值层由
 //! [`crate::dsh_theme::DshTheme`] 提供；本模块的 [`ChironTheme`] 是**兼容层**：
 //!
 //! - 23 个颜色字段与 [`ThemeName`] / [`ThemeMode`] 均保持重构前的公共 API；
@@ -64,6 +65,9 @@ pub enum ThemeName {
 impl ThemeName {
     /// 全部内置品牌主题名。
     pub const ALL: &'static [ThemeName] = &[Self::ChironLight, Self::ChironDark];
+
+    /// 默认品牌主题（与服务端/client 的 `DEFAULT_THEME` 一致；入口 seed 应引用它）。
+    pub const DEFAULT: ThemeName = Self::ChironDark;
 
     /// 稳定标识（配置持久化用，与 serde 序列化结果一致）。
     pub const fn id(self) -> &'static str {
@@ -316,6 +320,26 @@ mod tests {
 
     fn brand_themes() -> [ChironTheme; 2] {
         [chiron_light(), chiron_dark()]
+    }
+
+    #[test]
+    fn ui_defaults_and_wire_sets_match_client_contract() {
+        use crate::i18n::Lang;
+
+        // UI 只保留一份默认值；它们必须与 client/gateway/store 的 wire 默认值一致。
+        assert_eq!(ThemeName::DEFAULT.id(), chiron_client::DEFAULT_THEME);
+        assert_eq!(Lang::DEFAULT.tag(), chiron_client::DEFAULT_LANGUAGE);
+
+        let theme_ids: Vec<&str> = ThemeName::ALL.iter().map(|theme| theme.id()).collect();
+        assert_eq!(
+            theme_ids.as_slice(),
+            chiron_client::AVAILABLE_THEMES.as_slice()
+        );
+        let language_tags: Vec<&str> = Lang::ALL.iter().map(|lang| lang.tag()).collect();
+        assert_eq!(
+            language_tags.as_slice(),
+            chiron_client::AVAILABLE_LANGUAGES.as_slice()
+        );
     }
 
     #[test]

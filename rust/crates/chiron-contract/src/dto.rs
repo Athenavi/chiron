@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 pub const AUTH_MODE_LOCAL: &str = "local";
 /// `AuthSessionRequest::mode` 的单密码登录取值。
 pub const AUTH_MODE_PASSWORD: &str = "password";
+/// Maximum UTF-8 byte length of one session message body.
+///
+/// Mirrors the gateway's `MESSAGE_CONTENT_MAX_BYTES`; the gateway remains the authority.
+pub const MESSAGE_CONTENT_MAX_BYTES: usize = 48 * 1024;
 
 /// 登录 / 建会话请求体。
 ///

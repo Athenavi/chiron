@@ -1833,20 +1833,8 @@ async fn with_provider_injects_an_agent_on_sqlite_state() {
 }
 
 #[tokio::test]
-async fn turn_route_follows_the_configured_sessions_path() {
-    let mock = Arc::new(MockProvider::new(vec![text_step("custom path", 1, 1)]));
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = Arc::new(SqliteStore::open(dir.path().join("chiron.db")).expect("open store"));
-    store.migrate().expect("migrate");
-    let state = AppState::with_sqlite_store(
-        Config {
-            sessions_path: "api/chats".to_owned(),
-            turn_timeout: Duration::from_secs(5),
-            ..Config::default()
-        },
-        Arc::clone(&store),
-    )
-    .with_agent(AgentService::new(mock).with_model("mock-model"));
+async fn session_route_is_a_fixed_protocol_contract() {
+    let state = AppState::default();
     let app = app_for(&state);
     let (token, _owner) = bootstrap_owner(&app).await;
     let (status, body) = send(
@@ -1857,35 +1845,17 @@ async fn turn_route_follows_the_configured_sessions_path() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let session_id = body["data"]["id"].as_str().expect("session id").to_owned();
-    let (status, body) = send(
-        &app,
-        with_token(
-            post_json(
-                &format!("/api/chats/{session_id}/messages"),
-                &json!({ "content": "hi" }),
-            ),
-            &token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    // 默认路径在自定义 sessions_path 下没有注册。
-    let (status, body) = run_turn(&app, &token, &session_id, Some(json!({}))).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    // 配置的路径生效。
+    // 路由路径是固定的协议契约；没有逐路由环境变量/字段可以移动它。
     let (status, body) = send(
         &app,
         with_token(
-            post_json(&format!("/api/chats/{session_id}/turns"), &json!({})),
+            post_json("/v1/sessions", &json!({ "title": "fixed" })),
             &token,
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["status"], "completed");
-    assert_eq!(body["data"]["messages"][0]["content"], "custom path");
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
 // ---------------------------------------------------------------------------

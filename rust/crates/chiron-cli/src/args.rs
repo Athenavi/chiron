@@ -31,6 +31,8 @@ pub struct ServeOptions {
     /// `None` 时 `serve` 只提供网关 API；`Some` 时目录与其中的 `index.html` 在
     /// `bind` 阶段（绑定端口/打开数据库之前）校验，非法目录按用法错误退出（码 2）。
     pub web_dir: Option<PathBuf>,
+    /// `--config`：可选的类型化 JSON 启动配置文件；环境变量优先级更高。
+    pub config: Option<PathBuf>,
     /// `--bind`：监听地址，默认 [`DEFAULT_BIND_ADDR`]（`127.0.0.1:8080`）。
     pub bind: SocketAddr,
     /// `--allow-non-loopback`：显式允许绑定非回环地址。
@@ -118,7 +120,7 @@ pub fn help_text() -> &'static str {
         "Operations and standalone gateway server CLI for Chiron.\n",
         "\n",
         "Usage:\n",
-        "  chiron-cli serve --data-dir <DIR> [--workspace <DIR>] [--web-dir <DIR>] [--bind <ADDR>] [--allow-non-loopback]\n",
+        "  chiron-cli serve --data-dir <DIR> [--config <FILE>] [--workspace <DIR>] [--web-dir <DIR>] [--bind <ADDR>] [--allow-non-loopback]\n",
         "  chiron-cli migrate --data-dir <DIR>\n",
         "  chiron-cli health [--url <URL>]\n",
         "  chiron-cli --help | --version\n",
@@ -152,6 +154,13 @@ pub fn help_text() -> &'static str {
         "\n",
         "Options:\n",
         "  --data-dir <DIR>      Data directory for serve/migrate; database is <DIR>/chiron.db.\n",
+        "  --config <FILE>       Optional typed JSON startup config (schemaVersion 1). Supported\n",
+        "                        settings: local_bootstrap, max_body_bytes,\n",
+        "                        media_upload_body_max_bytes, request_timeout_secs, turn_timeout_secs,\n",
+        "                        sse_heartbeat_secs, cors_origins, login_rate_limit_max_attempts,\n",
+        "                        login_rate_limit_window_secs, login_rate_limit_max_keys; optional\n",
+        "                        absolute paths marketIndex and mediaRoot. Environment overrides\n",
+        "                        supplied by the service manager still take precedence.\n",
         "  --workspace <DIR>     Optional existing workspace directory for serve. <DIR> is\n",
         "                        canonicalized and validated before binding or opening the\n",
         "                        database (must exist, be a directory, and not be a filesystem\n",
@@ -178,6 +187,9 @@ pub fn help_text() -> &'static str {
         "  CHIRON_OPENAI_API_KEY    API key for an OpenAI-compatible provider.\n",
         "  CHIRON_OPENAI_MODEL      Model name. The agent is enabled only when both key and model are set.\n",
         "  CHIRON_OPENAI_BASE_URL   Optional base URL; default https://api.openai.com/v1.\n",
+        "  CHIRON_GATEWAY_* values are deprecated compatibility overrides (except route-path\n",
+        "  variables and CHIRON_GATEWAY_BIND_ADDR, which are rejected); prefer --config or\n",
+        "  the /v1/admin/settings API so effective/restart semantics remain visible.\n",
         "  If the key or model is missing or invalid, serve still starts, logs that the\n",
         "  agent is disabled, and POST /v1/sessions/{id}/turns returns 503.\n",
         "\n",
@@ -218,6 +230,7 @@ fn parse_serve(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> 
     let mut data_dir: Option<PathBuf> = None;
     let mut workspace: Option<PathBuf> = None;
     let mut web_dir: Option<PathBuf> = None;
+    let mut config: Option<PathBuf> = None;
     let mut bind: Option<SocketAddr> = None;
     let mut allow_non_loopback = false;
 
@@ -251,6 +264,13 @@ fn parse_serve(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> 
                 let value = option_value(inline, &mut args, name)?;
                 web_dir = Some(path_value(&value, name)?);
             }
+            "--config" => {
+                if config.is_some() {
+                    return Err(duplicate_option(name));
+                }
+                let value = option_value(inline, &mut args, name)?;
+                config = Some(path_value(&value, name)?);
+            }
             "--bind" => {
                 if bind.is_some() {
                     return Err(duplicate_option(name));
@@ -282,6 +302,7 @@ fn parse_serve(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> 
     validate_bind(bind, allow_non_loopback)?;
     Ok(Command::Serve(ServeOptions {
         data_dir,
+        config,
         workspace,
         web_dir,
         bind,
@@ -474,6 +495,7 @@ mod tests {
             parse(&["serve", "--data-dir", "data"]).expect("default serve"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("data"),
+                config: None,
                 workspace: None,
                 web_dir: None,
                 bind: "127.0.0.1:8080".parse().expect("default bind"),
@@ -491,6 +513,7 @@ mod tests {
             .expect("inline values"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("relative/data"),
+                config: None,
                 workspace: None,
                 web_dir: Some(PathBuf::from("relative/web")),
                 bind: "127.0.0.1:0".parse().expect("bind"),
@@ -501,6 +524,7 @@ mod tests {
             parse(&["serve", "--data-dir", "data", "--bind", "[::1]:9090"]).expect("ipv6 loopback"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("data"),
+                config: None,
                 workspace: None,
                 web_dir: None,
                 bind: "[::1]:9090".parse().expect("bind"),
@@ -523,6 +547,7 @@ mod tests {
             .expect("explicit opt-in"),
             Command::Serve(ServeOptions {
                 data_dir: PathBuf::from("data"),
+                config: None,
                 workspace: None,
                 web_dir: None,
                 bind: "0.0.0.0:8080".parse().expect("bind"),
@@ -554,6 +579,7 @@ mod tests {
                 parse(&args).expect("workspace option"),
                 Command::Serve(ServeOptions {
                     data_dir: PathBuf::from("data"),
+                    config: None,
                     workspace: Some(PathBuf::from("relative/ws")),
                     web_dir: None,
                     bind: "127.0.0.1:8080".parse().expect("default bind"),
@@ -562,6 +588,25 @@ mod tests {
                 "args: {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn serve_accepts_a_typed_config_file_path() {
+        let command = parse(&[
+            "serve",
+            "--data-dir",
+            "data",
+            "--config",
+            "chiron-config.json",
+        ])
+        .expect("config flag");
+        let Command::Serve(options) = command else {
+            panic!("expected serve command");
+        };
+        assert_eq!(
+            options.config.as_deref(),
+            Some(std::path::Path::new("chiron-config.json"))
+        );
     }
 
     #[test]

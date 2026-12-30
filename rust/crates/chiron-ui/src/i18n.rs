@@ -33,8 +33,8 @@ impl Lang {
     /// 回退语言（文案缺失时）。
     pub const FALLBACK: Lang = Self::EnUs;
 
-    /// 默认语言（首次运行/未检测到系统语言时）。
-    pub const DEFAULT: Lang = Self::EnUs;
+    /// 默认语言（与服务端/client 的 `DEFAULT_LANGUAGE` 一致；入口 seed 应引用它）。
+    pub const DEFAULT: Lang = Self::ZhCn;
 
     /// BCP-47 语言标签。
     pub const fn tag(self) -> &'static str {

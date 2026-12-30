@@ -58,7 +58,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chiron_client::{
-    AuthUser, ChironClient, ClientError, MemoryCreateRequest, MemoryItem, MemoryKind,
+    AuthUser, ChironClient, ClientError, MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT,
+    MEMORY_MAX_TAGS, MEMORY_TAG_MAX_CHARS, MemoryCreateRequest, MemoryItem, MemoryKind,
     MemoryListResponse, MemoryPurgeRequest, MemoryQuery, MemoryScope, MemoryUpdateRequest,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
@@ -81,16 +82,10 @@ use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
 use crate::theme::ThemeName;
 
-/// 列表每页条数（与网关默认值一致）。
-pub const MEMORY_PAGE_LIMIT: u32 = 20;
 /// Memory 内容列最大宽度（DSH 页面容器 960px）。
 const MEMORY_CONTENT_WIDTH: f32 = 960.0;
-/// 与网关 / store 一致的内容上限，用于编辑器提示与本地校验。
-const MEMORY_CONTENT_LIMIT: usize = 4000;
-const MEMORY_TAG_LIMIT: usize = 16;
-const MEMORY_TAG_CHAR_LIMIT: usize = 48;
+/// 搜索串上限：client 尚未导出同名常量，暂与 gateway/store 的 100 对齐。
 const MEMORY_SEARCH_LIMIT: usize = 100;
-const MEMORY_SESSION_LIMIT: usize = 200;
 
 // ---------------------------------------------------------------------------------------------
 // 数据源
@@ -266,12 +261,14 @@ pub enum DraftProblem {
     TooManyTags,
     /// 单个标签超过 48 字符。
     TagTooLong,
+    /// 标签包含控制字符（网关/store 会拒绝）。
+    TagInvalid,
     /// 会话级记忆缺少会话 id。
     SessionRequired,
 }
 
 /// 把标签输入串按逗号（`,` / `，`）或换行拆分：trim、去掉前导 `#`、丢弃空项、按 ASCII
-/// 大小写去重，保留首次出现的写法。与网关 `normalize_tags` 的规则一致。
+/// 大小写去重，保留首次出现的写法。控制字符等服务端会拒绝的规则由 `validate_tags` 检查。
 pub fn parse_tags(raw: &str) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
     for part in raw.split([',', '，', '\n', '\r']) {
@@ -295,22 +292,25 @@ pub fn validate_content(raw: &str) -> Result<String, DraftProblem> {
     if content.is_empty() {
         return Err(DraftProblem::ContentRequired);
     }
-    if content.chars().count() > MEMORY_CONTENT_LIMIT {
+    if content.chars().count() > MEMORY_CONTENT_MAX_CHARS {
         return Err(DraftProblem::ContentTooLong);
     }
     Ok(content.to_owned())
 }
 
-/// 校验标签数量与长度。
+/// 校验标签数量、长度与控制字符（与网关/store 的拒绝规则对齐）。
 fn validate_tags(tags: Vec<String>) -> Result<Vec<String>, DraftProblem> {
-    if tags.len() > MEMORY_TAG_LIMIT {
+    if tags.len() > MEMORY_MAX_TAGS {
         return Err(DraftProblem::TooManyTags);
     }
     if tags
         .iter()
-        .any(|tag| tag.chars().count() > MEMORY_TAG_CHAR_LIMIT)
+        .any(|tag| tag.chars().count() > MEMORY_TAG_MAX_CHARS)
     {
         return Err(DraftProblem::TagTooLong);
+    }
+    if tags.iter().any(|tag| tag.chars().any(char::is_control)) {
+        return Err(DraftProblem::TagInvalid);
     }
     Ok(tags)
 }
@@ -328,9 +328,6 @@ pub fn build_create_request(
     let content = validate_content(content)?;
     let tags = validate_tags(parse_tags(tags_raw))?;
     let session_id = session_raw.trim();
-    if session_id.chars().count() > MEMORY_SESSION_LIMIT {
-        return Err(DraftProblem::SessionRequired);
-    }
     match scope {
         MemoryScope::User => Ok(MemoryCreateRequest::new(content, kind, scope).with_tags(tags)),
         MemoryScope::Session => {
@@ -432,6 +429,7 @@ const MEMORY_TEXT_ZH: MemoryText = MemoryText {
     problem_content_too_long: "内容不能超过 4000 个字符。",
     problem_too_many_tags: "标签最多 16 个。",
     problem_tag_too_long: "单个标签不能超过 48 个字符。",
+    problem_tag_invalid: "标签不能包含控制字符。",
     problem_session_required: "会话级记忆需要一个有效且属于你的会话 ID。",
 };
 
@@ -505,6 +503,7 @@ const MEMORY_TEXT_EN: MemoryText = MemoryText {
     problem_content_too_long: "Content must not exceed 4000 characters.",
     problem_too_many_tags: "At most 16 tags are allowed.",
     problem_tag_too_long: "A tag must not exceed 48 characters.",
+    problem_tag_invalid: "Tags must not contain control characters.",
     problem_session_required: "A session-scoped memory needs a valid session ID owned by you.",
 };
 
@@ -578,6 +577,7 @@ const MEMORY_TEXT_AR: MemoryText = MemoryText {
     problem_content_too_long: "لا يجوز أن يتجاوز المحتوى 4000 حرف.",
     problem_too_many_tags: "الحد الأقصى 16 وسمًا.",
     problem_tag_too_long: "لا يجوز أن يتجاوز الوسم 48 حرفًا.",
+    problem_tag_invalid: "لا يجوز أن تحتوي الوسوم على أحرف تحكم.",
     problem_session_required: "ذاكرة الجلسة تحتاج إلى معرّف جلسة صالح تملكه.",
 };
 
@@ -652,6 +652,7 @@ struct MemoryText {
     problem_content_too_long: &'static str,
     problem_too_many_tags: &'static str,
     problem_tag_too_long: &'static str,
+    problem_tag_invalid: &'static str,
     problem_session_required: &'static str,
 }
 
@@ -688,6 +689,7 @@ fn problem_text(lang: Lang, problem: DraftProblem) -> &'static str {
         DraftProblem::ContentTooLong => text.problem_content_too_long,
         DraftProblem::TooManyTags => text.problem_too_many_tags,
         DraftProblem::TagTooLong => text.problem_tag_too_long,
+        DraftProblem::TagInvalid => text.problem_tag_invalid,
         DraftProblem::SessionRequired => text.problem_session_required,
     }
 }
@@ -948,7 +950,7 @@ impl MemoryController {
             scope: self.scope_filter,
             session_id: None,
             search: (!self.search.is_empty()).then(|| self.search.clone()),
-            limit: MEMORY_PAGE_LIMIT,
+            limit: MEMORY_DEFAULT_PAGE_LIMIT,
             offset,
         }
     }
@@ -2873,14 +2875,17 @@ mod tests {
     use std::task::{Context as TaskContext, Poll, Waker};
 
     use crate::i18n::Lang;
-    use chiron_client::{AuthUser, ClientError};
+    use chiron_client::{
+        AuthUser, ClientError, MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT,
+        MEMORY_MAX_TAGS, MEMORY_TAG_MAX_CHARS,
+    };
 
     use super::{
-        DraftProblem, MEMORY_PAGE_LIMIT, MEMORY_SEARCH_LIMIT, MemoryController,
-        MemoryCreateRequest, MemoryDataSource, MemoryFailure, MemoryFuture, MemoryItem, MemoryKind,
-        MemoryListResponse, MemoryLoad, MemoryPurgeRequest, MemoryQuery, MemoryScope,
-        MemoryUpdateRequest, build_create_request, build_update_request, failure_copy, load_page,
-        memory_text, parse_tags, problem_text, validate_content,
+        DraftProblem, MEMORY_SEARCH_LIMIT, MemoryController, MemoryCreateRequest, MemoryDataSource,
+        MemoryFailure, MemoryFuture, MemoryItem, MemoryKind, MemoryListResponse, MemoryLoad,
+        MemoryPurgeRequest, MemoryQuery, MemoryScope, MemoryUpdateRequest, build_create_request,
+        build_update_request, failure_copy, load_page, memory_text, parse_tags, problem_text,
+        validate_content,
     };
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -3026,7 +3031,7 @@ mod tests {
         MemoryListResponse {
             items: ids.iter().map(|(id, content)| item(id, content)).collect(),
             total,
-            limit: MEMORY_PAGE_LIMIT,
+            limit: MEMORY_DEFAULT_PAGE_LIMIT,
             offset: 0,
         }
     }
@@ -3107,7 +3112,7 @@ mod tests {
         assert_eq!(query.scope, Some(MemoryScope::Session));
         assert_eq!(query.session_id, None);
         assert_eq!(query.search.as_deref(), Some("keyword   two"));
-        assert_eq!(query.limit, MEMORY_PAGE_LIMIT);
+        assert_eq!(query.limit, MEMORY_DEFAULT_PAGE_LIMIT);
         assert_eq!(query.offset, 40);
         assert!(controller.has_active_filters());
 
@@ -3253,12 +3258,12 @@ mod tests {
             validate_content("   "),
             Err(DraftProblem::ContentRequired)
         ));
-        let long = "x".repeat(4001);
+        let long = "x".repeat(MEMORY_CONTENT_MAX_CHARS + 1);
         assert!(matches!(
             validate_content(&long),
             Err(DraftProblem::ContentTooLong)
         ));
-        let boundary = "y".repeat(4000);
+        let boundary = "y".repeat(MEMORY_CONTENT_MAX_CHARS);
         assert_eq!(
             validate_content(&format!("  {boundary}  ")).unwrap(),
             boundary
@@ -3294,7 +3299,7 @@ mod tests {
         assert!(request.tags.is_empty());
 
         // 标签数量 / 长度上限（去重后仍超限才报错）。
-        let too_many = (0..17)
+        let too_many = (0..(MEMORY_MAX_TAGS + 1))
             .map(|i| format!("t{i}"))
             .collect::<Vec<_>>()
             .join(",");
@@ -3313,7 +3318,7 @@ mod tests {
             )
             .is_ok()
         );
-        let long_tag = "t".repeat(49);
+        let long_tag = "t".repeat(MEMORY_TAG_MAX_CHARS + 1);
         assert_eq!(
             build_create_request("c", MemoryKind::Note, MemoryScope::User, "", &long_tag),
             Err(DraftProblem::TagTooLong)
@@ -3324,10 +3329,37 @@ mod tests {
                 MemoryKind::Note,
                 MemoryScope::User,
                 "",
-                &"t".repeat(48)
+                &"t".repeat(MEMORY_TAG_MAX_CHARS)
             )
             .is_ok()
         );
+        // 控制字符会被网关/store 拒绝；本地必须提前拦截，不能把不可持久化的标签发出去。
+        assert_eq!(
+            build_create_request(
+                "c",
+                MemoryKind::Note,
+                MemoryScope::User,
+                "",
+                "ok,\u{0007}bad"
+            ),
+            Err(DraftProblem::TagInvalid)
+        );
+
+        // 用户级忽略遗留的长会话输入；会话级只要求非空，长度/归属交给网关最终校验。
+        let long_session = "s".repeat(2000);
+        assert!(
+            build_create_request("c", MemoryKind::Note, MemoryScope::User, &long_session, "")
+                .is_ok()
+        );
+        let request = build_create_request(
+            "c",
+            MemoryKind::Note,
+            MemoryScope::Session,
+            &long_session,
+            "",
+        )
+        .expect("不臆造 client 未导出的会话上限，交给网关校验");
+        assert_eq!(request.session_id.as_deref(), Some(long_session.as_str()));
 
         // 更新请求总是携带内容 / 种类 / 标签；空标签串表示清空。
         let update = build_update_request("  new content ", MemoryKind::Preference, "  ")
@@ -3397,6 +3429,7 @@ mod tests {
                 DraftProblem::ContentTooLong,
                 DraftProblem::TooManyTags,
                 DraftProblem::TagTooLong,
+                DraftProblem::TagInvalid,
                 DraftProblem::SessionRequired,
             ] {
                 assert!(!problem_text(lang, problem).is_empty());

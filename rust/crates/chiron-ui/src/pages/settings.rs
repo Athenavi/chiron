@@ -47,7 +47,8 @@
 //!
 //! # 明确未提供
 //!
-//! 2FA、字体缩放、键盘快捷键、Provider/模型配置没有真实后端；页面不渲染假开关，只在页尾说明。
+//! 2FA、字体缩放、键盘快捷键没有真实后端；页面不渲染假开关，只在页尾说明。
+//! Provider/模型配置不在本页重复，真实入口是独立的 Models 页面。
 //! 账户编辑、登出、头像上传与安全设置属于 Profile/登录流程，未在此页实现。
 
 use std::future::Future;
@@ -428,6 +429,19 @@ impl SettingsEffect {
     }
 }
 
+/// 顶栏/侧栏等外部入口请求切换偏好后的状态机结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsRequestOutcome {
+    /// 没有变化，或正有保存在途（避免并发写入互相覆盖）。
+    Ignored,
+    /// 首次加载正在进行；请求已暂存，加载成功后会自动保存。
+    Queued,
+    /// 尚未加载（或上次加载失败）；调用方应触发一次真实加载。
+    NeedsLoad,
+    /// 立即开始保存，调用方把 `save_preferences` 结果交回 `apply_save`。
+    Saving(SettingsSaveRequest),
+}
+
 /// 与 GPUI 解耦的 Settings 状态机。
 ///
 /// 不发起 I/O：调用方用 [`Self::begin_load`]/[`Self::begin_theme`]/[`Self::begin_language`]
@@ -450,6 +464,10 @@ pub struct SettingsState {
     save_flight: Option<SettingsSaveRequest>,
     account: SettingsAccountState,
     account_flight: Option<SettingsAccountToken>,
+    /// 加载完成前由外部入口（顶栏/侧栏/静态 Settings）请求的主题。
+    pending_theme: Option<ThemeName>,
+    /// 加载完成前由外部入口请求的语言。
+    pending_language: Option<Lang>,
     next_generation: u64,
 }
 
@@ -468,6 +486,8 @@ impl SettingsState {
             save_flight: None,
             account: SettingsAccountState::Idle,
             account_flight: None,
+            pending_theme: None,
+            pending_language: None,
             next_generation: 0,
         }
     }
@@ -600,6 +620,9 @@ impl SettingsState {
     fn fail_load(&mut self, error: SettingsError) -> SettingsEffect {
         self.phase = SettingsLoadPhase::Failed;
         self.load_error = Some(error.clone());
+        // 加载失败时丢弃排队请求：不能把用户点击“记到”下一次无关的重试上。
+        self.pending_theme = None;
+        self.pending_language = None;
         SettingsEffect::LoadFailed(error)
     }
 
@@ -618,6 +641,84 @@ impl SettingsState {
             language,
             ..self.selected
         };
+        self.begin_save(target)
+    }
+
+    /// 顶栏/侧栏请求切换主题。
+    ///
+    /// - 已加载且空闲：走既有 `begin_theme`（乐观选中、单在途保存）。
+    /// - 首次加载中：暂存，加载成功后由 [`Self::take_pending_save`] 合并保存。
+    /// - 尚未加载/上次失败：返回 [`SettingsRequestOutcome::NeedsLoad`]，由调用方重试加载。
+    /// - 保存进行中：忽略，避免并发写入以最后回包为准造成覆盖。
+    pub fn request_theme(&mut self, theme: ThemeName) -> SettingsRequestOutcome {
+        self.request_change(Some(theme), None)
+    }
+
+    /// 顶栏/侧栏请求切换语言；规则同 [`Self::request_theme`]。
+    pub fn request_language(&mut self, language: Lang) -> SettingsRequestOutcome {
+        self.request_change(None, Some(language))
+    }
+
+    fn request_change(
+        &mut self,
+        theme: Option<ThemeName>,
+        language: Option<Lang>,
+    ) -> SettingsRequestOutcome {
+        if self.save_flight.is_some() {
+            return SettingsRequestOutcome::Ignored;
+        }
+        // 与“当前有效目标”比较：加载中可能已有排队值，用户点回 seed 值必须能撤销它。
+        let effective = SettingsValues {
+            theme: self.pending_theme.unwrap_or(self.selected.theme),
+            language: self.pending_language.unwrap_or(self.selected.language),
+        };
+        let target = SettingsValues {
+            theme: theme.unwrap_or(effective.theme),
+            language: language.unwrap_or(effective.language),
+        };
+        if target == effective {
+            return SettingsRequestOutcome::Ignored;
+        }
+        if self.can_edit() {
+            let request = self
+                .begin_save(target)
+                .expect("can_edit() 且 target 与 selected 不同");
+            return SettingsRequestOutcome::Saving(request);
+        }
+        if let Some(theme) = theme {
+            self.pending_theme = Some(theme);
+        }
+        if let Some(language) = language {
+            self.pending_language = Some(language);
+        }
+        if self.load_flight.is_some() {
+            SettingsRequestOutcome::Queued
+        } else {
+            SettingsRequestOutcome::NeedsLoad
+        }
+    }
+
+    /// 加载成功后取出排队请求，合并服务端返回的另一个字段并开始保存。
+    ///
+    /// 只在 `apply_load` 成功返回 `Loaded` 后调用；没有排队请求或合并后与服务端值
+    /// 相同（用户要的正是已保存值）时不发起请求。
+    pub fn take_pending_save(&mut self) -> Option<SettingsSaveRequest> {
+        if !self.can_edit() {
+            return None;
+        }
+        if self.pending_theme.is_none() && self.pending_language.is_none() {
+            return None;
+        }
+        let mut target = self.selected;
+        if let Some(theme) = self.pending_theme.take() {
+            target.theme = theme;
+        }
+        if let Some(language) = self.pending_language.take() {
+            target.language = language;
+        }
+        if target == self.selected {
+            return None;
+        }
         self.begin_save(target)
     }
 
@@ -869,6 +970,29 @@ impl SettingsPage {
         }
     }
 
+    /// 顶栏/侧栏/静态 Settings 的统一偏好入口：主题切换。
+    ///
+    /// 必须经过本页状态机，成功后由 [`SettingsEvent::PreferencesSaved`] 通知 Shell
+    /// 应用服务端确认值；失败时状态机回滚，Shell 保持上次确认值。
+    pub fn request_theme(&mut self, theme: ThemeName, cx: &mut Context<Self>) {
+        let outcome = self.state.request_theme(theme);
+        self.handle_request(outcome, cx);
+    }
+
+    /// 顶栏/侧栏/静态 Settings 的统一偏好入口：语言切换。
+    pub fn request_language(&mut self, language: Lang, cx: &mut Context<Self>) {
+        let outcome = self.state.request_language(language);
+        self.handle_request(outcome, cx);
+    }
+
+    fn handle_request(&mut self, outcome: SettingsRequestOutcome, cx: &mut Context<Self>) {
+        match outcome {
+            SettingsRequestOutcome::Ignored | SettingsRequestOutcome::Queued => {}
+            SettingsRequestOutcome::NeedsLoad => self.reload(cx),
+            SettingsRequestOutcome::Saving(request) => self.save(request, cx),
+        }
+    }
+
     fn save(&mut self, request: SettingsSaveRequest, cx: &mut Context<Self>) {
         let Some(source) = self.source.clone() else {
             // can_edit() 只有在已加载时（必已有 source）才为真；这里仍防御性回滚。
@@ -903,6 +1027,10 @@ impl SettingsPage {
                     language: values.language,
                 });
                 self.start_account_load(cx);
+                // 顶栏/侧栏在首次加载期间点的偏好，现在与服务端值合并后真实保存。
+                if let Some(request) = self.state.take_pending_save() {
+                    self.save(request, cx);
+                }
                 cx.notify();
             }
             SettingsEffect::Saved(values) => {
@@ -1860,9 +1988,9 @@ const TEXT: &[(T, [&str; 3])] = &[
     (
         T::UnsupportedBody,
         [
-            "字号、键盘快捷键、两步验证和 Provider 配置目前没有真实后端支持，因此这里不提供这些开关。",
-            "Font size, keyboard shortcuts, two-factor authentication and provider configuration don't have a real backend yet, so no controls are shown for them.",
-            "حجم الخط واختصارات لوحة المفاتيح والمصادقة الثنائية وإعداد المزوّد ليست مدعومة بخادم حقيقي بعد، لذا لا تظهر لها عناصر تحكم.",
+            "字号、键盘快捷键和两步验证目前没有真实后端支持，因此这里不提供这些开关；模型服务商（Provider）与模型配置请前往「模型」页面。",
+            "Font size, keyboard shortcuts and two-factor authentication don't have a real backend yet, so no controls are shown for them. Model providers and models are configured on the Models page.",
+            "حجم الخط واختصارات لوحة المفاتيح والمصادقة الثنائية ليست مدعومة بخادم حقيقي بعد، لذا لا تظهر لها عناصر تحكم؛ يمكن إعداد مزوّدي النماذج والنماذج من صفحة النماذج.",
         ],
     ),
 ];
@@ -1889,8 +2017,9 @@ mod tests {
     // 导致 `#[test]` 被解析成 gpui-kit 的宏并触发递归展开。测试不需要任何 GPUI 项。
     use super::{
         SettingsAccountState, SettingsDataSource, SettingsEffect, SettingsError, SettingsErrorKind,
-        SettingsFuture, SettingsLoadPhase, SettingsState, SettingsValues, T, error_reason,
-        language_index, native_language_name, text, theme_icon, theme_index, theme_label,
+        SettingsFuture, SettingsLoadPhase, SettingsRequestOutcome, SettingsState, SettingsValues,
+        T, error_reason, language_index, native_language_name, text, theme_icon, theme_index,
+        theme_label,
     };
     use crate::i18n::Lang;
     use crate::icons::IconKind;
@@ -2141,6 +2270,144 @@ mod tests {
         assert!(!state.save_success());
         assert!(!state.is_saving());
         assert!(state.can_edit());
+    }
+
+    #[test]
+    fn external_request_before_load_is_queued_then_merged_with_server_values() {
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        assert_eq!(
+            state.request_theme(ThemeName::ChironDark),
+            SettingsRequestOutcome::NeedsLoad
+        );
+        assert_eq!(
+            state.request_language(Lang::Ar),
+            SettingsRequestOutcome::NeedsLoad
+        );
+        assert!(!state.is_saving());
+
+        let token = state.begin_load().expect("first load starts");
+        assert_eq!(
+            state.request_theme(ThemeName::ChironDark),
+            SettingsRequestOutcome::Ignored,
+            "the same theme is already queued before the load finishes"
+        );
+        assert_eq!(
+            state.apply_load(token, Ok(prefs(THEME_DARK, LANGUAGE_ZH_CN))),
+            SettingsEffect::Loaded(DARK_ZH)
+        );
+
+        // 加载返回的 zh-CN 保留；用户排队的 Ar 与之合并后真实保存，而不是先本地改。
+        let request = state
+            .take_pending_save()
+            .expect("queued request starts saving");
+        assert_eq!(request.target(), &prefs(THEME_DARK, LANGUAGE_AR));
+        assert_eq!(state.values(), DARK_ZH);
+        assert_eq!(
+            state.selected_values(),
+            SettingsValues::new(ThemeName::ChironDark, Lang::Ar)
+        );
+        // 旧加载令牌的迟到回包不能再覆盖保存中的状态。
+        assert_eq!(
+            state.apply_load(token, Ok(prefs(THEME_LIGHT, LANGUAGE_EN_US))),
+            SettingsEffect::Ignored
+        );
+        assert_eq!(
+            state.apply_save(request, Ok(prefs(THEME_DARK, LANGUAGE_AR))),
+            SettingsEffect::Saved(SettingsValues::new(ThemeName::ChironDark, Lang::Ar))
+        );
+        assert_eq!(
+            state.values(),
+            SettingsValues::new(ThemeName::ChironDark, Lang::Ar)
+        );
+    }
+
+    #[test]
+    fn a_later_queued_selection_overrides_the_earlier_one() {
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let token = state.begin_load().expect("first load starts");
+        assert_eq!(
+            state.request_theme(ThemeName::ChironDark),
+            SettingsRequestOutcome::Queued
+        );
+        // 加载期间再点回 seed 值：覆盖早先排队值，而不是保留旧请求稍后偷偷写回。
+        assert_eq!(
+            state.request_theme(ThemeName::ChironLight),
+            SettingsRequestOutcome::Queued
+        );
+        assert_eq!(
+            state.apply_load(token, Ok(prefs(THEME_LIGHT, LANGUAGE_EN_US))),
+            SettingsEffect::Loaded(LIGHT_EN)
+        );
+        assert!(state.take_pending_save().is_none());
+        assert_eq!(state.values(), LIGHT_EN);
+    }
+
+    #[test]
+    fn request_while_saving_is_ignored_and_stale_save_tokens_do_not_apply() {
+        let mut state = loaded_state(DARK_ZH);
+        let request = match state.request_theme(ThemeName::ChironLight) {
+            SettingsRequestOutcome::Saving(request) => request,
+            other => panic!("expected a save request, got {other:?}"),
+        };
+        assert_eq!(
+            state.request_language(Lang::Ar),
+            SettingsRequestOutcome::Ignored,
+            "a second write while saving must not race the in-flight request"
+        );
+        assert_eq!(
+            state.apply_save(request.clone(), Ok(prefs(THEME_LIGHT, LANGUAGE_ZH_CN))),
+            SettingsEffect::Saved(SettingsValues::new(ThemeName::ChironLight, Lang::ZhCn))
+        );
+        // 同一令牌重复/迟到回包必须被忽略。
+        assert_eq!(
+            state.apply_save(request, Ok(prefs(THEME_DARK, LANGUAGE_AR))),
+            SettingsEffect::Ignored
+        );
+        assert_eq!(
+            state.values(),
+            SettingsValues::new(ThemeName::ChironLight, Lang::ZhCn)
+        );
+
+        // 通过同一入口再次请求并失败：写入口的乐观值回滚，Shell 的已确认值不变。
+        let request = match state.request_language(Lang::Ar) {
+            SettingsRequestOutcome::Saving(request) => request,
+            other => panic!("expected a save request, got {other:?}"),
+        };
+        assert_eq!(state.selected_language(), Lang::Ar);
+        let effect = state.apply_save(request, Err(server_error()));
+        assert!(matches!(effect, SettingsEffect::SaveFailed(_)));
+        assert_eq!(
+            state.values(),
+            SettingsValues::new(ThemeName::ChironLight, Lang::ZhCn)
+        );
+        assert_eq!(state.selected_values(), state.values());
+        assert!(state.can_edit());
+    }
+
+    #[test]
+    fn queued_external_request_is_dropped_when_load_fails() {
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let token = state.begin_load().expect("load starts");
+        assert_eq!(
+            state.request_theme(ThemeName::ChironDark),
+            SettingsRequestOutcome::Queued
+        );
+        assert!(matches!(
+            state.apply_load(token, Err(server_error())),
+            SettingsEffect::LoadFailed(_)
+        ));
+        assert!(!state.can_edit());
+
+        let token = state.begin_load().expect("retry starts");
+        assert_eq!(
+            state.apply_load(token, Ok(prefs(THEME_LIGHT, LANGUAGE_EN_US))),
+            SettingsEffect::Loaded(LIGHT_EN)
+        );
+        assert!(
+            state.take_pending_save().is_none(),
+            "a failed load must not silently apply a stale queued click"
+        );
+        assert_eq!(state.values(), LIGHT_EN);
     }
 
     #[test]

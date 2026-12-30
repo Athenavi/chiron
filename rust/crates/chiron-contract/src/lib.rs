@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 pub use dto::{
     AUTH_MODE_LOCAL, AUTH_MODE_PASSWORD, AuthSessionRequest, AuthSessionResponse, AuthUser,
-    CreateSessionRequest, SessionListResponse, SessionSummary,
+    CreateSessionRequest, MESSAGE_CONTENT_MAX_BYTES, SessionListResponse, SessionSummary,
 };
 pub use routes::frontend_path_matches_route;
 pub use validate::{

@@ -89,7 +89,10 @@ use crate::auth::{
     validate_new_password,
 };
 use crate::config::{
-    AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE,
+    AUTH_BEARER_SCHEME, DEFAULT_AUTH_SESSION_PATH, DEFAULT_EVENTS_PATH, DEFAULT_HEALTH_PATH,
+    DEFAULT_KNOWLEDGE_PATH, DEFAULT_MODELS_PATH, DEFAULT_NOTIFICATIONS_PATH,
+    DEFAULT_PREFERENCES_PATH, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE,
+    DEFAULT_SESSIONS_PATH, DEFAULT_USAGE_PATH, DEFAULT_WORKSPACE_PATH,
     ERROR_CODE_AGENT_UNAVAILABLE, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
     ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
     ERROR_CODE_PROVIDER_UNAVAILABLE, ERROR_CODE_TOO_MANY_REQUESTS, ERROR_CODE_TURN_CONFLICT,
@@ -103,7 +106,7 @@ use crate::config::{
     ERROR_MESSAGE_NO_USER_MESSAGE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
     ERROR_MESSAGE_PROVIDER_UNAVAILABLE, ERROR_MESSAGE_TOO_MANY_REQUESTS,
     ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
-    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
+    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES,
 };
 use crate::config::{
     ERROR_CODE_CURRENT_PASSWORD, ERROR_CODE_INVALID_PASSWORD, ERROR_CODE_INVALID_PROFILE,
@@ -132,12 +135,12 @@ use crate::usage::UsageQuery;
 pub fn router(state: AppState) -> Router {
     let max_body_bytes = state.config().max_body_bytes;
     let timeout = state.config().request_timeout;
-    let health_path = normalize_path(&state.config().health_path);
-    let auth_path = normalize_path(&state.config().auth_session_path);
-    let sessions_path = normalize_path(&state.config().sessions_path);
-    let preferences_path = normalize_path(&state.config().preferences_path);
-    let usage_path = normalize_path(&state.config().usage_path);
-    let notifications_path = normalize_path(&state.config().notifications_path);
+    let health_path = DEFAULT_HEALTH_PATH;
+    let auth_path = DEFAULT_AUTH_SESSION_PATH;
+    let sessions_path = DEFAULT_SESSIONS_PATH;
+    let preferences_path = DEFAULT_PREFERENCES_PATH;
+    let usage_path = DEFAULT_USAGE_PATH;
+    let notifications_path = DEFAULT_NOTIFICATIONS_PATH.to_owned();
     let notifications_read_all_path =
         format!("{}/read-all", notifications_path.trim_end_matches('/'));
     let notification_read_path =
@@ -147,7 +150,7 @@ pub fn router(state: AppState) -> Router {
         format!("{}/clear-read", notifications_path.trim_end_matches('/'));
     let notifications_clear_all_path =
         format!("{}/clear-all", notifications_path.trim_end_matches('/'));
-    let models_path = normalize_path(&state.config().models_path);
+    let models_path = DEFAULT_MODELS_PATH;
     let models_probe_path = format!("{}/probe", models_path.trim_end_matches('/'));
     let model_providers_path = format!("{}/providers", models_path.trim_end_matches('/'));
     let model_provider_item_path = format!("{}/{{id}}", model_providers_path.trim_end_matches('/'));
@@ -174,10 +177,10 @@ pub fn router(state: AppState) -> Router {
     let media_path = crate::media::MEDIA_PATH.to_owned();
     let media_item_path = format!("{media_path}/{{id}}");
     let media_content_path = format!("{media_path}/{{id}}/content");
-    let workspace_path = normalize_path(&state.config().workspace_path);
+    let workspace_path = DEFAULT_WORKSPACE_PATH;
     let workspace_tree_path = format!("{}/tree", workspace_path.trim_end_matches('/'));
     let workspace_file_path = format!("{}/file", workspace_path.trim_end_matches('/'));
-    let knowledge_path = normalize_path(&state.config().knowledge_path);
+    let knowledge_path = DEFAULT_KNOWLEDGE_PATH;
     let knowledge_bases_path = format!("{}/bases", knowledge_path.trim_end_matches('/'));
     let knowledge_base_path = format!("{knowledge_bases_path}/{{kb_id}}");
     let knowledge_documents_path = format!("{knowledge_bases_path}/{{kb_id}}/documents");
@@ -195,16 +198,16 @@ pub fn router(state: AppState) -> Router {
 
     // 有限响应的接口：套超时层与 Content-Length 预检。
     let api_router = Router::new()
-        .route(&health_path, get(health))
+        .route(health_path, get(health))
         .route(
-            &auth_path,
+            auth_path,
             get(read_auth_session)
                 .post(create_auth_session)
                 .delete(delete_auth_session),
         )
         .route("/v1/auth/profile", patch(update_auth_profile))
         .route("/v1/auth/password", post(change_auth_password))
-        .route(&sessions_path, get(list_sessions).post(create_session))
+        .route(sessions_path, get(list_sessions).post(create_session))
         .route(
             &session_item_path,
             get(read_session)
@@ -212,11 +215,11 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_session),
         )
         .route(
-            &preferences_path,
+            preferences_path,
             get(read_preferences).put(save_preferences),
         )
-        .route(&usage_path, get(read_usage))
-        .route(&models_path, get(crate::models::read_models))
+        .route(usage_path, get(read_usage))
+        .route(models_path, get(crate::models::read_models))
         .route(
             &model_providers_path,
             get(crate::models::list_providers).post(crate::models::create_provider),
@@ -272,6 +275,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             crate::admin::ADMIN_AUDIT_PATH,
             get(crate::admin::list_admin_audit),
+        )
+        .route(
+            crate::admin::ADMIN_SETTINGS_PATH,
+            get(crate::admin::list_admin_settings),
+        )
+        .route(
+            crate::admin::ADMIN_SETTING_ITEM_PATH,
+            put(crate::admin::update_admin_setting),
         )
         .route(
             &agent_item_path,
@@ -331,7 +342,7 @@ pub fn router(state: AppState) -> Router {
 
     // 媒体路由使用独立请求体上限：默认 64 KiB（或配置值）只约束其它路由，媒体允许的
     // 512 KiB 原始字节经 base64 + JSON 包装后必须真实可达。超时沿用普通有限响应配置。
-    let media_body_limit = crate::media::MEDIA_UPLOAD_BODY_MAX_BYTES;
+    let media_body_limit = state.config().media_upload_body_max_bytes;
     let media_router = Router::new()
         .route(
             &media_path,
@@ -373,7 +384,7 @@ pub fn router(state: AppState) -> Router {
 
     // SSE 长连接：不套 TimeoutLayer，否则瀑布式事件流会被整体超时切断。
     let sse_router = Router::new()
-        .route(&normalize_path(&state.config().events_path), get(events))
+        .route(DEFAULT_EVENTS_PATH, get(events))
         .with_state(state);
 
     // 默认上限先作用于普通路由，再把带独立上限的媒体路由合并进来；这样 64 KiB 层不会
@@ -853,7 +864,12 @@ fn issue_session(state: &AppState, user: AuthUser) -> Response {
 
 /// 本地 owner 免口令引导：开关关闭 401，来源不是本机 403。
 fn local_bootstrap_session(state: &AppState, peer: Option<IpAddr>) -> Response {
-    if !state.config().local_bootstrap {
+    let allowed = state
+        .runtime_settings()
+        .read()
+        .map(|settings| settings.local_bootstrap())
+        .unwrap_or(false);
+    if !allowed {
         return error_response(
             StatusCode::UNAUTHORIZED,
             ERROR_CODE_UNAUTHORIZED,
@@ -2055,7 +2071,11 @@ async fn events(
     };
     Sse::new(sse_stream(
         subscription,
-        state.config().effective_heartbeat_interval(),
+        state
+            .runtime_settings()
+            .read()
+            .map(|settings| settings.sse_heartbeat_interval())
+            .unwrap_or(crate::config::DEFAULT_SSE_HEARTBEAT_INTERVAL),
     ))
     .into_response()
 }

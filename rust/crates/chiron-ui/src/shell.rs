@@ -267,20 +267,20 @@ impl AppShell {
         &self.theme
     }
 
-    /// 切换主题（`Chiron Light` / `Chiron Dark`）。
+    /// 应用一个已确认/本地的主题（不发起持久化）。UI 入口应调用
+    /// `PageHost` 的偏好请求方法，由 SettingsPage 统一保存。
     pub fn set_theme(&mut self, name: ThemeName) {
         self.theme = theme_for(name);
         self.dsh = dsh_theme_for(name);
     }
 
-    /// 在 `Chiron Light` 与 `Chiron Dark` 之间切换。
-    pub fn toggle_theme(&mut self) {
-        let next = if self.theme.is_dark() {
+    /// 下一次主题切换的目标（`Chiron Light` ↔ `Chiron Dark`）。
+    fn next_theme(&self) -> ThemeName {
+        if self.theme.is_dark() {
             ThemeName::ChironLight
         } else {
             ThemeName::ChironDark
-        };
-        self.set_theme(next);
+        }
     }
 
     /// 当前语言。
@@ -288,7 +288,8 @@ impl AppShell {
         self.lang
     }
 
-    /// 切换语言；`ar` 由 [`Lang::is_rtl`] 标记为 RTL。
+    /// 应用一个已确认/本地的语言（不发起持久化）；UI 入口应调用 `PageHost`
+    /// 的偏好请求方法。`ar` 由 [`Lang::is_rtl`] 标记为 RTL。
     pub fn set_lang(&mut self, lang: Lang) {
         self.lang = lang;
     }
@@ -432,14 +433,13 @@ impl AppShell {
         }
     }
 
-    /// 切换到下一种支持的语言（保持 `Lang::ALL` 顺序）。
-    fn cycle_language(&mut self) {
+    /// 下一种支持的语言（保持 `Lang::ALL` 顺序）。
+    fn next_language(&self) -> Lang {
         let index = Lang::ALL
             .iter()
             .position(|lang| *lang == self.lang)
             .unwrap_or(0);
-        let next = Lang::ALL[(index + 1) % Lang::ALL.len()];
-        self.set_lang(next);
+        Lang::ALL[(index + 1) % Lang::ALL.len()]
     }
 
     /// 命令面板是否展开。
@@ -774,6 +774,50 @@ impl AppShell {
                     shell.start_message_load(cx);
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Agents one-shot 返回真实新会话后，真实刷新 Chat 侧栏的会话列表。
+    ///
+    /// Chat 已就绪时只发 `GET /v1/sessions` 并替换列表，不扰动当前选中会话、转录、草稿或
+    /// 运行中的回合；尚未就绪时改走已有的完整 hydration，确保拿到服务端最新列表。新会话
+    /// 只能来自服务端响应，不在本地预置。过期结果由 ChatState 的刷新令牌丢弃。
+    fn refresh_chat_sessions_from_agent(&mut self, cx: &mut Context<Self>) {
+        if self.auth_required {
+            return;
+        }
+        if !matches!(self.chat.phase(), chat::ChatPhase::Ready) {
+            if self.client.is_some() {
+                self.hydration_started = true;
+                self.start_hydration(cx);
+                cx.notify();
+            }
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_session_list_refresh() else {
+            return;
+        };
+        let hydration_serial = self.hydration_serial;
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::refresh_sessions(client.as_ref()).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.hydration_serial != hydration_serial {
+                    return;
+                }
+                let unauthenticated = matches!(&outcome, Err(chat::ChatFailure::Unauthenticated));
+                if !shell.chat.apply_session_list_refresh(&request, outcome) {
+                    return;
+                }
+                if unauthenticated {
+                    shell.mark_auth_required(cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1536,12 +1580,24 @@ mod tests {
     #[test]
     fn theme_toggle_cycles_light_and_dark() {
         let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
-        shell.toggle_theme();
+        let next = shell.next_theme();
+        shell.set_theme(next);
         assert_eq!(shell.theme().name, ThemeName::ChironDark);
         assert!(shell.theme().is_dark());
-        shell.toggle_theme();
+        let next = shell.next_theme();
+        shell.set_theme(next);
         assert_eq!(shell.theme().name, ThemeName::ChironLight);
         assert!(!shell.theme().is_dark());
+    }
+
+    #[test]
+    fn language_cycle_follows_the_settings_order() {
+        let mut shell = AppShell::new(ThemeName::ChironDark, Lang::ZhCn);
+        assert_eq!(shell.next_language(), Lang::EnUs);
+        shell.set_lang(shell.next_language());
+        assert_eq!(shell.next_language(), Lang::Ar);
+        shell.set_lang(shell.next_language());
+        assert_eq!(shell.next_language(), Lang::ZhCn);
     }
 
     #[test]

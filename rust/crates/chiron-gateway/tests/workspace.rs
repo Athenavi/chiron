@@ -226,24 +226,16 @@ fn workspace_api_requires_authentication_and_a_configured_root() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"]["content"], "# Chiron fixture\n");
 
-        // 自定义路径配置：路由挂在配置的基路径下。
-        let (_tree, _root, workspace) = fixture("custom-path");
-        let config = Config {
-            workspace_path: "/v1/workbench".to_owned(),
-            ..Config::default()
-        };
-        let state = AppState::new(config).with_workspace(workspace);
+        // 工作区路由路径是固定协议契约，不能由配置改名。
+        let (_tree, _root, workspace) = fixture("fixed-path");
+        let state = AppState::new(Config::default()).with_workspace(workspace);
         let tokens = add_users(&state);
         let app = router_for(state);
         let alice = tokens.alice.as_str();
         let (status, _, _) = get(&app, Some(alice), "/v1/workbench/tree").await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _, _) = get(&app, Some(alice), "/v1/workspace/tree").await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_FOUND,
-            "default path is not registered when renamed"
-        );
+        assert_eq!(status, StatusCode::OK);
     });
 }
 

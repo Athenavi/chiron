@@ -12,9 +12,10 @@
 //! - **门禁**：权限由 gateway 服务端真实校验。member / readonly 得到 403 时本页只显示
 //!   “没有管理权限”状态，不显示搜索、角色按钮或任何可操作假控件；401 时页面发出
 //!   [`AdminEvent::Unauthenticated`] 事件，由 Shell 切换到登录流程（本页不内嵌登录表单）。
-//! - **未实现项**：Monitor / Queue / Cache / Diagnostics / 全局 Settings / Providers / 价格与
-//!   用量管理 / Shares / Personas / DataStores / 备份导出 / 用户删除禁用邀请重置口令等只在
-//!   页面底部以静态说明明确标注“尚未实现”，不渲染假图表、假指标或假按钮。
+//! - **未实现项**：Monitor / Queue / Cache / Diagnostics / 全局 Settings / Shares / Personas /
+//!   DataStores / 备份导出 / 用户删除禁用邀请重置口令等只在页面底部以静态说明明确标注
+//!   “尚未实现”，不渲染假图表、假指标或假按钮。Provider/模型由 Models 页管理、用量与
+//!   账单位于 Billing 页，本页不重复宣称它们未实现。
 //! - 文案使用页面内 `zh-CN` / `en-US` / `ar` 小表；颜色、字体、圆角、间距来自
 //!   `DshPalette` / `dsh_tokens`；按钮、徽标、输入框复用共享 DSH 组件。所有横向行使用
 //!   `.flex_row_dir(cx)` 以支持 `ar` 的 RTL 布局。
@@ -1102,9 +1103,9 @@ const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
     ),
     (
         AdminTextKey::UnimplementedBody,
-        "本切片不提供以下功能的图表或按钮：Monitor 指标（overview / performance）、Queue、Cache、Diagnostics、全局 Settings、Providers / 模型密钥池、价格与用量管理、Shares / Personas、DataStores、备份 / 导出 / 保留策略，以及用户删除 / 禁用 / 邀请 / 重置口令 / 强制下线。",
-        "This slice provides no charts or buttons for: Monitor (overview / performance), Queue, Cache, Diagnostics, global Settings, Providers / model key pools, pricing and usage management, Shares / Personas, DataStores, backup / export / retention, or user delete / disable / invite / password reset / force logout.",
-        "لا يوفّر هذا الإصدار رسومًا بيانية أو أزرارًا لما يلي: مقاييس Monitor (النظرة العامة / الأداء)، والطابور، والتخزين المؤقت، والتشخيصات، والإعدادات العامة، ومزوّدات النماذج / مفاتيحها، وإدارة الأسعار والاستخدام، والمشاركات / الشخصيات، ومخازن البيانات، والنسخ الاحتياطي / التصدير / الاحتفاظ، وحذف المستخدم / تعطيله / دعوته / إعادة تعيين كلمة مروره / إخراجه القسري.",
+        "本页不提供以下功能的图表或按钮：Monitor 指标（overview / performance）、Queue、Cache、Diagnostics、全局 Settings、Shares / Personas、DataStores、备份 / 导出 / 保留策略，以及用户删除 / 禁用 / 邀请 / 重置口令 / 强制下线。模型服务商与模型在「模型」页面管理，用量与账单位于「计费」页面。",
+        "This page provides no charts or buttons for: Monitor (overview / performance), Queue, Cache, Diagnostics, global Settings, Shares / Personas, DataStores, backup / export / retention, or user delete / disable / invite / password reset / force logout. Model providers and models are managed on the Models page, and usage and billing appear on the Billing page.",
+        "لا توفّر هذه الصفحة رسومًا بيانية أو أزرارًا لما يلي: مقاييس Monitor (النظرة العامة / الأداء)، والطابور، والتخزين المؤقت، والتشخيصات، والإعدادات العامة، والمشاركات / الشخصيات، ومخازن البيانات، والنسخ الاحتياطي / التصدير / الاحتفاظ، وحذف المستخدم / تعطيله / دعوته / إعادة تعيين كلمة مروره / إخراجه القسري. تُدار مزوّدات النماذج والنماذج في صفحة النماذج، ويظهر الاستخدام والفوترة في صفحة الفوترة.",
     ),
 ];
 

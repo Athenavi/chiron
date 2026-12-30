@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, HttpChironClient, MessageSummary, TurnResult,
 };
@@ -516,5 +518,91 @@ async fn oversized_turn_responses_are_rejected() {
     assert_eq!(error, ClientError::ResponseTooLarge { limit });
     assert!(!error.to_string().contains(big_secret));
     assert!(client.is_authenticated());
+    assert_eq!(server.request_count(), 2);
+}
+
+#[tokio::test]
+async fn run_turn_uses_the_turn_timeout_not_the_finite_request_timeout() {
+    let turn = json!({
+        "success": true,
+        "data": {
+            "turn_id": "turn_long",
+            "status": "completed",
+            "messages": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "error": null
+        }
+    })
+    .to_string();
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE)),
+        StubResponse::json(200, turn).with_delay(Duration::from_millis(150)),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_request_timeout(Duration::from_millis(40))
+        .expect("request timeout")
+        .with_turn_timeout(Duration::from_millis(500))
+        .expect("turn timeout");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let result = client
+        .run_turn("sess_long")
+        .await
+        .expect("turn timeout must outlive the finite request timeout");
+    assert_eq!(result.turn_id, "turn_long");
+    assert_eq!(result.status, "completed");
+    assert_eq!(server.request_count(), 2);
+}
+
+#[tokio::test]
+async fn run_agent_uses_the_turn_timeout_not_the_finite_request_timeout() {
+    let run = json!({
+        "success": true,
+        "data": {
+            "sessionId": "sess_agent",
+            "agentId": "agent_1",
+            "agentName": "Agent",
+            "turn": {
+                "turn_id": "turn_agent",
+                "status": "completed",
+                "messages": [],
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "error": null
+            }
+        }
+    })
+    .to_string();
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE)),
+        StubResponse::json(200, run).with_delay(Duration::from_millis(150)),
+    ])
+    .await;
+    let config = ClientConfig::new(&server.base_url())
+        .expect("url")
+        .with_request_timeout(Duration::from_millis(40))
+        .expect("request timeout")
+        .with_turn_timeout(Duration::from_millis(500))
+        .expect("turn timeout");
+    let client = HttpChironClient::new(config).expect("client");
+    client
+        .login("alice@example.com", "pw")
+        .await
+        .expect("login");
+
+    let result = client
+        .run_agent("agent_1", "hello")
+        .await
+        .expect("agent run timeout must outlive the finite request timeout");
+    assert_eq!(result.session_id, "sess_agent");
+    assert_eq!(result.turn.turn_id, "turn_agent");
+    assert_eq!(result.turn.status, "completed");
     assert_eq!(server.request_count(), 2);
 }

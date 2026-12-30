@@ -4,6 +4,7 @@
 //! [`crate::protocol`] so the browser transport shares them exactly.
 
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
@@ -124,11 +125,12 @@ impl HttpChironClient {
         auth: RequestAuth<'_>,
         body: Option<Vec<u8>>,
         extra_secrets: &[&str],
+        timeout: Duration,
     ) -> Result<Response, ClientError> {
         let mut builder = self
             .http
             .request(method, url)
-            .timeout(self.config.request_timeout())
+            .timeout(timeout)
             .header(ACCEPT, "application/json");
         let used_token = auth.resolve(&self.auth)?;
         if let Some(token) = &used_token {
@@ -161,8 +163,28 @@ impl HttpChironClient {
         body: Vec<u8>,
         extra_secrets: &[&str],
     ) -> Result<Value, ClientError> {
+        self.send_json_with_timeout(
+            method,
+            url,
+            auth,
+            body,
+            extra_secrets,
+            self.config.request_timeout(),
+        )
+        .await
+    }
+
+    async fn send_json_with_timeout(
+        &self,
+        method: Method,
+        url: Url,
+        auth: RequestAuth<'_>,
+        body: Vec<u8>,
+        extra_secrets: &[&str],
+        timeout: Duration,
+    ) -> Result<Value, ClientError> {
         let response = self
-            .execute(method, url, auth, Some(body), extra_secrets)
+            .execute(method, url, auth, Some(body), extra_secrets, timeout)
             .await?;
         self.read_json(response).await
     }
@@ -173,7 +195,9 @@ impl HttpChironClient {
         url: Url,
         auth: RequestAuth<'_>,
     ) -> Result<Value, ClientError> {
-        let response = self.execute(method, url, auth, None, &[]).await?;
+        let response = self
+            .execute(method, url, auth, None, &[], self.config.request_timeout())
+            .await?;
         self.read_json(response).await
     }
 
@@ -183,7 +207,9 @@ impl HttpChironClient {
         url: Url,
         auth: RequestAuth<'_>,
     ) -> Result<(), ClientError> {
-        let _response = self.execute(method, url, auth, None, &[]).await?;
+        let _response = self
+            .execute(method, url, auth, None, &[], self.config.request_timeout())
+            .await?;
         Ok(())
     }
 
@@ -194,7 +220,14 @@ impl HttpChironClient {
         body: Vec<u8>,
     ) -> Result<(), ClientError> {
         let _response = self
-            .execute(Method::POST, url, RequestAuth::Stored, Some(body), &[])
+            .execute(
+                Method::POST,
+                url,
+                RequestAuth::Stored,
+                Some(body),
+                &[],
+                self.config.request_timeout(),
+            )
             .await?;
         Ok(())
     }
@@ -221,7 +254,7 @@ impl HttpChironClient {
         extra_secrets: &[&str],
     ) -> ClientError {
         let status = response.status();
-        let limit = self.config.max_response_bytes();
+        let limit = self.config.max_error_bytes();
         let body = read_body_limited(response, limit).await.ok();
         self.auth
             .map_http_error(status.as_u16(), body.as_deref(), used_token, extra_secrets)
@@ -1155,12 +1188,13 @@ impl ChironClient for HttpChironClient {
     async fn run_agent(&self, id: &str, message: &str) -> Result<AgentRunResult, ClientError> {
         let body = protocol::run_agent_body(message)?;
         let value = self
-            .send_json(
+            .send_json_with_timeout(
                 Method::POST,
                 protocol::agent_run_endpoint(&self.config, id),
                 RequestAuth::Stored,
                 body,
                 &[],
+                self.config.turn_timeout(),
             )
             .await?;
         parse_agent_run_result(value)
@@ -1254,12 +1288,13 @@ impl ChironClient for HttpChironClient {
     async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError> {
         let body = protocol::run_turn_body()?;
         let value = self
-            .send_json(
+            .send_json_with_timeout(
                 Method::POST,
                 protocol::turns_endpoint(&self.config, session_id),
                 RequestAuth::Stored,
                 body,
                 &[],
+                self.config.turn_timeout(),
             )
             .await?;
         parse_turn_result(value)

@@ -102,14 +102,14 @@ pub struct RuntimeCapabilities {
 
 /// Endpoint URL for the read-only runtime inventory (`GET /v1/plugins`).
 pub(crate) fn plugins_endpoint(config: &ClientConfig) -> Url {
-    config.endpoint(&["v1", "plugins"])
+    config.endpoint_url(&["v1", "plugins"])
 }
 
 /// Endpoint URL for toggling one registered tool (`PUT /v1/plugins/tools/{name}`).
 ///
 /// The tool name is treated as one opaque path segment and percent-encoded.
 pub(crate) fn plugin_tool_endpoint(config: &ClientConfig, name: &str) -> Url {
-    config.endpoint(&["v1", "plugins", "tools", name])
+    config.endpoint_url(&["v1", "plugins", "tools", name])
 }
 
 /// JSON body of `PUT /v1/plugins/tools/{name}`; the gateway accepts only `{"enabled":bool}`.

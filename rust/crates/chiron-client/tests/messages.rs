@@ -3,7 +3,8 @@
 mod support;
 
 use chiron_client::{
-    ChironClient, ClientConfig, ClientError, HttpChironClient, MessageListResponse,
+    AGENT_RUN_MESSAGE_MAX_BYTES, ChironClient, ClientConfig, ClientError, HttpChironClient,
+    MessageListResponse,
 };
 use serde_json::json;
 use support::{StubResponse, StubServer};
@@ -567,4 +568,17 @@ async fn message_endpoints_preserve_a_base_path_prefix() {
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[1].target, "/api/v1/sessions/sess_1/messages");
     assert_eq!(requests[2].target, "/api/v1/sessions/sess_1/messages");
+}
+
+#[tokio::test]
+async fn oversized_messages_are_rejected_locally_before_a_request() {
+    let client =
+        HttpChironClient::new(ClientConfig::new("https://gateway.example.test").expect("url"))
+            .expect("client");
+    let content = "x".repeat(AGENT_RUN_MESSAGE_MAX_BYTES + 1);
+    let error = client
+        .send_message("sess_1", &content)
+        .await
+        .expect_err("an oversized message must fail locally");
+    assert!(matches!(error, ClientError::Config(_)), "{error:?}");
 }

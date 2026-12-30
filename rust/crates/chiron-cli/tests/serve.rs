@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use chiron_cli::{AgentMode, CliError, ServerOptions, agent_mode_from_lookup, bind, check_health};
 use chiron_gateway::config::{DEFAULT_HEALTH_PATH, ERROR_CODE_AGENT_UNAVAILABLE};
+use chiron_store::{NewProvider, SqliteStore};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -28,6 +29,7 @@ fn disabled_agent() -> AgentMode {
 fn server_options(dir: &TempDir, agent: AgentMode) -> ServerOptions {
     ServerOptions {
         data_dir: dir.path().to_path_buf(),
+        config: None,
         workspace: None,
         web_dir: None,
         bind: "127.0.0.1:0".parse().expect("valid loopback address"),
@@ -856,7 +858,7 @@ async fn enabled_agent_without_workspace_has_no_tools_and_creates_no_default_wor
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn workspace_is_validated_and_canonicalized_without_injecting_tools_when_agent_is_disabled() {
+async fn workspace_is_validated_and_tools_stay_ready_for_a_database_provider() {
     let dir = tempfile::tempdir().expect("tempdir");
     let workspace_dir = dir.path().join("explicit-workspace");
     std::fs::create_dir(&workspace_dir).expect("create explicit workspace");
@@ -873,8 +875,8 @@ async fn workspace_is_validated_and_canonicalized_without_injecting_tools_when_a
     assert_eq!(gateway.workspace_dir(), Some(canonical_workspace.as_path()));
     assert!(!gateway.agent_enabled());
     assert!(
-        !gateway.workspace_tools_enabled(),
-        "no tools may be injected without an enabled agent"
+        gateway.workspace_tools_enabled(),
+        "tools must be ready for a database default provider even when the env fallback is absent"
     );
 
     // 工作区 API 不依赖 Agent：真实 HTTP + CLI 注入后可以列出并预览配置的根目录。
@@ -947,6 +949,7 @@ async fn bind_rejects_invalid_workspace_before_binding_or_creating_the_data_dir(
         let data_dir = parent.path().join(format!("never-created-{index}"));
         let options = ServerOptions {
             data_dir: data_dir.clone(),
+            config: None,
             workspace: Some(workspace.clone()),
             web_dir: None,
             bind: bind_addr,
@@ -1023,6 +1026,7 @@ async fn bind_rejects_non_loopback_before_touching_the_filesystem() {
     let data_dir = dir.path().join("never-created");
     let options = ServerOptions {
         data_dir: data_dir.clone(),
+        config: None,
         workspace: None,
         web_dir: None,
         bind: "0.0.0.0:0".parse().expect("valid non-loopback address"),
@@ -1149,6 +1153,7 @@ async fn bind_rejects_invalid_web_dir_before_creating_the_data_dir() {
         let data_dir = parent.path().join(format!("never-created-{position}"));
         let options = ServerOptions {
             data_dir: data_dir.clone(),
+            config: None,
             workspace: None,
             web_dir: Some(web_dir.clone()),
             bind: "127.0.0.1:0".parse().expect("loopback address"),
@@ -1372,4 +1377,162 @@ async fn web_dir_serves_static_spa_and_gateway_routes_on_the_same_origin() {
         "listener at {address} must be closed after shutdown"
     );
     assert!(data_dir.path().join("chiron.db").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn database_default_provider_runs_turns_and_models_view_without_openai_env() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stub = OpenAiStub::spawn(vec![text_sse("database provider reply")]);
+    let database = chiron_cli::database_path(dir.path());
+    {
+        let store = SqliteStore::open(&database).expect("seed store");
+        let provider = store
+            .create_provider(NewProvider::new(
+                "Local DB provider",
+                stub.base_url.clone(),
+                ["db-model"],
+            ))
+            .expect("create keyless provider");
+        store
+            .set_default_provider(&provider.id)
+            .expect("set default provider");
+    }
+
+    // No CHIRON_OPENAI_* or other process env is set for this agent mode.
+    let gateway = bind(&server_options(&dir, disabled_agent()))
+        .await
+        .expect("bind gateway with an existing database provider");
+    assert!(
+        gateway.agent_enabled(),
+        "the database default provider must make the agent usable without env"
+    );
+    let server = start(gateway).await;
+    let base = format!("http://{}", server.addr);
+    let client = http_client();
+    let (token, session_id) =
+        authenticated_session(&client, &base, "db provider", "hello db provider").await;
+
+    let models = client
+        .get(format!("{base}/v1/models"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("models request");
+    assert_eq!(models.status(), 200);
+    let models = read_json(models).await;
+    assert_eq!(models["data"]["configured"], true, "{models}");
+    assert_eq!(models["data"]["provider"]["model"], "db-model", "{models}");
+    assert_eq!(
+        models["data"]["provider"]["credentialsConfigured"], false,
+        "{models}"
+    );
+
+    let turn = client
+        .post(format!("{base}/v1/sessions/{session_id}/turns"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("turn request");
+    assert_eq!(turn.status(), 200);
+    let turn = read_json(turn).await;
+    assert_eq!(turn["data"]["status"], "completed", "{turn}");
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1, "turn must use the database provider");
+    assert_eq!(requests[0]["model"], "db-model", "{}", requests[0]);
+    assert!(
+        turn["data"]["messages"]
+            .as_array()
+            .is_some_and(|messages| messages
+                .iter()
+                .any(|message| message["content"] == "database provider reply")),
+        "{turn}"
+    );
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_config_file_can_disable_local_bootstrap_without_env() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("chiron-config.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_string(&json!({
+            "schemaVersion": 1,
+            "settings": {
+                "local_bootstrap": false,
+                "request_timeout_secs": 30
+            }
+        }))
+        .expect("config json"),
+    )
+    .expect("write config file");
+    let mut options = server_options(&dir, disabled_agent());
+    options.config = Some(config_path);
+    let gateway = bind(&options).await.expect("bind with typed config file");
+    assert!(!gateway.agent_enabled());
+    let server = start(gateway).await;
+    let base = format!("http://{}", server.addr);
+    let client = http_client();
+
+    let bootstrap = client
+        .post(format!("{base}/v1/auth/session"))
+        .send()
+        .await
+        .expect("bootstrap request");
+    assert_eq!(
+        bootstrap.status(),
+        401,
+        "local_bootstrap=false from the config file must take effect"
+    );
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_bootstrap_env_false_is_honored_by_the_cli_process() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("pick free port");
+    let port = probe.local_addr().expect("probe address").port();
+    drop(probe);
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_chiron-cli"))
+        .args([
+            "serve",
+            "--data-dir",
+            dir.path().to_str().expect("utf-8 temp path"),
+            "--bind",
+            &format!("127.0.0.1:{port}"),
+        ])
+        .env("CHIRON_GATEWAY_LOCAL_BOOTSTRAP", "false")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn chiron-cli serve");
+    let base = format!("http://127.0.0.1:{port}");
+    let client = http_client();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        if let Ok(response) = client.get(format!("{base}/healthz")).send().await
+            && response.status() == 200
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("chiron-cli did not become healthy at {base}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let bootstrap = client
+        .post(format!("{base}/v1/auth/session"))
+        .send()
+        .await
+        .expect("bootstrap request");
+    let status = bootstrap.status();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        status, 401,
+        "CHIRON_GATEWAY_LOCAL_BOOTSTRAP=false must disable passwordless bootstrap"
+    );
 }

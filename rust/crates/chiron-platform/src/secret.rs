@@ -226,6 +226,15 @@ fn secret_file_path(root: &Path, key: &str) -> Result<PathBuf, PlatformError> {
     Ok(root.join("secrets").join(format!("{name}.secret.json")))
 }
 
+/// 校验调用方准备用作 `credential_ref`/secret key 的名称。
+///
+/// 名称只允许 1–128 字节的 ASCII 字母、数字、`.`、`_`、`-`，且不能以 `.` 开头；
+/// 它会被直接用作 `<root>/secrets/<key>.secret.json` 的文件名组成部分，因此不是
+/// 可自由展示的标签。该函数与 [`SecretStore`] 的内部校验共用同一实现。
+pub fn validate_secret_key(key: &str) -> Result<(), PlatformError> {
+    sanitize_key(key).map(|_| ())
+}
+
 fn sanitize_key(key: &str) -> Result<String, PlatformError> {
     if key.is_empty() || key.len() > MAX_KEY_LEN {
         return Err(PlatformError::InvalidSecretKey(format!(
@@ -531,6 +540,24 @@ mod tests {
     }
 
     #[test]
+    fn secret_key_validator_matches_the_store_contract() {
+        for valid in ["provider.fallback", "remote_token", "a-b.c_1"] {
+            assert!(validate_secret_key(valid).is_ok(), "{valid}");
+        }
+        let too_long = "x".repeat(129);
+        for invalid in [
+            "",
+            ".hidden",
+            "../escape",
+            "a/b",
+            "has space",
+            too_long.as_str(),
+        ] {
+            assert!(validate_secret_key(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn envelope_records_protection_scheme() {
         let temp = tempfile::tempdir().unwrap();
         let store = PlaintextSecretStore::new(temp.path().to_path_buf());
@@ -590,6 +617,24 @@ mod tests {
         );
         assert!(store.delete("provider.openai").unwrap());
         assert_eq!(store.load("provider.openai").unwrap(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_envelope_contains_neither_plaintext_nor_raw_plaintext_hex() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = DpapiSecretStore::new(temp.path().to_path_buf());
+        let plaintext = b"chiron-dpapi-secret-sentinel";
+        store.store("provider.openai", plaintext).unwrap();
+
+        let path = temp
+            .path()
+            .join("secrets")
+            .join("provider.openai.secret.json");
+        let raw = fs::read_to_string(path).unwrap();
+        assert!(!raw.contains("chiron-dpapi-secret-sentinel"));
+        assert!(!raw.contains(&hex_encode(plaintext)));
+        assert!(raw.contains("dpapi-user"));
     }
 
     #[cfg(windows)]

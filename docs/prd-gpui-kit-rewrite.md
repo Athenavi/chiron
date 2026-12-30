@@ -3,9 +3,9 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档版本 | v1.2（重写精简稿，替代 v1.1 历史流水稿） |
-| 日期 | 2026-12-30 |
+| 日期 | 2026-12-30（更新 2026-12-31） |
 | 分支 | `gpui-kit` |
-| 状态 | 执行中：M1/M2 未出口；第四波代码与门禁完成；生产 `V2.270101.1` 与配置统一/云端/CUA/更新链正在推进；旧 Electron/Vue/Go/Python 栈仍保留，B2–B6 未达删除门禁 |
+| 状态 | 执行中：M1/M2 未出口；第四波与配置统一第一波门禁完成；生产 `V2.270101.1` 的 Remote/CUA、安装与增量更新待做；旧 Electron/Vue/Go/Python 栈仍保留，B2–B6 未达删除门禁 |
 | 范围 | 全栈 Rust 重写 Chiron；以 `gpui-kit 1.2.0` 重做桌面/Web 前端；分批移除旧栈 |
 | 关联材料 | [DSH 执行跟踪](dsh-visual-redesign.md)、[交接文档](overhand.md)、[M0 spike](../reports/m0-spike-report.md)、[DSH 浏览器验收](../reports/dsh-visual-e2e.md)、`contracts/`、https://github.com/longbridge/gpui-kit |
 
@@ -13,7 +13,7 @@
 
 Chiron 正从旧栈（Electron + Vue + Go 网关 + Python 引擎 + PG/Redis/PageIndex 多进程）重写为单一 Rust 技术栈：桌面端是 `gpui-kit 1.2.0` 原生 GPU 应用，进程内运行网关、Agent 引擎和本地存储；团队服务端复用同一套 Rust 库；Web 客户端由同一 `chiron-ui` 编译为 wasm。三条主线是性能 10×（§4）、DSH 体验重构（§7）和旧栈分批退役（§11）。
 
-目标不是现状。以下状态以 2026-12-30 已核对的代码、报告为准；第四波代码与 Rust 门禁已完成，最终浏览器 E2E 与真实桌面验收仍在进行。
+目标不是现状。以下状态以 2026-12-30/31 已核对的代码、报告为准；第四波与配置统一第一波门禁已完成，第四波真实 E2E 已完成且两处 UI bug 修复待复验；Remote/CUA、发布链与真实桌面验收仍在进行。
 
 ### 1.1 已建立并验证的事实
 
@@ -22,8 +22,9 @@ Chiron 正从旧栈（Electron + Vue + Go 网关 + Python 引擎 + PG/Redis/Page
 - **DSH 视觉与页面**：第三波已完成 AppFrame/Chat 的 DSH 视觉首版，PageHost 16 个槽位（15 个导航页 + Login）全部接入真实第一切片，Chat 内建。各页真实能力与明确缺口逐页见 [DSH 执行跟踪](dsh-visual-redesign.md) §4.1；**这是“第一切片”，不是完整 parity**。
 - **第三波验证**：全 workspace `1177 passed / 0 failed / 18 ignored`（77 个测试套件），`chiron-ui` 379 passed；第三波跟踪记录 `fmt`、`wasm check` 与全 workspace `clippy` 通过。记录见 [DSH 执行跟踪](dsh-visual-redesign.md) §6。
 - **真实浏览器验收（`f5699d3`）**：`ca7f142` 修复 wasm 时钟 panic、`f5699d3` 补齐锁文件后，Chrome 153 与 Edge 159 各 **16/16 页、9/9 真实动作**通过（合计 32/32、18/18），0 `console.error`、0 未捕获异常、0 非预期 HTTP 错误（浏览器轮次未复跑全量单测）；认证、偏好持久化、Market 安装、媒体上传、Chat 发送与 SSE 已实际验证。证据：[DSH 浏览器验收报告](../reports/dsh-visual-e2e.md)。同一报告（`f5699d3`）确认：已加载的 Skills 页不会在 Market 安装后自动刷新（0/2 一致性检查）、Settings 的阿拉伯语名称缺字、首载/reload 会并发两次本地 owner bootstrap、Chrome 退出登录的 DELETE 在 204 后被 CDP 标为 aborted 遥测；这些不得被“32/32”掩盖。
-- **第四波（代码与门禁完成）**：Chat 会话重命名/删除与助手 Markdown；Profile 真实改名/改密及 Shell 同步；Notifications 删除/清空；Plugins 工具启停（v13，运行时过滤与执行层拒绝）；Models 部署级多 Provider/默认切换（v14，stub 集成验证）；Media 真实文件选择/二进制上传/图片预览与媒体专用请求体上限；Agents 同步运行入口；Market→Skills 缓存刷新；独立安全残留锁恢复。全 workspace **1249 passed / 0 failed / 17 ignored（81 个测试结果套件）**，UI **410 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 全部通过。最终第四波 Chrome/Edge 新功能 E2E 与真实桌面窗口验收尚未完成；逐页能力/限制见 [DSH 执行跟踪](dsh-visual-redesign.md) §4.1/§6。
-- **配置审计与生产版设计（代码/门禁以后才开始实施）**：[配置审计汇总](../reports/config-audit/README.md) 由 6 条并行只读审计组成，确认环境变量静默失效（网关 25 个自有 env 中 CLI 仅消费 5 个）、Provider 注册表与环境双来源、密钥仅能引用进程环境、`settings` 表缺类型/审计、客户端 30s 回合超时与网关 300s 不一致等 P0；目标是最小化 env，把可调项迁入**类型化配置文件 + 后台动态设置 API**，只保留启动引导/秘密引用 env。生产首发设计见 [远程连接 + 设备桥 + CUA](../reports/production-remote-cua-design.md) 与 [Windows 发布 + 自签名 + 增量更新](../reports/production-release-update-design.md)。审计/设计尚未实现，`V2.270101.1` 配置统一、云端/CUA、安装与差异更新为当前待办。
+- **第四波（代码与门禁完成）**：Chat 会话重命名/删除与助手 Markdown；Profile 真实改名/改密及 Shell 同步；Notifications 删除/清空；Plugins 工具启停（v13，运行时过滤与执行层拒绝）；Models 部署级多 Provider/默认切换（v14，stub 集成验证）；Media 真实文件选择/二进制上传/图片预览与媒体专用请求体上限；Agents 同步运行入口；Market→Skills 缓存刷新；独立安全残留锁恢复。全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 全部通过。第四波 Chrome 153/Edge 159 在 `5d8c655` 的真实 E2E 已完成：各 16/16 基线页、90/90 技术动作；功能/UI 断言 64通过/4失败/8未覆盖，两处 UI bug 已修复待复验（[报告](../reports/dsh-visual-e2e-fourth-wave.md)）。真实桌面窗口/IME 验收尚未完成；逐页能力/限制见 [DSH 执行跟踪](dsh-visual-redesign.md) §4.1/§6。
+- **配置统一第一波（2026-12-31）**：按 [配置审计](../reports/config-audit/README.md) 实现类型化运行时设置 API（`GET /v1/admin/settings`、`PUT /v1/admin/settings/{key}`，10 键、CAS/RBAC/审计、热更新与重启标记；无迁移）、CLI `--config` 与旧 env 显式化/路由路径常量退休、Provider/Agent 去 env 门禁（无 env 的 DB 默认 Provider 可驱动回合）、桌面 config v2 + DPAPI provider_fallback + 有界启动/日志、客户端 endpoint+transport policy 与 SSE 退避/安全 HTTP 默认值、UI 偏好持久化与一致化修复。正常 Windows 桌面 0 个必需自定义 env；仅 bootstrap env 与凭证引用保留。待做：数据库 Provider 的 DPAPI `credential_ref`、token DPAPI 持久化、UI local-owner 可见性（capabilities API）、Remote/CUA 运行时、安装器/更新与差异更新。
+- **生产设计与已确认决定**：远程连接设计（[远程连接 + 设备桥 + CUA](../reports/production-remote-cua-design.md)）与发布设计（[发布 + 自签名 + 增量更新](../reports/production-release-update-design.md)）已纳入基线。用户确定首版仅 Windows 单机桌面、直接切 main、版本 `V2.270101.1`；远程后端采用**新建 Rust `chiron-server`**；cloud 模式+设备桥+内置 cua-driver 用户授权是产品功能；项目自签证书固定信任、仅 GitHub Release 作为更新源、启动检查+用户确认并支持增量/差异更新；采用独立新数据根、不导入旧 Electron 数据、不强制 WinVerifyTrust。相应实现尚未完成，不得宣称生产就绪。
 - **持久化**：第三波集成时 SQLite schema 到 v12（新增 notifications/memories/knowledge/skills/agents/audit/media）；第四波继续追加 v13 `tool_preferences`、v14 `model_providers`，当前为 **v14**。迁移只追加，旧数据保留。
 - **旧栈仍在仓库**：`frontend-vue/`（Electron + Vue）、`python-engine/`、`cmd/`、`internal/`（Go）、`pageindex-service/`、`desktop-local/`、`migrations/`（Alembic）均未删除。B1 仅完成两批失效文档引用清理（见 [交接文档](overhand.md)）；B2–B6 因替代能力和灰度门禁未满足，尚未启动删除。仓库现状**不是**“旧栈已删除”。
 - **M1/M2 均未出口**：性能基线尚未冻结；真实桌面窗口视觉/IME/高 DPI/RTL、真实外部 LLM、完整页面 parity、团队后端与凭据托管等未完成。M3–M7 的目标见 §12。
@@ -273,7 +274,7 @@ Electron + Vue 桌面壳
 | `chiron-gateway` | axum 路由、Bearer 鉴权、RBAC、会话/消息/回合/SSE、审批/取消、登录限流、SQLite 适配、静态托管 | 路由/鉴权/租户隔离/限流/回合集成测试 |
 | `chiron-platform` | Windows/OS 能力（单实例、路径/更新等）；当前部分能力未完成 | 平台 mock 单测 + 真机 smoke（待补） |
 | `chiron-store` | 仓储 trait、SQLite 适配与迁移（当前 v14）、作用域隔离；PostgreSQL 后端待建 | 临时库集成/迁移/作用域测试 |
-| `chiron-ui` | DSH/旧主题 token、组件/图标、AppShell/AppFrame、Chat 状态机、16 槽 PageHost 页面、i18n、设计守卫；桌面/wasm 共用 | UI 单测 + 组件/页面测试（当前 410）；driver 集成待补 |
+| `chiron-ui` | DSH/旧主题 token、组件/图标、AppShell/AppFrame、Chat 状态机、16 槽 PageHost 页面、i18n、设计守卫；桌面/wasm 共用 | UI 单测 + 组件/页面测试（当前 423）；driver 集成待补 |
 | `chiron-web` | wasm 入口、构建脚本/产物、同源 `HttpChironClient` 注入、静态资源 | wasm check + 浏览器 smoke（Chrome/Edge） |
 
 ### 8.2 规划中但尚未建立
@@ -346,7 +347,7 @@ PageIndex/文档管线 Rust 化 ─► 删 pageindex-service + Python sidecar �
 | **B4 Vue 整体与构建**（M6/M7） | 整个 `frontend-vue/`（src/public/scripts/index.html/vite/vitest/tsconfig/eslint/Dockerfile/nginx.conf/security-headers.conf/pnpm 锁/dist/release/node_modules） | `chiron-web` wasm 团队 Web 稳定 + 灰度 2 个版本 | `chiron-web`、静态托管 | **未满足** |
 | **B5 Go 网关**（M5–M7，按路由切流） | `cmd/chiron*`（chiron、chiron-cli、chiron-acp、chiron-updater）、`internal/**` 相关包（api/auth/session/engine/db/storage/settings/market/im/agentgoal/kms 等）、`go.mod`/`go.sum`、Go 测试、Make 目标 | Rust 网关/引擎/客户端接管全部灰度路由并有回滚演练；`chiron-cli`/`chiron-acp` 已有 Rust 对应；更新链已由 Rust 替代 updater | `chiron-gateway`、`chiron-engine`、`chiron-cli`、`chiron-acp` | **未满足；`chiron-acp` 尚未建立** |
 | **B6 Python 引擎与数据栈**（M4–M7，按模块） | `python-engine/app` 各模块（agent/tools/knowledge/memory/plugins/shadow/isolation/im/providers/queue 等）与测试、requirements/lock、venv 脚本；Alembic `migrations/`；Python 构建/安装脚本；`pageindex-service`；仅 Python/Node 用的 bundled 包；根 `vendor/` 未入库旧依赖残留；`.go-version`；旧 Docker/Compose | 对应模块 Rust parity；知识/PageIndex 迁移完成；团队 PG 数据迁移演练通过 | `chiron-engine`、`chiron-store`、Rust 文档管线 | **未满足** |
-| **B7 文档/脚本/清理收尾**（M7，与各批并行） | 过时旧文档/旧发布脚本/Makefile 旧目标/旧 CI workflow（Go/Python/Vue/Electron 打包、已删 docs）；旧代码冗余整行注释；死代码（machete/udeps） | 每个删减点有引用检查与 CI 验证；B2–B6 已完成 | 精简后的 `scripts/`（§11.4） | **未到时机**；PRD（457 行）与 overhand（91 行）已重写，旧栈就绪盘点见 [报告](../reports/legacy-retirement-readiness.md)（B2–B6 全未达门禁，暂无可安全删除项） |
+| **B7 文档/脚本/清理收尾**（M7，与各批并行） | 过时旧文档/旧发布脚本/Makefile 旧目标/旧 CI workflow（Go/Python/Vue/Electron 打包、已删 docs）；旧代码冗余整行注释；死代码（machete/udeps） | 每个删减点有引用检查与 CI 验证；B2–B6 已完成 | 精简后的 `scripts/`（§11.4） | **未到时机**；PRD 与 overhand 已重写，旧栈就绪盘点见 [报告](../reports/legacy-retirement-readiness.md)（B2–B6 全未达门禁，暂无可安全删除项） |
 
 ### 11.4 最终仓库形态（保留清单）
 
@@ -420,8 +421,8 @@ PageIndex/文档管线 Rust 化 ─► 删 pageindex-service + Python sidecar �
 | --- | --- | --- | --- | --- |
 | D-1 | 桌面本地存储 | SQLite 内嵌（单进程、启动/内存/包体达标）；团队 PostgreSQL | 内嵌 PG+Redis（兼容但多进程/慢/大，目标难达） | 已采用 SQLite 路径（当前 v14）；PostgreSQL 后端未完成 |
 | D-2 | 渲染后端 | 先 `gpui-pre`（GPUI 0.3.0），M1 做 `gpui-fast`（0.1.25）A/B；≥10% 改善且稳定再切 | 直接 gpui-fast（风险高）；两者同 API，按 feature 切换 | 未完成 A/B，当前默认 gpui-pre |
-| D-3 | 发布版本与身份 | 新主版本 v2.0（新 appId/更新通道；旧库导入） | 续用 `1.261229.x`（旧链融合复杂、升级语义模糊） | **高层已定**：Windows 单机桌面生产版 `V2.270101.1`，直接切 main，项目自签证书固定信任，仅 GitHub Releases 更新，启动检查+用户确认并支持增量/差异更新；证书托管/数据根/旧 Electron 客户端兼容等待确认 |
-| D-4 | 首发功能范围 | 桌面：Chat + Workbench + 知识/记忆/技能/插件/Market + 模型/设置 + 基础管理；IM/高级管理/跨平台放后 | 一次性全量 parity（工期/风险集中） | **高层已定**：仅 Windows 单机桌面；仍须支持远程连接（cloud 模式+设备桥）与内置 cua-driver 用户授权（产品功能）；无需保留旧库；远程后端来源、CUA 授权粒度等待确认 |
+| D-3 | 发布版本与身份 | 新主版本 v2.0（新 appId/更新通道；旧库导入） | 续用 `1.261229.x`（旧链融合复杂、升级语义模糊） | **已定**：Windows 单机桌面生产版 `V2.270101.1`，直接切 main，项目自签证书固定信任，仅 GitHub Releases 更新，启动检查+用户确认并支持增量/差异更新；采用新数据根、不导入旧 Electron 数据、不强制 WinVerifyTrust；版本/证书/模板细节按发布设计实现 |
+| D-4 | 首发功能范围 | 桌面：Chat + Workbench + 知识/记忆/技能/插件/Market + 模型/设置 + 基础管理；IM/高级管理/跨平台放后 | 一次性全量 parity（工期/风险集中） | **已定**：仅 Windows 单机桌面；支持远程连接（cloud 模式+设备桥）与内置 cua-driver 用户授权（产品功能）；远程后端选定为**新建 Rust `chiron-server`**；无需保留旧库；CUA 同意粒度/离线隔离等细节待确认 |
 | D-5 | 团队 Web 过渡 | `chiron-web` wasm + Rust 网关接管团队模式后整体删旧 Vue；此前旧 Vue 由旧网关服务 | 长期保留旧 Vue（违背全栈 Rust、双维护） | 未拍板；旧 Vue 仍在线 |
 
 ## 附录 A：参考资料
