@@ -18,7 +18,7 @@
   token/主题基础与桌面真实启动 Tokio runtime 修复（细节见 §4 第 0 项）。
 - 已完成十八批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
-  SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
+  SQLite v5 作用域持久化与按用户偏好、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
   `chiron-client`（native/wasm 真实 HTTP/SSE、消息/回合、会话级事件订阅、审批/取消 API）、
   Web 同源客户端注入、工具注册/审批/取消路由与 Chat 工具卡/审批/停止、工具历史 metadata 回放、
@@ -80,12 +80,17 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 ## 4. 未完成事项（按优先级）
 
 0. **DSH 全量视觉重构（用户 2026-12-30 直接命令，当前最高优先）**：保留 Chiron 品牌、桌面+Web
-   同时、全部页面真实实现并完整接线；跟踪与验收门槛见 `docs/dsh-visual-redesign.md`。第一波已完成
+   同时、全部页面真实实现并完整接线；跟踪与验收门槛见 `docs/dsh-visual-redesign.md`。第一波已提交
+   `84a19a9`：完成
    DSH token/主题基础（`dsh_tokens.rs`/`dsh_theme.rs`：82 静态色、111 语义色、27 排版角色；旧
    `ChironTheme` 兼容映射；UI 测试 143→163）与桌面启动 Tokio runtime 修复（`ui_runtime.rs`；
    desktop 测试 22→26；真实启动 hydration 200、无 panic；CUA 截图授权超时，窗口视觉尚未验）。
-   下一波：基础组件/图标、AppFrame/Sidebar/Header、Chat/Composer、全部页面真实接线，再做 Web
-   入口与双端视觉/真机/E2E 验收；不得用占位/假成功冒充“真实实现”。
+   第二波完成：基础组件/69 个内嵌 Lucide 图标（新增 36 测试，UI 199）、按用户/租户偏好的 schema v5
+   持久化与 `GET/PUT /v1/preferences`、`PATCH /v1/sessions/{id}` 重命名及 native/wasm client；CORS
+   补齐 SSE 预检头；全工作区 790 passed。页面真实接线审计完成：16 页 0 页完整，仅 Chat 有真实主链、
+   Home/Settings 部分真实，详见 [`reports/dsh-page-wiring-audit.md`](../reports/dsh-page-wiring-audit.md)。
+   下一波：Shell/AppFrame/Chat 视觉迁移，同时接入登录 UI、偏好详情、会话重命名/删除/管理；随后按
+   审计 G1–G7 分组补齐各领域真实后端/页面与最终 Web/桌面/E2E 验收，不得用占位或假成功冒充完成。
 1. **网关/安全**：EventBus 已按 tenant/owner/session 过滤；消息、回合、事件仓储已有作用域 API
    （旧 API 仍保留并标 deprecated）；消息/assistant/tool 内部写入与引擎落库、metadata 历史回放已接；
    同会话并发返回 409、启动恢复 running 回合并标记 failed；旧会话迁移后无归属、HTTP 层不可见，

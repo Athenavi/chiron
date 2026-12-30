@@ -3302,6 +3302,25 @@ mod tests {
             Err(unsupported())
         }
 
+        async fn rename_session(
+            &self,
+            _id: &str,
+            _title: &str,
+        ) -> Result<SessionSummary, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn get_preferences(&self) -> Result<chiron_client::UserPreferences, ClientError> {
+            Err(unsupported())
+        }
+
+        async fn save_preferences(
+            &self,
+            _preferences: &chiron_client::UserPreferences,
+        ) -> Result<chiron_client::UserPreferences, ClientError> {
+            Err(unsupported())
+        }
+
         async fn list_messages(
             &self,
             _session_id: &str,

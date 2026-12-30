@@ -40,7 +40,7 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
     let path = dir.join("chiron.db");
     {
         let store = SqliteStore::open(&path).expect("open store");
-        assert_eq!(SCHEMA_VERSION, 4);
+        assert_eq!(SCHEMA_VERSION, 5);
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
         for _ in 0..3 {
             assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);
@@ -59,7 +59,7 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
                 "SELECT name FROM sqlite_master
                  WHERE type = 'table' AND name IN
                      ('sessions', 'messages', 'turns', 'run_events',
-                      'users', 'auth_tokens', 'settings')
+                      'users', 'auth_tokens', 'settings', 'user_preferences')
                  ORDER BY name",
             )
             .expect("prepare table query");
@@ -77,6 +77,7 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
             "sessions",
             "settings",
             "turns",
+            "user_preferences",
             "users"
         ]
     );

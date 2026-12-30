@@ -40,6 +40,106 @@ impl SessionScope {
     }
 }
 
+/// 支持的主题取值（与 `chiron-ui` 的 `ThemeName` 序列化值一致）。
+pub const AVAILABLE_THEMES: [&str; 2] = ["chiron-light", "chiron-dark"];
+/// 默认主题（与桌面 / Web 启动默认 `ThemeName::ChironDark` 一致）。
+pub const DEFAULT_THEME: &str = "chiron-dark";
+/// 支持的语言取值（与 `chiron-ui` 的 `Lang` 序列化值一致）。
+pub const AVAILABLE_LANGUAGES: [&str; 3] = ["zh-CN", "en-US", "ar"];
+/// 默认语言（与桌面 / Web 启动默认 `Lang::ZhCn` 一致）。
+pub const DEFAULT_LANGUAGE: &str = "zh-CN";
+/// 单条偏好 JSON 文档的字节上限（schema v5 的 CHECK 使用同一上限）。
+pub const PREFERENCES_MAX_BYTES: usize = 1024;
+
+/// 用户偏好的作用域：用户 id + 租户 id。
+///
+/// 偏好表以 `(tenant_id, user_id)` 为复合主键，两个都匹配才可读写；同一用户 id 在不同
+/// 租户下是两条独立记录。用户 id 不得为空白、租户 id 必须为正，仓储调用时会校验。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferenceScope {
+    user_id: String,
+    tenant_id: i64,
+}
+
+impl PreferenceScope {
+    /// 构造偏好作用域。用户 id 不得为空白、租户 id 必须为正，仓储调用时会校验。
+    pub fn new(user_id: impl Into<String>, tenant_id: i64) -> Self {
+        Self {
+            user_id: user_id.into(),
+            tenant_id,
+        }
+    }
+
+    /// 用户 id。
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// 租户 id。
+    pub fn tenant_id(&self) -> i64 {
+        self.tenant_id
+    }
+}
+
+/// 按用户 / 租户持久化的 UI 偏好。
+///
+/// 当前只包含主题与语言；未知字段在反序列化时被拒绝（`deny_unknown_fields`），避免把
+/// 偏好表当作任意 JSON 存储。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserPreferences {
+    /// 主题（[`AVAILABLE_THEMES`] 之一）。
+    pub theme: String,
+    /// 语言（[`AVAILABLE_LANGUAGES`] 之一）。
+    pub language: String,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            theme: DEFAULT_THEME.to_owned(),
+            language: DEFAULT_LANGUAGE.to_owned(),
+        }
+    }
+}
+
+impl UserPreferences {
+    /// 以主题与语言构造偏好；取值在写入前由 [`UserPreferences::validate`] 校验。
+    pub fn new(theme: impl Into<String>, language: impl Into<String>) -> Self {
+        Self {
+            theme: theme.into(),
+            language: language.into(),
+        }
+    }
+
+    /// 校验主题与语言是否为受支持的取值；未知值返回 [`crate::StoreError::InvalidInput`]。
+    pub fn validate(&self) -> crate::StoreResult<()> {
+        if !AVAILABLE_THEMES.contains(&self.theme.as_str()) {
+            return Err(crate::StoreError::InvalidInput(
+                "unsupported theme preference".to_owned(),
+            ));
+        }
+        if !AVAILABLE_LANGUAGES.contains(&self.language.as_str()) {
+            return Err(crate::StoreError::InvalidInput(
+                "unsupported language preference".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 读取 / 保存偏好后的记录：当前取值 + 最近写入时间。
+///
+/// `updated_at` 为 `None` 表示该作用域尚未保存过偏好，`preferences` 是默认值。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreferencesRecord {
+    /// 当前偏好（没有记录时为默认值）。
+    pub preferences: UserPreferences,
+    /// 最近写入时间（Unix 毫秒）；没有记录时为 `None`。
+    pub updated_at: Option<i64>,
+}
+
 /// 会话元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

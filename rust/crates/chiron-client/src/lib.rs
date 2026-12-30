@@ -75,7 +75,9 @@ mod wasm;
 pub use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
 
 pub use crate::client::{
-    ChironClient, EventStream, MessageListResponse, MessageSummary, MessageToolCall, TurnResult,
+    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, ChironClient, DEFAULT_LANGUAGE, DEFAULT_THEME,
+    EventStream, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, MessageListResponse, MessageSummary,
+    MessageToolCall, THEME_DARK, THEME_LIGHT, TurnResult, UserPreferences,
     subscribe_events_for_session,
 };
 pub use crate::config::{

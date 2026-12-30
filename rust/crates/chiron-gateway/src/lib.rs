@@ -8,6 +8,12 @@
 //! - `POST|GET|DELETE /v1/auth/session`：会话签发 / 读取 / 登出（默认内存实现，见 [`auth`]；
 //!   桌面端通过 [`AppState::with_sqlite_store`] 使用 SQLite 持久化）；
 //! - `GET|POST /v1/sessions` 与 `GET|DELETE /v1/sessions/{id}`：会话资源（默认内存实现，见 [`session`]）；
+//! - `PATCH /v1/sessions/{id}`：重命名当前用户 + 租户的会话（只接受 `{"title":"..."}`，需要
+//!   `chat:write`；空白/超长标题 400，未知或他人会话 404，返回更新后的会话记录）；
+//! - `GET|PUT /v1/preferences`：读取 / 覆盖保存当前认证用户 + 租户的 UI 偏好
+//!   （`{"theme":"chiron-light"|"chiron-dark","language":"zh-CN"|"en-US"|"ar"}`；默认内存实现，
+//!   见 [`preferences`]；SQLite 持久化见 [`SqlitePreferencesStore`]）；需要 Bearer 令牌，
+//!   读取要求 `chat:read`、保存要求 `chat:write`；未知字段/非法值 400，未认证 401，存储失败 500；
 //! - `GET|POST /v1/sessions/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条 `role=user`
 //!   消息（只接受 `{"content":"..."}`，空/超长 400，未知或他人会话 404，存储失败 500）；
 //!   消息响应不包含原始 `metadata`，只按角色投影严格校验的白名单工具字段（assistant 的
@@ -50,6 +56,7 @@ pub mod error;
 pub mod events;
 pub mod id;
 mod login_rate_limit;
+pub mod preferences;
 pub mod rbac;
 pub mod router;
 pub mod server;
@@ -67,15 +74,20 @@ pub use error::{ConfigError, GatewayError};
 pub use events::{
     EventBus, EventRecvError, EventScope, EventSubscription, EventTryRecvError, ScopedEvent,
 };
+pub use preferences::{
+    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME,
+    InMemoryPreferencesStore, PreferencesStore, UserPreferences,
+};
 pub use router::router;
 pub use server::{init_tracing, serve};
 pub use session::{
     AgentMessageRecord, InMemorySessionStore, MessageList, MessageOutcome, MessageRecord,
     MessageToolCall, SessionRecord, SessionStore,
 };
-pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
+pub use sqlite::{SqliteAuthStore, SqlitePreferencesStore, SqliteSessionStore};
 
 use crate::login_rate_limit::LoginRateLimiter;
+use crate::preferences::InMemoryPreferencesStore as DefaultPreferencesStore;
 
 /// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储 + 可选 Agent 服务 + 进程内登录限流。
 ///
@@ -89,6 +101,7 @@ pub struct AppState {
     events: EventBus,
     auth: Arc<dyn AuthStore>,
     sessions: Arc<dyn SessionStore>,
+    preferences: Arc<dyn PreferencesStore>,
     agent: Option<Arc<AgentService>>,
     sqlite_backed: bool,
     login_limiter: Arc<LoginRateLimiter>,
@@ -113,6 +126,7 @@ impl AppState {
             config,
             auth: Arc::new(InMemoryAuthStore::new()),
             sessions: Arc::new(InMemorySessionStore::new()),
+            preferences: Arc::new(DefaultPreferencesStore::new()),
             agent: None,
             sqlite_backed: false,
             login_limiter,
@@ -149,8 +163,11 @@ impl AppState {
             Err(_) => tracing::error!("failed to recover interrupted running agent turns"),
         }
         let auth: Arc<dyn AuthStore> = Arc::new(SqliteAuthStore::new(Arc::clone(&store)));
+        let preferences: Arc<dyn PreferencesStore> =
+            Arc::new(SqlitePreferencesStore::new(Arc::clone(&store)));
         let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
         let mut state = Self::with_services(config, events, auth, sessions);
+        state.preferences = preferences;
         state.sqlite_backed = true;
         state
     }
@@ -172,6 +189,7 @@ impl AppState {
             events,
             auth,
             sessions,
+            preferences: Arc::new(DefaultPreferencesStore::new()),
             agent: None,
             sqlite_backed: false,
             login_limiter,
@@ -228,6 +246,12 @@ impl AppState {
         self
     }
 
+    /// 替换偏好存储，返回新的状态。
+    pub fn with_preferences_store(mut self, preferences: Arc<dyn PreferencesStore>) -> Self {
+        self.preferences = preferences;
+        self
+    }
+
     /// 事件总线：在路由之外发布事件时必须显式给出 [`EventScope`]；事件只会出现在作用域
     /// 内用户的 SSE 订阅中，不会跨租户或跨 owner 广播。
     pub fn event_bus(&self) -> &EventBus {
@@ -247,6 +271,11 @@ impl AppState {
     /// 会话存储。
     pub fn session_store(&self) -> &Arc<dyn SessionStore> {
         &self.sessions
+    }
+
+    /// 偏好存储。
+    pub fn preferences_store(&self) -> &Arc<dyn PreferencesStore> {
+        &self.preferences
     }
 
     /// 进程内口令登录失败限流器；所有请求共享同一份状态。

@@ -1,7 +1,7 @@
 //! Chiron 桌面本地存储（`chiron-store`）。
 //!
-//! 基于 SQLite 的会话 / 消息 / 回合 / 运行事件以及本地账号 / 认证令牌摘要 / 设置持久化，
-//! 是桌面端的默认存储后端。
+//! 基于 SQLite 的会话 / 消息 / 回合 / 运行事件以及本地账号 / 认证令牌摘要 / 设置 /
+//! 按用户与租户隔离的 UI 偏好持久化，是桌面端的默认存储后端。
 //!
 //! 设计要点：
 //! - 所有 SQL 使用参数绑定，不拼接调用方输入；
@@ -12,6 +12,8 @@
 //! - 会话包含属主与租户归属（schema v4）；会话 `_scoped` 与消息 / 回合 / 运行事件 `_for`
 //!   作用域 API 都只读写同时匹配属主与租户的记录，迁移前没有归属的旧会话对所有作用域不可见，
 //!   旧数据仍由未作用域的兼容 API（已标记 `deprecated`）保留；
+//! - 个人偏好按 `(tenant_id, user_id)` 存在独立的 `user_preferences` 表（schema v5），与
+//!   全局无作用域的 `settings` 表分开；没有记录时读取返回默认偏好（Chiron Dark + zh-CN）；
 //! - 消息的 `metadata`（JSON 文本）由上层按需读写，store 不解释其内容；
 //! - 遗留 `running` 回合不会自动恢复：[`SqliteStore::recover_running_turns`] 是显式的维护 API，
 //!   [`SqliteStore::open`] 与迁移都不会调用它；
@@ -40,8 +42,10 @@ mod store;
 pub use error::{StoreError, StoreResult};
 pub use migrations::SCHEMA_VERSION;
 pub use model::{
-    AuthToken, DEFAULT_USER_ROLE, DEFAULT_USER_TENANT_ID, Message, NewAuthToken, NewEvent,
-    NewMessage, NewSession, NewTurn, NewUser, RunEvent, Session, SessionScope, Setting, Turn,
-    TurnOutcome, TurnStatus, User, UserUpdate,
+    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, AuthToken, DEFAULT_LANGUAGE, DEFAULT_THEME,
+    DEFAULT_USER_ROLE, DEFAULT_USER_TENANT_ID, Message, NewAuthToken, NewEvent, NewMessage,
+    NewSession, NewTurn, NewUser, PREFERENCES_MAX_BYTES, PreferenceScope, PreferencesRecord,
+    RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus, User, UserPreferences,
+    UserUpdate,
 };
 pub use store::{SqliteStore, new_id, now_ms};

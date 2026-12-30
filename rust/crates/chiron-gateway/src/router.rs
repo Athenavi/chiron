@@ -6,6 +6,12 @@
 //! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建，需要 Bearer 令牌
 //!   与 `chat:read` / `chat:write` 权限；只读写当前 `AuthUser` 的 `id` + `tenant_id` 范围内的会话；
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
+//! - `PATCH {sessions_path}/{id}`：重命名会话，请求体只接受 `{"title":"..."}`；空白、缺失或
+//!   超过 200 字符的标题 400，未知或他人会话 404，成功 200 返回更新后的会话记录；
+//! - `GET {preferences_path}` / `PUT {preferences_path}`：读取 / 覆盖保存当前认证用户 + 租户的
+//!   UI 偏好（`theme` / `language`）；读取需要 `chat:read`、保存需要 `chat:write`；没有保存过
+//!   时返回默认偏好（Chiron Dark + zh-CN）；未知字段、缺失字段、非法值 400，未认证 401，
+//!   存储失败 500；持久化实现与全局 `settings` 表分开（见 [`crate::preferences`]）；
 //! - `GET|POST {sessions_path}/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条
 //!   `role=user` 消息，权限要求同上；空/非法/超长正文 400，未知或他人会话 404，存储不可用 500；
 //! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（使用注入的
@@ -53,7 +59,7 @@ use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::connect_info::{ConnectInfo, MockConnectInfo};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
@@ -80,15 +86,16 @@ use crate::config::{
     ERROR_MESSAGE_CREDENTIALS_REQUIRED, ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
     ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_CREDENTIALS,
     ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_PAGINATION,
-    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
-    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NO_USER_MESSAGE,
-    ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_TOO_MANY_REQUESTS,
-    ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
-    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
+    ERROR_MESSAGE_INVALID_PREFERENCES, ERROR_MESSAGE_INVALID_REQUEST_BODY,
+    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
+    ERROR_MESSAGE_NO_USER_MESSAGE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+    ERROR_MESSAGE_TOO_MANY_REQUESTS, ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED,
+    HEALTH_STATUS_OK, MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
 use crate::login_rate_limit::LoginAttemptKey;
+use crate::preferences::UserPreferences;
 use crate::rbac;
 use crate::session::{MessageOutcome, NewSession, normalize_title};
 
@@ -104,6 +111,7 @@ pub fn router(state: AppState) -> Router {
     let health_path = normalize_path(&state.config().health_path);
     let auth_path = normalize_path(&state.config().auth_session_path);
     let sessions_path = normalize_path(&state.config().sessions_path);
+    let preferences_path = normalize_path(&state.config().preferences_path);
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
     let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
     let session_turns_path = format!("{}/{{id}}/turns", sessions_path.trim_end_matches('/'));
@@ -124,7 +132,16 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_auth_session),
         )
         .route(&sessions_path, get(list_sessions).post(create_session))
-        .route(&session_item_path, get(read_session).delete(delete_session))
+        .route(
+            &session_item_path,
+            get(read_session)
+                .patch(rename_session)
+                .delete(delete_session),
+        )
+        .route(
+            &preferences_path,
+            get(read_preferences).put(save_preferences),
+        )
         .route(
             &session_messages_path,
             get(list_messages).post(create_message),
@@ -237,7 +254,21 @@ fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     Some(
         CorsLayer::new()
             .allow_origin(AllowOrigin::list(allowed))
-            .allow_methods([Method::GET, Method::POST, Method::DELETE]),
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+            ])
+            // 与 chiron-client 的跨域请求头保持一致：JSON 请求用 Authorization/Content-Type，
+            // SSE 连接/重连还需要 Cache-Control 与 Last-Event-ID。
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::CACHE_CONTROL,
+                HeaderName::from_static("last-event-id"),
+            ]),
     )
 }
 
@@ -319,6 +350,28 @@ struct CreateSessionRequest {
     title: Option<String>,
 }
 
+/// `PATCH /v1/sessions/{id}` 的请求体：只接受 `title` 字段。
+///
+/// 缺失或非字符串的 `title`、空白标题、超长标题都在处理器中返回 400；未知字段由
+/// `deny_unknown_fields` 拒绝。
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameSessionRequest {
+    /// 新标题；缺失/空白/超长由处理器拒绝，合法内容 trim 后保存。
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// `PUT /v1/preferences` 的请求体：只接受 `theme` 与 `language`，两者都必填。
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavePreferencesRequest {
+    /// 主题，必须是 [`crate::preferences::AVAILABLE_THEMES`] 之一。
+    theme: String,
+    /// 语言，必须是 [`crate::preferences::AVAILABLE_LANGUAGES`] 之一。
+    language: String,
+}
+
 /// `POST /v1/sessions/{id}/messages` 的请求体：只接受 `content` 字段。
 ///
 /// `role` 等其他字段一律作为非法请求拒绝（`deny_unknown_fields`），消息角色只由服务端决定。
@@ -387,6 +440,24 @@ fn invalid_request_body() -> Response {
         StatusCode::BAD_REQUEST,
         ERROR_CODE_BAD_REQUEST,
         ERROR_MESSAGE_INVALID_REQUEST_BODY,
+    )
+}
+
+/// 400 `bad_request`：会话标题缺失、为空白或超过长度上限。
+fn invalid_title() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_TITLE,
+    )
+}
+
+/// 400 `bad_request`：偏好字段缺失、类型不符或取值不在受支持范围内。
+fn invalid_preferences() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_PREFERENCES,
     )
 }
 
@@ -758,6 +829,120 @@ async fn delete_session(
         StatusCode::NO_CONTENT.into_response()
     } else {
         session_not_found()
+    }
+}
+
+/// `PATCH /v1/sessions/{id}`：重命名当前用户 / 租户的会话。
+///
+/// 请求体只接受 `{"title":"..."}`（`deny_unknown_fields`）：`title` 必须存在、为非空白字符串，
+/// 且 trim 后不超过 [`crate::config::SESSION_TITLE_MAX_CHARS`] 个字符；合法标题 trim 后保存，
+/// 并刷新会话 `updated_at`。缺失、空白、超长、类型不符、未知字段、非对象或非法 JSON 都返回
+/// 400，且不修改会话。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{...}}`（更新后的会话记录）；
+/// - 400 `bad_request`：标题缺失/非法/超长，或请求体不符合约定；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：会话不存在，或不属于当前用户 / 租户；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储不可用（不携带内部错误细节）。
+async fn rename_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(request, state.config().max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: RenameSessionRequest = match parse_required_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let Some(raw_title) = payload.title.as_deref() else {
+        return invalid_title();
+    };
+    if raw_title.trim().is_empty() {
+        return invalid_title();
+    }
+    let Some(title) = normalize_title(raw_title) else {
+        return invalid_title();
+    };
+    match state.session_store().try_rename(&user, &id, &title) {
+        MessageOutcome::Ok(record) => success_json(StatusCode::OK, record),
+        MessageOutcome::NotFound => session_not_found(),
+        MessageOutcome::Unavailable => internal_error(),
+    }
+}
+
+/// `GET {preferences_path}`：读取当前认证用户 + 租户的 UI 偏好。
+///
+/// 没有保存过偏好时返回默认值（`chiron-dark` + `zh-CN`），不写入默认行。读取只依赖有效
+/// Bearer 与 `chat:read` 权限；存储失败返回 500，绝不把故障当作默认值。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"theme":"...","language":"..."}}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:read` 权限；
+/// - 500 `internal_error`：存储不可用（不携带内部错误细节）。
+async fn read_preferences(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    match state.preferences_store().try_load(&user) {
+        Some(preferences) => success_json(StatusCode::OK, preferences),
+        None => internal_error(),
+    }
+}
+
+/// `PUT {preferences_path}`：覆盖保存当前认证用户 + 租户的 UI 偏好。
+///
+/// 请求体必须恰好包含 `theme` 与 `language` 两个字符串字段：
+/// - `theme`：`chiron-light` / `chiron-dark`；
+/// - `language`：`zh-CN` / `en-US` / `ar`。
+///
+/// 未知字段、缺失字段、类型不符、未知取值、非对象、空体或非法 JSON 都返回 400，且不修改已保存
+/// 的偏好；只影响当前认证用户 + 租户的那一条记录。大于 `config.max_body_bytes` 的请求体按通用
+/// 约定返回 413。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"theme":"...","language":"..."}}`（落库后的偏好）；
+/// - 400 `bad_request`：请求体不符合约定或取值不受支持；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储失败（不携带内部错误细节，不假装保存成功）。
+async fn save_preferences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(request, state.config().max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: SavePreferencesRequest = match parse_required_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let preferences = UserPreferences::new(payload.theme, payload.language);
+    if !preferences.is_valid() {
+        return invalid_preferences();
+    }
+    match state.preferences_store().try_save(&user, &preferences) {
+        Some(saved) => success_json(StatusCode::OK, saved),
+        None => internal_error(),
     }
 }
 

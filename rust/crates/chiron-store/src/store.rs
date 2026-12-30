@@ -12,8 +12,8 @@ use crate::error::{StoreError, StoreResult};
 use crate::migrations;
 use crate::model::{
     AuthToken, DEFAULT_USER_ROLE, Message, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn,
-    NewUser, RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus, User,
-    UserUpdate,
+    NewUser, PREFERENCES_MAX_BYTES, PreferenceScope, PreferencesRecord, RunEvent, Session,
+    SessionScope, Setting, Turn, TurnOutcome, TurnStatus, User, UserPreferences, UserUpdate,
 };
 
 const SELECT_SESSION_SQL: &str = "SELECT id, title, model, created_at, updated_at, archived,
@@ -103,6 +103,13 @@ const SELECT_SETTING_SQL: &str =
     "SELECT \"key\", value, updated_at FROM settings WHERE \"key\" = ?1";
 const LIST_SETTINGS_SQL: &str =
     "SELECT \"key\", value, updated_at FROM settings ORDER BY \"key\" ASC";
+const SELECT_PREFERENCES_SQL: &str =
+    "SELECT value, updated_at FROM user_preferences WHERE tenant_id = ?1 AND user_id = ?2";
+const UPSERT_PREFERENCES_SQL: &str =
+    "INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+     VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(tenant_id, user_id) DO UPDATE
+     SET value = excluded.value, updated_at = excluded.updated_at";
 
 /// SQLite 本地存储（桌面端默认后端）。
 ///
@@ -1422,6 +1429,62 @@ impl SqliteStore {
         Ok(changed)
     }
 
+    // -------------------------------------------------------------- preferences
+
+    /// 读取当前用户 / 租户的偏好；没有保存过记录时返回默认偏好，`updated_at` 为 `None`。
+    ///
+    /// 库中记录损坏（非法 JSON、未知字段、未知主题/语言）或作用域非法时返回错误，
+    /// 不会静默回退为默认值。偏好表与全局无作用域的 `settings` 表彼此独立。
+    pub fn get_preferences(&self, scope: &PreferenceScope) -> StoreResult<PreferencesRecord> {
+        validate_preference_scope(scope)?;
+        let conn = self.lock()?;
+        let raw = query_one(
+            &conn,
+            SELECT_PREFERENCES_SQL,
+            params![scope.tenant_id(), scope.user_id()],
+            preference_row,
+        )?;
+        match raw {
+            None => Ok(PreferencesRecord {
+                preferences: UserPreferences::default(),
+                updated_at: None,
+            }),
+            Some((json, updated_at)) => Ok(PreferencesRecord {
+                preferences: preference_from_json(&json)?,
+                updated_at: Some(updated_at),
+            }),
+        }
+    }
+
+    /// 保存当前用户 / 租户的偏好（已存在则覆盖值并刷新 `updated_at`），返回写入后的记录。
+    ///
+    /// 主题 / 语言必须是受支持的取值；未知取值、非法作用域或序列化后超过
+    /// [`PREFERENCES_MAX_BYTES`] 字节返回 [`StoreError::InvalidInput`]，不会写入任何数据。
+    pub fn save_preferences(
+        &self,
+        scope: &PreferenceScope,
+        preferences: &UserPreferences,
+    ) -> StoreResult<PreferencesRecord> {
+        validate_preference_scope(scope)?;
+        preferences.validate()?;
+        let json = serde_json::to_string(preferences)?;
+        if json.len() > PREFERENCES_MAX_BYTES {
+            return Err(StoreError::InvalidInput(format!(
+                "preference document exceeds {PREFERENCES_MAX_BYTES} bytes"
+            )));
+        }
+        let updated_at = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            UPSERT_PREFERENCES_SQL,
+            params![scope.tenant_id(), scope.user_id(), json, updated_at],
+        )?;
+        Ok(PreferencesRecord {
+            preferences: preferences.clone(),
+            updated_at: Some(updated_at),
+        })
+    }
+
     // ----------------------------------------------------------------- settings
 
     /// 读取设置项；键不存在或为空时返回 `None`。
@@ -1670,6 +1733,36 @@ fn setting_from_parts((key, json, updated_at): RawSetting) -> StoreResult<Settin
         value: serde_json::from_str(&json)?,
         updated_at,
     })
+}
+
+/// 偏好行的原始列：JSON 文本、更新时间。
+type RawPreferences = (String, i64);
+
+fn preference_row(row: &Row<'_>) -> rusqlite::Result<RawPreferences> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+/// 反序列化并校验库中的偏好文档；未知字段、未知主题/语言都按错误处理（fail-closed）。
+fn preference_from_json(json: &str) -> StoreResult<UserPreferences> {
+    let preferences: UserPreferences = serde_json::from_str(json)?;
+    preferences.validate()?;
+    Ok(preferences)
+}
+
+/// 校验偏好作用域：用户 id 不能为空白，租户必须为正。
+fn validate_preference_scope(scope: &PreferenceScope) -> StoreResult<()> {
+    if scope.user_id().trim().is_empty() {
+        return Err(StoreError::InvalidInput(
+            "preference user_id must not be blank".to_owned(),
+        ));
+    }
+    if scope.tenant_id() <= 0 {
+        return Err(StoreError::InvalidInput(format!(
+            "tenant_id must be positive, got {}",
+            scope.tenant_id()
+        )));
+    }
+    Ok(())
 }
 
 /// 规范化登录标识：去掉首尾空白并转为小写（Unicode 感知）。

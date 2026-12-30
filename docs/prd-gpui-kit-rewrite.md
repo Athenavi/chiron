@@ -78,6 +78,10 @@
   `tool_calls`（`id`/`name`/`arguments` 原始 JSON 文本），tool 可带 `tool_call_id`/`is_error`；
   与 Agent 历史回放共用严格解析，任一调用缺 id/name 时整份回退、坏/缺/角色不匹配的 metadata
   安全忽略，未知键与原始 metadata 永不序列化；旧消息不伪造工具字段，鉴权与错误语义不变。
+  会话管理新增 `PATCH /v1/sessions/{id}`（chat:write；仅接受 title，trim/200 字符上限，越权 404）；
+  用户偏好新增 `GET/PUT /v1/preferences`（分别需 chat:read/chat:write，按认证用户+租户隔离；默认
+  `chiron-dark` + `zh-CN`，未知字段/非法值/缺失字段 400，401/403/500 语义完整），CORS 预检允许
+  Authorization、Content-Type、Cache-Control、Last-Event-ID。
   新增文本回合执行 `POST /v1/sessions/{id}/turns`（空 JSON `{}`，chat:write）：用
   `AgentRuntime` + 注入的 Provider 对已落库消息运行回合，落库 turn、assistant/tool 消息与
   run_events，并以 `EventScope::for_session` 发布脱敏后的事件。AgentService 可通过
@@ -96,9 +100,10 @@
   新增真实 `OpenAiCompatibleProvider` 经网关路由的端到端测试（本地 OpenAI SSE stub，不触外网）：
   验证跨 chunk 工具调用拼装、approval 事件→审批路由→工具执行→第二轮完整消息序列化、
   approve/reject/错误脱敏与 messages/turn/run_events 落库一致性；覆盖真实 reqwest/SSE 链路。
-- **存储与持久化闭环**：SQLite schema 升到 v4，除会话/消息/回合/运行事件外持久化用户、令牌摘要、
-  JSON 设置及网关用户字段；会话新增 owner/tenant 归属与数据库写入触发器，v1–v3 数据库可事务化升级，
-  旧会话保持保留但对 HTTP 层 fail-closed 不可见。网关新增 SQLite 版
+- **存储与持久化闭环**：SQLite schema 升到 v5，除会话/消息/回合/运行事件外持久化用户、令牌摘要、
+  JSON 设置、网关用户字段及按 `(tenant_id,user_id)` 隔离的 `user_preferences`（与全局 settings 分离；
+  值 JSON 限 1024B，theme/language CHECK；v1–v4 可事务化升级），会话新增 owner/tenant 归属与数据库写入
+  触发器；旧会话保持保留但对 HTTP 层 fail-closed 不可见。网关新增 SQLite 版
   AuthStore/SessionStore，认证路由与存储故障 fail-closed；桌面内嵌服务已共用同一个 SQLite store，
   并以跨重启测试验证 owner、令牌、会话与口令登录继续有效。
   消息/回合/运行事件仓储新增 `*_for(&SessionScope, ...)` 作用域 API，旧 API 保留并标记弃用；
@@ -238,7 +243,7 @@
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
   B1 第二批清理了剩余项目级 README 引用（实际仅 `SkillsView.vue` 1 行注释需要更新，其余均为示例
   文件名/夹具/真实存在子文档；`.gitignore` 中残留 README 指代同步去掉），编码与门禁复检通过。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 724 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 790 passed / 0 failed；
   `cargo test --manifest-path vendor/gpui_platform_web/Cargo.toml --target-dir target` 22 passed /
   0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
@@ -254,8 +259,14 @@
   映射派生（可访问性偏离见模块文档）；UI 测试 143→163。同步修复 `chiron-desktop` 首次 hydration
   的 Tokio runtime panic：新增 `ui_runtime.rs` 专用 runtime 包住 GPUI 事件循环，desktop 测试
   22→26；真实 debug 启动的 hydration `POST /v1/auth/session`/`GET /v1/sessions` 均 200、窗口标题
-  Chiron、无 panic（真实窗口截图因 CUA 授权超时未取得）。基础组件、AppFrame/Shell、Chat 渲染、
-  全部页面真实接线与最终视觉/桌面验收尚未完成。
+  Chiron、无 panic（真实窗口截图因 CUA 授权超时未取得）。第二波已完成基础组件/线性图标
+  （Button/IconButton、Input/Textarea/Composer、DisclosureRow、
+  CodeBlock、Menu、Modal、Tooltip、Badge、69 个内嵌 Lucide；新增 36 项测试，UI 199）与用户偏好
+  持久化（SQLite schema v5，按 tenant+user 隔离）、会话重命名 `PATCH /v1/sessions/{id}` 的
+  native/wasm client；CORS 预检补全 SSE 头。页面真实接线审计完成
+  （`reports/dsh-page-wiring-audit.md`：16 页仅 0 页完整，Chat 1 条真实主链、Home/Settings 部分真实、
+  13 页占位）。AppFrame/Shell/Chat 视觉迁移、偏好/会话 UI 接入、全部页面真实后端与接线、最终
+  视觉/桌面验收尚未完成。
 - **尚未达到 M1/M2 出口**：Chat 已支持 text 增量、工具/审批/停止、edit 参数编辑与桌面受限工作区
   工具、thinking 过程展示与最终 Token 用量，但尚无生产级更多工具（shell/Git/网络等未做）、Markdown/附件；
   thinking 不落库；长消息换行/流式 thinking 已在最新 release 的 Chrome/Edge 验证，但尚未在真实桌面

@@ -33,13 +33,15 @@ use web_sys::{
     ResponseType, Window,
 };
 
-use crate::client::{ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult};
+use crate::client::{
+    ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult, UserPreferences,
+};
 use crate::config::ClientConfig;
 use crate::error::{ClientError, TransportErrorKind};
 use crate::protocol::{
     self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token,
-    parse_auth_payload, parse_json_body, parse_message, parse_message_list, parse_session,
-    parse_session_list, parse_turn_result,
+    parse_auth_payload, parse_json_body, parse_message, parse_message_list, parse_preferences,
+    parse_session, parse_session_list, parse_turn_result,
 };
 use crate::sse::{SseEvent, SseParser};
 
@@ -326,6 +328,48 @@ impl ChironClient for HttpChironClient {
             RequestAuth::Stored,
         )
         .await
+    }
+
+    async fn rename_session(&self, id: &str, title: &str) -> Result<SessionSummary, ClientError> {
+        let body = protocol::rename_session_body(title)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::session_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_session(value)
+    }
+
+    async fn get_preferences(&self) -> Result<UserPreferences, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::preferences_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_preferences(value)
+    }
+
+    async fn save_preferences(
+        &self,
+        preferences: &UserPreferences,
+    ) -> Result<UserPreferences, ClientError> {
+        let body = protocol::save_preferences_body(preferences)?;
+        let value = self
+            .send_json(
+                "PUT",
+                protocol::preferences_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_preferences(value)
     }
 
     async fn list_messages(&self, session_id: &str) -> Result<MessageListResponse, ClientError> {

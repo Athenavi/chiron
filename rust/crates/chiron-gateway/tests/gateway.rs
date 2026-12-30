@@ -875,6 +875,44 @@ async fn cors_headers_are_present_when_configured() {
 }
 
 #[tokio::test]
+async fn cors_preflight_allows_auth_and_event_stream_headers() {
+    let config = Config {
+        cors_origins: vec!["https://app.example".to_owned()],
+        ..Config::default()
+    };
+    let app = router(AppState::new(config));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/v1/events")
+                .header(header::ORIGIN, "https://app.example")
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                .header(
+                    header::ACCESS_CONTROL_REQUEST_HEADERS,
+                    "authorization, cache-control, last-event-id",
+                )
+                .body(Body::empty())
+                .expect("preflight request must build"),
+        )
+        .await
+        .expect("preflight must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let allowed = response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+        .and_then(|value| value.to_str().ok())
+        .expect("preflight must list allowed headers")
+        .to_ascii_lowercase();
+    for name in ["authorization", "cache-control", "last-event-id"] {
+        assert!(
+            allowed.split(',').any(|allowed| allowed.trim() == name),
+            "cross-origin SSE must allow {name}; got {allowed}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn paths_come_from_config() {
     let config = Config {
         health_path: "custom/health".to_owned(),

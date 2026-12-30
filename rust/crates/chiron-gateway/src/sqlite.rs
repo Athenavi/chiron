@@ -23,8 +23,9 @@ use std::sync::Arc;
 use chiron_store::{
     Message as StoreMessage, NewAuthToken, NewEvent as StoreNewEvent,
     NewMessage as StoreNewMessage, NewSession as StoreNewSession, NewTurn as StoreNewTurn,
-    NewUser as StoreNewUser, Session as StoreSession, SessionScope as StoreSessionScope,
-    SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome, User as StoreUser, UserUpdate,
+    NewUser as StoreNewUser, PreferenceScope as StorePreferenceScope, Session as StoreSession,
+    SessionScope as StoreSessionScope, SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome,
+    User as StoreUser, UserPreferences as StoreUserPreferences, UserUpdate,
 };
 
 use crate::auth::{
@@ -37,6 +38,7 @@ use crate::config::{
     ROLE_OWNER, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
 };
 use crate::id::{prefixed_id, random_hex};
+use crate::preferences::{PreferencesStore, UserPreferences};
 use crate::session::{
     AgentMessageRecord, AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession,
     SessionPage, SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus, normalize_title,
@@ -283,6 +285,61 @@ impl AuthStore for SqliteAuthStore {
     }
 }
 
+/// 使用 [`SqliteStore`] 的偏好存储。
+///
+/// 只通过 `user.id` + `user.tenant_id` 构造的 [`StorePreferenceScope`] 读写
+/// `user_preferences` 表；读取失败（包括库中损坏文档）返回 `None`，由路由按 500 拒绝，
+/// 绝不回退成默认值或假装保存成功。
+#[derive(Clone)]
+pub struct SqlitePreferencesStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqlitePreferencesStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqlitePreferencesStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqlitePreferencesStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+}
+
+impl PreferencesStore for SqlitePreferencesStore {
+    fn try_load(&self, user: &AuthUser) -> Option<UserPreferences> {
+        match self.store.get_preferences(&preference_scope(user)) {
+            Ok(record) => Some(store_preferences_into_gateway(record.preferences)),
+            Err(error) => {
+                tracing::error!(%error, "sqlite preferences store: failed to load preferences");
+                None
+            }
+        }
+    }
+
+    fn try_save(&self, user: &AuthUser, preferences: &UserPreferences) -> Option<UserPreferences> {
+        let preferences = gateway_preferences_into_store(preferences);
+        match self
+            .store
+            .save_preferences(&preference_scope(user), &preferences)
+        {
+            Ok(record) => Some(store_preferences_into_gateway(record.preferences)),
+            Err(error) => {
+                tracing::error!(%error, "sqlite preferences store: failed to save preferences");
+                None
+            }
+        }
+    }
+}
+
 /// 使用 [`SqliteStore`] 的会话存储。
 #[derive(Clone)]
 pub struct SqliteSessionStore {
@@ -375,6 +432,23 @@ impl SessionStore for SqliteSessionStore {
             .rename_session_scoped(&store_scope(user), id, title)
             .ok()
             .map(session_record_from_store)
+    }
+
+    fn try_rename(&self, user: &AuthUser, id: &str, title: &str) -> MessageOutcome<SessionRecord> {
+        match self
+            .store
+            .rename_session_scoped(&store_scope(user), id, title)
+        {
+            Ok(record) => MessageOutcome::Ok(session_record_from_store(record)),
+            // 非法归属与不存在/越权同样按不可见处理；不向调用方区分原因。
+            Err(StoreError::NotFound { .. } | StoreError::InvalidInput(_)) => {
+                MessageOutcome::NotFound
+            }
+            Err(error) => {
+                tracing::error!(%error, "sqlite session store: failed to rename session");
+                MessageOutcome::Unavailable
+            }
+        }
     }
 
     fn delete(&self, user: &AuthUser, id: &str) -> bool {
@@ -584,6 +658,27 @@ impl SessionStore for SqliteSessionStore {
 /// 把已认证用户映射为存储层归属范围；空用户 id / 非正租户由存储层校验并拒绝。
 fn store_scope(user: &AuthUser) -> StoreSessionScope {
     StoreSessionScope::new(&user.id, user.tenant_id)
+}
+
+/// 把已认证用户映射为偏好作用域；空用户 id / 非正租户由存储层校验并拒绝。
+fn preference_scope(user: &AuthUser) -> StorePreferenceScope {
+    StorePreferenceScope::new(&user.id, user.tenant_id)
+}
+
+/// SQLite 偏好 → 网关 DTO。
+fn store_preferences_into_gateway(preferences: StoreUserPreferences) -> UserPreferences {
+    UserPreferences {
+        theme: preferences.theme,
+        language: preferences.language,
+    }
+}
+
+/// 网关偏好 DTO → SQLite 存储模型。
+fn gateway_preferences_into_store(preferences: &UserPreferences) -> StoreUserPreferences {
+    StoreUserPreferences {
+        theme: preferences.theme.clone(),
+        language: preferences.language.clone(),
+    }
 }
 
 /// SQLite 用户记录 → 网关对外用户视图；口令哈希只用于推导 `password_set`，不进入响应。

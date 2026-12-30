@@ -15,6 +15,12 @@
 //! - [`chat`]：Chat 页的会话/用户/消息加载、发送、自动回复状态机、会话级 SSE 流式草稿、
 //!   临时工具卡/审批与运行中取消、持久化消息的历史工具卡归约与只读展示，以及
 //!   `chiron-client` 异步结果映射。
+//! - [`components`]：DSH 基础组件（阶段 2）——按钮/图标按钮、Pill/徽标、输入框/文本域/
+//!   Composer 外壳（封装真实 gpui-kit 输入控件）、披露行、代码块/工具输出、Tooltip、
+//!   菜单与模态容器。全部显式接收 [`DshPalette`]，可用 GPUI 原生元素在 native 与 wasm
+//!   渲染，供后续 AppFrame / Sidebar / Chat 与页面迁移复用。
+//! - [`icons`]：内嵌 Lucide 线性 SVG 的 Chiron 语义图标层（[`IconKind`] / [`Icon`]），
+//!   不依赖应用注册的资产源，不引入 DSH 鲸鱼/字标。
 //!
 //! 旧前端的 `check-z-index-tokens`、`check-theme-token-contract`、`check-motion-tokens`、
 //! `check-font-size-ratchet`、`check-i18n-*`、`check-rtl-logical` 等设计守卫脚本，
@@ -30,9 +36,11 @@
 //! keyframe/mask 动画、字体回退栈等）记录在 [`dsh_tokens::DSH_GPUI_GAPS`]。
 
 pub mod chat;
+pub mod components;
 pub mod dsh_theme;
 pub mod dsh_tokens;
 pub mod i18n;
+pub mod icons;
 pub mod shell;
 pub mod theme;
 pub mod tokens;
@@ -44,11 +52,19 @@ pub use chat::{
     MessagePhase, ReplyFailure, SendRequest, TokenUsage, ToolApprovalState, ToolCallCard,
     ToolCallStatus, TurnRequest, history_rows,
 };
+pub use components::{
+    Badge, BadgeStyle, BadgeTone, Button, ButtonSize, ButtonStyle, ButtonVariant, CodeBlock,
+    CodeBlockStyle, Composer, ComposerStyle, DisclosureRow, DisclosureRowStyle, IconButton,
+    InputField, InputShell, InputShellStyle, Menu, MenuItem, MenuItemStyle, MenuLabel,
+    MenuSeparator, MenuStyle, Modal, ModalStyle, Pill, PillStyle, TextareaField, Tooltip,
+    TooltipStyle,
+};
 pub use dsh_theme::{
     DSH_DARK, DSH_LIGHT, DshPalette, DshTheme, dsh_dark, dsh_light, dsh_theme_for,
 };
 pub use dsh_tokens::{DshElevationKind, DshShadowLayer, DshTypeStyle};
 pub use i18n::{Lang, Msg, tr, tr_key};
+pub use icons::{Icon, IconKind};
 pub use shell::{AppShell, NAV_ITEMS};
 pub use theme::{
     ChironTheme, ThemeMode, ThemeName, chiron_dark, chiron_light, compat_theme, theme_for,

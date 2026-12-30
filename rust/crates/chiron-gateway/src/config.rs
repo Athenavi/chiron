@@ -86,6 +86,9 @@ pub const DEFAULT_AUTH_SESSION_PATH: &str = "/v1/auth/session";
 /// 默认会话资源路径（列表与创建；单条记录为 `<path>/{id}`）。
 pub const DEFAULT_SESSIONS_PATH: &str = "/v1/sessions";
 
+/// 默认当前用户偏好路径（`GET` 读取、`PUT` 覆盖保存）。
+pub const DEFAULT_PREFERENCES_PATH: &str = "/v1/preferences";
+
 /// CORS 允许来源的协议前缀。
 pub const ORIGIN_SCHEME_HTTP: &str = "http://";
 pub const ORIGIN_SCHEME_HTTPS: &str = "https://";
@@ -114,6 +117,8 @@ pub const ENV_EVENTS_PATH: &str = "CHIRON_GATEWAY_EVENTS_PATH";
 pub const ENV_AUTH_SESSION_PATH: &str = "CHIRON_GATEWAY_AUTH_SESSION_PATH";
 /// 会话资源路径环境变量。
 pub const ENV_SESSIONS_PATH: &str = "CHIRON_GATEWAY_SESSIONS_PATH";
+/// 当前用户偏好路径环境变量。
+pub const ENV_PREFERENCES_PATH: &str = "CHIRON_GATEWAY_PREFERENCES_PATH";
 /// 本地免口令引导开关环境变量，取布尔值。
 pub const ENV_LOCAL_BOOTSTRAP: &str = "CHIRON_GATEWAY_LOCAL_BOOTSTRAP";
 /// 口令登录失败阈值环境变量，单位次，必须大于 0。
@@ -156,6 +161,8 @@ pub const ERROR_MESSAGE_INVALID_PAGINATION: &str =
     "limit must be within range and offset must be a non-negative integer";
 /// 400 文案：会话标题不是字符串或超出长度上限。
 pub const ERROR_MESSAGE_INVALID_TITLE: &str = "title is invalid";
+/// 400 文案：偏好字段缺失、类型不符或取值不在受支持范围内。
+pub const ERROR_MESSAGE_INVALID_PREFERENCES: &str = "preferences are invalid";
 /// 400 文案：消息正文缺失、为空白或超出长度上限。
 pub const ERROR_MESSAGE_INVALID_MESSAGE_CONTENT: &str = "message content is invalid";
 /// 400 文案：回合请求的会话还没有任何 `user` 消息。
@@ -355,6 +362,8 @@ pub struct Config {
     pub auth_session_path: String,
     /// 会话资源路径（列表与创建；单条记录为 `<path>/{id}`）。
     pub sessions_path: String,
+    /// 当前用户偏好路径（`GET` 读取、`PUT` 覆盖保存）。
+    pub preferences_path: String,
     /// 是否允许本机免口令铸造本地 owner 会话。
     pub local_bootstrap: bool,
     /// 口令登录在窗口内允许的最大尝试次数；达到后窗口内后续尝试返回 429。
@@ -378,6 +387,7 @@ impl Default for Config {
             events_path: DEFAULT_EVENTS_PATH.to_owned(),
             auth_session_path: DEFAULT_AUTH_SESSION_PATH.to_owned(),
             sessions_path: DEFAULT_SESSIONS_PATH.to_owned(),
+            preferences_path: DEFAULT_PREFERENCES_PATH.to_owned(),
             local_bootstrap: DEFAULT_LOCAL_BOOTSTRAP,
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: DEFAULT_LOGIN_RATE_LIMIT_WINDOW,
@@ -457,6 +467,9 @@ impl Config {
         }
         if let Some(raw) = read(&lookup, ENV_SESSIONS_PATH)? {
             config.sessions_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_PREFERENCES_PATH)? {
+            config.preferences_path = normalize_path(&raw);
         }
         if let Some(raw) = read(&lookup, ENV_LOCAL_BOOTSTRAP)? {
             config.local_bootstrap = parse_bool(ENV_LOCAL_BOOTSTRAP, &raw)?;
@@ -646,6 +659,7 @@ mod tests {
         assert_eq!(config.events_path, DEFAULT_EVENTS_PATH);
         assert_eq!(config.auth_session_path, DEFAULT_AUTH_SESSION_PATH);
         assert_eq!(config.sessions_path, DEFAULT_SESSIONS_PATH);
+        assert_eq!(config.preferences_path, DEFAULT_PREFERENCES_PATH);
         assert_eq!(config.local_bootstrap, DEFAULT_LOCAL_BOOTSTRAP);
         assert_eq!(
             config.login_rate_limit_max_attempts,
@@ -677,6 +691,7 @@ mod tests {
             (ENV_EVENTS_PATH, "/stream"),
             (ENV_AUTH_SESSION_PATH, "/v1/auth"),
             (ENV_SESSIONS_PATH, "v1/chat/sessions"),
+            (ENV_PREFERENCES_PATH, "/v1/user/prefs"),
             (ENV_LOCAL_BOOTSTRAP, "false"),
             (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "4"),
             (ENV_LOGIN_RATE_LIMIT_WINDOW_SECS, "90"),
@@ -700,6 +715,7 @@ mod tests {
         assert_eq!(config.events_path, "/stream");
         assert_eq!(config.auth_session_path, "/v1/auth");
         assert_eq!(config.sessions_path, "/v1/chat/sessions");
+        assert_eq!(config.preferences_path, "/v1/user/prefs");
         assert!(!config.local_bootstrap);
         assert_eq!(config.login_rate_limit_max_attempts, 4);
         assert_eq!(config.login_rate_limit_window, Duration::from_secs(90));

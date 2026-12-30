@@ -2416,6 +2416,25 @@ mod tests {
             Err(fake_unsupported())
         }
 
+        async fn rename_session(
+            &self,
+            _id: &str,
+            _title: &str,
+        ) -> Result<SessionSummary, ClientError> {
+            Err(fake_unsupported())
+        }
+
+        async fn get_preferences(&self) -> Result<chiron_client::UserPreferences, ClientError> {
+            Err(fake_unsupported())
+        }
+
+        async fn save_preferences(
+            &self,
+            _preferences: &chiron_client::UserPreferences,
+        ) -> Result<chiron_client::UserPreferences, ClientError> {
+            Err(fake_unsupported())
+        }
+
         async fn list_messages(
             &self,
             session_id: &str,

@@ -308,6 +308,16 @@ pub trait SessionStore: Send + Sync {
     fn get(&self, user: &AuthUser, id: &str) -> Option<SessionRecord>;
     /// 重命名当前用户/租户的会话；不存在或不属于当前范围返回 `None`。
     fn rename(&self, user: &AuthUser, id: &str, title: &str) -> Option<SessionRecord>;
+    /// 可失败的重命名；区分“会话不在当前范围 / 不存在”（路由 404）与“存储不可用”（路由 500）。
+    ///
+    /// 默认实现委托给 [`SessionStore::rename`] 并把 `None` 视为不存在，以兼容只实现旧方法
+    /// 的存储；持久化实现应覆盖它，在存储故障时返回 [`MessageOutcome::Unavailable`]。
+    fn try_rename(&self, user: &AuthUser, id: &str, title: &str) -> MessageOutcome<SessionRecord> {
+        match self.rename(user, id, title) {
+            Some(record) => MessageOutcome::Ok(record),
+            None => MessageOutcome::NotFound,
+        }
+    }
     /// 删除当前用户/租户的会话；返回它此前是否存在。
     fn delete(&self, user: &AuthUser, id: &str) -> bool;
     /// 按 `seq` 升序列出当前用户/租户某个会话的全部消息。
@@ -1283,15 +1293,17 @@ mod tests {
         assert_eq!(legacy_tool.tool_call_id, None);
         assert_eq!(legacy_tool.is_error, None);
         let encoded = serde_json::to_value(&legacy_tool).expect("serialize legacy tool message");
-        let keys = encoded
+        let mut keys = encoded
             .as_object()
             .expect("message object")
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>();
+        // 不依赖 serde_json 的 map 实现（preserve_order 关闭时会按键排序）。
+        keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["id", "session_id", "seq", "role", "content", "created_at"]
+            vec!["content", "created_at", "id", "role", "seq", "session_id"]
         );
 
         // 角色隔离：user 消息即使带工具 metadata 也不投影任何工具字段。

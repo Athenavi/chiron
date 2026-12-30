@@ -9,13 +9,16 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
 
 /// 版本 2：账号 / 认证令牌摘要 / 设置。
 const MIGRATION_V2: &str = include_str!("schema_v2.sql");
+
+/// 版本 5：按用户 / 租户隔离的 UI 偏好（`user_preferences`）。
+const MIGRATION_V5: &str = include_str!("schema_v5.sql");
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -90,8 +93,11 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 4 {
         apply_v4(conn)?;
     }
+    if current < 5 {
+        apply_v5(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 4, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 5, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -160,6 +166,13 @@ fn apply_v4(conn: &mut Connection) -> StoreResult<()> {
     Ok(())
 }
 
+/// 应用版本 5：新建按 (tenant_id, user_id) 隔离的偏好表。
+///
+/// 建表脚本使用 `IF NOT EXISTS`，整个升级在单个事务内完成；失败时不会留下表或版本号。
+fn apply_v5(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V5, "PRAGMA user_version = 5;")
+}
+
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
 fn apply_script(conn: &mut Connection, script: &str, set_version_sql: &str) -> StoreResult<()> {
     let tx = conn.transaction()?;
@@ -200,12 +213,12 @@ mod tests {
                 "SELECT COUNT(*) FROM sqlite_master
                  WHERE type = 'table' AND name IN
                      ('sessions', 'messages', 'turns', 'run_events',
-                      'users', 'auth_tokens', 'settings')",
+                      'users', 'auth_tokens', 'settings', 'user_preferences')",
                 [],
                 |row| row.get(0),
             )
             .expect("count tables");
-        assert_eq!(tables, 7);
+        assert_eq!(tables, 8);
     }
 
     #[test]
@@ -334,6 +347,12 @@ mod tests {
     fn open_v3() -> Connection {
         let mut conn = open_v2();
         apply_v3(&mut conn).expect("apply v3");
+        conn
+    }
+
+    fn open_v4() -> Connection {
+        let mut conn = open_v3();
+        apply_v4(&mut conn).expect("apply v4");
         conn
     }
 
@@ -731,5 +750,164 @@ mod tests {
             .is_err(),
             "retried migration must install the ownership trigger"
         );
+    }
+
+    fn preference_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM user_preferences", [], |row| {
+            row.get(0)
+        })
+        .expect("count preferences")
+    }
+
+    #[test]
+    fn upgrades_v4_to_v5_without_losing_existing_data_and_is_idempotent() {
+        let mut conn = open_v4();
+        conn.execute_batch(
+            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+                 VALUES ('u1', 'u1@example.com', 'u1', '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+                 VALUES ('s1', 'kept session', 'm', 3, 4, 0, 'u1', 1);
+             INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+                 VALUES ('m1', 's1', 1, 'user', 'kept message', 5, NULL);
+             INSERT INTO settings (\"key\", value, updated_at)
+                 VALUES ('global', '{\"kept\":true}', 6);",
+        )
+        .expect("seed v4 rows");
+        assert_eq!(current_version(&conn).expect("v4 version"), 4);
+
+        assert_eq!(apply(&mut conn).expect("upgrade to v5"), 5);
+        assert_eq!(current_version(&conn).expect("v5 version"), 5);
+
+        let table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'user_preferences'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("preferences table exists");
+        assert_eq!(table, 1);
+        assert_eq!(preference_count(&conn), 0, "migration must not invent rows");
+
+        let title: String = conn
+            .query_row("SELECT title FROM sessions WHERE id = 's1'", [], |row| {
+                row.get(0)
+            })
+            .expect("session survives");
+        assert_eq!(title, "kept session");
+        let message: String = conn
+            .query_row("SELECT content FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .expect("message survives");
+        assert_eq!(message, "kept message");
+        let setting: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE \"key\" = 'global'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("global setting survives");
+        assert_eq!(setting, r#"{"kept":true}"#);
+
+        conn.execute(
+            "INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+             VALUES (7, 'u1', '{\"theme\":\"chiron-light\",\"language\":\"ar\"}', 10)",
+            [],
+        )
+        .expect("write a preference row");
+
+        // 重复应用是无害空操作，不能清空或改写偏好。
+        for _ in 0..3 {
+            assert_eq!(apply(&mut conn).expect("re-apply"), 5);
+        }
+        assert_eq!(preference_count(&conn), 1);
+
+        // 模拟版本号丢失后重放 v5：建表 IF NOT EXISTS，已有偏好保留。
+        conn.execute_batch("PRAGMA user_version = 4;")
+            .expect("reset version");
+        assert_eq!(apply(&mut conn).expect("replay v5"), 5);
+        let value: String = conn
+            .query_row(
+                "SELECT value FROM user_preferences
+                 WHERE tenant_id = 7 AND user_id = 'u1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("preference survives replay");
+        assert_eq!(value, r#"{"theme":"chiron-light","language":"ar"}"#);
+        assert_eq!(preference_count(&conn), 1);
+    }
+
+    #[test]
+    fn failed_v5_migration_rolls_back_objects_and_version() {
+        let mut conn = open_v4();
+        // 同名视图会让 v5 的索引创建失败（IF NOT EXISTS 仍会因命名冲突报错）。
+        conn.execute_batch("CREATE VIEW idx_user_preferences_tenant_updated AS SELECT 1;")
+            .expect("create conflicting view");
+        let err = apply(&mut conn).expect_err("v5 must fail");
+        assert!(
+            matches!(err, StoreError::Sqlite(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(current_version(&conn).expect("version"), 4);
+
+        conn.execute_batch("DROP VIEW idx_user_preferences_tenant_updated;")
+            .expect("drop conflicting view");
+        assert_eq!(apply(&mut conn).expect("retry"), 5);
+        assert_eq!(preference_count(&conn), 0);
+    }
+
+    #[test]
+    fn v5_table_rejects_invalid_or_oversized_documents_from_direct_sql() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        assert_eq!(apply(&mut conn).expect("apply latest"), 5);
+
+        let valid = r#"{"theme":"chiron-dark","language":"zh-CN"}"#;
+        conn.execute(
+            "INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+             VALUES (1, 'u1', ?1, 1)",
+            params![valid],
+        )
+        .expect("valid preference row must be accepted");
+
+        for (label, value) in [
+            ("invalid json", "not-json".to_owned()),
+            (
+                "unknown theme",
+                r#"{"theme":"light","language":"zh-CN"}"#.to_owned(),
+            ),
+            (
+                "unknown language",
+                r#"{"theme":"chiron-dark","language":"fr"}"#.to_owned(),
+            ),
+            (
+                "oversized document",
+                format!(
+                    r#"{{"theme":"chiron-dark","language":"zh-CN","pad":"{}"}}"#,
+                    "x".repeat(2048)
+                ),
+            ),
+        ] {
+            let result = conn.execute(
+                "INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+                 VALUES (1, 'u2', ?1, 1)",
+                params![value],
+            );
+            assert!(result.is_err(), "{label} must be rejected by the schema");
+        }
+
+        for (label, user_id, tenant_id) in [
+            ("blank user", "   ", 1_i64),
+            ("non-positive tenant", "u3", 0_i64),
+        ] {
+            let result = conn.execute(
+                "INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+                 VALUES (?1, ?2, ?3, 1)",
+                params![tenant_id, user_id, valid],
+            );
+            assert!(result.is_err(), "{label} must be rejected by the schema");
+        }
     }
 }

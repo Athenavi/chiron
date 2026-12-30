@@ -21,6 +21,64 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> 
 #[cfg(target_arch = "wasm32")]
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseEvent, ClientError>> + 'static>>;
 
+/// `chiron-light` theme wire value, matching `chiron-ui`'s `ThemeName` serialization.
+pub const THEME_LIGHT: &str = "chiron-light";
+/// `chiron-dark` theme wire value, matching `chiron-ui`'s `ThemeName` serialization.
+pub const THEME_DARK: &str = "chiron-dark";
+/// Theme values accepted by the gateway's preferences API.
+pub const AVAILABLE_THEMES: [&str; 2] = [THEME_LIGHT, THEME_DARK];
+/// Default theme: Chiron Dark, matching the desktop and web shell boot defaults.
+pub const DEFAULT_THEME: &str = THEME_DARK;
+/// `zh-CN` language wire value.
+pub const LANGUAGE_ZH_CN: &str = "zh-CN";
+/// `en-US` language wire value.
+pub const LANGUAGE_EN_US: &str = "en-US";
+/// `ar` language wire value (right-to-left).
+pub const LANGUAGE_AR: &str = "ar";
+/// Language values accepted by the gateway's preferences API (in settings display order).
+pub const AVAILABLE_LANGUAGES: [&str; 3] = [LANGUAGE_ZH_CN, LANGUAGE_EN_US, LANGUAGE_AR];
+/// Default language: Simplified Chinese, matching the desktop and web shell boot defaults.
+pub const DEFAULT_LANGUAGE: &str = LANGUAGE_ZH_CN;
+
+/// Per-user UI preferences: the DTO of `GET /v1/preferences` and `PUT /v1/preferences`.
+///
+/// `Default` gives the same safe values the gateway returns when a user has never saved
+/// preferences (Chiron Dark and `zh-CN`). `save_preferences` sends the struct verbatim;
+/// the gateway validates it and rejects unknown values with HTTP 400.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPreferences {
+    /// Theme wire value, one of [`AVAILABLE_THEMES`].
+    pub theme: String,
+    /// Language wire value, one of [`AVAILABLE_LANGUAGES`].
+    pub language: String,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            theme: DEFAULT_THEME.to_owned(),
+            language: DEFAULT_LANGUAGE.to_owned(),
+        }
+    }
+}
+
+impl UserPreferences {
+    /// Build preferences from a theme and language wire value.
+    pub fn new(theme: impl Into<String>, language: impl Into<String>) -> Self {
+        Self {
+            theme: theme.into(),
+            language: language.into(),
+        }
+    }
+
+    /// Whether both values are ones the gateway accepts.
+    pub fn is_valid(&self) -> bool {
+        AVAILABLE_THEMES.contains(&self.theme.as_str())
+            && AVAILABLE_LANGUAGES.contains(&self.language.as_str())
+    }
+}
+
 /// One message in a session transcript.
 ///
 /// The gateway returns `created_at` as an RFC 3339 string; the client converts it to Unix
@@ -194,6 +252,36 @@ pub trait ChironClient: Send + Sync {
     ///
     /// The id is treated as one opaque path segment and percent-encoded.
     async fn delete_session(&self, id: &str) -> Result<(), ClientError>;
+
+    /// Rename a session: `PATCH /v1/sessions/{id}` with `{"title":"..."}`.
+    ///
+    /// The gateway trims the title and enforces the session title limit; a blank, missing,
+    /// or too-long title is rejected with HTTP 400 and leaves the session unchanged. The id
+    /// is treated as one opaque path segment and percent-encoded. The updated session summary
+    /// is returned. A 401 drops the stored token and returns [`ClientError::Unauthenticated`];
+    /// other gateway failures (400, 403, 404, 500) keep the token and map to
+    /// [`ClientError::HttpStatus`].
+    async fn rename_session(&self, id: &str, title: &str) -> Result<SessionSummary, ClientError>;
+
+    /// Read the signed-in user's UI preferences: `GET /v1/preferences`.
+    ///
+    /// Missing fields or values the client does not recognize are parsed as the safe defaults
+    /// ([`UserPreferences::default`]), so a newer or older gateway cannot inject a theme the UI
+    /// cannot render. A 401 drops the stored token and returns [`ClientError::Unauthenticated`];
+    /// other gateway failures map to [`ClientError::HttpStatus`].
+    async fn get_preferences(&self) -> Result<UserPreferences, ClientError>;
+
+    /// Save the signed-in user's UI preferences: `PUT /v1/preferences`.
+    ///
+    /// The body is exactly `{"theme":"...","language":"..."}`; the gateway validates the values
+    /// and rejects unknown values or fields with HTTP 400 (surfaced as
+    /// [`ClientError::HttpStatus`]). The saved preferences returned by the gateway are parsed
+    /// with the same fallbacks as [`ChironClient::get_preferences`]. A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`].
+    async fn save_preferences(
+        &self,
+        preferences: &UserPreferences,
+    ) -> Result<UserPreferences, ClientError>;
 
     /// Read a session's messages: `GET /v1/sessions/{id}/messages`.
     ///

@@ -1439,7 +1439,7 @@ fn v3_sessions_upgrade_unowned_and_old_apis_keep_working() {
 }
 
 #[test]
-fn schema_version_is_four() {
+fn schema_version_is_five() {
     // 迁移脚本与 PRAGMA 字面量须与常量保持一致
-    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(SCHEMA_VERSION, 5);
 }

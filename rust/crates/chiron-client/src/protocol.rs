@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::client::{MessageListResponse, MessageSummary, MessageToolCall, TurnResult};
+use crate::client::{
+    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME, MessageListResponse,
+    MessageSummary, MessageToolCall, TurnResult, UserPreferences,
+};
 use crate::config::ClientConfig;
 use crate::error::ClientError;
 
@@ -23,6 +26,8 @@ use crate::error::ClientError;
 pub(crate) const AUTH_SESSION_PATH: [&str; 3] = ["v1", "auth", "session"];
 /// Path of the session collection endpoint.
 pub(crate) const SESSIONS_PATH: [&str; 2] = ["v1", "sessions"];
+/// Path of the current-user preferences endpoint.
+pub(crate) const PREFERENCES_PATH: [&str; 2] = ["v1", "preferences"];
 /// Path of the SSE endpoint.
 pub(crate) const EVENTS_PATH: [&str; 2] = ["v1", "events"];
 /// MIME type required for an SSE response.
@@ -235,6 +240,11 @@ pub(crate) fn session_endpoint(config: &ClientConfig, id: &str) -> Url {
     config.endpoint(&["v1", "sessions", id])
 }
 
+/// Endpoint URL for the current user's preferences (`/v1/preferences`).
+pub(crate) fn preferences_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&PREFERENCES_PATH)
+}
+
 /// Endpoint URL for a session's messages (`/v1/sessions/{id}/messages`, id percent-encoded).
 pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url {
     config.endpoint(&["v1", "sessions", session_id, "messages"])
@@ -293,6 +303,32 @@ pub(crate) fn password_login_body(
 /// JSON body for session creation.
 pub(crate) fn create_session_body(request: &CreateSessionRequest) -> Result<Vec<u8>, ClientError> {
     serialize_request_body(request)
+}
+
+/// Body of `PATCH /v1/sessions/{id}`; the gateway rejects unknown fields.
+#[derive(Serialize)]
+struct RenameSessionBody<'a> {
+    title: &'a str,
+}
+
+/// JSON body for renaming a session (`{"title":"..."}`).
+pub(crate) fn rename_session_body(title: &str) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&RenameSessionBody { title })
+}
+
+/// Body of `PUT /v1/preferences`; the gateway rejects unknown or missing fields.
+#[derive(Serialize)]
+struct SavePreferencesBody<'a> {
+    theme: &'a str,
+    language: &'a str,
+}
+
+/// JSON body for saving preferences (`{"theme":"...","language":"..."}`).
+pub(crate) fn save_preferences_body(preferences: &UserPreferences) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&SavePreferencesBody {
+        theme: &preferences.theme,
+        language: &preferences.language,
+    })
 }
 
 /// Body of `POST /v1/sessions/{id}/messages`; the gateway rejects unknown fields.
@@ -829,6 +865,10 @@ fn invalid_session_list() -> ClientError {
     ClientError::InvalidResponse("session list response does not match the contract".to_owned())
 }
 
+fn invalid_preferences() -> ClientError {
+    ClientError::InvalidResponse("preferences response does not match the contract".to_owned())
+}
+
 fn invalid_message() -> ClientError {
     ClientError::InvalidResponse("message response does not match the contract".to_owned())
 }
@@ -908,6 +948,38 @@ pub(crate) fn parse_session_list(value: Value) -> Result<SessionListResponse, Cl
     } else {
         Err(invalid_session_list())
     }
+}
+
+/// Preferences wire shape; both fields are optional so missing data falls back to defaults.
+#[derive(Deserialize)]
+struct WirePreferences {
+    #[serde(default)]
+    theme: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+/// Parse a preferences payload from the gateway envelope or a bare camelCase object.
+///
+/// Missing fields, wrong value strings, and values the client does not know fall back to the
+/// safe defaults ([`DEFAULT_THEME`] / [`DEFAULT_LANGUAGE`]) rather than being handed to the
+/// UI. A payload that is not a JSON object, or has a non-string field, is an invalid response.
+pub(crate) fn parse_preferences(value: Value) -> Result<UserPreferences, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    if !payload.is_object() {
+        return Err(invalid_preferences());
+    }
+    let wire: WirePreferences =
+        serde_json::from_value(payload).map_err(|_| invalid_preferences())?;
+    let theme = wire
+        .theme
+        .filter(|theme| AVAILABLE_THEMES.contains(&theme.as_str()))
+        .unwrap_or_else(|| DEFAULT_THEME.to_owned());
+    let language = wire
+        .language
+        .filter(|language| AVAILABLE_LANGUAGES.contains(&language.as_str()))
+        .unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned());
+    Ok(UserPreferences { theme, language })
 }
 
 /// Parse one message payload, in either gateway or contract shape.

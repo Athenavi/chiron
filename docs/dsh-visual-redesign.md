@@ -51,15 +51,15 @@
 | 阶段 | 内容 | 主要 owner 文件 | 状态 |
 | --- | --- | --- | --- |
 | 0 | 基线：DSH 克隆/分析、保留决策、现有 UI/页面/依赖盘点 | 本文件 | 分析完成 |
-| 1 | 静态色阶、语义色、明暗主题兼容层、字号/行高/圆角/间距/阴影/动效/布局 token 与守卫测试 | `chiron-ui/src/{tokens.rs,theme.rs,dsh_tokens.rs,dsh_theme.rs}` | 已完成第一波（2026-12-30，待提交） |
-| 2 | 基础组件与线性图标：Button/IconButton/Input/Textarea、Menu、Modal、Tooltip、Pill、DisclosureRow、CodeBlock 等 | 新增 `chiron-ui/src/components/*`、`icons.rs` | 待开始 |
+| 1 | 静态色阶、语义色、明暗主题兼容层、字号/行高/圆角/间距/阴影/动效/布局 token 与守卫测试 | `chiron-ui/src/{tokens.rs,theme.rs,dsh_tokens.rs,dsh_theme.rs}` | 已完成并提交（`84a19a9`） |
+| 2 | 基础组件与线性图标：Button/IconButton/Input/Textarea、Menu、Modal、Tooltip、Pill、DisclosureRow、CodeBlock 等 | `chiron-ui/src/components/*`、`icons.rs`、`dsh_icon_data.rs` | 已完成（第二波；组件 API 已冻结） |
 | 3 | AppFrame：移除全局标题栏/状态栏，三栏布局、可折叠 Sidebar、Chat 会话区迁入侧栏、Header/Tab、Home Hero | 拆分 `shell.rs` 为 frame/sidebar/header/page 模块 | 待开始 |
 | 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | 待开始 |
-| 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 待盘点与实现 |
+| 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 审计完成：16 页 0 页完整、1 页主链、2 页部分、13 页占位；偏好/会话重命名公共后端已落地，其余领域与 UI 接线待做 |
 | 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | 桌面 Tokio 启动修复已完成；Web 入口/窗口外观/性能待开始 |
 | 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 待开始 |
 
-### 第一波（2026-12-30，已完成，待集成提交）
+### 第一波（2026-12-30，已完成并提交 `84a19a9`）
 
 1. `dsh-theme-foundation`：tokens/theme 基础，保持现有 `ChironTheme` API 兼容并让现有 shell 采用
    DSH 颜色；不改 shell/chat 渲染。交付 `dsh_tokens.rs`（82 项静态色、27 个排版角色、圆角/间距/
@@ -86,15 +86,50 @@
 - 兼容：`ChironTheme` 的 23 字段与 `ThemeName` 变体保持；`theme.rs` 的 `color_u32()` 兼容路径会丢弃
   alpha，新组件不要复用它。
 
-后续波次在阶段 1 的公共 token API 稳定后并行：基础组件 + Chat 视图 + AppFrame + 其他页面；再并行
-Web/桌面接线与浏览器/真机回归。每波都遵守文件所有权，完成后由 root 集成、跑全量验证并提交。
+### 第二波（2026-12-30，已完成并纳入本次提交）
+
+- `dsh-base-components`：阶段 2 完成。`components/` 提供 Button/IconButton、Badge/Pill、Input/Textarea/
+  Composer、DisclosureRow、CodeBlock、Tooltip、Menu、Modal 及共享样式辅助；`icons.rs` +
+  `dsh_icon_data.rs` 提供 69 个内嵌 Lucide 语义图标（不依赖外部资产/CDN）。组件复用 gpui-kit 的
+  真实 Input/Textarea 与 SVG 图标渲染，显式消费 `DshPalette`，不绑定旧 `color_u32`（避免丢 alpha）。
+  未改 shell/chat 渲染；本波新增 36 项 UI 测试，UI 测试 163→199，fmt/clippy/wasm check 通过。
+  尚未做的真实窗口 GPUI 烟测（需 `gpui-kit/test-support`）与过渡动画/背景模糊等差异已记录在报告。
+- `api-preferences-sessions`：公共后端 P0 完成。SQLite schema v4→v5 新增按 `(tenant_id, user_id)` 的
+  `user_preferences` 表（与全局 settings 分离；值 JSON 限量 1024B、theme/language CHECK 约束，默认
+  `chiron-dark` + `zh-CN`）；新增 `GET/PUT /v1/preferences`（分别需 chat:read/chat:write，401/403/400/
+  413/500 语义完整）和 `PATCH /v1/sessions/{id}` 重命名（只接受 title，trim、200 字符上限、跨用户/租户
+  404）；新增 native+wasm `get_preferences`/`save_preferences`/`rename_session` 及 DTO/常量。CORS 预检
+  允许 Authorization、Content-Type、Cache-Control、Last-Event-ID（root 在集成时补上后两项并加测试）。
+  全套 790 passed / 0 failed；UI 两个测试替身由 root 补实现，页面尚未消费这些 API。
+- `dsh-page-wiring-audit`（已完成，只读报告）：[`reports/dsh-page-wiring-audit.md`](../reports/dsh-page-wiring-audit.md)
+  逐页核对 16 个 NAV 页面、现有 client/gateway/store 能力、旧契约语义、18 条“伪造完成”红线和
+  后续 G0–G8 分组建议。审计时关键事实：仅 Chat 有真实主链，Home/Settings 部分真实，Workbench 与其余
+  12 页占位；没有登录界面、偏好不持久化、会话管理/模型管理/各领域后端缺失，client 两端无 multipart
+  （其中偏好持久化与会话重命名后端已由第二波补上，UI 与其他领域仍待做）。
+
+### 第三波及后续
+
+1. **UI 壳层与 Chat（最高优先）**：由 Shell owner 先将 `shell.rs` 拆出 frame/sidebar/header/page 与
+   chat/composer 模块，再迁移 AppFrame、Sidebar、Header、Hero 与 Chat（用户气泡、无边框助手正文、
+   DisclosureRow 工具/思考/历史卡、审批警告卡、Composer、Token pill）；保留现有 ChatState/SSE/审批
+   语义，给页面 agent 留出 `pages/*` 文件槽。
+2. **页面真实实现与接线**：按审计 §7 的 G1–G7 分组推进（身份/偏好/通知、Models/Usage/Home、Workbench、
+   Knowledge+Memory、Skills+Agents、Market+Media、Admin）；共享 API 注册/迁移只由 API owner 修改，
+   每页必须先有真实 client 调用与可用动作，再接 UI。旧 `/v1/conversations`、`/submit` 不得恢复为第二套链路。
+3. **双端接入与收口**：登录/登出/偏好 UI、Web 入口与静态资源、真实桌面窗口视觉/键盘验收、Chrome/Edge
+   截图与 E2E、历史工具卡/审批/停止回归；最后清理旧 Chiron 视觉常量与冗余占位代码。
+
+每波都遵守文件所有权，完成后由 root 集成、跑全量验证并提交；不得以 FakeClient 单测、空表/假 Toast、
+静态页截图或占位页冒充实装完成。
 
 ## 4. 当前已知阻塞/缺口
 
 - **桌面真实启动**：原首次 hydration 的 `no reactor running` panic 已在第一波修复并有真实启动日志
   证明（见上）；仍需在后续波次完成真实窗口视觉/点击/IME 验收（本次 CUA 授权超时，未取得截图）。
-- **全部页面真实接线**：当前 shell 仅有 Home/Chat/Workbench/Settings 的页面实现与其他页面的占位；
-  要实现“全部页面真实实现并完整接线”，必须先逐页盘点需要的 client/网关/引擎/存储接口，不能只换皮。
+- **全部页面真实接线**：审计已完成（见上）；当前仅 Chat 有真实主链，Home/Settings 部分真实，
+  Workbench + 12 页为空占位。偏好/会话重命名的后端已落地但 UI 尚未接入；登录 UI、偏好/会话管理 UI、
+  模型管理、上传、通知生产者与其余领域后端仍是缺口；必须按真实接口逐页补齐，不能用 FakeClient 单测、
+  空表、假 Toast 或占位页冒充完成。
 - **状态与数据的刷新恢复**：Token 用量不持久化、待审批中刷新/重启恢复未实现、历史工具卡只读；
   这些在 Chat 重做时按产品优先级处理，不因视觉重构而回退，也不谎称已支持。
 - **测试环境**：全量构建在高内存压力下曾出现缓存/分配异常，并行编译需限制 job 数并避免多个 cargo 同时
@@ -122,3 +157,8 @@ Web/桌面接线与浏览器/真机回归。每波都遵守文件所有权，完
   实现并完整接线。已完成 DSH 源码分析、基线 `ea1ba64`；第一波完成阶段 1（tokens/theme）与桌面
   Tokio runtime 启动修复，全工作区 724 passed / 0 failed（fmt、clippy、web/client wasm check、rustdoc、
   vendor 22 项通过）。尚未开始基础组件、Shell/Chat 渲染改造、全部页面真实接线与最终视觉验收。
+- 2026-12-30（第二波进行中）：页面真实接线审计完成（16 页 0 页完整；见审计报告）；启动基础组件/
+  图标与偏好持久化/会话重命名两条并行任务。尚未完成任何一个新的真实页面接线，不能宣称页面完成。
+- 2026-12-30（第二波完成）：基础组件/图标（UI 199 项测试）与 store schema v5 用户偏好、会话重命名
+  API/client 落地；同时补齐 CORS 的 SSE 预检头。全工作区 790 passed / 0 failed。仍未有页面完成
+  视觉迁移或偏好/重命名 UI 接线。
