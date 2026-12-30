@@ -1156,6 +1156,7 @@ dependencies = [
  "chiron-client",
  "futures-util",
  "gpui-kit",
+ "js-sys",
  "serde",
  "serde_json",
 ]
