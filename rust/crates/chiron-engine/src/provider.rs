@@ -289,6 +289,18 @@ impl ProviderProbeReport {
             model,
         }
     }
+
+    /// 本地配置/凭据导致无法发起真实请求（尚未访问上游）；使用稳定的分类码。
+    pub fn failed_code(code: &'static str, model: Option<String>, latency_ms: u64) -> Self {
+        Self {
+            status: ProviderProbeStatus::Failed,
+            code,
+            retryable: false,
+            http_status: None,
+            latency_ms,
+            model,
+        }
+    }
 }
 
 /// 把 [`ProviderError`] 映射为稳定的探测结果码。

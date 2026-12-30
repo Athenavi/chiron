@@ -20,9 +20,9 @@
 //! **未实现 / 不伪装**：
 //! - 原始二进制下载 / `Content-Type: image/*` 响应、签名 URL、缩略图、图片解码/转码、
 //!   文件夹/标签/重命名/移动/复制、分块上传、分享；内容只通过 JSON + base64 返回；
-//! - 客户端上传目前只允许 512 KiB 以内的内联 base64；网关通用请求体上限
-//!   `config.max_body_bytes`（默认 64 KiB）仍会先于本接口生效，部署需要更大上传时应同时
-//!   调高该配置；
+//! - 客户端上传目前只允许 512 KiB 以内的内联 base64；`/v1/media` 路由使用独立的请求体
+//!   上限 [`MEDIA_UPLOAD_BODY_MAX_BYTES`]（512 KiB 规范 base64 + JSON 字段余量），因此默认
+//!   64 KiB 的通用 `config.max_body_bytes` 不再阻断媒体允许的上限；其它路由的上限不变；
 //! - 没有任何把媒体内容注入 Provider/消息的链路；`filename` 是不可信展示文本。
 
 use std::collections::HashMap;
@@ -64,6 +64,12 @@ pub const ERROR_MESSAGE_INVALID_MEDIA_QUERY: &str = "media query parameters are 
 pub const ERROR_MESSAGE_MEDIA_TOO_LARGE: &str = "media exceeds the maximum allowed size";
 /// 上传 JSON 中 `dataBase64` 允许的最大字符数（512 KiB 的标准 base64 长度）。
 pub const MEDIA_UPLOAD_MAX_BASE64_BYTES: usize = MEDIA_MAX_BYTES.div_ceil(3) * 4;
+/// `/v1/media` 路由专用的请求体上限：最大 base64 负载 + JSON 字段 / 文件名转义余量。
+///
+/// 只用于媒体路由的 [`RequestBodyLimitLayer`](tower_http::limit::RequestBodyLimitLayer)、
+/// Content-Length 预检与上传处理器的 `read_json_body`；其它路由继续使用
+/// `config.max_body_bytes`，默认 64 KiB 的全局安全语义不变。
+pub const MEDIA_UPLOAD_BODY_MAX_BYTES: usize = MEDIA_UPLOAD_MAX_BASE64_BYTES + 8 * 1024;
 
 /// 一次媒体存储操作的结果分类。
 ///
@@ -531,7 +537,8 @@ pub(crate) async fn upload_media(
     let Some(store) = state.media_store() else {
         return internal_error();
     };
-    let body = match read_json_body(request, state.config().max_body_bytes).await {
+    // 媒体路由有独立的请求体上限，不能用其它路由的 64 KiB 通用上限来截断合法上传。
+    let body = match read_json_body(request, MEDIA_UPLOAD_BODY_MAX_BYTES).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -675,6 +682,8 @@ mod tests {
     #[test]
     fn base64_upload_ceiling_matches_the_media_byte_limit() {
         assert_eq!(MEDIA_UPLOAD_MAX_BASE64_BYTES, 699_052);
+        assert_eq!(MEDIA_UPLOAD_BODY_MAX_BYTES, 699_052 + 8 * 1024);
+        assert!(MEDIA_UPLOAD_BODY_MAX_BYTES > MEDIA_UPLOAD_MAX_BASE64_BYTES);
         let max = vec![b'a'; MEDIA_MAX_BYTES];
         assert_eq!(base64_encode(&max).len(), MEDIA_UPLOAD_MAX_BASE64_BYTES);
         const {

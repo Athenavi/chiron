@@ -39,6 +39,12 @@ pub const AGENT_DEFAULT_PAGE_LIMIT: u32 = 20;
 pub const AGENT_SEARCH_MAX_CHARS: usize = 200;
 /// Maximum number of whitespace-separated terms in a keyword query.
 pub const AGENT_SEARCH_MAX_TERMS: usize = 8;
+/// Maximum UTF-8 byte length of a one-shot agent run message.
+///
+/// Mirrors the gateway's `MESSAGE_CONTENT_MAX_BYTES` (48 KiB). Blank messages and messages
+/// longer than this are rejected locally as [`crate::ClientError::Config`] before any request
+/// is sent; the gateway re-validates the same limit with HTTP 400.
+pub const AGENT_RUN_MESSAGE_MAX_BYTES: usize = 48 * 1024;
 /// The only visibility supported by the gateway: visible to its owner only.
 pub const AGENT_VISIBILITY_PRIVATE: &str = "private";
 /// Visibility values accepted by the gateway.

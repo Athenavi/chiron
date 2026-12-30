@@ -11,7 +11,9 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::chat::{ChatPhase, format_session_time, user_display_name};
-use crate::components::{Button, ButtonSize, IconButton, apply_type, color, focus_ring};
+use crate::components::{
+    Button, ButtonSize, IconButton, InputField, apply_type, color, focus_ring,
+};
 use crate::dsh_tokens::{
     DSH_HAIRLINE_WIDTH, DSH_HEADER_MIN_HEIGHT, DSH_HEADER_PADDING_END, DSH_HEADER_PADDING_START,
     DSH_RADIUS_MD, DSH_RADIUS_SM, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_MICRO,
@@ -21,7 +23,7 @@ use crate::i18n::{Msg, tr};
 use crate::icons::{Icon, IconKind};
 
 use super::layout::{NAV_GROUPS, nav_icon, sidebar_width};
-use super::{AppShell, session_time, session_title};
+use super::{AppShell, SessionRenameInput, session_time, session_title};
 
 fn sidebar_focus(window: &mut Window, cx: &mut App, key: String) -> FocusHandle {
     crate::components::keyed_focus_handle(
@@ -247,7 +249,8 @@ impl AppShell {
         let palette = self.dsh.palette;
         let lang = self.lang;
         let creating = self.chat.is_creating();
-        let enabled = *self.chat.phase() == ChatPhase::Ready && !creating;
+        let busy = self.chat.is_session_operation_active();
+        let enabled = *self.chat.phase() == ChatPhase::Ready && !creating && !busy;
         let label = if creating {
             tr(lang, Msg::ChatCreating)
         } else {
@@ -403,9 +406,23 @@ impl AppShell {
         session: &chiron_client::SessionSummary,
         selected: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let palette = self.dsh.palette;
+        let lang = self.lang;
         let id = session.id.clone();
+
+        if self.chat.renaming_session_id() == Some(id.as_str())
+            && let Some(input) = self
+                .session_rename_input
+                .as_ref()
+                .filter(|input| input.session_id == id)
+        {
+            return self.session_rename_row(index, session, selected, input, cx);
+        }
+        if self.chat.deleting_session_id() == Some(id.as_str()) {
+            return self.session_delete_row(index, session, selected, cx);
+        }
+
         let click_id = id.clone();
         let title = session_title(session);
         let time = format_session_time(session.updated_at)
@@ -417,6 +434,16 @@ impl AppShell {
             palette.interactive.hover
         };
         let focus_color = color(palette.state.business_primary);
+        let actions_visible = self.chat.can_rename_session(&id);
+        let can_delete = self.chat.can_delete_session(&id);
+        let delete_label = if self.chat.is_delete_blocked_for_session(&id) {
+            format!("{}: {}", tr(lang, Msg::ChatSessionDeleteBlocked), title)
+        } else {
+            format!("{}: {}", tr(lang, Msg::ChatSessionDelete), title)
+        };
+        let rename_label = format!("{}: {}", tr(lang, Msg::ChatSessionRename), title);
+        let rename_click_id = id.clone();
+        let delete_click_id = id.clone();
         div()
             .id(("chat-session", index))
             .role(Role::ListItem)
@@ -449,32 +476,306 @@ impl AppShell {
                 }
             }))
             .child(
-                apply_type(
-                    div()
-                        .min_w_0()
-                        .w_full()
-                        .truncate()
-                        .text_color(color(if selected {
-                            palette.label.primary
-                        } else {
-                            palette.label.secondary
-                        })),
-                    DSH_TYPE_CONTROL,
-                )
-                .child(title),
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.0))
+                            .child(
+                                apply_type(
+                                    div().min_w_0().w_full().truncate().text_color(color(
+                                        if selected {
+                                            palette.label.primary
+                                        } else {
+                                            palette.label.secondary
+                                        },
+                                    )),
+                                    DSH_TYPE_CONTROL,
+                                )
+                                .child(title),
+                            )
+                            .when_some(time, |this, time| {
+                                this.child(
+                                    apply_type(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(color(palette.label.tertiary)),
+                                        DSH_TYPE_MICRO,
+                                    )
+                                    .child(time),
+                                )
+                            }),
+                    )
+                    .when(actions_visible, |this| {
+                        this.child(
+                            div()
+                                .id(format!("chat-session-actions-{index}"))
+                                .flex_row_dir(cx)
+                                .items_center()
+                                .flex_none()
+                                .gap(px(0.0))
+                                // 图标按钮独立响应 Enter/Space，不让按键冒泡成整行选择。
+                                .on_key_down(cx.listener(|_this, _: &KeyDownEvent, _, cx| {
+                                    cx.stop_propagation()
+                                }))
+                                .child(
+                                    IconButton::new(
+                                        format!("chat-session-rename-action-{index}"),
+                                        palette,
+                                        IconKind::Pen,
+                                        rename_label,
+                                    )
+                                    .size(ButtonSize::Sm)
+                                    .accessibility_id(format!("session-rename.{index}"))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_session_rename(
+                                                rename_click_id.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        format!("chat-session-delete-action-{index}"),
+                                        palette,
+                                        IconKind::Trash,
+                                        delete_label,
+                                    )
+                                    .size(ButtonSize::Sm)
+                                    .disabled(!can_delete)
+                                    .accessibility_id(format!("session-delete.{index}"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_session_delete(delete_click_id.clone(), cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                    }),
             )
-            .when_some(time, |this, time| {
+            .into_any_element()
+    }
+
+    /// 侧栏行内重命名：真实 InputField + 保存/取消，错误留在本行且不清空草稿。
+    fn session_rename_row(
+        &self,
+        index: usize,
+        session: &chiron_client::SessionSummary,
+        selected: bool,
+        input: &SessionRenameInput,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let submitting = self.chat.is_rename_submitting();
+        let error = self.chat.rename_error();
+        let save_label = if submitting {
+            tr(lang, Msg::ChatSessionSaving)
+        } else {
+            tr(lang, Msg::Save)
+        };
+        let background = if selected {
+            palette.bg.sidebar_nav_active
+        } else {
+            palette.bg.layer_2
+        };
+        div()
+            .id(("chat-session-rename", index))
+            .role(Role::ListItem)
+            .accessibility_id(format!("chat.session.{}.rename", session.id))
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .gap(px(4.0))
+            .rounded(px(DSH_RADIUS_MD))
+            .bg(color(background))
+            .px(px(12.0))
+            .py(px(6.0))
+            .child(
+                InputField::new(&input.state, palette)
+                    .aria_label(tr(lang, Msg::ChatSessionRename))
+                    .accessibility_id(format!("session-rename-input.{index}"))
+                    .disabled(submitting),
+            )
+            .when_some(error, |this, error| {
                 this.child(
                     apply_type(
                         div()
+                            .id(format!("chat-session-rename-error-{index}"))
                             .min_w_0()
-                            .truncate()
-                            .text_color(color(palette.label.tertiary)),
+                            .w_full()
+                            .whitespace_normal()
+                            .text_color(color(palette.accessible.error)),
                         DSH_TYPE_MICRO,
                     )
-                    .child(time),
+                    .accessibility_id(format!("session-rename-error.{index}"))
+                    .child(tr(lang, error.message())),
                 )
             })
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_end()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .child(
+                        Button::primary(format!("chat-session-rename-save-{index}"), palette)
+                            .label(save_label)
+                            .size(ButtonSize::Sm)
+                            .disabled(submitting)
+                            .accessibility_id(format!("session-rename-save.{index}"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.submit_session_rename(cx);
+                            })),
+                    )
+                    .child(
+                        Button::ghost(format!("chat-session-rename-cancel-{index}"), palette)
+                            .label(tr(lang, Msg::Cancel))
+                            .size(ButtonSize::Sm)
+                            .disabled(submitting)
+                            .accessibility_id(format!("session-rename-cancel.{index}"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cancel_session_operation(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 删除确认行：先确认，再调用真实 DELETE；失败保留确认态与本地化错误。
+    fn session_delete_row(
+        &self,
+        index: usize,
+        session: &chiron_client::SessionSummary,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let submitting = self.chat.is_delete_submitting();
+        let error = self.chat.delete_error();
+        let title = session_title(session);
+        let button_label = if submitting {
+            tr(lang, Msg::ChatSessionDeleting)
+        } else {
+            tr(lang, Msg::Delete)
+        };
+        let background = if selected {
+            palette.bg.sidebar_nav_active
+        } else {
+            palette.bg.layer_2
+        };
+        div()
+            .id(("chat-session-delete", index))
+            .role(Role::ListItem)
+            .accessibility_id(format!("chat.session.{}.delete", session.id))
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .gap(px(4.0))
+            .rounded(px(DSH_RADIUS_MD))
+            .bg(color(background))
+            .px(px(12.0))
+            .py(px(6.0))
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(title),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.primary)),
+                    DSH_TYPE_SMALL_STRONG,
+                )
+                .child(tr(lang, Msg::ChatSessionDeleteConfirm)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO,
+                )
+                .child(tr(lang, Msg::ChatSessionDeleteDetail)),
+            )
+            .when_some(error, |this, error| {
+                this.child(
+                    apply_type(
+                        div()
+                            .id(format!("chat-session-delete-error-{index}"))
+                            .min_w_0()
+                            .w_full()
+                            .whitespace_normal()
+                            .text_color(color(palette.accessible.error)),
+                        DSH_TYPE_MICRO,
+                    )
+                    .accessibility_id(format!("session-delete-error.{index}"))
+                    .child(tr(lang, error.message())),
+                )
+            })
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_end()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .child(
+                        Button::danger(format!("chat-session-delete-confirm-{index}"), palette)
+                            .label(button_label)
+                            .size(ButtonSize::Sm)
+                            .disabled(submitting)
+                            .accessibility_id(format!("session-delete-confirm.{index}"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.submit_session_delete(cx);
+                            })),
+                    )
+                    .child(
+                        Button::ghost(format!("chat-session-delete-cancel-{index}"), palette)
+                            .label(tr(lang, Msg::Cancel))
+                            .size(ButtonSize::Sm)
+                            .disabled(submitting)
+                            .accessibility_id(format!("session-delete-cancel.{index}"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cancel_session_operation(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn navigation(&self, window: &mut Window, rail: bool, cx: &mut Context<Self>) -> AnyElement {

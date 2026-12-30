@@ -1,0 +1,55 @@
+﻿{
+  "browser": "chrome",
+  "baseUrl": "http://127.0.0.1:17567",
+  "cliPort": 17567,
+  "stubPort": 17565,
+  "cliPid": 28708,
+  "stubPid": 28552,
+  "runtimeDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\runtime",
+  "dataDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\runtime\\data",
+  "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\workspace",
+  "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\media",
+  "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\market\\index.json",
+  "cliStdout": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\runtime\\cli.stdout.log",
+  "cliStderr": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\runtime\\cli.stderr.log",
+  "seedResult": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\runtime\\seed-result.json",
+  "seedSummary": {
+    "owner": null,
+    "sessions": {
+      "success": "sess_3ec008dfebcc4c185819c007c16beb7c",
+      "failed": "sess_35e9cafa31fdfdad03c62ffa0da3b3d2",
+      "empty": "sess_0d84645ae66f805889321df1f61dc4c1"
+    },
+    "notifications": {
+      "step": "notifications_after_failed_turn",
+      "total": 1,
+      "unread": 1,
+      "items": [
+        {
+          "id": "01a2c6c79ad10000",
+          "kind": "turn_failed"
+        }
+      ]
+    },
+    "admin": {
+      "step": "admin",
+      "total_users": 2,
+      "roles": [
+        {
+          "email": "qa.analyst@example.local",
+          "name": "QA Analyst",
+          "role": "member"
+        },
+        {
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "role": "owner"
+        }
+      ],
+      "audit_total": 1,
+      "audit_actions": [
+        "admin.user.role_updated"
+      ]
+    }
+  }
+}

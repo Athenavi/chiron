@@ -1,0 +1,934 @@
+{
+  "task": "DSH third-wave visual redesign real Chrome/Edge headless E2E acceptance",
+  "date": "2026-12-30 (Asia/Shanghai; raw UTC observations 2026-12-30T10:53Z–11:17Z)",
+  "verdict": "BLOCKED: release wasm panics at startup on HomePage::start_refresh (std::time unsupported on wasm); 0/16 pages reachable in each browser",
+  "commit": "e98cc1cfb79ba633485a2a08a964012f5a6f190e2327e98a25c60eb7a74ca126",
+  "branch": "gpui-kit",
+  "sourceHashes": {
+    "ui": "9bca86cf4167a800080833c7602d7b3fd8fa151a426a1a4bbea4601d5841b968",
+    "web": "c20f41ae8f237ffe84214f21c0b61143bac2d68f4527c2b272695f5aeb96afd1",
+    "client": "11e65dc8d1e94f021861d8905fb2c2c7f5e58cfb69f954351e6801992efb17c3",
+    "cli": "99669588bb0ff96907b4d3e298da8d2e2affdc87013c5e7b0a7f31900a425167",
+    "gateway": "9d831238131afb5a52c4b4f7593e6da691eecdcc4acce815f835dff1e668fed0",
+    "store": "ca6bd588163833169873ae3aed4fd29ddf73dfc043ca13b2c1fbc69ae0f7949c",
+    "engine": "bcddc57a0afdccb4bdffc96c581bff2350d2075a46ad219da2f3db4c99f4fb9c",
+    "cargoLock": "dd6b37439831a1455af9cc734b954dcc99d0ae4ac4524d95939b3c8087419f1a",
+    "builder": "dddcb3f2afeaf63278ceac9cc7aa76c1fcb91918029b24d4c850f8ec69ed1c0b"
+  },
+  "build": {
+    "profile": "release",
+    "command": "powershell -NoProfile -ExecutionPolicy Bypass -File rust/crates/chiron-web/scripts/build-wasm.ps1 -BuildProfile release",
+    "wallSeconds": 18.18,
+    "cargoFinishedSeconds": 14.41,
+    "exitCode": 0,
+    "artifacts": {
+      "chiron_web_bg.wasm": {
+        "bytes": 28951375,
+        "sha256": "7956ae70f19844cc329a687c29aeb80df2a5badb52b7a967043abbade5a5082b",
+        "mib": 27.6102
+      },
+      "chiron_web.js": {
+        "bytes": 176091,
+        "sha256": "84d7447435c3d48008baf141f87f75435d05998f2d9b5e5a9ca9048983100aa7",
+        "mib": 0.1679
+      },
+      "index.html": {
+        "bytes": 3988,
+        "sha256": "eb72efda4a15c7eee3d585c1b61d65d7f42b27e843a1cd1690e0994537a757c8",
+        "mib": 0.0038
+      }
+    },
+    "totalBytes": 29131454,
+    "totalMib": 27.7819,
+    "wasmGzip6Bytes": 7864771,
+    "wasmGzip6Mib": 7.5004,
+    "cliBuildExitCode": 0,
+    "cliPath": "rust/target/debug/chiron-cli.exe",
+    "cliBytes": 18520064,
+    "cliSha256": "312f507d49ae56f6f04b26959b5cc035f48300b146a16f9344c2a5648594b0cc",
+    "cliVersion": "chiron-cli 0.1.0",
+    "buildNote": "Incremental cached release build, not cold; worktree at build time matched e98cc1c scoped hashes."
+  },
+  "fixtures": {
+    "description": "Per-browser isolated data dir, workspace (4 sample files), Media root, Market JSON index (3 entries, 1 installable skill with verified checksum), and local SSE stub; seeded via real gateway APIs.",
+    "chrome": {
+      "baseUrl": "http://127.0.0.1:15940",
+      "cliPort": 15940,
+      "stubPort": 15938,
+      "owner": {
+        "id": "usr_fca505ecd0ca7b87642b20072d8ded57",
+        "email": "owner@chiron.local",
+        "name": "Local",
+        "role": "owner",
+        "tenant_id": 1
+      },
+      "seeded": {
+        "sessions": {
+          "success": "sess_64639625cb9ca76bb490d4db10dc3020",
+          "failed": "sess_f892eeaf9c075cf722378ab616df2104",
+          "empty": "sess_d3d35980dbae1746f0ca11f2e4fbfa49"
+        },
+        "notification": {
+          "step": "notifications_after_failed_turn",
+          "total": 1,
+          "unread": 1,
+          "items": [
+            {
+              "id": "01a2c6a87d660000",
+              "kind": "turn_failed"
+            }
+          ]
+        },
+        "successfulTurn": {
+          "step": "successful_turn",
+          "session_id": "sess_64639625cb9ca76bb490d4db10dc3020",
+          "status": "completed",
+          "messages": [
+            {
+              "role": "assistant",
+              "seq": 2,
+              "content_chars": 126
+            }
+          ],
+          "input_tokens": 42,
+          "output_tokens": 18
+        },
+        "knowledge": {
+          "step": "knowledge",
+          "base_id": "kb_01a2c6a87e430001",
+          "base_total": 1,
+          "doc_total": 2,
+          "docs": [
+            "Release Checklist",
+            "验收清单"
+          ]
+        },
+        "memories": {
+          "step": "memories",
+          "total": 2,
+          "count": 2
+        },
+        "skills": {
+          "step": "skills",
+          "total": 2,
+          "skills": [
+            {
+              "name": "发布检查清单",
+              "enabled": true,
+              "source": "manual"
+            },
+            {
+              "name": "视觉验收助手",
+              "enabled": false,
+              "source": "manual"
+            }
+          ]
+        },
+        "agents": {
+          "step": "agents",
+          "total": 1,
+          "agents": [
+            {
+              "name": "视觉验收代理",
+              "enabled": true,
+              "model": "chiron-e2e-model"
+            }
+          ]
+        },
+        "media": {
+          "step": "media",
+          "uploaded_id": "media_01a2c6a87e580009",
+          "filename": "e2e-welcome.txt",
+          "total": 1,
+          "items": [
+            {
+              "filename": "e2e-welcome.txt",
+              "size": 58
+            }
+          ]
+        },
+        "admin": {
+          "step": "admin",
+          "total_users": 2,
+          "roles": [
+            {
+              "email": "qa.analyst@example.local",
+              "name": "QA Analyst",
+              "role": "member"
+            },
+            {
+              "email": "owner@chiron.local",
+              "name": "Local",
+              "role": "owner"
+            }
+          ],
+          "audit_total": 1,
+          "audit_actions": [
+            "admin.user.role_updated"
+          ]
+        },
+        "runtime": {
+          "step": "runtime",
+          "models_configured": true,
+          "provider": {
+            "providerType": "openai_compatible",
+            "protocol": "openai_chat_completions",
+            "model": "chiron-e2e-model",
+            "credentialsConfigured": true,
+            "endpointOrigin": "http://127.0.0.1:15938",
+            "probeSupported": true
+          },
+          "plugin_keys": [
+            "agentConfigured",
+            "tools",
+            "provider",
+            "reason",
+            "capabilities"
+          ]
+        }
+      }
+    },
+    "edge": {
+      "baseUrl": "http://127.0.0.1:36182",
+      "cliPort": 36182,
+      "stubPort": 36180,
+      "owner": {
+        "id": "usr_14af91161602f11d01d53ed8d04d062a",
+        "email": "owner@chiron.local",
+        "name": "Local",
+        "role": "owner",
+        "tenant_id": 1
+      },
+      "seeded": {
+        "sessions": {
+          "success": "sess_60a8e58098e7cc1351ad3df9a9fd91f9",
+          "failed": "sess_9f29bef5a0e0265f9b736de89be28028",
+          "empty": "sess_cffd73f3ba5a2646f4daaf230bb498ca"
+        },
+        "notification": {
+          "step": "notifications_after_failed_turn",
+          "total": 1,
+          "unread": 1,
+          "items": [
+            {
+              "id": "01a2c6aa36a20000",
+              "kind": "turn_failed"
+            }
+          ]
+        },
+        "successfulTurn": {
+          "step": "successful_turn",
+          "session_id": "sess_60a8e58098e7cc1351ad3df9a9fd91f9",
+          "status": "completed",
+          "messages": [
+            {
+              "role": "assistant",
+              "seq": 2,
+              "content_chars": 126
+            }
+          ],
+          "input_tokens": 42,
+          "output_tokens": 18
+        },
+        "knowledge": {
+          "step": "knowledge",
+          "base_id": "kb_01a2c6aa37750001",
+          "base_total": 1,
+          "doc_total": 2,
+          "docs": [
+            "Release Checklist",
+            "验收清单"
+          ]
+        },
+        "memories": {
+          "step": "memories",
+          "total": 2,
+          "count": 2
+        },
+        "skills": {
+          "step": "skills",
+          "total": 2,
+          "skills": [
+            {
+              "name": "发布检查清单",
+              "enabled": true,
+              "source": "manual"
+            },
+            {
+              "name": "视觉验收助手",
+              "enabled": false,
+              "source": "manual"
+            }
+          ]
+        },
+        "agents": {
+          "step": "agents",
+          "total": 1,
+          "agents": [
+            {
+              "name": "视觉验收代理",
+              "enabled": true,
+              "model": "chiron-e2e-model"
+            }
+          ]
+        },
+        "media": {
+          "step": "media",
+          "uploaded_id": "media_01a2c6aa378a0009",
+          "filename": "e2e-welcome.txt",
+          "total": 1,
+          "items": [
+            {
+              "filename": "e2e-welcome.txt",
+              "size": 58
+            }
+          ]
+        },
+        "admin": {
+          "step": "admin",
+          "total_users": 2,
+          "roles": [
+            {
+              "email": "qa.analyst@example.local",
+              "name": "QA Analyst",
+              "role": "member"
+            },
+            {
+              "email": "owner@chiron.local",
+              "name": "Local",
+              "role": "owner"
+            }
+          ],
+          "audit_total": 1,
+          "audit_actions": [
+            "admin.user.role_updated"
+          ]
+        },
+        "runtime": {
+          "step": "runtime",
+          "models_configured": true,
+          "provider": {
+            "providerType": "openai_compatible",
+            "protocol": "openai_chat_completions",
+            "model": "chiron-e2e-model",
+            "credentialsConfigured": true,
+            "endpointOrigin": "http://127.0.0.1:36180",
+            "probeSupported": true
+          },
+          "plugin_keys": [
+            "agentConfigured",
+            "tools",
+            "provider",
+            "reason",
+            "capabilities"
+          ]
+        }
+      }
+    }
+  },
+  "browserRuns": {
+    "chrome": {
+      "resultJson": "reports/dsh-visual-e2e-chrome.json",
+      "screenshot": "reports/dsh-visual-e2e-chrome.png",
+      "browserVersion": "Chrome/153.0.8010.53",
+      "viewport": {
+        "width": 1418,
+        "height": 802
+      },
+      "timeline": {
+        "navigateRequestedAt": "2026-12-30T11:14:33.206Z",
+        "canvasDetectedAt": "2026-12-30T11:14:33.539Z",
+        "canvasDetectedAfterMs": 333,
+        "readyCheck": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "sidebarClickAt": "2026-12-30T11:14:36.072Z",
+        "reloadRequestedAt": "2026-12-30T11:14:40.846Z",
+        "reloadReadyCheck": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "probeObservedAt": "2026-12-30T11:14:44.510Z"
+      },
+      "checks": {
+        "consoleEventTypes": {
+          "info": 8,
+          "warning": 10,
+          "error": 16
+        },
+        "consoleErrorCount": 16,
+        "exceptionCount": 4,
+        "logLevelCounts": {
+          "warning": 2
+        },
+        "http404Count": 0,
+        "httpErrorCount": 0,
+        "loadingFailureCount": 0,
+        "pageCountObservedByUi": 0,
+        "pageCountExpected": 16,
+        "panicObserved": true,
+        "panicAtHomeRefresh": true,
+        "canvasPresent": true,
+        "statusText": "[chiron-web] wasm loaded; initializing browser graphics…",
+        "afterInputSameBodyChildren": true,
+        "reloadRepeatedError": true
+      },
+      "consoleErrors": {
+        "total": 16,
+        "categories": {
+          "panic:std::time:unsupported": 2,
+          "gpui:resize-borrow": 2,
+          "gpui:visual-viewport-borrow": 2,
+          "panic:shell.rs:587:borrow": 2,
+          "gpui:active-status-borrow": 1,
+          "gpui:hover-status-borrow": 1,
+          "gpui:input-borrow": 6
+        }
+      },
+      "exceptionEvents": 4,
+      "logEntries": [
+        {
+          "at": "2026-12-30T11:14:33.609Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:15940/chiron_web.js"
+        },
+        {
+          "at": "2026-12-30T11:14:41.929Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:15940/chiron_web.js"
+        }
+      ],
+      "loadingFailures": [],
+      "requestsPerLoad": 5,
+      "networkLoadsObserved": 2,
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "mimeType": "text/html",
+          "outcome": "finished",
+          "encodedDataLength": 4270
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web.js",
+          "status": 200,
+          "mimeType": "text/javascript",
+          "outcome": "finished",
+          "encodedDataLength": 176381
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web_bg.wasm",
+          "status": 200,
+          "mimeType": "application/wasm",
+          "outcome": "finished",
+          "encodedDataLength": 28951668
+        },
+        {
+          "method": "POST",
+          "path": "/v1/auth/session",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 411
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sessions?limit=100&offset=0",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 614
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "mimeType": "text/html",
+          "outcome": "finished",
+          "encodedDataLength": 4270
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web.js",
+          "status": 200,
+          "mimeType": "text/javascript",
+          "outcome": "finished",
+          "encodedDataLength": 176381
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web_bg.wasm",
+          "status": 200,
+          "mimeType": "application/wasm",
+          "outcome": "finished",
+          "encodedDataLength": 28951668
+        },
+        {
+          "method": "POST",
+          "path": "/v1/auth/session",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 411
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sessions?limit=100&offset=0",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 614
+        }
+      ],
+      "storage": {
+        "localStorageKeys": [],
+        "sessionStorageKeys": [],
+        "cookieLength": 0,
+        "hookWindowErrors": 2,
+        "hookUnhandledRejections": 0
+      },
+      "cleanup": {
+        "profileRemoved": true,
+        "error": null
+      },
+      "browserExitCode": 0,
+      "browserClosedByUs": true,
+      "screenshotUniform": {
+        "uniqueColors": 1,
+        "rgb": [
+          16,
+          16,
+          20
+        ],
+        "fraction": 1
+      }
+    },
+    "edge": {
+      "resultJson": "reports/dsh-visual-e2e-edge.json",
+      "screenshot": "reports/dsh-visual-e2e-edge.png",
+      "browserVersion": "Edg/159.0.4402.78",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "timeline": {
+        "navigateRequestedAt": "2026-12-30T11:16:43.663Z",
+        "canvasDetectedAt": "2026-12-30T11:16:44.016Z",
+        "canvasDetectedAfterMs": 353,
+        "readyCheck": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "sidebarClickAt": "2026-12-30T11:16:46.567Z",
+        "reloadRequestedAt": "2026-12-30T11:16:51.351Z",
+        "reloadReadyCheck": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "probeObservedAt": "2026-12-30T11:16:54.701Z"
+      },
+      "checks": {
+        "consoleEventTypes": {
+          "info": 8,
+          "warning": 10,
+          "error": 16
+        },
+        "consoleErrorCount": 16,
+        "exceptionCount": 4,
+        "logLevelCounts": {
+          "warning": 2
+        },
+        "http404Count": 0,
+        "httpErrorCount": 0,
+        "loadingFailureCount": 0,
+        "pageCountObservedByUi": 0,
+        "pageCountExpected": 16,
+        "panicObserved": true,
+        "panicAtHomeRefresh": true,
+        "canvasPresent": true,
+        "statusText": "[chiron-web] wasm loaded; initializing browser graphics…",
+        "afterInputSameBodyChildren": true,
+        "reloadRepeatedError": true
+      },
+      "consoleErrors": {
+        "total": 16,
+        "categories": {
+          "panic:std::time:unsupported": 2,
+          "gpui:resize-borrow": 2,
+          "gpui:visual-viewport-borrow": 2,
+          "panic:shell.rs:587:borrow": 2,
+          "gpui:active-status-borrow": 1,
+          "gpui:hover-status-borrow": 1,
+          "gpui:input-borrow": 6
+        }
+      },
+      "exceptionEvents": 4,
+      "logEntries": [
+        {
+          "at": "2026-12-30T11:16:44.149Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:36182/chiron_web.js"
+        },
+        {
+          "at": "2026-12-30T11:16:51.709Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:36182/chiron_web.js"
+        }
+      ],
+      "loadingFailures": [],
+      "requestsPerLoad": 5,
+      "networkLoadsObserved": 2,
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "mimeType": "text/html",
+          "outcome": "finished",
+          "encodedDataLength": 4270
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web.js",
+          "status": 200,
+          "mimeType": "text/javascript",
+          "outcome": "finished",
+          "encodedDataLength": 176381
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web_bg.wasm",
+          "status": 200,
+          "mimeType": "application/wasm",
+          "outcome": "finished",
+          "encodedDataLength": 28951668
+        },
+        {
+          "method": "POST",
+          "path": "/v1/auth/session",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 411
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sessions?limit=100&offset=0",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 614
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "mimeType": "text/html",
+          "outcome": "finished",
+          "encodedDataLength": 4270
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web.js",
+          "status": 200,
+          "mimeType": "text/javascript",
+          "outcome": "finished",
+          "encodedDataLength": 176381
+        },
+        {
+          "method": "GET",
+          "path": "/chiron_web_bg.wasm",
+          "status": 200,
+          "mimeType": "application/wasm",
+          "outcome": "finished",
+          "encodedDataLength": 28951668
+        },
+        {
+          "method": "POST",
+          "path": "/v1/auth/session",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 411
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sessions?limit=100&offset=0",
+          "status": 200,
+          "mimeType": "application/json",
+          "outcome": "finished",
+          "encodedDataLength": 614
+        }
+      ],
+      "storage": {
+        "localStorageKeys": [],
+        "sessionStorageKeys": [],
+        "cookieLength": 0,
+        "hookWindowErrors": 2,
+        "hookUnhandledRejections": 0
+      },
+      "cleanup": {
+        "profileRemoved": true,
+        "error": null
+      },
+      "browserExitCode": 0,
+      "browserClosedByUs": true,
+      "screenshotUniform": {
+        "uniqueColors": 1,
+        "rgb": [
+          16,
+          16,
+          20
+        ],
+        "fraction": 1
+      }
+    }
+  },
+  "pageMatrix": [
+    {
+      "target": "Home",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Chat",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Workbench",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Notifications",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Knowledge",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Memory",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Skills",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Agents",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Models",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Market",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Plugins",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Media",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Billing",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Profile",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Settings",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    },
+    {
+      "target": "Admin",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "observed": false,
+      "reason": "App startup panic at HomePage::start_refresh; no navigation UI or page content is painted."
+    }
+  ],
+  "actionMatrix": [
+    {
+      "id": "login-local-owner",
+      "description": "LoginPage 本地 owner 登录按钮可见/点击",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "settings-theme-language",
+      "description": "Settings 切主题/语言并读回持久化",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "admin-users-audit",
+      "description": "Admin Users/Audit 真实加载",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "plugins-runtime",
+      "description": "Plugins 运行时清单",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "workbench-files",
+      "description": "Workbench 文件树/预览",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "media-upload",
+      "description": "Media 列表/真实文本上传",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "market-catalog-install",
+      "description": "Market 本地目录/安装",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    },
+    {
+      "id": "chat-empty-send",
+      "description": "Chat 空态/发送消息",
+      "chrome": "blocked-before-render",
+      "edge": "blocked-before-render",
+      "verified": false
+    }
+  ],
+  "counts": {
+    "browsersExecuted": 2,
+    "browserPageChecksPassed": 0,
+    "browserPageChecksFailedOrBlocked": 32,
+    "perBrowser": {
+      "chrome": {
+        "targetsExpected": 16,
+        "passed": 0,
+        "failedOrBlocked": 16
+      },
+      "edge": {
+        "targetsExpected": 16,
+        "passed": 0,
+        "failedOrBlocked": 16
+      }
+    },
+    "actionChecksPassed": 0,
+    "actionChecksFailedOrBlocked": 16,
+    "loginLocalOwnerButtonVisibilityChecks": "blocked/unobserved",
+    "gatewayLocalBootstrapRequestsSucceededPerLoad": "POST /v1/auth/session 200 and GET /v1/sessions 200 before panic (one per load; two loads per browser)"
+  },
+  "rootCause": {
+    "primary": "rust/crates/chiron-ui/src/pages/home.rs:653 now_ms() calls std::time::SystemTime::now() unconditionally; on wasm32-unknown-unknown this panics with \"time not implemented on this platform\". start_refresh (line 810) calls last_seven_days_query(now_ms()) on first HomePage render after successful local bootstrap.",
+    "secondary": "rust/crates/chiron-ui/src/shell.rs:587 panics with RefCell already borrowed after the initial HomePage panic; GPUI subsequently logs window/input borrow errors. These are cascading symptoms, not the primary cause.",
+    "sourceEvidence": [
+      "home.rs:43 `use std::time::{SystemTime, UNIX_EPOCH};`",
+      "home.rs:409 `self.refresh_with(last_seven_days_query(now_ms())).await;`",
+      "home.rs:652-658 `fn now_ms() -> i64 { SystemTime::now() ... }`",
+      "home.rs:810 `let query = last_seven_days_query(now_ms());` in start_refresh",
+      "billing.rs:109-121 guards default clock on wasm with None (existing wasm-safe precedent)"
+    ],
+    "consoleSignature": "panicked at library/std/src/sys/time/unsupported.rs:35:9: time not implemented on this platform; stack at chiron_ui::pages::home::HomePage::start_refresh / std::time::SystemTime::now",
+    "loginNote": "Default loopback local bootstrap succeeds in the gateway (200) then hydration/Home render traps; the new LoginPage local-owner button (login-local-owner) could not be reached/clicked in the browser because the app traps before painting any UI. No authentication was faked or injected.",
+    "suggestedFixOwner": "chiron-ui / Home owner; not modified by this task. Use a wasm-safe clock (cfg guard / JS Date / web-time, or accept None on wasm) and add a real wasm browser smoke before release."
+  },
+  "testsNote": "Lead-reported prior suite on e98cc1c: workspace 1177 passed / 0 failed / 18 ignored; UI 379 passed. This agent did not rerun the full suite and did not rebuild after fourth-wave edits began.",
+  "cleanup": {
+    "formalLoopbackCliStopped": true,
+    "stubStopped": true,
+    "browserExitCodes": {
+      "chrome": 0,
+      "edge": 0
+    },
+    "browserProfilesRemoved": {
+      "chrome": true,
+      "edge": true
+    },
+    "portsReleased": [
+      15940,
+      15938,
+      36182,
+      36180,
+      33720,
+      14017,
+      14015
+    ],
+    "noE2eBrowserOrServerProcesses": true,
+    "tempDirectory": "removed after evidence copy (see report)"
+  }
+}

@@ -80,6 +80,7 @@ pub mod models;
 pub mod notifications;
 pub mod plugins;
 pub mod preferences;
+mod provider_registry;
 pub mod rbac;
 pub mod router;
 pub mod server;
@@ -114,6 +115,7 @@ pub use notifications::{
     NotificationKind, NotificationMarkOutcome, NotificationPage, NotificationReadSummary,
     NotificationRecord, NotificationStore,
 };
+pub use plugins::{PluginOutcome, PluginPreferenceStore, SqlitePluginPreferenceStore};
 pub use preferences::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME,
     InMemoryPreferencesStore, PreferencesStore, UserPreferences,
@@ -158,6 +160,8 @@ pub struct AppState {
     agents_store: Option<Arc<dyn AgentStore>>,
     admin: Option<Arc<dyn AdminStore>>,
     media_store: Option<Arc<dyn MediaStore>>,
+    plugin_preferences: Option<Arc<dyn PluginPreferenceStore>>,
+    model_providers: Option<Arc<chiron_store::SqliteStore>>,
     workspace: Option<Arc<Workspace>>,
     agent: Option<Arc<AgentService>>,
     probe: Arc<models::ProbeGate>,
@@ -193,6 +197,8 @@ impl AppState {
             agents_store: None,
             admin: None,
             media_store: None,
+            plugin_preferences: None,
+            model_providers: None,
             workspace: None,
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
@@ -242,6 +248,9 @@ impl AppState {
         let skills: Arc<dyn SkillStore> = Arc::new(SqliteSkillStore::new(Arc::clone(&store)));
         let agents_store: Arc<dyn AgentStore> = Arc::new(SqliteAgentStore::new(Arc::clone(&store)));
         let admin: Arc<dyn AdminStore> = Arc::new(SqliteAdminStore::new(Arc::clone(&store)));
+        let plugin_preferences: Arc<dyn PluginPreferenceStore> =
+            Arc::new(SqlitePluginPreferenceStore::new(Arc::clone(&store)));
+        let model_providers = Arc::clone(&store);
         let media_store: Option<Arc<dyn MediaStore>> = match config.media_root.clone() {
             Some(root) => match chiron_store::MediaVault::open(Arc::clone(&store), root) {
                 Ok(vault) => Some(Arc::new(SqliteMediaStore::new(Arc::new(vault)))),
@@ -265,6 +274,8 @@ impl AppState {
         state.agents_store = Some(agents_store);
         state.admin = Some(admin);
         state.media_store = media_store;
+        state.plugin_preferences = Some(plugin_preferences);
+        state.model_providers = Some(model_providers);
         state.sqlite_backed = true;
         state
     }
@@ -295,6 +306,8 @@ impl AppState {
             agents_store: None,
             admin: None,
             media_store: None,
+            plugin_preferences: None,
+            model_providers: None,
             workspace: None,
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
@@ -344,6 +357,14 @@ impl AppState {
     /// 进程内模型探活闸门（同一时间只允许一个真实探活请求）。
     pub(crate) fn model_probe_gate(&self) -> &Arc<models::ProbeGate> {
         &self.probe
+    }
+
+    /// 部署级模型 Provider 注册表的 SQLite 存储；非 SQLite 状态为 `None`。
+    ///
+    /// 只有由 [`AppState::with_sqlite_store`] 构造的状态会注入；默认内存状态没有该存储，
+    /// `/v1/models/providers*` 返回 503，运行时继续使用旧的环境变量 Provider。
+    pub(crate) fn model_provider_store(&self) -> Option<&Arc<chiron_store::SqliteStore>> {
+        self.model_providers.as_ref()
     }
 
     /// 替换认证存储，返回新的状态（配置、总线与另一份存储保持不变）。
@@ -438,6 +459,19 @@ impl AppState {
         self
     }
 
+    /// 替换工具启停偏好存储（按认证用户的 `id` + `tenant_id` 隔离）。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 实现；默认内存状态没有该存储，
+    /// 此时 `GET /v1/plugins` 仍会返回真实工具清单（默认全部启用），但
+    /// `PUT /v1/plugins/tools/{name}` 返回 503，`capabilities.toolPreferences` 为 `false`。
+    pub fn with_plugin_preferences_store(
+        mut self,
+        preferences: Arc<dyn PluginPreferenceStore>,
+    ) -> Self {
+        self.plugin_preferences = Some(preferences);
+        self
+    }
+
     /// 注入部署配置的工作区根目录，返回新的状态。
     ///
     /// 工作区是部署级共享资源：CLI `serve --workspace <DIR>` 用
@@ -517,6 +551,11 @@ impl AppState {
     /// 媒体存储；未配置媒体目录或未注入时为 `None`。
     pub fn media_store(&self) -> Option<&Arc<dyn MediaStore>> {
         self.media_store.as_ref()
+    }
+
+    /// 工具启停偏好存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn plugin_preferences_store(&self) -> Option<&Arc<dyn PluginPreferenceStore>> {
+        self.plugin_preferences.as_ref()
     }
 
     /// 已注入的工作区根目录；未配置时为 `None`。

@@ -38,9 +38,11 @@ use crate::agents::{
     AgentPage, AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
 };
 use crate::client::{
-    ChironClient, EventStream, MessageListResponse, MessageSummary, ModelProbeResult, ModelsInfo,
-    NotificationListResponse, NotificationReadResult, NotificationsReadAllResult, TurnResult,
-    UsageQuery, UsageSummary, UserPreferences,
+    ChangePasswordRequest, ChironClient, EventStream, MessageListResponse, MessageSummary,
+    ModelProbeResult, ModelProviderInput, ModelProviderList, ModelProviderRecord, ModelsInfo,
+    NotificationDeleteResult, NotificationListResponse, NotificationReadResult,
+    NotificationsReadAllResult, TurnResult, UpdateProfileRequest, UsageQuery, UsageSummary,
+    UserPreferences,
 };
 use crate::config::ClientConfig;
 use crate::error::{ClientError, TransportErrorKind};
@@ -63,9 +65,10 @@ use crate::protocol::{
     parse_knowledge_document_page, parse_knowledge_search_page, parse_market_page,
     parse_media_asset, parse_media_content, parse_media_page, parse_memory, parse_memory_list,
     parse_memory_purge, parse_message, parse_message_list, parse_model_probe, parse_models,
-    parse_notification_list, parse_notification_read, parse_notifications_read_all,
-    parse_preferences, parse_session, parse_session_list, parse_skill, parse_skill_page,
-    parse_turn_result, parse_usage, parse_workspace_file, parse_workspace_tree,
+    parse_notification_delete, parse_notification_list, parse_notification_read,
+    parse_notifications_read_all, parse_preferences, parse_provider_list, parse_provider_record,
+    parse_session, parse_session_list, parse_skill, parse_skill_page, parse_turn_result,
+    parse_usage, parse_workspace_file, parse_workspace_tree,
 };
 use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::{SseEvent, SseParser};
@@ -304,6 +307,40 @@ impl ChironClient for HttpChironClient {
         .await
     }
 
+    async fn update_profile(
+        &self,
+        request: &UpdateProfileRequest,
+    ) -> Result<AuthUser, ClientError> {
+        let body = protocol::update_profile_body(request)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::profile_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        protocol::parse_profile_payload(value)
+    }
+
+    async fn change_password(
+        &self,
+        request: &ChangePasswordRequest,
+    ) -> Result<AuthUser, ClientError> {
+        let body = protocol::change_password_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::password_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[request.old_password.as_str(), request.new_password.as_str()],
+            )
+            .await?;
+        protocol::parse_profile_payload(value)
+    }
+
     async fn list_sessions(
         &self,
         limit: u32,
@@ -423,12 +460,107 @@ impl ChironClient for HttpChironClient {
         parse_model_probe(value)
     }
 
+    async fn get_providers(&self) -> Result<ModelProviderList, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::providers_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_provider_list(value)
+    }
+
+    async fn create_provider(
+        &self,
+        input: &ModelProviderInput,
+    ) -> Result<ModelProviderRecord, ClientError> {
+        let body = protocol::provider_body(input)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::providers_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_provider_record(value)
+    }
+
+    async fn update_provider(
+        &self,
+        id: &str,
+        input: &ModelProviderInput,
+    ) -> Result<ModelProviderRecord, ClientError> {
+        let body = protocol::provider_body(input)?;
+        let value = self
+            .send_json(
+                "PUT",
+                protocol::provider_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_provider_record(value)
+    }
+
+    async fn delete_provider(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::provider_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn set_default_provider(&self, id: &str) -> Result<ModelProviderRecord, ClientError> {
+        let value = self
+            .fetch_json(
+                "POST",
+                protocol::provider_default_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_provider_record(value)
+    }
+
+    async fn probe_provider(&self, id: &str) -> Result<ModelProbeResult, ClientError> {
+        let value = self
+            .fetch_json(
+                "POST",
+                protocol::provider_probe_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_model_probe(value)
+    }
+
     async fn get_plugins(&self) -> Result<PluginsInfo, ClientError> {
         let value = self
             .fetch_json(
                 "GET",
                 crate::plugins::plugins_endpoint(&self.config),
                 RequestAuth::Stored,
+            )
+            .await?;
+        parse_plugins_info(value)
+    }
+
+    async fn set_plugin_tool_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<PluginsInfo, ClientError> {
+        let body = crate::plugins::set_plugin_tool_enabled_body(enabled)?;
+        let value = self
+            .send_json(
+                "PUT",
+                crate::plugins::plugin_tool_endpoint(&self.config, name),
+                RequestAuth::Stored,
+                body,
+                &[],
             )
             .await?;
         parse_plugins_info(value)
@@ -517,6 +649,48 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_notifications_read_all(value)
+    }
+
+    async fn delete_notification(
+        &self,
+        notification_id: &str,
+    ) -> Result<NotificationDeleteResult, ClientError> {
+        let value = self
+            .fetch_json(
+                "DELETE",
+                protocol::notification_item_endpoint(&self.config, notification_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_notification_delete(value)
+    }
+
+    async fn clear_read_notifications(&self) -> Result<NotificationDeleteResult, ClientError> {
+        let body = protocol::notification_action_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::notifications_clear_read_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_notification_delete(value)
+    }
+
+    async fn clear_all_notifications(&self) -> Result<NotificationDeleteResult, ClientError> {
+        let body = protocol::notification_action_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::notifications_clear_all_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_notification_delete(value)
     }
 
     async fn list_knowledge_bases(

@@ -21,14 +21,17 @@ use crate::admin::{
 };
 use crate::agents::{
     AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODEL_MAX_CHARS,
-    AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT,
-    AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentPage, AgentProfile, AgentQuery,
-    AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
+    AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_RUN_MESSAGE_MAX_BYTES,
+    AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT, AGENT_VISIBILITY_PRIVATE,
+    AVAILABLE_AGENT_VISIBILITIES, AgentPage, AgentProfile, AgentQuery, AgentRunResult,
+    CreateAgentRequest, UpdateAgentRequest,
 };
 use crate::client::{
-    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME, MessageListResponse,
-    MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus, ModelsInfo,
-    NotificationListResponse, NotificationReadResult, NotificationsReadAllResult, TurnResult,
+    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, ChangePasswordRequest, DEFAULT_LANGUAGE, DEFAULT_THEME,
+    MessageListResponse, MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus,
+    ModelProviderInfo, ModelProviderInput, ModelProviderList, ModelProviderRecord, ModelsInfo,
+    NotificationDeleteResult, NotificationListResponse, NotificationReadResult,
+    NotificationsReadAllResult, PROFILE_NAME_MAX_CHARS, TurnResult, UpdateProfileRequest,
     UsageQuery, UsageSummary, UserPreferences,
 };
 use crate::config::ClientConfig;
@@ -66,6 +69,10 @@ use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
 /// Path of the auth session endpoint.
 pub(crate) const AUTH_SESSION_PATH: [&str; 3] = ["v1", "auth", "session"];
+/// Path of the current user's profile endpoint.
+pub(crate) const AUTH_PROFILE_PATH: [&str; 3] = ["v1", "auth", "profile"];
+/// Path of the current user's password endpoint.
+pub(crate) const AUTH_PASSWORD_PATH: [&str; 3] = ["v1", "auth", "password"];
 /// Path of the session collection endpoint.
 pub(crate) const SESSIONS_PATH: [&str; 2] = ["v1", "sessions"];
 /// Path of the current-user preferences endpoint.
@@ -78,6 +85,8 @@ pub(crate) const NOTIFICATIONS_PATH: [&str; 2] = ["v1", "notifications"];
 pub(crate) const MEMORIES_PATH: [&str; 2] = ["v1", "memories"];
 /// Path of the read-only Models endpoint.
 pub(crate) const MODELS_PATH: [&str; 2] = ["v1", "models"];
+/// Path of the deployment-level provider registry.
+pub(crate) const MODELS_PROVIDERS_PATH: [&str; 3] = ["v1", "models", "providers"];
 /// Path of the current user's agent profiles endpoint.
 pub(crate) const AGENTS_PATH: [&str; 2] = ["v1", "agents"];
 /// Path of the current user's media assets endpoint.
@@ -284,6 +293,16 @@ pub(crate) fn auth_endpoint(config: &ClientConfig) -> Url {
     config.endpoint(&AUTH_SESSION_PATH)
 }
 
+/// Endpoint URL for the current user's profile (`/v1/auth/profile`).
+pub(crate) fn profile_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&AUTH_PROFILE_PATH)
+}
+
+/// Endpoint URL for the current user's password (`/v1/auth/password`).
+pub(crate) fn password_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&AUTH_PASSWORD_PATH)
+}
+
 /// Endpoint URL for the session collection (`/v1/sessions`).
 pub(crate) fn sessions_endpoint(config: &ClientConfig) -> Url {
     config.endpoint(&SESSIONS_PATH)
@@ -333,6 +352,31 @@ pub(crate) fn probe_models_body() -> Result<Vec<u8>, ClientError> {
     Ok(b"{}".to_vec())
 }
 
+/// Endpoint URL for the deployment-level provider registry (`/v1/models/providers`).
+pub(crate) fn providers_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&MODELS_PROVIDERS_PATH)
+}
+
+/// Endpoint URL for one provider (`/v1/models/providers/{id}`, id percent-encoded).
+pub(crate) fn provider_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "models", "providers", id])
+}
+
+/// Endpoint URL for setting one provider as default (`.../{id}/default`).
+pub(crate) fn provider_default_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "models", "providers", id, "default"])
+}
+
+/// Endpoint URL for probing one registered provider (`.../{id}/probe`).
+pub(crate) fn provider_probe_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "models", "providers", id, "probe"])
+}
+
+/// JSON body for creating / updating a registered provider.
+pub(crate) fn provider_body(input: &ModelProviderInput) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(input)
+}
+
 /// Endpoint URL for the signed-in user's notifications
 /// (`/v1/notifications?limit=&offset=[&unread=true]`).
 ///
@@ -366,6 +410,24 @@ pub(crate) fn notification_read_endpoint(config: &ClientConfig, notification_id:
 /// Endpoint URL for marking all notifications read (`/v1/notifications/read-all`).
 pub(crate) fn notifications_read_all_endpoint(config: &ClientConfig) -> Url {
     config.endpoint(&["v1", "notifications", "read-all"])
+}
+
+/// Endpoint URL for deleting one notification
+/// (`/v1/notifications/{id}`, id percent-encoded as one path segment).
+pub(crate) fn notification_item_endpoint(config: &ClientConfig, notification_id: &str) -> Url {
+    config.endpoint(&["v1", "notifications", notification_id])
+}
+
+/// Endpoint URL for clearing the signed-in user's read notifications
+/// (`/v1/notifications/clear-read`).
+pub(crate) fn notifications_clear_read_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "notifications", "clear-read"])
+}
+
+/// Endpoint URL for clearing all of the signed-in user's notifications
+/// (`/v1/notifications/clear-all`).
+pub(crate) fn notifications_clear_all_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "notifications", "clear-all"])
 }
 
 /// Endpoint URL for the current user's memory page:
@@ -791,6 +853,47 @@ pub(crate) fn password_login_body(
     serialize_request_body(&AuthSessionRequest::password(Some(identifier), password))
 }
 
+/// Body of `PATCH /v1/auth/profile`; only the trimmed display name is sent.
+#[derive(Serialize)]
+struct UpdateProfileBody<'a> {
+    name: &'a str,
+}
+
+/// JSON body for updating the current user's display name.
+///
+/// Blank or overlong names are rejected locally so obvious invalid input never reaches the
+/// network; the gateway re-validates the same limit.
+pub(crate) fn update_profile_body(request: &UpdateProfileRequest) -> Result<Vec<u8>, ClientError> {
+    let name = request.name.trim();
+    if name.is_empty() || name.chars().count() > PROFILE_NAME_MAX_CHARS {
+        return Err(ClientError::Config(format!(
+            "display name must be 1-{PROFILE_NAME_MAX_CHARS} characters"
+        )));
+    }
+    serialize_request_body(&UpdateProfileBody { name })
+}
+
+/// Body of `POST /v1/auth/password`; field names follow the legacy contract.
+#[derive(Serialize)]
+struct ChangePasswordBody<'a> {
+    old_password: &'a str,
+    new_password: &'a str,
+}
+
+/// JSON body for changing the current user's password.
+///
+/// Password strength is validated by the gateway (the authority), so the client does not
+/// duplicate that policy. The returned bytes are only passed to the transport; they are not
+/// logged or cached.
+pub(crate) fn change_password_body(
+    request: &ChangePasswordRequest,
+) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&ChangePasswordBody {
+        old_password: &request.old_password,
+        new_password: &request.new_password,
+    })
+}
+
 /// JSON body for session creation.
 pub(crate) fn create_session_body(request: &CreateSessionRequest) -> Result<Vec<u8>, ClientError> {
     serialize_request_body(request)
@@ -1007,6 +1110,11 @@ pub(crate) fn run_agent_body(message: &str) -> Result<Vec<u8>, ClientError> {
         return Err(ClientError::Config(
             "agent run message must not be blank".to_owned(),
         ));
+    }
+    if message.len() > AGENT_RUN_MESSAGE_MAX_BYTES {
+        return Err(ClientError::Config(format!(
+            "agent run message must be at most {AGENT_RUN_MESSAGE_MAX_BYTES} bytes"
+        )));
     }
     #[derive(Serialize)]
     struct RunAgentBody<'a> {
@@ -1422,6 +1530,12 @@ struct AuthPayload {
     user: AuthUser,
 }
 
+/// The fields a profile/password update response must have after envelope removal.
+#[derive(Deserialize)]
+struct ProfilePayload {
+    user: AuthUser,
+}
+
 /// A session record in either the gateway's snake_case/RFC 3339 shape or the contract's
 /// camelCase/millisecond shape.
 #[derive(Deserialize)]
@@ -1556,6 +1670,10 @@ fn invalid_auth() -> ClientError {
     ClientError::InvalidResponse("auth response does not match the contract".to_owned())
 }
 
+fn invalid_profile_response() -> ClientError {
+    ClientError::InvalidResponse("profile response does not match the contract".to_owned())
+}
+
 fn invalid_session() -> ClientError {
     ClientError::InvalidResponse("session response does not match the contract".to_owned())
 }
@@ -1578,6 +1696,16 @@ fn invalid_models() -> ClientError {
 
 fn invalid_model_probe() -> ClientError {
     ClientError::InvalidResponse("model probe response does not match the contract".to_owned())
+}
+
+fn invalid_model_provider() -> ClientError {
+    ClientError::InvalidResponse("model provider response does not match the contract".to_owned())
+}
+
+fn invalid_model_provider_list() -> ClientError {
+    ClientError::InvalidResponse(
+        "model provider list response does not match the contract".to_owned(),
+    )
 }
 
 fn invalid_workspace_tree() -> ClientError {
@@ -1623,6 +1751,14 @@ pub(crate) fn parse_auth_payload(value: Value) -> Result<(String, AuthUser), Cli
         ));
     }
     Ok((auth.token, auth.user))
+}
+
+/// Parse a profile or password update response (`{"user": AuthUser}`).
+pub(crate) fn parse_profile_payload(value: Value) -> Result<AuthUser, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let profile: ProfilePayload =
+        serde_json::from_value(payload).map_err(|_| invalid_profile_response())?;
+    Ok(profile.user)
 }
 
 /// Parse one session payload, in either gateway or contract shape.
@@ -1758,6 +1894,122 @@ pub(crate) fn parse_model_probe(value: Value) -> Result<ModelProbeResult, Client
     Ok(result)
 }
 
+/// Parse one persisted provider record.
+pub(crate) fn parse_provider_record(value: Value) -> Result<ModelProviderRecord, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let record: ModelProviderRecord =
+        serde_json::from_value(payload).map_err(|_| invalid_model_provider())?;
+    validate_provider_record(&record)?;
+    Ok(record)
+}
+
+/// Parse the provider registry listing and validate its runtime-source invariants.
+///
+/// `effectiveSource = registry` requires exactly one matching default item; `environment` and
+/// `none` must not carry an effective provider id. The response may include the safe legacy
+/// provider description in either the registry or environment case.
+pub(crate) fn parse_provider_list(value: Value) -> Result<ModelProviderList, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let list: ModelProviderList =
+        serde_json::from_value(payload).map_err(|_| invalid_model_provider_list())?;
+    for record in &list.items {
+        validate_provider_record(record)?;
+    }
+    let default_count = list.items.iter().filter(|record| record.is_default).count();
+    if default_count > 1 {
+        return Err(invalid_model_provider_list());
+    }
+    match list.effective_source.as_str() {
+        "registry" => {
+            let Some(id) = list.effective_provider_id.as_deref() else {
+                return Err(invalid_model_provider_list());
+            };
+            let matching = list
+                .items
+                .iter()
+                .filter(|record| record.id == id && record.is_default && record.enabled)
+                .count();
+            if matching != 1 || default_count != 1 {
+                return Err(invalid_model_provider_list());
+            }
+        }
+        "environment" => {
+            if list.effective_provider_id.is_some() || list.legacy_provider.is_none() {
+                return Err(invalid_model_provider_list());
+            }
+        }
+        "none" => {
+            if list.effective_provider_id.is_some() || list.legacy_provider.is_some() {
+                return Err(invalid_model_provider_list());
+            }
+        }
+        _ => return Err(invalid_model_provider_list()),
+    }
+    if default_count == 1 && list.effective_source != "registry" {
+        return Err(invalid_model_provider_list());
+    }
+    if let Some(provider) = &list.legacy_provider {
+        validate_model_provider_info(provider).map_err(|_| invalid_model_provider_list())?;
+    }
+    Ok(list)
+}
+
+fn validate_provider_record(record: &ModelProviderRecord) -> Result<(), ClientError> {
+    if record.id.trim().is_empty()
+        || record.name.trim().is_empty()
+        || record.kind.trim().is_empty()
+        || record.default_model.trim().is_empty()
+        || !is_safe_base_url(&record.base_url)
+        || record.models.is_empty()
+        || !record
+            .models
+            .iter()
+            .any(|model| model == &record.default_model)
+        || record
+            .api_key_env
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+    {
+        return Err(invalid_model_provider());
+    }
+    Ok(())
+}
+
+fn validate_model_provider_info(provider: &ModelProviderInfo) -> Result<(), ClientError> {
+    if provider.provider_type.trim().is_empty() || provider.protocol.trim().is_empty() {
+        return Err(invalid_model_provider());
+    }
+    if provider
+        .endpoint_origin
+        .as_deref()
+        .is_some_and(|origin| !is_safe_origin(origin))
+    {
+        return Err(invalid_model_provider());
+    }
+    Ok(())
+}
+
+/// Whether `value` is a usable API base URL: http(s), host present, no userinfo/query/fragment,
+/// and no whitespace/control characters. Paths are allowed (for example `/v1`).
+fn is_safe_base_url(value: &str) -> bool {
+    if value.trim() != value
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 /// Whether `value` is exactly an `http(s)://host[:port]` origin.
 fn is_safe_origin(value: &str) -> bool {
     let Ok(url) = Url::parse(value) else {
@@ -1817,6 +2069,21 @@ pub(crate) fn parse_notifications_read_all(
 ) -> Result<NotificationsReadAllResult, ClientError> {
     let payload = unwrap_envelope(value)?;
     serde_json::from_value(payload).map_err(|_| invalid_notification_read())
+}
+
+fn invalid_notification_delete() -> ClientError {
+    ClientError::InvalidResponse(
+        "notification delete response does not match the contract".to_owned(),
+    )
+}
+
+/// Parse the result of deleting one notification or clearing read / all notifications
+/// (`{"deleted":N,"unread":N,"total":N}`), from the gateway envelope or a bare camelCase object.
+pub(crate) fn parse_notification_delete(
+    value: Value,
+) -> Result<NotificationDeleteResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    serde_json::from_value(payload).map_err(|_| invalid_notification_delete())
 }
 
 fn invalid_memory() -> ClientError {

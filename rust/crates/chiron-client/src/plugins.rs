@@ -1,9 +1,12 @@
-//! Read-only runtime extension inventory DTOs and wire parsing (`GET /v1/plugins`).
+//! Runtime extension inventory DTOs and wire helpers (`GET /v1/plugins`,
+//! `PUT /v1/plugins/tools/{name}`).
 //!
 //! The gateway returns only what its injected runtime actually has: registered tool names and
 //! descriptions (never parameter schemas), a credential-free provider description, and booleans
-//! for the backing stores that are injected. There is no install/enable/OAuth/MCP operation in
-//! the client API; MCP and dynamic plugin management are not implemented.
+//! for the backing stores that are injected. Each registered tool also carries the current
+//! user's persisted enabled/disabled choice; a missing preference row means enabled. The only
+//! write operation is toggling one already-registered tool for the signed-in user. There is no
+//! install/uninstall, OAuth, or MCP operation in the client API; those are not implemented.
 
 use std::collections::HashSet;
 
@@ -40,7 +43,7 @@ pub struct PluginsInfo {
     pub capabilities: RuntimeCapabilities,
 }
 
-/// One registered tool as shown to the UI: name and model-facing description only.
+/// One registered tool as shown to the UI: name, model-facing description, and enabled state.
 ///
 /// The gateway never sends parameter schemas, approval requirements, or tool implementations,
 /// so no secrets, paths, or commands from those sources can reach the UI through this DTO.
@@ -52,6 +55,16 @@ pub struct RuntimeToolInfo {
     /// Description the tool exposes to the model.
     #[serde(default)]
     pub description: String,
+    /// Whether the signed-in user currently has this tool enabled.
+    ///
+    /// A missing field (for example from an older gateway that did not persist tool preferences)
+    /// defaults to `true`, matching the gateway's default-enabled behavior.
+    #[serde(default = "tool_enabled_by_default")]
+    pub enabled: bool,
+}
+
+fn tool_enabled_by_default() -> bool {
+    true
 }
 
 /// Availability of the runtime capabilities the gateway reports.
@@ -82,11 +95,30 @@ pub struct RuntimeCapabilities {
     /// A usage store is injected.
     #[serde(default)]
     pub usage: bool,
+    /// A tool preference store is injected, so tool enable/disable can be persisted.
+    #[serde(default)]
+    pub tool_preferences: bool,
 }
 
 /// Endpoint URL for the read-only runtime inventory (`GET /v1/plugins`).
 pub(crate) fn plugins_endpoint(config: &ClientConfig) -> Url {
     config.endpoint(&["v1", "plugins"])
+}
+
+/// Endpoint URL for toggling one registered tool (`PUT /v1/plugins/tools/{name}`).
+///
+/// The tool name is treated as one opaque path segment and percent-encoded.
+pub(crate) fn plugin_tool_endpoint(config: &ClientConfig, name: &str) -> Url {
+    config.endpoint(&["v1", "plugins", "tools", name])
+}
+
+/// JSON body of `PUT /v1/plugins/tools/{name}`; the gateway accepts only `{"enabled":bool}`.
+pub(crate) fn set_plugin_tool_enabled_body(enabled: bool) -> Result<Vec<u8>, ClientError> {
+    #[derive(Serialize)]
+    struct SetToolEnabledRequest {
+        enabled: bool,
+    }
+    crate::protocol::serialize_request_body(&SetToolEnabledRequest { enabled })
 }
 
 fn invalid_plugins() -> ClientError {
@@ -163,7 +195,8 @@ mod tests {
                 "agentConfigured": true,
                 "tools": [
                     {"name": "alpha", "description": "a"},
-                    {"name": "zeta", "description": "z", "parameters": {"secret": "x"}}
+                    {"name": "beta", "description": "b", "enabled": false},
+                    {"name": "zeta", "description": "z", "enabled": true, "parameters": {"secret": "x"}}
                 ],
                 "provider": provider(),
                 "reason": null,
@@ -175,6 +208,7 @@ mod tests {
                     "notifications": true,
                     "agents": true,
                     "usage": true,
+                    "toolPreferences": true,
                     "apiKey": "sk-must-not-be-stored"
                 },
                 "apiKey": "sk-must-not-be-stored"
@@ -182,12 +216,17 @@ mod tests {
         }))
         .expect("configured inventory parses");
         assert!(parsed.agent_configured);
-        assert_eq!(parsed.tools.len(), 2);
+        assert_eq!(parsed.tools.len(), 3);
         assert_eq!(parsed.tools[0].name, "alpha");
-        assert_eq!(parsed.tools[1].name, "zeta");
+        assert!(parsed.tools[0].enabled, "missing enabled defaults to true");
+        assert_eq!(parsed.tools[1].name, "beta");
+        assert!(!parsed.tools[1].enabled);
+        assert_eq!(parsed.tools[2].name, "zeta");
+        assert!(parsed.tools[2].enabled);
         assert!(parsed.provider.is_some());
         assert!(parsed.capabilities.workspace);
         assert!(!parsed.capabilities.memory);
+        assert!(parsed.capabilities.tool_preferences);
         let encoded = serde_json::to_string(&parsed).expect("serialize");
         assert!(!encoded.contains("parameters"));
         assert!(!encoded.contains("sk-must-not-be-stored"));

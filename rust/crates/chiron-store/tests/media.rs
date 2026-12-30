@@ -146,7 +146,12 @@ fn list_all(vault: &MediaVault, owner: &MediaOwner) -> chiron_store::MediaPage {
 
 #[test]
 fn schema_v12_upgrades_a_v11_database_idempotently_without_losing_data() {
-    assert_eq!(SCHEMA_VERSION, 12);
+    const {
+        assert!(
+            SCHEMA_VERSION >= 12,
+            "this test requires the v12 media migration to be present"
+        );
+    }
     let dir = TempDir::new("migrate");
     let db_path = dir.db_path();
     {
@@ -179,15 +184,18 @@ fn schema_v12_upgrades_a_v11_database_idempotently_without_losing_data() {
         .expect("old audit row");
     }
 
-    let store = SqliteStore::open(&db_path).expect("open v11 db: applies only v12");
-    assert_eq!(store.migrate().expect("migrate is idempotent"), 12);
+    let store = SqliteStore::open(&db_path).expect("open v11 db: applies v12 and later");
+    assert_eq!(
+        store.migrate().expect("migrate is idempotent"),
+        SCHEMA_VERSION
+    );
 
     {
         let conn = rusqlite::Connection::open(&db_path).expect("reopen raw db");
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 12);
+        assert_eq!(version, i64::from(SCHEMA_VERSION));
         let media_table: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
@@ -233,7 +241,7 @@ fn schema_v12_upgrades_a_v11_database_idempotently_without_losing_data() {
 
     drop(store);
     let reopened = SqliteStore::open(&db_path).expect("second open is idempotent");
-    assert_eq!(reopened.migrate().expect("second migrate"), 12);
+    assert_eq!(reopened.migrate().expect("second migrate"), SCHEMA_VERSION);
 }
 
 #[test]

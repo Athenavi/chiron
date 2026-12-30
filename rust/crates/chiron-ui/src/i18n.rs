@@ -301,6 +301,36 @@ pub enum Msg {
     SidebarCollapse,
     /// 侧栏：展开。
     SidebarExpand,
+    /// 对话：重命名会话操作。
+    ChatSessionRename,
+    /// 对话：会话重命名输入框占位。
+    ChatSessionRenamePlaceholder,
+    /// 对话：正在保存会话标题。
+    ChatSessionSaving,
+    /// 对话：会话标题为空。
+    ChatSessionTitleEmpty,
+    /// 对话：会话标题超长。
+    ChatSessionTitleTooLong,
+    /// 对话：服务端拒绝会话标题。
+    ChatSessionTitleRejected,
+    /// 对话：会话不存在或已被删除。
+    ChatSessionNotFound,
+    /// 对话：没有权限管理会话。
+    ChatSessionForbidden,
+    /// 对话：会话正忙。
+    ChatSessionConflict,
+    /// 对话：会话操作失败。
+    ChatSessionActionFailed,
+    /// 对话：删除会话前的确认提示。
+    ChatSessionDeleteConfirm,
+    /// 对话：删除会话不可恢复的说明。
+    ChatSessionDeleteDetail,
+    /// 对话：正在删除会话。
+    ChatSessionDeleting,
+    /// 对话：当前会话正在生成，暂不能删除。
+    ChatSessionDeleteBlocked,
+    /// 对话：删除会话操作。
+    ChatSessionDelete,
 }
 
 impl Msg {
@@ -418,6 +448,21 @@ impl Msg {
         Self::NavGroupAccount,
         Self::SidebarCollapse,
         Self::SidebarExpand,
+        Self::ChatSessionRename,
+        Self::ChatSessionRenamePlaceholder,
+        Self::ChatSessionSaving,
+        Self::ChatSessionTitleEmpty,
+        Self::ChatSessionTitleTooLong,
+        Self::ChatSessionTitleRejected,
+        Self::ChatSessionNotFound,
+        Self::ChatSessionForbidden,
+        Self::ChatSessionConflict,
+        Self::ChatSessionActionFailed,
+        Self::ChatSessionDeleteConfirm,
+        Self::ChatSessionDeleteDetail,
+        Self::ChatSessionDeleting,
+        Self::ChatSessionDeleteBlocked,
+        Self::ChatSessionDelete,
     ];
 
     /// 稳定文案 key（点分命名，日志/翻译表/守卫测试用）。
@@ -535,6 +580,21 @@ impl Msg {
             Self::NavGroupAccount => "nav.group.account",
             Self::SidebarCollapse => "sidebar.collapse",
             Self::SidebarExpand => "sidebar.expand",
+            Self::ChatSessionRename => "chat.session.rename",
+            Self::ChatSessionRenamePlaceholder => "chat.session.rename_placeholder",
+            Self::ChatSessionSaving => "chat.session.saving",
+            Self::ChatSessionTitleEmpty => "chat.session.title_empty",
+            Self::ChatSessionTitleTooLong => "chat.session.title_too_long",
+            Self::ChatSessionTitleRejected => "chat.session.title_rejected",
+            Self::ChatSessionNotFound => "chat.session.not_found",
+            Self::ChatSessionForbidden => "chat.session.forbidden",
+            Self::ChatSessionConflict => "chat.session.conflict",
+            Self::ChatSessionActionFailed => "chat.session.action_failed",
+            Self::ChatSessionDeleteConfirm => "chat.session.delete_confirm",
+            Self::ChatSessionDeleteDetail => "chat.session.delete_detail",
+            Self::ChatSessionDeleting => "chat.session.deleting",
+            Self::ChatSessionDeleteBlocked => "chat.session.delete_blocked",
+            Self::ChatSessionDelete => "chat.session.delete",
         }
     }
 }
@@ -670,6 +730,27 @@ const TABLE_ZH: Table = &[
     ("nav.group.account", "账户"),
     ("sidebar.collapse", "收起侧栏"),
     ("sidebar.expand", "展开侧栏"),
+    ("chat.session.rename", "重命名会话"),
+    ("chat.session.rename_placeholder", "输入会话标题"),
+    ("chat.session.saving", "正在保存…"),
+    ("chat.session.title_empty", "标题不能为空"),
+    ("chat.session.title_too_long", "标题不能超过 200 个字符"),
+    ("chat.session.title_rejected", "服务端拒绝了这个标题"),
+    ("chat.session.not_found", "会话不存在或已被删除"),
+    ("chat.session.forbidden", "没有权限管理这个会话"),
+    ("chat.session.conflict", "会话正忙，请稍后再试"),
+    ("chat.session.action_failed", "会话操作失败"),
+    ("chat.session.delete_confirm", "删除这个会话？"),
+    (
+        "chat.session.delete_detail",
+        "会话及其消息将被永久删除，且无法恢复。",
+    ),
+    ("chat.session.deleting", "正在删除…"),
+    (
+        "chat.session.delete_blocked",
+        "正在生成回复，请先停止后再删除",
+    ),
+    ("chat.session.delete", "删除会话"),
 ];
 
 const TABLE_EN: Table = &[
@@ -815,6 +896,39 @@ const TABLE_EN: Table = &[
     ("nav.group.account", "Account"),
     ("sidebar.collapse", "Collapse sidebar"),
     ("sidebar.expand", "Expand sidebar"),
+    ("chat.session.rename", "Rename session"),
+    ("chat.session.rename_placeholder", "Session title"),
+    ("chat.session.saving", "Saving…"),
+    ("chat.session.title_empty", "Title cannot be empty"),
+    (
+        "chat.session.title_too_long",
+        "Title cannot exceed 200 characters",
+    ),
+    (
+        "chat.session.title_rejected",
+        "The server rejected this title",
+    ),
+    ("chat.session.not_found", "This session no longer exists"),
+    (
+        "chat.session.forbidden",
+        "You do not have permission to manage this session",
+    ),
+    (
+        "chat.session.conflict",
+        "This session is busy; try again in a moment",
+    ),
+    ("chat.session.action_failed", "Session action failed"),
+    ("chat.session.delete_confirm", "Delete this session?"),
+    (
+        "chat.session.delete_detail",
+        "The session and its messages will be permanently deleted. This cannot be undone.",
+    ),
+    ("chat.session.deleting", "Deleting…"),
+    (
+        "chat.session.delete_blocked",
+        "A reply is in progress. Stop it before deleting.",
+    ),
+    ("chat.session.delete", "Delete session"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
 
@@ -952,6 +1066,33 @@ const TABLE_AR: Table = &[
     ("nav.group.account", "الحساب"),
     ("sidebar.collapse", "طيّ الشريط الجانبي"),
     ("sidebar.expand", "توسيع الشريط الجانبي"),
+    ("chat.session.rename", "إعادة تسمية الجلسة"),
+    ("chat.session.rename_placeholder", "عنوان الجلسة"),
+    ("chat.session.saving", "جارٍ الحفظ…"),
+    ("chat.session.title_empty", "لا يمكن أن يكون العنوان فارغًا"),
+    (
+        "chat.session.title_too_long",
+        "يجب ألا يتجاوز العنوان 200 حرف",
+    ),
+    ("chat.session.title_rejected", "رفض الخادم هذا العنوان"),
+    ("chat.session.not_found", "لم تعد هذه الجلسة موجودة"),
+    ("chat.session.forbidden", "ليست لديك صلاحية لإدارة هذه الجلسة"),
+    (
+        "chat.session.conflict",
+        "هذه الجلسة مشغولة، حاول مرة أخرى بعد قليل",
+    ),
+    ("chat.session.action_failed", "فشلت عملية الجلسة"),
+    ("chat.session.delete_confirm", "حذف هذه الجلسة؟"),
+    (
+        "chat.session.delete_detail",
+        "سيتم حذف الجلسة ورسائلها نهائيًا، ولا يمكن التراجع عن ذلك.",
+    ),
+    ("chat.session.deleting", "جارٍ الحذف…"),
+    (
+        "chat.session.delete_blocked",
+        "يجري إنشاء رد. أوقفه أولًا قبل الحذف.",
+    ),
+    ("chat.session.delete", "حذف الجلسة"),
 ];
 
 const fn table_for(lang: Lang) -> Table {
@@ -1041,7 +1182,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 112, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 127, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

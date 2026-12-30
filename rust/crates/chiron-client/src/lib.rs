@@ -105,20 +105,22 @@ pub use crate::admin::{
 };
 pub use crate::agents::{
     AGENT_DEFAULT_PAGE_LIMIT, AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES,
-    AGENT_MODEL_MAX_CHARS, AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_SEARCH_MAX_CHARS,
-    AGENT_SEARCH_MAX_TERMS, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT,
-    AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentPage, AgentProfile, AgentQuery,
-    AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
+    AGENT_MODEL_MAX_CHARS, AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_RUN_MESSAGE_MAX_BYTES,
+    AGENT_SEARCH_MAX_CHARS, AGENT_SEARCH_MAX_TERMS, AGENT_TOOL_NAME_MAX_CHARS,
+    AGENT_TOOLS_MAX_COUNT, AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentPage,
+    AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
 };
 pub use crate::client::{
-    AVAILABLE_LANGUAGES, AVAILABLE_NOTIFICATION_KINDS, AVAILABLE_THEMES, ChironClient,
-    DEFAULT_LANGUAGE, DEFAULT_THEME, EventStream, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN,
-    MessageListResponse, MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus,
-    ModelProviderInfo, ModelsInfo, NOTIFICATION_KIND_TURN_FAILED,
-    NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationItem, NotificationListResponse,
-    NotificationReadResult, NotificationsReadAllResult, THEME_DARK, THEME_LIGHT, TurnResult,
-    UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals,
-    UserPreferences, subscribe_events_for_session,
+    AVAILABLE_LANGUAGES, AVAILABLE_NOTIFICATION_KINDS, AVAILABLE_THEMES, ChangePasswordRequest,
+    ChironClient, DEFAULT_LANGUAGE, DEFAULT_THEME, EventStream, LANGUAGE_AR, LANGUAGE_EN_US,
+    LANGUAGE_ZH_CN, MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE, MessageListResponse, MessageSummary,
+    MessageToolCall, ModelProbeResult, ModelProbeStatus, ModelProviderInfo, ModelProviderInput,
+    ModelProviderList, ModelProviderRecord, ModelsInfo, NOTIFICATION_KIND_TURN_FAILED,
+    NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationDeleteResult, NotificationItem,
+    NotificationListResponse, NotificationReadResult, NotificationsReadAllResult,
+    PROFILE_NAME_MAX_CHARS, THEME_DARK, THEME_LIGHT, TurnResult, UpdateProfileRequest, UsageDay,
+    UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals, UserPreferences,
+    subscribe_events_for_session,
 };
 pub use crate::config::{
     ClientConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_REQUEST_TIMEOUT,

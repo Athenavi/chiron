@@ -287,6 +287,21 @@ pub struct NotificationReadSummary {
     pub read_at: i64,
 }
 
+/// 删除 / 清空通知后的结果：本次实际删除的条数与作用域内最新的未读数、总数。
+///
+/// 三个字段都在同一个写事务里读取：`deleted` 是本次 `DELETE` 影响的条数；`unread` / `total`
+/// 是删除后该 `(tenant_id, user_id)` 的真实剩余数量，可直接用于未读徽标与列表计数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeleteSummary {
+    /// 本次实际删除的通知条数（单条删除为 1；清空时可为 0）。
+    pub deleted: u64,
+    /// 删除后该作用域的全部未读数。
+    pub unread: u64,
+    /// 删除后该作用域的全部通知总数。
+    pub total: u64,
+}
+
 /// 会话元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

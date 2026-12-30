@@ -6,7 +6,8 @@
 //!   `(client, DshTheme, Lang)`，提供 `set_theme` / `set_theme_name` / `set_lang`、
 //!   `refresh` 与 `ensure_loaded`，并通过 [`AgentsEvent`] 向宿主上报未认证。
 //! - [`AgentsController`]：无 GPUI 依赖的状态机：加载 / 分页（加载更多）/ 启用状态筛选 /
-//!   关键词搜索 / 创建 / 编辑 / 启停 / 删除二次确认 / 未认证与错误态，可在无窗口环境测试。
+//!   关键词搜索 / 创建 / 编辑 / 启停 / 删除二次确认 / 真实 one-shot 运行 / 未认证与错误态，
+//!   可在无窗口环境测试。
 //! - [`AgentDataSource`]：页面需要的最小数据源抽象；[`ClientAgentDataSource`] 包装真实
 //!   `ChironClient`，测试注入本地 fake，不访问网络。
 //!
@@ -23,6 +24,10 @@
 //! - 编辑：真实 `PATCH /v1/agents/{id}`，只改名称 / 描述 / 指令 / 模型引用 / 工具名；
 //! - 启停：真实 `PATCH /v1/agents/{id}` + `{"enabled":bool}`，失败保留原状态并显示错误；
 //! - 删除：真实 `DELETE /v1/agents/{id}`，需要二次点击确认；
+//! - 运行：真实 `POST /v1/agents/{id}/run`（`run_agent`），消息上限 48 KiB（与网关
+//!   `MESSAGE_CONTENT_MAX_BYTES` 一致，客户端也会在本地拒绝空白/超长消息）。同步等待结束后
+//!   展示真实 `turn` 状态（completed / failed / cancelled）、新会话 id、Agent 名称、token 用量、
+//!   助手/工具消息文本与脱敏后的 `turn.error`；不伪造运行历史或取消按钮；
 //! - 未认证（401 或客户端本地未认证）/ 403 / 400 / 404 / 409 / 5xx / 传输失败都显示
 //!   真实错误与重试，不伪装成空列表或成功；收到未认证时向宿主发出
 //!   [`AgentsEvent::Unauthenticated`]。
@@ -35,13 +40,19 @@
 //! - `visibility`：只允许 `private`（仅归属用户可见），没有 team / public 共享。
 //!
 //! 所以页面在编辑器与列表中明确标注“仅保存”，不把这些字段渲染成已生效的模型选择器或工具
-//! 授权开关。**本页没有**手动运行、取消、运行历史 / 异步任务、复制、共享或导入导出按钮；
-//! 网关存在真实的同步 one-shot `POST /v1/agents/{id}/run`（由 client 方法 `run_agent`
-//! 覆盖），但本页第一切片不提供运行入口，页内以说明文字标明尚未提供，绝不做假按钮。
+//! 授权开关。运行面板同样提示“使用网关当前 Provider 与工具集”。
+//!
+//! **本页仍没有**取消运行、运行历史 / 异步任务、复制、共享或导入导出按钮；页内以说明文字
+//! 标明尚未提供，绝不做假按钮。运行由后端按当前认证用户重新读取 Profile：停用返回 409
+//! `agent_disabled`（UI 分类为“Agent 已停用”）、不存在或跨用户/租户返回 404、缺少
+//! `chat:write` 返回 403；页面只显示三语分类文案，不转发原始内部错误或密钥。
 //!
 //! 启用的 Profile 只会在**一次真实 Agent 回合**中把 `instructions` 作为临时 system 消息交给
 //! Provider（由网关在执行前读取并校验启用状态，不写入消息历史、不绑定后续 Chat 回合）；
 //! `instructions` 是不可信文本，只交给模型，不会被执行、加载为脚本或授予权限。
+//! 运行会新建一个归属当前用户、标题为 Profile 名称的会话并保存 user / assistant 消息，
+//! 该会话会出现在 Chat 的会话列表中；页面在结果里如实显示会话 id 作为查看线索（本页不内嵌
+//! Chat 导航，也不伪造历史列表）。
 //!
 //! # 视觉
 //!
@@ -84,9 +95,9 @@ use std::sync::Arc;
 
 use chiron_client::{
     AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODEL_MAX_CHARS,
-    AGENT_NAME_MAX_CHARS, AGENT_SEARCH_MAX_CHARS, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT,
-    AgentPage, AgentProfile, AgentQuery, ChironClient, ClientError, CreateAgentRequest,
-    UpdateAgentRequest,
+    AGENT_NAME_MAX_CHARS, AGENT_RUN_MESSAGE_MAX_BYTES, AGENT_SEARCH_MAX_CHARS,
+    AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT, AgentPage, AgentProfile, AgentQuery,
+    AgentRunResult, ChironClient, ClientError, CreateAgentRequest, UpdateAgentRequest,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -134,8 +145,7 @@ pub type AgentsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// Agents 页面需要的最小数据源抽象。
 ///
 /// 每个方法直接返回客户端原始结果，失败由调用方显式映射为错误态；实现不得把失败变成
-/// “空列表 / 成功”。测试可注入本地 fake，无需网络或 GPUI。这里刻意不包含 `run_agent`：
-/// 本页第一切片不提供手动运行入口。
+/// “空列表 / 成功”。测试可注入本地 fake，无需网络或 GPUI。
 pub trait AgentDataSource: Send + Sync {
     /// 拉取一页 Agent Profile（`GET /v1/agents`）。
     fn list_agents(&self, query: AgentQuery) -> AgentsFuture<'_, Result<AgentPage, ClientError>>;
@@ -162,6 +172,14 @@ pub trait AgentDataSource: Send + Sync {
 
     /// 删除 Agent Profile（`DELETE /v1/agents/{id}`）。
     fn delete_agent(&self, id: String) -> AgentsFuture<'_, Result<(), ClientError>>;
+
+    /// 用当前用户已启用的 Profile 发起一次真实同步 Agent 回合
+    /// （`POST /v1/agents/{id}/run` 请求体 `{"message":"..."}`）。
+    fn run_agent(
+        &self,
+        id: String,
+        message: String,
+    ) -> AgentsFuture<'_, Result<AgentRunResult, ClientError>>;
 }
 
 /// 用真实 `ChironClient` 实现 [`AgentDataSource`]。
@@ -212,6 +230,14 @@ impl AgentDataSource for ClientAgentDataSource {
     fn delete_agent(&self, id: String) -> AgentsFuture<'_, Result<(), ClientError>> {
         Box::pin(async move { self.client.delete_agent(&id).await })
     }
+
+    fn run_agent(
+        &self,
+        id: String,
+        message: String,
+    ) -> AgentsFuture<'_, Result<AgentRunResult, ClientError>> {
+        Box::pin(async move { self.client.run_agent(&id, &message).await })
+    }
 }
 
 impl From<Arc<dyn ChironClient>> for ClientAgentDataSource {
@@ -235,6 +261,8 @@ pub enum AgentFailure {
     InvalidInput,
     /// Agent 不存在或属于其他用户 / 租户（404）。
     NotFound,
+    /// 自己的 Agent 已停用，后端拒绝运行（409 `agent_disabled`）。
+    Disabled,
     /// 同作用域重名（409）。
     Conflict,
     /// 当前客户端 / 网关不支持该接口。
@@ -250,11 +278,12 @@ impl AgentFailure {
     pub fn from_client_error(error: &ClientError) -> Self {
         match error {
             ClientError::Unauthenticated(_) => Self::Unauthenticated,
-            ClientError::HttpStatus { status, .. } => match *status {
+            ClientError::HttpStatus { status, code, .. } => match *status {
                 400 | 413 | 422 => Self::InvalidInput,
                 401 => Self::Unauthenticated,
                 403 => Self::Forbidden,
                 404 => Self::NotFound,
+                409 if code.as_deref() == Some("agent_disabled") => Self::Disabled,
                 409 => Self::Conflict,
                 500..=599 => Self::Storage,
                 _ => Self::Other,
@@ -405,6 +434,34 @@ pub fn update_request_from_draft(draft: &AgentDraft) -> UpdateAgentRequest {
         .with_model(draft.model.clone().unwrap_or_default())
 }
 
+/// 本地运行消息校验问题；在发请求前拦截明显非法输入（网关仍会再校验一次）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentsRunProblem {
+    /// 消息去空白后为空。
+    Empty,
+    /// 消息 UTF-8 字节数超过 [`AGENT_RUN_MESSAGE_MAX_BYTES`]（48 KiB）。
+    TooLong,
+    /// 消息包含 NUL 字符。
+    Nul,
+}
+
+/// 校验一次运行的 user 消息并返回**原样保留**的消息（不 trim，不去改写用户输入）。
+///
+/// 空白消息、超过 48 KiB（UTF-8 字节）或包含 NUL 的消息在本地拒绝，不发出请求；
+/// 长度上限与网关 `MESSAGE_CONTENT_MAX_BYTES` 及客户端 `AGENT_RUN_MESSAGE_MAX_BYTES` 一致。
+pub fn validate_run_message(raw: &str) -> Result<String, AgentsRunProblem> {
+    if raw.trim().is_empty() {
+        return Err(AgentsRunProblem::Empty);
+    }
+    if raw.len() > AGENT_RUN_MESSAGE_MAX_BYTES {
+        return Err(AgentsRunProblem::TooLong);
+    }
+    if raw.contains('\0') {
+        return Err(AgentsRunProblem::Nul);
+    }
+    Ok(raw.to_owned())
+}
+
 // ---------------------------------------------------------------------------------------------
 // 三语页内小表
 // ---------------------------------------------------------------------------------------------
@@ -458,6 +515,32 @@ struct AgentsText {
     limits_hint: &'static str,
     fields_hint: &'static str,
     unsupported_note: &'static str,
+    run: &'static str,
+    run_title: &'static str,
+    run_message_label: &'static str,
+    run_message_placeholder: &'static str,
+    run_message_hint: &'static str,
+    run_submit: &'static str,
+    run_running: &'static str,
+    run_running_body: &'static str,
+    run_close: &'static str,
+    run_result_title: &'static str,
+    run_result_session: &'static str,
+    run_result_agent: &'static str,
+    run_result_tokens: &'static str,
+    run_result_status: &'static str,
+    run_result_no_output: &'static str,
+    run_turn_status_completed: &'static str,
+    run_turn_status_failed: &'static str,
+    run_turn_status_cancelled: &'static str,
+    run_turn_status_other: &'static str,
+    run_turn_error: &'static str,
+    run_current_provider_note: &'static str,
+    run_view_session_note: &'static str,
+    disabled_run_hint: &'static str,
+    run_problem_empty: &'static str,
+    run_problem_too_long: &'static str,
+    run_problem_nul: &'static str,
     no_description: &'static str,
     no_model: &'static str,
     no_tools: &'static str,
@@ -472,6 +555,8 @@ struct AgentsText {
     invalid_body: &'static str,
     not_found_title: &'static str,
     not_found_body: &'static str,
+    disabled_title: &'static str,
+    disabled_body: &'static str,
     conflict_title: &'static str,
     conflict_body: &'static str,
     unsupported_title: &'static str,
@@ -539,7 +624,33 @@ static AGENTS_TEXT_ZH: AgentsText = AgentsText {
     cancel: "取消",
     limits_hint: "名称 ≤100 字符，描述 ≤1000 字符，指令 ≤16 KiB，模型引用 ≤200 字符，工具 ≤32 个（每个 ≤100 字符）；搜索为名称/描述关键词子串过滤。",
     fields_hint: "模型引用与工具名仅作为配置保存：当前运行使用网关配置的 Provider 与工具集，不会按 Profile 切换模型或限制工具。可见性固定为私有（仅自己可见）。",
-    unsupported_note: "本页尚未提供：手动运行、取消、运行历史/异步任务、共享可见性或按 Agent 配置模型/工具。",
+    unsupported_note: "尚未提供：取消、运行历史/异步任务、共享可见性或按 Agent 配置模型/工具；运行使用网关当前 Provider，不切换模型、不限制工具。",
+    run: "运行",
+    run_title: "运行 Agent",
+    run_message_label: "消息",
+    run_message_placeholder: "输入要发送给该 Agent 的消息",
+    run_message_hint: "消息最多 48 KiB（UTF-8）。运行是同步 one-shot：会新建会话并执行一次真实回合，等待期间按钮禁用；不提供取消、异步任务或运行历史列表。",
+    run_submit: "运行",
+    run_running: "运行中…",
+    run_running_body: "正在等待真实 Agent 回合完成（同步请求）。",
+    run_close: "收起",
+    run_result_title: "运行结果",
+    run_result_session: "会话 ID",
+    run_result_agent: "Agent",
+    run_result_tokens: "Token（输入/输出）",
+    run_result_status: "状态",
+    run_result_no_output: "回合已结束，但没有返回助手或工具消息。",
+    run_turn_status_completed: "已完成",
+    run_turn_status_failed: "失败",
+    run_turn_status_cancelled: "已取消",
+    run_turn_status_other: "未知状态",
+    run_turn_error: "回合错误",
+    run_current_provider_note: "运行使用网关当前配置的 Provider 与工具集；Profile 的模型/工具字段不会在运行时生效。",
+    run_view_session_note: "新会话已保存（标题为 Agent 名称），可在 Chat 的会话列表中找到并查看消息。本页不提供运行历史或取消入口。",
+    disabled_run_hint: "已停用：启用后才能运行。",
+    run_problem_empty: "请输入要运行的消息。",
+    run_problem_too_long: "消息最多 48 KiB（UTF-8）。",
+    run_problem_nul: "消息不能包含 NUL 字符。",
     no_description: "无描述",
     no_model: "未保存模型",
     no_tools: "未保存工具",
@@ -554,6 +665,8 @@ static AGENTS_TEXT_ZH: AgentsText = AgentsText {
     invalid_body: "请检查字段长度与内容后重试。",
     not_found_title: "Agent 不存在",
     not_found_body: "它可能已被删除，或不属于当前用户/租户。",
+    disabled_title: "Agent 已停用",
+    disabled_body: "后端拒绝了这次运行：该 Agent 当前处于停用状态。请先启用，再重新运行。",
     conflict_title: "名称冲突",
     conflict_body: "同一账号下已有同名 Agent（不区分大小写）。请换一个名称。",
     unsupported_title: "当前客户端不支持",
@@ -621,7 +734,33 @@ static AGENTS_TEXT_EN: AgentsText = AgentsText {
     cancel: "Cancel",
     limits_hint: "Name ≤100 chars, description ≤1000 chars, instructions ≤16 KiB, model reference ≤200 chars, tools ≤32 (each ≤100 chars); search is a name/description keyword substring filter.",
     fields_hint: "Model reference and tool names are stored as configuration only: runs use the gateway's configured provider and tool registry and do not switch models or restrict tools per profile. Visibility is always private (owner only).",
-    unsupported_note: "Not offered on this page yet: manual run, cancel, run history/async jobs, shared visibility, or per-agent model/tool settings.",
+    unsupported_note: "Not offered yet: cancel, run history/async jobs, shared visibility, or per-agent model/tool settings; runs use the gateway's current provider and do not switch models or restrict tools.",
+    run: "Run",
+    run_title: "Run agent",
+    run_message_label: "Message",
+    run_message_placeholder: "Message to send to this agent",
+    run_message_hint: "Messages are limited to 48 KiB (UTF-8). A run is a synchronous one-shot: it creates a new session and executes one real turn while the button stays disabled; there is no cancel, async job, or run-history list.",
+    run_submit: "Run",
+    run_running: "Running…",
+    run_running_body: "Waiting for the real agent turn to finish (synchronous request).",
+    run_close: "Close",
+    run_result_title: "Run result",
+    run_result_session: "Session id",
+    run_result_agent: "Agent",
+    run_result_tokens: "Tokens (input/output)",
+    run_result_status: "Status",
+    run_result_no_output: "The turn finished without any assistant or tool message.",
+    run_turn_status_completed: "Completed",
+    run_turn_status_failed: "Failed",
+    run_turn_status_cancelled: "Cancelled",
+    run_turn_status_other: "Unknown status",
+    run_turn_error: "Turn error",
+    run_current_provider_note: "Runs use the gateway's currently configured provider and tool registry; the profile's model/tool fields do not take effect at run time.",
+    run_view_session_note: "The new session is saved (titled with the agent name) and can be found with its messages in the Chat session list. This page does not offer run history or cancel.",
+    disabled_run_hint: "Disabled: enable this agent before running it.",
+    run_problem_empty: "Enter a message to run.",
+    run_problem_too_long: "The message can be at most 48 KiB (UTF-8).",
+    run_problem_nul: "The message must not contain NUL characters.",
     no_description: "No description",
     no_model: "No saved model",
     no_tools: "No saved tools",
@@ -636,6 +775,8 @@ static AGENTS_TEXT_EN: AgentsText = AgentsText {
     invalid_body: "Check field lengths and content, then retry.",
     not_found_title: "Agent not found",
     not_found_body: "It may have been deleted or belongs to another user/tenant.",
+    disabled_title: "Agent is disabled",
+    disabled_body: "The backend rejected this run: the agent is currently disabled. Enable it first, then run again.",
     conflict_title: "Name conflict",
     conflict_body: "A profile with this name already exists for your account (case-insensitive). Choose another name.",
     unsupported_title: "Not supported by this client",
@@ -703,7 +844,33 @@ static AGENTS_TEXT_AR: AgentsText = AgentsText {
     cancel: "إلغاء",
     limits_hint: "الاسم حتى 100 حرف، الوصف حتى 1000 حرف، التعليمات حتى 16 كيلوبايت، مرجع النموذج حتى 200 حرف، الأدوات حتى 32 (كل منها حتى 100 حرف)؛ البحث تصفية كلمات مفتاحية في الاسم والوصف.",
     fields_hint: "مرجع النموذج وأسماء الأدوات تُحفظ كإعدادات فقط: يستخدم التشغيل مزوّد البوابة وسجل أدواتها، ولا يبدّل النموذج أو يقيّد الأدوات حسب الملف. الظهور خاص دائمًا (للمالك فقط).",
-    unsupported_note: "غير متاح في هذه الصفحة بعد: التشغيل اليدوي، الإلغاء، سجل التشغيل/المهام غير المتزامنة، المشاركة، أو إعداد النموذج/الأدوات لكل وكيل.",
+    unsupported_note: "غير متاح بعد: الإلغاء، سجل التشغيل/المهام غير المتزامنة، المشاركة، أو إعداد النموذج/الأدوات لكل وكيل؛ يستخدم التشغيل مزوّد البوابة الحالي ولا يبدّل النموذج أو يقيّد الأدوات.",
+    run: "تشغيل",
+    run_title: "تشغيل الوكيل",
+    run_message_label: "الرسالة",
+    run_message_placeholder: "الرسالة التي تُرسل إلى هذا الوكيل",
+    run_message_hint: "الرسالة حتى 48 كيلوبايت (UTF-8). التشغيل لمرة واحدة ومتزامن: ينشئ جلسة جديدة وينفّذ دورًا حقيقيًا واحدًا مع تعطيل الزر أثناء الانتظار؛ لا إلغاء ولا مهام غير متزامنة ولا قائمة سجل تشغيل.",
+    run_submit: "تشغيل",
+    run_running: "جارٍ التشغيل…",
+    run_running_body: "جارٍ انتظار اكتمال دور الوكيل الحقيقي (طلب متزامن).",
+    run_close: "إغلاق",
+    run_result_title: "نتيجة التشغيل",
+    run_result_session: "معرّف الجلسة",
+    run_result_agent: "الوكيل",
+    run_result_tokens: "الرموز (إدخال/إخراج)",
+    run_result_status: "الحالة",
+    run_result_no_output: "انتهى الدور دون أي رسالة مساعد أو أداة.",
+    run_turn_status_completed: "مكتمل",
+    run_turn_status_failed: "فشل",
+    run_turn_status_cancelled: "ملغى",
+    run_turn_status_other: "حالة غير معروفة",
+    run_turn_error: "خطأ الدور",
+    run_current_provider_note: "يستخدم التشغيل مزوّد البوابة وسجل الأدوات المكوّنين حاليًا؛ حقلا النموذج والأدوات في الملف لا يؤثران عند التشغيل.",
+    run_view_session_note: "تُحفظ الجلسة الجديدة (بعنوان اسم الوكيل) ويمكن العثور عليها مع رسائلها في قائمة جلسات المحادثة. لا توفر هذه الصفحة سجل تشغيل أو إلغاءً.",
+    disabled_run_hint: "معطّل: فعّل الوكيل قبل تشغيله.",
+    run_problem_empty: "أدخل رسالة للتشغيل.",
+    run_problem_too_long: "الرسالة حتى 48 كيلوبايت (UTF-8).",
+    run_problem_nul: "لا يجوز أن تحتوي الرسالة على حرف NUL.",
     no_description: "بلا وصف",
     no_model: "لا نموذج محفوظ",
     no_tools: "لا أدوات محفوظة",
@@ -718,6 +885,8 @@ static AGENTS_TEXT_AR: AgentsText = AgentsText {
     invalid_body: "تحقق من طول الحقول والمحتوى ثم أعد المحاولة.",
     not_found_title: "الوكيل غير موجود",
     not_found_body: "ربما حُذف أو لا يتبع حسابك/مستأجرك.",
+    disabled_title: "الوكيل معطّل",
+    disabled_body: "رفضت الخلفية هذا التشغيل: الوكيل معطّل حاليًا. فعّله أولًا ثم أعد التشغيل.",
     conflict_title: "تعارض في الاسم",
     conflict_body: "يوجد ملف بالاسم نفسه لحسابك (دون حساسية لحالة الأحرف). اختر اسمًا آخر.",
     unsupported_title: "غير مدعوم في هذا العميل",
@@ -751,6 +920,7 @@ fn failure_copy(text: &AgentsText, failure: AgentFailure) -> (&'static str, &'st
         AgentFailure::Forbidden => (text.forbidden_title, text.forbidden_body),
         AgentFailure::InvalidInput => (text.invalid_title, text.invalid_body),
         AgentFailure::NotFound => (text.not_found_title, text.not_found_body),
+        AgentFailure::Disabled => (text.disabled_title, text.disabled_body),
         AgentFailure::Conflict => (text.conflict_title, text.conflict_body),
         AgentFailure::Unsupported => (text.unsupported_title, text.unsupported_body),
         AgentFailure::Storage => (text.storage_title, text.storage_body),
@@ -764,6 +934,7 @@ fn failure_icon(failure: AgentFailure) -> IconKind {
         AgentFailure::Forbidden => IconKind::EyeOff,
         AgentFailure::InvalidInput => IconKind::CircleAlert,
         AgentFailure::NotFound => IconKind::Search,
+        AgentFailure::Disabled => IconKind::Zap,
         AgentFailure::Conflict => IconKind::TriangleAlert,
         AgentFailure::Unsupported => IconKind::CircleHelp,
         AgentFailure::Storage => IconKind::Database,
@@ -785,6 +956,23 @@ fn problem_text(text: &AgentsText, problem: AgentDraftProblem) -> &'static str {
     }
 }
 
+fn run_problem_text(text: &AgentsText, problem: AgentsRunProblem) -> &'static str {
+    match problem {
+        AgentsRunProblem::Empty => text.run_problem_empty,
+        AgentsRunProblem::TooLong => text.run_problem_too_long,
+        AgentsRunProblem::Nul => text.run_problem_nul,
+    }
+}
+
+fn turn_status_text(text: &AgentsText, status: &str) -> &'static str {
+    match status {
+        "completed" => text.run_turn_status_completed,
+        "failed" => text.run_turn_status_failed,
+        "cancelled" => text.run_turn_status_cancelled,
+        _ => text.run_turn_status_other,
+    }
+}
+
 /// 行内文本预览：按字符截断并加省略号；不改变存储内容。
 fn preview_text(raw: &str, max_chars: usize) -> String {
     let mut preview: String = raw.chars().take(max_chars).collect::<String>();
@@ -792,6 +980,135 @@ fn preview_text(raw: &str, max_chars: usize) -> String {
         preview.push('…');
     }
     preview
+}
+
+/// 真实运行结果块：只呈现后端返回的 `AgentRunResult`（状态、消息、token、错误与会话 id），
+/// 不生成历史列表、不补写任何内容。
+fn run_result_block(
+    palette: DshPalette,
+    text: &AgentsText,
+    run: &AgentRunResult,
+    cx: &App,
+) -> AnyElement {
+    let status = turn_status_text(text, &run.turn.status);
+    let meta = format!(
+        "{}: {} · {}: {} · {}: {} / {}",
+        text.run_result_session,
+        run.session_id,
+        text.run_result_agent,
+        run.agent_name,
+        text.run_result_tokens,
+        run.turn.input_tokens,
+        run.turn.output_tokens,
+    );
+    let messages: Vec<AnyElement> = run
+        .turn
+        .messages
+        .iter()
+        .map(|message| {
+            div()
+                .v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(4.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(DSH_RADIUS_LG))
+                .border(px(DSH_HAIRLINE_WIDTH))
+                .border_color(color(palette.border.l2))
+                .bg(color(palette.bg.layer_1))
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.tertiary))
+                        .child(message.role.clone()),
+                    DSH_TYPE_MICRO,
+                ))
+                .child(apply_type(
+                    div()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.primary))
+                        .child(message.content.clone()),
+                    DSH_TYPE_SMALL,
+                ))
+                .into_any_element()
+        })
+        .collect();
+    let output: AnyElement = if messages.is_empty() {
+        apply_type(
+            div()
+                .whitespace_normal()
+                .text_color(color(palette.label.secondary))
+                .child(text.run_result_no_output),
+            DSH_TYPE_SMALL,
+        )
+        .into_any_element()
+    } else {
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(6.0))
+            .children(messages)
+            .into_any_element()
+    };
+    div()
+        .id("agents-run-result")
+        .accessibility_id("agents-run-result")
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(DSH_RADIUS_LG))
+        .border(px(DSH_HAIRLINE_WIDTH))
+        .border_color(color(palette.border.l2))
+        .bg(color(palette.bg.base))
+        .child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .flex_wrap()
+                .gap(px(8.0))
+                .w_full()
+                .min_w_0()
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.primary))
+                        .child(text.run_result_title),
+                    DSH_TYPE_CONTROL_STRONG,
+                ))
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.secondary))
+                        .child(format!("{}: {}", text.run_result_status, status)),
+                    DSH_TYPE_MICRO,
+                )),
+        )
+        .child(apply_type(
+            div()
+                .whitespace_normal()
+                .text_color(color(palette.label.secondary))
+                .child(meta),
+            DSH_TYPE_MICRO,
+        ))
+        .child(output)
+        .when_some(run.turn.error.as_deref(), |this, error| {
+            this.child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.accessible.error))
+                    .child(format!("{}: {}", text.run_turn_error, error)),
+                DSH_TYPE_SMALL,
+            ))
+        })
+        .child(apply_type(
+            div()
+                .whitespace_normal()
+                .text_color(color(palette.label.tertiary))
+                .child(text.run_view_session_note),
+            DSH_TYPE_MICRO,
+        ))
+        .into_any_element()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -816,6 +1133,29 @@ pub enum AgentsLoad {
     /// 第一页已就绪（空 / 非空都算成功）。
     Ready,
     /// 第一页加载失败；失败原因用于渲染真实错误。
+    Failed(AgentFailure),
+}
+
+/// 打开运行面板时固定的运行目标（Profile id + 名称）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentsRunTarget {
+    /// Profile id。
+    pub id: String,
+    /// Profile 名称（运行结果/面板标题展示用）。
+    pub name: String,
+}
+
+/// 真实 one-shot 运行的阶段。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AgentsRunPhase {
+    /// 尚未提交（或已收起运行面板）。
+    #[default]
+    Idle,
+    /// 同步请求进行中；提交按钮与其它写操作被禁用。
+    Running,
+    /// 真实回合结束；携带后端返回的新会话与回合结果。
+    Completed(AgentRunResult),
+    /// 请求被后端 / 客户端拒绝或失败（含未认证、停用、404、403、5xx 等）。
     Failed(AgentFailure),
 }
 
@@ -870,6 +1210,10 @@ pub struct AgentsController {
     pending_delete: Option<String>,
     mutation_epoch: u64,
     mutation_error: Option<AgentFailure>,
+    run_target: Option<AgentsRunTarget>,
+    run_phase: AgentsRunPhase,
+    run_problem: Option<AgentsRunProblem>,
+    run_epoch: u64,
 }
 
 impl AgentsController {
@@ -894,6 +1238,10 @@ impl AgentsController {
             pending_delete: None,
             mutation_epoch: 0,
             mutation_error: None,
+            run_target: None,
+            run_phase: AgentsRunPhase::Idle,
+            run_problem: None,
+            run_epoch: 0,
         }
     }
 
@@ -990,6 +1338,31 @@ impl AgentsController {
     /// 是否有写操作正在进行。
     pub fn is_mutating(&self) -> bool {
         self.saving || self.toggling_id.is_some() || self.deleting_id.is_some()
+    }
+
+    /// 是否有一次真实运行正在等待后端。
+    pub fn is_running(&self) -> bool {
+        self.run_phase == AgentsRunPhase::Running
+    }
+
+    /// 是否有写操作或运行正在进行（用于禁用互斥的 UI 动作与控制器入口）。
+    pub fn is_busy(&self) -> bool {
+        self.is_mutating() || self.is_running()
+    }
+
+    /// 当前运行面板目标；`None` 表示运行面板未打开。
+    pub fn run_target(&self) -> Option<&AgentsRunTarget> {
+        self.run_target.as_ref()
+    }
+
+    /// 当前运行阶段。
+    pub fn run_phase(&self) -> &AgentsRunPhase {
+        &self.run_phase
+    }
+
+    /// 本地运行消息校验问题。
+    pub fn run_problem(&self) -> Option<AgentsRunProblem> {
+        self.run_problem
     }
 
     /// 设置启用状态筛选（下一次 [`Self::begin_refresh`] 生效）。
@@ -1092,9 +1465,10 @@ impl AgentsController {
 
     /// 打开“新建”编辑器并重置草稿状态。
     pub fn open_create(&mut self) -> bool {
-        if self.is_mutating() {
+        if self.is_busy() {
             return false;
         }
+        self.clear_run_panel();
         self.form_open = true;
         self.editing_id = None;
         self.draft_problem = None;
@@ -1105,9 +1479,10 @@ impl AgentsController {
 
     /// 打开一条现有 Agent 的编辑器。
     pub fn open_edit(&mut self, item: &AgentProfile) -> bool {
-        if self.is_mutating() {
+        if self.is_busy() {
             return false;
         }
+        self.clear_run_panel();
         self.form_open = true;
         self.editing_id = Some(item.id.clone());
         self.draft_problem = None;
@@ -1134,7 +1509,7 @@ impl AgentsController {
 
     /// 开始保存；有其它写操作进行中时返回 `None`。
     pub fn begin_save(&mut self) -> Option<u64> {
-        if self.is_mutating() {
+        if self.is_busy() {
             return None;
         }
         self.saving = true;
@@ -1183,7 +1558,7 @@ impl AgentsController {
 
     /// 开始启停；有其它写操作进行中时返回 `None`。
     pub fn begin_toggle(&mut self, id: &str) -> Option<u64> {
-        if self.is_mutating() {
+        if self.is_busy() {
             return None;
         }
         self.toggling_id = Some(id.to_owned());
@@ -1227,7 +1602,7 @@ impl AgentsController {
 
     /// 处理删除点击：第一次只进入“确认删除”状态并返回 `false`；同一 id 第二次点击返回 `true`。
     pub fn request_delete(&mut self, id: &str) -> bool {
-        if self.is_mutating() {
+        if self.is_busy() {
             return false;
         }
         if self.pending_delete.as_deref() == Some(id) {
@@ -1240,7 +1615,7 @@ impl AgentsController {
 
     /// 开始删除（通常在第二次确认点击后调用）。
     pub fn begin_delete(&mut self, id: &str) -> Option<u64> {
-        if self.is_mutating() {
+        if self.is_busy() {
             return None;
         }
         self.deleting_id = Some(id.to_owned());
@@ -1274,6 +1649,104 @@ impl AgentsController {
             }
         }
     }
+
+    /// 清空运行面板状态（不改变 `run_epoch`，让在途响应继续按 epoch 失效）。
+    fn clear_run_panel(&mut self) {
+        self.run_target = None;
+        self.run_phase = AgentsRunPhase::Idle;
+        self.run_problem = None;
+    }
+
+    /// 打开某个 Agent 的运行面板。
+    ///
+    /// 只接受已启用的 Profile；有写操作 / 运行进行中时返回 `false`。打开另一个 Profile 会清空
+    /// 上一次运行结果；同一个 Profile 保留已有结果。打开运行面板会关闭编辑器（未保存草稿丢弃，
+    /// 与用户显式切换动作一致）。
+    pub fn open_run(&mut self, item: &AgentProfile) -> bool {
+        if !item.enabled || self.is_busy() {
+            return false;
+        }
+        self.form_open = false;
+        self.editing_id = None;
+        self.draft_problem = None;
+        self.mutation_error = None;
+        self.pending_delete = None;
+        self.run_problem = None;
+        let same_target = self
+            .run_target
+            .as_ref()
+            .is_some_and(|target| target.id == item.id);
+        if !same_target {
+            self.run_phase = AgentsRunPhase::Idle;
+        }
+        self.run_target = Some(AgentsRunTarget {
+            id: item.id.clone(),
+            name: item.name.clone(),
+        });
+        true
+    }
+
+    /// 收起运行面板；运行进行中时忽略（避免丢失在途结果）。不清空运行消息输入框（页面负责）。
+    pub fn close_run(&mut self) {
+        if self.is_running() {
+            return;
+        }
+        self.clear_run_panel();
+    }
+
+    /// 设置本地运行消息校验问题。
+    pub fn set_run_problem(&mut self, problem: Option<AgentsRunProblem>) {
+        self.run_problem = problem;
+    }
+
+    /// 开始一次真实运行；没有打开运行面板、正在运行或有写操作进行中时返回 `None`。
+    ///
+    /// 返回 `(run_epoch, agent_id)`；调用方必须在 `apply_run` 中带回相同 epoch 与 id。
+    /// 提交前必须已用 [`validate_run_message`] 校验消息（控制器不保存消息正文）。
+    pub fn begin_run(&mut self) -> Option<(u64, String)> {
+        if self.is_busy() {
+            return None;
+        }
+        let target = self.run_target.clone()?;
+        self.run_problem = None;
+        self.run_phase = AgentsRunPhase::Running;
+        self.run_epoch = self.run_epoch.wrapping_add(1);
+        Some((self.run_epoch, target.id))
+    }
+
+    /// 收回一次运行结果；过期 epoch、目标已变更或返回的 agent id 不一致时不应用。
+    ///
+    /// `Ok` 且 `agent_id` 匹配：进入 [`AgentsRunPhase::Completed`]；`Err`：进入
+    /// [`AgentsRunPhase::Failed`] 并保留运行面板，401 同时返回
+    /// [`AgentsEvent::Unauthenticated`]。
+    pub fn apply_run(
+        &mut self,
+        epoch: u64,
+        id: &str,
+        result: Result<AgentRunResult, AgentFailure>,
+    ) -> AgentsApplied {
+        if epoch != self.run_epoch
+            || self.run_target.as_ref().map(|target| target.id.as_str()) != Some(id)
+        {
+            return AgentsApplied::stale();
+        }
+        match result {
+            Ok(run) if run.agent_id == id => {
+                self.run_phase = AgentsRunPhase::Completed(run);
+                AgentsApplied::apply(true, None)
+            }
+            Ok(_) => {
+                // 服务端返回了别的 Agent：视为不一致，不展示为本次运行结果。
+                let failure = AgentFailure::Other;
+                self.run_phase = AgentsRunPhase::Failed(failure);
+                AgentsApplied::apply(false, Some(failure))
+            }
+            Err(failure) => {
+                self.run_phase = AgentsRunPhase::Failed(failure);
+                AgentsApplied::apply(false, Some(failure))
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1291,6 +1764,7 @@ pub struct AgentsPage {
     model_input: Option<Entity<InputState>>,
     tools_input: Option<Entity<InputState>>,
     instructions_input: Option<Entity<TextareaState>>,
+    run_input: Option<Entity<TextareaState>>,
     input_lang: Option<Lang>,
     _search_subscription: Option<Subscription>,
     _tools_subscription: Option<Subscription>,
@@ -1316,6 +1790,7 @@ impl AgentsPage {
             model_input: None,
             tools_input: None,
             instructions_input: None,
+            run_input: None,
             input_lang: None,
             _search_subscription: None,
             _tools_subscription: None,
@@ -1498,6 +1973,29 @@ impl AgentsPage {
         .detach();
     }
 
+    /// 提交一次真实同步 one-shot 运行；重复提交由 `begin_run` 拒绝。
+    fn start_run(&mut self, message: String, cx: &mut Context<Self>) {
+        let Some((epoch, id)) = self.controller.begin_run() else {
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .run_agent(id.clone(), message)
+                .await
+                .map_err(|error| AgentFailure::from_client_error(&error));
+            let _ = this.update(cx, |page, cx| {
+                let applied = page.controller.apply_run(epoch, &id, result);
+                if let Some(event) = applied.event {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ------------------------------------------------------------------ 输入框
 
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1552,6 +2050,14 @@ impl AgentsPage {
             });
             self.instructions_input = Some(input);
         }
+        if self.run_input.is_none() {
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder(text.run_message_placeholder)
+                    .auto_grow(3, 8)
+            });
+            self.run_input = Some(input);
+        }
         if self.input_lang != Some(self.lang) {
             let text = agents_text(self.lang);
             if let Some(input) = &self.search_input {
@@ -1586,6 +2092,12 @@ impl AgentsPage {
             }
             if let Some(input) = &self.instructions_input {
                 let placeholder = text.instructions_placeholder;
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
+            }
+            if let Some(input) = &self.run_input {
+                let placeholder = text.run_message_placeholder;
                 input.update(cx, |state, cx| {
                     state.set_placeholder(placeholder, window, cx)
                 });
@@ -1636,6 +2148,13 @@ impl AgentsPage {
             .unwrap_or_default()
     }
 
+    fn run_message_text(&self, cx: &App) -> String {
+        self.run_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
     fn set_search_value(&self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = &self.search_input {
             let value = value.to_owned();
@@ -1673,6 +2192,13 @@ impl AgentsPage {
 
     fn set_instructions_value(&self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = &self.instructions_input {
+            let value = value.to_owned();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+    }
+
+    fn set_run_message_value(&self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.run_input {
             let value = value.to_owned();
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
@@ -1727,6 +2253,22 @@ impl AgentsPage {
             }
             Err(problem) => {
                 self.controller.set_draft_problem(Some(problem));
+                cx.notify();
+            }
+        }
+    }
+
+    /// 校验并提交一次真实运行；本地校验失败只设置运行问题，不调用客户端。
+    fn submit_run(&mut self, cx: &mut Context<Self>) {
+        let raw = self.run_message_text(cx);
+        match validate_run_message(&raw) {
+            Ok(message) => {
+                self.controller.set_run_problem(None);
+                self.start_run(message, cx);
+                cx.notify();
+            }
+            Err(problem) => {
+                self.controller.set_run_problem(Some(problem));
                 cx.notify();
             }
         }
@@ -1819,11 +2361,30 @@ impl AgentsPage {
         self.start_load_more(cx);
     }
 
+    fn on_run_click(&mut self, item: AgentProfile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.open_run(&item) {
+            self.set_run_message_value("", window, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_run_submit_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.submit_run(cx);
+    }
+
+    fn on_run_close_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.controller.close_run();
+        if self.controller.run_target().is_none() {
+            self.set_run_message_value("", window, cx);
+        }
+        cx.notify();
+    }
+
     // ------------------------------------------------------------------ 渲染
 
     fn render_header(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = agents_text(lang);
-        let can_new = !self.controller.is_mutating() && !self.controller.form_open();
+        let can_new = !self.controller.is_busy() && !self.controller.form_open();
         div()
             .flex_row_dir(cx)
             .items_start()
@@ -2308,6 +2869,152 @@ impl AgentsPage {
             .into_any_element()
     }
 
+    fn render_run_panel(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = agents_text(lang);
+        let Some(target) = self.controller.run_target() else {
+            return div().into_any_element();
+        };
+        let running = self.controller.is_running();
+        let message_slot: AnyElement = match &self.run_input {
+            Some(input) => TextareaField::new(input, palette)
+                .min_height(84.0)
+                .disabled(running)
+                .aria_label(text.run_message_label)
+                .accessibility_id("agents-run-message")
+                .into_any_element(),
+            None => div().w_full().into_any_element(),
+        };
+        let phase = self.controller.run_phase();
+        let inline_error: Option<&'static str> = self
+            .controller
+            .run_problem()
+            .map(|problem| run_problem_text(text, problem))
+            .or_else(|| match phase {
+                AgentsRunPhase::Failed(failure) => Some(failure_copy(text, *failure).1),
+                _ => None,
+            });
+        let result_block: Option<AnyElement> = match phase {
+            AgentsRunPhase::Completed(run) => Some(run_result_block(palette, text, run, cx)),
+            _ => None,
+        };
+        let title = format!("{}: {}", text.run_title, target.name);
+
+        div()
+            .id("agents-run-panel")
+            .accessibility_id("agents-run-panel")
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(10.0))
+            .p(px(14.0))
+            .rounded(px(DSH_RADIUS_XL))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(palette.border.l2))
+            .bg(color(palette.bg.layer_1))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .w_full()
+                    .min_w_0()
+                    .child(apply_type(
+                        div().text_color(color(palette.label.primary)).child(title),
+                        DSH_TYPE_CONTROL_STRONG,
+                    ))
+                    .when(running, |this| {
+                        this.child(
+                            Icon::new(IconKind::Spinner)
+                                .size(14.0)
+                                .color(color(palette.label.tertiary)),
+                        )
+                    }),
+            )
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary))
+                    .child(text.run_current_provider_note),
+                DSH_TYPE_MICRO,
+            ))
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .child(apply_type(
+                        div()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.run_message_label),
+                        DSH_TYPE_MICRO,
+                    ))
+                    .child(message_slot),
+            )
+            .when_some(inline_error, |this, error| {
+                this.child(Self::inline_problem(palette, error, cx))
+            })
+            .when(running, |this| {
+                this.child(apply_type(
+                    div()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary))
+                        .child(text.run_running_body),
+                    DSH_TYPE_SMALL,
+                ))
+            })
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        Button::primary("agents-run-button", palette)
+                            .size(ButtonSize::Sm)
+                            .icon(if running {
+                                IconKind::Spinner
+                            } else {
+                                IconKind::Play
+                            })
+                            .label(if running {
+                                text.run_running
+                            } else {
+                                text.run_submit
+                            })
+                            .disabled(running)
+                            .accessibility_id("agents-run-button")
+                            .on_click(cx.listener(Self::on_run_submit_click)),
+                    )
+                    .child(
+                        Button::outline("agents-run-close", palette)
+                            .size(ButtonSize::Sm)
+                            .icon(IconKind::Close)
+                            .label(text.run_close)
+                            .disabled(running)
+                            .accessibility_id("agents-run-close")
+                            .on_click(cx.listener(Self::on_run_close_click)),
+                    ),
+            )
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary))
+                    .child(text.run_message_hint),
+                DSH_TYPE_MICRO,
+            ))
+            .when_some(result_block, |this, block| this.child(block))
+            .into_any_element()
+    }
+
     fn render_body(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = agents_text(lang);
         let phase = self.controller.phase();
@@ -2363,7 +3070,7 @@ impl AgentsPage {
                         .size(ButtonSize::Sm)
                         .icon(IconKind::Plus)
                         .label(text.new_agent)
-                        .disabled(self.controller.is_mutating() || self.controller.form_open())
+                        .disabled(self.controller.is_busy() || self.controller.form_open())
                         .on_click(cx.listener(Self::on_new_click))
                         .into_any_element(),
                 ),
@@ -2487,7 +3194,7 @@ impl AgentsPage {
                             .child(count_label),
                         DSH_TYPE_CONTROL_STRONG,
                     ))
-                    .when(refreshing || self.controller.is_mutating(), |this| {
+                    .when(refreshing || self.controller.is_busy(), |this| {
                         this.child(
                             Icon::new(IconKind::Spinner)
                                 .size(14.0)
@@ -2497,7 +3204,7 @@ impl AgentsPage {
                     .child(
                         IconButton::new("agents-refresh", palette, IconKind::Refresh, text.refresh)
                             .size(ButtonSize::Sm)
-                            .disabled(refreshing || self.controller.is_mutating())
+                            .disabled(refreshing || self.controller.is_busy())
                             .on_click(cx.listener(Self::on_refresh_click)),
                     ),
             )
@@ -2541,12 +3248,13 @@ impl AgentsPage {
     ) -> AnyElement {
         let text = agents_text(lang);
         let toggle_id = item.id.clone();
+        let run_item = item.clone();
         let edit_item = item.clone();
         let delete_id = item.id.clone();
         let toggling = self.controller.toggling_id() == Some(item.id.as_str());
         let deleting = self.controller.deleting_id() == Some(item.id.as_str());
         let pending_delete = self.controller.pending_delete() == Some(item.id.as_str());
-        let busy = self.controller.is_mutating();
+        let busy = self.controller.is_busy();
 
         let toggle_button = if toggling {
             Button::ghost(format!("agents-toggle-{}", item.id), palette)
@@ -2574,6 +3282,26 @@ impl AgentsPage {
                 .on_click(cx.listener(move |this, event, window, cx| {
                     this.on_toggle_click(toggle_id.clone(), true, event, window, cx);
                 }))
+        };
+
+        let run_button = if item.enabled {
+            Button::outline(format!("agents-run-{}", item.id), palette)
+                .size(ButtonSize::Sm)
+                .icon(IconKind::Play)
+                .label(text.run)
+                .disabled(busy)
+                .accessibility_id(format!("agents.run.{}", item.id))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.on_run_click(run_item.clone(), window, cx);
+                }))
+        } else {
+            Button::ghost(format!("agents-run-{}", item.id), palette)
+                .size(ButtonSize::Sm)
+                .icon(IconKind::Play)
+                .label(text.run)
+                .disabled(true)
+                .accessibility_id(format!("agents.run.{}", item.id))
+                .aria_label(format!("{} — {}", text.run, text.disabled_run_hint))
         };
 
         let edit_button = IconButton::new(
@@ -2694,6 +3422,7 @@ impl AgentsPage {
                                 DSH_TYPE_MICRO,
                             )),
                     )
+                    .child(run_button)
                     .child(toggle_button)
                     .child(edit_button)
                     .child(delete_button),
@@ -2730,6 +3459,15 @@ impl AgentsPage {
                     .child(meta),
                 DSH_TYPE_MICRO,
             ))
+            .when(!item.enabled, |this| {
+                this.child(apply_type(
+                    div()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary))
+                        .child(text.disabled_run_hint),
+                    DSH_TYPE_MICRO,
+                ))
+            })
             .into_any_element()
     }
 }
@@ -2756,6 +3494,11 @@ impl Render for AgentsPage {
             .controller
             .form_open()
             .then(|| self.render_editor(palette, lang, cx));
+        let run_panel = self
+            .controller
+            .run_target()
+            .is_some()
+            .then(|| self.render_run_panel(palette, lang, cx));
         let feedback = mutation_error.map(|failure| {
             let (_, body) = failure_copy(agents_text(lang), failure);
             Self::inline_problem(palette, body, cx)
@@ -2784,6 +3527,7 @@ impl Render for AgentsPage {
                     .pb(px(40.0))
                     .child(header)
                     .child(toolbar)
+                    .when_some(run_panel, |this, run_panel| this.child(run_panel))
                     .when_some(editor, |this, editor| this.child(editor))
                     .when_some(feedback, |this, feedback| this.child(feedback))
                     .child(body),
@@ -2800,17 +3544,19 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use chiron_client::TransportErrorKind;
+    use chiron_client::{MessageSummary, TransportErrorKind, TurnResult};
 
     use super::{
         AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODEL_MAX_CHARS,
-        AGENT_NAME_MAX_CHARS, AGENT_SEARCH_MAX_CHARS, AGENT_TOOL_NAME_MAX_CHARS,
-        AGENT_TOOLS_MAX_COUNT, AGENTS_PAGE_LIMIT, AgentDataSource, AgentDraftProblem, AgentFailure,
-        AgentPage, AgentProfile, AgentQuery, AgentsApplied, AgentsController, AgentsEvent,
-        AgentsFuture, AgentsLoad, AgentsPage, ClientError, CreateAgentRequest,
+        AGENT_NAME_MAX_CHARS, AGENT_RUN_MESSAGE_MAX_BYTES, AGENT_SEARCH_MAX_CHARS,
+        AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT, AGENTS_PAGE_LIMIT, AgentDataSource,
+        AgentDraftProblem, AgentFailure, AgentPage, AgentProfile, AgentQuery, AgentRunResult,
+        AgentsApplied, AgentsController, AgentsEvent, AgentsFuture, AgentsLoad, AgentsPage,
+        AgentsRunPhase, AgentsRunProblem, ClientError, CreateAgentRequest,
         INSTRUCTIONS_PREVIEW_CHARS, Lang, ThemeName, UpdateAgentRequest, agents_text,
         create_request_from_draft, dsh_theme_for, failure_copy, parse_tools, preview_text,
-        problem_text, update_request_from_draft, validate_agent_draft,
+        problem_text, run_problem_text, turn_status_text, update_request_from_draft,
+        validate_agent_draft, validate_run_message,
     };
 
     struct FakeSource {
@@ -2883,6 +3629,15 @@ mod tests {
             let _ = id;
             Box::pin(async { Err(ClientError::Unsupported("not scripted".to_owned())) })
         }
+
+        fn run_agent(
+            &self,
+            id: String,
+            message: String,
+        ) -> AgentsFuture<'_, Result<AgentRunResult, ClientError>> {
+            let _ = (id, message);
+            Box::pin(async { Err(ClientError::Unsupported("not scripted".to_owned())) })
+        }
     }
 
     fn agent(id: &str, name: &str, enabled: bool) -> AgentProfile {
@@ -2914,6 +3669,36 @@ mod tests {
             status,
             code: None,
             message: None,
+        }
+    }
+
+    fn run_result(agent_id: &str, session_id: &str, status: &str, reply: &str) -> AgentRunResult {
+        AgentRunResult {
+            session_id: session_id.to_owned(),
+            agent_id: agent_id.to_owned(),
+            agent_name: "One".to_owned(),
+            turn: TurnResult {
+                turn_id: "turn_1".to_owned(),
+                status: status.to_owned(),
+                messages: if reply.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![MessageSummary {
+                        id: "msg_2".to_owned(),
+                        session_id: session_id.to_owned(),
+                        seq: 2,
+                        role: "assistant".to_owned(),
+                        content: reply.to_owned(),
+                        created_at: 30,
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                        is_error: None,
+                    }]
+                },
+                input_tokens: 11,
+                output_tokens: 7,
+                error: None,
+            },
         }
     }
 
@@ -3054,6 +3839,23 @@ mod tests {
         assert_eq!(failure(&http_error(400)), AgentFailure::InvalidInput);
         assert_eq!(failure(&http_error(413)), AgentFailure::InvalidInput);
         assert_eq!(failure(&http_error(409)), AgentFailure::Conflict);
+        assert_eq!(
+            failure(&ClientError::HttpStatus {
+                status: 409,
+                code: Some("agent_disabled".to_owned()),
+                message: None,
+            }),
+            AgentFailure::Disabled,
+            "409 agent_disabled is a distinct disabled rejection, not a name conflict"
+        );
+        assert_eq!(
+            failure(&ClientError::HttpStatus {
+                status: 409,
+                code: Some("turn_conflict".to_owned()),
+                message: None,
+            }),
+            AgentFailure::Conflict
+        );
         assert_eq!(failure(&http_error(401)), AgentFailure::Unauthenticated);
         assert_eq!(failure(&http_error(403)), AgentFailure::Forbidden);
         assert_eq!(failure(&http_error(404)), AgentFailure::NotFound);
@@ -3105,6 +3907,23 @@ mod tests {
             problem_text(ar, AgentDraftProblem::ModelTooLong),
             "مرجع النموذج حتى 200 حرف."
         );
+        assert_eq!(failure_copy(zh, AgentFailure::Disabled).0, "Agent 已停用");
+        assert_eq!(
+            run_problem_text(zh, AgentsRunProblem::TooLong),
+            "消息最多 48 KiB（UTF-8）。"
+        );
+        assert_eq!(
+            run_problem_text(en, AgentsRunProblem::Empty),
+            "Enter a message to run."
+        );
+        assert_eq!(
+            run_problem_text(ar, AgentsRunProblem::Nul),
+            "لا يجوز أن تحتوي الرسالة على حرف NUL."
+        );
+        assert_eq!(turn_status_text(zh, "completed"), "已完成");
+        assert_eq!(turn_status_text(en, "failed"), "Failed");
+        assert_eq!(turn_status_text(ar, "cancelled"), "ملغى");
+        assert_eq!(turn_status_text(en, "other"), "Unknown status");
     }
 
     #[test]
@@ -3160,6 +3979,32 @@ mod tests {
                 text.limits_hint,
                 text.fields_hint,
                 text.unsupported_note,
+                text.run,
+                text.run_title,
+                text.run_message_label,
+                text.run_message_placeholder,
+                text.run_message_hint,
+                text.run_submit,
+                text.run_running,
+                text.run_running_body,
+                text.run_close,
+                text.run_result_title,
+                text.run_result_session,
+                text.run_result_agent,
+                text.run_result_tokens,
+                text.run_result_status,
+                text.run_result_no_output,
+                text.run_turn_status_completed,
+                text.run_turn_status_failed,
+                text.run_turn_status_cancelled,
+                text.run_turn_status_other,
+                text.run_turn_error,
+                text.run_current_provider_note,
+                text.run_view_session_note,
+                text.disabled_run_hint,
+                text.run_problem_empty,
+                text.run_problem_too_long,
+                text.run_problem_nul,
                 text.no_description,
                 text.no_model,
                 text.no_tools,
@@ -3174,6 +4019,8 @@ mod tests {
                 text.invalid_body,
                 text.not_found_title,
                 text.not_found_body,
+                text.disabled_title,
+                text.disabled_body,
                 text.conflict_title,
                 text.conflict_body,
                 text.unsupported_title,
@@ -3517,5 +4364,249 @@ mod tests {
         let _ = page.set_theme(theme);
         assert_eq!(page.theme().name, ThemeName::ChironDark);
         assert!(page.controller().items().is_empty());
+    }
+
+    #[test]
+    fn run_message_validation_matches_gateway_and_client_limits() {
+        assert_eq!(validate_run_message(""), Err(AgentsRunProblem::Empty));
+        assert_eq!(validate_run_message(" \n\t "), Err(AgentsRunProblem::Empty));
+        assert_eq!(
+            validate_run_message("hi\0there"),
+            Err(AgentsRunProblem::Nul)
+        );
+        let oversized = "x".repeat(AGENT_RUN_MESSAGE_MAX_BYTES + 1);
+        assert_eq!(
+            validate_run_message(&oversized),
+            Err(AgentsRunProblem::TooLong)
+        );
+        let exact = "x".repeat(AGENT_RUN_MESSAGE_MAX_BYTES);
+        assert_eq!(validate_run_message(&exact), Ok(exact.clone()));
+        // The limit is in UTF-8 bytes, matching the gateway's String::len check.
+        let multibyte = "é".repeat(AGENT_RUN_MESSAGE_MAX_BYTES / 2 + 1);
+        assert_eq!(
+            validate_run_message(&multibyte),
+            Err(AgentsRunProblem::TooLong)
+        );
+        // The message is passed through verbatim (not trimmed).
+        assert_eq!(
+            validate_run_message("  hello  "),
+            Ok("  hello  ".to_owned())
+        );
+        assert_eq!(AGENT_RUN_MESSAGE_MAX_BYTES, 48 * 1024);
+    }
+
+    #[test]
+    fn run_one_shot_blocks_duplicates_and_keeps_real_result() {
+        let (mut controller, _source) = FakeSource::controller();
+        let generation = controller.begin_refresh();
+        controller.apply_list(
+            generation,
+            0,
+            Ok(page(
+                vec![
+                    agent("agent_1", "One", true),
+                    agent("agent_2", "Two", false),
+                ],
+                2,
+                0,
+            )),
+        );
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
+        assert_eq!(controller.run_target(), None);
+        assert!(!controller.is_running());
+        assert!(!controller.is_busy());
+
+        // Disabled agents cannot open the run panel.
+        assert!(!controller.open_run(&agent("agent_2", "Two", false)));
+        assert_eq!(controller.run_target(), None);
+        assert!(controller.begin_run().is_none(), "no target, no run");
+
+        // Enabled agent: the target is fixed with id + name; no request yet.
+        let first = controller.items()[0].clone();
+        assert!(controller.open_run(&first));
+        let target = controller.run_target().expect("run target");
+        assert_eq!(target.id, "agent_1");
+        assert_eq!(target.name, "One");
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
+
+        // begin_run returns the target id; duplicates and concurrent mutations are rejected.
+        let (epoch, id) = controller.begin_run().expect("run starts");
+        assert_eq!(id, "agent_1");
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Running);
+        assert!(controller.is_running());
+        assert!(controller.is_busy());
+        assert!(controller.begin_run().is_none(), "single-flight run");
+        let second = controller.items()[1].clone();
+        assert!(
+            !controller.open_run(&second),
+            "cannot switch targets while running"
+        );
+        assert!(!controller.open_run(&first));
+        assert!(!controller.open_create());
+        assert!(!controller.open_edit(&first));
+        assert!(!controller.request_delete("agent_1"));
+        assert!(controller.begin_save().is_none());
+        assert!(controller.begin_toggle("agent_1").is_none());
+        assert!(controller.begin_delete("agent_1").is_none());
+        controller.close_run();
+        assert_eq!(
+            controller.run_target().map(|target| target.id.as_str()),
+            Some("agent_1"),
+            "cannot close while running"
+        );
+
+        // Stale epochs and mismatched agent ids are never applied as this run's result.
+        let applied = controller.apply_run(
+            epoch + 9,
+            "agent_1",
+            Ok(run_result("agent_1", "sess_stale", "completed", "stale")),
+        );
+        assert_eq!(applied, AgentsApplied::default());
+        assert!(
+            controller.is_running(),
+            "stale result must not clear running"
+        );
+        let applied = controller.apply_run(
+            epoch,
+            "agent_1",
+            Ok(run_result(
+                "agent_other",
+                "sess_other",
+                "completed",
+                "wrong agent",
+            )),
+        );
+        assert!(!applied.succeeded);
+        assert_eq!(
+            controller.run_phase(),
+            &AgentsRunPhase::Failed(AgentFailure::Other)
+        );
+        assert!(!controller.is_running());
+
+        // Retry after a failure is allowed; success keeps the real run result for display.
+        let (epoch, id) = controller.begin_run().expect("retry starts");
+        let result = run_result(&id, "sess_real", "completed", "real profile reply");
+        let applied = controller.apply_run(epoch, &id, Ok(result.clone()));
+        assert!(applied.accepted && applied.succeeded);
+        assert_eq!(applied.event, None);
+        assert_eq!(
+            controller.run_phase(),
+            &AgentsRunPhase::Completed(result.clone())
+        );
+        assert_eq!(result.session_id, "sess_real");
+        assert_eq!(result.turn.status, "completed");
+        assert_eq!(result.turn.messages[0].content, "real profile reply");
+        assert!(!controller.is_running());
+        assert!(
+            !controller.is_busy(),
+            "a finished run no longer blocks CRUD"
+        );
+        assert_eq!(
+            controller.run_target().map(|target| target.id.as_str()),
+            Some("agent_1")
+        );
+
+        // Opening the editor closes the run panel; reopening the same agent starts Idle.
+        assert!(controller.open_edit(&first));
+        assert_eq!(controller.run_target(), None);
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
+        controller.close_form();
+        assert!(controller.open_run(&first));
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
+        controller.close_run();
+        assert_eq!(controller.run_target(), None);
+
+        // Switching to another enabled agent resets the phase to Idle.
+        let mut both_enabled = controller.items().to_vec();
+        both_enabled[1].enabled = true;
+        assert!(controller.open_run(&both_enabled[1]));
+        assert_eq!(
+            controller.run_target().map(|target| target.id.as_str()),
+            Some("agent_2")
+        );
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
+    }
+
+    #[test]
+    fn run_rejections_preserve_target_and_emit_unauthenticated() {
+        let (mut controller, _source) = FakeSource::controller();
+        let generation = controller.begin_refresh();
+        controller.apply_list(
+            generation,
+            0,
+            Ok(page(vec![agent("agent_1", "One", true)], 1, 0)),
+        );
+        let item = controller.items()[0].clone();
+        assert!(controller.open_run(&item));
+
+        // 409 agent_disabled from the real backend maps to Disabled and keeps the panel open.
+        let disabled = failure(&ClientError::HttpStatus {
+            status: 409,
+            code: Some("agent_disabled".to_owned()),
+            message: Some("internal detail that must not reach the UI".to_owned()),
+        });
+        let (epoch, id) = controller.begin_run().expect("run starts");
+        let applied = controller.apply_run(epoch, &id, Err(disabled));
+        assert!(applied.accepted && !applied.succeeded);
+        assert_eq!(applied.event, None);
+        assert_eq!(
+            controller.run_phase(),
+            &AgentsRunPhase::Failed(AgentFailure::Disabled)
+        );
+        assert_eq!(
+            controller.run_target().map(|target| target.id.as_str()),
+            Some("agent_1")
+        );
+        assert!(!controller.is_busy());
+
+        // Not found / forbidden / storage stay distinct; retries reuse the same target.
+        for (status, expected) in [
+            (404, AgentFailure::NotFound),
+            (403, AgentFailure::Forbidden),
+            (503, AgentFailure::Storage),
+        ] {
+            let (epoch, id) = controller.begin_run().expect("retry starts");
+            let applied = controller.apply_run(epoch, &id, Err(failure(&http_error(status))));
+            assert!(!applied.succeeded);
+            assert_eq!(applied.event, None);
+            assert_eq!(controller.run_phase(), &AgentsRunPhase::Failed(expected));
+        }
+
+        // 401 emits the Shell event and keeps the classified failure in the run panel.
+        let (epoch, id) = controller.begin_run().expect("retry starts");
+        let applied = controller.apply_run(epoch, &id, Err(AgentFailure::Unauthenticated));
+        assert!(!applied.succeeded);
+        assert_eq!(applied.event, Some(AgentsEvent::Unauthenticated));
+        assert_eq!(
+            controller.run_phase(),
+            &AgentsRunPhase::Failed(AgentFailure::Unauthenticated)
+        );
+        assert!(controller.run_target().is_some());
+
+        // Transport failures are "Other"; raw client text (possibly with secrets) is not stored.
+        let (epoch, id) = controller.begin_run().expect("retry starts");
+        let applied = controller.apply_run(
+            epoch,
+            &id,
+            Err(failure(&ClientError::Transport {
+                kind: TransportErrorKind::Timeout,
+                message: "token=sk-secret".to_owned(),
+            })),
+        );
+        assert_eq!(
+            controller.run_phase(),
+            &AgentsRunPhase::Failed(AgentFailure::Other)
+        );
+        assert_eq!(applied.event, None);
+
+        // Local run problems are tracked separately and cleared when a run begins.
+        controller.set_run_problem(Some(AgentsRunProblem::Empty));
+        assert_eq!(controller.run_problem(), Some(AgentsRunProblem::Empty));
+        let (epoch, id) = controller.begin_run().expect("retry starts");
+        assert_eq!(controller.run_problem(), None);
+        let _ = controller.apply_run(epoch, &id, Err(AgentFailure::Storage));
+        controller.close_run();
+        assert_eq!(controller.run_target(), None);
+        assert_eq!(controller.run_phase(), &AgentsRunPhase::Idle);
     }
 }

@@ -1,0 +1,55 @@
+﻿{
+  "browser": "edge",
+  "baseUrl": "http://127.0.0.1:24292",
+  "cliPort": 24292,
+  "stubPort": 24289,
+  "cliPid": 7800,
+  "stubPid": 30908,
+  "runtimeDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\runtime",
+  "dataDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\runtime\\data",
+  "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\workspace",
+  "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\media",
+  "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\market\\index.json",
+  "cliStdout": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\runtime\\cli.stdout.log",
+  "cliStderr": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\runtime\\cli.stderr.log",
+  "seedResult": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\runtime\\seed-result.json",
+  "seedSummary": {
+    "owner": null,
+    "sessions": {
+      "success": "sess_a8eeed04ea5b2fa52efb76ec28820539",
+      "failed": "sess_dd059652a2791c9909db34bc5cf41f3e",
+      "empty": "sess_0448146bbb6c72f740c996d46991e55d"
+    },
+    "notifications": {
+      "step": "notifications_after_failed_turn",
+      "total": 1,
+      "unread": 1,
+      "items": [
+        {
+          "id": "01a2c6c9aac60000",
+          "kind": "turn_failed"
+        }
+      ]
+    },
+    "admin": {
+      "step": "admin",
+      "total_users": 2,
+      "roles": [
+        {
+          "email": "qa.analyst@example.local",
+          "name": "QA Analyst",
+          "role": "member"
+        },
+        {
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "role": "owner"
+        }
+      ],
+      "audit_total": 1,
+      "audit_actions": [
+        "admin.user.role_updated"
+      ]
+    }
+  }
+}

@@ -401,6 +401,8 @@ pub const PROBE_CODE_TRANSPORT: &str = "transport";
 pub const PROBE_CODE_INVALID_RESPONSE: &str = "invalid_response";
 /// 探测结果码：Provider 配置无效。
 pub const PROBE_CODE_INVALID_CONFIG: &str = "invalid_config";
+/// 探测结果码：引用的凭据环境变量缺失或为空。
+pub const PROBE_CODE_CREDENTIAL_UNAVAILABLE: &str = "credential_unavailable";
 /// 探测结果码：上游在流内报告错误。
 pub const PROBE_CODE_STREAM_ERROR: &str = "stream_error";
 /// 探测结果码：未分类的 Provider 错误。

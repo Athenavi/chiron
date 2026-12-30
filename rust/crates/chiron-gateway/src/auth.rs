@@ -107,6 +107,123 @@ impl NewUser {
     }
 }
 
+/// 显示名（`name` / `nickname`）允许的最大 Unicode 字符数（trim 后）。
+pub const PROFILE_NAME_MAX_CHARS: usize = 128;
+/// 新口令允许的最小 UTF-8 字节数，对齐旧网关口令策略。
+pub const PASSWORD_MIN_BYTES: usize = 8;
+/// 新口令允许的最大 UTF-8 字节数，对齐旧网关口令策略。
+pub const PASSWORD_MAX_BYTES: usize = 128;
+
+/// 新口令未通过既有强度/长度策略的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordPolicyIssue {
+    /// 口令短于 8 字节。
+    TooShort,
+    /// 口令长于 128 字节。
+    TooLong,
+    /// 缺少大写字母。
+    MissingUppercase,
+    /// 缺少小写字母。
+    MissingLowercase,
+    /// 缺少数字。
+    MissingDigit,
+    /// 缺少特殊字符（标点、符号或空格）。
+    MissingSpecial,
+}
+
+/// 归一化并校验自助资料更新中的显示名。
+///
+/// 返回 trim 后的显示名；空串、仅空白或超过 [`PROFILE_NAME_MAX_CHARS`] 个 Unicode 字符时
+/// 返回 `None`。该名称同时写入 `name` 与 `nickname`，保持旧展示字段语义一致。
+pub fn normalize_profile_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && trimmed.chars().count() <= PROFILE_NAME_MAX_CHARS)
+        .then(|| trimmed.to_owned())
+}
+
+/// 校验新口令的长度与字符组成；不读取或记录口令内容。
+///
+/// 规则对齐旧网关 `ValidatePasswordComplexity`：UTF-8 长度 8–128 字节，且至少各含一个
+/// 大写字母、小写字母、数字与特殊字符（标点、符号或 ASCII 空格）。
+pub fn validate_new_password(password: &str) -> Result<(), PasswordPolicyIssue> {
+    if password.len() < PASSWORD_MIN_BYTES {
+        return Err(PasswordPolicyIssue::TooShort);
+    }
+    if password.len() > PASSWORD_MAX_BYTES {
+        return Err(PasswordPolicyIssue::TooLong);
+    }
+    let mut has_upper = false;
+    let mut has_lower = false;
+    let mut has_digit = false;
+    let mut has_special = false;
+    for ch in password.chars() {
+        if ch.is_uppercase() {
+            has_upper = true;
+        } else if ch.is_lowercase() {
+            has_lower = true;
+        } else if ch.is_numeric() {
+            has_digit = true;
+        } else if ch.is_ascii_punctuation()
+            || ch == ' '
+            || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control())
+        {
+            has_special = true;
+        }
+    }
+    if !has_upper {
+        return Err(PasswordPolicyIssue::MissingUppercase);
+    }
+    if !has_lower {
+        return Err(PasswordPolicyIssue::MissingLowercase);
+    }
+    if !has_digit {
+        return Err(PasswordPolicyIssue::MissingDigit);
+    }
+    if !has_special {
+        return Err(PasswordPolicyIssue::MissingSpecial);
+    }
+    Ok(())
+}
+
+/// 当前用户自助更新显示名的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileUpdateOutcome {
+    /// 更新成功，返回新的对外用户视图。
+    Updated(AuthUser),
+    /// 显示名非法（空、过长或实现不支持）。
+    Invalid,
+    /// 与其他账号的约束冲突（当前显示名不唯一，保留以便后续字段扩展）。
+    Conflict,
+    /// 用户已不存在（例如会话有效但账号被并发删除）。
+    NotFound,
+    /// 存储暂不可用或该实现不支持该操作。
+    Unavailable,
+}
+
+/// 已登录用户自助改密的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordChangeOutcome {
+    /// 改密成功；旧口令哈希被替换，其他令牌已吊销，当前令牌保留。
+    Changed {
+        /// 更新后的真实用户（不回传口令或哈希）。
+        user: AuthUser,
+    },
+    /// 已有口令账号缺少当前口令。
+    CurrentPasswordRequired,
+    /// 当前口令校验失败，或并发改密/摘要升级使旧摘要不再匹配。
+    CurrentPasswordIncorrect,
+    /// 新口令与当前口令相同。
+    PasswordUnchanged,
+    /// 新口令不符合强度/长度策略。
+    InvalidNewPassword,
+    /// 用户已不存在。
+    NotFound,
+    /// 并发写入冲突（实测摘要 CAS 失败）。
+    Conflict,
+    /// 存储暂不可用、哈希失败或该实现不支持该操作。
+    Unavailable,
+}
+
 /// 认证存储：用户记录 + 口令校验 + 会话令牌。
 ///
 /// 实现必须线程安全（会被 [`crate::AppState`] 放进 `Arc` 并在多个请求间共享）。
@@ -142,6 +259,32 @@ pub trait AuthStore: Send + Sync {
     fn resolve_token(&self, token: &str) -> Option<AuthUser>;
     /// 吊销令牌；返回它此前是否存在。
     fn revoke_token(&self, token: &str) -> bool;
+    /// 更新当前用户自己的显示名，并同步 `name` 与 `nickname`。
+    ///
+    /// `user_id` 必须来自已鉴权的当前用户；实现不得从请求体读取目标 id。默认实现拒绝该
+    /// 操作（fail-closed），避免未实现的自定义存储假装更新成功。
+    fn update_display_name(&self, user_id: &str, name: &str) -> ProfileUpdateOutcome {
+        let _ = (user_id, name);
+        ProfileUpdateOutcome::Unavailable
+    }
+    /// 校验当前口令并把口令哈希更新为新口令的 Argon2id 摘要，同时吊销该用户的认证令牌。
+    ///
+    /// - 账号当前没有口令哈希时允许首设，不要求旧口令（调用方必须已通过有效当前会话鉴权）；
+    /// - 已有哈希时必须校验 `current_password`，并拒绝与当前口令相同的新口令；
+    /// - 成功时保留 `current_token` 对应的会话令牌，删除该用户所有其他令牌；
+    /// - 失败不得写入新哈希或吊销令牌；并发改密必须由摘要比较阻止后写覆盖。
+    ///
+    /// 默认实现拒绝该操作（fail-closed）。
+    fn change_password(
+        &self,
+        user_id: &str,
+        current_token: &str,
+        current_password: &str,
+        new_password: &str,
+    ) -> PasswordChangeOutcome {
+        let _ = (user_id, current_token, current_password, new_password);
+        PasswordChangeOutcome::Unavailable
+    }
 }
 
 /// 进程内认证存储：用户表 + 令牌表，均受 `RwLock` 保护。
@@ -313,6 +456,74 @@ impl AuthStore for InMemoryAuthStore {
             .tokens
             .remove(&token_digest(token))
             .is_some()
+    }
+
+    fn update_display_name(&self, user_id: &str, name: &str) -> ProfileUpdateOutcome {
+        let Some(name) = normalize_profile_name(name) else {
+            return ProfileUpdateOutcome::Invalid;
+        };
+        let mut inner = self.write_lock();
+        let Some(stored) = inner.users.get_mut(user_id) else {
+            return ProfileUpdateOutcome::NotFound;
+        };
+        stored.user.name = name.clone();
+        stored.user.nickname = name;
+        ProfileUpdateOutcome::Updated(stored.user.clone())
+    }
+
+    fn change_password(
+        &self,
+        user_id: &str,
+        current_token: &str,
+        current_password: &str,
+        new_password: &str,
+    ) -> PasswordChangeOutcome {
+        if validate_new_password(new_password).is_err() {
+            return PasswordChangeOutcome::InvalidNewPassword;
+        }
+        let stored_hash = {
+            let inner = self.read_lock();
+            let Some(stored) = inner.users.get(user_id) else {
+                return PasswordChangeOutcome::NotFound;
+            };
+            stored.password_hash.clone()
+        };
+        if let Some(hash) = stored_hash.as_deref() {
+            if current_password.is_empty() {
+                return PasswordChangeOutcome::CurrentPasswordRequired;
+            }
+            match verify_stored_password(Some(hash), current_password) {
+                StoredPasswordMatch::Verified | StoredPasswordMatch::VerifiedLegacyBcrypt => {}
+                StoredPasswordMatch::Rejected => {
+                    return PasswordChangeOutcome::CurrentPasswordIncorrect;
+                }
+            }
+            if current_password == new_password {
+                return PasswordChangeOutcome::PasswordUnchanged;
+            }
+        }
+        let Some(new_hash) = hash_password(new_password) else {
+            return PasswordChangeOutcome::Unavailable;
+        };
+        let keep_digest = token_digest(current_token);
+        let mut inner = self.write_lock();
+        let updated_user = {
+            let Some(stored) = inner.users.get_mut(user_id) else {
+                return PasswordChangeOutcome::NotFound;
+            };
+            if stored.password_hash != stored_hash {
+                return PasswordChangeOutcome::Conflict;
+            }
+            stored.password_hash = Some(new_hash);
+            stored.user.must_change_password = false;
+            stored.user.password_set = true;
+            stored.user.clone()
+        };
+        // 保留调用方当前令牌，删除该用户其他所有令牌（包括过期/并发会话）。
+        inner
+            .tokens
+            .retain(|digest, owner| owner != user_id || digest == &keep_digest);
+        PasswordChangeOutcome::Changed { user: updated_user }
     }
 }
 

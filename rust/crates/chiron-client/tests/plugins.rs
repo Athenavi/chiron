@@ -81,7 +81,7 @@ fn configured_data() -> Value {
                     }
                 }
             },
-            {"name": "zeta", "description": "zeta tool description"}
+            {"name": "zeta", "description": "zeta tool description", "enabled": true}
         ],
         "provider": provider_data(),
         "reason": null,
@@ -92,7 +92,8 @@ fn configured_data() -> Value {
             "knowledge": true,
             "notifications": true,
             "agents": true,
-            "usage": true
+            "usage": true,
+            "toolPreferences": true
         },
         "apiKey": LEAK
     })
@@ -105,10 +106,12 @@ fn expected_configured() -> PluginsInfo {
             RuntimeToolInfo {
                 name: "alpha".to_owned(),
                 description: "alpha tool description".to_owned(),
+                enabled: true,
             },
             RuntimeToolInfo {
                 name: "zeta".to_owned(),
                 description: "zeta tool description".to_owned(),
+                enabled: true,
             },
         ],
         provider: Some(ModelProviderInfo {
@@ -128,6 +131,7 @@ fn expected_configured() -> PluginsInfo {
             notifications: true,
             agents: true,
             usage: true,
+            tool_preferences: true,
         },
     }
 }
@@ -281,6 +285,60 @@ async fn plugins_gateway_errors_map_to_statuses_and_401_drops_the_token() {
     );
 }
 
+#[tokio::test]
+async fn plugins_tool_toggle_puts_enabled_body_and_maps_auth_errors() {
+    let mut disabled = configured_data();
+    disabled["tools"][0]["enabled"] = json!(false);
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::json(200, envelope(disabled)),
+        StubResponse::json(403, error_body("forbidden", "insufficient permissions")),
+        StubResponse::json(401, error_body("unauthorized", "authentication required")),
+    ])
+    .await;
+    let client = client_for(&server);
+    client.bootstrap_local().await.expect("bootstrap");
+
+    let info = client
+        .set_plugin_tool_enabled("tool/with space", false)
+        .await
+        .expect("toggle parses merged inventory");
+    assert!(info.agent_configured);
+    assert!(!info.tools[0].enabled);
+    assert!(info.tools[1].enabled);
+    assert!(info.capabilities.tool_preferences);
+    assert_no_leak(&info);
+
+    // 403/503 等写入失败映射为 HttpStatus 且保留会话 token。
+    assert!(matches!(
+        client.set_plugin_tool_enabled("alpha", true).await,
+        Err(ClientError::HttpStatus { status: 403, code: Some(code), .. }) if code == "forbidden"
+    ));
+    assert!(client.is_authenticated());
+    // 401 清除 token。
+    assert!(matches!(
+        client.set_plugin_tool_enabled("alpha", true).await,
+        Err(ClientError::Unauthenticated(_))
+    ));
+    assert!(!client.is_authenticated());
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4, "bootstrap + three PUT calls");
+    let expected_auth = format!("Bearer {TOKEN}");
+    for request in requests.iter().skip(1) {
+        assert_eq!(request.method, "PUT");
+        assert_eq!(
+            request.header("authorization"),
+            Some(expected_auth.as_str())
+        );
+    }
+    // 工具名作为单个不透明路径段编码；请求体只包含 enabled。
+    assert_eq!(requests[1].target, "/v1/plugins/tools/tool%2Fwith%20space");
+    assert_eq!(requests[1].body_json(), json!({ "enabled": false }));
+    assert_eq!(requests[2].target, "/v1/plugins/tools/alpha");
+    assert_eq!(requests[2].body_json(), json!({ "enabled": true }));
+}
+
 // ---------------------------------------------------------------------------
 // 真实链路：client -> gateway -> AgentService -> 真实 ToolRegistry（stub tools）
 // ---------------------------------------------------------------------------
@@ -394,10 +452,12 @@ async fn plugins_client_round_trips_through_a_real_gateway_and_tool_registry() {
             RuntimeToolInfo {
                 name: "alpha".to_owned(),
                 description: "alpha e2e tool".to_owned(),
+                enabled: true,
             },
             RuntimeToolInfo {
                 name: "zeta".to_owned(),
                 description: "zeta e2e tool".to_owned(),
+                enabled: true,
             },
         ]
     );
@@ -421,10 +481,44 @@ async fn plugins_client_round_trips_through_a_real_gateway_and_tool_registry() {
             notifications: true,
             agents: true,
             usage: true,
+            tool_preferences: true,
         }
     );
 
+    // 真实写入：停用 alpha 后，PUT 返回合并后的清单，随后的 GET 读回同一持久状态。
+    let toggled = client
+        .set_plugin_tool_enabled("alpha", false)
+        .await
+        .expect("toggle via real gateway");
+    assert!(toggled.agent_configured);
+    assert_eq!(
+        toggled.tools,
+        vec![
+            RuntimeToolInfo {
+                name: "alpha".to_owned(),
+                description: "alpha e2e tool".to_owned(),
+                enabled: false,
+            },
+            RuntimeToolInfo {
+                name: "zeta".to_owned(),
+                description: "zeta e2e tool".to_owned(),
+                enabled: true,
+            },
+        ]
+    );
+    assert_eq!(
+        toggled.provider, info.provider,
+        "toggle response keeps the safe provider description"
+    );
+    let refreshed = client
+        .get_plugins()
+        .await
+        .expect("read inventory after toggle");
+    assert_eq!(refreshed.tools, toggled.tools);
+    assert!(refreshed.capabilities.tool_preferences);
+
     let encoded = serde_json::to_string(&info).expect("serialize inventory");
+    let encoded_toggled = serde_json::to_string(&toggled).expect("serialize toggle response");
     for leaked in [
         UPSTREAM_KEY,
         SCHEMA_SECRET,
@@ -435,6 +529,10 @@ async fn plugins_client_round_trips_through_a_real_gateway_and_tool_registry() {
         assert!(
             !encoded.contains(leaked),
             "inventory DTO leaked {leaked:?}: {encoded}"
+        );
+        assert!(
+            !encoded_toggled.contains(leaked),
+            "toggle DTO leaked {leaked:?}: {encoded_toggled}"
         );
     }
 

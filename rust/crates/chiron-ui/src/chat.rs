@@ -570,6 +570,99 @@ impl ChatActionError {
     }
 }
 
+/// 网关 `PATCH /v1/sessions/{id}` 的标题上限（trim 后按 Unicode 字符计数）。
+///
+/// 与 gateway 的 `SESSION_TITLE_MAX_CHARS` 保持一致；服务端仍是最终裁决方。
+pub const SESSION_TITLE_MAX_CHARS: usize = 200;
+
+/// 面向界面的会话重命名 / 删除错误分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionActionFailure {
+    /// 本地校验：标题为空。
+    EmptyTitle,
+    /// 本地校验：标题超过 [`SESSION_TITLE_MAX_CHARS`] 个字符。
+    TitleTooLong,
+    /// 服务端以 400 拒绝标题。
+    TitleRejected,
+    /// 401：未登录或登录已失效。
+    Unauthenticated,
+    /// 当前运行环境没有可用的传输。
+    Unsupported,
+    /// 404：会话不存在或不属于当前用户。
+    NotFound,
+    /// 403：当前角色缺少管理会话的权限。
+    Forbidden,
+    /// 409：会话状态冲突。
+    Conflict,
+    /// 其余传输、网关或响应错误。
+    Other,
+}
+
+impl SessionActionFailure {
+    /// 把客户端错误归类；标题的 400 只在界面提交校验后的标题时才会出现。
+    pub fn from_client_error(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(_) => Self::Unauthenticated,
+            ClientError::Unsupported(_) => Self::Unsupported,
+            ClientError::HttpStatus { status: 400, .. } => Self::TitleRejected,
+            ClientError::HttpStatus { status: 401, .. } => Self::Unauthenticated,
+            ClientError::HttpStatus { status: 403, .. } => Self::Forbidden,
+            ClientError::HttpStatus { status: 404, .. } => Self::NotFound,
+            ClientError::HttpStatus { status: 409, .. } => Self::Conflict,
+            _ => Self::Other,
+        }
+    }
+
+    /// 该失败对应的三语文案 key。
+    pub fn message(self) -> Msg {
+        match self {
+            Self::EmptyTitle => Msg::ChatSessionTitleEmpty,
+            Self::TitleTooLong => Msg::ChatSessionTitleTooLong,
+            Self::TitleRejected => Msg::ChatSessionTitleRejected,
+            Self::Unauthenticated => Msg::ChatAuthRequired,
+            Self::Unsupported => Msg::ChatUnavailable,
+            Self::NotFound => Msg::ChatSessionNotFound,
+            Self::Forbidden => Msg::ChatSessionForbidden,
+            Self::Conflict => Msg::ChatSessionConflict,
+            Self::Other => Msg::ChatSessionActionFailed,
+        }
+    }
+}
+
+/// 一次重命名会话请求的防陈旧令牌；`title` 已 trim。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameSessionRequest {
+    session_id: String,
+    title: String,
+    serial: u64,
+}
+
+impl RenameSessionRequest {
+    /// 要重命名的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// 已去除首尾空白、待发送给网关的真实标题。
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+/// 一次删除会话请求的防陈旧令牌。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteSessionRequest {
+    session_id: String,
+    serial: u64,
+}
+
+impl DeleteSessionRequest {
+    /// 要删除的会话 id。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
 /// 一次启动 hydration 的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HydrationOutcome {
@@ -1021,6 +1114,10 @@ pub struct ChatState {
     cancel_error: Option<CancelFailure>,
     turn_serial: u64,
     epoch: u64,
+    /// 至多一个会话管理操作（行内重命名或删除确认/提交）。
+    session_operation: SessionOperation,
+    /// 会话管理请求的防陈旧令牌；hydration/登出/新建/提交都会推进它。
+    session_serial: u64,
 }
 
 /// 当前回合停止请求的阶段。
@@ -1033,6 +1130,40 @@ enum CancelState {
     Submitting,
     /// `cancel_turn` 已被接受，等待 `run_turn` 的最终 `cancelled` 响应。
     Submitted,
+}
+
+/// 会话管理操作的界面状态。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum SessionOperation {
+    /// 没有进行中的会话管理操作。
+    #[default]
+    None,
+    /// 行内重命名：保留用户草稿，提交失败仍可修改或重试。
+    Rename {
+        /// 目标会话 id。
+        session_id: String,
+        /// 输入框中的原始草稿；发送时再 trim 并校验。
+        draft: String,
+        /// 是否已提交并等待真实 PATCH 响应。
+        submitting: bool,
+        /// 最近一次本地校验或服务端失败。
+        error: Option<SessionActionFailure>,
+    },
+    /// 删除确认：只有点击确认后才发出真实 DELETE。
+    Delete {
+        /// 目标会话 id。
+        session_id: String,
+        /// 是否已提交并等待真实 DELETE 响应。
+        submitting: bool,
+        /// 最近一次服务端失败。
+        error: Option<SessionActionFailure>,
+    },
+}
+
+impl SessionOperation {
+    fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 impl ChatState {
@@ -1175,11 +1306,121 @@ impl ChatState {
         self.draft = draft.into();
     }
 
+    /// 正在编辑或提交重命名的会话 id。
+    pub fn renaming_session_id(&self) -> Option<&str> {
+        match &self.session_operation {
+            SessionOperation::Rename { session_id, .. } => Some(session_id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 当前重命名输入框草稿；不在重命名编辑/提交态时为 `None`。
+    pub fn rename_draft(&self) -> Option<&str> {
+        match &self.session_operation {
+            SessionOperation::Rename { draft, .. } => Some(draft.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 最近一次重命名失败；修改草稿或开始新操作时清除。
+    pub fn rename_error(&self) -> Option<SessionActionFailure> {
+        match &self.session_operation {
+            SessionOperation::Rename { error, .. } => *error,
+            _ => None,
+        }
+    }
+
+    /// 是否正在等待重命名的真实 PATCH 响应。
+    pub fn is_rename_submitting(&self) -> bool {
+        matches!(
+            &self.session_operation,
+            SessionOperation::Rename {
+                submitting: true,
+                ..
+            }
+        )
+    }
+
+    /// 正在确认或提交删除的会话 id。
+    pub fn deleting_session_id(&self) -> Option<&str> {
+        match &self.session_operation {
+            SessionOperation::Delete { session_id, .. } => Some(session_id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 最近一次删除失败；开始新操作或取消时清除。
+    pub fn delete_error(&self) -> Option<SessionActionFailure> {
+        match &self.session_operation {
+            SessionOperation::Delete { error, .. } => *error,
+            _ => None,
+        }
+    }
+
+    /// 是否正在等待删除的真实 DELETE 响应。
+    pub fn is_delete_submitting(&self) -> bool {
+        matches!(
+            &self.session_operation,
+            SessionOperation::Delete {
+                submitting: true,
+                ..
+            }
+        )
+    }
+
+    /// 是否有任一会话管理操作处于编辑、确认或提交态。
+    pub fn is_session_operation_active(&self) -> bool {
+        self.session_operation.is_active()
+    }
+
+    /// 是否可以对指定会话开始行内重命名。
+    pub fn can_rename_session(&self, session_id: &str) -> bool {
+        self.phase == ChatPhase::Ready
+            && !self.creating
+            && !self.session_operation.is_active()
+            && self.sessions.iter().any(|session| session.id == session_id)
+    }
+
+    /// 指定会话当前是否因正在发送/生成/等待审批而被禁止删除。
+    ///
+    /// 只限制当前选中的会话；同一时刻只有一个活动回合，其余会话仍可管理。
+    pub fn is_delete_blocked_for_session(&self, session_id: &str) -> bool {
+        let has_pending_approval = self
+            .tools
+            .cards
+            .iter()
+            .any(|card| card.status() == ToolCallStatus::AwaitingApproval);
+        self.selected.as_deref() == Some(session_id)
+            && (self.sending || self.generating || has_pending_approval)
+    }
+
+    /// 是否可以对指定会话开始删除确认。
+    pub fn can_delete_session(&self, session_id: &str) -> bool {
+        self.can_rename_session(session_id) && !self.is_delete_blocked_for_session(session_id)
+    }
+
+    /// 当前删除操作是否指向选中的会话；用于阻止发送/回合与删除竞争。
+    fn deleting_selected_session(&self) -> bool {
+        match &self.session_operation {
+            SessionOperation::Delete { session_id, .. } => {
+                self.selected.as_deref() == Some(session_id.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    /// 清空会话管理操作并让所有在途 PATCH/DELETE 响应失效。
+    fn invalidate_session_action(&mut self) {
+        self.session_operation = SessionOperation::None;
+        self.session_serial = self.session_serial.wrapping_add(1);
+    }
+
     /// 当前是否允许发送：列表已就绪、已选中会话、消息已加载且输入非空。
     pub fn can_send(&self) -> bool {
         self.phase == ChatPhase::Ready
             && !self.sending
             && !self.generating
+            && !self.deleting_selected_session()
             && matches!(self.message_phase, MessagePhase::Ready)
             && self.selected.is_some()
             && !self.draft.trim().is_empty()
@@ -1238,6 +1479,7 @@ impl ChatState {
 
     /// 进入加载态并清除上一轮操作错误；在结果到达前保留已有数据。
     pub fn begin_hydration(&mut self) {
+        self.invalidate_session_action();
         self.phase = ChatPhase::Loading;
         self.action_error = None;
         self.creating = false;
@@ -1249,6 +1491,7 @@ impl ChatState {
     /// 仅供 Shell 在确认本地会话已经结束（登出成功或 401）后调用；后续登录必须重新
     /// hydration。这里不会伪造登录态，也不会保留上一个用户的会话缓存。
     pub fn clear_authentication(&mut self) {
+        self.invalidate_session_action();
         self.phase = ChatPhase::Static;
         self.user = None;
         self.sessions.clear();
@@ -1264,6 +1507,7 @@ impl ChatState {
     /// 成功时保留仍然存在的选中项，否则选中第一条；失败时清空列表与选中项，但保留
     /// 列表阶段失败前已解析出的用户。
     pub fn apply_hydration(&mut self, outcome: HydrationOutcome) {
+        self.invalidate_session_action();
         self.creating = false;
         self.action_error = None;
         match outcome {
@@ -1294,11 +1538,278 @@ impl ChatState {
 
     /// 开始新建会话；仅当列表已就绪且没有进行中的新建时返回 `true`。
     pub fn begin_create(&mut self) -> bool {
-        if self.phase != ChatPhase::Ready || self.creating {
+        if self.phase != ChatPhase::Ready || self.creating || self.session_operation.is_active() {
             return false;
         }
         self.creating = true;
         self.action_error = None;
+        true
+    }
+
+    /// 进入指定会话的行内重命名编辑态；当前标题（非服务端空标题）作为初始草稿。
+    pub fn begin_rename(&mut self, session_id: &str) -> bool {
+        if self.phase != ChatPhase::Ready || self.creating || self.session_operation.is_active() {
+            return false;
+        }
+        let Some(session) = self
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+        else {
+            return false;
+        };
+        let draft = session.title.clone();
+        self.session_operation = SessionOperation::Rename {
+            session_id: session_id.to_owned(),
+            draft,
+            submitting: false,
+            error: None,
+        };
+        true
+    }
+
+    /// 更新重命名草稿并清除上一次本地/服务端错误；提交中不接受修改。
+    pub fn set_rename_draft(&mut self, draft: impl Into<String>) -> bool {
+        let next = draft.into();
+        if let SessionOperation::Rename {
+            draft,
+            submitting,
+            error,
+            ..
+        } = &mut self.session_operation
+        {
+            if *submitting {
+                return false;
+            }
+            *draft = next;
+            *error = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 取消行内重命名；提交中不能取消。
+    pub fn cancel_rename(&mut self) -> bool {
+        if matches!(
+            &self.session_operation,
+            SessionOperation::Rename {
+                submitting: false,
+                ..
+            }
+        ) {
+            self.invalidate_session_action();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 校验并提交重命名；非法标题只在本地记录错误，不发请求。
+    pub fn begin_rename_submit(&mut self) -> Option<RenameSessionRequest> {
+        let (session_id, title) = {
+            let SessionOperation::Rename {
+                session_id,
+                draft,
+                submitting,
+                error,
+            } = &mut self.session_operation
+            else {
+                return None;
+            };
+            if *submitting {
+                return None;
+            }
+            let title = draft.trim();
+            let failure = if title.is_empty() {
+                Some(SessionActionFailure::EmptyTitle)
+            } else if title.chars().count() > SESSION_TITLE_MAX_CHARS {
+                Some(SessionActionFailure::TitleTooLong)
+            } else {
+                None
+            };
+            if let Some(failure) = failure {
+                *error = Some(failure);
+                return None;
+            }
+            *submitting = true;
+            *error = None;
+            (session_id.clone(), title.to_owned())
+        };
+        self.session_serial = self.session_serial.wrapping_add(1);
+        Some(RenameSessionRequest {
+            session_id,
+            title,
+            serial: self.session_serial,
+        })
+    }
+
+    /// 应用一次真实 PATCH 结果；令牌过期、重复或会话不匹配时忽略。
+    ///
+    /// 成功用服务端返回的 `SessionSummary` 替换列表中的会话（包括服务端标题与 `updated_at`）；
+    /// 失败保留编辑草稿与错误，允许继续修改或重试。响应 id 与请求不一致视为无效响应。
+    pub fn apply_rename(
+        &mut self,
+        request: &RenameSessionRequest,
+        outcome: Result<SessionSummary, SessionActionFailure>,
+    ) -> bool {
+        let valid = matches!(
+            &self.session_operation,
+            SessionOperation::Rename {
+                session_id,
+                submitting: true,
+                ..
+            } if session_id == &request.session_id
+        ) && self.session_serial == request.serial;
+        if !valid {
+            return false;
+        }
+        match outcome {
+            Ok(summary) if summary.id != request.session_id => {
+                if let SessionOperation::Rename {
+                    submitting, error, ..
+                } = &mut self.session_operation
+                {
+                    *submitting = false;
+                    *error = Some(SessionActionFailure::Other);
+                }
+            }
+            Ok(summary) => {
+                if let Some(existing) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == request.session_id)
+                {
+                    *existing = summary;
+                }
+                self.session_operation = SessionOperation::None;
+            }
+            Err(failure) => {
+                if let SessionOperation::Rename {
+                    submitting, error, ..
+                } = &mut self.session_operation
+                {
+                    *submitting = false;
+                    *error = Some(failure);
+                }
+            }
+        }
+        true
+    }
+
+    /// 进入删除确认态；正在发送/生成/等待审批的当前会话禁止删除。
+    pub fn begin_delete(&mut self, session_id: &str) -> bool {
+        if !self.can_delete_session(session_id) {
+            return false;
+        }
+        self.session_operation = SessionOperation::Delete {
+            session_id: session_id.to_owned(),
+            submitting: false,
+            error: None,
+        };
+        true
+    }
+
+    /// 取消删除确认；提交中不能取消。
+    pub fn cancel_delete(&mut self) -> bool {
+        if matches!(
+            &self.session_operation,
+            SessionOperation::Delete {
+                submitting: false,
+                ..
+            }
+        ) {
+            self.invalidate_session_action();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 确认删除并生成真实 DELETE 令牌；重复确认与当前会话忙碌时返回 `None`。
+    pub fn begin_delete_submit(&mut self) -> Option<DeleteSessionRequest> {
+        let session_id = match &self.session_operation {
+            SessionOperation::Delete {
+                session_id,
+                submitting: false,
+                ..
+            } => session_id.clone(),
+            _ => return None,
+        };
+        if self.is_delete_blocked_for_session(&session_id) {
+            return None;
+        }
+        let SessionOperation::Delete {
+            submitting, error, ..
+        } = &mut self.session_operation
+        else {
+            return None;
+        };
+        *submitting = true;
+        *error = None;
+        self.session_serial = self.session_serial.wrapping_add(1);
+        Some(DeleteSessionRequest {
+            session_id,
+            serial: self.session_serial,
+        })
+    }
+
+    /// 应用一次真实 DELETE 结果；失败保留确认态与错误，成功从列表移除并正确收尾。
+    ///
+    /// 删除选中会话时选择原位置的下一个会话（没有则前一个）；没有会话时清空选中。
+    /// 这会推进会话代数、清空转录并进入消息加载/空闲态，Shell 随后加载新选中会话的消息。
+    pub fn apply_delete(
+        &mut self,
+        request: &DeleteSessionRequest,
+        outcome: Result<(), SessionActionFailure>,
+    ) -> bool {
+        let valid = matches!(
+            &self.session_operation,
+            SessionOperation::Delete {
+                session_id,
+                submitting: true,
+                ..
+            } if session_id == &request.session_id
+        ) && self.session_serial == request.serial;
+        if !valid {
+            return false;
+        }
+        match outcome {
+            Ok(()) => {
+                if let Some(index) = self
+                    .sessions
+                    .iter()
+                    .position(|session| session.id == request.session_id)
+                {
+                    let removed_selected =
+                        self.selected.as_deref() == Some(request.session_id.as_str());
+                    self.sessions.remove(index);
+                    if removed_selected {
+                        self.selected = if self.sessions.is_empty() {
+                            None
+                        } else {
+                            Some(self.sessions[index.min(self.sessions.len() - 1)].id.clone())
+                        };
+                        let phase = if self.selected.is_some() {
+                            MessagePhase::Loading
+                        } else {
+                            MessagePhase::Idle
+                        };
+                        self.invalidate_messages(phase);
+                    }
+                }
+                self.session_operation = SessionOperation::None;
+            }
+            Err(failure) => {
+                if let SessionOperation::Delete {
+                    submitting, error, ..
+                } = &mut self.session_operation
+                {
+                    *submitting = false;
+                    *error = Some(failure);
+                }
+            }
+        }
         true
     }
 
@@ -1307,6 +1818,7 @@ impl ChatState {
     /// 创建成功时选中新会话；刷新成功则以服务端列表为准（若列表缺少新会话则补到首位），
     /// 刷新失败时保留新会话并记录错误。
     pub fn apply_create(&mut self, outcome: CreateOutcome) {
+        self.invalidate_session_action();
         self.creating = false;
         match outcome {
             CreateOutcome::Failed(failure) => {
@@ -1473,6 +1985,7 @@ impl ChatState {
         if self.phase != ChatPhase::Ready
             || self.sending
             || self.generating
+            || self.deleting_selected_session()
             || !matches!(self.message_phase, MessagePhase::Ready)
         {
             return None;
@@ -1936,6 +2449,29 @@ pub(crate) async fn create_session(client: &dyn ChironClient) -> CreateOutcome {
     CreateOutcome::Created { summary, refreshed }
 }
 
+/// 通过真实 `PATCH /v1/sessions/{id}` 重命名会话，并保留服务端返回的记录。
+pub(crate) async fn rename_session(
+    client: &dyn ChironClient,
+    session_id: &str,
+    title: &str,
+) -> Result<SessionSummary, SessionActionFailure> {
+    client
+        .rename_session(session_id, title)
+        .await
+        .map_err(|error| SessionActionFailure::from_client_error(&error))
+}
+
+/// 通过真实 `DELETE /v1/sessions/{id}` 删除会话。
+pub(crate) async fn delete_session(
+    client: &dyn ChironClient,
+    session_id: &str,
+) -> Result<(), SessionActionFailure> {
+    client
+        .delete_session(session_id)
+        .await
+        .map_err(|error| SessionActionFailure::from_client_error(&error))
+}
+
 /// 加载会话消息；错误只保留可本地化的分类。
 pub(crate) async fn load_messages(
     client: &dyn ChironClient,
@@ -2269,6 +2805,8 @@ mod tests {
         current_session_result: Result<AuthUser, ClientError>,
         sessions_result: Result<Vec<SessionSummary>, ClientError>,
         create_result: Result<SessionSummary, ClientError>,
+        rename_result: Result<SessionSummary, ClientError>,
+        delete_result: Result<(), ClientError>,
         messages_result: Result<Vec<MessageSummary>, ClientError>,
         send_result: Result<MessageSummary, ClientError>,
         turn_result: Result<TurnResult, ClientError>,
@@ -2279,6 +2817,8 @@ mod tests {
         current_session_calls: u32,
         list_calls: u32,
         create_calls: u32,
+        rename_calls: Vec<(String, String)>,
+        delete_calls: Vec<String>,
         messages_calls: Vec<String>,
         send_calls: Vec<(String, String)>,
         turn_calls: Vec<String>,
@@ -2295,6 +2835,8 @@ mod tests {
                 current_session_result: Ok(owner()),
                 sessions_result: Ok(vec![session("sess_1", "First chat", 1_700_000_000_000)]),
                 create_result: Ok(session("sess_new", "New chat", 1_700_000_100_000)),
+                rename_result: Ok(session("sess_1", "Renamed chat", 1_700_000_300_000)),
+                delete_result: Ok(()),
                 messages_result: Ok(vec![
                     message("msg_1", "sess_1", 1, "user", "Hello", 1_700_000_000_000),
                     message(
@@ -2336,6 +2878,8 @@ mod tests {
                 current_session_calls: 0,
                 list_calls: 0,
                 create_calls: 0,
+                rename_calls: Vec::new(),
+                delete_calls: Vec::new(),
                 messages_calls: Vec::new(),
                 send_calls: Vec::new(),
                 turn_calls: Vec::new(),
@@ -2427,16 +2971,22 @@ mod tests {
             Err(fake_unsupported())
         }
 
-        async fn delete_session(&self, _id: &str) -> Result<(), ClientError> {
-            Err(fake_unsupported())
+        async fn delete_session(&self, id: &str) -> Result<(), ClientError> {
+            self.write(|state| {
+                state.delete_calls.push(id.to_owned());
+                state.delete_result.clone()
+            })
         }
 
         async fn rename_session(
             &self,
-            _id: &str,
-            _title: &str,
+            id: &str,
+            title: &str,
         ) -> Result<SessionSummary, ClientError> {
-            Err(fake_unsupported())
+            self.write(|state| {
+                state.rename_calls.push((id.to_owned(), title.to_owned()));
+                state.rename_result.clone()
+            })
         }
 
         async fn get_preferences(&self) -> Result<chiron_client::UserPreferences, ClientError> {
@@ -6738,5 +7288,305 @@ mod tests {
         assert!(!state.is_sending());
         assert!(!state.is_generating());
         assert!(state.tool_cards().is_empty());
+    }
+
+    #[test]
+    fn rename_sends_trimmed_title_and_uses_the_real_server_summary() {
+        let mut state = ready_state();
+
+        assert!(state.begin_rename("sess_2"));
+        assert_eq!(state.renaming_session_id(), Some("sess_2"));
+        assert_eq!(state.rename_draft(), Some("Second chat"));
+        assert!(!state.begin_rename("sess_1"));
+        assert!(state.is_session_operation_active());
+
+        assert!(state.set_rename_draft("  Renamed  "));
+        let request = state.begin_rename_submit().expect("重命名令牌");
+        assert_eq!(request.session_id(), "sess_2");
+        assert_eq!(request.title(), "Renamed");
+        assert!(state.is_rename_submitting());
+        assert!(state.begin_rename_submit().is_none());
+        assert_eq!(state.rename_error(), None);
+
+        let server = session("sess_2", "Server title", 1_700_000_999_000);
+        assert!(state.apply_rename(&request, Ok(server.clone())));
+        assert!(!state.apply_rename(&request, Ok(server.clone())));
+        assert_eq!(state.sessions()[1], server);
+        assert_eq!(state.selected_id(), Some("sess_1"));
+        assert_eq!(state.renaming_session_id(), None);
+        assert!(!state.is_session_operation_active());
+    }
+
+    #[test]
+    fn rename_validates_titles_locally_without_consuming_a_request() {
+        let mut state = ready_state();
+        assert!(state.begin_rename("sess_2"));
+
+        assert!(state.set_rename_draft("   "));
+        assert!(state.begin_rename_submit().is_none());
+        assert_eq!(state.rename_error(), Some(SessionActionFailure::EmptyTitle));
+        assert!(!state.is_rename_submitting());
+
+        let too_long = "x".repeat(SESSION_TITLE_MAX_CHARS + 1);
+        assert!(state.set_rename_draft(too_long));
+        assert!(state.begin_rename_submit().is_none());
+        assert_eq!(
+            state.rename_error(),
+            Some(SessionActionFailure::TitleTooLong)
+        );
+        assert!(!state.is_rename_submitting());
+
+        let boundary = "y".repeat(SESSION_TITLE_MAX_CHARS);
+        assert!(state.set_rename_draft(format!("  {boundary}  ")));
+        let request = state.begin_rename_submit().expect("上限标题可提交");
+        assert_eq!(request.title(), boundary);
+    }
+
+    #[test]
+    fn rename_failure_keeps_draft_and_mismatched_response_is_rejected() {
+        let mut state = ready_state();
+        assert!(state.begin_rename("sess_2"));
+        assert!(state.set_rename_draft("Retry title"));
+        let request = state.begin_rename_submit().expect("重命名令牌");
+
+        assert!(state.apply_rename(&request, Err(SessionActionFailure::Forbidden)));
+        assert_eq!(state.rename_error(), Some(SessionActionFailure::Forbidden));
+        assert_eq!(state.rename_draft(), Some("Retry title"));
+        assert!(!state.is_rename_submitting());
+        assert_eq!(state.sessions()[1].title, "Second chat");
+
+        assert!(state.set_rename_draft("Another title"));
+        assert_eq!(state.rename_error(), None);
+        let retry = state.begin_rename_submit().expect("重试令牌");
+        assert!(!state.apply_rename(&request, Ok(session("sess_2", "stale response", 2))));
+        assert!(state.apply_rename(&retry, Ok(session("sess_other", "wrong session", 2))));
+        assert_eq!(state.rename_error(), Some(SessionActionFailure::Other));
+        assert_eq!(state.rename_draft(), Some("Another title"));
+        assert_eq!(state.sessions()[1].title, "Second chat");
+    }
+
+    #[test]
+    fn session_mutations_are_invalidated_by_auth_reset_and_hydration() {
+        let mut state = ready_state();
+        assert!(state.begin_rename("sess_2"));
+        let _ = state.set_rename_draft("Renamed");
+        let rename = state.begin_rename_submit().expect("重命名令牌");
+        state.clear_authentication();
+        assert!(!state.apply_rename(&rename, Ok(session("sess_2", "late", 1))));
+        assert!(state.sessions().is_empty());
+        assert_eq!(state.renaming_session_id(), None);
+
+        let mut state = ready_state();
+        assert!(state.begin_delete("sess_2"));
+        let delete = state.begin_delete_submit().expect("删除令牌");
+        state.begin_hydration();
+        assert!(!state.apply_delete(&delete, Ok(())));
+        assert_eq!(state.sessions().len(), 2);
+        assert_eq!(state.deleting_session_id(), None);
+    }
+
+    #[test]
+    fn delete_requires_confirmation_and_blocks_duplicate_submit() {
+        let mut state = loaded_state();
+        assert!(!state.begin_delete("missing"));
+        assert!(state.begin_delete("sess_1"));
+        assert_eq!(state.deleting_session_id(), Some("sess_1"));
+        assert!(state.is_session_operation_active());
+        assert!(!state.begin_delete("sess_2"));
+        assert!(!state.begin_rename("sess_2"));
+        assert!(!state.begin_create());
+
+        let request = state.begin_delete_submit().expect("删除令牌");
+        assert_eq!(request.session_id(), "sess_1");
+        assert!(state.is_delete_submitting());
+        assert!(state.begin_delete_submit().is_none());
+        assert!(!state.cancel_delete());
+    }
+
+    #[test]
+    fn deleting_the_selected_session_is_blocked_while_sending_or_generating() {
+        let mut state = loaded_state();
+        state.set_draft("hello");
+        let send = state.begin_send().expect("发送令牌");
+        assert!(state.is_sending());
+        assert!(!state.is_delete_blocked_for_session("sess_2"));
+        assert!(!state.can_delete_session("sess_1"));
+        assert!(!state.begin_delete("sess_1"));
+        assert!(state.begin_delete("sess_2"));
+        assert!(state.cancel_delete());
+
+        assert_eq!(send.session_id(), "sess_1");
+        assert!(state.apply_send(
+            &send,
+            Ok(message(
+                "msg_new",
+                "sess_1",
+                3,
+                "user",
+                "hello",
+                1_700_000_100_000
+            ))
+        ));
+        let turn = state.begin_turn().expect("回合令牌");
+        assert!(state.is_generating());
+        assert!(state.is_delete_blocked_for_session("sess_1"));
+        assert!(!state.begin_delete("sess_1"));
+        assert!(state.begin_delete("sess_2"));
+        assert!(state.apply_turn(&turn, Ok(turn_result("completed", vec![], None))));
+    }
+
+    #[test]
+    fn delete_failure_keeps_confirmation_and_success_of_current_selects_neighbor() {
+        let mut state = loaded_state();
+        let stale_load = state.begin_message_load().expect("旧消息加载令牌");
+        assert!(state.begin_delete("sess_1"));
+        let failed = state.begin_delete_submit().expect("删除令牌");
+        assert!(state.apply_delete(&failed, Err(SessionActionFailure::Conflict)));
+        assert_eq!(state.delete_error(), Some(SessionActionFailure::Conflict));
+        assert_eq!(state.deleting_session_id(), Some("sess_1"));
+        assert!(!state.is_delete_submitting());
+        assert_eq!(state.sessions().len(), 2);
+        assert_eq!(state.selected_id(), Some("sess_1"));
+
+        let retry = state.begin_delete_submit().expect("重试令牌");
+        assert!(state.apply_delete(&retry, Ok(())));
+        assert!(!state.apply_delete(&retry, Ok(())));
+        assert_eq!(state.sessions().len(), 1);
+        assert_eq!(state.sessions()[0].id, "sess_2");
+        assert_eq!(state.selected_id(), Some("sess_2"));
+        assert_eq!(state.message_phase(), &MessagePhase::Loading);
+        assert!(state.messages().is_empty());
+        assert!(state.usage().is_none());
+        assert!(!state.apply_message_load(&stale_load, Ok(vec![])));
+        assert_eq!(state.deleting_session_id(), None);
+    }
+
+    #[test]
+    fn deleting_a_non_selected_or_last_session_preserves_or_clears_selection() {
+        let mut state = loaded_state();
+        let transcript = state.messages().to_vec();
+        assert!(state.begin_delete("sess_2"));
+        let request = state.begin_delete_submit().expect("删除令牌");
+        assert!(state.apply_delete(&request, Ok(())));
+        assert_eq!(state.selected_id(), Some("sess_1"));
+        assert_eq!(state.messages(), transcript.as_slice());
+        assert_eq!(state.message_phase(), &MessagePhase::Ready);
+
+        assert!(state.begin_delete("sess_1"));
+        let request = state.begin_delete_submit().expect("删除令牌");
+        assert!(state.apply_delete(&request, Ok(())));
+        assert!(state.sessions().is_empty());
+        assert_eq!(state.selected_id(), None);
+        assert_eq!(state.message_phase(), &MessagePhase::Idle);
+        assert!(state.messages().is_empty());
+    }
+
+    #[test]
+    fn selected_delete_blocks_sending_and_new_creation_but_rename_does_not() {
+        let mut state = loaded_state();
+        state.set_draft("draft");
+        assert!(state.can_send());
+        assert!(state.begin_delete("sess_1"));
+        assert!(!state.can_send());
+        assert!(state.begin_send().is_none());
+        assert!(state.begin_turn().is_none());
+        assert!(!state.begin_create());
+        assert!(state.cancel_delete());
+        assert!(state.can_send());
+
+        assert!(state.begin_rename("sess_2"));
+        assert!(state.can_send());
+        assert!(state.begin_send().is_some());
+    }
+
+    #[test]
+    fn session_action_failures_map_statuses_and_three_language_messages() {
+        assert_eq!(
+            SessionActionFailure::from_client_error(&http_status(400)),
+            SessionActionFailure::TitleRejected
+        );
+        assert_eq!(
+            SessionActionFailure::from_client_error(&http_status(401)),
+            SessionActionFailure::Unauthenticated
+        );
+        assert_eq!(
+            SessionActionFailure::from_client_error(&http_status(403)),
+            SessionActionFailure::Forbidden
+        );
+        assert_eq!(
+            SessionActionFailure::from_client_error(&http_status(404)),
+            SessionActionFailure::NotFound
+        );
+        assert_eq!(
+            SessionActionFailure::from_client_error(&http_status(409)),
+            SessionActionFailure::Conflict
+        );
+        assert_eq!(
+            SessionActionFailure::from_client_error(&fake_unsupported()),
+            SessionActionFailure::Unsupported
+        );
+        assert_eq!(
+            SessionActionFailure::from_client_error(&http_error()),
+            SessionActionFailure::Other
+        );
+        assert_eq!(
+            SessionActionFailure::EmptyTitle.message(),
+            Msg::ChatSessionTitleEmpty
+        );
+        assert_eq!(
+            SessionActionFailure::TitleTooLong.message(),
+            Msg::ChatSessionTitleTooLong
+        );
+        assert_eq!(
+            SessionActionFailure::TitleRejected.message(),
+            Msg::ChatSessionTitleRejected
+        );
+        assert_eq!(
+            SessionActionFailure::Forbidden.message(),
+            Msg::ChatSessionForbidden
+        );
+        assert_eq!(
+            SessionActionFailure::NotFound.message(),
+            Msg::ChatSessionNotFound
+        );
+        assert_eq!(
+            SessionActionFailure::Conflict.message(),
+            Msg::ChatSessionConflict
+        );
+        assert_eq!(
+            SessionActionFailure::Other.message(),
+            Msg::ChatSessionActionFailed
+        );
+        assert_eq!(
+            SessionActionFailure::Unauthenticated.message(),
+            Msg::ChatAuthRequired
+        );
+        assert_eq!(
+            SessionActionFailure::Unsupported.message(),
+            Msg::ChatUnavailable
+        );
+    }
+
+    #[test]
+    fn rename_and_delete_wrappers_call_the_real_client_methods() {
+        let fake = FakeClient::new(|state| {
+            state.rename_result = Ok(session("sess_2", "Server title", 44));
+            state.delete_result = Err(http_status(403));
+        });
+
+        let renamed =
+            block_on(rename_session(&fake, "sess_2", "  Server title  ")).expect("重命名成功");
+        assert_eq!(renamed.title, "Server title");
+        assert_eq!(
+            block_on(delete_session(&fake, "sess_2")),
+            Err(SessionActionFailure::Forbidden)
+        );
+        fake.read(|state| {
+            assert_eq!(
+                state.rename_calls,
+                vec![("sess_2".to_owned(), "  Server title  ".to_owned())]
+            );
+            assert_eq!(state.delete_calls, vec!["sess_2".to_owned()]);
+        });
     }
 }

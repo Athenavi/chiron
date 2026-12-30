@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -40,6 +40,12 @@ const MIGRATION_V11: &str = include_str!("schema_v11.sql");
 
 /// 版本 12：按用户 / 租户隔离的媒体资产元数据（`media_assets`；字节存于媒体目录）。
 const MIGRATION_V12: &str = include_str!("schema_v12.sql");
+
+/// 版本 13：按用户 / 租户隔离的工具启用偏好（`tool_preferences`；缺省行表示默认启用）。
+const MIGRATION_V13: &str = include_str!("schema_v13.sql");
+
+/// 版本 14：部署级模型 Provider 注册表（`model_providers`）。
+const MIGRATION_V14: &str = include_str!("schema_v14.sql");
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -138,8 +144,14 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 12 {
         apply_v12(conn)?;
     }
+    if current < 13 {
+        apply_v13(conn)?;
+    }
+    if current < 14 {
+        apply_v14(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 12, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 14, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -270,6 +282,23 @@ fn apply_v11(conn: &mut Connection) -> StoreResult<()> {
 /// 服务端配置的媒体目录。
 fn apply_v12(conn: &mut Connection) -> StoreResult<()> {
     apply_script(conn, MIGRATION_V12, "PRAGMA user_version = 12;")
+}
+
+/// 应用版本 13：新建按 (tenant_id, user_id) 隔离的工具启用偏好表（`tool_preferences`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v12 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表或版本号。迁移不写入任何偏好行：没有记录即默认启用。
+fn apply_v13(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V13, "PRAGMA user_version = 13;")
+}
+
+/// 应用版本 14：新建部署级模型 Provider 注册表（`model_providers`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v13 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。迁移不写入任何 Provider 行，也不保存任何 API key；
+/// 运行时默认 Provider 由管理员通过网关显式设置，否则继续使用旧的环境变量 Provider。
+fn apply_v14(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V14, "PRAGMA user_version = 14;")
 }
 
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
@@ -2619,5 +2648,340 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
             .expect("count all audit rows");
         assert_eq!(total, 1, "rejected rows must not be stored");
+    }
+
+    /// 依次应用 v1..v12，得到立即前一个版本（v12）的数据库。
+    fn open_v12_for_tool_preferences() -> Connection {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        apply_v1(&mut conn).expect("apply v1");
+        apply_v2(&mut conn).expect("apply v2");
+        apply_v3(&mut conn).expect("apply v3");
+        apply_v4(&mut conn).expect("apply v4");
+        apply_v5(&mut conn).expect("apply v5");
+        apply_v6(&mut conn).expect("apply v6");
+        apply_v7(&mut conn).expect("apply v7");
+        apply_v8(&mut conn).expect("apply v8");
+        apply_v9(&mut conn).expect("apply v9");
+        apply_v10(&mut conn).expect("apply v10");
+        apply_v11(&mut conn).expect("apply v11");
+        apply_v12(&mut conn).expect("apply v12");
+        conn
+    }
+
+    /// 依次应用 v1..v13，得到立即前一个版本（v13）的数据库。
+    fn open_v13_for_model_providers() -> Connection {
+        let mut conn = open_v12_for_tool_preferences();
+        apply_v13(&mut conn).expect("apply v13");
+        conn
+    }
+
+    #[test]
+    fn v12_to_v13_adds_tool_preferences_without_touching_existing_data() {
+        let mut conn = open_v12_for_tool_preferences();
+        assert_eq!(current_version(&conn).expect("v12 version"), 12);
+        assert_eq!(SCHEMA_VERSION, 14, "v14 must be the latest schema version");
+
+        conn.execute_batch(
+            "INSERT INTO users
+                 (id, email, username, name, role, tenant_id, password_hash, created_at, updated_at)
+             VALUES ('owner1', 'owner@example.com', 'owner', 'Owner', 'owner', 1,
+                     '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('sess_v12', 'kept session', 'm', 3, 4, 0, 'owner1', 1);
+             INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+             VALUES (1, 'owner1', '{\"theme\":\"chiron-dark\",\"language\":\"zh-CN\"}', 5);
+             INSERT INTO media_assets
+                 (id, tenant_id, user_id, filename, media_type, size, sha256, storage_key, created_at)
+             VALUES ('media_v12', 1, 'owner1', 'kept.png', 'image/png', 4,
+                     '0000000000000000000000000000000000000000000000000000000000000000',
+                     'opaque_key_v12', 6);",
+        )
+        .expect("seed v12 data");
+
+        assert_eq!(
+            apply(&mut conn).expect("upgrade v12 -> latest"),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+        let table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'tool_preferences'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("tool_preferences table");
+        assert_eq!(table, 1);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tool_preferences", [], |row| {
+                row.get(0)
+            })
+            .expect("count tool preferences");
+        assert_eq!(rows, 0, "migration must not insert default rows");
+
+        // 旧数据全部保留。
+        let email: String = conn
+            .query_row("SELECT email FROM users WHERE id = 'owner1'", [], |row| {
+                row.get(0)
+            })
+            .expect("old user survives");
+        assert_eq!(email, "owner@example.com");
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id = 'sess_v12'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old session survives");
+        assert_eq!(title, "kept session");
+        let value: String = conn
+            .query_row(
+                "SELECT value FROM user_preferences WHERE tenant_id = 1 AND user_id = 'owner1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old preferences survive");
+        assert_eq!(value, "{\"theme\":\"chiron-dark\",\"language\":\"zh-CN\"}");
+        let filename: String = conn
+            .query_row(
+                "SELECT filename FROM media_assets WHERE id = 'media_v12'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old media asset survives");
+        assert_eq!(filename, "kept.png");
+
+        // 偏好按 (tenant_id, user_id, tool_name) 隔离；同工具名可分别属于不同用户/租户。
+        for sql in [
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner1', 'tool_a', 0, 10)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner2', 'tool_a', 1, 11)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (2, 'owner1', 'tool_a', 0, 12)",
+        ] {
+            conn.execute(sql, []).expect("scoped preference insert");
+        }
+        // v13 约束仍然生效：非法作用域 / 空工具名 / 非法布尔 / 负时间 / 重复主键均被拒绝。
+        for sql in [
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (0, 'owner1', 'tool_b', 0, 1)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, '   ', 'tool_b', 0, 1)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner1', '   ', 0, 1)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner1', 'tool_b', 2, 1)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner1', 'tool_b', 0, -1)",
+            "INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner1', 'tool_a', 1, 13)",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "v13 constraint must reject: {sql}"
+            );
+        }
+
+        // 重复应用是无害空操作；版本号丢失后从 v12 重放也不会丢失偏好或旧数据。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 12;")
+            .expect("rewind version to 12");
+        assert_eq!(apply(&mut conn).expect("replay from v12"), SCHEMA_VERSION);
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tool_preferences", [], |row| {
+                row.get(0)
+            })
+            .expect("count kept preferences");
+        assert_eq!(kept, 3, "replaying latest must keep existing preferences");
+        let media: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_assets WHERE id = 'media_v12'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count kept media rows");
+        assert_eq!(media, 1, "replaying latest must keep v12 media data");
+    }
+
+    #[test]
+    fn v13_to_v14_adds_model_providers_without_touching_existing_data() {
+        let mut conn = open_v13_for_model_providers();
+        assert_eq!(current_version(&conn).expect("v13 version"), 13);
+        assert_eq!(SCHEMA_VERSION, 14, "v14 must be the latest schema version");
+
+        conn.execute_batch(
+            "INSERT INTO users
+                 (id, email, username, name, role, tenant_id, password_hash, created_at, updated_at)
+             VALUES ('owner14', 'owner14@example.com', 'owner14', 'Owner', 'owner', 1,
+                     '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('sess_v13', 'kept v13 session', 'm', 3, 4, 0, 'owner14', 1);
+             INSERT INTO tool_preferences (tenant_id, user_id, tool_name, enabled, updated_at)
+             VALUES (1, 'owner14', 'kept_tool', 0, 5);",
+        )
+        .expect("seed v13 data");
+
+        assert_eq!(
+            apply(&mut conn).expect("upgrade v13 -> v14"),
+            SCHEMA_VERSION
+        );
+        assert_eq!(current_version(&conn).expect("v14 version"), 14);
+
+        // 新表存在且迁移本身不写入任何 Provider 行。
+        let table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'model_providers'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("model_providers table");
+        assert_eq!(table, 1);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM model_providers", [], |row| row.get(0))
+            .expect("count model providers");
+        assert_eq!(rows, 0, "migration must not insert provider rows");
+
+        // 表结构只有环境变量引用列，没有任何明文密钥列。
+        let columns: Vec<String> = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(model_providers)")
+                .expect("table_info");
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("column names");
+            names
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("collect columns")
+        };
+        assert!(columns.iter().any(|name| name == "api_key_env"));
+        assert!(
+            !columns.iter().any(|name| name == "api_key" || name == "secret"),
+            "model_providers must not have a plaintext secret column: {columns:?}"
+        );
+
+        // v13 及更早的数据全部保留。
+        let email: String = conn
+            .query_row(
+                "SELECT email FROM users WHERE id = 'owner14'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old user survives");
+        assert_eq!(email, "owner14@example.com");
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id = 'sess_v13'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old session survives");
+        assert_eq!(title, "kept v13 session");
+        let tool_enabled: i64 = conn
+            .query_row(
+                "SELECT enabled FROM tool_preferences
+                 WHERE tenant_id = 1 AND user_id = 'owner14' AND tool_name = 'kept_tool'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old tool preference survives");
+        assert_eq!(tool_enabled, 0);
+
+        // 合法 Provider 行（环境变量引用、无密钥值）可写入。
+        conn.execute_batch(
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_a', 'Provider A', 'provider a', 'openai_compatible',
+                     'http://127.0.0.1:9/v1', 'MY_PROVIDER_KEY', '[\"model-a\",\"model-b\"]',
+                     'model-a', 1, 0, 10, 10);",
+        )
+        .expect("valid provider row");
+
+        // v14 约束：非法 kind、空名称/URL、非法布尔、默认但停用、重名、重复默认都被拒绝。
+        for sql in [
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_bad_kind', 'Bad Kind', 'bad kind', 'anthropic_messages',
+                     'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm', 1, 0, 1, 1)",
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_bad_name', '   ', '   ', 'openai_compatible',
+                     'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm', 1, 0, 1, 1)",
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_bad_url', 'Bad URL', 'bad url', 'openai_compatible',
+                     '   ', NULL, '[\"m\"]', 'm', 1, 0, 1, 1)",
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_bad_bool', 'Bad Bool', 'bad bool', 'openai_compatible',
+                     'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm', 2, 0, 1, 1)",
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_off_default', 'Off Default', 'off default', 'openai_compatible',
+                     'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm', 0, 1, 1, 1)",
+            "INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_dup_name', 'PROVIDER A', 'provider a', 'openai_compatible',
+                     'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm', 1, 0, 1, 1)",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "v14 constraint must reject: {sql}"
+            );
+        }
+        // 默认 Provider 至多一个。
+        conn.execute(
+            "UPDATE model_providers SET is_default = 1 WHERE id = 'prov_a'",
+            [],
+        )
+        .expect("first default allowed");
+        assert!(
+            conn.execute(
+                "INSERT INTO model_providers
+                     (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                      enabled, is_default, created_at, updated_at)
+                 VALUES ('prov_second_default', 'Second Default', 'second default',
+                         'openai_compatible', 'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm',
+                         1, 1, 1, 1)",
+                [],
+            )
+            .is_err(),
+            "v14 must allow at most one default provider"
+        );
+
+        // 重复应用无害；版本号丢失后从 v13 重放仍保留旧数据与 Provider。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 13;")
+            .expect("rewind version to 13");
+        assert_eq!(apply(&mut conn).expect("replay from v13"), SCHEMA_VERSION);
+        let providers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM model_providers", [], |row| row.get(0))
+            .expect("count kept providers");
+        assert_eq!(providers, 1, "replaying v14 must keep provider rows");
+        let sessions: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE id = 'sess_v13'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count kept sessions");
+        assert_eq!(sessions, 1, "replaying v14 must keep v13 sessions");
     }
 }

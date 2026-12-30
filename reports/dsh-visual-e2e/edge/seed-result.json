@@ -1,0 +1,647 @@
+{
+  "at": "2026-12-30T11:50:35.295Z",
+  "base": "http://127.0.0.1:24292",
+  "owner": {
+    "id": "usr_3e6255dba2a4c6b3a869b4a8d48fb870",
+    "email": "owner@chiron.local",
+    "name": "Local",
+    "role": "owner",
+    "tenant_id": 1
+  },
+  "sessions": {
+    "success": "sess_a8eeed04ea5b2fa52efb76ec28820539",
+    "failed": "sess_dd059652a2791c9909db34bc5cf41f3e",
+    "empty": "sess_0448146bbb6c72f740c996d46991e55d"
+  },
+  "knowledge_base_id": "kb_01a2c6c9abaa0001",
+  "seed_skill_id": "skill_01a2c6c9abd70006",
+  "enabled_skill_id": "skill_01a2c6c9abdc0007",
+  "agent_id": "agent_01a2c6c9abee0008",
+  "media_id": "media_01a2c6c9abf90009",
+  "extra_user_id": "usr_dsh_e2e_analyst",
+  "steps": [
+    {
+      "step": "owner_bootstrap",
+      "status": 200,
+      "user": {
+        "id": "usr_3e6255dba2a4c6b3a869b4a8d48fb870",
+        "email": "owner@chiron.local",
+        "name": "Local",
+        "role": "owner",
+        "tenant_id": 1,
+        "password_set": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "title",
+          "created_at",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_a8eeed04ea5b2fa52efb76ec28820539/messages",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "session_id",
+          "seq",
+          "role",
+          "content",
+          "created_at"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_a8eeed04ea5b2fa52efb76ec28820539/turns",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "turn_id",
+          "status",
+          "messages",
+          "input_tokens",
+          "output_tokens",
+          "error"
+        ]
+      }
+    },
+    {
+      "step": "successful_turn",
+      "session_id": "sess_a8eeed04ea5b2fa52efb76ec28820539",
+      "status": "completed",
+      "messages": [
+        {
+          "role": "assistant",
+          "seq": 2,
+          "content_chars": 126
+        }
+      ],
+      "input_tokens": 42,
+      "output_tokens": 18
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "title",
+          "created_at",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_dd059652a2791c9909db34bc5cf41f3e/messages",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "session_id",
+          "seq",
+          "role",
+          "content",
+          "created_at"
+        ]
+      }
+    },
+    {
+      "step": "failed_turn_request",
+      "status": 200,
+      "body": {
+        "success": true,
+        "data_status": "failed",
+        "data_error": "provider endpoint returned an error status: status 500: local stub synthetic failure for notification test",
+        "data_keys": [
+          "turn_id",
+          "status",
+          "messages",
+          "input_tokens",
+          "output_tokens",
+          "error"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "unread",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "notifications_after_failed_turn",
+      "total": 1,
+      "unread": 1,
+      "items": [
+        {
+          "id": "01a2c6c9aac60000",
+          "kind": "turn_failed"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "title",
+          "created_at",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "name",
+          "description",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases/kb_01a2c6c9abaa0001/documents",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "kbId",
+          "title",
+          "source",
+          "tags",
+          "format",
+          "contentBytes",
+          "createdAt",
+          "updatedAt",
+          "content"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases/kb_01a2c6c9abaa0001/documents",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "kbId",
+          "title",
+          "source",
+          "tags",
+          "format",
+          "contentBytes",
+          "createdAt",
+          "updatedAt",
+          "content"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/knowledge/bases?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/knowledge/bases/kb_01a2c6c9abaa0001/documents?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "knowledge",
+      "base_id": "kb_01a2c6c9abaa0001",
+      "base_total": 1,
+      "doc_total": 2,
+      "docs": [
+        "Release Checklist",
+        "验收清单"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "content",
+          "kind",
+          "scope",
+          "sessionId",
+          "tags",
+          "source",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "content",
+          "kind",
+          "scope",
+          "sessionId",
+          "tags",
+          "source",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "memories",
+      "total": 2,
+      "count": 2
+    },
+    {
+      "method": "POST",
+      "path": "/v1/skills",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "name",
+          "description",
+          "instructions",
+          "source",
+          "tags",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/skills",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "name",
+          "description",
+          "instructions",
+          "source",
+          "tags",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/skills/skill_01a2c6c9abdc0007",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "name",
+          "description",
+          "instructions",
+          "source",
+          "tags",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "skills",
+      "total": 2,
+      "skills": [
+        {
+          "name": "发布检查清单",
+          "enabled": true,
+          "source": "manual"
+        },
+        {
+          "name": "视觉验收助手",
+          "enabled": false,
+          "source": "manual"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "name",
+          "description",
+          "instructions",
+          "model",
+          "tools",
+          "visibility",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agents?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "agents",
+      "total": 1,
+      "agents": [
+        {
+          "name": "视觉验收代理",
+          "enabled": true,
+          "model": "chiron-e2e-model"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media",
+      "status": 201,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "filename",
+          "mediaType",
+          "size",
+          "sha256",
+          "createdAt"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "media",
+      "uploaded_id": "media_01a2c6c9abf90009",
+      "filename": "e2e-welcome.txt",
+      "total": 1,
+      "items": [
+        {
+          "filename": "e2e-welcome.txt",
+          "size": 58
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/users?limit=50&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/users/usr_dsh_e2e_analyst",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "id",
+          "username",
+          "name",
+          "email",
+          "role",
+          "createdAt",
+          "updatedAt"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/audit?limit=20&offset=0",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ]
+      }
+    },
+    {
+      "step": "admin",
+      "total_users": 2,
+      "roles": [
+        {
+          "email": "qa.analyst@example.local",
+          "name": "QA Analyst",
+          "role": "member"
+        },
+        {
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "role": "owner"
+        }
+      ],
+      "audit_total": 1,
+      "audit_actions": [
+        "admin.user.role_updated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "configured",
+          "provider",
+          "reason"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/plugins",
+      "status": 200,
+      "ok": true,
+      "summary": {
+        "success": true,
+        "dataKeys": [
+          "agentConfigured",
+          "tools",
+          "provider",
+          "reason",
+          "capabilities"
+        ]
+      }
+    },
+    {
+      "step": "runtime",
+      "models_configured": true,
+      "provider": {
+        "providerType": "openai_compatible",
+        "protocol": "openai_chat_completions",
+        "model": "chiron-e2e-model",
+        "credentialsConfigured": true,
+        "endpointOrigin": "http://127.0.0.1:24289",
+        "probeSupported": true
+      },
+      "plugin_keys": [
+        "agentConfigured",
+        "tools",
+        "provider",
+        "reason",
+        "capabilities"
+      ]
+    }
+  ]
+}

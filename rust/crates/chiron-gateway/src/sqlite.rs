@@ -32,7 +32,8 @@ use chiron_store::{
 };
 
 use crate::auth::{
-    AuthStore, AuthUser, NewUser, StoredPasswordMatch, hash_password, token_digest,
+    AuthStore, AuthUser, NewUser, PasswordChangeOutcome, ProfileUpdateOutcome, StoredPasswordMatch,
+    hash_password, normalize_profile_name, token_digest, validate_new_password,
     verify_stored_password,
 };
 use crate::config::{
@@ -47,7 +48,8 @@ use crate::knowledge::{
     NewKnowledgeBase, NewKnowledgeDocument,
 };
 use crate::notifications::{
-    NotificationMarkOutcome, NotificationPage, NotificationReadSummary, NotificationStore,
+    NotificationDeleteOutcome, NotificationDeleteSummary, NotificationMarkOutcome,
+    NotificationPage, NotificationReadSummary, NotificationStore,
 };
 use crate::preferences::{PreferencesStore, UserPreferences};
 use crate::session::{
@@ -296,6 +298,80 @@ impl AuthStore for SqliteAuthStore {
             .revoke_token(&token_digest(token))
             .unwrap_or(false)
     }
+
+    fn update_display_name(&self, user_id: &str, name: &str) -> ProfileUpdateOutcome {
+        let Some(name) = normalize_profile_name(name) else {
+            return ProfileUpdateOutcome::Invalid;
+        };
+        let update = UserUpdate::new()
+            .with_name(name.clone())
+            .with_nickname(name);
+        match self.store.update_user(user_id, update) {
+            Ok(user) => ProfileUpdateOutcome::Updated(auth_user_from_store(user)),
+            Err(StoreError::NotFound { .. }) => ProfileUpdateOutcome::NotFound,
+            Err(StoreError::InvalidInput(_)) => ProfileUpdateOutcome::Invalid,
+            Err(StoreError::Conflict(_)) => ProfileUpdateOutcome::Conflict,
+            Err(error) => {
+                tracing::error!(%error, "sqlite auth store: failed to update display name");
+                ProfileUpdateOutcome::Unavailable
+            }
+        }
+    }
+
+    fn change_password(
+        &self,
+        user_id: &str,
+        current_token: &str,
+        current_password: &str,
+        new_password: &str,
+    ) -> PasswordChangeOutcome {
+        if validate_new_password(new_password).is_err() {
+            return PasswordChangeOutcome::InvalidNewPassword;
+        }
+        let user = match self.store.get_user(user_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => return PasswordChangeOutcome::NotFound,
+            Err(error) => {
+                tracing::error!(%error, "sqlite auth store: failed to read user for password change");
+                return PasswordChangeOutcome::Unavailable;
+            }
+        };
+        let expected_hash = user.password_hash.clone();
+        if let Some(hash) = expected_hash.as_deref() {
+            if current_password.is_empty() {
+                return PasswordChangeOutcome::CurrentPasswordRequired;
+            }
+            match verify_stored_password(Some(hash), current_password) {
+                StoredPasswordMatch::Verified | StoredPasswordMatch::VerifiedLegacyBcrypt => {}
+                StoredPasswordMatch::Rejected => {
+                    return PasswordChangeOutcome::CurrentPasswordIncorrect;
+                }
+            }
+            if current_password == new_password {
+                return PasswordChangeOutcome::PasswordUnchanged;
+            }
+        }
+        let Some(new_hash) = hash_password(new_password) else {
+            return PasswordChangeOutcome::Unavailable;
+        };
+        let keep_token_hash = token_digest(current_token);
+        match self.store.change_user_password_and_revoke_other_tokens(
+            user_id,
+            expected_hash.as_deref(),
+            &new_hash,
+            &keep_token_hash,
+        ) {
+            Ok(user) => PasswordChangeOutcome::Changed {
+                user: auth_user_from_store(user),
+            },
+            Err(StoreError::Conflict(_)) => PasswordChangeOutcome::Conflict,
+            Err(StoreError::NotFound { .. }) => PasswordChangeOutcome::NotFound,
+            Err(error) => {
+                tracing::error!(%error, "sqlite auth store: failed to change password");
+                PasswordChangeOutcome::Unavailable
+            }
+        }
+    }
 }
 
 /// 使用 [`SqliteStore`] 的偏好存储。
@@ -469,6 +545,50 @@ impl NotificationStore for SqliteNotificationStore {
             Ok(summary) => Some(summary),
             Err(error) => {
                 tracing::error!(%error, "sqlite notification store: failed to mark notifications read");
+                None
+            }
+        }
+    }
+
+    fn try_delete_notification(
+        &self,
+        user: &AuthUser,
+        notification_id: &str,
+    ) -> NotificationDeleteOutcome {
+        match self
+            .store
+            .delete_notification(&notification_scope(user), notification_id)
+        {
+            Ok(Some(summary)) => NotificationDeleteOutcome::Deleted(summary),
+            Ok(None) => NotificationDeleteOutcome::NotFound,
+            Err(error) => {
+                tracing::error!(%error, "sqlite notification store: failed to delete notification");
+                NotificationDeleteOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_clear_read_notifications(&self, user: &AuthUser) -> Option<NotificationDeleteSummary> {
+        match self
+            .store
+            .clear_read_notifications(&notification_scope(user))
+        {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                tracing::error!(%error, "sqlite notification store: failed to clear read notifications");
+                None
+            }
+        }
+    }
+
+    fn try_clear_all_notifications(&self, user: &AuthUser) -> Option<NotificationDeleteSummary> {
+        match self
+            .store
+            .clear_all_notifications(&notification_scope(user))
+        {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                tracing::error!(%error, "sqlite notification store: failed to clear notifications");
                 None
             }
         }

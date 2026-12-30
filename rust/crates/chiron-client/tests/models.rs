@@ -7,7 +7,7 @@ mod support;
 
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, HttpChironClient, ModelProbeResult, ModelProbeStatus,
-    ModelProviderInfo, ModelsInfo,
+    MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE, ModelProviderInfo, ModelProviderInput, ModelsInfo,
 };
 use serde_json::{Value, json};
 use support::{StubResponse, StubServer};
@@ -487,4 +487,273 @@ async fn models_client_round_trips_through_a_real_gateway_and_provider_stub() {
     );
 
     server.abort();
+}
+
+fn provider_input() -> ModelProviderInput {
+    ModelProviderInput::new(
+        "Gamma",
+        "http://127.0.0.1:9/v1",
+        vec!["m1".to_owned(), "m2".to_owned()],
+    )
+    .with_api_key_env("CHIRON_TEST_PROVIDER_KEY")
+    .with_default_model("m2")
+}
+
+fn provider_record_json(
+    id: &str,
+    name: &str,
+    is_default: bool,
+    enabled: bool,
+) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "kind": "openai_compatible",
+        "baseUrl": "http://127.0.0.1:9/v1",
+        "apiKeyEnv": "CHIRON_TEST_PROVIDER_KEY",
+        "credentialConfigured": false,
+        "models": ["m1", "m2"],
+        "defaultModel": "m2",
+        "enabled": enabled,
+        "isDefault": is_default,
+        "createdAt": 10,
+        "updatedAt": 11,
+        // Unknown fields, including something that looks like a credential, are dropped.
+        "apiKey": LEAK
+    })
+}
+
+fn provider_list_data(
+    effective_source: &str,
+    effective_provider_id: Option<&str>,
+    legacy_provider: Option<Value>,
+    items: Vec<Value>,
+) -> Value {
+    json!({
+        "canManage": true,
+        "effectiveSource": effective_source,
+        "effectiveProviderId": effective_provider_id,
+        "legacyProvider": legacy_provider,
+        "items": items
+    })
+}
+
+#[tokio::test]
+async fn provider_registry_round_trip_uses_expected_endpoints_and_secret_free_dtos() {
+    let created_record = provider_record_json("prov_3", "Gamma", false, true);
+    let updated_record = provider_record_json("prov_2", "Bravo Updated", false, true);
+    let mut default_record = provider_record_json("prov_2", "Bravo Updated", true, true);
+    default_record["isDefault"] = json!(true);
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        StubResponse::json(
+            200,
+            envelope(provider_list_data(
+                "registry",
+                Some("prov_1"),
+                Some(provider_data()),
+                vec![
+                    provider_record_json("prov_1", "Alpha", true, true),
+                    provider_record_json("prov_2", "Bravo", false, true),
+                ],
+            )),
+        ),
+        StubResponse::json(201, envelope(created_record.clone())),
+        StubResponse::json(200, envelope(updated_record.clone())),
+        StubResponse::json(200, envelope(default_record.clone())),
+        StubResponse::json(
+            200,
+            envelope(json!({
+                "status": "ok",
+                "code": "ok",
+                "retryable": false,
+                "httpStatus": null,
+                "latencyMs": 21,
+                "model": "m2"
+            })),
+        ),
+        StubResponse::empty(204),
+    ])
+    .await;
+    let client = client_for(&server);
+    client.bootstrap_local().await.expect("bootstrap");
+
+    let list = client.get_providers().await.expect("provider list");
+    assert!(list.can_manage);
+    assert!(list.uses_registry_default());
+    assert_eq!(list.effective_source, "registry");
+    assert_eq!(list.effective_provider_id.as_deref(), Some("prov_1"));
+    assert_eq!(list.items.len(), 2);
+    assert_eq!(list.items[0].id, "prov_1");
+    assert!(list.items[0].is_default);
+    assert!(!list.items[0].credential_configured);
+    assert_eq!(list.items[0].api_key_env.as_deref(), Some("CHIRON_TEST_PROVIDER_KEY"));
+    assert_eq!(
+        list.legacy_provider
+            .as_ref()
+            .map(|provider| provider.provider_type.as_str()),
+        Some("openai_compatible")
+    );
+    assert_no_leak(&list);
+
+    let input = provider_input();
+    let created = client.create_provider(&input).await.expect("create provider");
+    assert_eq!(created.id, "prov_3");
+    assert_eq!(created.name, "Gamma");
+    assert_no_leak(&created);
+
+    let updated = client
+        .update_provider("prov_2", &input)
+        .await
+        .expect("update provider");
+    assert_eq!(updated.name, "Bravo Updated");
+    assert_no_leak(&updated);
+
+    let default = client
+        .set_default_provider("prov_2")
+        .await
+        .expect("set default");
+    assert!(default.is_default);
+    assert_no_leak(&default);
+
+    let probe = client.probe_provider("prov_2").await.expect("probe provider");
+    assert_eq!(probe.status, ModelProbeStatus::Ok);
+    assert_eq!(probe.model.as_deref(), Some("m2"));
+    assert_no_leak(&probe);
+
+    client
+        .delete_provider("prov_2")
+        .await
+        .expect("delete provider");
+    assert!(client.is_authenticated());
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 7, "auth + six provider-registry calls");
+    assert_eq!(requests[1].method, "GET");
+    assert_eq!(requests[1].target, "/v1/models/providers");
+    assert_eq!(requests[2].method, "POST");
+    assert_eq!(requests[2].target, "/v1/models/providers");
+    let create_body = requests[2].body_json();
+    assert_eq!(
+        create_body,
+        json!({
+            "name": "Gamma",
+            "kind": MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE,
+            "baseUrl": "http://127.0.0.1:9/v1",
+            "apiKeyEnv": "CHIRON_TEST_PROVIDER_KEY",
+            "models": ["m1", "m2"],
+            "defaultModel": "m2",
+            "enabled": true
+        })
+    );
+    assert!(!requests[2].body_text().contains(LEAK));
+    assert_eq!(requests[3].method, "PUT");
+    assert_eq!(requests[3].target, "/v1/models/providers/prov_2");
+    assert_eq!(requests[4].method, "POST");
+    assert_eq!(requests[4].target, "/v1/models/providers/prov_2/default");
+    assert_eq!(requests[5].method, "POST");
+    assert_eq!(requests[5].target, "/v1/models/providers/prov_2/probe");
+    assert_eq!(requests[6].method, "DELETE");
+    assert_eq!(requests[6].target, "/v1/models/providers/prov_2");
+    let expected_auth = format!("Bearer {TOKEN}");
+    for request in requests.iter().skip(1) {
+        assert_eq!(request.header("authorization"), Some(expected_auth.as_str()));
+    }
+}
+
+#[tokio::test]
+async fn provider_registry_rejects_bad_payloads_and_maps_api_errors() {
+    let bad_record = provider_record_json("prov_bad", "Bad", false, true);
+    let mut bad_record = bad_record;
+    bad_record["baseUrl"] = json!("https://user:password@example.test/v1?api_key=query-secret");
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope()),
+        // effectiveSource=registry without an effective id.
+        StubResponse::json(
+            200,
+            envelope(provider_list_data("registry", None, None, vec![])),
+        ),
+        // effectiveSource=registry but the effective id is not the default item.
+        StubResponse::json(
+            200,
+            envelope(provider_list_data(
+                "registry",
+                Some("prov_missing"),
+                None,
+                vec![provider_record_json("prov_1", "Alpha", true, true)],
+            )),
+        ),
+        // environment source without legacy provider.
+        StubResponse::json(
+            200,
+            envelope(provider_list_data("environment", None, None, vec![])),
+        ),
+        // 201 with an unsafe base URL and embedded secret.
+        StubResponse::json(201, envelope(bad_record)),
+        StubResponse::json(403, error_body("forbidden", "insufficient permissions")),
+        StubResponse::json(
+            409,
+            error_body(
+                "model_provider_conflict",
+                "model provider conflicts with an existing configuration",
+            ),
+        ),
+        StubResponse::json(
+            400,
+            error_body("invalid_model_provider", "model provider configuration is invalid"),
+        ),
+        StubResponse::json(401, error_body("unauthorized", "authentication required")),
+    ])
+    .await;
+    let client = client_for(&server);
+    client.bootstrap_local().await.expect("bootstrap");
+
+    assert!(matches!(
+        client.get_providers().await,
+        Err(ClientError::InvalidResponse(_))
+    ));
+    assert!(matches!(
+        client.get_providers().await,
+        Err(ClientError::InvalidResponse(_))
+    ));
+    assert!(matches!(
+        client.get_providers().await,
+        Err(ClientError::InvalidResponse(_))
+    ));
+    let input = provider_input();
+    assert!(matches!(
+        client.create_provider(&input).await,
+        Err(ClientError::InvalidResponse(_))
+    ));
+    assert!(matches!(
+        client.create_provider(&input).await,
+        Err(ClientError::HttpStatus {
+            status: 403,
+            code: Some(code),
+            ..
+        }) if code == "forbidden"
+    ));
+    assert!(matches!(
+        client.create_provider(&input).await,
+        Err(ClientError::HttpStatus {
+            status: 409,
+            code: Some(code),
+            ..
+        }) if code == "model_provider_conflict"
+    ));
+    assert!(matches!(
+        client.create_provider(&input).await,
+        Err(ClientError::HttpStatus {
+            status: 400,
+            code: Some(code),
+            ..
+        }) if code == "invalid_model_provider"
+    ));
+    assert!(client.is_authenticated(), "non-401 errors keep the token");
+
+    assert!(matches!(
+        client.delete_provider("prov_2").await,
+        Err(ClientError::Unauthenticated(_))
+    ));
+    assert!(!client.is_authenticated(), "401 must drop the stored token");
 }

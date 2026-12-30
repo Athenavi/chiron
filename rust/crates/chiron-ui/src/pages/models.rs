@@ -1,101 +1,101 @@
-//! DSH 风格 Models 页面（独立 GPUI 实体 + 无窗口状态控制器）。
+//! DSH 风格 Models 页面：部署级 Provider 管理 + 真实探活 + 默认运行时切换。
 //!
-//! 本页是 Models 的第一切片：**只读当前配置 + 真实连通性探活**。
-//!
-//! - 配置来自真实 `ChironClient::get_models()`（`GET /v1/models`）：Provider 家族、协议、
-//!   模型名、是否已配置凭据（仅布尔）、端点 origin、是否支持真实探活；
-//! - “测试连接”来自真实 `ChironClient::probe_models()`（`POST /v1/models/probe`）：网关用
-//!   已注入的真实 Provider 发出一次最小 Chat Completions 请求；成功、上游失败、网关错误
-//!   与超时分别展示，不伪装成功，也不把上游 401 当成网关会话失效；
-//! - 不包含 API key 输入框、新增/编辑/删除 Provider、切换模型或任何“仅内存生效”的管理
-//!   控件。多 Provider 管理、密钥存储、模型目录、会话/按 Agent 模型选择尚未实现；
-//! - 文案使用页面内 `zh-CN` / `en-US` / `ar` 小表，不改共享 `i18n.rs`；颜色、字体、圆角、
-//!   间距来自 `DshPalette` / `dsh_tokens`，按钮与徽标复用共享 DSH 组件。
-//! - 不引用 `AppShell` 或 `shell::*` 的私有状态，桌面与 wasm 共用。
+//! - 列表来自真实 `GET /v1/models/providers`：名称、类型、模型、base URL、凭据**环境变量名**、
+//!   是否已配置凭据（bool）、启用、默认与当前生效来源；**绝不显示或提交 API key 明文**；
+//! - 新增/编辑/删除/设默认/测试连接全部走真实 client 方法；仅 `canManage`（owner/admin）显示
+//!   动作，非管理员显示清晰的只读权限说明；
+//! - 默认 Provider 由 `POST .../{id}/default` 切换，网关在下一次回合开始时按注册表默认选择
+//!   Provider 与模型（无需重启）；没有默认时回退旧环境变量 Provider；
+//! - 页面内自带 zh-CN / en-US / ar 文案表，主题/字号/圆角/间距使用 `DshPalette` / `dsh_tokens`；
+//! - 凭据只引用环境变量名；服务端修改环境变量后需要重启网关才能在探活/运行时生效（页面明确提示）。
+//! - 不做密钥输入、密钥池、模型目录自动发现或会话级模型选择。
 //!
 //! # Shell 接入
 //!
+//! Shell 的 PageHost 懒创建本页，订阅 [`ModelsEvent`]：`Unauthenticated` 回退登录流程；主题/语言
+//! 变化调用 [`ModelsPage::set_theme`] / [`ModelsPage::set_lang`]。本模块不引用 `AppShell` 私有字段。
+//!
 //! ```ignore
-//! // 真实 client；进入 Models 页面时创建一次（或用 Option<Entity<ModelsPage>> 懒加载）：
 //! let models = cx.new(|_| ModelsPage::new(client.clone(), theme_name, lang));
-//! // 未认证事件：本页不内嵌登录表单，通知 Shell 切到登录流程。
-//! let _sub = cx.subscribe(&models, |_shell: &mut AppShell, _page, event: &ModelsEvent, cx| {
-//!     match event {
-//!         ModelsEvent::Unauthenticated => { /* 收起认证 UI / 切到登录页 */ }
-//!     }
+//! let _sub = cx.subscribe(&models, |shell: &mut AppShell, _page, event: &ModelsEvent, cx| {
+//!     match event { ModelsEvent::Unauthenticated => { /* 回退登录 */ } }
 //!     cx.notify();
 //! });
-//! // 渲染页面：.child(models.clone())
-//! // 每次主题或语言变化后：
-//! let mut changed = false;
-//! models.update(cx, |page, cx| {
-//!     changed |= page.set_theme(theme_name);
-//!     changed |= page.set_lang(lang);
-//!     if changed { cx.notify(); }
-//! });
-//! // 需要重新读取配置（例如服务重启后）时：models.update(cx, |page, cx| { page.refresh(cx); });
+//! // .child(models.clone())
+//! // models.update(cx, |page, cx| { let mut changed = page.set_theme(theme); changed |= page.set_lang(lang); if changed { cx.notify(); } });
 //! ```
-//!
-//! 首次渲染会自动读取一次配置（幂等）；探活只在用户点击或宿主调用 [`ModelsPage::probe`]
-//! 时执行。主题切换、语言切换不丢配置或探活结果；刷新会清空旧探活结果。
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use chiron_client::{
-    ChironClient, ClientError, ModelProbeResult, ModelProbeStatus, ModelProviderInfo, ModelsInfo,
+    ChironClient, ClientError, MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE, ModelProbeResult,
+    ModelProbeStatus, ModelProviderInput, ModelProviderList, ModelProviderRecord,
     TransportErrorKind,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
 use gpui_kit::*;
 
-use crate::components::{Badge, BadgeTone, Button, ButtonSize, apply_type, color};
+use crate::components::{
+    apply_type, color, Badge, BadgeTone, Button, ButtonSize, InputField,
+};
 use crate::dsh_theme::{DshPalette as Palette, DshTheme, dsh_theme_for};
 use crate::dsh_tokens::{
-    DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_SPACE_2, DSH_SPACE_6, DSH_SPACE_8,
-    DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_24, DSH_SPACE_32, DSH_TYPE_BASE_16_STRONG,
-    DSH_TYPE_CODE_SMALL, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_MICRO, DSH_TYPE_SMALL,
-    DSH_TYPE_TITLE_L,
+    DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_SPACE_4, DSH_SPACE_6, DSH_SPACE_8,
+    DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_24, DSH_SPACE_32,
+    DSH_TYPE_BASE_16_STRONG, DSH_TYPE_CODE_SMALL, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG,
+    DSH_TYPE_MICRO, DSH_TYPE_SMALL, DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
 };
-use crate::i18n::{Lang, Msg, tr};
+use crate::i18n::{tr, Lang, Msg};
 use crate::icons::{Icon, IconKind};
 use crate::theme::ThemeName;
 
-/// Models 内容列最大宽度（DSH ModelsSection：720px）。
 const MODELS_CONTENT_WIDTH: f32 = 720.0;
-/// 状态卡片中的图标容器边长。
 const MODELS_STATE_ICON_SIZE: f32 = 40.0;
-/// Provider 卡片头部图标容器边长。
 const MODELS_PROVIDER_ICON_SIZE: f32 = 36.0;
-/// 信息行最小高度。
-const MODELS_ROW_MIN_HEIGHT: f32 = 44.0;
-/// 卡片内边距。
 const MODELS_CARD_PADDING: f32 = 14.0;
 
 // ---------------------------------------------------------------------------
-// 数据源抽象
+// 数据源
 // ---------------------------------------------------------------------------
 
-/// Models 页面需要的异步 future 类型（native 要求 `Send`，wasm 不要求）。
+/// Models 页面的异步 future 类型（native 要求 `Send`，wasm 不要求）。
 #[cfg(not(target_arch = "wasm32"))]
 pub type ModelsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-/// Models 页面需要的异步 future 类型（wasm 版本）。
+/// Models 页面的异步 future 类型（wasm 版本）。
 #[cfg(target_arch = "wasm32")]
 pub type ModelsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// Models 页面的最小数据源。
-///
-/// 只有两个真实能力：读取当前配置、执行真实探活。故意没有保存/新增/删除 Provider 或写入
-/// 密钥的方法——这些后端能力尚不存在，页面不能伪装成功。
+/// Models 页面的真实数据源；全部方法对应 `ChironClient` 的真实 Provider 注册表 API。
 pub trait ModelsSource: Send + Sync {
-    /// `GET /v1/models`：当前 Provider 的安全只读描述。
-    fn get_models(&self) -> ModelsFuture<'_, Result<ModelsInfo, ClientError>>;
-    /// `POST /v1/models/probe`：一次真实探活。
-    fn probe_models(&self) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>>;
+    /// 列出部署级 Provider 注册表与运行时来源。
+    fn get_providers(&self) -> ModelsFuture<'_, Result<ModelProviderList, ClientError>>;
+    /// 创建 Provider（owner/admin）。
+    fn create_provider(
+        &self,
+        input: ModelProviderInput,
+    ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>>;
+    /// 全量更新 Provider（owner/admin）。
+    fn update_provider(
+        &self,
+        id: String,
+        input: ModelProviderInput,
+    ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>>;
+    /// 删除 Provider（owner/admin）。
+    fn delete_provider(&self, id: String) -> ModelsFuture<'_, Result<(), ClientError>>;
+    /// 设默认 Provider（owner/admin）；下一次回合开始生效。
+    fn set_default_provider(
+        &self,
+        id: String,
+    ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>>;
+    /// 对指定 Provider 做真实探活（owner/admin）。
+    fn probe_provider(&self, id: String) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>>;
 }
 
 /// 用真实 `ChironClient` 实现 [`ModelsSource`]。
@@ -104,19 +104,51 @@ pub struct ClientModelsSource {
 }
 
 impl ClientModelsSource {
-    /// 包装真实客户端；不缓存密钥、不读取任何环境变量。
+    /// 包装真实客户端；不读取环境变量、不缓存任何密钥。
     pub fn new(client: Arc<dyn ChironClient>) -> Self {
         Self { client }
     }
 }
 
 impl ModelsSource for ClientModelsSource {
-    fn get_models(&self) -> ModelsFuture<'_, Result<ModelsInfo, ClientError>> {
-        Box::pin(async move { self.client.get_models().await })
+    fn get_providers(&self) -> ModelsFuture<'_, Result<ModelProviderList, ClientError>> {
+        let client = self.client.clone();
+        Box::pin(async move { client.get_providers().await })
     }
 
-    fn probe_models(&self) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>> {
-        Box::pin(async move { self.client.probe_models().await })
+    fn create_provider(
+        &self,
+        input: ModelProviderInput,
+    ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>> {
+        let client = self.client.clone();
+        Box::pin(async move { client.create_provider(&input).await })
+    }
+
+    fn update_provider(
+        &self,
+        id: String,
+        input: ModelProviderInput,
+    ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>> {
+        let client = self.client.clone();
+        Box::pin(async move { client.update_provider(&id, &input).await })
+    }
+
+    fn delete_provider(&self, id: String) -> ModelsFuture<'_, Result<(), ClientError>> {
+        let client = self.client.clone();
+        Box::pin(async move { client.delete_provider(&id).await })
+    }
+
+    fn set_default_provider(
+        &self,
+        id: String,
+    ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>> {
+        let client = self.client.clone();
+        Box::pin(async move { client.set_default_provider(&id).await })
+    }
+
+    fn probe_provider(&self, id: String) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>> {
+        let client = self.client.clone();
+        Box::pin(async move { client.probe_provider(&id).await })
     }
 }
 
@@ -127,13 +159,13 @@ impl From<Arc<dyn ChironClient>> for ClientModelsSource {
 }
 
 // ---------------------------------------------------------------------------
-// 错误分类（只保留稳定类别与 HTTP 状态，不保存服务端自由文本）
+// 错误分类
 // ---------------------------------------------------------------------------
 
-/// 页面可展示的加载/请求错误类别。
+/// 页面可展示的错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelsErrorKind {
-    /// 客户端自身的配置错误。
+    /// 客户端配置错误。
     Configuration,
     /// 无法连接网关或传输失败。
     Network,
@@ -141,15 +173,19 @@ pub enum ModelsErrorKind {
     Timeout,
     /// 会话缺失、失效或 401。
     Unauthenticated,
-    /// 当前角色缺少所需权限（403）。
+    /// 403（含非管理员调用管理动作）。
     Forbidden,
-    /// 网关没有 Models 接口（404）。
+    /// 404（Provider 不存在或接口不存在）。
     NotFound,
-    /// 429：请求过于频繁，或已有探活正在进行。
+    /// 409（重名、默认可禁用约束等）。
+    Conflict,
+    /// 400（Provider 配置/字段校验失败）。
+    Validation,
+    /// 429（请求频繁或已有探活）。
     RateLimited,
-    /// 503：网关没有注入 Provider。
+    /// 503（注册表/Provider 服务不可用）。
     ProviderUnavailable,
-    /// 500–599：网关内部错误。
+    /// 5xx 网关内部错误。
     Server,
     /// 其他非成功 HTTP 状态。
     Http,
@@ -157,12 +193,12 @@ pub enum ModelsErrorKind {
     ResponseTooLarge,
     /// 成功状态码但响应格式不符合契约。
     InvalidResponse,
-    /// 当前客户端不支持该操作。
+    /// 当前客户端不支持。
     Unsupported,
 }
 
-/// 脱敏后的错误分类；不保存 `ClientError` 中的服务器消息或错误码文本。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 脱敏后的错误分类；不保存服务器消息文本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelsError {
     /// 错误类别。
     pub kind: ModelsErrorKind,
@@ -171,7 +207,7 @@ pub struct ModelsError {
 }
 
 impl ModelsError {
-    /// 把客户端错误归类；丢弃原始消息与任意文本。
+    /// 把客户端错误归类；丢弃原始消息。
     pub fn from_client(error: &ClientError) -> Self {
         let (kind, status) = match error {
             ClientError::Config(_) => (ModelsErrorKind::Configuration, None),
@@ -180,19 +216,15 @@ impl ModelsError {
                 ..
             } => (ModelsErrorKind::Timeout, None),
             ClientError::Transport { .. } => (ModelsErrorKind::Network, None),
-            ClientError::HttpStatus { status, code, .. } => {
+            ClientError::HttpStatus { status, .. } => {
                 let kind = match status {
+                    400 => ModelsErrorKind::Validation,
                     401 => ModelsErrorKind::Unauthenticated,
                     403 => ModelsErrorKind::Forbidden,
                     404 => ModelsErrorKind::NotFound,
+                    409 => ModelsErrorKind::Conflict,
                     429 => ModelsErrorKind::RateLimited,
-                    503 if matches!(
-                        code.as_deref(),
-                        Some("provider_unavailable" | "service_unavailable")
-                    ) =>
-                    {
-                        ModelsErrorKind::ProviderUnavailable
-                    }
+                    503 => ModelsErrorKind::ProviderUnavailable,
                     500..=599 => ModelsErrorKind::Server,
                     _ => ModelsErrorKind::Http,
                 };
@@ -207,7 +239,7 @@ impl ModelsError {
     }
 
     /// 是否表示会话已不可用。
-    pub fn is_unauthenticated(&self) -> bool {
+    pub fn is_unauthenticated(self) -> bool {
         self.kind == ModelsErrorKind::Unauthenticated
     }
 }
@@ -219,66 +251,232 @@ impl From<&ClientError> for ModelsError {
 }
 
 // ---------------------------------------------------------------------------
-// 页面状态与事件
+// 表单输入校验
 // ---------------------------------------------------------------------------
 
-/// 当前 Provider 配置的加载阶段。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 本地表单校验失败原因（不发起网络请求）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFormProblem {
+    /// 名称为空。
+    NameRequired,
+    /// 名称超过 100 字符。
+    NameTooLong,
+    /// Base URL 形式非法。
+    BaseUrlInvalid,
+    /// 凭据引用不是合法的大写环境变量名。
+    ApiKeyEnvInvalid,
+    /// 模型列表为空/过多/单个过长。
+    ModelsInvalid,
+    /// 默认模型不在模型列表中。
+    DefaultModelInvalid,
+}
+
+fn valid_base_url(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if rest.is_empty()
+        || value.trim() != value
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || value.contains('?')
+        || value.contains('#')
+        || value.contains('@')
+    {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    !authority.is_empty()
+}
+
+fn valid_api_key_env(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 64 {
+        return false;
+    }
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_uppercase() || first == '_')
+        && chars.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+}
+
+/// 把表单原始字符串解析成真实 [`ModelProviderInput`]；仅做本地校验，服务端仍会最终校验。
+///
+/// 凭据字段只接受环境变量名；任何看起来像 API key 明文的值都被拒绝。模型列表按逗号、
+/// 中文逗号或换行拆分，去空白、去重，至少 1 个、最多 32 个、单个最多 200 字符。
+pub fn build_provider_input(
+    name: &str,
+    base_url: &str,
+    api_key_env: &str,
+    models_text: &str,
+    default_model: &str,
+    enabled: bool,
+) -> Result<ModelProviderInput, ProviderFormProblem> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ProviderFormProblem::NameRequired);
+    }
+    if name.chars().count() > 100 {
+        return Err(ProviderFormProblem::NameTooLong);
+    }
+    let base_url = base_url.trim();
+    if !valid_base_url(base_url) {
+        return Err(ProviderFormProblem::BaseUrlInvalid);
+    }
+    let api_key_env = api_key_env.trim();
+    if !api_key_env.is_empty() && !valid_api_key_env(api_key_env) {
+        return Err(ProviderFormProblem::ApiKeyEnvInvalid);
+    }
+    let mut models: Vec<String> = Vec::new();
+    for raw in models_text.split([',', '，', '\n', '\r']) {
+        let model = raw.trim();
+        if model.is_empty() {
+            continue;
+        }
+        if model.chars().count() > 200 || model.contains('\0') {
+            return Err(ProviderFormProblem::ModelsInvalid);
+        }
+        if !models.iter().any(|existing| existing == model) {
+            models.push(model.to_owned());
+        }
+    }
+    if models.is_empty() || models.len() > 32 {
+        return Err(ProviderFormProblem::ModelsInvalid);
+    }
+    let default_model = default_model.trim();
+    let default_model = if default_model.is_empty() {
+        None
+    } else if models.iter().any(|model| model == default_model) {
+        Some(default_model.to_owned())
+    } else {
+        return Err(ProviderFormProblem::DefaultModelInvalid);
+    };
+    Ok(ModelProviderInput {
+        name: name.to_owned(),
+        kind: MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE.to_owned(),
+        base_url: base_url.to_owned(),
+        api_key_env: (!api_key_env.is_empty()).then(|| api_key_env.to_owned()),
+        models,
+        default_model,
+        enabled,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 控制器状态
+// ---------------------------------------------------------------------------
+
+/// 注册表列表的加载阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelsLoad {
-    /// 尚未开始（首次渲染会自动开始）。
+    /// 尚未开始。
+    #[default]
     Idle,
-    /// 正在读取；旧配置会被清空，避免展示过期信息。
+    /// 正在读取；旧列表已清空，避免展示过期状态。
     Loading,
-    /// 已取得真实结果（可能明确为未配置）。
+    /// 已取得真实列表。
     Ready,
-    /// 读取失败（含 401）。
+    /// 读取失败。
     Failed(ModelsError),
 }
 
-/// 探活阶段。
+/// 正在进行的真实管理动作（同时只允许一个）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProbePhase {
-    /// 尚未测试（或配置刚刷新）。
-    Idle,
-    /// 正在等待网关/上游；按钮禁用，重复点击被控制器拒绝。
-    Running,
-    /// 网关已执行探活并返回真实结果（可能成功、上游失败或不支持）。
-    Done(ModelProbeResult),
-    /// 探活请求本身失败（网关 401/403/429/500/503、传输或解析错误）。
-    Failed(ModelsError),
+pub enum ModelsAction {
+    /// 创建 Provider。
+    Create,
+    /// 更新指定 Provider。
+    Update(String),
+    /// 删除指定 Provider。
+    Delete(String),
+    /// 把指定 Provider 设为默认。
+    SetDefault(String),
+    /// 探活指定 Provider。
+    Probe(String),
 }
 
-/// 页面发往宿主的唯一事件。
+/// 一次真实动作的成功结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelsActionOutcome {
+    /// 创建/更新/设默认成功。
+    Saved,
+    /// 删除成功。
+    Deleted,
+    /// 探活返回真实结果（可能是上游失败/unsupported，但调用本身成功）。
+    Probed(ModelProbeResult),
+}
+
+/// 动作完成后的页面效果。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModelsEffect {
+    /// 需要发给宿主的事件。
+    pub event: Option<ModelsEvent>,
+    /// 是否需要重新读取注册表（创建/更新/删除/设默认后）。
+    pub reload: bool,
+}
+
+/// 打开中的编辑器目标；`revision` 变化时页面重新填充输入框。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEditor {
+    /// 编辑已有 Provider 的 id；`None` 表示新增。
+    pub id: Option<String>,
+    /// 每次打开编辑器递增；页面据此重新初始化输入框。
+    pub revision: u64,
+}
+
+/// 页面事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelsEvent {
-    /// 配置读取或探活收到 401；Shell 应切到登录流程。
+    /// 会话失效（401）；Shell 应回退登录流程。
     Unauthenticated,
 }
 
-// ---------------------------------------------------------------------------
-// 无窗口状态控制器
-// ---------------------------------------------------------------------------
+impl From<ModelsEvent> for ModelsEffect {
+    fn from(event: ModelsEvent) -> Self {
+        Self {
+            event: Some(event),
+            reload: false,
+        }
+    }
+}
 
-/// Models 页面状态机；不依赖 GPUI，可在无窗口测试中直接驱动。
+/// Models 无窗口控制器。
 pub struct ModelsController {
     source: Arc<dyn ModelsSource>,
     load: ModelsLoad,
-    config: Option<ModelsInfo>,
-    probe: ProbePhase,
+    list: Option<ModelProviderList>,
+    busy: Option<ModelsAction>,
+    action_error: Option<ModelsError>,
+    form_problem: Option<ProviderFormProblem>,
+    editor: Option<ProviderEditor>,
+    pending_delete: Option<String>,
+    probes: HashMap<String, Result<ModelProbeResult, ModelsError>>,
     load_epoch: u64,
-    probe_epoch: u64,
+    action_epoch: u64,
+    editor_revision: u64,
 }
 
 impl ModelsController {
-    /// 创建空闲控制器；在 [`ModelsController::begin_load`] 前不会发出请求。
+    /// 创建空闲控制器。
     pub fn new(source: Arc<dyn ModelsSource>) -> Self {
         Self {
             source,
             load: ModelsLoad::Idle,
-            config: None,
-            probe: ProbePhase::Idle,
+            list: None,
+            busy: None,
+            action_error: None,
+            form_problem: None,
+            editor: None,
+            pending_delete: None,
+            probes: HashMap::new(),
             load_epoch: 0,
-            probe_epoch: 0,
+            action_epoch: 0,
+            editor_revision: 0,
         }
     }
 
@@ -287,612 +485,539 @@ impl ModelsController {
         &self.source
     }
 
-    /// 配置加载阶段。
-    pub fn load(&self) -> &ModelsLoad {
-        &self.load
+    /// 当前加载阶段。
+    pub fn load(&self) -> ModelsLoad {
+        self.load
     }
 
-    /// 最近一次成功读取的真实配置。
-    pub fn config(&self) -> Option<&ModelsInfo> {
-        self.config.as_ref()
+    /// 最近一次真实列表。
+    pub fn list(&self) -> Option<&ModelProviderList> {
+        self.list.as_ref()
     }
 
-    /// 当前探活阶段。
-    pub fn probe_phase(&self) -> &ProbePhase {
-        &self.probe
+    /// 当前是否允许管理动作（owner/admin）。
+    pub fn can_manage(&self) -> bool {
+        self.list
+            .as_ref()
+            .is_some_and(|list| list.can_manage)
     }
 
-    /// 是否正在探活。
-    pub fn is_probe_running(&self) -> bool {
-        matches!(self.probe, ProbePhase::Running)
+    /// 正在进行中的动作。
+    pub fn busy(&self) -> Option<&ModelsAction> {
+        self.busy.as_ref()
     }
 
-    /// 当前是否允许发起探活：已加载、Provider 已配置且支持真实探活、没有进行中的探活。
-    pub fn can_probe(&self) -> bool {
-        if self.load != ModelsLoad::Ready || self.is_probe_running() {
-            return false;
-        }
-        self.config.as_ref().is_some_and(|info| {
-            info.configured && info.provider.as_ref().is_some_and(|p| p.probe_supported)
-        })
+    /// 是否正在执行动作。
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
     }
 
-    /// 开始（或重新）读取配置；正在加载时拒绝并返回 `None`。
+    /// 最近一次管理动作的失败分类（探活失败保存在每 Provider 的结果里）。
+    pub fn action_error(&self) -> Option<ModelsError> {
+        self.action_error
+    }
+
+    /// 本地表单校验失败原因。
+    pub fn form_problem(&self) -> Option<ProviderFormProblem> {
+        self.form_problem
+    }
+
+    /// 当前打开的编辑器目标。
+    pub fn editor(&self) -> Option<&ProviderEditor> {
+        self.editor.as_ref()
+    }
+
+    /// 等待第二次确认删除的 Provider id。
+    pub fn pending_delete(&self) -> Option<&str> {
+        self.pending_delete.as_deref()
+    }
+
+    /// 指定 Provider 最近一次探活结果（含网关错误）。
+    pub fn probe_result(
+        &self,
+        id: &str,
+    ) -> Option<&Result<ModelProbeResult, ModelsError>> {
+        self.probes.get(id)
+    }
+
+    /// 开始（或重新）读取 Provider 注册表；加载中或动作进行中返回 `None`。
     ///
-    /// 刷新会清空旧配置与旧探活结果，并让尚未返回的探活结果失效。
+    /// 读取会清空旧列表、编辑器、确认删除状态与探活结果。
     pub fn begin_load(&mut self) -> Option<u64> {
-        if self.load == ModelsLoad::Loading {
+        if self.load == ModelsLoad::Loading || self.busy.is_some() {
             return None;
         }
         self.load_epoch = self.load_epoch.wrapping_add(1);
-        self.probe_epoch = self.probe_epoch.wrapping_add(1);
         self.load = ModelsLoad::Loading;
-        self.config = None;
-        self.probe = ProbePhase::Idle;
+        self.list = None;
+        self.editor = None;
+        self.form_problem = None;
+        self.action_error = None;
+        self.pending_delete = None;
+        self.probes.clear();
         Some(self.load_epoch)
     }
 
-    /// 收回一次配置读取结果；过期 epoch 或非加载态的结果被丢弃。
-    ///
-    /// 返回需要发给宿主的事件（仅 401 时存在）。
+    /// 收回列表读取结果；过期 epoch 或非加载态被忽略。
     pub fn apply_load(
         &mut self,
         epoch: u64,
-        result: Result<ModelsInfo, ModelsError>,
+        result: Result<ModelProviderList, ModelsError>,
     ) -> Option<ModelsEvent> {
         if epoch != self.load_epoch || self.load != ModelsLoad::Loading {
             return None;
         }
-        let failure = match result {
-            Ok(info) if info.configured == info.provider.is_some() => {
-                self.config = Some(info);
-                self.load = ModelsLoad::Ready;
-                self.probe = ProbePhase::Idle;
-                return None;
-            }
-            // 配置与 Provider 描述矛盾：按契约错误处理，不渲染半真半假的状态。
-            Ok(_) => ModelsError {
-                kind: ModelsErrorKind::InvalidResponse,
-                status: None,
-            },
-            Err(error) => error,
-        };
-        let unauthenticated = failure.is_unauthenticated();
-        self.config = None;
-        self.load = ModelsLoad::Failed(failure);
-        self.probe = ProbePhase::Idle;
-        unauthenticated.then_some(ModelsEvent::Unauthenticated)
-    }
-
-    /// 开始一次真实探活；条件不满足或已有探活进行中时返回 `None`。
-    pub fn begin_probe(&mut self) -> Option<u64> {
-        if !self.can_probe() {
-            return None;
-        }
-        self.probe_epoch = self.probe_epoch.wrapping_add(1);
-        self.probe = ProbePhase::Running;
-        Some(self.probe_epoch)
-    }
-
-    /// 收回一次探活结果；过期 epoch 或非运行态的结果被丢弃。
-    ///
-    /// 探活请求本身 401 时会清空配置并返回 [`ModelsEvent::Unauthenticated`]；上游 401 属于
-    /// 正常的 [`ProbePhase::Done`] 结果，不会触发该事件。
-    pub fn apply_probe(
-        &mut self,
-        epoch: u64,
-        result: Result<ModelProbeResult, ModelsError>,
-    ) -> Option<ModelsEvent> {
-        if epoch != self.probe_epoch || self.probe != ProbePhase::Running {
-            return None;
-        }
         match result {
-            Ok(report) => {
-                self.probe = ProbePhase::Done(report);
+            Ok(list) => {
+                self.list = Some(list);
+                self.load = ModelsLoad::Ready;
+                self.action_error = None;
                 None
-            }
-            Err(error) if error.is_unauthenticated() => {
-                self.config = None;
-                self.probe = ProbePhase::Idle;
-                self.load = ModelsLoad::Failed(error);
-                Some(ModelsEvent::Unauthenticated)
             }
             Err(error) => {
-                self.probe = ProbePhase::Failed(error);
-                None
+                self.list = None;
+                self.load = ModelsLoad::Failed(error);
+                error
+                    .is_unauthenticated()
+                    .then_some(ModelsEvent::Unauthenticated)
+            }
+        }
+    }
+
+    /// 打开新增表单；非 Ready、动作中或非管理员时拒绝。
+    pub fn open_create(&mut self) -> bool {
+        if self.load != ModelsLoad::Ready || self.busy.is_some() || !self.can_manage() {
+            return false;
+        }
+        self.editor_revision = self.editor_revision.wrapping_add(1);
+        self.editor = Some(ProviderEditor {
+            id: None,
+            revision: self.editor_revision,
+        });
+        self.form_problem = None;
+        self.action_error = None;
+        self.pending_delete = None;
+        true
+    }
+
+    /// 打开编辑表单；Provider 必须存在于当前列表。
+    pub fn open_edit(&mut self, id: &str) -> bool {
+        if self.load != ModelsLoad::Ready || self.busy.is_some() || !self.can_manage() {
+            return false;
+        }
+        let exists = self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.items.iter().any(|item| item.id == id));
+        if !exists {
+            return false;
+        }
+        self.editor_revision = self.editor_revision.wrapping_add(1);
+        self.editor = Some(ProviderEditor {
+            id: Some(id.to_owned()),
+            revision: self.editor_revision,
+        });
+        self.form_problem = None;
+        self.action_error = None;
+        self.pending_delete = None;
+        true
+    }
+
+    /// 关闭编辑器（不发起请求）。
+    pub fn close_editor(&mut self) {
+        self.editor = None;
+        self.form_problem = None;
+    }
+
+    /// 设置本地表单校验问题。
+    pub fn set_form_problem(&mut self, problem: Option<ProviderFormProblem>) {
+        self.form_problem = problem;
+    }
+
+    /// 强制清除编辑器（用于刷新/删除确认打开时）。
+    fn clear_form(&mut self) {
+        self.editor = None;
+        self.form_problem = None;
+    }
+
+    /// 第一次点击删除：进入待确认状态；不会发起请求。
+    pub fn request_delete(&mut self, id: &str) -> bool {
+        if self.load != ModelsLoad::Ready || self.busy.is_some() || !self.can_manage() {
+            return false;
+        }
+        if !self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.items.iter().any(|item| item.id == id))
+        {
+            return false;
+        }
+        self.pending_delete = Some(id.to_owned());
+        self.action_error = None;
+        self.clear_form();
+        true
+    }
+
+    /// 取消待确认删除。
+    pub fn cancel_delete(&mut self, id: &str) -> bool {
+        if self.pending_delete.as_deref() == Some(id) {
+            self.pending_delete = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 开始保存编辑器内容（新增或全量更新）。
+    pub fn begin_save(&mut self, _input: ModelProviderInput) -> Option<u64> {
+        if self.load != ModelsLoad::Ready || self.busy.is_some() || !self.can_manage() {
+            return None;
+        }
+        let editor = self.editor.as_ref()?.clone();
+        self.action_epoch = self.action_epoch.wrapping_add(1);
+        self.busy = Some(match editor.id {
+            Some(id) => ModelsAction::Update(id),
+            None => ModelsAction::Create,
+        });
+        self.action_error = None;
+        self.form_problem = None;
+        Some(self.action_epoch)
+    }
+
+    /// 第二次点击删除：开始真实删除。
+    pub fn begin_delete(&mut self, id: &str) -> Option<u64> {
+        if self.load != ModelsLoad::Ready
+            || self.busy.is_some()
+            || !self.can_manage()
+            || self.pending_delete.as_deref() != Some(id)
+        {
+            return None;
+        }
+        self.pending_delete = None;
+        self.action_epoch = self.action_epoch.wrapping_add(1);
+        self.busy = Some(ModelsAction::Delete(id.to_owned()));
+        self.action_error = None;
+        Some(self.action_epoch)
+    }
+
+    /// 开始把指定 Provider 设为默认。
+    pub fn begin_set_default(&mut self, id: &str) -> Option<u64> {
+        if self.load != ModelsLoad::Ready || self.busy.is_some() || !self.can_manage() {
+            return None;
+        }
+        if !self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.items.iter().any(|item| item.id == id))
+        {
+            return None;
+        }
+        self.action_epoch = self.action_epoch.wrapping_add(1);
+        self.busy = Some(ModelsAction::SetDefault(id.to_owned()));
+        self.action_error = None;
+        Some(self.action_epoch)
+    }
+
+    /// 开始对指定 Provider 做真实探活。
+    pub fn begin_probe(&mut self, id: &str) -> Option<u64> {
+        if self.load != ModelsLoad::Ready || self.busy.is_some() || !self.can_manage() {
+            return None;
+        }
+        if !self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.items.iter().any(|item| item.id == id))
+        {
+            return None;
+        }
+        self.action_epoch = self.action_epoch.wrapping_add(1);
+        self.busy = Some(ModelsAction::Probe(id.to_owned()));
+        self.action_error = None;
+        self.probes.remove(id);
+        Some(self.action_epoch)
+    }
+
+    /// 收回管理动作结果；过期 epoch 被忽略。
+    ///
+    /// 成功保存/删除/设默认会关闭编辑器并请求重新加载列表；探活结果按 Provider 保存。
+    /// 401 会清空列表/编辑器并返回 [`ModelsEvent::Unauthenticated`]。
+    pub fn apply_action(
+        &mut self,
+        epoch: u64,
+        result: Result<ModelsActionOutcome, ModelsError>,
+    ) -> ModelsEffect {
+        if epoch != self.action_epoch {
+            return ModelsEffect::default();
+        }
+        let Some(action) = self.busy.take() else {
+            return ModelsEffect::default();
+        };
+        match result {
+            Ok(outcome) => {
+                let matches = matches!(
+                    (&action, &outcome),
+                    (ModelsAction::Create | ModelsAction::Update(_), ModelsActionOutcome::Saved)
+                        | (ModelsAction::Delete(_), ModelsActionOutcome::Deleted)
+                        | (ModelsAction::SetDefault(_), ModelsActionOutcome::Saved)
+                        | (ModelsAction::Probe(_), ModelsActionOutcome::Probed(_))
+                );
+                if !matches {
+                    return ModelsEffect::default();
+                }
+                if let ModelsAction::Probe(id) = &action
+                    && let ModelsActionOutcome::Probed(probe) = outcome
+                {
+                    self.probes.insert(id.clone(), Ok(probe));
+                    return ModelsEffect::default();
+                }
+                self.action_error = None;
+                self.form_problem = None;
+                self.pending_delete = None;
+                if matches!(action, ModelsAction::Create | ModelsAction::Update(_)) {
+                    self.editor = None;
+                }
+                ModelsEffect {
+                    event: None,
+                    reload: true,
+                }
+            }
+            Err(error) => {
+                if error.is_unauthenticated() {
+                    self.list = None;
+                    self.load = ModelsLoad::Failed(error);
+                    self.clear_form();
+                    self.pending_delete = None;
+                    self.probes.clear();
+                    self.action_error = None;
+                    return ModelsEvent::Unauthenticated.into();
+                }
+                match action {
+                    ModelsAction::Probe(id) => {
+                        self.probes.insert(id, Err(error));
+                    }
+                    _ => self.action_error = Some(error),
+                }
+                ModelsEffect::default()
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// 文案（页面内 zh-CN / en-US / ar 小表，不改共享 i18n.rs）
+// 本地文案
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelsTextKey {
     Subtitle,
-    ConfigTitle,
-    Configured,
-    Provider,
-    Protocol,
-    Model,
-    Credentials,
-    CredentialsConfigured,
-    CredentialsMissing,
-    Endpoint,
-    ProbeSupport,
-    Supported,
-    NotSupported,
-    NotProvided,
-    Unknown,
-    MockNote,
-    NotConfiguredTitle,
-    NotConfiguredBody,
-    ProbeTitle,
-    ProbeDescription,
+    CurrentEffective,
+    EffectiveRegistry,
+    EffectiveEnvironment,
+    EffectiveNone,
+    PermissionNotice,
+    AddProvider,
+    Refresh,
+    LoadingBody,
+    EmptyTitle,
+    EmptyBody,
+    ErrorTitle,
+    AuthRequiredTitle,
+    AuthRequiredBody,
+    ScopeNote,
+    FormTitleAdd,
+    FormTitleEdit,
+    NameLabel,
+    BaseUrlLabel,
+    ApiKeyEnvLabel,
+    ApiKeyEnvHelp,
+    ModelsLabel,
+    ModelsHelp,
+    DefaultModelLabel,
+    EnabledLabel,
+    EnableAction,
+    DisableAction,
+    SaveProvider,
+    Saving,
+    FormNameRequired,
+    FormNameTooLong,
+    FormBaseUrlInvalid,
+    FormApiKeyEnvInvalid,
+    FormModelsInvalid,
+    FormDefaultModelInvalid,
+    KindLabel,
+    CredentialLabel,
+    CredentialSet,
+    CredentialUnset,
+    CredentialNone,
+    BadgeDefault,
+    BadgeDisabled,
+    BadgeCredentialMissing,
+    SetDefault,
     ProbeAction,
-    ProbeRunning,
-    ProbeRunningBody,
-    ProbeNotTested,
+    Probing,
+    EditAction,
+    DeleteAction,
+    ConfirmDelete,
+    CancelDelete,
     ProbeOk,
-    ProbeOkBody,
     ProbeFailed,
     ProbeUnsupported,
     ProbeUnsupportedBody,
     ProbeError,
-    ProbePersistenceNote,
     Latency,
-    LoadingBody,
-    ErrorTitle,
-    AuthRequiredTitle,
-    AuthRequiredBody,
-    ErrorForbidden,
-    ErrorNotFound,
-    ErrorRateLimited,
-    ErrorProviderUnavailable,
-    ErrorTimeout,
-    ErrorNetwork,
-    ErrorServer,
-    ErrorConfiguration,
-    ErrorHttp,
-    ErrorResponseTooLarge,
-    ErrorInvalidResponse,
-    ErrorUnsupported,
-    ScopeTitle,
-    ScopeBody,
-    Refresh,
-    ProbeFailureUnauthorized,
-    ProbeFailureForbidden,
+    ProbeFailureAuth,
     ProbeFailureNotFound,
-    ProbeFailureBadRequest,
-    ProbeFailureRateLimited,
-    ProbeFailureServer,
-    ProbeFailureHttp,
-    ProbeFailureTimeout,
-    ProbeFailureTransport,
-    ProbeFailureInvalidResponse,
-    ProbeFailureInvalidConfig,
-    ProbeFailureStream,
-    ProbeFailureUnknown,
+    ProbeFailureRateOrServer,
+    ProbeFailureTimeoutOrTransport,
+    ProbeFailureInvalid,
+    ProbeFailureCredential,
+    ProbeFailureOther,
+    ErrConfiguration,
+    ErrNetwork,
+    ErrTimeout,
+    ErrForbidden,
+    ErrNotFound,
+    ErrConflict,
+    ErrValidation,
+    ErrRateLimited,
+    ErrProviderUnavailable,
+    ErrServer,
+    ErrHttp,
+    ErrResponseTooLarge,
+    ErrInvalidResponse,
+    ErrUnsupported,
 }
 
 #[cfg(test)]
 impl ModelsTextKey {
     const ALL: &'static [ModelsTextKey] = &[
-        Self::Subtitle,
-        Self::ConfigTitle,
-        Self::Configured,
-        Self::Provider,
-        Self::Protocol,
-        Self::Model,
-        Self::Credentials,
-        Self::CredentialsConfigured,
-        Self::CredentialsMissing,
-        Self::Endpoint,
-        Self::ProbeSupport,
-        Self::Supported,
-        Self::NotSupported,
-        Self::NotProvided,
-        Self::Unknown,
-        Self::MockNote,
-        Self::NotConfiguredTitle,
-        Self::NotConfiguredBody,
-        Self::ProbeTitle,
-        Self::ProbeDescription,
-        Self::ProbeAction,
-        Self::ProbeRunning,
-        Self::ProbeRunningBody,
-        Self::ProbeNotTested,
-        Self::ProbeOk,
-        Self::ProbeOkBody,
-        Self::ProbeFailed,
-        Self::ProbeUnsupported,
-        Self::ProbeUnsupportedBody,
-        Self::ProbeError,
-        Self::ProbePersistenceNote,
-        Self::Latency,
-        Self::LoadingBody,
-        Self::ErrorTitle,
-        Self::AuthRequiredTitle,
-        Self::AuthRequiredBody,
-        Self::ErrorForbidden,
-        Self::ErrorNotFound,
-        Self::ErrorRateLimited,
-        Self::ErrorProviderUnavailable,
-        Self::ErrorTimeout,
-        Self::ErrorNetwork,
-        Self::ErrorServer,
-        Self::ErrorConfiguration,
-        Self::ErrorHttp,
-        Self::ErrorResponseTooLarge,
-        Self::ErrorInvalidResponse,
-        Self::ErrorUnsupported,
-        Self::ScopeTitle,
-        Self::ScopeBody,
-        Self::Refresh,
-        Self::ProbeFailureUnauthorized,
-        Self::ProbeFailureForbidden,
-        Self::ProbeFailureNotFound,
-        Self::ProbeFailureBadRequest,
-        Self::ProbeFailureRateLimited,
-        Self::ProbeFailureServer,
-        Self::ProbeFailureHttp,
-        Self::ProbeFailureTimeout,
-        Self::ProbeFailureTransport,
-        Self::ProbeFailureInvalidResponse,
-        Self::ProbeFailureInvalidConfig,
-        Self::ProbeFailureStream,
-        Self::ProbeFailureUnknown,
+        Self::Subtitle, Self::CurrentEffective, Self::EffectiveRegistry, Self::EffectiveEnvironment,
+        Self::EffectiveNone, Self::PermissionNotice, Self::AddProvider, Self::Refresh,
+        Self::LoadingBody, Self::EmptyTitle, Self::EmptyBody, Self::ErrorTitle,
+        Self::AuthRequiredTitle, Self::AuthRequiredBody, Self::ScopeNote, Self::FormTitleAdd,
+        Self::FormTitleEdit, Self::NameLabel, Self::BaseUrlLabel, Self::ApiKeyEnvLabel,
+        Self::ApiKeyEnvHelp, Self::ModelsLabel, Self::ModelsHelp, Self::DefaultModelLabel,
+        Self::EnabledLabel, Self::EnableAction, Self::DisableAction, Self::SaveProvider,
+        Self::Saving, Self::FormNameRequired, Self::FormNameTooLong, Self::FormBaseUrlInvalid,
+        Self::FormApiKeyEnvInvalid, Self::FormModelsInvalid, Self::FormDefaultModelInvalid,
+        Self::KindLabel, Self::CredentialLabel, Self::CredentialSet, Self::CredentialUnset,
+        Self::CredentialNone, Self::BadgeDefault, Self::BadgeDisabled,
+        Self::BadgeCredentialMissing, Self::SetDefault, Self::ProbeAction, Self::Probing,
+        Self::EditAction, Self::DeleteAction, Self::ConfirmDelete, Self::CancelDelete,
+        Self::ProbeOk, Self::ProbeFailed, Self::ProbeUnsupported, Self::ProbeUnsupportedBody,
+        Self::ProbeError, Self::Latency, Self::ProbeFailureAuth, Self::ProbeFailureNotFound,
+        Self::ProbeFailureRateOrServer, Self::ProbeFailureTimeoutOrTransport,
+        Self::ProbeFailureInvalid, Self::ProbeFailureCredential, Self::ProbeFailureOther,
+        Self::ErrConfiguration, Self::ErrNetwork, Self::ErrTimeout, Self::ErrForbidden,
+        Self::ErrNotFound, Self::ErrConflict, Self::ErrValidation, Self::ErrRateLimited,
+        Self::ErrProviderUnavailable, Self::ErrServer, Self::ErrHttp,
+        Self::ErrResponseTooLarge, Self::ErrInvalidResponse, Self::ErrUnsupported,
     ];
 }
 
-/// (key, zh-CN, en-US, ar)。新增 key 时三语都必须补全（测试守卫）。
+/// (key, zh-CN, en-US, ar)。所有键必须三语非空（测试守卫）。
 const MODELS_TEXT: &[(ModelsTextKey, &str, &str, &str)] = &[
-    (
-        ModelsTextKey::Subtitle,
-        "查看网关当前注入的模型 Provider，并执行一次真实连通性测试。",
-        "Inspect the model provider configured on the gateway and run a real connectivity test.",
-        "اعرض مزوّد النماذج المُهيّأ حاليًا في البوابة وشغّل اختبار اتصال حقيقيًا.",
-    ),
-    (
-        ModelsTextKey::ConfigTitle,
-        "当前配置",
-        "Current configuration",
-        "الإعداد الحالي",
-    ),
-    (ModelsTextKey::Configured, "已配置", "Configured", "مُهيّأ"),
-    (ModelsTextKey::Provider, "Provider", "Provider", "المزوّد"),
-    (ModelsTextKey::Protocol, "协议", "Protocol", "البروتوكول"),
-    (ModelsTextKey::Model, "模型", "Model", "النموذج"),
-    (
-        ModelsTextKey::Credentials,
-        "凭据",
-        "Credential",
-        "بيانات الاعتماد",
-    ),
-    (
-        ModelsTextKey::CredentialsConfigured,
-        "已配置（仅显示状态，不显示密钥）",
-        "Configured (status only, key not shown)",
-        "مُهيّأة (الحالة فقط، دون عرض المفتاح)",
-    ),
-    (
-        ModelsTextKey::CredentialsMissing,
-        "未配置",
-        "Not configured",
-        "غير مُهيّأة",
-    ),
-    (
-        ModelsTextKey::Endpoint,
-        "端点来源",
-        "Endpoint origin",
-        "أصل نقطة النهاية",
-    ),
-    (
-        ModelsTextKey::ProbeSupport,
-        "真实探活",
-        "Live probe",
-        "اختبار مباشر",
-    ),
-    (ModelsTextKey::Supported, "支持", "Supported", "مدعوم"),
-    (
-        ModelsTextKey::NotSupported,
-        "不支持",
-        "Not supported",
-        "غير مدعوم",
-    ),
-    (
-        ModelsTextKey::NotProvided,
-        "未提供",
-        "Not provided",
-        "غير متوفر",
-    ),
-    (ModelsTextKey::Unknown, "未知", "Unknown", "غير معروف"),
-    (
-        ModelsTextKey::MockNote,
-        "当前为测试用 Mock Provider：它不是真实上游，不支持连通性测试。",
-        "This is a Mock Provider used for tests: it is not a real upstream and cannot be probed.",
-        "هذا مزوّد Mock للاختبار فقط: ليس خدمة خارجية حقيقية ولا يدعم اختبار الاتصال.",
-    ),
-    (
-        ModelsTextKey::NotConfiguredTitle,
-        "尚未配置模型 Provider",
-        "No model provider configured",
-        "لم يتم تهيئة مزوّد نماذج",
-    ),
-    (
-        ModelsTextKey::NotConfiguredBody,
-        "网关启动时没有注入 Provider。桌面端与 CLI 通过环境变量 CHIRON_OPENAI_API_KEY、CHIRON_OPENAI_MODEL（可选 CHIRON_OPENAI_BASE_URL）配置后重启服务。",
-        "The gateway started without a provider. Desktop and CLI deployments configure CHIRON_OPENAI_API_KEY and CHIRON_OPENAI_MODEL (optionally CHIRON_OPENAI_BASE_URL), then restart the service.",
-        "بدأت البوابة دون مزوّد. يتم تهيئة تطبيقات سطح المكتب وسطر الأوامر عبر CHIRON_OPENAI_API_KEY و CHIRON_OPENAI_MODEL (واختياريًا CHIRON_OPENAI_BASE_URL)، ثم أعد تشغيل الخدمة.",
-    ),
-    (
-        ModelsTextKey::ProbeTitle,
-        "连接测试",
-        "Connectivity test",
-        "اختبار الاتصال",
-    ),
-    (
-        ModelsTextKey::ProbeDescription,
-        "向当前上游发送一次最小 Chat Completions 请求；成功表示已收到真实响应流的首个事件。",
-        "Sends one minimal Chat Completions request to the upstream. Success means the first real stream event was received.",
-        "يرسل طلب Chat Completions مصغّرًا واحدًا إلى المزوّد؛ النجاح يعني استلام أول حدث حقيقي من البث.",
-    ),
-    (
-        ModelsTextKey::ProbeAction,
-        "测试连接",
-        "Test connection",
-        "اختبار الاتصال",
-    ),
-    (
-        ModelsTextKey::ProbeRunning,
-        "测试中…",
-        "Testing…",
-        "جارٍ الاختبار…",
-    ),
-    (
-        ModelsTextKey::ProbeRunningBody,
-        "正在发送最小请求并等待上游响应…",
-        "Sending a minimal request and waiting for the upstream response…",
-        "يُرسل طلب مصغّر وينتظر استجابة المزوّد…",
-    ),
-    (
-        ModelsTextKey::ProbeNotTested,
-        "尚未测试",
-        "Not tested",
-        "لم يُختبر",
-    ),
-    (
-        ModelsTextKey::ProbeOk,
-        "连接正常",
-        "Connected",
-        "الاتصال ناجح",
-    ),
-    (
-        ModelsTextKey::ProbeOkBody,
-        "已收到上游的真实响应。",
-        "A real upstream response was received.",
-        "تم استلام استجابة حقيقية من المزوّد.",
-    ),
-    (
-        ModelsTextKey::ProbeFailed,
-        "连接失败",
-        "Connection failed",
-        "فشل الاتصال",
-    ),
-    (
-        ModelsTextKey::ProbeUnsupported,
-        "不支持测试",
-        "Probe unsupported",
-        "الاختبار غير مدعوم",
-    ),
-    (
-        ModelsTextKey::ProbeUnsupportedBody,
-        "当前 Provider 不支持安全探活；本页只展示真实配置，不会伪造连接成功。",
-        "This provider does not support a safe probe. The page shows the real configuration only and never fakes a successful connection.",
-        "هذا المزوّد لا يدعم اختبارًا آمنًا. تعرض الصفحة الإعداد الحقيقي فقط ولا تُظهر نجاحًا وهميًا.",
-    ),
-    (
-        ModelsTextKey::ProbeError,
-        "测试请求失败",
-        "Probe request failed",
-        "فشل طلب الاختبار",
-    ),
-    (
-        ModelsTextKey::ProbePersistenceNote,
-        "测试结果仅保存在当前页面会话中，不会持久化；刷新后需要重新测试。",
-        "The result only lives in this page session and is not persisted; refresh and test again.",
-        "تبقى النتيجة في جلسة الصفحة الحالية فقط ولا تُحفظ؛ أعد الاختبار بعد التحديث.",
-    ),
-    (ModelsTextKey::Latency, "耗时", "Latency", "زمن الاستجابة"),
-    (
-        ModelsTextKey::LoadingBody,
-        "正在读取网关当前的 Provider 配置。",
-        "Reading the gateway's current provider configuration.",
-        "جارٍ قراءة إعداد المزوّد الحالي من البوابة.",
-    ),
-    (
-        ModelsTextKey::ErrorTitle,
-        "加载失败",
-        "Failed to load",
-        "تعذّر التحميل",
-    ),
-    (
-        ModelsTextKey::AuthRequiredTitle,
-        "需要登录",
-        "Sign in required",
-        "يلزم تسجيل الدخول",
-    ),
-    (
-        ModelsTextKey::AuthRequiredBody,
-        "请先登录；登录后返回本页并重试。",
-        "Sign in first, then return to this page and retry.",
-        "سجّل الدخول أولًا ثم عُد إلى هذه الصفحة وأعد المحاولة.",
-    ),
-    (
-        ModelsTextKey::ErrorForbidden,
-        "当前账号没有权限读取或测试模型配置。",
-        "This account cannot read or test the model configuration.",
-        "لا يملك هذا الحساب صلاحية قراءة إعداد النماذج أو اختباره.",
-    ),
-    (
-        ModelsTextKey::ErrorNotFound,
-        "当前网关没有提供 Models 接口，可能是版本或路径不匹配。",
-        "This gateway does not expose the Models endpoint; the version or path may differ.",
-        "لا توفّر هذه البوابة واجهة Models؛ قد يختلف الإصدار أو المسار.",
-    ),
-    (
-        ModelsTextKey::ErrorRateLimited,
-        "请求过于频繁，或已有连接测试正在进行，请稍后再试。",
-        "Too many requests, or another connection test is already running. Try again later.",
-        "طلبات كثيرة جدًا، أو يوجد اختبار اتصال قيد التنفيذ. أعد المحاولة لاحقًا.",
-    ),
-    (
-        ModelsTextKey::ErrorProviderUnavailable,
-        "网关当前没有注入可用的 Provider。",
-        "The gateway has no provider configured.",
-        "لا يوجد مزوّد مُهيّأ في البوابة حاليًا.",
-    ),
-    (
-        ModelsTextKey::ErrorTimeout,
-        "请求超时，请稍后重试。",
-        "The request timed out. Try again later.",
-        "انتهت مهلة الطلب. أعد المحاولة لاحقًا.",
-    ),
-    (
-        ModelsTextKey::ErrorNetwork,
-        "无法连接网关，请检查服务是否正在运行。",
-        "Could not reach the gateway. Check that it is running.",
-        "تعذّر الوصول إلى البوابة. تحقق من أنها تعمل.",
-    ),
-    (
-        ModelsTextKey::ErrorServer,
-        "网关返回内部错误，请稍后重试。",
-        "The gateway returned an internal error. Try again later.",
-        "أعادت البوابة خطأً داخليًا. أعد المحاولة لاحقًا.",
-    ),
-    (
-        ModelsTextKey::ErrorConfiguration,
-        "客户端配置无效，无法发起请求。",
-        "The client configuration is invalid, so no request was sent.",
-        "إعداد العميل غير صالح، لذلك لم يُرسل أي طلب.",
-    ),
-    (
-        ModelsTextKey::ErrorHttp,
-        "请求失败，请稍后重试。",
-        "The request failed. Try again later.",
-        "فشل الطلب. أعد المحاولة لاحقًا.",
-    ),
-    (
-        ModelsTextKey::ErrorResponseTooLarge,
-        "网关响应超过客户端上限。",
-        "The gateway response exceeded the client limit.",
-        "تجاوزت استجابة البوابة الحد المسموح في العميل.",
-    ),
-    (
-        ModelsTextKey::ErrorInvalidResponse,
-        "网关返回了无法识别的响应。",
-        "The gateway returned an unrecognized response.",
-        "أعادت البوابة استجابة غير معروفة.",
-    ),
-    (
-        ModelsTextKey::ErrorUnsupported,
-        "当前客户端不支持此操作。",
-        "This client does not support the operation.",
-        "هذا العميل لا يدعم هذا الإجراء.",
-    ),
-    (
-        ModelsTextKey::ScopeTitle,
-        "当前范围",
-        "Current scope",
-        "النطاق الحالي",
-    ),
-    (
-        ModelsTextKey::ScopeBody,
-        "本页只读展示网关当前 Provider 并执行真实探活。多 Provider 增删改与切换、密钥写入/存储、模型目录以及按会话选择模型尚未实现。",
-        "This page only shows the gateway's current provider and runs a real probe. Multiple-provider management and switching, credential entry/storage, a model catalog, and per-session model selection are not implemented yet.",
-        "تعرض هذه الصفحة مزوّد البوابة الحالي وتشغّل اختبارًا حقيقيًا فقط. إدارة عدة مزوّدين وتبديلها، وإدخال بيانات الاعتماد وتخزينها، وفهرس النماذج، واختيار النموذج لكل جلسة لم تُنفَّذ بعد.",
-    ),
+    (ModelsTextKey::Subtitle,
+     "管理部署级 OpenAI-compatible Provider，并选择下一回合使用的默认 Provider。",
+     "Manage deployment-level OpenAI-compatible providers and choose the default provider for upcoming turns.",
+     "أدر مزوّدي OpenAI المتوافقين على مستوى النشر واختر المزوّد الافتراضي للأدوار القادمة."),
+    (ModelsTextKey::CurrentEffective, "当前生效", "Active now", "المستخدم حاليًا"),
+    (ModelsTextKey::EffectiveRegistry, "注册表默认 Provider", "Registry default provider", "المزوّد الافتراضي من السجل"),
+    (ModelsTextKey::EffectiveEnvironment, "旧环境变量 Provider（回退）", "Legacy environment provider (fallback)", "مزوّد متغيرات البيئة القديم (احتياطي)"),
+    (ModelsTextKey::EffectiveNone, "未配置 Provider", "No provider configured", "لا يوجد مزوّد مُهيّأ"),
+    (ModelsTextKey::PermissionNotice,
+     "仅 owner/admin 可以新增、编辑、删除、设默认或测试连接；当前账号为只读。",
+     "Only owners/admins can add, edit, delete, set the default, or test connections; this account is read-only.",
+     "يمكن للمالك/المدير فقط إضافة المزوّدين أو تعديلهم أو حذفهم أو تعيين الافتراضي أو اختبار الاتصال؛ هذا الحساب للقراءة فقط."),
+    (ModelsTextKey::AddProvider, "新增 Provider", "Add provider", "إضافة مزوّد"),
     (ModelsTextKey::Refresh, "刷新", "Refresh", "تحديث"),
-    (
-        ModelsTextKey::ProbeFailureUnauthorized,
-        "上游拒绝了凭据（HTTP 401）。请检查服务端配置的 API key。",
-        "The upstream rejected the credential (HTTP 401). Check the API key configured on the server.",
-        "رفض المزوّد بيانات الاعتماد (HTTP 401). تحقق من مفتاح API المُهيّأ على الخادم.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureForbidden,
-        "上游拒绝访问（HTTP 403）。请检查服务端凭据权限。",
-        "The upstream denied access (HTTP 403). Check the server credential's permissions.",
-        "منع المزوّد الوصول (HTTP 403). تحقق من صلاحيات بيانات الاعتماد على الخادم.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureNotFound,
-        "上游端点或模型不存在（HTTP 404）。请检查 Base URL 与模型名。",
-        "The upstream endpoint or model was not found (HTTP 404). Check the base URL and model name.",
-        "لم يُعثر على نقطة نهاية المزوّد أو النموذج (HTTP 404). تحقق من Base URL واسم النموذج.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureBadRequest,
-        "上游拒绝了请求（HTTP 400/422）。请检查模型名与接口兼容性。",
-        "The upstream rejected the request (HTTP 400/422). Check the model name and API compatibility.",
-        "رفض المزوّد الطلب (HTTP 400/422). تحقق من اسم النموذج وتوافق الواجهة.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureRateLimited,
-        "上游限流（HTTP 429），请稍后重试。",
-        "The upstream rate-limited the request (HTTP 429). Try again later.",
-        "قيّد المزوّد الطلبات (HTTP 429). أعد المحاولة لاحقًا.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureServer,
-        "上游服务出错（HTTP 5xx），请稍后重试。",
-        "The upstream service failed (HTTP 5xx). Try again later.",
-        "فشل المزوّد (HTTP 5xx). أعد المحاولة لاحقًا.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureHttp,
-        "上游返回了错误状态。",
-        "The upstream returned an error status.",
-        "أعاد المزوّد حالة خطأ.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureTimeout,
-        "等待上游响应超时。",
-        "Timed out waiting for the upstream response.",
-        "انتهت مهلة انتظار استجابة المزوّد.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureTransport,
-        "无法连接上游服务。",
-        "Could not reach the upstream service.",
-        "تعذّر الوصول إلى خدمة المزوّد.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureInvalidResponse,
-        "上游响应无效或不完整。",
-        "The upstream response is invalid or incomplete.",
-        "استجابة المزوّد غير صالحة أو غير مكتملة.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureInvalidConfig,
-        "Provider 配置无效。",
-        "The provider configuration is invalid.",
-        "إعداد المزوّد غير صالح.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureStream,
-        "上游在响应流内报告错误。",
-        "The upstream reported an error inside the response stream.",
-        "أبلغ المزوّد عن خطأ داخل بث الاستجابة.",
-    ),
-    (
-        ModelsTextKey::ProbeFailureUnknown,
-        "连接测试失败。",
-        "The connectivity test failed.",
-        "فشل اختبار الاتصال.",
-    ),
+    (ModelsTextKey::LoadingBody, "正在读取 Provider 注册表与当前生效状态。", "Loading the provider registry and active routing state.", "جارٍ تحميل سجل المزوّدين وحالة التوجيه النشطة."),
+    (ModelsTextKey::EmptyTitle, "尚未添加 Provider", "No providers yet", "لا يوجد مزوّدون بعد"),
+    (ModelsTextKey::EmptyBody,
+     "添加一个 OpenAI-compatible Provider 后可在本页设为默认；未设置默认时，运行时继续回退到旧环境变量 Provider。",
+     "Add an OpenAI-compatible provider and set it as default here. Without a default, runtime turns keep using the legacy environment provider.",
+     "أضف مزوّدًا متوافقًا مع OpenAI وعيّنه افتراضيًا هنا. دون افتراضي، تستمر الأدوار في استخدام مزوّد متغيرات البيئة القديم."),
+    (ModelsTextKey::ErrorTitle, "加载失败", "Failed to load", "تعذّر التحميل"),
+    (ModelsTextKey::AuthRequiredTitle, "需要登录", "Sign in required", "يلزم تسجيل الدخول"),
+    (ModelsTextKey::AuthRequiredBody, "请先登录；登录后返回本页并重试。", "Sign in first, then return to this page and retry.", "سجّل الدخول أولًا ثم عُد إلى هذه الصفحة وأعد المحاولة."),
+    (ModelsTextKey::ScopeNote,
+     "凭据只接受环境变量名引用，不保存、不显示明文 API key；服务端修改环境变量后需要重启网关才能在探活/运行时生效。注册表是部署级的；会话级模型选择与密钥池尚未实现。",
+     "Credentials are referenced only by environment-variable name; plaintext API keys are never stored or displayed. Changing the server environment requires a gateway restart to affect probes/runtime. The registry is deployment-wide; per-session model selection and a key pool are not implemented yet.",
+     "تُشار إلى بيانات الاعتماد باسم متغير بيئة فقط؛ لا يُخزَّن مفتاح API النصي ولا يُعرض. يتطلب تغيير بيئة الخادم إعادة تشغيل البوابة ليسري على الاختبار والتشغيل. السجل على مستوى النشر؛ اختيار النموذج لكل جلسة ومجموعة المفاتيح غير منفَّذين بعد."),
+    (ModelsTextKey::FormTitleAdd, "新增 Provider", "Add provider", "إضافة مزوّد"),
+    (ModelsTextKey::FormTitleEdit, "编辑 Provider", "Edit provider", "تعديل المزوّد"),
+    (ModelsTextKey::NameLabel, "名称", "Name", "الاسم"),
+    (ModelsTextKey::BaseUrlLabel, "Base URL", "Base URL", "عنوان Base URL"),
+    (ModelsTextKey::ApiKeyEnvLabel, "API key 环境变量名（可选）", "API key environment variable (optional)", "متغير بيئة مفتاح API (اختياري)"),
+    (ModelsTextKey::ApiKeyEnvHelp,
+     "只填写环境变量名（例如 CHIRON_OPENAI_API_KEY），不要粘贴密钥；留空表示无密钥端点。",
+     "Enter an environment variable name (for example CHIRON_OPENAI_API_KEY), never the key itself. Leave blank for a keyless endpoint.",
+     "أدخل اسم متغير بيئة (مثل CHIRON_OPENAI_API_KEY) وليس المفتاح نفسه. اتركه فارغًا لنقطة نهاية بلا مفتاح."),
+    (ModelsTextKey::ModelsLabel, "模型（逗号或换行分隔）", "Models (comma or newline separated)", "النماذج (مفصولة بفواصل أو أسطر)"),
+    (ModelsTextKey::ModelsHelp, "至少一个模型名；默认模型必须是其中之一。", "At least one model name; the default model must be one of them.", "اسم نموذج واحد على الأقل؛ يجب أن يكون النموذج الافتراضي أحدها."),
+    (ModelsTextKey::DefaultModelLabel, "默认模型（可选）", "Default model (optional)", "النموذج الافتراضي (اختياري)"),
+    (ModelsTextKey::EnabledLabel, "启用", "Enabled", "مُفعَّل"),
+    (ModelsTextKey::EnableAction, "启用", "Enable", "تفعيل"),
+    (ModelsTextKey::DisableAction, "停用", "Disable", "تعطيل"),
+    (ModelsTextKey::SaveProvider, "保存 Provider", "Save provider", "حفظ المزوّد"),
+    (ModelsTextKey::Saving, "保存中…", "Saving…", "جارٍ الحفظ…"),
+    (ModelsTextKey::FormNameRequired, "名称不能为空。", "Name is required.", "الاسم مطلوب."),
+    (ModelsTextKey::FormNameTooLong, "名称最多 100 个字符。", "Name must be at most 100 characters.", "يجب ألا يتجاوز الاسم 100 حرف."),
+    (ModelsTextKey::FormBaseUrlInvalid,
+     "Base URL 必须是以 http:// 或 https:// 开头、无空白/凭据/query 的有效地址。",
+     "Base URL must be a valid http:// or https:// URL without whitespace, credentials, or a query.",
+     "يجب أن يكون Base URL عنوانًا صالحًا يبدأ بـ http:// أو https:// دون مسافات أو بيانات اعتماد أو استعلام."),
+    (ModelsTextKey::FormApiKeyEnvInvalid,
+     "凭据引用必须是大写环境变量名（A-Z、0-9、_），不能是 API key 明文。",
+     "Credential reference must be an uppercase environment variable name (A-Z, 0-9, _), not a plaintext API key.",
+     "يجب أن تكون إشارة بيانات الاعتماد اسم متغير بيئة بالأحرف الكبيرة (A-Z و0-9 و_) وليس مفتاح API نصيًا."),
+    (ModelsTextKey::FormModelsInvalid,
+     "模型列表无效：至少 1 个、最多 32 个，每个最多 200 字符。",
+     "Invalid model list: at least 1 and at most 32 models, each at most 200 characters.",
+     "قائمة النماذج غير صالحة: نموذج واحد على الأقل و32 كحد أقصى، وكل اسم حتى 200 حرف."),
+    (ModelsTextKey::FormDefaultModelInvalid, "默认模型必须是模型列表中的一项。", "The default model must be one of the listed models.", "يجب أن يكون النموذج الافتراضي أحد النماذج المذكورة."),
+    (ModelsTextKey::KindLabel, "类型", "Kind", "النوع"),
+    (ModelsTextKey::CredentialLabel, "凭据", "Credential", "بيانات الاعتماد"),
+    (ModelsTextKey::CredentialSet, "已设置", "set", "مُهيّأة"),
+    (ModelsTextKey::CredentialUnset, "未设置", "not set", "غير مُهيّأة"),
+    (ModelsTextKey::CredentialNone, "未引用环境变量（无密钥）", "No environment reference (keyless)", "لا إشارة إلى متغير بيئة (بلا مفتاح)"),
+    (ModelsTextKey::BadgeDefault, "默认", "Default", "افتراضي"),
+    (ModelsTextKey::BadgeDisabled, "已停用", "Disabled", "معطّل"),
+    (ModelsTextKey::BadgeCredentialMissing, "凭据未设置", "Credential not set", "بيانات الاعتماد غير مُهيّأة"),
+    (ModelsTextKey::SetDefault, "设为默认", "Set default", "تعيين كافتراضي"),
+    (ModelsTextKey::ProbeAction, "测试连接", "Test connection", "اختبار الاتصال"),
+    (ModelsTextKey::Probing, "测试中…", "Testing…", "جارٍ الاختبار…"),
+    (ModelsTextKey::EditAction, "编辑", "Edit", "تعديل"),
+    (ModelsTextKey::DeleteAction, "删除", "Delete", "حذف"),
+    (ModelsTextKey::ConfirmDelete, "确认删除", "Confirm delete", "تأكيد الحذف"),
+    (ModelsTextKey::CancelDelete, "取消删除", "Cancel", "إلغاء"),
+    (ModelsTextKey::ProbeOk, "连接正常", "Connected", "الاتصال ناجح"),
+    (ModelsTextKey::ProbeFailed, "连接失败", "Connection failed", "فشل الاتصال"),
+    (ModelsTextKey::ProbeUnsupported, "不支持测试", "Probe unsupported", "الاختبار غير مدعوم"),
+    (ModelsTextKey::ProbeUnsupportedBody, "该 Provider 不支持安全探活；仅展示真实配置。", "This provider does not support a safe probe; only its real configuration is shown.", "هذا المزوّد لا يدعم اختبارًا آمنًا؛ يُعرض إعداده الحقيقي فقط."),
+    (ModelsTextKey::ProbeError, "测试请求失败", "Probe request failed", "فشل طلب الاختبار"),
+    (ModelsTextKey::Latency, "耗时", "Latency", "زمن الاستجابة"),
+    (ModelsTextKey::ProbeFailureAuth, "上游拒绝了凭据或权限。", "The upstream rejected the credential or permissions.", "رفض المزوّد بيانات الاعتماد أو الصلاحيات."),
+    (ModelsTextKey::ProbeFailureNotFound, "上游端点或模型不存在，或请求被拒绝（检查 Base URL 与模型名）。", "The upstream endpoint or model was not found, or the request was rejected (check the base URL and model).", "لم يُعثر على نقطة النهاية أو النموذج، أو رُفض الطلب (تحقق من Base URL والنموذج)."),
+    (ModelsTextKey::ProbeFailureRateOrServer, "上游限流或服务出错，请稍后重试。", "The upstream rate-limited the request or failed; try again later.", "قيّد المزوّد الطلبات أو فشل؛ أعد المحاولة لاحقًا."),
+    (ModelsTextKey::ProbeFailureTimeoutOrTransport, "无法连接上游或等待超时。", "Could not reach the upstream or it timed out.", "تعذّر الوصول إلى المزوّد أو انتهت المهلة."),
+    (ModelsTextKey::ProbeFailureInvalid, "上游响应无效、流错误或 Provider 配置无效。", "The upstream response was invalid, the stream failed, or the provider configuration is invalid.", "استجابة المزوّد غير صالحة أو فشل البث أو الإعداد غير صالح."),
+    (ModelsTextKey::ProbeFailureCredential, "环境变量中未找到该 Provider 的凭据。", "The provider credential environment variable is missing or empty.", "متغير بيئة بيانات اعتماد المزوّد مفقود أو فارغ."),
+    (ModelsTextKey::ProbeFailureOther, "连接测试失败。", "The connectivity test failed.", "فشل اختبار الاتصال."),
+    (ModelsTextKey::ErrConfiguration, "客户端配置无效。", "The client configuration is invalid.", "إعداد العميل غير صالح."),
+    (ModelsTextKey::ErrNetwork, "无法连接网关。", "Could not reach the gateway.", "تعذّر الوصول إلى البوابة."),
+    (ModelsTextKey::ErrTimeout, "请求超时。", "The request timed out.", "انتهت مهلة الطلب."),
+    (ModelsTextKey::ErrForbidden, "当前账号没有执行该操作的权限（管理 Provider 需要 owner/admin）。", "This account is not allowed to perform this action (provider management requires an owner/admin).", "هذا الحساب غير مسموح له بتنفيذ هذا الإجراء (إدارة المزوّدين تتطلب مالكًا/مديرًا)."),
+    (ModelsTextKey::ErrNotFound, "资源或接口不存在（可能已被删除，或当前网关版本不支持）。", "The resource or endpoint does not exist (it may have been deleted, or this gateway version does not support it).", "المورد أو نقطة النهاية غير موجودة (ربما حُذفت أو أن إصدار البوابة لا يدعمها)."),
+    (ModelsTextKey::ErrConflict, "与已有配置冲突（名称重复，或默认/停用约束未满足）。", "The action conflicts with the existing configuration (duplicate name or default/disabled constraint).", "يتعارض الإجراء مع الإعداد الحالي (اسم مكرر أو قيد افتراضي/معطّل)."),
+    (ModelsTextKey::ErrValidation, "提交的 Provider 配置未通过校验。", "The submitted provider configuration failed validation.", "فشل التحقق من إعداد المزوّد المُرسل."),
+    (ModelsTextKey::ErrRateLimited, "请求过于频繁，或已有测试正在进行。", "Too many requests, or another probe is already running.", "طلبات كثيرة جدًا أو يوجد اختبار قيد التنفيذ."),
+    (ModelsTextKey::ErrProviderUnavailable, "网关没有可用的模型注册表或 Provider 服务。", "The gateway has no available model provider registry/service.", "لا توجد خدمة سجل مزوّدين متاحة في البوابة."),
+    (ModelsTextKey::ErrServer, "网关内部错误。", "The gateway returned an internal error.", "أعادت البوابة خطأً داخليًا."),
+    (ModelsTextKey::ErrHttp, "请求失败。", "The request failed.", "فشل الطلب."),
+    (ModelsTextKey::ErrResponseTooLarge, "网关响应过大。", "The gateway response is too large.", "استجابة البوابة كبيرة جدًا."),
+    (ModelsTextKey::ErrInvalidResponse, "网关返回了无法识别的响应。", "The gateway returned an unrecognized response.", "أعادت البوابة استجابة غير معروفة."),
+    (ModelsTextKey::ErrUnsupported, "当前客户端不支持该操作。", "This client does not support the operation.", "هذا العميل لا يدعم الإجراء."),
 ];
 
 fn text(lang: Lang, key: ModelsTextKey) -> &'static str {
@@ -906,37 +1031,35 @@ fn text(lang: Lang, key: ModelsTextKey) -> &'static str {
     }
 }
 
-fn provider_type_text(lang: Lang, provider_type: &str) -> &'static str {
-    match provider_type {
-        "openai_compatible" => "OpenAI-compatible",
-        "mock" => "Mock",
-        _ => text(lang, ModelsTextKey::Unknown),
-    }
+fn form_problem_text(lang: Lang, problem: ProviderFormProblem) -> &'static str {
+    let key = match problem {
+        ProviderFormProblem::NameRequired => ModelsTextKey::FormNameRequired,
+        ProviderFormProblem::NameTooLong => ModelsTextKey::FormNameTooLong,
+        ProviderFormProblem::BaseUrlInvalid => ModelsTextKey::FormBaseUrlInvalid,
+        ProviderFormProblem::ApiKeyEnvInvalid => ModelsTextKey::FormApiKeyEnvInvalid,
+        ProviderFormProblem::ModelsInvalid => ModelsTextKey::FormModelsInvalid,
+        ProviderFormProblem::DefaultModelInvalid => ModelsTextKey::FormDefaultModelInvalid,
+    };
+    text(lang, key)
 }
 
-fn protocol_text(lang: Lang, protocol: &str) -> &'static str {
-    match protocol {
-        "openai_chat_completions" => "OpenAI Chat Completions",
-        "mock" => "Mock",
-        _ => text(lang, ModelsTextKey::Unknown),
-    }
-}
-
-fn error_text(lang: Lang, error: &ModelsError) -> String {
+fn error_text(lang: Lang, error: ModelsError) -> String {
     let key = match error.kind {
-        ModelsErrorKind::Configuration => ModelsTextKey::ErrorConfiguration,
-        ModelsErrorKind::Network => ModelsTextKey::ErrorNetwork,
-        ModelsErrorKind::Timeout => ModelsTextKey::ErrorTimeout,
+        ModelsErrorKind::Configuration => ModelsTextKey::ErrConfiguration,
+        ModelsErrorKind::Network => ModelsTextKey::ErrNetwork,
+        ModelsErrorKind::Timeout => ModelsTextKey::ErrTimeout,
         ModelsErrorKind::Unauthenticated => ModelsTextKey::AuthRequiredBody,
-        ModelsErrorKind::Forbidden => ModelsTextKey::ErrorForbidden,
-        ModelsErrorKind::NotFound => ModelsTextKey::ErrorNotFound,
-        ModelsErrorKind::RateLimited => ModelsTextKey::ErrorRateLimited,
-        ModelsErrorKind::ProviderUnavailable => ModelsTextKey::ErrorProviderUnavailable,
-        ModelsErrorKind::Server => ModelsTextKey::ErrorServer,
-        ModelsErrorKind::Http => ModelsTextKey::ErrorHttp,
-        ModelsErrorKind::ResponseTooLarge => ModelsTextKey::ErrorResponseTooLarge,
-        ModelsErrorKind::InvalidResponse => ModelsTextKey::ErrorInvalidResponse,
-        ModelsErrorKind::Unsupported => ModelsTextKey::ErrorUnsupported,
+        ModelsErrorKind::Forbidden => ModelsTextKey::ErrForbidden,
+        ModelsErrorKind::NotFound => ModelsTextKey::ErrNotFound,
+        ModelsErrorKind::Conflict => ModelsTextKey::ErrConflict,
+        ModelsErrorKind::Validation => ModelsTextKey::ErrValidation,
+        ModelsErrorKind::RateLimited => ModelsTextKey::ErrRateLimited,
+        ModelsErrorKind::ProviderUnavailable => ModelsTextKey::ErrProviderUnavailable,
+        ModelsErrorKind::Server => ModelsTextKey::ErrServer,
+        ModelsErrorKind::Http => ModelsTextKey::ErrHttp,
+        ModelsErrorKind::ResponseTooLarge => ModelsTextKey::ErrResponseTooLarge,
+        ModelsErrorKind::InvalidResponse => ModelsTextKey::ErrInvalidResponse,
+        ModelsErrorKind::Unsupported => ModelsTextKey::ErrUnsupported,
     };
     let mut message = text(lang, key).to_owned();
     if let Some(status) = error.status {
@@ -945,28 +1068,20 @@ fn error_text(lang: Lang, error: &ModelsError) -> String {
     message
 }
 
-fn probe_failure_key(code: &str) -> ModelsTextKey {
-    match code {
-        "upstream_unauthorized" => ModelsTextKey::ProbeFailureUnauthorized,
-        "upstream_forbidden" => ModelsTextKey::ProbeFailureForbidden,
-        "upstream_not_found" => ModelsTextKey::ProbeFailureNotFound,
-        "upstream_bad_request" => ModelsTextKey::ProbeFailureBadRequest,
-        "upstream_rate_limited" => ModelsTextKey::ProbeFailureRateLimited,
-        "upstream_server_error" => ModelsTextKey::ProbeFailureServer,
-        "upstream_status" => ModelsTextKey::ProbeFailureHttp,
-        "timeout" => ModelsTextKey::ProbeFailureTimeout,
-        "transport" => ModelsTextKey::ProbeFailureTransport,
-        "invalid_response" => ModelsTextKey::ProbeFailureInvalidResponse,
-        "invalid_config" => ModelsTextKey::ProbeFailureInvalidConfig,
-        "stream_error" => ModelsTextKey::ProbeFailureStream,
-        _ => ModelsTextKey::ProbeFailureUnknown,
-    }
-}
-
 fn probe_failure_text(lang: Lang, result: &ModelProbeResult) -> String {
-    let key = probe_failure_key(&result.code);
+    let key = match result.code.as_str() {
+        "upstream_unauthorized" | "upstream_forbidden" => ModelsTextKey::ProbeFailureAuth,
+        "upstream_not_found" | "upstream_bad_request" => ModelsTextKey::ProbeFailureNotFound,
+        "upstream_rate_limited" | "upstream_server_error" => ModelsTextKey::ProbeFailureRateOrServer,
+        "timeout" | "transport" => ModelsTextKey::ProbeFailureTimeoutOrTransport,
+        "invalid_response" | "stream_error" | "invalid_config" => {
+            ModelsTextKey::ProbeFailureInvalid
+        }
+        "credential_unavailable" => ModelsTextKey::ProbeFailureCredential,
+        _ => ModelsTextKey::ProbeFailureOther,
+    };
     let mut message = text(lang, key).to_owned();
-    if key == ModelsTextKey::ProbeFailureHttp
+    if key == ModelsTextKey::ProbeFailureOther
         && let Some(status) = result.http_status
     {
         message.push_str(&format!(" (HTTP {status})"));
@@ -979,13 +1094,18 @@ fn probe_failure_text(lang: Lang, result: &ModelProbeResult) -> String {
 // ---------------------------------------------------------------------------
 
 /// 可独立挂载的 Models 页面实体。
-///
-/// 用 `cx.new(|_| ModelsPage::new(client, theme, lang))` 创建；首次渲染自动读取配置，
-/// 探活只在点击“测试连接”或宿主调用 [`ModelsPage::probe`] 时执行。
 pub struct ModelsPage {
     controller: ModelsController,
     theme: DshTheme,
     lang: Lang,
+    name_input: Option<Entity<InputState>>,
+    base_url_input: Option<Entity<InputState>>,
+    api_key_env_input: Option<Entity<InputState>>,
+    models_input: Option<Entity<InputState>>,
+    default_model_input: Option<Entity<InputState>>,
+    input_lang: Option<Lang>,
+    filled_editor_revision: Option<u64>,
+    form_enabled: bool,
 }
 
 impl EventEmitter<ModelsEvent> for ModelsPage {}
@@ -996,16 +1116,24 @@ impl ModelsPage {
         Self::with_source(Arc::new(ClientModelsSource::new(client)), theme, lang)
     }
 
-    /// 用任意 [`ModelsSource`] 创建页面（测试或宿主自定义 transport）。
+    /// 用任意 [`ModelsSource`] 创建页面（测试/宿主注入）。
     pub fn with_source(source: Arc<dyn ModelsSource>, theme: ThemeName, lang: Lang) -> Self {
         Self {
             controller: ModelsController::new(source),
             theme: dsh_theme_for(theme),
             lang,
+            name_input: None,
+            base_url_input: None,
+            api_key_env_input: None,
+            models_input: None,
+            default_model_input: None,
+            input_lang: None,
+            filled_editor_revision: None,
+            form_enabled: true,
         }
     }
 
-    /// 只读控制器（用于测试、诊断或宿主读取状态）。
+    /// 只读控制器。
     pub fn controller(&self) -> &ModelsController {
         &self.controller
     }
@@ -1043,29 +1171,35 @@ impl ModelsPage {
         true
     }
 
-    /// 首次渲染自动读取配置（幂等）。
     fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
-        if *self.controller.load() == ModelsLoad::Idle {
-            self.refresh(cx);
+        if self.controller.load() == ModelsLoad::Idle {
+            self.start_load(cx);
         }
     }
 
-    /// 重新读取配置（清空旧配置与旧探活结果）；正在加载时返回 `false`。
+    /// 重新读取 Provider 注册表；正在加载/执行动作时返回 `false`。
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
+        self.start_load(cx)
+    }
+
+    fn start_load(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(epoch) = self.controller.begin_load() else {
             return false;
         };
         let source = self.controller.source().clone();
+        self.filled_editor_revision = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = source
-                .get_models()
+                .get_providers()
                 .await
                 .map_err(|error| ModelsError::from_client(&error));
             let _ = this.update(cx, |page, cx| {
                 if let Some(event) = page.controller.apply_load(epoch, result) {
                     cx.emit(event);
                 }
+                // 编辑器可能已被刷新关闭。
+                page.filled_editor_revision = None;
                 cx.notify();
             });
         })
@@ -1073,73 +1207,367 @@ impl ModelsPage {
         true
     }
 
-    /// 发起一次真实探活；条件不满足或已有探活进行中时返回 `false`。
-    pub fn probe(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(epoch) = self.controller.begin_probe() else {
-            return false;
+    fn apply_effect(&mut self, effect: ModelsEffect, cx: &mut Context<Self>) {
+        if let Some(event) = effect.event {
+            cx.emit(event);
+        }
+        if effect.reload {
+            self.start_load(cx);
+        }
+        cx.notify();
+    }
+
+    fn input_value(input: &Option<Entity<InputState>>, cx: &App) -> String {
+        input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    fn save_from_editor(&mut self, cx: &mut Context<Self>) {
+        let built = build_provider_input(
+            &Self::input_value(&self.name_input, cx),
+            &Self::input_value(&self.base_url_input, cx),
+            &Self::input_value(&self.api_key_env_input, cx),
+            &Self::input_value(&self.models_input, cx),
+            &Self::input_value(&self.default_model_input, cx),
+            self.form_enabled,
+        );
+        let input = match built {
+            Ok(input) => input,
+            Err(problem) => {
+                self.controller.set_form_problem(Some(problem));
+                cx.notify();
+                return;
+            }
+        };
+        let editor_id = self.controller.editor().and_then(|editor| editor.id.clone());
+        let Some(epoch) = self.controller.begin_save(input.clone()) else {
+            return;
         };
         let source = self.controller.source().clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = source
-                .probe_models()
-                .await
+            let result = match editor_id {
+                Some(id) => source.update_provider(id, input).await,
+                None => source.create_provider(input).await,
+            };
+            let result = result
+                .map(|_| ModelsActionOutcome::Saved)
                 .map_err(|error| ModelsError::from_client(&error));
             let _ = this.update(cx, |page, cx| {
-                if let Some(event) = page.controller.apply_probe(epoch, result) {
-                    cx.emit(event);
-                }
-                cx.notify();
+                let effect = page.controller.apply_action(epoch, result);
+                page.apply_effect(effect, cx);
             });
         })
         .detach();
-        true
     }
+
+    fn start_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(epoch) = self.controller.begin_delete(&id) else {
+            cx.notify();
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .delete_provider(id)
+                .await
+                .map(|_| ModelsActionOutcome::Deleted)
+                .map_err(|error| ModelsError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                let effect = page.controller.apply_action(epoch, result);
+                page.apply_effect(effect, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn start_set_default(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(epoch) = self.controller.begin_set_default(&id) else {
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .set_default_provider(id)
+                .await
+                .map(|_| ModelsActionOutcome::Saved)
+                .map_err(|error| ModelsError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                let effect = page.controller.apply_action(epoch, result);
+                page.apply_effect(effect, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn start_probe(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(epoch) = self.controller.begin_probe(&id) else {
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .probe_provider(id)
+                .await
+                .map(ModelsActionOutcome::Probed)
+                .map_err(|error| ModelsError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                let effect = page.controller.apply_action(epoch, result);
+                page.apply_effect(effect, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ 事件
 
     fn on_refresh_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.refresh(cx);
+        self.start_load(cx);
     }
 
-    fn on_probe_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.probe(cx);
+    fn on_new_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.controller.open_create();
+        cx.notify();
     }
 
-    fn header(&self, palette: Palette, lang: Lang) -> Div {
+    fn on_cancel_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.controller.close_editor();
+        cx.notify();
+    }
+
+    fn on_toggle_enabled_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.form_enabled = !self.form_enabled;
+        cx.notify();
+    }
+
+    fn on_save_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.save_from_editor(cx);
+    }
+
+    fn on_edit_click(&mut self, id: String, cx: &mut Context<Self>) {
+        self.controller.open_edit(&id);
+        cx.notify();
+    }
+
+    fn on_probe_click(&mut self, id: String, cx: &mut Context<Self>) {
+        self.start_probe(id, cx);
+    }
+
+    fn on_set_default_click(&mut self, id: String, cx: &mut Context<Self>) {
+        self.start_set_default(id, cx);
+    }
+
+    fn on_delete_click(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.controller.pending_delete() == Some(id.as_str()) {
+            self.start_delete(id, cx);
+        } else {
+            self.controller.request_delete(&id);
+            cx.notify();
+        }
+    }
+
+    fn on_cancel_delete_click(&mut self, id: String, cx: &mut Context<Self>) {
+        self.controller.cancel_delete(&id);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ 输入框
+
+    fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let labels = [
+            ModelsTextKey::NameLabel,
+            ModelsTextKey::BaseUrlLabel,
+            ModelsTextKey::ApiKeyEnvLabel,
+            ModelsTextKey::ModelsLabel,
+            ModelsTextKey::DefaultModelLabel,
+        ];
+        if self.name_input.is_none() {
+            let placeholder = text(self.lang, labels[0]);
+            self.name_input = Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        }
+        if self.base_url_input.is_none() {
+            let placeholder = text(self.lang, labels[1]);
+            self.base_url_input =
+                Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        }
+        if self.api_key_env_input.is_none() {
+            let placeholder = text(self.lang, labels[2]);
+            self.api_key_env_input =
+                Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        }
+        if self.models_input.is_none() {
+            let placeholder = text(self.lang, labels[3]);
+            self.models_input =
+                Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        }
+        if self.default_model_input.is_none() {
+            let placeholder = text(self.lang, labels[4]);
+            self.default_model_input =
+                Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        }
+        if self.input_lang != Some(self.lang) {
+            for (input, key) in [
+                (&self.name_input, labels[0]),
+                (&self.base_url_input, labels[1]),
+                (&self.api_key_env_input, labels[2]),
+                (&self.models_input, labels[3]),
+                (&self.default_model_input, labels[4]),
+            ] {
+                if let Some(input) = input {
+                    let placeholder = text(self.lang, key);
+                    input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                }
+            }
+            self.input_lang = Some(self.lang);
+        }
+    }
+
+    fn set_input_value(
+        input: &Option<Entity<InputState>>,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = input {
+            let value = value.to_owned();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+    }
+
+    fn clear_form_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::set_input_value(&self.name_input, "", window, cx);
+        Self::set_input_value(&self.base_url_input, "", window, cx);
+        Self::set_input_value(&self.api_key_env_input, "", window, cx);
+        Self::set_input_value(&self.models_input, "", window, cx);
+        Self::set_input_value(&self.default_model_input, "", window, cx);
+        self.form_enabled = true;
+    }
+
+    fn fill_editor_inputs(&mut self, record: &ModelProviderRecord, window: &mut Window, cx: &mut Context<Self>) {
+        Self::set_input_value(&self.name_input, &record.name, window, cx);
+        Self::set_input_value(&self.base_url_input, &record.base_url, window, cx);
+        Self::set_input_value(
+            &self.api_key_env_input,
+            record.api_key_env.as_deref().unwrap_or(""),
+            window,
+            cx,
+        );
+        Self::set_input_value(&self.models_input, &record.models.join(", "), window, cx);
+        Self::set_input_value(
+            &self.default_model_input,
+            &record.default_model,
+            window,
+            cx,
+        );
+        self.form_enabled = record.enabled;
+    }
+
+    fn sync_editor_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.controller.editor().cloned() else {
+            self.filled_editor_revision = None;
+            return;
+        };
+        if self.filled_editor_revision == Some(editor.revision) {
+            return;
+        }
+        match editor.id.as_deref() {
+            None => {
+                self.clear_form_inputs(window, cx);
+                self.filled_editor_revision = Some(editor.revision);
+            }
+            Some(id) => {
+                let record = self
+                    .controller
+                    .list()
+                    .and_then(|list| list.items.iter().find(|item| item.id == id))
+                    .cloned();
+                match record {
+                    Some(record) => {
+                        self.fill_editor_inputs(&record, window, cx);
+                        self.filled_editor_revision = Some(editor.revision);
+                    }
+                    None => {
+                        // 列表刷新后记录已不存在：关闭编辑器，避免编辑幽灵记录。
+                        self.controller.close_editor();
+                        self.filled_editor_revision = None;
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 渲染辅助
+
+    fn header(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.controller.is_busy();
+        let can_manage = self.controller.can_manage();
+        let can_add = can_manage && !busy && self.controller.editor().is_none();
         div()
-            .v_flex()
+            .flex_row_dir(cx)
+            .items_start()
+            .flex_wrap()
+            .gap(px(DSH_SPACE_12))
             .w_full()
             .min_w_0()
-            .gap(px(DSH_SPACE_6))
             .child(
-                apply_type(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(color(palette.label.tertiary)),
-                    DSH_TYPE_SMALL,
-                )
-                .child(tr(lang, Msg::AppName)),
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .gap(px(DSH_SPACE_4))
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_TITLE_L,
+                        )
+                        .child(tr(lang, Msg::NavModels)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_CONTROL,
+                        )
+                        .child(text(lang, ModelsTextKey::Subtitle)),
+                    ),
             )
             .child(
-                apply_type(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.primary)),
-                    DSH_TYPE_TITLE_L,
-                )
-                .child(tr(lang, Msg::NavModels)),
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        Button::outline("models-refresh", palette)
+                            .size(ButtonSize::Sm)
+                            .icon(IconKind::Refresh)
+                            .label(text(lang, ModelsTextKey::Refresh))
+                            .disabled(busy)
+                            .accessibility_id("models-refresh")
+                            .on_click(cx.listener(Self::on_refresh_click)),
+                    )
+                    .child(
+                        Button::primary("models-add-provider", palette)
+                            .size(ButtonSize::Sm)
+                            .icon(IconKind::Plus)
+                            .label(text(lang, ModelsTextKey::AddProvider))
+                            .disabled(!can_add)
+                            .accessibility_id("models-add-provider")
+                            .on_click(cx.listener(Self::on_new_click)),
+                    ),
             )
-            .child(
-                apply_type(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.secondary)),
-                    DSH_TYPE_CONTROL,
-                )
-                .child(text(lang, ModelsTextKey::Subtitle)),
-            )
+            .into_any_element()
     }
 
     fn card(palette: Palette) -> Div {
@@ -1154,30 +1582,67 @@ impl ModelsPage {
             .overflow_hidden()
     }
 
-    fn divider(palette: Palette) -> Div {
+    fn notice_row(
+        palette: Palette,
+        icon: IconKind,
+        icon_color: &'static str,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
-            .w_full()
-            .h(px(DSH_HAIRLINE_WIDTH))
-            .bg(color(palette.border.l1))
-    }
-
-    fn section<E: IntoElement>(palette: Palette, title: &'static str, child: E) -> Div {
-        div()
-            .v_flex()
+            .flex_row_dir(cx)
+            .items_start()
             .w_full()
             .min_w_0()
             .gap(px(DSH_SPACE_8))
+            .px(px(MODELS_CARD_PADDING))
+            .py(px(DSH_SPACE_10))
+            .child(
+                Icon::new(icon)
+                    .size(14.0)
+                    .color(color(icon_color)),
+            )
             .child(
                 apply_type(
                     div()
+                        .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(color(palette.label.primary)),
-                    DSH_TYPE_BASE_16_STRONG,
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
                 )
-                .child(title),
+                .child(message.into()),
             )
-            .child(child)
+    }
+
+    fn loading_view(palette: Palette, lang: Lang) -> AnyElement {
+        Self::card(palette)
+            .items_center()
+            .p(px(DSH_SPACE_24))
+            .gap(px(DSH_SPACE_10))
+            .child(
+                Icon::new(IconKind::Spinner)
+                    .size(18.0)
+                    .color(color(palette.label.tertiary)),
+            )
+            .child(
+                apply_type(
+                    div().text_color(color(palette.label.primary)),
+                    DSH_TYPE_CONTROL_STRONG,
+                )
+                .child(tr(lang, Msg::Loading)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .text_center()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ModelsTextKey::LoadingBody)),
+            )
+            .into_any_element()
     }
 
     fn state_panel(
@@ -1189,8 +1654,6 @@ impl ModelsPage {
         action: Option<AnyElement>,
     ) -> AnyElement {
         Self::card(palette)
-            .id("models-state-card")
-            .accessibility_id("models-state-card")
             .items_center()
             .p(px(DSH_SPACE_24))
             .gap(px(DSH_SPACE_12))
@@ -1231,86 +1694,292 @@ impl ModelsPage {
             .into_any_element()
     }
 
-    fn refresh_action(
-        palette: Palette,
-        primary: bool,
-        id: &'static str,
-        label: &'static str,
-        icon: IconKind,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let button = if primary {
-            Button::primary(id, palette)
-        } else {
-            Button::outline(id, palette)
-        };
-        button
+    fn retry_action(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        Button::primary("models-retry", palette)
             .size(ButtonSize::Sm)
-            .icon(icon)
-            .label(label)
-            .accessibility_id(id)
+            .icon(IconKind::Refresh)
+            .label(tr(lang, Msg::Retry))
+            .accessibility_id("models-retry")
             .on_click(cx.listener(Self::on_refresh_click))
             .into_any_element()
     }
 
-    fn loading_view(palette: Palette, lang: Lang) -> AnyElement {
+    fn input_field(
+        input: &Entity<InputState>,
+        palette: Palette,
+        accessibility_id: &'static str,
+        label: &'static str,
+        disabled: bool,
+    ) -> InputField {
+        InputField::new(input, palette)
+            .disabled(disabled)
+            .aria_label(label)
+            .accessibility_id(accessibility_id)
+    }
+
+    fn editor_card(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        let Some(editor) = self.controller.editor() else {
+            return div().into_any_element();
+        };
+        let busy = self.controller.is_busy();
+        let title = if editor.id.is_some() {
+            text(lang, ModelsTextKey::FormTitleEdit)
+        } else {
+            text(lang, ModelsTextKey::FormTitleAdd)
+        };
+        let name_label = text(lang, ModelsTextKey::NameLabel);
+        let base_label = text(lang, ModelsTextKey::BaseUrlLabel);
+        let env_label = text(lang, ModelsTextKey::ApiKeyEnvLabel);
+        let models_label = text(lang, ModelsTextKey::ModelsLabel);
+        let default_label = text(lang, ModelsTextKey::DefaultModelLabel);
+        let enabled_label = text(lang, ModelsTextKey::EnabledLabel);
+        let mut form = div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_12))
+            .p(px(MODELS_CARD_PADDING))
+            .child(
+                apply_type(
+                    div().text_color(color(palette.label.primary)),
+                    DSH_TYPE_BASE_16_STRONG,
+                )
+                .child(title),
+            );
+        if let Some(input) = &self.name_input {
+            form = form.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_4))
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(name_label),
+                    )
+                    .child(Self::input_field(
+                        input,
+                        palette,
+                        "models-provider-name",
+                        name_label,
+                        busy,
+                    )),
+            );
+        }
+        if let Some(input) = &self.base_url_input {
+            form = form.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_4))
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(base_label),
+                    )
+                    .child(Self::input_field(
+                        input,
+                        palette,
+                        "models-provider-base-url",
+                        base_label,
+                        busy,
+                    )),
+            );
+        }
+        if let Some(input) = &self.api_key_env_input {
+            form = form.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_4))
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(env_label),
+                    )
+                    .child(Self::input_field(
+                        input,
+                        palette,
+                        "models-provider-api-key-env",
+                        env_label,
+                        busy,
+                    ))
+                    .child(
+                        apply_type(
+                            div()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.tertiary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(text(lang, ModelsTextKey::ApiKeyEnvHelp)),
+                    ),
+            );
+        }
+        if let Some(input) = &self.models_input {
+            form = form.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_4))
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(models_label),
+                    )
+                    .child(Self::input_field(
+                        input,
+                        palette,
+                        "models-provider-models",
+                        models_label,
+                        busy,
+                    ))
+                    .child(
+                        apply_type(
+                            div()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.tertiary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(text(lang, ModelsTextKey::ModelsHelp)),
+                    ),
+            );
+        }
+        if let Some(input) = &self.default_model_input {
+            form = form.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_4))
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(default_label),
+                    )
+                    .child(Self::input_field(
+                        input,
+                        palette,
+                        "models-provider-default-model",
+                        default_label,
+                        busy,
+                    )),
+            );
+        }
+        form = form.child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .flex_wrap()
+                .gap(px(DSH_SPACE_8))
+                .child(
+                    Button::outline("models-provider-enabled", palette)
+                        .size(ButtonSize::Sm)
+                        .icon(if self.form_enabled {
+                            IconKind::CircleCheck
+                        } else {
+                            IconKind::CircleX
+                        })
+                        .label(if self.form_enabled {
+                            text(lang, ModelsTextKey::DisableAction)
+                        } else {
+                            text(lang, ModelsTextKey::EnableAction)
+                        })
+                        .aria_label(enabled_label)
+                        .disabled(busy)
+                        .accessibility_id("models-provider-enabled")
+                        .on_click(cx.listener(Self::on_toggle_enabled_click)),
+                ),
+        );
+        if let Some(problem) = self.controller.form_problem() {
+            form = form.child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        Icon::new(IconKind::CircleAlert)
+                            .size(14.0)
+                            .color(color(palette.accessible.error)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.error)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(form_problem_text(lang, problem)),
+                    ),
+            );
+        }
+        form = form.child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_end()
+                .flex_wrap()
+                .gap(px(DSH_SPACE_8))
+                .child(
+                    Button::outline("models-cancel-editor", palette)
+                        .size(ButtonSize::Sm)
+                        .label(tr(lang, Msg::Cancel))
+                        .disabled(busy)
+                        .accessibility_id("models-cancel-editor")
+                        .on_click(cx.listener(Self::on_cancel_click)),
+                )
+                .child(
+                    Button::primary("models-save-provider", palette)
+                        .size(ButtonSize::Sm)
+                        .icon(if busy {
+                            IconKind::Spinner
+                        } else {
+                            IconKind::Check
+                        })
+                        .label(if busy {
+                            text(lang, ModelsTextKey::Saving)
+                        } else {
+                            text(lang, ModelsTextKey::SaveProvider)
+                        })
+                        .disabled(busy)
+                        .accessibility_id("models-save-provider")
+                        .on_click(cx.listener(Self::on_save_click)),
+                ),
+        );
         Self::card(palette)
-            .id("models-loading-card")
-            .accessibility_id("models-loading-card")
-            .items_center()
-            .p(px(DSH_SPACE_24))
-            .gap(px(DSH_SPACE_10))
-            .child(
-                Icon::new(IconKind::Spinner)
-                    .size(18.0)
-                    .color(color(palette.label.tertiary)),
-            )
-            .child(
-                apply_type(
-                    div()
-                        .text_center()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.primary)),
-                    DSH_TYPE_CONTROL_STRONG,
-                )
-                .child(tr(lang, Msg::Loading)),
-            )
-            .child(
-                apply_type(
-                    div()
-                        .text_center()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.secondary)),
-                    DSH_TYPE_SMALL,
-                )
-                .child(text(lang, ModelsTextKey::LoadingBody)),
-            )
+            .child(form)
             .into_any_element()
     }
 
     fn info_row(
         palette: Palette,
         label: &'static str,
-        value: impl Into<SharedString>,
-        value_text_type: crate::dsh_tokens::DshTypeStyle,
-        icon: IconKind,
-        cx: &mut Context<Self>,
+        value: String,
+        value_type: crate::dsh_tokens::DshTypeStyle,
     ) -> Div {
-        let value = value.into();
         div()
-            .flex_row_dir(cx)
-            .items_center()
+            .flex()
+            .items_start()
             .w_full()
             .min_w_0()
-            .gap(px(DSH_SPACE_10))
-            .min_h(px(MODELS_ROW_MIN_HEIGHT))
+            .gap(px(DSH_SPACE_8))
             .px(px(MODELS_CARD_PADDING))
-            .py(px(DSH_SPACE_8))
-            .child(
-                Icon::new(icon)
-                    .size(16.0)
-                    .color(color(palette.label.tertiary)),
-            )
+            .py(px(DSH_SPACE_4))
             .child(
                 apply_type(
                     div()
@@ -1328,494 +1997,417 @@ impl ModelsPage {
                         .min_w_0()
                         .whitespace_normal()
                         .text_color(color(palette.label.primary)),
-                    value_text_type,
+                    value_type,
                 )
                 .child(value),
             )
     }
 
-    fn notice_row(
-        palette: Palette,
-        message: &'static str,
-        icon: IconKind,
-        icon_color: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
-            .flex_row_dir(cx)
-            .items_start()
-            .w_full()
-            .min_w_0()
-            .gap(px(DSH_SPACE_8))
-            .px(px(MODELS_CARD_PADDING))
-            .py(px(DSH_SPACE_10))
-            .bg(color(palette.bg.layer_2))
-            .child(Icon::new(icon).size(14.0).color(color(icon_color)))
-            .child(
-                apply_type(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.secondary)),
-                    DSH_TYPE_SMALL,
-                )
-                .child(message),
-            )
+    fn credential_text(lang: Lang, item: &ModelProviderRecord) -> String {
+        match item.api_key_env.as_deref() {
+            Some(env) => format!(
+                "{env} ({})",
+                if item.credential_configured {
+                    text(lang, ModelsTextKey::CredentialSet)
+                } else {
+                    text(lang, ModelsTextKey::CredentialUnset)
+                }
+            ),
+            None => text(lang, ModelsTextKey::CredentialNone).to_owned(),
+        }
     }
 
-    fn config_card(
+    fn provider_probe_view(
         &self,
         palette: Palette,
         lang: Lang,
-        provider: &ModelProviderInfo,
+        item: &ModelProviderRecord,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let provider_name = provider_type_text(lang, &provider.provider_type);
-        let header = div()
-            .flex_row_dir(cx)
-            .items_center()
-            .w_full()
-            .min_w_0()
-            .gap(px(DSH_SPACE_12))
-            .px(px(MODELS_CARD_PADDING))
-            .py(px(DSH_SPACE_12))
-            .child(
-                div()
-                    .size(px(MODELS_PROVIDER_ICON_SIZE))
-                    .flex()
-                    .flex_none()
+    ) -> Option<AnyElement> {
+        let result = self.controller.probe_result(&item.id)?;
+        let content = match result {
+            Ok(probe) => match probe.status {
+                ModelProbeStatus::Ok => div()
+                    .flex_row_dir(cx)
                     .items_center()
-                    .justify_center()
-                    .rounded(px(DSH_RADIUS_LG))
-                    .bg(color(palette.bg.layer_2))
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_8))
                     .child(
-                        Icon::new(IconKind::Cpu)
-                            .size(18.0)
-                            .color(color(palette.label.secondary)),
+                        Badge::new(palette, text(lang, ModelsTextKey::ProbeOk))
+                            .tone(BadgeTone::Success)
+                            .icon(IconKind::CircleCheck),
+                    )
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.tertiary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(format!(
+                            "{}: {} ms",
+                            text(lang, ModelsTextKey::Latency),
+                            probe.latency_ms
+                        )),
                     ),
-            )
-            .child(
-                apply_type(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.primary)),
-                    DSH_TYPE_CONTROL_STRONG,
-                )
-                .child(provider_name),
-            )
-            .child(
-                Badge::new(palette, text(lang, ModelsTextKey::Configured)).tone(BadgeTone::Success),
-            );
-
-        let model = provider
-            .model
-            .as_deref()
-            .filter(|model| !model.trim().is_empty())
-            .map(str::to_owned);
-        let endpoint = provider
-            .endpoint_origin
-            .as_deref()
-            .filter(|origin| !origin.trim().is_empty())
-            .map(str::to_owned);
-        let credentials = if provider.credentials_configured {
-            text(lang, ModelsTextKey::CredentialsConfigured)
-        } else {
-            text(lang, ModelsTextKey::CredentialsMissing)
-        };
-        let probe_support = if provider.probe_supported {
-            text(lang, ModelsTextKey::Supported)
-        } else {
-            text(lang, ModelsTextKey::NotSupported)
-        };
-        let not_provided = text(lang, ModelsTextKey::NotProvided);
-
-        let rows: Vec<AnyElement> = vec![
-            Self::info_row(
-                palette,
-                text(lang, ModelsTextKey::Provider),
-                provider_name,
-                DSH_TYPE_CONTROL,
-                IconKind::Cpu,
-                cx,
-            )
-            .into_any_element(),
-            Self::info_row(
-                palette,
-                text(lang, ModelsTextKey::Protocol),
-                protocol_text(lang, &provider.protocol),
-                DSH_TYPE_CONTROL,
-                IconKind::Globe,
-                cx,
-            )
-            .into_any_element(),
-            Self::info_row(
-                palette,
-                text(lang, ModelsTextKey::Model),
-                model.unwrap_or_else(|| not_provided.to_owned()),
-                DSH_TYPE_CONTROL,
-                IconKind::Sparkles,
-                cx,
-            )
-            .into_any_element(),
-            Self::info_row(
-                palette,
-                text(lang, ModelsTextKey::Credentials),
-                credentials,
-                DSH_TYPE_CONTROL,
-                IconKind::EyeOff,
-                cx,
-            )
-            .into_any_element(),
-            Self::info_row(
-                palette,
-                text(lang, ModelsTextKey::Endpoint),
-                endpoint.unwrap_or_else(|| not_provided.to_owned()),
-                DSH_TYPE_CODE_SMALL,
-                IconKind::Link,
-                cx,
-            )
-            .into_any_element(),
-            Self::info_row(
-                palette,
-                text(lang, ModelsTextKey::ProbeSupport),
-                probe_support,
-                DSH_TYPE_CONTROL,
-                IconKind::Zap,
-                cx,
-            )
-            .into_any_element(),
-        ];
-        let mut body: Vec<AnyElement> = vec![
-            header.into_any_element(),
-            Self::divider(palette).into_any_element(),
-            div()
+                ModelProbeStatus::Failed => div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_6))
+                    .child(
+                        Badge::new(palette, text(lang, ModelsTextKey::ProbeFailed))
+                            .tone(BadgeTone::Danger)
+                            .icon(IconKind::CircleX),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .w_full()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(probe_failure_text(lang, probe)),
+                    ),
+                ModelProbeStatus::Unsupported => div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_6))
+                    .child(
+                        Badge::new(palette, text(lang, ModelsTextKey::ProbeUnsupported))
+                            .tone(BadgeTone::Outline),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .w_full()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(lang, ModelsTextKey::ProbeUnsupportedBody)),
+                    ),
+            },
+            Err(error) => div()
                 .v_flex()
                 .w_full()
                 .min_w_0()
-                .children(rows)
-                .into_any_element(),
-        ];
-        if provider.provider_type == "mock" {
-            body.push(Self::divider(palette).into_any_element());
-            body.push(
-                Self::notice_row(
-                    palette,
-                    text(lang, ModelsTextKey::MockNote),
-                    IconKind::Info,
-                    palette.accessible.warning,
-                    cx,
+                .gap(px(DSH_SPACE_6))
+                .child(
+                    Badge::new(palette, text(lang, ModelsTextKey::ProbeError))
+                        .tone(BadgeTone::Danger)
+                        .icon(IconKind::CircleAlert),
                 )
-                .into_any_element(),
-            );
-        }
-        Self::card(palette)
-            .id("models-config-card")
-            .accessibility_id("models-config-card")
-            .children(body)
-            .into_any_element()
-    }
-
-    fn probe_block(
-        palette: Palette,
-        badge: Badge,
-        body: Option<String>,
-        detail: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut status_line = div()
-            .flex_row_dir(cx)
-            .items_center()
-            .flex_wrap()
-            .gap(px(DSH_SPACE_8))
-            .child(badge);
-        if let Some(detail) = detail {
-            status_line = status_line.child(
-                apply_type(
-                    div().flex_none().text_color(color(palette.label.tertiary)),
-                    DSH_TYPE_MICRO,
-                )
-                .child(detail),
-            );
-        }
-        div()
-            .v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(DSH_SPACE_6))
-            .child(status_line)
-            .when_some(body, |this, body| {
-                this.child(
+                .child(
                     apply_type(
                         div()
                             .w_full()
-                            .min_w_0()
                             .whitespace_normal()
                             .text_color(color(palette.label.secondary)),
                         DSH_TYPE_SMALL,
                     )
-                    .child(body),
+                    .child(error_text(lang, *error)),
+                ),
+        };
+        Some(
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(MODELS_CARD_PADDING))
+                .pb(px(DSH_SPACE_12))
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
+    fn provider_card(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        item: &ModelProviderRecord,
+        can_manage: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let default_badge = item.is_default.then(|| {
+            Badge::new(palette, text(lang, ModelsTextKey::BadgeDefault))
+                .tone(BadgeTone::Success)
+        });
+        let disabled_badge = (!item.enabled).then(|| {
+            Badge::new(palette, text(lang, ModelsTextKey::BadgeDisabled))
+                .tone(BadgeTone::Outline)
+        });
+        let credential_missing = (item.api_key_env.is_some() && !item.credential_configured)
+            .then(|| {
+                Badge::new(
+                    palette,
+                    text(lang, ModelsTextKey::BadgeCredentialMissing),
                 )
-            })
-            .into_any_element()
-    }
-
-    fn probe_status(
-        &self,
-        palette: Palette,
-        lang: Lang,
-        provider: &ModelProviderInfo,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let phase = self.controller.probe_phase().clone();
-        if matches!(phase, ProbePhase::Idle) && !provider.probe_supported {
-            return Self::probe_block(
-                palette,
-                Badge::new(palette, text(lang, ModelsTextKey::ProbeUnsupported))
-                    .tone(BadgeTone::Outline),
-                Some(text(lang, ModelsTextKey::ProbeUnsupportedBody).to_owned()),
-                None,
-                cx,
-            );
-        }
-        match phase {
-            ProbePhase::Idle => Self::probe_block(
-                palette,
-                Badge::new(palette, text(lang, ModelsTextKey::ProbeNotTested))
-                    .tone(BadgeTone::Outline),
-                None,
-                None,
-                cx,
-            ),
-            ProbePhase::Running => Self::probe_block(
-                palette,
-                Badge::new(palette, text(lang, ModelsTextKey::ProbeRunning))
-                    .tone(BadgeTone::Info)
-                    .icon(IconKind::Spinner),
-                Some(text(lang, ModelsTextKey::ProbeRunningBody).to_owned()),
-                None,
-                cx,
-            ),
-            ProbePhase::Done(result) => {
-                let latency = format!(
-                    "{}: {} ms",
-                    text(lang, ModelsTextKey::Latency),
-                    result.latency_ms
-                );
-                match result.status {
-                    ModelProbeStatus::Ok => Self::probe_block(
-                        palette,
-                        Badge::new(palette, text(lang, ModelsTextKey::ProbeOk))
-                            .tone(BadgeTone::Success)
-                            .icon(IconKind::CircleCheck),
-                        Some(text(lang, ModelsTextKey::ProbeOkBody).to_owned()),
-                        Some(latency),
-                        cx,
-                    ),
-                    ModelProbeStatus::Failed => Self::probe_block(
-                        palette,
-                        Badge::new(palette, text(lang, ModelsTextKey::ProbeFailed))
-                            .tone(BadgeTone::Danger)
-                            .icon(IconKind::CircleX),
-                        Some(probe_failure_text(lang, &result)),
-                        Some(latency),
-                        cx,
-                    ),
-                    ModelProbeStatus::Unsupported => Self::probe_block(
-                        palette,
-                        Badge::new(palette, text(lang, ModelsTextKey::ProbeUnsupported))
-                            .tone(BadgeTone::Outline),
-                        Some(text(lang, ModelsTextKey::ProbeUnsupportedBody).to_owned()),
-                        None,
-                        cx,
-                    ),
-                }
-            }
-            ProbePhase::Failed(error) => Self::probe_block(
-                palette,
-                Badge::new(palette, text(lang, ModelsTextKey::ProbeError))
-                    .tone(BadgeTone::Danger)
-                    .icon(IconKind::CircleAlert),
-                Some(error_text(lang, &error)),
-                None,
-                cx,
-            ),
-        }
-    }
-
-    fn probe_card(
-        &self,
-        palette: Palette,
-        lang: Lang,
-        provider: &ModelProviderInfo,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let running = self.controller.is_probe_running();
-        let can_probe = self.controller.can_probe();
-        let probe_label = if running {
-            text(lang, ModelsTextKey::ProbeRunning)
-        } else {
-            text(lang, ModelsTextKey::ProbeAction)
-        };
-        let probe_icon = if running {
-            IconKind::Spinner
-        } else {
-            IconKind::Zap
-        };
-        let action_row = div()
+                .tone(BadgeTone::Warning)
+            });
+        let mut badges = div()
             .flex_row_dir(cx)
             .items_center()
             .flex_wrap()
-            .justify_end()
-            .w_full()
-            .min_w_0()
-            .gap(px(DSH_SPACE_8))
+            .gap(px(DSH_SPACE_6));
+        if let Some(badge) = default_badge {
+            badges = badges.child(badge);
+        }
+        if let Some(badge) = disabled_badge {
+            badges = badges.child(badge);
+        }
+        if let Some(badge) = credential_missing {
+            badges = badges.child(badge);
+        }
+        let kind_label = if item.kind == MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE {
+            "OpenAI-compatible".to_owned()
+        } else {
+            item.kind.clone()
+        };
+        let mut card = Self::card(palette)
+            .id(format!("models-provider-card-{}", item.id))
             .child(
-                Button::outline("models-refresh", palette)
-                    .size(ButtonSize::Sm)
-                    .icon(IconKind::Refresh)
-                    .label(text(lang, ModelsTextKey::Refresh))
-                    .disabled(running)
-                    .accessibility_id("models-refresh")
-                    .on_click(cx.listener(Self::on_refresh_click)),
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_12))
+                    .px(px(MODELS_CARD_PADDING))
+                    .py(px(DSH_SPACE_12))
+                    .child(
+                        div()
+                            .size(px(MODELS_PROVIDER_ICON_SIZE))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(DSH_RADIUS_LG))
+                            .bg(color(palette.bg.layer_2))
+                            .child(
+                                Icon::new(IconKind::Cpu)
+                                    .size(18.0)
+                                    .color(color(palette.label.secondary)),
+                            ),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .flex_1()
+                                .min_w(px(120.0))
+                                .whitespace_normal()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL_STRONG,
+                        )
+                        .child(item.name.clone()),
+                    )
+                    .child(badges),
             )
-            .child(
-                Button::primary("models-probe", palette)
-                    .size(ButtonSize::Sm)
-                    .icon(probe_icon)
-                    .label(probe_label)
-                    .disabled(!can_probe)
-                    .accessibility_id("models-probe")
-                    .on_click(cx.listener(Self::on_probe_click)),
-            );
-        Self::card(palette)
-            .id("models-probe-card")
-            .accessibility_id("models-probe-card")
             .child(
                 div()
                     .v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(DSH_SPACE_12))
-                    .p(px(MODELS_CARD_PADDING))
+                    .py(px(DSH_SPACE_4))
+                    .child(Self::info_row(
+                        palette,
+                        text(lang, ModelsTextKey::KindLabel),
+                        kind_label,
+                        DSH_TYPE_CONTROL,
+                    ))
+                    .child(Self::info_row(
+                        palette,
+                        text(lang, ModelsTextKey::ModelsLabel),
+                        item.models.join(", "),
+                        DSH_TYPE_CONTROL,
+                    ))
+                    .child(Self::info_row(
+                        palette,
+                        text(lang, ModelsTextKey::DefaultModelLabel),
+                        item.default_model.clone(),
+                        DSH_TYPE_CONTROL,
+                    ))
+                    .child(Self::info_row(
+                        palette,
+                        text(lang, ModelsTextKey::BaseUrlLabel),
+                        item.base_url.clone(),
+                        DSH_TYPE_CODE_SMALL,
+                    ))
+                    .child(Self::info_row(
+                        palette,
+                        text(lang, ModelsTextKey::CredentialLabel),
+                        Self::credential_text(lang, item),
+                        DSH_TYPE_CONTROL,
+                    )),
+            );
+        if can_manage {
+            let probing_this = matches!(
+                self.controller.busy(),
+                Some(ModelsAction::Probe(id)) if id == &item.id
+            );
+            let pending_delete = self.controller.pending_delete() == Some(item.id.as_str());
+            let set_default_id = item.id.clone();
+            let probe_id = item.id.clone();
+            let edit_id = item.id.clone();
+            let delete_id = item.id.clone();
+            let cancel_delete_id = item.id.clone();
+            let mut actions = div()
+                .flex_row_dir(cx)
+                .items_center()
+                .flex_wrap()
+                .justify_end()
+                .gap(px(DSH_SPACE_8))
+                .px(px(MODELS_CARD_PADDING))
+                .pb(px(DSH_SPACE_10))
+                .child(
+                    Button::outline(format!("models-set-default-{}", item.id), palette)
+                        .size(ButtonSize::Sm)
+                        .icon(IconKind::Check)
+                        .label(text(lang, ModelsTextKey::SetDefault))
+                        .disabled(busy || item.is_default || !item.enabled)
+                        .accessibility_id(format!("models-set-default-{}", item.id))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.on_set_default_click(set_default_id.clone(), cx);
+                        })),
+                )
+                .child(
+                    Button::outline(format!("models-probe-provider-{}", item.id), palette)
+                        .size(ButtonSize::Sm)
+                        .icon(if probing_this {
+                            IconKind::Spinner
+                        } else {
+                            IconKind::Zap
+                        })
+                        .label(if probing_this {
+                            text(lang, ModelsTextKey::Probing)
+                        } else {
+                            text(lang, ModelsTextKey::ProbeAction)
+                        })
+                        .disabled(busy)
+                        .accessibility_id(format!("models-probe-provider-{}", item.id))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.on_probe_click(probe_id.clone(), cx);
+                        })),
+                )
+                .child(
+                    Button::outline(format!("models-edit-provider-{}", item.id), palette)
+                        .size(ButtonSize::Sm)
+                        .icon(IconKind::Pen)
+                        .label(text(lang, ModelsTextKey::EditAction))
+                        .disabled(busy)
+                        .accessibility_id(format!("models-edit-provider-{}", item.id))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.on_edit_click(edit_id.clone(), cx);
+                        })),
+                );
+            if pending_delete {
+                let delete_button_id = item.id.clone();
+                actions = actions
                     .child(
-                        apply_type(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_color(color(palette.label.secondary)),
-                            DSH_TYPE_SMALL,
-                        )
-                        .child(text(lang, ModelsTextKey::ProbeDescription)),
+                        Button::danger(format!("models-confirm-delete-{}", item.id), palette)
+                            .size(ButtonSize::Sm)
+                            .icon(IconKind::Trash)
+                            .label(text(lang, ModelsTextKey::ConfirmDelete))
+                            .disabled(busy)
+                            .accessibility_id(format!("models-confirm-delete-{}", item.id))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.on_delete_click(delete_button_id.clone(), cx);
+                            })),
                     )
-                    .child(self.probe_status(palette, lang, provider, cx))
-                    .child(action_row)
                     .child(
-                        apply_type(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_color(color(palette.label.tertiary)),
-                            DSH_TYPE_MICRO,
-                        )
-                        .child(text(lang, ModelsTextKey::ProbePersistenceNote)),
-                    ),
-            )
-            .into_any_element()
+                        Button::ghost(format!("models-cancel-delete-{}", item.id), palette)
+                            .size(ButtonSize::Sm)
+                            .label(text(lang, ModelsTextKey::CancelDelete))
+                            .disabled(busy)
+                            .accessibility_id(format!("models-cancel-delete-{}", item.id))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.on_cancel_delete_click(cancel_delete_id.clone(), cx);
+                            })),
+                    );
+            } else {
+                actions = actions.child(
+                    Button::danger(format!("models-delete-provider-{}", item.id), palette)
+                        .size(ButtonSize::Sm)
+                        .icon(IconKind::Trash)
+                        .label(text(lang, ModelsTextKey::DeleteAction))
+                        .disabled(busy)
+                        .accessibility_id(format!("models-delete-provider-{}", item.id))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.on_delete_click(delete_id.clone(), cx);
+                        })),
+                );
+            }
+            card = card.child(div().w_full().min_w_0().child(actions));
+        }
+        if let Some(probe) = self.provider_probe_view(palette, lang, item, cx) {
+            card = card.child(probe);
+        }
+        card.into_any_element()
     }
 
-    fn scope_note(palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex_row_dir(cx)
-            .items_start()
-            .w_full()
-            .min_w_0()
-            .gap(px(DSH_SPACE_8))
-            .px(px(DSH_SPACE_2))
-            .child(
-                Icon::new(IconKind::Info)
-                    .size(14.0)
-                    .color(color(palette.label.tertiary)),
-            )
+    fn effective_notice(&self, palette: Palette, lang: Lang, list: &ModelProviderList, cx: &mut Context<Self>) -> AnyElement {
+        let value = match list.effective_source.as_str() {
+            "registry" => list
+                .effective_provider_id
+                .as_deref()
+                .and_then(|id| {
+                    list.items
+                        .iter()
+                        .find(|item| item.id == id)
+                        .map(|item| item.name.clone())
+                })
+                .unwrap_or_else(|| text(lang, ModelsTextKey::EffectiveRegistry).to_owned()),
+            "environment" => text(lang, ModelsTextKey::EffectiveEnvironment).to_owned(),
+            _ => text(lang, ModelsTextKey::EffectiveNone).to_owned(),
+        };
+        Self::card(palette)
+            .id("models-effective-card")
+            .px(px(MODELS_CARD_PADDING))
+            .py(px(DSH_SPACE_10))
             .child(
                 div()
-                    .v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(DSH_SPACE_2))
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        Icon::new(IconKind::Info)
+                            .size(14.0)
+                            .color(color(palette.label.secondary)),
+                    )
                     .child(
                         apply_type(
-                            div()
-                                .whitespace_normal()
-                                .text_color(color(palette.label.secondary)),
+                            div().text_color(color(palette.label.secondary)),
                             DSH_TYPE_SMALL,
                         )
-                        .child(text(lang, ModelsTextKey::ScopeTitle)),
+                        .child(text(lang, ModelsTextKey::CurrentEffective)),
                     )
                     .child(
                         apply_type(
                             div()
+                                .min_w_0()
                                 .whitespace_normal()
-                                .text_color(color(palette.label.tertiary)),
-                            DSH_TYPE_SMALL,
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_SMALL_STRONG,
                         )
-                        .child(text(lang, ModelsTextKey::ScopeBody)),
+                        .child(value),
                     ),
             )
-            .into_any_element()
-    }
-
-    fn ready_view(
-        &self,
-        palette: Palette,
-        lang: Lang,
-        provider: &ModelProviderInfo,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(DSH_SPACE_24))
-            .child(Self::section(
-                palette,
-                text(lang, ModelsTextKey::ConfigTitle),
-                self.config_card(palette, lang, provider, cx),
-            ))
-            .child(Self::section(
-                palette,
-                text(lang, ModelsTextKey::ProbeTitle),
-                self.probe_card(palette, lang, provider, cx),
-            ))
-            .child(Self::scope_note(palette, lang, cx))
             .into_any_element()
     }
 
     fn content(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
-        match self.controller.load().clone() {
+        match self.controller.load() {
             ModelsLoad::Idle | ModelsLoad::Loading => Self::loading_view(palette, lang),
             ModelsLoad::Failed(error) => {
-                let unauthenticated = error.is_unauthenticated();
-                let action = Self::refresh_action(
-                    palette,
-                    true,
-                    "models-error-retry",
-                    tr(lang, Msg::Retry),
-                    IconKind::Refresh,
-                    cx,
-                );
-                if unauthenticated {
+                let retry = self.retry_action(palette, lang, cx);
+                if error.is_unauthenticated() {
                     Self::state_panel(
                         palette,
                         IconKind::User,
                         palette.label.secondary,
                         text(lang, ModelsTextKey::AuthRequiredTitle),
                         text(lang, ModelsTextKey::AuthRequiredBody).to_owned(),
-                        Some(action),
+                        Some(retry),
                     )
                 } else {
                     Self::state_panel(
@@ -1823,69 +2415,112 @@ impl ModelsPage {
                         IconKind::CircleAlert,
                         palette.accessible.error,
                         text(lang, ModelsTextKey::ErrorTitle),
-                        error_text(lang, &error),
-                        Some(action),
+                        error_text(lang, error),
+                        Some(retry),
                     )
                 }
             }
             ModelsLoad::Ready => {
-                let Some(info) = self.controller.config().cloned() else {
+                let Some(list) = self.controller.list().cloned() else {
                     return Self::loading_view(palette, lang);
                 };
-                if info.configured {
-                    match info.provider.as_ref() {
-                        Some(provider) => self.ready_view(palette, lang, provider, cx),
-                        None => {
-                            let action = Self::refresh_action(
+                let mut stack = div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_16))
+                    .child(self.effective_notice(palette, lang, &list, cx));
+                if !list.can_manage {
+                    stack = stack.child(
+                        Self::card(palette)
+                            .id("models-permission-notice")
+                            .child(Self::notice_row(
                                 palette,
-                                true,
-                                "models-error-retry",
-                                tr(lang, Msg::Retry),
-                                IconKind::Refresh,
+                                IconKind::Info,
+                                palette.accessible.warning,
+                                text(lang, ModelsTextKey::PermissionNotice),
                                 cx,
-                            );
-                            Self::state_panel(
+                            )),
+                    );
+                }
+                if let Some(error) = self.controller.action_error() {
+                    stack = stack.child(
+                        Self::card(palette)
+                            .id("models-action-error")
+                            .child(Self::notice_row(
                                 palette,
                                 IconKind::CircleAlert,
                                 palette.accessible.error,
-                                text(lang, ModelsTextKey::ErrorTitle),
-                                error_text(
-                                    lang,
-                                    &ModelsError {
-                                        kind: ModelsErrorKind::InvalidResponse,
-                                        status: None,
-                                    },
-                                ),
-                                Some(action),
-                            )
-                        }
-                    }
-                } else {
-                    let action = Self::refresh_action(
-                        palette,
-                        false,
-                        "models-unconfigured-refresh",
-                        text(lang, ModelsTextKey::Refresh),
-                        IconKind::Refresh,
-                        cx,
+                                error_text(lang, error),
+                                cx,
+                            )),
                     );
-                    Self::state_panel(
+                }
+                if self.controller.editor().is_some() {
+                    stack = stack.child(self.editor_card(palette, lang, cx));
+                }
+                if list.items.is_empty() {
+                    stack = stack.child(Self::state_panel(
                         palette,
                         IconKind::Cpu,
                         palette.label.secondary,
-                        text(lang, ModelsTextKey::NotConfiguredTitle),
-                        text(lang, ModelsTextKey::NotConfiguredBody).to_owned(),
-                        Some(action),
-                    )
+                        text(lang, ModelsTextKey::EmptyTitle),
+                        text(lang, ModelsTextKey::EmptyBody).to_owned(),
+                        None,
+                    ));
+                } else {
+                    let can_manage = list.can_manage;
+                    let busy = self.controller.is_busy();
+                    let rows: Vec<AnyElement> = list
+                        .items
+                        .iter()
+                        .map(|item| self.provider_card(palette, lang, item, can_manage, busy, cx))
+                        .collect();
+                    stack = stack.child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(DSH_SPACE_12))
+                            .children(rows),
+                    );
                 }
+                stack
+                    .child(
+                        div()
+                            .flex_row_dir(cx)
+                            .items_start()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(DSH_SPACE_8))
+                            .child(
+                                Icon::new(IconKind::Info)
+                                    .size(14.0)
+                                    .color(color(palette.label.tertiary)),
+                            )
+                            .child(
+                                apply_type(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.tertiary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(text(lang, ModelsTextKey::ScopeNote)),
+                            ),
+                    )
+                    .into_any_element()
             }
         }
     }
 }
 
 impl Render for ModelsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_loaded(cx);
+        self.ensure_inputs(window, cx);
+        self.sync_editor_inputs(window, cx);
         let palette = self.theme.palette;
         let lang = self.lang;
         let content = self.content(palette, lang, cx);
@@ -1909,7 +2544,7 @@ impl Render for ModelsPage {
                     .px(px(DSH_SPACE_24))
                     .pt(px(DSH_SPACE_24))
                     .pb(px(DSH_SPACE_32))
-                    .child(self.header(palette, lang))
+                    .child(self.header(palette, lang, cx))
                     .child(content),
             )
     }
@@ -1927,28 +2562,28 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use chiron_client::{
-        ClientError, ModelProbeResult, ModelProbeStatus, ModelProviderInfo, ModelsInfo,
-        TransportErrorKind,
+        ClientError, ModelProbeResult, ModelProbeStatus, ModelProviderInput, ModelProviderList,
+        ModelProviderRecord, TransportErrorKind,
     };
 
     // 不 `use super::*`：gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏并导致递归。
     use super::{
-        ModelsController, ModelsError, ModelsErrorKind, ModelsEvent, ModelsFuture, ModelsLoad,
-        ModelsPage, ModelsSource, ModelsTextKey, ProbePhase, error_text, probe_failure_key,
-        probe_failure_text, protocol_text, provider_type_text, text,
+        ModelsActionOutcome, ModelsController, ModelsError, ModelsErrorKind, ModelsEvent,
+        ModelsFuture, ModelsLoad, ModelsPage, ModelsSource, ModelsTextKey, ProviderFormProblem,
+        build_provider_input, error_text, form_problem_text, probe_failure_text, text,
     };
     use crate::dsh_theme::dsh_theme_for;
     use crate::i18n::Lang;
     use crate::theme::ThemeName;
 
-    const MODEL: &str = "gpt-test";
-    const SECRET_TEXT: &str = "upstream secret sk-do-not-show-0123456789";
-
     struct FakeState {
-        models: Result<ModelsInfo, ClientError>,
+        list: Result<ModelProviderList, ClientError>,
+        create: Result<ModelProviderRecord, ClientError>,
+        update: Result<ModelProviderRecord, ClientError>,
+        delete: Result<(), ClientError>,
+        set_default: Result<ModelProviderRecord, ClientError>,
         probe: Result<ModelProbeResult, ClientError>,
-        models_calls: u32,
-        probe_calls: u32,
+        calls: Vec<String>,
     }
 
     struct FakeSource {
@@ -1956,76 +2591,118 @@ mod tests {
     }
 
     impl FakeSource {
-        fn new(models: Result<ModelsInfo, ClientError>) -> Self {
-            Self {
+        fn new(list: Result<ModelProviderList, ClientError>) -> Arc<Self> {
+            let record = record("prov_1", false, true);
+            Arc::new(Self {
                 state: Mutex::new(FakeState {
-                    models,
+                    list,
+                    create: Ok(record.clone()),
+                    update: Ok(record.clone()),
+                    delete: Ok(()),
+                    set_default: Ok(record),
                     probe: Ok(ok_probe()),
-                    models_calls: 0,
-                    probe_calls: 0,
+                    calls: Vec::new(),
                 }),
-            }
+            })
         }
 
-        fn set_models(&self, result: Result<ModelsInfo, ClientError>) {
-            self.state.lock().expect("fake state").models = result;
-        }
-
-        fn set_probe(&self, result: Result<ModelProbeResult, ClientError>) {
-            self.state.lock().expect("fake state").probe = result;
-        }
-
-        fn models_calls(&self) -> u32 {
-            self.state.lock().expect("fake state").models_calls
-        }
-
-        fn probe_calls(&self) -> u32 {
-            self.state.lock().expect("fake state").probe_calls
+        fn calls(&self) -> Vec<String> {
+            self.state.lock().expect("fake state").calls.clone()
         }
     }
 
     impl ModelsSource for FakeSource {
-        fn get_models(&self) -> ModelsFuture<'_, Result<ModelsInfo, ClientError>> {
+        fn get_providers(&self) -> ModelsFuture<'_, Result<ModelProviderList, ClientError>> {
             Box::pin(async move {
                 let mut state = self.state.lock().expect("fake state");
-                state.models_calls += 1;
-                state.models.clone()
+                state.calls.push("get_providers".to_owned());
+                state.list.clone()
             })
         }
 
-        fn probe_models(&self) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>> {
+        fn create_provider(
+            &self,
+            _input: ModelProviderInput,
+        ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>> {
             Box::pin(async move {
                 let mut state = self.state.lock().expect("fake state");
-                state.probe_calls += 1;
+                state.calls.push("create_provider".to_owned());
+                state.create.clone()
+            })
+        }
+
+        fn update_provider(
+            &self,
+            id: String,
+            _input: ModelProviderInput,
+        ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.calls.push(format!("update_provider:{id}"));
+                state.update.clone()
+            })
+        }
+
+        fn delete_provider(
+            &self,
+            id: String,
+        ) -> ModelsFuture<'_, Result<(), ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.calls.push(format!("delete_provider:{id}"));
+                state.delete.clone()
+            })
+        }
+
+        fn set_default_provider(
+            &self,
+            id: String,
+        ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.calls.push(format!("set_default_provider:{id}"));
+                state.set_default.clone()
+            })
+        }
+
+        fn probe_provider(
+            &self,
+            id: String,
+        ) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.calls.push(format!("probe_provider:{id}"));
                 state.probe.clone()
             })
         }
     }
 
-    fn provider(probe_supported: bool) -> ModelProviderInfo {
-        ModelProviderInfo {
-            provider_type: "openai_compatible".to_owned(),
-            protocol: "openai_chat_completions".to_owned(),
-            model: Some(MODEL.to_owned()),
-            credentials_configured: true,
-            endpoint_origin: Some("https://api.example.test".to_owned()),
-            probe_supported,
+    fn record(id: &str, is_default: bool, enabled: bool) -> ModelProviderRecord {
+        ModelProviderRecord {
+            id: id.to_owned(),
+            name: format!("Provider {id}"),
+            kind: "openai_compatible".to_owned(),
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key_env: Some("TEST_PROVIDER_KEY".to_owned()),
+            credential_configured: false,
+            models: vec!["m1".to_owned(), "m2".to_owned()],
+            default_model: "m1".to_owned(),
+            enabled,
+            is_default,
+            created_at: 1,
+            updated_at: 1,
         }
     }
 
-    fn configured_info(probe_supported: bool) -> ModelsInfo {
-        ModelsInfo {
-            configured: true,
-            provider: Some(provider(probe_supported)),
-            reason: None,
-        }
-    }
-
-    fn unconfigured_info() -> ModelsInfo {
-        ModelsInfo {
-            configured: false,
-            provider: None,
-            reason: Some("provider_not_configured".to_owned()),
+    fn list(can_manage: bool, source: &str, items: Vec<ModelProviderRecord>) -> ModelProviderList {
+        ModelProviderList {
+            can_manage,
+            effective_source: source.to_owned(),
+            effective_provider_id: (source == "registry")
+                .then(|| items.iter().find(|item| item.is_default).map(|item| item.id.clone()))
+                .flatten(),
+            legacy_provider: None,
+            items,
         }
     }
 
@@ -2036,7 +2713,7 @@ mod tests {
             retryable: false,
             http_status: None,
             latency_ms: 37,
-            model: Some(MODEL.to_owned()),
+            model: Some("m1".to_owned()),
         }
     }
 
@@ -2047,8 +2724,12 @@ mod tests {
             retryable: false,
             http_status: Some(401),
             latency_ms: 12,
-            model: Some(MODEL.to_owned()),
+            model: Some("m1".to_owned()),
         }
+    }
+
+    fn provider_input() -> ModelProviderInput {
+        ModelProviderInput::new("Provider", "http://127.0.0.1:9/v1", vec!["m1".to_owned()])
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -2063,222 +2744,59 @@ mod tests {
         }
     }
 
-    fn load(source: &Arc<FakeSource>) -> Result<ModelsInfo, ModelsError> {
-        block_on(source.get_models()).map_err(|error| ModelsError::from_client(&error))
-    }
-
-    fn probe(source: &Arc<FakeSource>) -> Result<ModelProbeResult, ModelsError> {
-        block_on(source.probe_models()).map_err(|error| ModelsError::from_client(&error))
+    fn load_result(source: &Arc<FakeSource>) -> Result<ModelProviderList, ModelsError> {
+        block_on(source.get_providers()).map_err(|error| ModelsError::from_client(&error))
     }
 
     fn ready_controller(source: &Arc<FakeSource>) -> ModelsController {
         let mut controller = ModelsController::new(source.clone());
-        assert_eq!(controller.load(), &ModelsLoad::Idle);
-        let ticket = controller.begin_load().expect("idle controller can load");
-        assert_eq!(controller.load(), &ModelsLoad::Loading);
-        let result = load(source);
-        let event = controller.apply_load(ticket, result);
-        assert!(event.is_none());
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
+        let epoch = controller.begin_load().expect("idle controller loads");
+        assert_eq!(controller.load(), ModelsLoad::Loading);
+        let result = load_result(source);
+        assert!(controller.apply_load(epoch, result).is_none());
+        assert_eq!(controller.load(), ModelsLoad::Ready);
         controller
     }
 
     #[test]
-    fn load_starts_idle_then_loading_then_ready_with_configured_provider() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
+    fn load_is_single_flight_stale_safe_and_reports_unauthenticated() {
+        let source = FakeSource::new(Ok(list(
+            true,
+            "registry",
+            vec![record("prov_1", true, true)],
+        )));
         let mut controller = ModelsController::new(source.clone());
-        assert_eq!(controller.load(), &ModelsLoad::Idle);
-        assert!(controller.config().is_none());
-        assert!(!controller.can_probe());
-        assert!(controller.begin_probe().is_none());
-        assert_eq!(source.probe_calls(), 0);
+        assert_eq!(controller.load(), ModelsLoad::Idle);
+        assert!(controller.list().is_none());
+        assert!(!controller.can_manage());
 
-        let ticket = controller.begin_load().expect("load starts");
-        assert_eq!(controller.load(), &ModelsLoad::Loading);
-        assert!(
-            controller.begin_load().is_none(),
-            "loading is single-flight"
-        );
-        assert!(!controller.can_probe());
+        let first = controller.begin_load().expect("first load");
+        assert!(controller.begin_load().is_none(), "loading is single flight");
+        let result = load_result(&source);
+        assert!(controller.apply_load(first, result).is_none());
+        assert_eq!(controller.load(), ModelsLoad::Ready);
+        assert!(controller.can_manage());
+        let snapshot = controller.list().expect("list");
+        assert_eq!(snapshot.effective_provider_id.as_deref(), Some("prov_1"));
+        assert!(snapshot.items[0].is_default);
 
-        let result = load(&source);
-        assert_eq!(source.models_calls(), 1);
-        assert!(controller.apply_load(ticket, result).is_none());
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
-        assert_eq!(controller.config(), Some(&configured_info(true)));
-        assert_eq!(source.models_calls(), 1, "loading must not auto-probe");
-        assert!(controller.can_probe());
-        assert_eq!(controller.probe_phase(), &ProbePhase::Idle);
-    }
-
-    #[test]
-    fn unconfigured_provider_is_ready_but_never_probeable() {
-        let source = Arc::new(FakeSource::new(Ok(unconfigured_info())));
-        let mut controller = ready_controller(&source);
-        let info = controller.config().expect("explicit unconfigured state");
-        assert!(!info.configured);
-        assert!(info.provider.is_none());
-        assert_eq!(info.reason.as_deref(), Some("provider_not_configured"));
-        assert!(!controller.can_probe());
-        assert!(controller.begin_probe().is_none());
-        assert_eq!(source.probe_calls(), 0);
-    }
-
-    #[test]
-    fn provider_without_probe_support_is_ready_but_not_probeable() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(false))));
-        let mut controller = ready_controller(&source);
-        assert!(!controller.can_probe());
-        assert!(controller.begin_probe().is_none());
-        assert_eq!(source.probe_calls(), 0);
-    }
-
-    #[test]
-    fn inconsistent_configured_payload_is_rejected_instead_of_rendered() {
-        let source = Arc::new(FakeSource::new(Ok(ModelsInfo {
-            configured: true,
-            provider: None,
-            reason: None,
-        })));
-        let mut controller = ModelsController::new(source.clone());
-        let ticket = controller.begin_load().expect("load starts");
-        let result = load(&source);
-        assert!(controller.apply_load(ticket, result).is_none());
-        assert!(controller.config().is_none());
-        assert!(matches!(
-            controller.load(),
-            ModelsLoad::Failed(ModelsError {
-                kind: ModelsErrorKind::InvalidResponse,
-                ..
-            })
-        ));
-        assert!(!controller.can_probe());
-    }
-
-    #[test]
-    fn load_errors_are_classified_without_storing_server_text() {
-        let cases: Vec<(ClientError, ModelsErrorKind, Option<u16>)> = vec![
-            (
-                ClientError::HttpStatus {
-                    status: 403,
-                    code: Some("forbidden".to_owned()),
-                    message: Some(SECRET_TEXT.to_owned()),
-                },
-                ModelsErrorKind::Forbidden,
-                Some(403),
-            ),
-            (
-                ClientError::HttpStatus {
-                    status: 500,
-                    code: Some("internal_error".to_owned()),
-                    message: Some(SECRET_TEXT.to_owned()),
-                },
-                ModelsErrorKind::Server,
-                Some(500),
-            ),
-            (
-                ClientError::HttpStatus {
-                    status: 503,
-                    code: Some("provider_unavailable".to_owned()),
-                    message: None,
-                },
-                ModelsErrorKind::ProviderUnavailable,
-                Some(503),
-            ),
-            (
-                ClientError::HttpStatus {
-                    status: 503,
-                    code: Some("service_unavailable".to_owned()),
-                    message: None,
-                },
-                ModelsErrorKind::ProviderUnavailable,
-                Some(503),
-            ),
-            (
-                ClientError::HttpStatus {
-                    status: 404,
-                    code: None,
-                    message: None,
-                },
-                ModelsErrorKind::NotFound,
-                Some(404),
-            ),
-            (
-                ClientError::HttpStatus {
-                    status: 429,
-                    code: Some("probe_in_progress".to_owned()),
-                    message: None,
-                },
-                ModelsErrorKind::RateLimited,
-                Some(429),
-            ),
-            (
-                ClientError::Transport {
-                    kind: TransportErrorKind::Timeout,
-                    message: SECRET_TEXT.to_owned(),
-                },
-                ModelsErrorKind::Timeout,
-                None,
-            ),
-            (
-                ClientError::Transport {
-                    kind: TransportErrorKind::Connect,
-                    message: SECRET_TEXT.to_owned(),
-                },
-                ModelsErrorKind::Network,
-                None,
-            ),
-            (
-                ClientError::InvalidResponse(SECRET_TEXT.to_owned()),
-                ModelsErrorKind::InvalidResponse,
-                None,
-            ),
-            (
-                ClientError::ResponseTooLarge { limit: 128 },
-                ModelsErrorKind::ResponseTooLarge,
-                None,
-            ),
-            (
-                ClientError::Unsupported(SECRET_TEXT.to_owned()),
-                ModelsErrorKind::Unsupported,
-                None,
-            ),
-            (
-                ClientError::Config(SECRET_TEXT.to_owned()),
-                ModelsErrorKind::Configuration,
-                None,
-            ),
-        ];
-        for (error, expected_kind, expected_status) in cases {
-            let classified = ModelsError::from_client(&error);
-            assert_eq!(classified.kind, expected_kind);
-            assert_eq!(classified.status, expected_status);
-            let debug = format!("{classified:?}");
-            assert!(
-                !debug.contains("sk-do-not-show"),
-                "classified error leaked server text: {debug}"
-            );
-            for lang in Lang::ALL {
-                let rendered = error_text(*lang, &classified);
-                assert!(
-                    !rendered.contains("sk-do-not-show"),
-                    "rendered error leaked server text: {rendered}"
-                );
-            }
-        }
-
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
-        source.set_models(Err(ClientError::HttpStatus {
+        let second = controller.begin_load().expect("refresh starts");
+        // 旧 epoch 的结果必须被忽略（此时仍为 Loading）。
+        assert!(controller
+            .apply_load(first, Ok(list(true, "registry", vec![])))
+            .is_none());
+        assert_eq!(controller.load(), ModelsLoad::Loading);
+        source
+            .state
+            .lock()
+            .expect("fake state")
+            .list = Err(ClientError::HttpStatus {
             status: 403,
-            code: Some("forbidden".to_owned()),
-            message: Some(SECRET_TEXT.to_owned()),
-        }));
-        let mut controller = ModelsController::new(source.clone());
-        let ticket = controller.begin_load().expect("load starts");
-        let result = load(&source);
-        assert!(controller.apply_load(ticket, result).is_none());
-        assert!(controller.config().is_none());
-        assert_eq!(controller.probe_phase(), &ProbePhase::Idle);
+            code: None,
+            message: Some("server text".to_owned()),
+        });
+        let result = load_result(&source);
+        assert!(controller.apply_load(second, result).is_none());
         assert!(matches!(
             controller.load(),
             ModelsLoad::Failed(ModelsError {
@@ -2286,21 +2804,19 @@ mod tests {
                 status: Some(403)
             })
         ));
-        assert!(!controller.can_probe());
-    }
+        assert!(controller.list().is_none());
 
-    #[test]
-    fn load_401_emits_unauthenticated_and_clears_the_page_state() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
-        source.set_models(Err(ClientError::Unauthenticated(SECRET_TEXT.to_owned())));
+        // 401 读取会清空列表并返回事件。
+        let source = FakeSource::new(Err(ClientError::Unauthenticated(
+            "session expired".to_owned(),
+        )));
         let mut controller = ModelsController::new(source.clone());
-        let ticket = controller.begin_load().expect("load starts");
-        let result = load(&source);
+        let epoch = controller.begin_load().expect("load");
         assert_eq!(
-            controller.apply_load(ticket, result),
+            controller.apply_load(epoch, load_result(&source)),
             Some(ModelsEvent::Unauthenticated)
         );
-        assert!(controller.config().is_none());
+        assert!(controller.list().is_none());
         assert!(matches!(
             controller.load(),
             ModelsLoad::Failed(ModelsError {
@@ -2308,223 +2824,270 @@ mod tests {
                 ..
             })
         ));
-
-        // HTTP 401 在 client 中通常已转成 Unauthenticated；即使直接给出也要归类为未认证。
-        let direct = ModelsError::from_client(&ClientError::HttpStatus {
-            status: 401,
-            code: None,
-            message: None,
-        });
-        assert_eq!(direct.kind, ModelsErrorKind::Unauthenticated);
-        assert!(direct.is_unauthenticated());
     }
 
     #[test]
-    fn probe_runs_only_when_allowed_single_flight_and_records_real_result() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
+    fn read_only_users_cannot_open_editors_or_start_actions() {
+        let source = FakeSource::new(Ok(list(
+            false,
+            "environment",
+            vec![record("prov_1", false, true)],
+        )));
         let mut controller = ready_controller(&source);
-
-        let epoch = controller.begin_probe().expect("ready provider can probe");
-        assert_eq!(controller.probe_phase(), &ProbePhase::Running);
-        assert!(!controller.can_probe());
-        assert!(controller.begin_probe().is_none(), "probe is single-flight");
+        let calls_before = source.calls();
+        assert!(!controller.can_manage());
+        assert!(!controller.open_create());
+        assert!(!controller.open_edit("prov_1"));
+        assert!(controller.editor().is_none());
+        assert!(controller.begin_save(provider_input()).is_none());
+        assert!(!controller.request_delete("prov_1"));
+        assert!(controller.begin_delete("prov_1").is_none());
+        assert!(controller.begin_set_default("prov_1").is_none());
+        assert!(controller.begin_probe("prov_1").is_none());
+        assert!(!controller.cancel_delete("prov_1"));
+        assert!(controller.busy().is_none());
         assert_eq!(
-            source.probe_calls(),
-            0,
-            "no request before the page starts it"
+            source.calls(),
+            calls_before,
+            "read-only rejected actions must not reach the client"
+        );
+    }
+
+    #[test]
+    fn save_update_default_delete_are_single_flight_and_request_reload() {
+        let source = FakeSource::new(Ok(list(
+            true,
+            "registry",
+            vec![record("prov_1", true, true), record("prov_2", false, true)],
+        )));
+        let mut controller = ready_controller(&source);
+        assert_eq!(
+            block_on(source.get_providers()).unwrap().items.len(),
+            2
         );
 
-        let result = probe(&source);
-        assert_eq!(source.probe_calls(), 1);
-        assert!(controller.apply_probe(epoch, result).is_none());
-        assert_eq!(controller.probe_phase(), &ProbePhase::Done(ok_probe()));
-        assert!(controller.can_probe(), "a finished probe may be retried");
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
+        assert!(controller.open_create());
+        let epoch = controller.begin_save(provider_input()).expect("save starts");
+        assert!(controller.is_busy());
+        assert!(!controller.open_create(), "no second editor while busy");
+        assert!(controller.begin_save(provider_input()).is_none());
+        assert!(controller.begin_load().is_none());
+        let effect = controller.apply_action(epoch, Ok(ModelsActionOutcome::Saved));
+        assert!(effect.event.is_none());
+        assert!(effect.reload);
+        assert!(!controller.is_busy());
+        assert!(controller.editor().is_none());
+        assert!(controller.action_error().is_none());
 
-        let epoch = controller.begin_probe().expect("retry is allowed");
-        source.set_probe(Ok(failed_probe()));
-        let result = probe(&source);
-        assert_eq!(source.probe_calls(), 2);
-        assert!(controller.apply_probe(epoch, result).is_none());
-        assert_eq!(controller.probe_phase(), &ProbePhase::Done(failed_probe()));
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
+        assert!(controller.open_edit("prov_1"));
+        let epoch = controller.begin_save(provider_input()).expect("update starts");
+        assert!(matches!(
+            controller.busy(),
+            Some(super::ModelsAction::Update(id)) if id == "prov_1"
+        ));
+        assert!(controller.probe_result("prov_1").is_none());
+        let effect = controller.apply_action(epoch, Ok(ModelsActionOutcome::Saved));
+        assert!(effect.reload && effect.event.is_none());
+        assert!(controller.editor().is_none());
 
         let epoch = controller
-            .begin_probe()
-            .expect("failed upstream can be retried");
-        source.set_probe(Ok(ModelProbeResult {
-            status: ModelProbeStatus::Unsupported,
-            code: "probe_unsupported".to_owned(),
-            retryable: false,
-            http_status: None,
-            latency_ms: 0,
-            model: None,
-        }));
-        let result = probe(&source);
-        assert!(controller.apply_probe(epoch, result).is_none());
-        assert!(matches!(
-            controller.probe_phase(),
-            ProbePhase::Done(ModelProbeResult {
-                status: ModelProbeStatus::Unsupported,
-                ..
-            })
-        ));
+            .begin_set_default("prov_2")
+            .expect("set default starts");
+        assert!(controller.begin_probe("prov_1").is_none(), "single action");
+        let effect = controller.apply_action(epoch, Ok(ModelsActionOutcome::Saved));
+        assert!(effect.reload);
+        assert!(!controller.is_busy());
+
+        assert!(controller.request_delete("prov_1"));
+        assert_eq!(controller.pending_delete(), Some("prov_1"));
+        assert!(controller.cancel_delete("prov_1"));
+        assert!(controller.pending_delete().is_none());
+        assert!(controller.begin_delete("prov_1").is_none());
+        assert!(controller.request_delete("prov_1"));
+        let epoch = controller.begin_delete("prov_1").expect("delete starts");
+        assert!(controller.pending_delete().is_none());
+        let effect = controller.apply_action(epoch, Ok(ModelsActionOutcome::Deleted));
+        assert!(effect.reload);
+        assert!(!controller.is_busy());
+
+        // 不存在的记录不能打开编辑/删除/设默认/探活。
+        assert!(!controller.open_edit("prov_missing"));
+        assert!(!controller.request_delete("prov_missing"));
+        assert!(controller.begin_set_default("prov_missing").is_none());
+        assert!(controller.begin_probe("prov_missing").is_none());
     }
 
     #[test]
-    fn probe_request_errors_keep_config_except_session_401() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
+    fn probe_results_errors_and_session_expiry_are_isolated() {
+        let source = FakeSource::new(Ok(list(
+            true,
+            "registry",
+            vec![record("prov_1", true, true), record("prov_2", false, true)],
+        )));
         let mut controller = ready_controller(&source);
 
-        let epoch = controller.begin_probe().expect("probe starts");
-        assert!(
-            controller
-                .apply_probe(
-                    epoch,
-                    Err(ModelsError {
-                        kind: ModelsErrorKind::Forbidden,
-                        status: Some(403),
-                    }),
-                )
-                .is_none()
-        );
-        assert_eq!(
-            controller.probe_phase(),
-            &ProbePhase::Failed(ModelsError {
-                kind: ModelsErrorKind::Forbidden,
-                status: Some(403),
-            })
-        );
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
-        assert!(controller.config().is_some());
-        assert!(controller.can_probe(), "a forbidden probe can be retried");
-
-        let epoch = controller.begin_probe().expect("probe starts");
-        assert!(
-            controller
-                .apply_probe(
-                    epoch,
-                    Err(ModelsError {
-                        kind: ModelsErrorKind::RateLimited,
-                        status: Some(429),
-                    }),
-                )
-                .is_none()
-        );
+        let epoch = controller.begin_probe("prov_1").expect("probe starts");
         assert!(matches!(
-            controller.probe_phase(),
-            ProbePhase::Failed(ModelsError {
-                kind: ModelsErrorKind::RateLimited,
-                status: Some(429)
-            })
+            controller.busy(),
+            Some(super::ModelsAction::Probe(id)) if id == "prov_1"
         ));
-        assert!(controller.config().is_some());
-
-        let epoch = controller.begin_probe().expect("probe starts");
-        assert_eq!(
-            controller.apply_probe(
-                epoch,
-                Err(ModelsError {
-                    kind: ModelsErrorKind::Unauthenticated,
-                    status: None,
-                }),
-            ),
-            Some(ModelsEvent::Unauthenticated)
+        let effect = controller.apply_action(
+            epoch,
+            Ok(ModelsActionOutcome::Probed(ok_probe())),
         );
-        assert!(controller.config().is_none());
-        assert_eq!(controller.probe_phase(), &ProbePhase::Idle);
+        assert!(!effect.reload);
+        assert!(controller.action_error().is_none());
         assert!(matches!(
-            controller.load(),
-            ModelsLoad::Failed(ModelsError {
+            controller.probe_result("prov_1"),
+            Some(Ok(result)) if result.status == ModelProbeStatus::Ok
+        ));
+
+        let epoch = controller.begin_probe("prov_1").expect("probe restarts");
+        assert!(controller.probe_result("prov_1").is_none(), "old result cleared");
+        let effect = controller.apply_action(
+            epoch,
+            Ok(ModelsActionOutcome::Probed(failed_probe())),
+        );
+        assert!(!effect.reload);
+        assert!(matches!(
+            controller.probe_result("prov_1"),
+            Some(Ok(result)) if result.status == ModelProbeStatus::Failed
+        ));
+
+        let epoch = controller.begin_probe("prov_2").expect("probe starts");
+        let effect = controller.apply_action(
+            epoch,
+            Err(ModelsError {
+                kind: ModelsErrorKind::Conflict,
+                status: Some(409),
+            }),
+        );
+        assert!(!effect.reload);
+        assert!(controller.action_error().is_none());
+        assert!(matches!(
+            controller.probe_result("prov_2"),
+            Some(Err(ModelsError {
+                kind: ModelsErrorKind::Conflict,
+                status: Some(409)
+            }))
+        ));
+
+        // 非探活动作错误保存在 action_error，并保留列表。
+        let epoch = controller.begin_set_default("prov_2").expect("default starts");
+        let effect = controller.apply_action(
+            epoch,
+            Err(ModelsError {
+                kind: ModelsErrorKind::Conflict,
+                status: Some(409),
+            }),
+        );
+        assert!(!effect.reload);
+        assert_eq!(
+            controller.action_error(),
+            Some(ModelsError {
+                kind: ModelsErrorKind::Conflict,
+                status: Some(409),
+            })
+        );
+        assert!(controller.list().is_some());
+        assert!(!controller.is_busy());
+
+        // 401 清空列表、编辑器与探活结果，并发事件。
+        assert!(controller.open_edit("prov_2"));
+        let epoch = controller.begin_save(provider_input()).expect("save starts");
+        let effect = controller.apply_action(
+            epoch,
+            Err(ModelsError {
                 kind: ModelsErrorKind::Unauthenticated,
-                ..
-            })
-        ));
-        assert!(!controller.can_probe());
+                status: None,
+            }),
+        );
+        assert_eq!(effect.event, Some(ModelsEvent::Unauthenticated));
+        assert!(!effect.reload);
+        assert!(controller.list().is_none());
+        assert!(controller.editor().is_none());
+        assert!(controller.probe_result("prov_1").is_none());
+        assert!(!controller.is_busy());
     }
 
     #[test]
-    fn stale_epochs_and_refresh_never_apply_old_results() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
-        let mut controller = ModelsController::new(source.clone());
-        let first_load = controller.begin_load().expect("first load");
-        let first_result = load(&source);
-        assert!(controller.apply_load(first_load, first_result).is_none());
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
+    fn provider_form_validation_and_input_building_are_safe() {
+        let input = build_provider_input(
+            "  Provider  ",
+            " http://127.0.0.1:8080/v1 ",
+            " TEST_PROVIDER_KEY ",
+            "m1, m2\n m1, ",
+            " m2 ",
+            true,
+        )
+        .expect("valid form");
+        assert_eq!(input.name, "Provider");
+        assert_eq!(input.kind, "openai_compatible");
+        assert_eq!(input.base_url, "http://127.0.0.1:8080/v1");
+        assert_eq!(input.api_key_env.as_deref(), Some("TEST_PROVIDER_KEY"));
+        assert_eq!(input.models, vec!["m1", "m2"]);
+        assert_eq!(input.default_model.as_deref(), Some("m2"));
+        assert!(input.enabled);
 
-        let second_load = controller.begin_load().expect("refresh starts");
-        assert_eq!(controller.load(), &ModelsLoad::Loading);
-        assert!(controller.config().is_none());
-        // 第一轮结果已经用过；即使再次提交也必须被丢弃。
-        assert!(
-            controller
-                .apply_load(first_load, Ok(configured_info(true)))
-                .is_none()
-        );
-        assert_eq!(controller.load(), &ModelsLoad::Loading);
-        assert!(
-            controller
-                .apply_load(second_load, Ok(configured_info(true)))
-                .is_none()
-        );
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
+        let no_default = build_provider_input("P", "https://example.test/v1", "", "m1", "", false)
+            .expect("keyless form");
+        assert_eq!(no_default.api_key_env, None);
+        assert_eq!(no_default.default_model, None);
+        assert!(!no_default.enabled);
 
-        let first_probe = controller.begin_probe().expect("probe starts");
-        let result = probe(&source);
-        assert!(controller.apply_probe(first_probe, result).is_none());
-        let second_probe = controller.begin_probe().expect("probe starts again");
-        assert!(
-            controller
-                .apply_probe(first_probe, Ok(ok_probe()))
-                .is_none()
+        assert_eq!(
+            build_provider_input("", "http://127.0.0.1/v1", "", "m", "", true),
+            Err(ProviderFormProblem::NameRequired)
         );
-        assert_eq!(controller.probe_phase(), &ProbePhase::Running);
-        assert!(
-            controller
-                .apply_probe(second_probe, Ok(failed_probe()))
-                .is_none()
+        assert_eq!(
+            build_provider_input(&"n".repeat(101), "http://127.0.0.1/v1", "", "m", "", true),
+            Err(ProviderFormProblem::NameTooLong)
         );
-        assert_eq!(controller.probe_phase(), &ProbePhase::Done(failed_probe()));
-
-        // 刷新会清除探活结果，并让仍在进行的探活结果失效。
-        let running_probe = controller.begin_probe().expect("probe starts");
-        let refresh = controller.begin_load().expect("refresh starts");
-        assert_eq!(controller.probe_phase(), &ProbePhase::Idle);
-        assert!(
-            controller
-                .apply_probe(running_probe, Ok(ok_probe()))
-                .is_none()
+        for base_url in [
+            "",
+            "ftp://example.test/v1",
+            "https://user:password@example.test/v1",
+            "https://example.test/v1?api_key=x",
+            "https://example.test/v1#frag",
+        ] {
+            assert_eq!(
+                build_provider_input("P", base_url, "", "m", "", true),
+                Err(ProviderFormProblem::BaseUrlInvalid),
+                "{base_url}"
+            );
+        }
+        for env in ["sk-live-secret-0123456789", "lowercase", "1START", "HAS-DASH", "HAS SPACE"] {
+            assert_eq!(
+                build_provider_input("P", "http://127.0.0.1/v1", env, "m", "", true),
+                Err(ProviderFormProblem::ApiKeyEnvInvalid),
+                "{env}"
+            );
+        }
+        assert_eq!(
+            build_provider_input("P", "http://127.0.0.1/v1", "", " , \n", "", true),
+            Err(ProviderFormProblem::ModelsInvalid)
         );
-        assert_eq!(controller.probe_phase(), &ProbePhase::Idle);
-        let result = load(&source);
-        assert!(controller.apply_load(refresh, result).is_none());
-        assert_eq!(controller.load(), &ModelsLoad::Ready);
-        assert_eq!(controller.probe_phase(), &ProbePhase::Idle);
-        assert!(controller.config().is_some());
+        let too_many = (0..33)
+            .map(|index| format!("m{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(
+            build_provider_input("P", "http://127.0.0.1/v1", "", &too_many, "", true),
+            Err(ProviderFormProblem::ModelsInvalid)
+        );
+        let long_model = "m".repeat(201);
+        assert_eq!(
+            build_provider_input("P", "http://127.0.0.1/v1", "", &long_model, "", true),
+            Err(ProviderFormProblem::ModelsInvalid)
+        );
+        assert_eq!(
+            build_provider_input("P", "http://127.0.0.1/v1", "", "m1,m2", "not-listed", true),
+            Err(ProviderFormProblem::DefaultModelInvalid)
+        );
     }
 
     #[test]
-    fn page_constructors_setters_and_getters_work_without_rendering() {
-        let source = Arc::new(FakeSource::new(Ok(configured_info(true))));
-        let dynamic: Arc<dyn ModelsSource> = source.clone();
-        let mut page = ModelsPage::with_source(dynamic, ThemeName::ChironLight, Lang::EnUs);
-        assert_eq!(page.controller().load(), &ModelsLoad::Idle);
-        assert_eq!(page.theme_name(), ThemeName::ChironLight);
-        assert_eq!(page.dsh_theme(), dsh_theme_for(ThemeName::ChironLight));
-        assert_eq!(page.lang(), Lang::EnUs);
-        assert!(page.controller().config().is_none());
-        assert!(!page.controller().can_probe());
-
-        assert!(!page.set_lang(Lang::EnUs));
-        assert!(page.set_lang(Lang::Ar));
-        assert!(page.lang().is_rtl());
-        assert!(!page.set_theme(ThemeName::ChironLight));
-        assert!(page.set_theme(ThemeName::ChironDark));
-        assert_eq!(page.dsh_theme(), dsh_theme_for(ThemeName::ChironDark));
-    }
-
-    #[test]
-    fn all_models_text_has_three_non_empty_languages() {
+    fn all_local_text_has_three_languages_and_error_mapping_is_stable() {
         for key in ModelsTextKey::ALL {
             for lang in Lang::ALL {
                 let value = text(*lang, *key);
@@ -2534,94 +3097,138 @@ mod tests {
                 );
             }
         }
-    }
+        for problem in [
+            ProviderFormProblem::NameRequired,
+            ProviderFormProblem::NameTooLong,
+            ProviderFormProblem::BaseUrlInvalid,
+            ProviderFormProblem::ApiKeyEnvInvalid,
+            ProviderFormProblem::ModelsInvalid,
+            ProviderFormProblem::DefaultModelInvalid,
+        ] {
+            for lang in Lang::ALL {
+                assert!(!form_problem_text(*lang, problem).trim().is_empty());
+            }
+        }
 
-    #[test]
-    fn probe_failure_codes_and_display_names_are_mapped() {
         let cases = [
             (
-                "upstream_unauthorized",
-                ModelsTextKey::ProbeFailureUnauthorized,
+                ClientError::HttpStatus {
+                    status: 403,
+                    code: None,
+                    message: Some("secret server text".to_owned()),
+                },
+                ModelsErrorKind::Forbidden,
+                Some(403),
             ),
-            ("upstream_forbidden", ModelsTextKey::ProbeFailureForbidden),
-            ("upstream_not_found", ModelsTextKey::ProbeFailureNotFound),
             (
-                "upstream_bad_request",
-                ModelsTextKey::ProbeFailureBadRequest,
+                ClientError::HttpStatus {
+                    status: 409,
+                    code: None,
+                    message: None,
+                },
+                ModelsErrorKind::Conflict,
+                Some(409),
             ),
             (
-                "upstream_rate_limited",
-                ModelsTextKey::ProbeFailureRateLimited,
+                ClientError::HttpStatus {
+                    status: 400,
+                    code: None,
+                    message: None,
+                },
+                ModelsErrorKind::Validation,
+                Some(400),
             ),
-            ("upstream_server_error", ModelsTextKey::ProbeFailureServer),
-            ("upstream_status", ModelsTextKey::ProbeFailureHttp),
-            ("timeout", ModelsTextKey::ProbeFailureTimeout),
-            ("transport", ModelsTextKey::ProbeFailureTransport),
             (
-                "invalid_response",
-                ModelsTextKey::ProbeFailureInvalidResponse,
+                ClientError::HttpStatus {
+                    status: 429,
+                    code: None,
+                    message: None,
+                },
+                ModelsErrorKind::RateLimited,
+                Some(429),
             ),
-            ("invalid_config", ModelsTextKey::ProbeFailureInvalidConfig),
-            ("stream_error", ModelsTextKey::ProbeFailureStream),
-            ("something-new", ModelsTextKey::ProbeFailureUnknown),
+            (
+                ClientError::HttpStatus {
+                    status: 503,
+                    code: Some("model_provider_store_unavailable".to_owned()),
+                    message: None,
+                },
+                ModelsErrorKind::ProviderUnavailable,
+                Some(503),
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Timeout,
+                    message: "secret".to_owned(),
+                },
+                ModelsErrorKind::Timeout,
+                None,
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Connect,
+                    message: "secret".to_owned(),
+                },
+                ModelsErrorKind::Network,
+                None,
+            ),
+            (
+                ClientError::InvalidResponse("secret".to_owned()),
+                ModelsErrorKind::InvalidResponse,
+                None,
+            ),
+            (
+                ClientError::Unsupported("secret".to_owned()),
+                ModelsErrorKind::Unsupported,
+                None,
+            ),
         ];
-        for (code, expected) in cases {
-            assert_eq!(probe_failure_key(code), expected, "code {code}");
+        for (error, kind, status) in cases {
+            let classified = ModelsError::from_client(&error);
+            assert_eq!(classified.kind, kind);
+            assert_eq!(classified.status, status);
+            let rendered = error_text(Lang::EnUs, classified);
+            assert!(!rendered.contains("secret"), "server text leaked: {rendered}");
         }
+        assert!(error_text(
+            Lang::EnUs,
+            ModelsError {
+                kind: ModelsErrorKind::Conflict,
+                status: Some(409),
+            }
+        )
+        .contains("HTTP 409"));
 
-        let mut result = failed_probe();
-        result.code = "upstream_status".to_owned();
-        result.http_status = Some(418);
-        let rendered = probe_failure_text(Lang::EnUs, &result);
-        assert!(rendered.contains("(HTTP 418)"), "{rendered}");
+        let mut failed = failed_probe();
+        failed.code = "upstream_unauthorized".to_owned();
         assert_eq!(
-            probe_failure_key("upstream_unauthorized"),
-            ModelsTextKey::ProbeFailureUnauthorized
+            probe_failure_text(Lang::EnUs, &failed),
+            text(Lang::EnUs, ModelsTextKey::ProbeFailureAuth)
         );
+        failed.code = "credential_unavailable".to_owned();
         assert_eq!(
-            probe_failure_text(Lang::ZhCn, &failed_probe()),
-            text(Lang::ZhCn, ModelsTextKey::ProbeFailureUnauthorized)
+            probe_failure_text(Lang::EnUs, &failed),
+            text(Lang::EnUs, ModelsTextKey::ProbeFailureCredential)
         );
-
-        assert_eq!(
-            provider_type_text(Lang::EnUs, "openai_compatible"),
-            "OpenAI-compatible"
-        );
-        assert_eq!(provider_type_text(Lang::EnUs, "mock"), "Mock");
-        assert_eq!(
-            provider_type_text(Lang::EnUs, "something-unknown"),
-            text(Lang::EnUs, ModelsTextKey::Unknown)
-        );
-        assert_eq!(
-            protocol_text(Lang::EnUs, "openai_chat_completions"),
-            "OpenAI Chat Completions"
-        );
-        assert_eq!(
-            protocol_text(Lang::EnUs, "evil-protocol"),
-            text(Lang::EnUs, ModelsTextKey::Unknown)
-        );
+        failed.code = "upstream_status".to_owned();
+        failed.http_status = Some(418);
+        assert!(probe_failure_text(Lang::EnUs, &failed).contains("(HTTP 418)"));
     }
 
     #[test]
-    fn error_text_appends_http_status_and_auth_uses_the_login_copy() {
-        let forbidden = ModelsError {
-            kind: ModelsErrorKind::Forbidden,
-            status: Some(403),
-        };
-        let rendered = error_text(Lang::EnUs, &forbidden);
-        assert!(rendered.ends_with("(HTTP 403)"), "{rendered}");
-        assert!(rendered.contains(text(Lang::EnUs, ModelsTextKey::ErrorForbidden)));
-
-        let unauthenticated = ModelsError {
-            kind: ModelsErrorKind::Unauthenticated,
-            status: None,
-        };
-        assert_eq!(
-            error_text(Lang::ZhCn, &unauthenticated),
-            text(Lang::ZhCn, ModelsTextKey::AuthRequiredBody)
-        );
-        for lang in Lang::ALL {
-            assert!(!error_text(*lang, &forbidden).contains("sk-do-not-show"));
-        }
+    fn page_constructors_setters_and_getters_work_without_rendering() {
+        let source = FakeSource::new(Ok(list(true, "environment", vec![])));
+        let dynamic: Arc<dyn ModelsSource> = source.clone();
+        let mut page = ModelsPage::with_source(dynamic, ThemeName::ChironLight, Lang::EnUs);
+        assert_eq!(page.controller().load(), ModelsLoad::Idle);
+        assert_eq!(page.theme_name(), ThemeName::ChironLight);
+        assert_eq!(page.dsh_theme(), dsh_theme_for(ThemeName::ChironLight));
+        assert_eq!(page.lang(), Lang::EnUs);
+        assert!(!page.set_lang(Lang::EnUs));
+        assert!(page.set_lang(Lang::Ar));
+        assert!(page.lang().is_rtl());
+        assert!(!page.set_theme(ThemeName::ChironLight));
+        assert!(page.set_theme(ThemeName::ChironDark));
+        assert_eq!(page.dsh_theme(), dsh_theme_for(ThemeName::ChironDark));
     }
 }

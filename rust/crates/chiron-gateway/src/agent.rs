@@ -45,9 +45,12 @@
 //! # 工具、审批与取消
 //!
 //! - 工具只来自 [`AgentService::with_tools`] 注入的 [`ToolRegistry`]；默认空表，网关不内置
-//!   任何文件/网络/命令工具。模型请求的工具调用由 `AgentRuntime` 解析并执行；没有注册的
-//!   工具得到 `unknown tool` 错误结果。`POST .../turns` 仍是阻塞式 JSON 响应（响应体不流式
-//!   输出），运行中的事件只通过会话级事件总线 / SSE 发布。
+//!   任何文件/网络/命令工具。每个回合按当前认证用户 + 租户的工具启停偏好构建工具集：
+//!   被停用的工具（`tool_preferences.enabled = 0`）既不进入 Provider 的 `tools` 定义，也
+//!   不能被运行时解析执行；模型若仍发出调用会得到 `unknown tool` 错误结果。偏好读取失败时
+//!   回合 fail-closed（不带着“全部启用”的工具集继续）。没有注册的工具得到 `unknown tool`
+//!   错误结果。`POST .../turns` 仍是阻塞式 JSON 响应（响应体不流式输出），运行中的事件只
+//!   通过会话级事件总线 / SSE 发布。
 //! - 每个回合在开始时创建只属于本回合的审批门（`TurnApprovalGate`）与 active 登记，共享
 //!   [`AgentService`] 内的登记表。审批票据键为 `(tenant_id, user_id, session_id,
 //!   tool_call_id)`；`request_approval` 同步登记 oneshot 等待者后由引擎发出 `approval`
@@ -119,6 +122,7 @@ use crate::config::{
 };
 use crate::events::EventScope;
 use crate::id::prefixed_id;
+use crate::provider_registry::{ProviderResolveError, resolve_turn_provider};
 use crate::session::{
     AgentMessageRecord, AgentMessageRole, AssistantToolCallsMetadata, MessageOutcome,
     MessageRecord, MessageToolCall, ToolResultMetadata, TurnFinish, TurnTerminalStatus,
@@ -251,7 +255,8 @@ impl AgentService {
             .cancel_latest(&TurnScope::new(user.tenant_id, &user.id, session_id))
     }
 
-    fn secrets(&self) -> &[String] {
+    /// 已注册的、需要精确脱敏的密钥（仅进程内使用；绝不由 HTTP 返回）。
+    pub(crate) fn secrets(&self) -> &[String] {
         &self.redacted_secrets
     }
 
@@ -603,6 +608,8 @@ pub(crate) enum TurnFailure {
     TurnConflict,
     /// 未注入 Agent 服务（503）。
     AgentUnavailable,
+    /// 默认模型 Provider 存在但当前不可用（例如凭据环境变量缺失，503）。
+    ProviderUnavailable,
     /// 存储失败或执行任务异常（500）。
     StorageUnavailable,
 }
@@ -673,6 +680,45 @@ pub(crate) async fn execute_turn_with_instructions(
     if let Some(instructions) = profile_instructions {
         provider_messages.insert(0, ProviderMessage::System(instructions.to_owned()));
     }
+    // 工具启停（按当前认证用户 + 租户）：只构建本回合使用的过滤后注册表。被停用的工具
+    // 既不暴露给模型，也不能被运行时解析执行（纵深防御）；偏好存储读取失败时 fail-closed，
+    // 不在缺少用户工具设置的情况下以“全部启用”继续。
+    let disabled_tools = match crate::plugins::disabled_tool_names(state, user) {
+        Ok(names) => names,
+        Err(()) => return Err(TurnFailure::StorageUnavailable),
+    };
+    let turn_tools: Arc<ToolRegistry> = Arc::new(
+        agent
+            .tools()
+            .excluding(disabled_tools.iter().map(String::as_str)),
+    );
+    // 运行时 Provider 选择（每次回合开始时读取）：部署级注册表中启用中的默认 Provider
+    // 覆盖旧环境变量 Provider；没有默认时回退到 AgentService 注入的旧 Provider。读取
+    // 失败或默认 Provider 构造失败都 fail-closed，不静默使用旧 Provider。
+    let selected_provider = match resolve_turn_provider(state) {
+        Ok(selected) => selected,
+        Err(ProviderResolveError::Store) => return Err(TurnFailure::StorageUnavailable),
+        Err(ProviderResolveError::Provider(_)) => {
+            warn!("default model provider is unavailable; turn cannot use a provider");
+            return Err(TurnFailure::ProviderUnavailable);
+        }
+    };
+    let turn_model = selected_provider
+        .as_ref()
+        .map(|selected| selected.model.clone())
+        .or_else(|| agent.model().map(str::to_owned));
+    let runtime_provider: Arc<dyn Provider> = match &selected_provider {
+        Some(selected) => Arc::clone(&selected.provider),
+        None => Arc::clone(agent.provider()),
+    };
+    let mut turn_secrets = agent.secrets().to_vec();
+    if let Some(selected) = &selected_provider {
+        for secret in &selected.redacted_secrets {
+            if !turn_secrets.contains(secret) {
+                turn_secrets.push(secret.clone());
+            }
+        }
+    }
     let history_len = provider_messages.len();
     // 原子占用会话（active 登记 + 会话占用）：已有 active 或收尾中的回合时立即 409，不创建
     // 回合、不写消息/事件、不调用 Provider。后续任何提前返回都会 drop 守卫并释放占用。
@@ -683,7 +729,7 @@ pub(crate) async fn execute_turn_with_instructions(
         return Err(TurnFailure::TurnConflict);
     };
     let turn_id = prefixed_id(TURN_ID_PREFIX);
-    match store.try_create_turn(user, session_id, &turn_id, agent.model()) {
+    match store.try_create_turn(user, session_id, &turn_id, turn_model.as_deref()) {
         MessageOutcome::Ok(()) => {}
         // 登记守卫随函数返回被 drop，释放会话占用。
         MessageOutcome::NotFound => return Err(TurnFailure::SessionNotFound),
@@ -696,7 +742,9 @@ pub(crate) async fn execute_turn_with_instructions(
         user: user.clone(),
         session_id: session_id.to_owned(),
         turn_id,
-        agent,
+        tools: turn_tools,
+        provider: runtime_provider,
+        redacted_secrets: turn_secrets,
         provider_messages,
         history_len,
         cancel,
@@ -738,7 +786,12 @@ struct TurnTask {
     user: AuthUser,
     session_id: String,
     turn_id: String,
-    agent: Arc<AgentService>,
+    /// 本回合已按当前用户偏好排除停用工具的注册表。
+    tools: Arc<ToolRegistry>,
+    /// 本回合实际使用的 Provider（注册表默认或旧环境变量 Provider）。
+    provider: Arc<dyn Provider>,
+    /// 本回合需要脱敏的密钥（旧 Provider + 注册表默认 Provider）。
+    redacted_secrets: Vec<String>,
     provider_messages: Vec<ProviderMessage>,
     history_len: usize,
     cancel: CancelHandle,
@@ -753,7 +806,9 @@ impl TurnTask {
             user,
             session_id,
             turn_id,
-            agent,
+            tools,
+            provider,
+            redacted_secrets: secrets,
             provider_messages,
             history_len,
             cancel,
@@ -773,14 +828,9 @@ impl TurnTask {
             })
         };
 
-        let runtime = AgentRuntime::new(
-            Arc::clone(agent.provider()),
-            Arc::clone(agent.tools()),
-            approval_gate,
-        );
+        let runtime = AgentRuntime::new(provider, tools, approval_gate);
         let (events_tx, mut events_rx) = mpsc::channel::<RunEvent>(AGENT_EVENT_CHANNEL_CAPACITY);
         let store = state.session_store().clone();
-        let secrets = agent.secrets().to_vec();
 
         let run = {
             let cancel = cancel.clone();

@@ -13,11 +13,11 @@ use crate::migrations;
 use crate::model::{
     AuthToken, DEFAULT_USER_ROLE, Message, NOTIFICATION_DETAIL_MAX_CHARS,
     NOTIFICATION_PAGE_MAX_LIMIT, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn, NewUser,
-    NotificationKind, NotificationPage, NotificationReadState, NotificationReadSummary,
-    NotificationRecord, NotificationScope, PREFERENCES_MAX_BYTES, PreferenceScope,
-    PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus,
-    UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals, User,
-    UserPreferences, UserUpdate,
+    NotificationDeleteSummary, NotificationKind, NotificationPage, NotificationReadState,
+    NotificationReadSummary, NotificationRecord, NotificationScope, PREFERENCES_MAX_BYTES,
+    PreferenceScope, PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn,
+    TurnOutcome, TurnStatus, UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket,
+    UsageSummary, UsageTotals, User, UserPreferences, UserUpdate,
 };
 
 const SELECT_SESSION_SQL: &str = "SELECT id, title, model, created_at, updated_at, archived,
@@ -160,6 +160,18 @@ const MARK_NOTIFICATION_READ_SQL: &str = "UPDATE notifications SET read_at = ?1
      WHERE id = ?2 AND tenant_id = ?3 AND user_id = ?4 AND read_at IS NULL";
 const MARK_ALL_NOTIFICATIONS_READ_SQL: &str = "UPDATE notifications SET read_at = ?1
      WHERE tenant_id = ?2 AND user_id = ?3 AND read_at IS NULL";
+/// 删除单条通知：必须同时匹配 id、tenant 与 user，跨用户/租户的 id 不产生任何删除。
+const DELETE_NOTIFICATION_SQL: &str = "DELETE FROM notifications
+     WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3";
+/// 清空当前作用域的已读通知；未读不受影响。
+const DELETE_READ_NOTIFICATIONS_SQL: &str = "DELETE FROM notifications
+     WHERE tenant_id = ?1 AND user_id = ?2 AND read_at IS NOT NULL";
+/// 清空当前作用域的全部通知。
+const DELETE_ALL_NOTIFICATIONS_SQL: &str = "DELETE FROM notifications
+     WHERE tenant_id = ?1 AND user_id = ?2";
+/// 当前作用域的全部通知总数（不区分已读/未读）。
+const COUNT_ALL_NOTIFICATIONS_SQL: &str = "SELECT COUNT(*) FROM notifications
+     WHERE tenant_id = ?1 AND user_id = ?2";
 /// 回合进入终态时由 store 在**同一事务内**写入系统通知：属主与租户从 `sessions` 读取，
 /// 不接受调用方指定接收者；同一 `(tenant_id, user_id, dedupe_key)` 只写一次。
 /// 迁移前没有归属（owner/tenant 为 NULL）的旧会话无法确定接收者，不产生通知。
@@ -1717,6 +1729,73 @@ impl SqliteStore {
         Ok(changed)
     }
 
+    /// 原子地更换用户口令哈希并吊销该用户除当前令牌外的全部认证令牌。
+    ///
+    /// 供已登录用户自助改密使用：调用方已在存储锁外校验旧口令并与
+    /// `expected_password_hash` 对应。为避免并发改密/旧摘要升级相互覆盖，只有库中当前
+    /// 哈希仍等于 `expected_password_hash`（无口令账号为 `None`）时才执行更新，否则返回
+    /// [`StoreError::Conflict`]。成功时同时：
+    ///
+    /// 1. 写入 `new_password_hash`、清除 `must_change_password` 并刷新 `updated_at`；
+    /// 2. 删除 `auth_tokens` 中该用户除 `keep_token_hash` 外的所有令牌，使其他已签发会话
+    ///    立即失效，而调用方当前会话令牌继续有效。
+    ///
+    /// 以上操作与哈希比较在同一个 `BEGIN IMMEDIATE` 事务内完成，失败整体回滚；无需新表。
+    /// 返回更新后的用户记录。`new_password_hash` / `keep_token_hash` 为空白时返回
+    /// [`StoreError::InvalidInput`]；用户不存在返回 [`StoreError::NotFound`]。
+    pub fn change_user_password_and_revoke_other_tokens(
+        &self,
+        user_id: &str,
+        expected_password_hash: Option<&str>,
+        new_password_hash: &str,
+        keep_token_hash: &str,
+    ) -> StoreResult<User> {
+        if new_password_hash.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "password_hash must not be blank".to_owned(),
+            ));
+        }
+        if keep_token_hash.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "token_hash must not be blank".to_owned(),
+            ));
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = query_one(&tx, SELECT_USER_SQL, params![user_id], user_from_row)?
+            .ok_or_else(|| StoreError::not_found("user", user_id))?;
+        if existing.password_hash.as_deref() != expected_password_hash {
+            return Err(StoreError::Conflict(
+                "password hash changed concurrently".to_owned(),
+            ));
+        }
+        let now = now_ms();
+        tx.execute(
+            "UPDATE users
+             SET password_hash = ?2, must_change_password = 0, updated_at = ?3
+             WHERE id = ?1",
+            params![user_id, new_password_hash, now],
+        )?;
+        tx.execute(
+            "DELETE FROM auth_tokens WHERE user_id = ?1 AND token_hash <> ?2",
+            params![user_id, keep_token_hash],
+        )?;
+        tx.commit()?;
+        Ok(User {
+            id: existing.id,
+            email: existing.email,
+            username: existing.username,
+            name: existing.name,
+            nickname: existing.nickname,
+            role: existing.role,
+            tenant_id: existing.tenant_id,
+            must_change_password: false,
+            password_hash: Some(new_password_hash.to_owned()),
+            created_at: existing.created_at,
+            updated_at: now,
+        })
+    }
+
     // -------------------------------------------------------------- preferences
 
     /// 读取当前用户 / 租户的偏好；没有保存过记录时返回默认偏好，`updated_at` 为 `None`。
@@ -1909,6 +1988,76 @@ impl SqliteStore {
             unread: notification_count(unread)?,
             read_at: now,
         })
+    }
+
+    /// 删除当前作用域内的一条通知，返回本次删除条数与最新未读数 / 总数。
+    ///
+    /// 只有同时匹配 `tenant_id` 与 `user_id` 的通知会被删除；不存在或属于其他用户 / 租户的 id
+    /// 返回 `None`（由调用方按 404 处理，不泄漏存在性，也不产生任何写入）。id 为空白返回
+    /// [`StoreError::InvalidInput`]；存储故障返回错误。删除后再次删除同一 id 同样返回 `None`。
+    pub fn delete_notification(
+        &self,
+        scope: &NotificationScope,
+        notification_id: &str,
+    ) -> StoreResult<Option<NotificationDeleteSummary>> {
+        validate_notification_scope(scope)?;
+        if notification_id.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "notification id must not be blank".to_owned(),
+            ));
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            DELETE_NOTIFICATION_SQL,
+            params![notification_id, scope.tenant_id(), scope.user_id()],
+        )?;
+        if deleted == 0 {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let summary = notification_delete_summary(&tx, scope, deleted)?;
+        tx.commit()?;
+        Ok(Some(summary))
+    }
+
+    /// 删除当前作用域内**已读**的通知，返回本次删除条数与最新未读数 / 总数。
+    ///
+    /// 未读通知、其他用户 / 租户的通知都不受影响。没有已读通知时是幂等的空操作
+    /// （`deleted = 0`，计数保持不变）。
+    pub fn clear_read_notifications(
+        &self,
+        scope: &NotificationScope,
+    ) -> StoreResult<NotificationDeleteSummary> {
+        validate_notification_scope(scope)?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            DELETE_READ_NOTIFICATIONS_SQL,
+            params![scope.tenant_id(), scope.user_id()],
+        )?;
+        let summary = notification_delete_summary(&tx, scope, deleted)?;
+        tx.commit()?;
+        Ok(summary)
+    }
+
+    /// 删除当前作用域内的全部通知（已读与未读），返回本次删除条数；删除后 `unread = total = 0`。
+    ///
+    /// 其他用户 / 租户的通知不受影响。没有通知时是幂等的空操作（`deleted = 0`）。
+    pub fn clear_all_notifications(
+        &self,
+        scope: &NotificationScope,
+    ) -> StoreResult<NotificationDeleteSummary> {
+        validate_notification_scope(scope)?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            DELETE_ALL_NOTIFICATIONS_SQL,
+            params![scope.tenant_id(), scope.user_id()],
+        )?;
+        let summary = notification_delete_summary(&tx, scope, deleted)?;
+        tx.commit()?;
+        Ok(summary)
     }
 
     // ----------------------------------------------------------------- settings
@@ -2254,6 +2403,28 @@ fn count_unread_notifications(conn: &Connection, scope: &NotificationScope) -> S
         params![scope.tenant_id(), scope.user_id()],
         |row| row.get(0),
     )?)
+}
+
+/// 在删除事务内读取作用域的最新未读数与总数，组装 [`NotificationDeleteSummary`]。
+fn notification_delete_summary(
+    conn: &Connection,
+    scope: &NotificationScope,
+    deleted: usize,
+) -> StoreResult<NotificationDeleteSummary> {
+    let deleted = u64::try_from(deleted).map_err(|_| {
+        StoreError::InvalidInput("notification delete count is out of range".to_owned())
+    })?;
+    let unread = count_unread_notifications(conn, scope)?;
+    let total: i64 = conn.query_row(
+        COUNT_ALL_NOTIFICATIONS_SQL,
+        params![scope.tenant_id(), scope.user_id()],
+        |row| row.get(0),
+    )?;
+    Ok(NotificationDeleteSummary {
+        deleted,
+        unread: notification_count(unread)?,
+        total: notification_count(total)?,
+    })
 }
 
 /// 截断到最多 `max_chars` 个字符（按 Unicode 标量值计数，不会切断 UTF-8 字符）。

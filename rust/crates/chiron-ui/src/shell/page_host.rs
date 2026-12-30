@@ -68,9 +68,27 @@ pub(super) struct PageHost {
     pub(super) admin: Option<PageSlot<AdminPage>>,
     pub(super) media: Option<PageSlot<MediaPage>>,
     pub(super) login: Option<PageSlot<LoginPage>>,
+    /// Market 等页面改动了当前用户的 Skills 后置位；Skills 页下次激活时消费一次并刷新。
+    /// 不在此事件中直接请求，避免隐藏页网络调用，也避免 render 内重复刷新。
+    pub(super) skills_stale: bool,
 }
 
 impl PageHost {
+    /// Market 成功安装纯数据技能后的缓存失效入口；由真实 `MarketEvent::SkillsChanged` 触发。
+    fn on_market_skills_changed(&mut self) {
+        self.skills_stale = true;
+    }
+
+    /// 仅当 Skills 页是当前激活页且缓存已失效时，消费一次失效标记并返回 `true`。
+    fn take_stale_skills_refresh(&mut self, active: Msg) -> bool {
+        if active == Msg::NavSkills && self.skills_stale {
+            self.skills_stale = false;
+            true
+        } else {
+            false
+        }
+    }
+
     fn clear_app_pages(&mut self) {
         self.home = None;
         self.settings = None;
@@ -87,6 +105,7 @@ impl PageHost {
         self.models = None;
         self.admin = None;
         self.media = None;
+        self.skills_stale = false;
     }
 }
 
@@ -111,7 +130,23 @@ impl AppShell {
                 self.create_knowledge_page(cx);
             }
             Msg::NavMemory if self.pages.memory.is_none() => self.create_memory_page(cx),
-            Msg::NavSkills if self.pages.skills.is_none() => self.create_skills_page(cx),
+            Msg::NavSkills => {
+                if self.pages.skills.is_none() {
+                    // 首次创建会通过 SkillsPage::ensure_loaded 读取真实列表，无需重复刷新。
+                    self.pages.skills_stale = false;
+                    self.create_skills_page(cx);
+                } else if self.pages.take_stale_skills_refresh(self.active) {
+                    // 只消费一次失效标记；后续 render 不会再次请求，除非又有真实写入事件。
+                    if let Some(slot) = self.pages.skills.as_ref() {
+                        let page = slot.entity.clone();
+                        page.update(cx, |page, cx| {
+                            page.refresh(cx);
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                }
+            }
             Msg::NavAgents if self.pages.agents.is_none() => self.create_agents_page(cx),
             Msg::NavPlugins if self.pages.plugins.is_none() => self.create_plugins_page(cx),
             Msg::NavMarket if self.pages.market.is_none() => self.create_market_page(cx),
@@ -286,6 +321,8 @@ impl AppShell {
                 }
             },
         );
+        // 新建页面会走首次真实加载，不需要再次消费旧的缓存失效标记。
+        self.pages.skills_stale = false;
         self.pages.skills = Some(PageSlot::new(page, Some(observer)));
     }
 
@@ -332,6 +369,10 @@ impl AppShell {
             &page,
             |shell: &mut AppShell, _page, event: &MarketEvent, cx| match event {
                 MarketEvent::Unauthenticated => shell.mark_auth_required(cx),
+                MarketEvent::SkillsChanged => {
+                    shell.pages.on_market_skills_changed();
+                    cx.notify();
+                }
             },
         );
         self.pages.market = Some(PageSlot::new(page, Some(subscription)));
@@ -708,6 +749,7 @@ impl AppShell {
         self.hydration_serial = self.hydration_serial.wrapping_add(1);
         self.stop_stream();
         self.approval_edit_input = None;
+        self.session_rename_input = None;
         self.input_state = None;
         self._input_subscription = None;
         self.input_placeholder_lang = None;
@@ -731,6 +773,7 @@ impl AppShell {
         self.pages.clear_app_pages();
         self.stop_stream();
         self.approval_edit_input = None;
+        self.session_rename_input = None;
         self.input_state = None;
         self._input_subscription = None;
         self.input_placeholder_lang = None;
@@ -846,5 +889,286 @@ impl AppShell {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    use chiron_client::{
+        AuthUser, ClientError, CreateSkillRequest, MarketEntry, MarketKind,
+        MarketPage as MarketCatalogPage, MarketQuery, Skill, SkillPage, SkillQuery,
+        UpdateSkillRequest,
+    };
+
+    use super::PageHost;
+    use crate::i18n::Msg;
+    use crate::pages::market::{MarketController, MarketFailure, MarketFuture, MarketSource};
+    use crate::pages::skills::{
+        SkillController, SkillDataSource, SkillFailure, SkillFuture, SkillLoad,
+    };
+
+    /// 真实 Skills/Market 数据源共用的最小 fake 后端：记录调用并持有当前列表。
+    struct FakeSkillsBackend {
+        skills: Mutex<Vec<Skill>>,
+        skill_list_calls: AtomicUsize,
+        market_catalog_calls: AtomicUsize,
+        install_calls: Mutex<Vec<String>>,
+    }
+
+    impl FakeSkillsBackend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                skills: Mutex::new(vec![
+                    skill("skill_release", "发布检查清单", true),
+                    skill("skill_visual", "视觉验收助手", false),
+                ]),
+                skill_list_calls: AtomicUsize::new(0),
+                market_catalog_calls: AtomicUsize::new(0),
+                install_calls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn skill_count(&self) -> usize {
+            self.skills.lock().expect("skills").len()
+        }
+
+        fn skill_list_calls(&self) -> usize {
+            self.skill_list_calls.load(Ordering::SeqCst)
+        }
+
+        fn market_catalog_calls(&self) -> usize {
+            self.market_catalog_calls.load(Ordering::SeqCst)
+        }
+
+        fn install_calls(&self) -> Vec<String> {
+            self.install_calls.lock().expect("install calls").clone()
+        }
+    }
+
+    fn skill(id: &str, name: &str, enabled: bool) -> Skill {
+        Skill {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: "Skill description".to_owned(),
+            instructions: "Follow these instructions.".to_owned(),
+            source: "manual".to_owned(),
+            tags: vec!["test".to_owned()],
+            enabled,
+            created_at: 10,
+            updated_at: 10,
+        }
+    }
+
+    fn new_code_review_skill() -> Skill {
+        Skill {
+            id: "skill_market_code_review".to_owned(),
+            name: "Code Review".to_owned(),
+            description: "Review a change for correctness.".to_owned(),
+            instructions: "Review the change for correctness and missing tests.".to_owned(),
+            source: "manual".to_owned(),
+            tags: vec!["review".to_owned(), "rust".to_owned()],
+            enabled: false,
+            created_at: 20,
+            updated_at: 20,
+        }
+    }
+
+    impl SkillDataSource for FakeSkillsBackend {
+        fn resolve_user(&self) -> SkillFuture<'_, Result<AuthUser, ClientError>> {
+            Box::pin(async { Ok(AuthUser::default()) })
+        }
+
+        fn list_skills(
+            &self,
+            query: SkillQuery,
+        ) -> SkillFuture<'_, Result<SkillPage, ClientError>> {
+            self.skill_list_calls.fetch_add(1, Ordering::SeqCst);
+            let all = self.skills.lock().expect("skills").clone();
+            let offset = query.offset as usize;
+            let limit = query.limit as usize;
+            let items = all.iter().skip(offset).take(limit).cloned().collect();
+            let page = SkillPage {
+                items,
+                total: all.len() as u64,
+                limit: query.limit,
+                offset: query.offset,
+            };
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn create_skill(
+            &self,
+            _request: CreateSkillRequest,
+        ) -> SkillFuture<'_, Result<Skill, ClientError>> {
+            unsupported_skill()
+        }
+
+        fn update_skill(
+            &self,
+            _id: String,
+            _request: UpdateSkillRequest,
+        ) -> SkillFuture<'_, Result<Skill, ClientError>> {
+            unsupported_skill()
+        }
+
+        fn set_skill_enabled(
+            &self,
+            _id: String,
+            _enabled: bool,
+        ) -> SkillFuture<'_, Result<Skill, ClientError>> {
+            unsupported_skill()
+        }
+
+        fn delete_skill(&self, _id: String) -> SkillFuture<'_, Result<(), ClientError>> {
+            Box::pin(async {
+                Err(ClientError::Unsupported(
+                    "delete is not exercised by this test".to_owned(),
+                ))
+            })
+        }
+    }
+
+    fn unsupported_skill() -> SkillFuture<'static, Result<Skill, ClientError>> {
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "skill mutation is not exercised by this test".to_owned(),
+            ))
+        })
+    }
+
+    impl MarketSource for FakeSkillsBackend {
+        fn list_catalog(
+            &self,
+            _query: MarketQuery,
+        ) -> MarketFuture<'_, Result<MarketCatalogPage, ClientError>> {
+            self.market_catalog_calls.fetch_add(1, Ordering::SeqCst);
+            let page = MarketCatalogPage {
+                items: vec![MarketEntry {
+                    id: "code-review".to_owned(),
+                    name: "Code Review".to_owned(),
+                    description: "Review a change for correctness.".to_owned(),
+                    version: "1.0.0".to_owned(),
+                    kind: MarketKind::Skill,
+                    tags: vec!["review".to_owned()],
+                    instructions: Some(
+                        "Review the change for correctness and missing tests.".to_owned(),
+                    ),
+                    checksum: Some(format!("sha256:{}", "a".repeat(64))),
+                    installable: true,
+                }],
+                total: 1,
+                limit: 20,
+                offset: 0,
+            };
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn install_skill(&self, id: String) -> MarketFuture<'_, Result<Skill, ClientError>> {
+            self.install_calls
+                .lock()
+                .expect("install calls")
+                .push(id.clone());
+            let mut skills = self.skills.lock().expect("skills");
+            let installed =
+                if id == "code-review" && !skills.iter().any(|item| item.name == "Code Review") {
+                    let installed = new_code_review_skill();
+                    skills.push(installed.clone());
+                    installed
+                } else {
+                    new_code_review_skill()
+                };
+            Box::pin(async move { Ok(installed) })
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let waker = Waker::noop();
+        let mut context = Context::from_waker(waker);
+        let mut future = pin!(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(output) => return output,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    /// 执行 SkillsPage::refresh 对应的真实 controller 刷新链路。
+    fn load_skills(controller: &mut SkillController, backend: &Arc<FakeSkillsBackend>) {
+        let generation = controller.begin_refresh();
+        let result = block_on(backend.list_skills(controller.query(0)))
+            .map_err(|error| SkillFailure::from_client_error(&error));
+        controller.apply_list(generation, 0, result);
+    }
+
+    fn load_market(controller: &mut MarketController, backend: &Arc<FakeSkillsBackend>) {
+        let generation = controller.begin_refresh().expect("catalog refresh");
+        let result = block_on(backend.list_catalog(controller.query(0)))
+            .map_err(|error| MarketFailure::from_client_error(&error));
+        controller.apply_list(generation, 0, result);
+    }
+
+    #[test]
+    fn market_skills_changed_invalidates_cached_skills_and_navigation_refreshes_once() {
+        let backend = FakeSkillsBackend::new();
+
+        // Skills 页先真实加载 2 条并留在 PageHost 的实体槽位中（这里用同一个控制器模拟）。
+        let mut skills = SkillController::new(backend.clone());
+        load_skills(&mut skills, &backend);
+        assert_eq!(skills.phase(), SkillLoad::Ready);
+        assert_eq!(skills.items().len(), 2);
+        assert_eq!(backend.skill_list_calls(), 1);
+
+        // Market 通过真实数据源/控制器安装 code-review；后端 Skills 变为 3 条。
+        let mut market = MarketController::new(backend.clone());
+        load_market(&mut market, &backend);
+        assert_eq!(backend.market_catalog_calls(), 1);
+        assert!(market.open_detail("code-review"));
+        let (epoch, id) = market
+            .begin_install("code-review")
+            .expect("installable entry");
+        let result = block_on(backend.install_skill(id.clone()))
+            .map_err(|error| MarketFailure::from_client_error(&error));
+        assert_eq!(market.apply_install(epoch, &id, result), None);
+        assert!(market.installed_skill().is_some());
+        assert_eq!(backend.install_calls(), vec!["code-review".to_owned()]);
+        assert_eq!(backend.skill_count(), 3);
+        assert_eq!(skills.items().len(), 2, "cached Skills page is still old");
+
+        // 与 PageHost 的 Market 订阅使用同一入口；未激活 Skills 时不发隐藏页请求。
+        let mut host = PageHost::default();
+        host.on_market_skills_changed();
+        assert!(!host.take_stale_skills_refresh(Msg::NavMarket));
+        assert_eq!(skills.items().len(), 2);
+        assert_eq!(backend.skill_list_calls(), 1);
+
+        // 再次显示 Skills 时只消费一次失效标记；PageHost 会调用 SkillsPage::refresh，
+        // 后者就是上面的真实 controller 刷新链路。
+        assert!(host.take_stale_skills_refresh(Msg::NavSkills));
+        load_skills(&mut skills, &backend);
+        assert_eq!(
+            backend.skill_list_calls(),
+            2,
+            "exactly one new list request"
+        );
+        assert_eq!(skills.phase(), SkillLoad::Ready);
+        assert_eq!(skills.items().len(), 3);
+        assert!(
+            skills
+                .items()
+                .iter()
+                .any(|skill| skill.name == "Code Review" && !skill.enabled),
+            "the newly installed disabled skill must be visible after navigation"
+        );
+
+        // 同一 render 的后续 ensure_active_page 或下一次无事件 render 不得再次请求。
+        assert!(!host.take_stale_skills_refresh(Msg::NavSkills));
+        assert_eq!(backend.skill_list_calls(), 2, "no render refresh loop");
     }
 }

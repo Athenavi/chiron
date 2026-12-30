@@ -42,6 +42,8 @@ mod media;
 mod memory;
 mod migrations;
 mod model;
+mod models;
+mod plugins;
 mod skills;
 mod store;
 
@@ -83,17 +85,24 @@ pub use memory::{
     MemoryKind, MemoryLevel, MemoryOwner, MemoryPage, MemoryPurge, MemoryQuery, MemoryRecord,
     MemoryUpdate, NewMemory,
 };
+pub use models::{
+    NewProvider, PROVIDER_API_KEY_ENV_MAX_CHARS, PROVIDER_BASE_URL_MAX_CHARS,
+    PROVIDER_KIND_OPENAI_COMPATIBLE, PROVIDER_MODELS_JSON_MAX_BYTES, PROVIDER_MODELS_MAX_COUNT,
+    PROVIDER_MODEL_MAX_CHARS, PROVIDER_NAME_MAX_CHARS, ProviderKind, ProviderRecord,
+    ProviderUpdate,
+};
 pub use migrations::SCHEMA_VERSION;
 pub use model::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, AuthToken, DEFAULT_LANGUAGE, DEFAULT_THEME,
     DEFAULT_USER_ROLE, DEFAULT_USER_TENANT_ID, Message, NOTIFICATION_DETAIL_MAX_CHARS,
     NOTIFICATION_PAGE_MAX_LIMIT, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn, NewUser,
-    NotificationKind, NotificationPage, NotificationReadState, NotificationReadSummary,
-    NotificationRecord, NotificationScope, PREFERENCES_MAX_BYTES, PreferenceScope,
-    PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus,
-    UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals, User,
-    UserPreferences, UserUpdate,
+    NotificationDeleteSummary, NotificationKind, NotificationPage, NotificationReadState,
+    NotificationReadSummary, NotificationRecord, NotificationScope, PREFERENCES_MAX_BYTES,
+    PreferenceScope, PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn,
+    TurnOutcome, TurnStatus, UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket,
+    UsageSummary, UsageTotals, User, UserPreferences, UserUpdate,
 };
+pub use plugins::{TOOL_PREFERENCE_NAME_MAX_CHARS, ToolPreference, ToolPreferenceOwner};
 pub use skills::{
     NewSkill, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
     SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SEARCH_MAX_CHARS,

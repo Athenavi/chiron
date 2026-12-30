@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_client::{
-    AgentPage, AgentProfile, AgentQuery, AgentRunResult, ChironClient, ClientConfig, ClientError,
-    CreateAgentRequest, HttpChironClient, TurnResult, UpdateAgentRequest,
+    AGENT_RUN_MESSAGE_MAX_BYTES, AgentPage, AgentProfile, AgentQuery, AgentRunResult, ChironClient,
+    ClientConfig, ClientError, CreateAgentRequest, HttpChironClient, TurnResult,
+    UpdateAgentRequest,
 };
 use chiron_engine::{MockProvider, MockStep, ProviderEvent, ProviderMessage, Usage};
 use chiron_gateway::auth::NewUser;
@@ -335,6 +336,12 @@ async fn agents_build_urls_bodies_and_parse_round_trip_payloads() {
         .await
         .expect_err("blank run message is rejected locally");
     assert!(matches!(blank_run, ClientError::Config(_)));
+    let oversized_run = client
+        .run_agent("agent_1", &"x".repeat(AGENT_RUN_MESSAGE_MAX_BYTES + 1))
+        .await
+        .expect_err("oversized run message is rejected locally");
+    assert!(matches!(oversized_run, ClientError::Config(_)));
+    assert_eq!(AGENT_RUN_MESSAGE_MAX_BYTES, 48 * 1024);
     assert_eq!(
         server.request_count(),
         before,

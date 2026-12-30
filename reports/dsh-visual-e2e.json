@@ -1,0 +1,1924 @@
+{
+  "task": "DSH third-wave UI + LoginPage local-owner E2E acceptance on wasm clock hotfix",
+  "date": "2026-12-30 (Asia/Shanghai; raw UTC observations 11:24Z–11:52Z)",
+  "verdict": "PASS with 1 confirmed cross-page UI freshness bug and minor visual/auth-call observations; all 16 targets render on both Chrome and Edge.",
+  "commit": "f5699d33f14afee6a524c7b60b1ff2fed329a12de0b473c6d6f6c5be252e4749",
+  "commitShort": "f5699d3",
+  "branch": "gpui-kit",
+  "commitNote": "f5699d3 = ca7f142 (Home/Billing wasm clock fix using js_sys::Date::now) + Cargo.lock js-sys entry; based on e98cc1c. Built in an isolated clean detached worktree C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-e2e-hotfix-wt; the main dirty tree (fourth-wave edits) was never built.",
+  "blockerArchive": {
+    "report": "dsh-visual-e2e-wasm-clock-blocker.md",
+    "summaryJson": "dsh-visual-e2e-wasm-clock-blocker.json",
+    "chromeJson": "dsh-visual-e2e-wasm-clock-blocker-chrome.json",
+    "edgeJson": "dsh-visual-e2e-wasm-clock-blocker-edge.json",
+    "chromePng": "dsh-visual-e2e-wasm-clock-blocker-chrome.png",
+    "edgePng": "dsh-visual-e2e-wasm-clock-blocker-edge.png"
+  },
+  "environment": {
+    "os": "Windows",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "1.100.1 (3acc79c0c 2026-11-05)",
+    "wasmBindgen": "0.2.130",
+    "node": "v25.2.1",
+    "python": "3.14.4",
+    "browsers": {
+      "chrome": "Chrome/153.0.8010.53",
+      "edge": "Edg/159.0.4402.78"
+    },
+    "display": "headless Chrome/Edge, --window-size=1440,900, DPR 1; raw CDP (no CUA/desktop window)"
+  },
+  "build": {
+    "worktree": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-e2e-hotfix-wt",
+    "commit": "f5699d3",
+    "command": "powershell -NoProfile -ExecutionPolicy Bypass -File crates\\chiron-web\\scripts\\build-wasm.ps1 -BuildProfile release (from worktree\\rust)",
+    "exitCode": 0,
+    "wallSeconds": 25.96,
+    "cargoFinishedSeconds": 21.38,
+    "note": "Incremental/cached release build using shared CARGO_TARGET_DIR=D:\\desket\\compare\\chiron\\rust\\target; only build artifacts were shared, source came solely from clean f5699d3 worktree.",
+    "artifacts": {
+      "chiron_web_bg.wasm": {
+        "bytes": 28951511,
+        "sha256": "8a9f66d560ec3b3705d8b2374f7dd92f85ac3c1b9a5315eca55382f9cd84a168",
+        "mib": 27.6103
+      },
+      "chiron_web.js": {
+        "bytes": 176091,
+        "sha256": "84d7447435c3d48008baf141f87f75435d05998f2d9b5e5a9ca9048983100aa7",
+        "mib": 0.1679
+      },
+      "index.html": {
+        "bytes": 4089,
+        "sha256": "674ab73ea5523dfe8b04637070ce5d6454c846321dfe3f1ae9e908f086ae71b7",
+        "mib": 0.0039
+      }
+    },
+    "totalBytes": 29131691,
+    "totalMib": 27.7821,
+    "wasmGzip6Bytes": 7866109,
+    "wasmGzip6Mib": 7.5004,
+    "cli": {
+      "path": "rust/target/debug/chiron-cli.exe",
+      "bytes": 18520064,
+      "sha256": "312f507d49ae56f6f04b26959b5cc035f48300b146a16f9344c2a5648594b0cc",
+      "note": "Existing debug CLI built from unchanged server code at 10:53Z, reused per lead instruction; git diff e98cc1c..f5699d3 for chiron-cli/chiron-gateway is empty."
+    }
+  },
+  "fixtures": {
+    "perBrowserIndependent": true,
+    "description": "Each browser had its own fresh SQLite data dir, workspace (4 files), media root, market JSON index (3 entries, 1 verified installable pure-data skill) and local-only OpenAI-compatible SSE stub. Seeded through real gateway APIs; only the second Admin user was inserted directly into the isolated temporary SQLite fixture, then changed through the real audited role API.",
+    "chrome": {
+      "baseUrl": "http://127.0.0.1:17567",
+      "cliPort": 17567,
+      "stubPort": 17565,
+      "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\workspace",
+      "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\media",
+      "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\market\\index.json"
+    },
+    "edge": {
+      "baseUrl": "http://127.0.0.1:24292",
+      "cliPort": 24292,
+      "stubPort": 24289,
+      "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\workspace",
+      "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\media",
+      "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\market\\index.json"
+    }
+  },
+  "browserRuns": {
+    "chrome": {
+      "resultJson": "dsh-visual-e2e-chrome.json",
+      "seedResult": "dsh-visual-e2e/chrome/seed-result.json",
+      "browserVersion": "Chrome/153.0.8010.53",
+      "viewport": {
+        "width": 1418,
+        "height": 802
+      },
+      "checks": {
+        "consoleEventTypes": {
+          "info": 8,
+          "warning": 10
+        },
+        "consoleErrorCount": 0,
+        "exceptionCount": 0,
+        "logLevelCounts": {
+          "warning": 2
+        },
+        "http404Count": 0,
+        "httpErrorCount": 0,
+        "expectedAuthMe401Count": 0,
+        "unexpectedHttpErrorCount": 0,
+        "loadingFailureCount": 2,
+        "abnormalLoadingFailureCount": 0,
+        "expectedLogoutAbortCount": 1,
+        "sseCloseExpected": true,
+        "hookWindowErrors": 0,
+        "hookUnhandledRejections": 0,
+        "screenshots": 30,
+        "requests": 57,
+        "responseBodiesCaptured": 38,
+        "loginLocalOwnerSucceeded": true
+      },
+      "cleanup": {
+        "profileRemoved": true,
+        "error": null
+      },
+      "browserExitCode": 0,
+      "browserClosedByUs": true,
+      "timeline": {
+        "navigateRequestedAt": "2026-12-30T11:48:56.063Z",
+        "canvasDetectedAt": "2026-12-30T11:48:56.936Z",
+        "readyCheck": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "reloadRequestedAt": "2026-12-30T11:49:41.879Z",
+        "reloadReady": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "finishedAt": "2026-12-30T11:49:48.464Z"
+      },
+      "screenshots": {
+        "01-home": {
+          "file": "dsh-visual-e2e/chrome/01-home.png",
+          "bytes": 81647,
+          "sha256": "02ae5b08ddd1f0ec3d133f8ca1e936a3e5f52bfc6cd9439d8c33ba9e7d874bd2"
+        },
+        "02-workbench": {
+          "file": "dsh-visual-e2e/chrome/02-workbench.png",
+          "bytes": 73440,
+          "sha256": "ec0f6185dfb2189ea32fe35bad1926dea3e8819462a531be24b7303515a766a8"
+        },
+        "03-workbench-preview": {
+          "file": "dsh-visual-e2e/chrome/03-workbench-preview.png",
+          "bytes": 79661,
+          "sha256": "e1889fc330f28534b7780020306dee5a59c47e9e8236bfb77cc38eb0264b51a3"
+        },
+        "04-knowledge": {
+          "file": "dsh-visual-e2e/chrome/04-knowledge.png",
+          "bytes": 99572,
+          "sha256": "2d07951cd700a4f3bdc167ebbb7946333bc08507eea5393208a162db8979d923"
+        },
+        "05-memory": {
+          "file": "dsh-visual-e2e/chrome/05-memory.png",
+          "bytes": 113745,
+          "sha256": "1c56904c58cca58742cb5f3d58dd6eead119464c7d0a857c939e152c086beeb3"
+        },
+        "06-skills": {
+          "file": "dsh-visual-e2e/chrome/06-skills.png",
+          "bytes": 124752,
+          "sha256": "9c0957679e1ddaeae23bf5bc42b9f9c7bacde167d3b59b90cb0a926101245d33"
+        },
+        "07-agents": {
+          "file": "dsh-visual-e2e/chrome/07-agents.png",
+          "bytes": 124044,
+          "sha256": "2063789be6ff4075f162e408a9f80cd86e0c5ab25eebbf33c6d9ed7ad256a37e"
+        },
+        "08-plugins": {
+          "file": "dsh-visual-e2e/chrome/08-plugins.png",
+          "bytes": 144467,
+          "sha256": "1e9c7c89f12f05e10e6bea1f08cf3a38f74e87ded3d5d435c680f487f8d41ab4"
+        },
+        "09-market": {
+          "file": "dsh-visual-e2e/chrome/09-market.png",
+          "bytes": 111362,
+          "sha256": "d0f46dedd1b3997d46dbf36dd3b51d941c854c8b4d847c458bbced913b308bf8"
+        },
+        "10-market-detail": {
+          "file": "dsh-visual-e2e/chrome/10-market-detail.png",
+          "bytes": 132234,
+          "sha256": "8a6453022db8c2ec321ab0c9519bc7865c468e25fb391596719b55ecb8107339"
+        },
+        "11-market-installed": {
+          "file": "dsh-visual-e2e/chrome/11-market-installed.png",
+          "bytes": 142410,
+          "sha256": "249bf9e2fcb82258cec6b55ac68606c080498771d7488affde08623ac76f0ee5"
+        },
+        "12-skills-after-install": {
+          "file": "dsh-visual-e2e/chrome/12-skills-after-install.png",
+          "bytes": 124752,
+          "sha256": "9c0957679e1ddaeae23bf5bc42b9f9c7bacde167d3b59b90cb0a926101245d33"
+        },
+        "12b-skills-refreshed": {
+          "file": "dsh-visual-e2e/chrome/12b-skills-refreshed.png",
+          "bytes": 138683,
+          "sha256": "c04dda7dd91253ad0022f4d837359218af0e73efe66fbc80c5bd9888dd72be5f"
+        },
+        "13-media": {
+          "file": "dsh-visual-e2e/chrome/13-media.png",
+          "bytes": 113078,
+          "sha256": "9ded3becb422ed3dab8f1962304d616c0da4c59939f55f62b3ace31578a566ad"
+        },
+        "14-media-form": {
+          "file": "dsh-visual-e2e/chrome/14-media-form.png",
+          "bytes": 112241,
+          "sha256": "8211ab7be78249860b2923334f3f6e88a7be063d2c2126e7465468e4dda11280"
+        },
+        "15-media-uploaded": {
+          "file": "dsh-visual-e2e/chrome/15-media-uploaded.png",
+          "bytes": 116955,
+          "sha256": "2f85558ba9759010552b2f1e180c550aafad1b55d006de986f6fbd1f56ffd68b"
+        },
+        "16-models": {
+          "file": "dsh-visual-e2e/chrome/16-models.png",
+          "bytes": 99651,
+          "sha256": "1f0c475f64c1d3922e5b8fba5c20d5a99517e666b6cd29fc773cb0077081abf9"
+        },
+        "17-models-probe": {
+          "file": "dsh-visual-e2e/chrome/17-models-probe.png",
+          "bytes": 101899,
+          "sha256": "8f4a4172e68fe1ba8e8dfcc208f1477aaf7402333a771bc02746afd01a05d7ea"
+        },
+        "18-notifications": {
+          "file": "dsh-visual-e2e/chrome/18-notifications.png",
+          "bytes": 72484,
+          "sha256": "c51f11457b1482fd48d28f98e74300a496163555381d744848b1cabcb3c43911"
+        },
+        "19-billing": {
+          "file": "dsh-visual-e2e/chrome/19-billing.png",
+          "bytes": 104543,
+          "sha256": "757bd90bba8b939c6ca59c704ee079304ef33ab0b26230671a41e4ae4ee3d33a"
+        },
+        "20-profile": {
+          "file": "dsh-visual-e2e/chrome/20-profile.png",
+          "bytes": 77586,
+          "sha256": "58944456711903e7880b516de297fa8cb340c617973e65999a4e543d357a3e13"
+        },
+        "21-login-page": {
+          "file": "dsh-visual-e2e/chrome/21-login-page.png",
+          "bytes": 33948,
+          "sha256": "85b0b087c3bafe9090cfe164c67a7384eb576f6dfe5e66fe74993031fa82ec48"
+        },
+        "22-chat-empty-after-login": {
+          "file": "dsh-visual-e2e/chrome/22-chat-empty-after-login.png",
+          "bytes": 56073,
+          "sha256": "629daf3f8bdcf430c4981c1a4213b89bf47951aa0a36e27de7fab40ae9613fa2"
+        },
+        "23-chat-typed": {
+          "file": "dsh-visual-e2e/chrome/23-chat-typed.png",
+          "bytes": 56201,
+          "sha256": "85e39fa63ede152b1d7a602ff5d5b9ca2591a049d574c7ba8ae59a4ef62ca176"
+        },
+        "24-chat-reply": {
+          "file": "dsh-visual-e2e/chrome/24-chat-reply.png",
+          "bytes": 80377,
+          "sha256": "5986856b7cf1ef07c4a63b5e5a038550740af1357654805802373f4dc9a53370"
+        },
+        "27-settings": {
+          "file": "dsh-visual-e2e/chrome/27-settings.png",
+          "bytes": 72281,
+          "sha256": "4611b01fa455f46405b9e898b5c465f962da51ef69b4006d4fdb154ae3d3a7c6"
+        },
+        "28-settings-light-en": {
+          "file": "dsh-visual-e2e/chrome/28-settings-light-en.png",
+          "bytes": 72224,
+          "sha256": "a7f002f8379e8a1cd03541246a958ea5f3dad148667d3a7f9a294e0ef6645321"
+        },
+        "29-after-reload-prefs": {
+          "file": "dsh-visual-e2e/chrome/29-after-reload-prefs.png",
+          "bytes": 82631,
+          "sha256": "5598bf90f4e48ea395403b034ad34cb9dd1c06ab19f4eae8e52d2b6ef630ed42"
+        },
+        "25-admin-users": {
+          "file": "dsh-visual-e2e/chrome/25-admin-users.png",
+          "bytes": 99474,
+          "sha256": "5f185e1b79ec3421b393437009a1b79fe7fcf4e47ab24bb8a2b6ca28cd84c713"
+        },
+        "26-admin-audit": {
+          "file": "dsh-visual-e2e/chrome/26-admin-audit.png",
+          "bytes": 87140,
+          "sha256": "6567d0889554872ae55cde22fe3a274878108239cfc806a0e80b9746dd0b55af"
+        }
+      },
+      "storageProbeAfterReload": {
+        "localStorageKeys": [],
+        "sessionStorageKeys": [],
+        "cookieLength": 0,
+        "hookWindowErrors": 0,
+        "hookUnhandledRejections": 0
+      },
+      "network": {
+        "totalRequests": 57,
+        "authRequests": [
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:48:59.098Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:48:59.101Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:03.308Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:07.096Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:29.091Z"
+          },
+          {
+            "method": "DELETE",
+            "status": 204,
+            "outcome": "failed",
+            "at": "2026-12-30T11:49:30.216Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:31.824Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:31.833Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:31.853Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:42.431Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:42.431Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:42.516Z"
+          }
+        ],
+        "loadingFailures": [
+          {
+            "requestId": "21888.33",
+            "method": "DELETE",
+            "url": "http://127.0.0.1:17567/v1/auth/session",
+            "pathname": "/v1/auth/session",
+            "errorText": "net::ERR_ABORTED",
+            "canceled": true,
+            "blockedReason": null,
+            "failureType": "Fetch",
+            "failedAt": "2026-12-30T11:49:30.224Z"
+          },
+          {
+            "requestId": "21888.41",
+            "method": "GET",
+            "url": "http://127.0.0.1:17567/v1/events?session_id=sess_0d84645ae66f805889321df1f61dc4c1",
+            "pathname": "/v1/events",
+            "errorText": "net::ERR_ABORTED",
+            "canceled": true,
+            "blockedReason": null,
+            "failureType": "Fetch",
+            "failedAt": "2026-12-30T11:49:35.345Z"
+          }
+        ],
+        "httpErrors": [],
+        "sse": {
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "dataEvents": 8,
+          "dataBytes": 1503,
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED"
+        },
+        "turn": {
+          "status": 200,
+          "outcome": "finished",
+          "dataBytes": 598,
+          "responseAt": "2026-12-30T11:49:35.341Z"
+        },
+        "skills": {
+          "requests": [
+            {
+              "method": "GET",
+              "status": 200,
+              "at": "2026-12-30T11:49:08.243Z"
+            },
+            {
+              "method": "GET",
+              "status": 200,
+              "at": "2026-12-30T11:49:17.802Z"
+            }
+          ],
+          "responseItemCounts": [
+            2,
+            3
+          ]
+        }
+      },
+      "consoleErrors": [],
+      "exceptionEvents": [],
+      "logEntries": [
+        {
+          "at": "2026-12-30T11:48:57.615Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:17567/chiron_web.js"
+        },
+        {
+          "at": "2026-12-30T11:49:42.322Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:17567/chiron_web.js"
+        }
+      ],
+      "seed": {
+        "owner": {
+          "id": "usr_54bc8ae1422a290fa57003bd8887f296",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "role": "owner",
+          "tenant_id": 1
+        },
+        "sessions": {
+          "success": "sess_3ec008dfebcc4c185819c007c16beb7c",
+          "failed": "sess_35e9cafa31fdfdad03c62ffa0da3b3d2",
+          "empty": "sess_0d84645ae66f805889321df1f61dc4c1"
+        },
+        "notifications": {
+          "step": "notifications_after_failed_turn",
+          "total": 1,
+          "unread": 1,
+          "items": [
+            {
+              "id": "01a2c6c79ad10000",
+              "kind": "turn_failed"
+            }
+          ]
+        },
+        "knowledge": {
+          "step": "knowledge",
+          "base_id": "kb_01a2c6c79bb30001",
+          "base_total": 1,
+          "doc_total": 2,
+          "docs": [
+            "Release Checklist",
+            "验收清单"
+          ]
+        },
+        "memories": {
+          "step": "memories",
+          "total": 2,
+          "count": 2
+        },
+        "skills": {
+          "step": "skills",
+          "total": 2,
+          "skills": [
+            {
+              "name": "发布检查清单",
+              "enabled": true,
+              "source": "manual"
+            },
+            {
+              "name": "视觉验收助手",
+              "enabled": false,
+              "source": "manual"
+            }
+          ]
+        },
+        "agents": {
+          "step": "agents",
+          "total": 1,
+          "agents": [
+            {
+              "name": "视觉验收代理",
+              "enabled": true,
+              "model": "chiron-e2e-model"
+            }
+          ]
+        },
+        "media": {
+          "step": "media",
+          "uploaded_id": "media_01a2c6c79bd40009",
+          "filename": "e2e-welcome.txt",
+          "total": 1,
+          "items": [
+            {
+              "filename": "e2e-welcome.txt",
+              "size": 58
+            }
+          ]
+        },
+        "admin": {
+          "step": "admin",
+          "total_users": 2,
+          "roles": [
+            {
+              "email": "qa.analyst@example.local",
+              "name": "QA Analyst",
+              "role": "member"
+            },
+            {
+              "email": "owner@chiron.local",
+              "name": "Local",
+              "role": "owner"
+            }
+          ],
+          "audit_total": 1,
+          "audit_actions": [
+            "admin.user.role_updated"
+          ]
+        },
+        "runtime": {
+          "step": "runtime",
+          "models_configured": true,
+          "provider": {
+            "providerType": "openai_compatible",
+            "protocol": "openai_chat_completions",
+            "model": "chiron-e2e-model",
+            "credentialsConfigured": true,
+            "endpointOrigin": "http://127.0.0.1:17565",
+            "probeSupported": true
+          },
+          "plugin_keys": [
+            "agentConfigured",
+            "tools",
+            "provider",
+            "reason",
+            "capabilities"
+          ]
+        },
+        "successfulTurn": {
+          "step": "successful_turn",
+          "session_id": "sess_3ec008dfebcc4c185819c007c16beb7c",
+          "status": "completed",
+          "messages": [
+            {
+              "role": "assistant",
+              "seq": 2,
+              "content_chars": 126
+            }
+          ],
+          "input_tokens": 42,
+          "output_tokens": 18
+        }
+      },
+      "runtime": {
+        "baseUrl": "http://127.0.0.1:17567",
+        "cliPort": 17567,
+        "stubPort": 17565,
+        "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\workspace",
+        "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\media",
+        "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\chrome\\market\\index.json"
+      }
+    },
+    "edge": {
+      "resultJson": "dsh-visual-e2e-edge.json",
+      "seedResult": "dsh-visual-e2e/edge/seed-result.json",
+      "browserVersion": "Edg/159.0.4402.78",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "checks": {
+        "consoleEventTypes": {
+          "info": 8,
+          "warning": 10
+        },
+        "consoleErrorCount": 0,
+        "exceptionCount": 0,
+        "logLevelCounts": {
+          "warning": 2
+        },
+        "http404Count": 0,
+        "httpErrorCount": 0,
+        "expectedAuthMe401Count": 0,
+        "unexpectedHttpErrorCount": 0,
+        "loadingFailureCount": 1,
+        "abnormalLoadingFailureCount": 0,
+        "expectedLogoutAbortCount": 0,
+        "sseCloseExpected": true,
+        "hookWindowErrors": 0,
+        "hookUnhandledRejections": 0,
+        "screenshots": 30,
+        "requests": 57,
+        "responseBodiesCaptured": 38,
+        "loginLocalOwnerSucceeded": true
+      },
+      "cleanup": {
+        "profileRemoved": true,
+        "error": null
+      },
+      "browserExitCode": 0,
+      "browserClosedByUs": true,
+      "timeline": {
+        "navigateRequestedAt": "2026-12-30T11:51:06.689Z",
+        "canvasDetectedAt": "2026-12-30T11:51:09.212Z",
+        "readyCheck": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "reloadRequestedAt": "2026-12-30T11:51:57.237Z",
+        "reloadReady": {
+          "canvas": 1,
+          "paragraphs": 0,
+          "status": "loaded"
+        },
+        "finishedAt": "2026-12-30T11:52:05.259Z"
+      },
+      "screenshots": {
+        "01-home": {
+          "file": "dsh-visual-e2e/edge/01-home.png",
+          "bytes": 81994,
+          "sha256": "bcf08181cb79f8ab454539fb4d428ab8cca69aa6bd87bbed58ab2a8ae177ae5d"
+        },
+        "02-workbench": {
+          "file": "dsh-visual-e2e/edge/02-workbench.png",
+          "bytes": 73704,
+          "sha256": "cdbffd9107c9a7196a4472e54bcb7d6bac6a94c49f533e731c58ee935001b497"
+        },
+        "03-workbench-preview": {
+          "file": "dsh-visual-e2e/edge/03-workbench-preview.png",
+          "bytes": 79971,
+          "sha256": "745fe4163badbf8548e204a2ac209afea51f21253fd75ff6e276a93f19d15774"
+        },
+        "04-knowledge": {
+          "file": "dsh-visual-e2e/edge/04-knowledge.png",
+          "bytes": 99875,
+          "sha256": "b58bb0c8637e0cc76ffeee5c415ee391884171e7ad12ceb93fc4e37b4c02b419"
+        },
+        "05-memory": {
+          "file": "dsh-visual-e2e/edge/05-memory.png",
+          "bytes": 114015,
+          "sha256": "4a8fc56c5878ec38f2d98fc3d21c1fa1594e15375825d9f64712e0afd397406c"
+        },
+        "06-skills": {
+          "file": "dsh-visual-e2e/edge/06-skills.png",
+          "bytes": 125168,
+          "sha256": "694df838af156267355eac03f7a6d44becb3f7991c61933ed325939cce04ff5f"
+        },
+        "07-agents": {
+          "file": "dsh-visual-e2e/edge/07-agents.png",
+          "bytes": 124336,
+          "sha256": "ea9be7eab25a7f00d61c613bcb56a616036af9a8ff69fdbadedcb2d4ec7983f0"
+        },
+        "08-plugins": {
+          "file": "dsh-visual-e2e/edge/08-plugins.png",
+          "bytes": 144735,
+          "sha256": "565dce67ee9232c9903bf3676e213a4b137a547ce97d511b2eebff0110c81fbe"
+        },
+        "09-market": {
+          "file": "dsh-visual-e2e/edge/09-market.png",
+          "bytes": 111624,
+          "sha256": "5a29592a9939c41008e8059adad50ef405f0ea9d485d978499058c8948e293f1"
+        },
+        "10-market-detail": {
+          "file": "dsh-visual-e2e/edge/10-market-detail.png",
+          "bytes": 132512,
+          "sha256": "19a65550438b4f5297484be63594d6f46450eca0c21e8260c381bc90a106e15c"
+        },
+        "11-market-installed": {
+          "file": "dsh-visual-e2e/edge/11-market-installed.png",
+          "bytes": 142323,
+          "sha256": "b2e3752b69aaa9b0c015b8e0c7da71fef53f9eb7bb170565068fca20e3b7bd44"
+        },
+        "12-skills-after-install": {
+          "file": "dsh-visual-e2e/edge/12-skills-after-install.png",
+          "bytes": 125168,
+          "sha256": "694df838af156267355eac03f7a6d44becb3f7991c61933ed325939cce04ff5f"
+        },
+        "12b-skills-refreshed": {
+          "file": "dsh-visual-e2e/edge/12b-skills-refreshed.png",
+          "bytes": 138777,
+          "sha256": "9d549d8c6011897f780a72de0c4d99c1ebbd6358b2d00a3ada500e9b17abca94"
+        },
+        "13-media": {
+          "file": "dsh-visual-e2e/edge/13-media.png",
+          "bytes": 113283,
+          "sha256": "7b5b669948053b77e76d701857fcfb9217c043278dd49130ae96f1eca6386832"
+        },
+        "14-media-form": {
+          "file": "dsh-visual-e2e/edge/14-media-form.png",
+          "bytes": 112443,
+          "sha256": "fd3492ef874480a3bee91e21cb5a6ed1ff3466b9b99a685f7d347c8eb26a169d"
+        },
+        "15-media-uploaded": {
+          "file": "dsh-visual-e2e/edge/15-media-uploaded.png",
+          "bytes": 117212,
+          "sha256": "e6686c3aaaf1ecb73531559a7980fc0c8f9554aac0738f0943c0a6c404fa87d9"
+        },
+        "16-models": {
+          "file": "dsh-visual-e2e/edge/16-models.png",
+          "bytes": 99591,
+          "sha256": "87f133e4fef5179cd400406543c5a2e55a8984aeea5d8e6000560144af3f1253"
+        },
+        "17-models-probe": {
+          "file": "dsh-visual-e2e/edge/17-models-probe.png",
+          "bytes": 101851,
+          "sha256": "2819052ad7c60fc750bf88ee3f5ea0c3ea796ce977a145c3dbd13343f4c9800a"
+        },
+        "18-notifications": {
+          "file": "dsh-visual-e2e/edge/18-notifications.png",
+          "bytes": 72915,
+          "sha256": "51fdefd9d7c97bd70429d3e26339d557e5e470156d8d560220789bfc9dd686ac"
+        },
+        "19-billing": {
+          "file": "dsh-visual-e2e/edge/19-billing.png",
+          "bytes": 104341,
+          "sha256": "386841cbd587c6330914bcf8a3e4be701c3163a159ddec3502e2d07c09c98b63"
+        },
+        "20-profile": {
+          "file": "dsh-visual-e2e/edge/20-profile.png",
+          "bytes": 77598,
+          "sha256": "f5c2b48799bfd58113d3efb3ef7d8d317231fcdb932ef58cb17e1015ceac2e21"
+        },
+        "21-login-page": {
+          "file": "dsh-visual-e2e/edge/21-login-page.png",
+          "bytes": 33963,
+          "sha256": "b9777b0f88b28409e8e4d5397b7f85021455f822afb46d857cf28f4e99ec6c5e"
+        },
+        "22-chat-empty-after-login": {
+          "file": "dsh-visual-e2e/edge/22-chat-empty-after-login.png",
+          "bytes": 56193,
+          "sha256": "92bbc5a73c8cd303788c53a4a4e19d0a201728351e248c7ac5f66b6fa442263a"
+        },
+        "23-chat-typed": {
+          "file": "dsh-visual-e2e/edge/23-chat-typed.png",
+          "bytes": 56318,
+          "sha256": "d6db1f86d8ade97a10397213e6f1ec6ff47e931b75c67c6f084f74f0699f4c2d"
+        },
+        "24-chat-reply": {
+          "file": "dsh-visual-e2e/edge/24-chat-reply.png",
+          "bytes": 80524,
+          "sha256": "934ffae7f3f47c76afe2f68ee86725d383abb0a093f2bfebe4565158f420e016"
+        },
+        "27-settings": {
+          "file": "dsh-visual-e2e/edge/27-settings.png",
+          "bytes": 72633,
+          "sha256": "7a3f30f2fbda3df206af0cacd2ad72135cac519efd93ce5e59eafd92b1afd9b9"
+        },
+        "28-settings-light-en": {
+          "file": "dsh-visual-e2e/edge/28-settings-light-en.png",
+          "bytes": 72416,
+          "sha256": "de05ac18e8639122a4eafa27339de23dfd4d73846fcb75bb9aee7805240d1095"
+        },
+        "29-after-reload-prefs": {
+          "file": "dsh-visual-e2e/edge/29-after-reload-prefs.png",
+          "bytes": 82860,
+          "sha256": "444b03e748bdec5f43bc552935a96dbbe4d498a3f922d2d7aa62537f1d640973"
+        },
+        "25-admin-users": {
+          "file": "dsh-visual-e2e/edge/25-admin-users.png",
+          "bytes": 99377,
+          "sha256": "5c37f89cbf1b75c7a32d23b849e6e337208099ce81d65925b4e72ef950b6b595"
+        },
+        "26-admin-audit": {
+          "file": "dsh-visual-e2e/edge/26-admin-audit.png",
+          "bytes": 86856,
+          "sha256": "7a9e2bd7a6dcedf511be106a8382ab3112d86927dd571685b7b4c94cff3e874f"
+        }
+      },
+      "storageProbeAfterReload": {
+        "localStorageKeys": [],
+        "sessionStorageKeys": [],
+        "cookieLength": 0,
+        "hookWindowErrors": 0,
+        "hookUnhandledRejections": 0
+      },
+      "network": {
+        "totalRequests": 57,
+        "authRequests": [
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:10.987Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:10.990Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:16.530Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:21.071Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:44.203Z"
+          },
+          {
+            "method": "DELETE",
+            "status": 204,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:45.442Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:47.113Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:47.152Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:47.175Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:58.965Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:58.967Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:59.237Z"
+          }
+        ],
+        "loadingFailures": [
+          {
+            "requestId": "30592.41",
+            "method": "GET",
+            "url": "http://127.0.0.1:24292/v1/events?session_id=sess_0448146bbb6c72f740c996d46991e55d",
+            "pathname": "/v1/events",
+            "errorText": "net::ERR_ABORTED",
+            "canceled": true,
+            "blockedReason": null,
+            "failureType": "Fetch",
+            "failedAt": "2026-12-30T11:51:50.688Z"
+          }
+        ],
+        "httpErrors": [],
+        "sse": {
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "dataEvents": 8,
+          "dataBytes": 1503,
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED"
+        },
+        "turn": {
+          "status": 200,
+          "outcome": "finished",
+          "dataBytes": 598,
+          "responseAt": "2026-12-30T11:51:50.680Z"
+        },
+        "skills": {
+          "requests": [
+            {
+              "method": "GET",
+              "status": 200,
+              "at": "2026-12-30T11:51:22.389Z"
+            },
+            {
+              "method": "GET",
+              "status": 200,
+              "at": "2026-12-30T11:51:32.260Z"
+            }
+          ],
+          "responseItemCounts": [
+            2,
+            3
+          ]
+        }
+      },
+      "consoleErrors": [],
+      "exceptionEvents": [],
+      "logEntries": [
+        {
+          "at": "2026-12-30T11:51:09.830Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:24292/chiron_web.js"
+        },
+        {
+          "at": "2026-12-30T11:51:58.553Z",
+          "source": "rendering",
+          "level": "warning",
+          "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "url": "http://127.0.0.1:24292/chiron_web.js"
+        }
+      ],
+      "seed": {
+        "owner": {
+          "id": "usr_3e6255dba2a4c6b3a869b4a8d48fb870",
+          "email": "owner@chiron.local",
+          "name": "Local",
+          "role": "owner",
+          "tenant_id": 1
+        },
+        "sessions": {
+          "success": "sess_a8eeed04ea5b2fa52efb76ec28820539",
+          "failed": "sess_dd059652a2791c9909db34bc5cf41f3e",
+          "empty": "sess_0448146bbb6c72f740c996d46991e55d"
+        },
+        "notifications": {
+          "step": "notifications_after_failed_turn",
+          "total": 1,
+          "unread": 1,
+          "items": [
+            {
+              "id": "01a2c6c9aac60000",
+              "kind": "turn_failed"
+            }
+          ]
+        },
+        "knowledge": {
+          "step": "knowledge",
+          "base_id": "kb_01a2c6c9abaa0001",
+          "base_total": 1,
+          "doc_total": 2,
+          "docs": [
+            "Release Checklist",
+            "验收清单"
+          ]
+        },
+        "memories": {
+          "step": "memories",
+          "total": 2,
+          "count": 2
+        },
+        "skills": {
+          "step": "skills",
+          "total": 2,
+          "skills": [
+            {
+              "name": "发布检查清单",
+              "enabled": true,
+              "source": "manual"
+            },
+            {
+              "name": "视觉验收助手",
+              "enabled": false,
+              "source": "manual"
+            }
+          ]
+        },
+        "agents": {
+          "step": "agents",
+          "total": 1,
+          "agents": [
+            {
+              "name": "视觉验收代理",
+              "enabled": true,
+              "model": "chiron-e2e-model"
+            }
+          ]
+        },
+        "media": {
+          "step": "media",
+          "uploaded_id": "media_01a2c6c9abf90009",
+          "filename": "e2e-welcome.txt",
+          "total": 1,
+          "items": [
+            {
+              "filename": "e2e-welcome.txt",
+              "size": 58
+            }
+          ]
+        },
+        "admin": {
+          "step": "admin",
+          "total_users": 2,
+          "roles": [
+            {
+              "email": "qa.analyst@example.local",
+              "name": "QA Analyst",
+              "role": "member"
+            },
+            {
+              "email": "owner@chiron.local",
+              "name": "Local",
+              "role": "owner"
+            }
+          ],
+          "audit_total": 1,
+          "audit_actions": [
+            "admin.user.role_updated"
+          ]
+        },
+        "runtime": {
+          "step": "runtime",
+          "models_configured": true,
+          "provider": {
+            "providerType": "openai_compatible",
+            "protocol": "openai_chat_completions",
+            "model": "chiron-e2e-model",
+            "credentialsConfigured": true,
+            "endpointOrigin": "http://127.0.0.1:24289",
+            "probeSupported": true
+          },
+          "plugin_keys": [
+            "agentConfigured",
+            "tools",
+            "provider",
+            "reason",
+            "capabilities"
+          ]
+        },
+        "successfulTurn": {
+          "step": "successful_turn",
+          "session_id": "sess_a8eeed04ea5b2fa52efb76ec28820539",
+          "status": "completed",
+          "messages": [
+            {
+              "role": "assistant",
+              "seq": 2,
+              "content_chars": 126
+            }
+          ],
+          "input_tokens": 42,
+          "output_tokens": 18
+        }
+      },
+      "runtime": {
+        "baseUrl": "http://127.0.0.1:24292",
+        "cliPort": 24292,
+        "stubPort": 24289,
+        "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\workspace",
+        "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\media",
+        "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-visual-e2e\\edge\\market\\index.json"
+      }
+    }
+  },
+  "pages": [
+    {
+      "name": "Home",
+      "label": "首页",
+      "screenshots": [
+        "01-home",
+        "29-after-reload-prefs"
+      ],
+      "chromeObserved": "最近会话 3 条（Blank Draft / Release Notes Draft / Q4 Roadmap Review）；Token 用量 2 回合并 42 输入 / 18 输出；Chat 回合并刷新后为 3 回合并 84 输入 / 36 输出；主题/语言持久化后为浅色 + en-US + Home。",
+      "edgeObserved": "同左；同样显示 3 个真实会话、2→3 回合 token 用量与浅色/en-US 刷新后 Home。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/01-home.png",
+          "bytes": 81647,
+          "sha256": "02ae5b08ddd1f0ec3d133f8ca1e936a3e5f52bfc6cd9439d8c33ba9e7d874bd2"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/29-after-reload-prefs.png",
+          "bytes": 82631,
+          "sha256": "5598bf90f4e48ea395403b034ad34cb9dd1c06ab19f4eae8e52d2b6ef630ed42"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/01-home.png",
+          "bytes": 81994,
+          "sha256": "bcf08181cb79f8ab454539fb4d428ab8cca69aa6bd87bbed58ab2a8ae177ae5d"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/29-after-reload-prefs.png",
+          "bytes": 82860,
+          "sha256": "444b03e748bdec5f43bc552935a96dbbe4d498a3f922d2d7aa62537f1d640973"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Workbench",
+      "label": "工作台",
+      "screenshots": [
+        "02-workbench",
+        "03-workbench-preview"
+      ],
+      "chromeObserved": "只读工作区真实树：README.md 229 B、config/notes/src 目录；点击 README.md 后 `/v1/workspace/file` 200，预览显示真实文件内容（文本/copy 按钮）。",
+      "edgeObserved": "同左；README.md 229 B 预览内容真实读取成功。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/02-workbench.png",
+          "bytes": 73440,
+          "sha256": "ec0f6185dfb2189ea32fe35bad1926dea3e8819462a531be24b7303515a766a8"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/03-workbench-preview.png",
+          "bytes": 79661,
+          "sha256": "e1889fc330f28534b7780020306dee5a59c47e9e8236bfb77cc38eb0264b51a3"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/02-workbench.png",
+          "bytes": 73704,
+          "sha256": "cdbffd9107c9a7196a4472e54bcb7d6bac6a94c49f533e731c58ee935001b497"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/03-workbench-preview.png",
+          "bytes": 79971,
+          "sha256": "745fe4163badbf8548e204a2ac209afea51f21253fd75ff6e276a93f19d15774"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Notifications",
+      "label": "通知",
+      "screenshots": [
+        "18-notifications"
+      ],
+      "chromeObserved": "1 条未读「回合失败」通知，显示 stub 返回 500 的真实原因与会话 id；含全部/未读筛选、标为已读、全部标为已读、刷新控件。",
+      "edgeObserved": "同左；1 条未读真实 turn_failed 通知与原因。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/18-notifications.png",
+          "bytes": 72484,
+          "sha256": "c51f11457b1482fd48d28f98e74300a496163555381d744848b1cabcb3c43911"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/18-notifications.png",
+          "bytes": 72915,
+          "sha256": "51fdefd9d7c97bd70429d3e26339d557e5e470156d8d560220789bfc9dd686ac"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Knowledge",
+      "label": "知识库",
+      "screenshots": [
+        "04-knowledge"
+      ],
+      "chromeObserved": "1 个真实知识库「DSH 视觉验收知识库」，2 篇文档（Release Checklist 109 B、验收清单 168 B），来源/格式/标签可见；含创建库、创建文档、关键词搜索控件。",
+      "edgeObserved": "同左；同一 1 库/2 文档与中文空态/说明。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/04-knowledge.png",
+          "bytes": 99572,
+          "sha256": "2d07951cd700a4f3bdc167ebbb7946333bc08507eea5393208a162db8979d923"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/04-knowledge.png",
+          "bytes": 99875,
+          "sha256": "b58bb0c8637e0cc76ffeee5c415ee391884171e7ad12ceb93fc4e37b4c02b419"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Memory",
+      "label": "记忆",
+      "screenshots": [
+        "05-memory"
+      ],
+      "chromeObserved": "2 条真实用户域手动记忆（事实：DSH 视觉验收不得用旧截图；偏好：中文界面与主题切换），带标签与编辑/删除；顶部注明仅手动记忆/关键词检索，非 AI 自动抽取。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/05-memory.png",
+          "bytes": 113745,
+          "sha256": "1c56904c58cca58742cb5f3d58dd6eead119464c7d0a857c939e152c086beeb3"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/05-memory.png",
+          "bytes": 114015,
+          "sha256": "4a8fc56c5878ec38f2d98fc3d21c1fa1594e15375825d9f64712e0afd397406c"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Skills",
+      "label": "技能",
+      "screenshots": [
+        "06-skills",
+        "12-skills-after-install",
+        "12b-skills-refreshed"
+      ],
+      "chromeObserved": "首次渲染 2 个真实技能（发布检查清单 已启用、视觉验收助手 未启用，带指令文本与 tags）；从 Market 安装后再次进入出现旧列表（见 bug #1），点击刷新后显示 3 个（新增 Code Review，默认未启用）。",
+      "edgeObserved": "同左；同样复现跨页旧列表与手动刷新后 3 个技能。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/06-skills.png",
+          "bytes": 124752,
+          "sha256": "9c0957679e1ddaeae23bf5bc42b9f9c7bacde167d3b59b90cb0a926101245d33"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/12-skills-after-install.png",
+          "bytes": 124752,
+          "sha256": "9c0957679e1ddaeae23bf5bc42b9f9c7bacde167d3b59b90cb0a926101245d33"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/12b-skills-refreshed.png",
+          "bytes": 138683,
+          "sha256": "c04dda7dd91253ad0022f4d837359218af0e73efe66fbc80c5bd9888dd72be5f"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/06-skills.png",
+          "bytes": 125168,
+          "sha256": "694df838af156267355eac03f7a6d44becb3f7991c61933ed325939cce04ff5f"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/12-skills-after-install.png",
+          "bytes": 125168,
+          "sha256": "694df838af156267355eac03f7a6d44becb3f7991c61933ed325939cce04ff5f"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/12b-skills-refreshed.png",
+          "bytes": 138777,
+          "sha256": "9d549d8c6011897f780a72de0c4d99c1ebbd6358b2d00a3ada500e9b17abca94"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Agents",
+      "label": "代理",
+      "screenshots": [
+        "07-agents"
+      ],
+      "chromeObserved": "1 个真实 Agent Profile「视觉验收代理」（已启用，隐藏：model chiron-e2e-model，工具 list_files/read_file），含新建/搜索/启停/编辑/删除控件；明确说明仅保存模型/工具不改变当前运行配置。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/07-agents.png",
+          "bytes": 124044,
+          "sha256": "2063789be6ff4075f162e408a9f80cd86e0c5ab25eebbf33c6d9ed7ad256a37e"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/07-agents.png",
+          "bytes": 124336,
+          "sha256": "ea9be7eab25a7f00d61c613bcb56a616036af9a8ff69fdbadedcb2d4ec7983f0"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Models",
+      "label": "模型",
+      "screenshots": [
+        "16-models",
+        "17-models-probe"
+      ],
+      "chromeObserved": "真实只读当前配置：OpenAI-compatible / OpenAI Chat Completions / chiron-e2e-model / 凭据已配置（不回显密钥）/ endpoint origin = 本机 stub；点击「测试连接」真实 `/v1/models/probe` 200，显示「连接正常，耗时 2 ms，已收到上游真实响应」。",
+      "edgeObserved": "同左；点击探活后显示「连接正常，耗时 8 ms，已收到上游真实响应」。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/16-models.png",
+          "bytes": 99651,
+          "sha256": "1f0c475f64c1d3922e5b8fba5c20d5a99517e666b6cd29fc773cb0077081abf9"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/17-models-probe.png",
+          "bytes": 101899,
+          "sha256": "8f4a4172e68fe1ba8e8dfcc208f1477aaf7402333a771bc02746afd01a05d7ea"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/16-models.png",
+          "bytes": 99591,
+          "sha256": "87f133e4fef5179cd400406543c5a2e55a8984aeea5d8e6000560144af3f1253"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/17-models-probe.png",
+          "bytes": 101851,
+          "sha256": "2819052ad7c60fc750bf88ee3f5ea0c3ea796ce977a145c3dbd13343f4c9800a"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Market",
+      "label": "市场",
+      "screenshots": [
+        "09-market",
+        "10-market-detail",
+        "11-market-installed"
+      ],
+      "chromeObserved": "3 条本地索引目录（Code Review 技能/可安装；Release Helper Agent；Markdown Lint 插件），详情弹窗显示版本/校验和/指令；点击「安装到 Skills」真实 POST 201，显示「已安装到 Skills / Code Review」。",
+      "edgeObserved": "同左；安装 201 与成功态一致。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/09-market.png",
+          "bytes": 111362,
+          "sha256": "d0f46dedd1b3997d46dbf36dd3b51d941c854c8b4d847c458bbced913b308bf8"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/10-market-detail.png",
+          "bytes": 132234,
+          "sha256": "8a6453022db8c2ec321ab0c9519bc7865c468e25fb391596719b55ecb8107339"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/11-market-installed.png",
+          "bytes": 142410,
+          "sha256": "249bf9e2fcb82258cec6b55ac68606c080498771d7488affde08623ac76f0ee5"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/09-market.png",
+          "bytes": 111624,
+          "sha256": "5a29592a9939c41008e8059adad50ef405f0ea9d485d978499058c8948e293f1"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/10-market-detail.png",
+          "bytes": 132512,
+          "sha256": "19a65550438b4f5297484be63594d6f46450eca0c21e8260c381bc90a106e15c"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/11-market-installed.png",
+          "bytes": 142323,
+          "sha256": "b2e3752b69aaa9b0c015b8e0c7da71fef53f9eb7bb170565068fca20e3b7bd44"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Plugins",
+      "label": "插件",
+      "screenshots": [
+        "08-plugins"
+      ],
+      "chromeObserved": "真实只读运行时清单：3 个已注册工具（list_files、read_file、write_file）及完整描述、Provider 区；明确“尚未实现 MCP 连接/插件安装/OAuth”。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/08-plugins.png",
+          "bytes": 144467,
+          "sha256": "1e9c7c89f12f05e10e6bea1f08cf3a38f74e87ded3d5d435c680f487f8d41ab4"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/08-plugins.png",
+          "bytes": 144735,
+          "sha256": "565dce67ee9232c9903bf3676e213a4b137a547ce97d511b2eebff0110c81fbe"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Media",
+      "label": "媒体",
+      "screenshots": [
+        "13-media",
+        "14-media-form",
+        "15-media-uploaded"
+      ],
+      "chromeObserved": "真实列表 1 个 text/plain 资产 e2e-welcome.txt (58 B)；界面输入文件名 browser-upload.txt + 文本后点击「上传文本资产」真实 POST 201，成功提示含资产 id，列表更新为 2/2，附详情/删除操作。",
+      "edgeObserved": "同左；UI 文本上传成功、列表 2/2。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/13-media.png",
+          "bytes": 113078,
+          "sha256": "9ded3becb422ed3dab8f1962304d616c0da4c59939f55f62b3ace31578a566ad"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/14-media-form.png",
+          "bytes": 112241,
+          "sha256": "8211ab7be78249860b2923334f3f6e88a7be063d2c2126e7465468e4dda11280"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/15-media-uploaded.png",
+          "bytes": 116955,
+          "sha256": "2f85558ba9759010552b2f1e180c550aafad1b55d006de986f6fbd1f56ffd68b"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/13-media.png",
+          "bytes": 113283,
+          "sha256": "7b5b669948053b77e76d701857fcfb9217c043278dd49130ae96f1eca6386832"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/14-media-form.png",
+          "bytes": 112443,
+          "sha256": "fd3492ef874480a3bee91e21cb5a6ed1ff3466b9b99a685f7d347c8eb26a169d"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/15-media-uploaded.png",
+          "bytes": 117212,
+          "sha256": "e6686c3aaaf1ecb73531559a7980fc0c8f9554aac0738f0943c0a6c404fa87d9"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Billing",
+      "label": "计费",
+      "screenshots": [
+        "19-billing"
+      ],
+      "chromeObserved": "真实 usage 汇总：回合数 2、输入 token 42、输出 token 18、缺 token 回合 0；按 UTC 日 2026-12-30 分桶；明确「未配置计费价格」，不显示虚假金额。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/19-billing.png",
+          "bytes": 104543,
+          "sha256": "757bd90bba8b939c6ca59c704ee079304ef33ab0b26230671a41e4ae4ee3d33a"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/19-billing.png",
+          "bytes": 104341,
+          "sha256": "386841cbd587c6330914bcf8a3e4be701c3163a159ddec3502e2d07c09c98b63"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Profile",
+      "label": "个人资料",
+      "screenshots": [
+        "20-profile"
+      ],
+      "chromeObserved": "当前真实身份 Local / owner@chiron.local / 角色 owner / 租户 id 1 / 账号 id；显示已登录，带真实「退出登录」按钮，并只读展示主题/语言。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/20-profile.png",
+          "bytes": 77586,
+          "sha256": "58944456711903e7880b516de297fa8cb340c617973e65999a4e543d357a3e13"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/20-profile.png",
+          "bytes": 77598,
+          "sha256": "f5c2b48799bfd58113d3efb3ef7d8d317231fcdb932ef58cb17e1015ceac2e21"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Settings",
+      "label": "设置",
+      "screenshots": [
+        "27-settings",
+        "28-settings-light-en"
+      ],
+      "chromeObserved": "初始偏好 GET chiron-dark + zh-CN；点击「浅色」与「English」后分别 PUT 200，页面切换为浅色 + 英文并显示「偏好设置已保存」；之后 reload 仍为浅色 + en-US（`29-after-reload-prefs`）。阿拉伯语选项文字显示为方框（见 bug #2）。",
+      "edgeObserved": "同左；PUT 200 两次，reload 后仍 chiron-light + en-US。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/27-settings.png",
+          "bytes": 72281,
+          "sha256": "4611b01fa455f46405b9e898b5c465f962da51ef69b4006d4fdb154ae3d3a7c6"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/28-settings-light-en.png",
+          "bytes": 72224,
+          "sha256": "a7f002f8379e8a1cd03541246a958ea5f3dad148667d3a7f9a294e0ef6645321"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/27-settings.png",
+          "bytes": 72633,
+          "sha256": "7a3f30f2fbda3df206af0cacd2ad72135cac519efd93ce5e59eafd92b1afd9b9"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/28-settings-light-en.png",
+          "bytes": 72416,
+          "sha256": "de05ac18e8639122a4eafa27339de23dfd4d73846fcb75bb9aee7805240d1095"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Admin",
+      "label": "管理",
+      "screenshots": [
+        "25-admin-users",
+        "26-admin-audit"
+      ],
+      "chromeObserved": "owner 可见；Users 真实加载 2 用户（QA Analyst / Admin，Local / Owner），支持搜索/改角色；Audit 真实加载 1 条 `admin.user.role_updated`（previous_role=member → new_role=admin）；其余管理分区明确列出“Not implemented yet”。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/25-admin-users.png",
+          "bytes": 99474,
+          "sha256": "5f185e1b79ec3421b393437009a1b79fe7fcf4e47ab24bb8a2b6ca28cd84c713"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/26-admin-audit.png",
+          "bytes": 87140,
+          "sha256": "6567d0889554872ae55cde22fe3a274878108239cfc806a0e80b9746dd0b55af"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/25-admin-users.png",
+          "bytes": 99377,
+          "sha256": "5c37f89cbf1b75c7a32d23b849e6e337208099ce81d65925b4e72ef950b6b595"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/26-admin-audit.png",
+          "bytes": 86856,
+          "sha256": "7a9e2bd7a6dcedf511be106a8382ab3112d86927dd571685b7b4c94cff3e874f"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "name": "Chat",
+      "label": "对话",
+      "screenshots": [
+        "22-chat-empty-after-login",
+        "23-chat-typed",
+        "24-chat-reply"
+      ],
+      "chromeObserved": "本地 owner 登录后进入 Chat 空态（Blank Draft）；点击 composer 输入 \"Hello from the DSH browser E2E.\"，按 Enter 后真实 POST messages 201、SSE `/v1/events` 200、POST turns 200，用户气泡与无边框助手回复（3 段）出现，底部显示 Token 用量: 42 输入 / 18 输出。",
+      "edgeObserved": "同左。",
+      "chromeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/chrome/22-chat-empty-after-login.png",
+          "bytes": 56073,
+          "sha256": "629daf3f8bdcf430c4981c1a4213b89bf47951aa0a36e27de7fab40ae9613fa2"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/23-chat-typed.png",
+          "bytes": 56201,
+          "sha256": "85e39fa63ede152b1d7a602ff5d5b9ca2591a049d574c7ba8ae59a4ef62ca176"
+        },
+        {
+          "file": "dsh-visual-e2e/chrome/24-chat-reply.png",
+          "bytes": 80377,
+          "sha256": "5986856b7cf1ef07c4a63b5e5a038550740af1357654805802373f4dc9a53370"
+        }
+      ],
+      "edgeScreenshots": [
+        {
+          "file": "dsh-visual-e2e/edge/22-chat-empty-after-login.png",
+          "bytes": 56193,
+          "sha256": "92bbc5a73c8cd303788c53a4a4e19d0a201728351e248c7ac5f66b6fa442263a"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/23-chat-typed.png",
+          "bytes": 56318,
+          "sha256": "d6db1f86d8ade97a10397213e6f1ec6ff47e931b75c67c6f084f74f0699f4c2d"
+        },
+        {
+          "file": "dsh-visual-e2e/edge/24-chat-reply.png",
+          "bytes": 80524,
+          "sha256": "934ffae7f3f47c76afe2f68ee86725d383abb0a093f2bfebe4565158f420e016"
+        }
+      ],
+      "chrome": "pass",
+      "edge": "pass"
+    }
+  ],
+  "actions": [
+    {
+      "id": "login-local-owner",
+      "description": "Profile 退出登录 → LoginPage 点击「使用本机 owner 登录（免密码）」→ 真实 bootstrap → hydration 进入 Chat",
+      "evidence": "DELETE /v1/auth/session 204；LoginPage 可见；点击后 POST /v1/auth/session 200、GET sessions/messages 200；后续界面恢复",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "settings-persistence",
+      "description": "Settings 切主题（浅色）+ 语言（English）→ saves → reload",
+      "evidence": "PUT /v1/preferences 200 两次；reload 后 GET 返回 chiron-light + en-US；截图 28/29",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "admin-users-audit",
+      "description": "Admin Users 与 Audit 标签真实加载",
+      "evidence": "GET /v1/admin/users 200（2 项）；GET /v1/admin/audit 200（1 条事件）",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "plugins-runtime",
+      "description": "Plugins 读取真实运行时清单",
+      "evidence": "GET /v1/plugins 200；3 工具 + Provider 区渲染",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "workbench-preview",
+      "description": "Workbench 文件树选择 README.md 并加载预览",
+      "evidence": "GET /v1/workspace/tree 200；GET /v1/workspace/file 200；预览真实文本",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "media-upload",
+      "description": "Media 界面输入文件名/文本并点击上传",
+      "evidence": "POST /v1/media 201；随后 GET /v1/media 返回 2 项",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "market-install",
+      "description": "Market 查看 Code Review 详情并点击「安装到 Skills」",
+      "evidence": "POST /v1/market/items/code-review/install 201；成功提示",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "chat-empty-send",
+      "description": "Chat 空态输入并 Enter 发送消息、接收 SSE 回复",
+      "evidence": "POST messages 201；GET /v1/events 200；POST turns 200；3 段助手文本与 42/18 token usage",
+      "chrome": "pass",
+      "edge": "pass"
+    },
+    {
+      "id": "models-probe",
+      "description": "Models 点击「测试连接」真实探活",
+      "evidence": "POST /v1/models/probe 200；连接正常/延迟可见",
+      "chrome": "pass",
+      "edge": "pass"
+    }
+  ],
+  "findings": [
+    {
+      "id": "skills-stale-after-market-install",
+      "severity": "medium",
+      "type": "UI cross-page freshness bug (confirmed in Chrome and Edge)",
+      "title": "Market 安装 Skill 后返回已加载过的 Skills 页面仍显示旧列表，必须手动刷新",
+      "steps": [
+        "打开 Skills 页面（首次加载 2 条：发布检查清单、视觉验收助手；GET /v1/skills 200 itemCount=2）。",
+        "打开 Market → 点击 Code Review 的 info 按钮 → 点击「安装到 Skills」（POST /v1/market/items/code-review/install 返回 201，弹窗显示已安装）。",
+        "关闭弹窗，点击侧栏「技能」返回 Skills：仍显示 2 条，未发出新的 GET /v1/skills；截图 06-skills 与 12-skills-after-install 完全相同。",
+        "点击列表右上角刷新按钮：发出 GET /v1/skills 200（itemCount=3），页面显示 Code Review（默认未启用）。"
+      ],
+      "expected": "从 Market 安装（真实 201 成功）后按页面提示返回 Skills，应看到新安装的 Code Review，至少自动刷新/失效旧缓存。",
+      "actual": "Skills 页面实体被缓存且导航返回时不重新加载，显示旧列表；只能手动点刷新。",
+      "evidence": {
+        "chrome": {
+          "beforeInstallScreenshot": {
+            "file": "dsh-visual-e2e/chrome/06-skills.png",
+            "bytes": 124752,
+            "sha256": "9c0957679e1ddaeae23bf5bc42b9f9c7bacde167d3b59b90cb0a926101245d33"
+          },
+          "afterInstallNavigationScreenshot": {
+            "file": "dsh-visual-e2e/chrome/12-skills-after-install.png",
+            "bytes": 124752,
+            "sha256": "9c0957679e1ddaeae23bf5bc42b9f9c7bacde167d3b59b90cb0a926101245d33"
+          },
+          "beforeAndAfterIdentical": true,
+          "manualRefreshScreenshot": {
+            "file": "dsh-visual-e2e/chrome/12b-skills-refreshed.png",
+            "bytes": 138683,
+            "sha256": "c04dda7dd91253ad0022f4d837359218af0e73efe66fbc80c5bd9888dd72be5f"
+          },
+          "skillsApiItemCounts": [
+            2,
+            3
+          ],
+          "marketInstallStatus": "201"
+        },
+        "edge": {
+          "beforeInstallScreenshot": {
+            "file": "dsh-visual-e2e/edge/06-skills.png",
+            "bytes": 125168,
+            "sha256": "694df838af156267355eac03f7a6d44becb3f7991c61933ed325939cce04ff5f"
+          },
+          "afterInstallNavigationScreenshot": {
+            "file": "dsh-visual-e2e/edge/12-skills-after-install.png",
+            "bytes": 125168,
+            "sha256": "694df838af156267355eac03f7a6d44becb3f7991c61933ed325939cce04ff5f"
+          },
+          "beforeAndAfterIdentical": true,
+          "manualRefreshScreenshot": {
+            "file": "dsh-visual-e2e/edge/12b-skills-refreshed.png",
+            "bytes": 138777,
+            "sha256": "9d549d8c6011897f780a72de0c4d99c1ebbd6358b2d00a3ada500e9b17abca94"
+          },
+          "skillsApiItemCounts": [
+            2,
+            3
+          ],
+          "marketInstallStatus": "201"
+        }
+      }
+    },
+    {
+      "id": "settings-arabic-label-tofu",
+      "severity": "low",
+      "type": "Visual/font fallback issue on Web",
+      "title": "Settings 语言卡片的阿拉伯语名称显示为缺字方框（两浏览器均可见）",
+      "steps": [
+        "打开 Settings 页面。",
+        "查看语言区域第三张卡片（ar）：阿拉伯语名称显示为一排方框，仅下方 ar 可读。"
+      ],
+      "observed": "两浏览器、深浅两套主题（27-settings 与 28-settings-light-en）中均显示方框，未实际点击切换到 ar，因此 RTL 切换本身未测试。",
+      "evidence": {
+        "chrome": [
+          "dsh-visual-e2e/chrome/27-settings.png",
+          "dsh-visual-e2e/chrome/28-settings-light-en.png"
+        ],
+        "edge": [
+          "dsh-visual-e2e/edge/27-settings.png",
+          "dsh-visual-e2e/edge/28-settings-light-en.png"
+        ]
+      }
+    },
+    {
+      "id": "duplicate-initial-auth-bootstrap",
+      "severity": "low",
+      "type": "Redundant network call / benign race (observed both browsers)",
+      "title": "每次初始页面加载与 reload 会并发发送两次 POST /v1/auth/session（均为本地 owner bootstrap 200）",
+      "observed": "Chrome 初始 11:48:59.098Z 与 .101Z 两次 POST 200；reload 11:49:42.431Z 两次；Edge 同样在首次和 reload 各两次。点击本地 owner 登录后仅一次 POST 200。两次请求均成功，最终会话可用；疑似 Home hydration 与 Chat hydration 各自执行 local bootstrap（源码 HomePage/chat 都有无令牌时 bootstrap_local 分支），但未修改代码验证。",
+      "evidence": {
+        "chrome": [
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:48:59.098Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:48:59.101Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:49:03.308Z"
+          }
+        ],
+        "edge": [
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:10.987Z"
+          },
+          {
+            "method": "POST",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:10.990Z"
+          },
+          {
+            "method": "GET",
+            "status": 200,
+            "outcome": "finished",
+            "at": "2026-12-30T11:51:16.530Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "chrome-logout-delete-abort-telemetry",
+      "severity": "info",
+      "type": "Network telemetry observation",
+      "title": "Chrome 中 DELETE /v1/auth/session 返回 204 后被 CDP 记为 net::ERR_ABORTED；功能上登出成功",
+      "observed": "Chrome 记录 status 204 + loadingFailed/ERR_ABORTED；Edge 同一请求 204 finished。两浏览器随后都真实显示 LoginPage，点击本地 owner 登录成功；归类为浏览器/CDP telemetry 差异而非用户可见失败。"
+    }
+  ],
+  "counts": {
+    "pageTargetsPerBrowser": 16,
+    "pageChecksPassedChrome": 16,
+    "pageChecksPassedEdge": 16,
+    "pageChecksPassedTotal": 32,
+    "pageChecksFailedTotal": 0,
+    "actionChecksPerBrowser": 9,
+    "actionChecksPassedChrome": 9,
+    "actionChecksPassedEdge": 9,
+    "actionChecksPassedTotal": 18,
+    "crossPageFreshnessChecksTotal": 2,
+    "crossPageFreshnessChecksPassed": 0,
+    "crossPageFreshnessChecksFailed": 2,
+    "chrome": {
+      "consoleErrors": 0,
+      "exceptions": 0,
+      "http404": 0,
+      "httpErrors": 0,
+      "unexpectedLoadingFailures": 0,
+      "expectedLoadingFailures": 2,
+      "screenshots": 30,
+      "requests": 57,
+      "responseBodies": 38
+    },
+    "edge": {
+      "consoleErrors": 0,
+      "exceptions": 0,
+      "http404": 0,
+      "httpErrors": 0,
+      "unexpectedLoadingFailures": 0,
+      "expectedLoadingFailures": 1,
+      "screenshots": 30,
+      "requests": 57,
+      "responseBodies": 38
+    },
+    "forceRefresh": "Both browsers: `/v1/preferences` GET after hard reload returned theme=chiron-light, language=en-US; screenshots 29-after-reload-prefs confirm light+English Home."
+  },
+  "testsAndScope": {
+    "leadReportedSuite": "f5699d3/ca7f142: 1177 passed / 0 failed / 18 ignored (UI 379), fmt/clippy pass. During the hotfix round only targeted Home 17 / Billing 20 were re-run by owner per lead message; this agent did not re-run the full suite and only performed build + real browser acceptance.",
+    "notCovered": [
+      "Settings 的 ar（RTL）切换与持久化、自定义主题/语言之外的设置项、键盘导航/焦点顺序、reduced-motion、窄视口/移动布局、高 DPI",
+      "Admin 的角色修改按钮真实点击（仅 API 预置角色变更后 UI 加载 Users/Audit）、分页/搜索点击、未实现的 Monitor/Queue/Diagnostics 等分区",
+      "Knowledge 创建/搜索/编辑、Memory 新建/编辑/删除/purge、Skills 新建/搜索/启停/删除、Agents 新建/启停/删除、Plugins 刷新、Notifications 标已读/全部已读、Billing 范围切换/分桶下钻、Media 详情/删除",
+      "Chat 的历史工具卡/审批/取消/失败重试/断流恢复、流式中间态逐帧（本轮 stub 延迟 35ms，仅截取空态、输入态与最终回复）、空会话新建等",
+      "Workbench 编辑/搜索/Git/终端（UI 明确不可用）、失败/错误态与越权 API、跨用户隔离",
+      "真实外部 LLM/网络、真实桌面窗口、Edge/Chrome 之外浏览器、性能/内存/长时运行",
+      "CLI 的 CHIRON_GATEWAY_LOCAL_BOOTSTRAP 禁用路径（CLI 未接线该环境变量，本轮记为未覆盖）"
+    ]
+  },
+  "cleanup": {
+    "serversStopped": [
+      "chrome CLI 28708",
+      "chrome stub 28552",
+      "edge CLI 7800",
+      "edge stub 30908"
+    ],
+    "portsReleased": [
+      17567,
+      17565,
+      24292,
+      24289
+    ],
+    "browserProfilesRemoved": true,
+    "browserExitCodes": {
+      "chrome": 0,
+      "edge": 0
+    },
+    "serverLogsNoFakeKey": true,
+    "worktreeRemoved": true,
+    "tempDirRemoved": true,
+    "sourceModified": false,
+    "committed": false
+  },
+  "evidence": {
+    "report": "dsh-visual-e2e.md",
+    "summaryJson": "dsh-visual-e2e.json",
+    "chromeJson": "dsh-visual-e2e-chrome.json",
+    "edgeJson": "dsh-visual-e2e-edge.json",
+    "chromeScreenshotsDir": "dsh-visual-e2e/chrome/",
+    "edgeScreenshotsDir": "dsh-visual-e2e/edge/",
+    "blockerArchive": "dsh-visual-e2e-wasm-clock-blocker*"
+  }
+}

@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use chiron_store::{
-    NewSession, NewTurn, NotificationKind, NotificationScope, SCHEMA_VERSION, SessionScope,
-    SqliteStore, StoreError, Turn, TurnOutcome, TurnStatus,
+    NewSession, NewTurn, NotificationDeleteSummary, NotificationKind, NotificationScope,
+    SCHEMA_VERSION, SessionScope, SqliteStore, StoreError, Turn, TurnOutcome, TurnStatus,
 };
 
 fn scope(owner: &str, tenant: i64) -> SessionScope {
@@ -550,6 +550,312 @@ fn marking_read_is_scoped_idempotent_and_mark_all_reports_real_counts() {
     ));
 }
 
+fn notification_ids(store: &SqliteStore, scope: &NotificationScope) -> Vec<String> {
+    store
+        .list_notifications(scope, 100, 0, false)
+        .expect("list notifications")
+        .items
+        .into_iter()
+        .map(|item| item.id)
+        .collect()
+}
+
+#[test]
+fn delete_notification_is_scoped_idempotent_and_reports_real_counts() {
+    let store = new_store();
+    let alice = scope("alice", 1);
+    let bob = scope("bob", 1);
+    let alice_session = store
+        .create_session(NewSession::new(alice.clone(), "alice session"))
+        .expect("create alice session");
+    let bob_session = store
+        .create_session(NewSession::new(bob.clone(), "bob session"))
+        .expect("create bob session");
+    for index in 0..3 {
+        failed_turn(
+            &store,
+            &alice,
+            &alice_session.id,
+            &format!("alice failure {index}"),
+        );
+    }
+    failed_turn(&store, &bob, &bob_session.id, "bob failure");
+    let alice_notices = notice_scope("alice", 1);
+    let bob_notices = notice_scope("bob", 1);
+    let alice_items = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list alice")
+        .items;
+    let target_unread = alice_items[0].id.clone();
+    let target_read = alice_items[1].id.clone();
+    store
+        .mark_notification_read(&alice_notices, &target_read)
+        .expect("mark one alice notification read");
+
+    // 跨用户 / 跨租户删除一律不命中，不改变任何计数或记录。
+    for (label, foreign_scope) in [
+        ("another user", bob_notices.clone()),
+        (
+            "another tenant with the same user id",
+            notice_scope("alice", 2),
+        ),
+    ] {
+        let result = store
+            .delete_notification(&foreign_scope, &target_unread)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert!(
+            result.is_none(),
+            "{label} must not delete alice's notification"
+        );
+    }
+    let untouched = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list after foreign deletes");
+    assert_eq!((untouched.total, untouched.unread), (3, 2));
+    assert!(untouched.items.iter().any(|item| item.id == target_unread));
+    assert_eq!(
+        store
+            .list_notifications(&bob_notices, 100, 0, false)
+            .unwrap()
+            .total,
+        1
+    );
+
+    // 删除自己的未读通知：未读数与总数都减一，返回同一事务里的真实计数。
+    let summary = store
+        .delete_notification(&alice_notices, &target_unread)
+        .expect("delete own unread notification")
+        .expect("the notification exists");
+    assert_eq!(
+        summary,
+        NotificationDeleteSummary {
+            deleted: 1,
+            unread: 1,
+            total: 2,
+        }
+    );
+    let page = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list after delete");
+    assert_eq!((page.total, page.unread), (2, 1));
+    assert!(page.items.iter().all(|item| item.id != target_unread));
+    assert_eq!(
+        store.unread_notification_count(&alice_notices).unwrap(),
+        page.unread
+    );
+    let unread_page = store
+        .list_notifications(&alice_notices, 100, 0, true)
+        .expect("unread-only after delete");
+    assert_eq!(unread_page.total, 1);
+    assert_eq!(unread_page.items.len(), 1);
+
+    // 重复删除 / 不存在的 id 都是 None（不产生第二次删除，也不改计数）。
+    assert!(
+        store
+            .delete_notification(&alice_notices, &target_unread)
+            .expect("repeat delete")
+            .is_none()
+    );
+    assert!(
+        store
+            .delete_notification(&alice_notices, "missing-notification")
+            .expect("delete unknown")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .list_notifications(&alice_notices, 100, 0, false)
+            .unwrap()
+            .total,
+        2
+    );
+
+    // 删除已读通知只减总数，不减未读数。
+    let read_summary = store
+        .delete_notification(&alice_notices, &target_read)
+        .expect("delete own read notification")
+        .expect("read notification exists");
+    assert_eq!(
+        read_summary,
+        NotificationDeleteSummary {
+            deleted: 1,
+            unread: 1,
+            total: 1,
+        }
+    );
+    let page = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list after read delete");
+    assert_eq!((page.total, page.unread), (1, 1));
+    assert!(page.items.iter().all(|item| item.id != target_read));
+
+    // bob 的通知完全不受影响。
+    let bob_page = store
+        .list_notifications(&bob_notices, 100, 0, false)
+        .expect("list bob");
+    assert_eq!((bob_page.total, bob_page.unread), (1, 1));
+
+    // 空白 id 与非法作用域按调用方输入错误拒绝。
+    assert!(matches!(
+        store.delete_notification(&alice_notices, "   "),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.delete_notification(&notice_scope("alice", 0), "any-id"),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.delete_notification(&notice_scope("", 1), "any-id"),
+        Err(StoreError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn clear_read_and_clear_all_are_scoped_and_keep_the_producer_working() {
+    let store = new_store();
+    let alice = scope("alice", 1);
+    let bob = scope("bob", 1);
+    let carol = scope("carol", 2);
+    let alice_session = store
+        .create_session(NewSession::new(alice.clone(), "alice session"))
+        .expect("create alice session");
+    let bob_session = store
+        .create_session(NewSession::new(bob.clone(), "bob session"))
+        .expect("create bob session");
+    let carol_session = store
+        .create_session(NewSession::new(carol.clone(), "carol session"))
+        .expect("create carol session");
+    for index in 0..3 {
+        failed_turn(&store, &alice, &alice_session.id, &format!("alice {index}"));
+    }
+    for index in 0..2 {
+        failed_turn(&store, &bob, &bob_session.id, &format!("bob {index}"));
+    }
+    failed_turn(&store, &carol, &carol_session.id, "carol");
+
+    let alice_notices = notice_scope("alice", 1);
+    let bob_notices = notice_scope("bob", 1);
+    let carol_notices = notice_scope("carol", 2);
+    let alice_ids = notification_ids(&store, &alice_notices);
+    let bob_ids = notification_ids(&store, &bob_notices);
+    store
+        .mark_notification_read(&alice_notices, &alice_ids[0])
+        .expect("mark alice read");
+    store
+        .mark_notification_read(&bob_notices, &bob_ids[0])
+        .expect("mark bob read");
+
+    // 清空已读：只删除 alice 自己的那 1 条已读，未读与其它作用域不动。
+    let summary = store
+        .clear_read_notifications(&alice_notices)
+        .expect("clear alice read");
+    assert_eq!(
+        summary,
+        NotificationDeleteSummary {
+            deleted: 1,
+            unread: 2,
+            total: 2,
+        }
+    );
+    let page = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list alice after clear-read");
+    assert_eq!((page.total, page.unread), (2, 2));
+    assert!(page.items.iter().all(|item| item.is_unread()));
+    assert!(page.items.iter().all(|item| item.id != alice_ids[0]));
+
+    // 重复清空已读是幂等的空操作。
+    assert_eq!(
+        store
+            .clear_read_notifications(&alice_notices)
+            .expect("repeat clear-read"),
+        NotificationDeleteSummary {
+            deleted: 0,
+            unread: 2,
+            total: 2,
+        }
+    );
+    // bob 仍有 1 条已读 + 1 条未读；carol 的完全没被碰。
+    let bob_page = store
+        .list_notifications(&bob_notices, 100, 0, false)
+        .expect("list bob");
+    assert_eq!((bob_page.total, bob_page.unread), (2, 1));
+    assert!(
+        bob_page
+            .items
+            .iter()
+            .any(|item| item.id == bob_ids[0] && !item.is_unread())
+    );
+    let carol_page = store
+        .list_notifications(&carol_notices, 100, 0, false)
+        .expect("list carol");
+    assert_eq!((carol_page.total, carol_page.unread), (1, 1));
+
+    // 清空全部：只清 alice 的 2 条，返回真实 deleted 计数；再次调用 deleted = 0。
+    assert_eq!(
+        store
+            .clear_all_notifications(&alice_notices)
+            .expect("clear alice all"),
+        NotificationDeleteSummary {
+            deleted: 2,
+            unread: 0,
+            total: 0,
+        }
+    );
+    let cleared = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list alice after clear-all");
+    assert_eq!((cleared.total, cleared.unread), (0, 0));
+    assert!(cleared.items.is_empty());
+    assert_eq!(
+        store
+            .unread_notification_count(&alice_notices)
+            .expect("unread after clear-all"),
+        0
+    );
+    assert_eq!(
+        store
+            .clear_all_notifications(&alice_notices)
+            .expect("repeat clear-all"),
+        NotificationDeleteSummary {
+            deleted: 0,
+            unread: 0,
+            total: 0,
+        }
+    );
+    assert_eq!(
+        store
+            .list_notifications(&bob_notices, 100, 0, false)
+            .unwrap()
+            .total,
+        2
+    );
+    assert_eq!(
+        store
+            .list_notifications(&carol_notices, 100, 0, false)
+            .unwrap()
+            .total,
+        1
+    );
+
+    // 清空不会破坏生产者：新的失败回合仍会为属主产生新的未读通知。
+    failed_turn(&store, &alice, &alice_session.id, "after clear");
+    let after = store
+        .list_notifications(&alice_notices, 100, 0, false)
+        .expect("list after new failure");
+    assert_eq!((after.total, after.unread), (1, 1));
+
+    // 非法作用域被拒绝。
+    assert!(matches!(
+        store.clear_read_notifications(&notice_scope("alice", 0)),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.clear_all_notifications(&notice_scope("  ", 1)),
+        Err(StoreError::InvalidInput(_))
+    ));
+}
+
 #[test]
 fn storage_failures_are_fail_closed_and_turn_terminal_rolls_back() {
     let dir = temp_dir("failure");
@@ -614,6 +920,18 @@ fn storage_failures_are_fail_closed_and_turn_terminal_rolls_back() {
     ));
     assert!(matches!(
         store.mark_all_notifications_read(&alice_notices),
+        Err(StoreError::Sqlite(_))
+    ));
+    assert!(matches!(
+        store.delete_notification(&alice_notices, &notice_id),
+        Err(StoreError::Sqlite(_))
+    ));
+    assert!(matches!(
+        store.clear_read_notifications(&alice_notices),
+        Err(StoreError::Sqlite(_))
+    ));
+    assert!(matches!(
+        store.clear_all_notifications(&alice_notices),
         Err(StoreError::Sqlite(_))
     ));
 

@@ -17,7 +17,9 @@ use chiron_gateway::config::{
     Config, DEFAULT_NOTIFICATIONS_PATH, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
     ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_UNAUTHORIZED, TURN_RECOVERY_REASON,
 };
-use chiron_gateway::notifications::NotificationStore;
+use chiron_gateway::notifications::{
+    NotificationDeleteOutcome, NotificationDeleteSummary, NotificationStore,
+};
 use chiron_gateway::router::router;
 use chiron_gateway::{AppState, NotificationMarkOutcome, SqliteNotificationStore};
 use chiron_store::{
@@ -177,6 +179,47 @@ async fn mark_all_read(app: &Router, token: &str) -> (StatusCode, Value) {
             json_request(
                 "POST",
                 &format!("{DEFAULT_NOTIFICATIONS_PATH}/read-all"),
+                &json!({}),
+            ),
+            token,
+        ),
+    )
+    .await
+}
+
+async fn delete_notification(app: &Router, token: &str, id: &str) -> (StatusCode, Value) {
+    call(
+        app,
+        with_token(
+            request("DELETE", &format!("{DEFAULT_NOTIFICATIONS_PATH}/{id}")),
+            token,
+        ),
+    )
+    .await
+}
+
+async fn clear_read(app: &Router, token: &str) -> (StatusCode, Value) {
+    call(
+        app,
+        with_token(
+            json_request(
+                "POST",
+                &format!("{DEFAULT_NOTIFICATIONS_PATH}/clear-read"),
+                &json!({}),
+            ),
+            token,
+        ),
+    )
+    .await
+}
+
+async fn clear_all(app: &Router, token: &str) -> (StatusCode, Value) {
+    call(
+        app,
+        with_token(
+            json_request(
+                "POST",
+                &format!("{DEFAULT_NOTIFICATIONS_PATH}/clear-all"),
                 &json!({}),
             ),
             token,
@@ -659,6 +702,340 @@ async fn notification_routes_enforce_auth_rbac_scope_and_body_validation() {
 }
 
 #[tokio::test]
+async fn notification_delete_and_clear_routes_enforce_auth_scope_and_confirm_bodies() {
+    let store = Arc::new(SqliteStore::open_in_memory().expect("open store"));
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    for user in [
+        member("alice@example.com"),
+        member_with_role("reader@example.com", "readonly"),
+    ] {
+        state.auth_store().create_user(user).expect("create user");
+    }
+    let owner = state
+        .auth_store()
+        .try_ensure_local_owner()
+        .expect("local owner");
+    let alice = store
+        .find_user_by_email("alice@example.com")
+        .expect("find alice")
+        .expect("alice exists");
+    let owner_scope = SessionScope::new(&owner.id, owner.tenant_id);
+    let owner_session = store
+        .create_session(NewSession::new(owner_scope.clone(), "owner session"))
+        .expect("create owner session");
+    for index in 0..3 {
+        let turn = store
+            .create_turn_for(&owner_scope, &owner_session.id, NewTurn::new())
+            .expect("create owner turn");
+        store
+            .finish_turn_for(
+                &owner_scope,
+                &owner_session.id,
+                &turn.id,
+                TurnOutcome::failed(format!("owner failure {index}")),
+            )
+            .expect("finish owner turn");
+    }
+    let alice_scope = SessionScope::new(&alice.id, alice.tenant_id);
+    let alice_session = store
+        .create_session(NewSession::new(alice_scope.clone(), "alice session"))
+        .expect("create alice session");
+    for index in 0..2 {
+        let turn = store
+            .create_turn_for(&alice_scope, &alice_session.id, NewTurn::new())
+            .expect("create alice turn");
+        store
+            .finish_turn_for(
+                &alice_scope,
+                &alice_session.id,
+                &turn.id,
+                TurnOutcome::failed(format!("alice failure {index}")),
+            )
+            .expect("finish alice turn");
+    }
+    let owner_notices = NotificationScope::new(&owner.id, owner.tenant_id);
+    let alice_notices = NotificationScope::new(&alice.id, alice.tenant_id);
+    // 3 owner notifications, newest first; mark the oldest read (total 3 / unread 2).
+    let owner_items = store
+        .list_notifications(&owner_notices, 20, 0, false)
+        .expect("list owner notifications")
+        .items;
+    let owner_first_id = owner_items[0].id.clone();
+    let owner_second_id = owner_items[1].id.clone();
+    let owner_read_id = owner_items[2].id.clone();
+    store
+        .mark_notification_read(&owner_notices, &owner_read_id)
+        .expect("mark owner notification read");
+    // 2 alice notifications, newest first; mark the oldest read (total 2 / unread 1).
+    let alice_items = store
+        .list_notifications(&alice_notices, 20, 0, false)
+        .expect("list alice notifications")
+        .items;
+    let alice_unread_id = alice_items[0].id.clone();
+    let alice_read_id = alice_items[1].id.clone();
+    store
+        .mark_notification_read(&alice_notices, &alice_read_id)
+        .expect("mark alice notification read");
+
+    let app = app_from(state, LOOPBACK_PEER);
+    let owner_token = bootstrap_owner_token(&app).await;
+    let alice_token = login_token(&app, "alice@example.com").await;
+    let reader_token = login_token(&app, "reader@example.com").await;
+
+    // 401：未认证请求在读取路径 id / 请求体 / 存储之前被拒绝。
+    for request in [
+        request("DELETE", &format!("/v1/notifications/{owner_first_id}")),
+        raw_request("POST", "/v1/notifications/clear-read", "not-json"),
+        raw_request("POST", "/v1/notifications/clear-all", "not-json"),
+    ] {
+        let (status, body) = call(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["code"], ERROR_CODE_UNAUTHORIZED);
+    }
+    let (status, body) = call(
+        &app,
+        with_token(
+            request("DELETE", &format!("/v1/notifications/{owner_first_id}")),
+            "not-a-real-token",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], ERROR_CODE_UNAUTHORIZED);
+
+    // 403：readonly 没有 chat:write，三个写操作都被拒绝（POST 先于请求体校验）。
+    let (status, body) = call(
+        &app,
+        with_token(
+            request("DELETE", &format!("/v1/notifications/{owner_first_id}")),
+            &reader_token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], ERROR_CODE_FORBIDDEN);
+    for path in [
+        "/v1/notifications/clear-read",
+        "/v1/notifications/clear-all",
+    ] {
+        let (status, body) = call(
+            &app,
+            with_token(raw_request("POST", path, "not-json"), &reader_token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+        assert_eq!(body["code"], ERROR_CODE_FORBIDDEN);
+    }
+    let (status, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(3), Some(2)),
+        "unauthorized requests must not delete anything"
+    );
+
+    // 400：清空接口只接受空 JSON 对象 `{}`；失败请求不删除任何通知。
+    for invalid in ["", "null", "[]", r#"{"confirm":true}"#, "not-json"] {
+        for path in [
+            "/v1/notifications/clear-read",
+            "/v1/notifications/clear-all",
+        ] {
+            let (status, body) = call(
+                &app,
+                with_token(raw_request("POST", path, invalid), &owner_token),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{path} {invalid:?}: {body}"
+            );
+            assert_eq!(body["code"], ERROR_CODE_BAD_REQUEST);
+        }
+    }
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(3), Some(2))
+    );
+    let (_, body) = list_notifications(&app, &alice_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(2), Some(1))
+    );
+
+    // 404：不能删除他人的通知；不存在的、空白的 id 也是 404；都不改变数据。
+    for (label, token, id) in [
+        (
+            "foreign user",
+            alice_token.as_str(),
+            owner_first_id.as_str(),
+        ),
+        ("unknown id", owner_token.as_str(), "missing-notification"),
+        ("blank id", owner_token.as_str(), "%20"),
+    ] {
+        let (status, body) = delete_notification(&app, token, id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
+        assert_eq!(body["code"], ERROR_CODE_NOT_FOUND);
+    }
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(3), Some(2))
+    );
+
+    // 200：删除自己的已读通知只减总数；重复删除返回 404 且计数不变。
+    let (status, body) = delete_notification(&app, &owner_token, &owner_read_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], true);
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 1, "unread": 2, "total": 2 })
+    );
+    let (status, body) = delete_notification(&app, &owner_token, &owner_read_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], ERROR_CODE_NOT_FOUND);
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(2), Some(2))
+    );
+
+    // 200：删除自己的未读通知同时减少未读数与总数；alice 的数据不受影响。
+    let (status, body) = delete_notification(&app, &owner_token, &owner_first_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 1, "unread": 1, "total": 1 })
+    );
+    let (_, body) = list_notifications(&app, &owner_token, "?unread=true").await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"].as_array().expect("items").len(), 1);
+    assert_eq!(body["data"]["items"][0]["id"], owner_second_id.as_str());
+    let (_, body) = list_notifications(&app, &alice_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(2), Some(1)),
+        "own deletes must not affect another user"
+    );
+
+    // 清空已读：没有已读通知时 deleted=0；标记已读后只删除那条已读通知。
+    let (status, body) = clear_read(&app, &owner_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 0, "unread": 1, "total": 1 })
+    );
+    let (status, body) = mark_read(&app, &owner_token, &owner_second_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = clear_read(&app, &owner_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 1, "unread": 0, "total": 0 })
+    );
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(body["data"]["total"], 0);
+
+    // 用真实 store 生产者给 owner 再产生一条未读通知；alice 清空自己的数据不应影响它。
+    let owner_turn = store
+        .create_turn_for(&owner_scope, &owner_session.id, NewTurn::new())
+        .expect("create owner turn");
+    store
+        .finish_turn_for(
+            &owner_scope,
+            &owner_session.id,
+            &owner_turn.id,
+            TurnOutcome::failed("owner new failure"),
+        )
+        .expect("finish owner turn");
+    let owner_new_id = store
+        .list_notifications(&owner_notices, 20, 0, false)
+        .expect("list owner after new producer")
+        .items[0]
+        .id
+        .clone();
+    let (status, body) = clear_read(&app, &alice_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 1, "unread": 1, "total": 1 })
+    );
+    let (_, body) = list_notifications(&app, &alice_token, "?unread=true").await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["items"][0]["id"], alice_unread_id.as_str());
+    let (status, body) = clear_all(&app, &alice_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 1, "unread": 0, "total": 0 })
+    );
+    let (status, body) = clear_all(&app, &alice_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 0, "unread": 0, "total": 0 })
+    );
+    let (_, body) = list_notifications(&app, &alice_token, "").await;
+    assert_eq!(body["data"]["total"], 0);
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(1), Some(1)),
+        "alice's clear-all must not delete owner's notification"
+    );
+
+    // 跨租户：同一用户 id 切到 tenant 2 后不能删除 / 清空 tenant 1 的通知。
+    store
+        .update_user(&owner.id, chiron_store::UserUpdate::new().with_tenant_id(2))
+        .expect("move owner to tenant 2");
+    let (status, body) = delete_notification(&app, &owner_token, &owner_new_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], ERROR_CODE_NOT_FOUND);
+    let (status, body) = clear_all(&app, &owner_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ "deleted": 0, "unread": 0, "total": 0 })
+    );
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(body["data"]["total"], 0);
+    store
+        .update_user(&owner.id, chiron_store::UserUpdate::new().with_tenant_id(1))
+        .expect("move owner back to tenant 1");
+    let (_, body) = list_notifications(&app, &owner_token, "").await;
+    assert_eq!(
+        (
+            body["data"]["total"].as_u64(),
+            body["data"]["unread"].as_u64()
+        ),
+        (Some(1), Some(1)),
+        "tenant 1 notifications survive a tenant 2 clear-all"
+    );
+}
+
+#[tokio::test]
 async fn notifications_without_store_or_with_storage_fault_return_500_fail_closed() {
     // 默认内存状态没有通知存储：所有通知接口返回 500，不伪造空列表或已读成功。
     let app = app_from(AppState::default(), LOOPBACK_PEER);
@@ -671,6 +1048,15 @@ async fn notifications_without_store_or_with_storage_fault_return_500_fail_close
         ),
         with_token(
             json_request("POST", "/v1/notifications/read-all", &json!({})),
+            &token,
+        ),
+        with_token(request("DELETE", "/v1/notifications/anything"), &token),
+        with_token(
+            json_request("POST", "/v1/notifications/clear-read", &json!({})),
+            &token,
+        ),
+        with_token(
+            json_request("POST", "/v1/notifications/clear-all", &json!({})),
             &token,
         ),
     ] {
@@ -710,6 +1096,18 @@ async fn notifications_without_store_or_with_storage_fault_return_500_fail_close
         ),
         with_token(
             json_request("POST", "/v1/notifications/read-all", &json!({})),
+            &token,
+        ),
+        with_token(
+            request("DELETE", &format!("/v1/notifications/{notice_id}")),
+            &token,
+        ),
+        with_token(
+            json_request("POST", "/v1/notifications/clear-read", &json!({})),
+            &token,
+        ),
+        with_token(
+            json_request("POST", "/v1/notifications/clear-all", &json!({})),
             &token,
         ),
     ] {
@@ -790,6 +1188,118 @@ fn sqlite_notification_store_trait_matches_direct_store_access() {
         .expect("mark all read through adapter");
     assert_eq!(summary.updated, 0);
     assert_eq!(summary.unread, 0);
+
+    // 删除单条：跨租户 NotFound；本作用域删除返回真实计数；重复删除 NotFound。
+    assert_eq!(
+        adapter.try_delete_notification(&outsider, &notice_id),
+        NotificationDeleteOutcome::NotFound
+    );
+    match adapter.try_delete_notification(&owner, &notice_id) {
+        NotificationDeleteOutcome::Deleted(summary) => assert_eq!(
+            summary,
+            NotificationDeleteSummary {
+                deleted: 1,
+                unread: 0,
+                total: 0,
+            }
+        ),
+        other => panic!("unexpected delete outcome: {other:?}"),
+    }
+    assert_eq!(
+        adapter.try_delete_notification(&owner, &notice_id),
+        NotificationDeleteOutcome::NotFound
+    );
+    assert_eq!(
+        adapter
+            .try_list(&owner, 20, 0, false)
+            .expect("list after delete")
+            .total,
+        0
+    );
+
+    // 清空已读 / 清空全部：适配器走同一 store 作用域与真实计数。
+    let clear_turn = store
+        .create_turn_for(&scope, &session.id, NewTurn::new())
+        .expect("create turn for clear-read");
+    store
+        .finish_turn_for(
+            &scope,
+            &session.id,
+            &clear_turn.id,
+            TurnOutcome::failed("clear-read failure"),
+        )
+        .expect("finish failed turn");
+    let clear_id = adapter
+        .try_list(&owner, 20, 0, false)
+        .expect("list before clear-read")
+        .items[0]
+        .id
+        .clone();
+    assert!(matches!(
+        adapter.try_mark_read(&owner, &clear_id),
+        NotificationMarkOutcome::Found { unread: 0, .. }
+    ));
+    assert_eq!(
+        adapter
+            .try_clear_read_notifications(&owner)
+            .expect("clear read through adapter"),
+        NotificationDeleteSummary {
+            deleted: 1,
+            unread: 0,
+            total: 0,
+        }
+    );
+    assert_eq!(
+        adapter
+            .try_clear_read_notifications(&owner)
+            .expect("repeat clear read"),
+        NotificationDeleteSummary {
+            deleted: 0,
+            unread: 0,
+            total: 0,
+        }
+    );
+    let all_turn = store
+        .create_turn_for(&scope, &session.id, NewTurn::new())
+        .expect("create turn for clear-all");
+    store
+        .finish_turn_for(
+            &scope,
+            &session.id,
+            &all_turn.id,
+            TurnOutcome::failed("clear-all failure"),
+        )
+        .expect("finish failed turn");
+    assert_eq!(
+        adapter
+            .try_clear_all_notifications(&owner)
+            .expect("clear all through adapter"),
+        NotificationDeleteSummary {
+            deleted: 1,
+            unread: 0,
+            total: 0,
+        }
+    );
+    assert_eq!(
+        adapter
+            .try_clear_all_notifications(&owner)
+            .expect("repeat clear all"),
+        NotificationDeleteSummary {
+            deleted: 0,
+            unread: 0,
+            total: 0,
+        }
+    );
+    assert_eq!(
+        adapter
+            .try_clear_all_notifications(&outsider)
+            .expect("outsider clear all"),
+        NotificationDeleteSummary {
+            deleted: 0,
+            unread: 0,
+            total: 0,
+        }
+    );
 
     // with_sqlite_store 同样注入通知存储（与 usage / preferences 等同一份 SQLite）。
     assert!(state.notifications_store().is_some());

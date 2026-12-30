@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use chiron_client::{AuthUser, ChironClient, SessionSummary};
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _, StyledExt as _};
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
@@ -25,6 +25,7 @@ use crate::theme::{ChironTheme, ThemeName, theme_for};
 #[cfg(test)]
 use crate::tokens::{LINE_HEIGHT_NORMAL, hex_to_rgb_u32, hex_to_u32};
 
+mod chat_markdown;
 mod chat_view;
 mod composer;
 mod layout;
@@ -168,6 +169,8 @@ pub struct AppShell {
     _input_subscription: Option<Subscription>,
     /// 当前审批参数编辑框；一次只允许编辑一张工具卡。
     approval_edit_input: Option<ApprovalEditInput>,
+    /// 侧栏会话行内重命名输入框；同一时刻最多一个。
+    session_rename_input: Option<SessionRenameInput>,
     /// 当前回合的会话级 SSE 消费任务；丢弃任务会取消 future 并关闭其订阅流。
     stream_task: Option<Task<()>>,
     /// 当前生成回合的思考过程块是否展开；新回合开始时重置为展开。
@@ -199,6 +202,14 @@ struct ApprovalEditInput {
     _subscription: Subscription,
 }
 
+/// 侧栏行内重命名输入框及其文本订阅。
+struct SessionRenameInput {
+    session_id: String,
+    state: Entity<InputState>,
+    placeholder_lang: Lang,
+    _subscription: Subscription,
+}
+
 impl AppShell {
     /// 按主题名与语言创建壳视图；默认选中首页。
     pub fn new(theme: ThemeName, lang: Lang) -> Self {
@@ -223,6 +234,7 @@ impl AppShell {
             pending_input_clear: false,
             _input_subscription: None,
             approval_edit_input: None,
+            session_rename_input: None,
             stream_task: None,
             thinking_open: true,
             sidebar_collapsed_override: None,
@@ -572,6 +584,167 @@ impl AppShell {
         });
     }
 
+    /// 释放已经不在重命名态的侧栏输入框（提交成功、取消、切换/清理后）。
+    fn drop_closed_session_rename_input(&mut self) {
+        if self
+            .session_rename_input
+            .as_ref()
+            .is_some_and(|input| Some(input.session_id.as_str()) != self.chat.renaming_session_id())
+        {
+            self.session_rename_input = None;
+        }
+    }
+
+    /// 让侧栏行内重命名输入框跟随 ChatState 的重命名目标与语言。
+    ///
+    /// 进入重命名时用当前标题创建真实 `InputState`，文本变化写回 ChatState；
+    /// 提交中保留输入框但由界面禁用，退出重命名后释放实体与订阅。
+    fn sync_session_rename_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session_id) = self.chat.renaming_session_id().map(str::to_owned) else {
+            self.session_rename_input = None;
+            return;
+        };
+        if let Some(input) = self.session_rename_input.as_mut()
+            && input.session_id == session_id
+        {
+            if input.placeholder_lang != self.lang {
+                input.placeholder_lang = self.lang;
+                let placeholder = tr(self.lang, Msg::ChatSessionRenamePlaceholder);
+                let state = input.state.clone();
+                cx.defer_in(window, move |_shell, window, cx| {
+                    state.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                });
+            }
+            return;
+        }
+        let draft = self.chat.rename_draft().unwrap_or_default().to_owned();
+        let placeholder = tr(self.lang, Msg::ChatSessionRenamePlaceholder);
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(draft)
+        });
+        let subscription = cx.subscribe(
+            &state,
+            |this: &mut Self, state, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let value = state.read(cx).value().to_string();
+                    if this.chat.set_rename_draft(value) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { shift: false, .. } => this.submit_session_rename(cx),
+                _ => {}
+            },
+        );
+        self.session_rename_input = Some(SessionRenameInput {
+            session_id,
+            state,
+            placeholder_lang: self.lang,
+            _subscription: subscription,
+        });
+    }
+
+    /// 进入某会话的行内重命名、创建并聚焦真实输入框。
+    fn open_session_rename(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chat.begin_rename(&session_id) {
+            return;
+        }
+        self.sync_session_rename_input(window, cx);
+        if let Some(input) = self.session_rename_input.as_ref() {
+            let state = input.state.clone();
+            state.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// 提交行内重命名：只通过真实 `PATCH /v1/sessions/{id}` 更新，成功响应覆盖列表。
+    fn submit_session_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_rename_submit() else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome =
+                chat::rename_session(client.as_ref(), request.session_id(), request.title()).await;
+            let _ = this.update(cx, |shell, cx| {
+                let unauthenticated =
+                    matches!(&outcome, Err(chat::SessionActionFailure::Unauthenticated));
+                if !shell.chat.apply_rename(&request, outcome) {
+                    return;
+                }
+                if unauthenticated {
+                    shell.mark_auth_required(cx);
+                } else {
+                    shell.drop_closed_session_rename_input();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 进入删除确认态；真正的 DELETE 只在侧栏点击确认按钮后发出。
+    fn open_session_delete(&mut self, session_id: String, cx: &mut Context<Self>) {
+        if self.chat.begin_delete(&session_id) {
+            self.drop_closed_session_rename_input();
+            cx.notify();
+        }
+    }
+
+    /// 确认删除：成功后按真实响应移除会话；删除当前会话后立即加载相邻会话的消息或清空。
+    fn submit_session_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.chat.begin_delete_submit() else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = chat::delete_session(client.as_ref(), request.session_id()).await;
+            let _ = this.update(cx, |shell, cx| {
+                let was_selected = shell.chat.selected_id() == Some(request.session_id());
+                let deleted = outcome.is_ok();
+                let unauthenticated =
+                    matches!(&outcome, Err(chat::SessionActionFailure::Unauthenticated));
+                if !shell.chat.apply_delete(&request, outcome) {
+                    return;
+                }
+                if unauthenticated {
+                    shell.mark_auth_required(cx);
+                } else {
+                    if deleted && was_selected {
+                        shell.start_message_load(cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 取消当前会话重命名/删除确认；提交中的请求不会被取消或伪造结果。
+    fn cancel_session_operation(&mut self, cx: &mut Context<Self>) {
+        let changed = self.chat.cancel_rename() || self.chat.cancel_delete();
+        self.drop_closed_session_rename_input();
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// 启动（或重试）hydration：在 UI 线程派发 future，完成后回到 UI 线程写状态并重绘。
     fn start_hydration(&mut self, cx: &mut Context<Self>) {
         self.stop_stream();
@@ -580,6 +753,7 @@ impl AppShell {
         };
         self.chat.begin_hydration();
         self.approval_edit_input = None;
+        self.session_rename_input = None;
         self.hydration_serial = self.hydration_serial.wrapping_add(1);
         let serial = self.hydration_serial;
         cx.spawn(async move |this, cx| {
@@ -1022,6 +1196,8 @@ impl Render for AppShell {
             self.ensure_chat_input(&mut *window, cx);
             // 审批参数编辑框跟随 ChatState 的编辑会话创建/释放；编辑态结束时同步丢弃实体。
             self.sync_approval_edit_input(&mut *window, cx);
+            // 侧栏行内重命名输入框同理：只在重命名态存在，真实文本写回 ChatState。
+            self.sync_session_rename_input(&mut *window, cx);
             // 发送成功清空 ChatState.draft 后，在下一次渲染同步清空真实输入组件。
             if self.pending_input_clear {
                 self.pending_input_clear = false;

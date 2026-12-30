@@ -1,0 +1,891 @@
+{
+  "label": "edge-e98cc1c",
+  "startedAt": "2026-12-30T11:16:43.036Z",
+  "finishedAt": "2026-12-30T11:16:54.701Z",
+  "url": "http://127.0.0.1:36182/",
+  "browserExe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "browserName": "msedge.exe",
+  "browserVersion": "Edg/159.0.4402.78",
+  "viewport": {
+    "width": 1410,
+    "height": 805
+  },
+  "browserExitCode": 0,
+  "browserClosedByUs": true,
+  "consoleEvents": [
+    {
+      "at": "2026-12-30T11:16:43.974Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+    },
+    {
+      "at": "2026-12-30T11:16:43.977Z",
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:36182/"
+    },
+    {
+      "at": "2026-12-30T11:16:44.214Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+    },
+    {
+      "at": "2026-12-30T11:16:44.214Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+    },
+    {
+      "at": "2026-12-30T11:16:44.235Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:44.235Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:44.235Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:44.235Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:44.235Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:44.273Z",
+      "type": "error",
+      "text": "panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/time/unsupported.rs:35:9:\ntime not implemented on this platform\n\nStack:\n\nError\n    at __wbg_new_bb74001155cb8ca8 (http://127.0.0.1:36182/chiron_web.js:1689:25)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::Error>::new::__wbg_new_bb74001155cb8ca8 externref shim (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[29353]:0x11c4a85)\n    at chiron_web.wasm.console_error_panic_hook[7a50766172393c1e]::hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[9074]:0xe4d824)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::hook as core[6a51abefd5362b2]::ops::function::Fn<(&std[99852f0363dbaf25]::panic::PanicHookInfo,)>>::call (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32673]:0x11d0d5e)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b354)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c37)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.<std[99852f0363dbaf25]::time::SystemTime>::now (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[31001]:0x11cbcf8)\n\n"
+    },
+    {
+      "at": "2026-12-30T11:16:44.275Z",
+      "type": "error",
+      "text": "[ERROR] : handling resize for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2465:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:44.275Z",
+      "type": "error",
+      "text": "[ERROR] : handling visual viewport change for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2440:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:44.291Z",
+      "type": "error",
+      "text": "panicked at crates\\chiron-ui\\src\\shell.rs:587:26:\ncalled `Result::unwrap()` on an `Err` value: RefCell already borrowed: attempted mutable App borrow at crates\\chiron-ui\\src\\shell.rs:587:26; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28\n\nStack:\n\nError\n    at __wbg_new_bb74001155cb8ca8 (http://127.0.0.1:36182/chiron_web.js:1689:25)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::Error>::new::__wbg_new_bb74001155cb8ca8 externref shim (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[29353]:0x11c4a85)\n    at chiron_web.wasm.console_error_panic_hook[7a50766172393c1e]::hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[9074]:0xe4d824)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::hook as core[6a51abefd5362b2]::ops::function::Fn<(&std[99852f0363dbaf25]::panic::PanicHookInfo,)>>::call (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32673]:0x11d0d5e)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b354)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c65)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.core[6a51abefd5362b2]::result::unwrap_failed (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[21862]:0x115e3b2)\n\n"
+    },
+    {
+      "at": "2026-12-30T11:16:46.573Z",
+      "type": "error",
+      "text": "[ERROR] : handling active status change for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2523:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.573Z",
+      "type": "error",
+      "text": "[ERROR] : handling hover status change for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2569:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.574Z",
+      "type": "error",
+      "text": "[ERROR] : dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2586:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.576Z",
+      "type": "error",
+      "text": "[ERROR] : dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2586:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.577Z",
+      "type": "error",
+      "text": "[ERROR] : dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2586:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.578Z",
+      "type": "error",
+      "text": "[ERROR] : dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2586:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.579Z",
+      "type": "error",
+      "text": "[ERROR] : dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2586:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:46.580Z",
+      "type": "error",
+      "text": "[ERROR] : dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2586:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:51.601Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+    },
+    {
+      "at": "2026-12-30T11:16:51.602Z",
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:36182/"
+    },
+    {
+      "at": "2026-12-30T11:16:51.746Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_shader_stage: 0, max_uniform_buffer_binding_size: 65536, max_storage_buffer_binding_size: 134217728, max_vertex_buffers: 8, max_buffer_size: 268435456, max_vertex_attributes: 16, max_vertex_buffer_array_stride: 2048, max_inter_stage_shader_variables: 16, min_uniform_buffer_offset_alignment: 256, min_storage_buffer_offset_alignment: 256, max_color_attachments: 8, max_color_attachment_bytes_per_sample: 32, max_compute_workgroup_storage_size: 16384, max_compute_invocations_per_workgroup: 256, max_compute_workgroup_size_x: 256, max_compute_workgroup_size_y: 256, max_compute_workgroup_size_z: 64, max_compute_workgroups_per_dimension: 65535, max_immediate_size: 0, max_non_sampler_bindings: 1000000, max_task_workgroup_total_count: 0, max_task_workgroups_per_dimension: 0, max_mesh_workgroup_total_count: 0, max_mesh_workgroups_per_dimension: 0, max_task_invocations_per_workgroup: 0, max_task_invocations_per_dimension: 0, max_mesh_invocations_per_workgroup: 0, max_mesh_invocations_per_dimension: 0, max_task_payload_size: 0, max_mesh_output_vertices: 0, max_mesh_output_primitives: 0, max_mesh_output_layers: 0, max_mesh_multiview_view_count: 0, max_blas_primitive_count: 0, max_blas_geometry_count: 0, max_tlas_instance_count: 0, max_acceleration_structures_per_shader_stage: 0, max_buffers_and_acceleration_structures_per_shader_stage: 28, max_multiview_view_count: 0, max_ray_dispatch_count: 0, max_ray_recursion_depth: 0 }, dual_source_blending=true"
+    },
+    {
+      "at": "2026-12-30T11:16:51.746Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+    },
+    {
+      "at": "2026-12-30T11:16:51.748Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:51.748Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:51.748Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:51.748Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:51.748Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T11:16:51.753Z",
+      "type": "error",
+      "text": "panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/time/unsupported.rs:35:9:\ntime not implemented on this platform\n\nStack:\n\nError\n    at __wbg_new_bb74001155cb8ca8 (http://127.0.0.1:36182/chiron_web.js:1689:25)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::Error>::new::__wbg_new_bb74001155cb8ca8 externref shim (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[29353]:0x11c4a85)\n    at chiron_web.wasm.console_error_panic_hook[7a50766172393c1e]::hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[9074]:0xe4d824)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::hook as core[6a51abefd5362b2]::ops::function::Fn<(&std[99852f0363dbaf25]::panic::PanicHookInfo,)>>::call (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32673]:0x11d0d5e)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b354)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c37)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.<std[99852f0363dbaf25]::time::SystemTime>::now (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[31001]:0x11cbcf8)\n\n"
+    },
+    {
+      "at": "2026-12-30T11:16:51.754Z",
+      "type": "error",
+      "text": "[ERROR] : handling resize for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2465:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:51.754Z",
+      "type": "error",
+      "text": "[ERROR] : handling visual viewport change for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\window.rs:2440:22; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28"
+    },
+    {
+      "at": "2026-12-30T11:16:51.763Z",
+      "type": "error",
+      "text": "panicked at crates\\chiron-ui\\src\\shell.rs:587:26:\ncalled `Result::unwrap()` on an `Err` value: RefCell already borrowed: attempted mutable App borrow at crates\\chiron-ui\\src\\shell.rs:587:26; existing mutable borrow group began at D:\\scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\gpui-0.3.0\\src\\app\\async_context.rs:178:28\n\nStack:\n\nError\n    at __wbg_new_bb74001155cb8ca8 (http://127.0.0.1:36182/chiron_web.js:1689:25)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::Error>::new::__wbg_new_bb74001155cb8ca8 externref shim (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[29353]:0x11c4a85)\n    at chiron_web.wasm.console_error_panic_hook[7a50766172393c1e]::hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[9074]:0xe4d824)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::hook as core[6a51abefd5362b2]::ops::function::Fn<(&std[99852f0363dbaf25]::panic::PanicHookInfo,)>>::call (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32673]:0x11d0d5e)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b354)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c65)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.core[6a51abefd5362b2]::result::unwrap_failed (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[21862]:0x115e3b2)\n\n"
+    }
+  ],
+  "exceptionEvents": [
+    {
+      "at": "2026-12-30T11:16:44.274Z",
+      "text": "RuntimeError: unreachable\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_abort (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32921]:0x11d143a)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_start_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32780]:0x11d10e2)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[30998]:0x11cbcb8)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b3ae)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c37)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.<std[99852f0363dbaf25]::time::SystemTime>::now (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[31001]:0x11cbcf8)\n    at chiron_web.wasm.<chiron_ui[cefbb58d1d53d4f7]::pages::home::HomePage>::start_refresh (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[7543]:0xd8c10d)"
+    },
+    {
+      "at": "2026-12-30T11:16:44.292Z",
+      "text": "RuntimeError: unreachable\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_abort (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32921]:0x11d143a)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_start_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32780]:0x11d10e2)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[30998]:0x11cbcb8)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b3ae)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c65)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.core[6a51abefd5362b2]::result::unwrap_failed (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[21862]:0x115e3b2)\n    at chiron_web.wasm.<gpui[4ed3b7663d9a197]::app::AppCell>::borrow_mut (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[18589]:0x10f94d8)"
+    },
+    {
+      "at": "2026-12-30T11:16:51.754Z",
+      "text": "RuntimeError: unreachable\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_abort (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32921]:0x11d143a)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_start_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32780]:0x11d10e2)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[30998]:0x11cbcb8)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b3ae)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c37)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.<std[99852f0363dbaf25]::time::SystemTime>::now (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[31001]:0x11cbcf8)\n    at chiron_web.wasm.<chiron_ui[cefbb58d1d53d4f7]::pages::home::HomePage>::start_refresh (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[7543]:0xd8c10d)"
+    },
+    {
+      "at": "2026-12-30T11:16:51.763Z",
+      "text": "RuntimeError: unreachable\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_abort (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32921]:0x11d143a)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_start_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32780]:0x11d10e2)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_panic (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[30998]:0x11cbcb8)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[15130]:0x104b3ae)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[19841]:0x1124c65)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[32451]:0x11d04f7)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[26347]:0x11ada51)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[24547]:0x1194ef4)\n    at chiron_web.wasm.core[6a51abefd5362b2]::result::unwrap_failed (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[21862]:0x115e3b2)\n    at chiron_web.wasm.<gpui[4ed3b7663d9a197]::app::AppCell>::borrow_mut (http://127.0.0.1:36182/chiron_web_bg.wasm:wasm-function[18589]:0x10f94d8)"
+    }
+  ],
+  "logEntries": [
+    {
+      "at": "2026-12-30T11:16:44.149Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:36182/chiron_web.js"
+    },
+    {
+      "at": "2026-12-30T11:16:51.709Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:36182/chiron_web.js"
+    }
+  ],
+  "requests": [
+    {
+      "requestId": "B9643AEA8063C2D96AC389DE289E3B35",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "resourceType": "Document",
+      "startedAt": 1798629403673,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": null,
+      "status": 200,
+      "mimeType": "text/html",
+      "responseAt": 1798629403679,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "dataBytes": 3988,
+      "encodedBytes": 0,
+      "dataEvents": 1,
+      "finishedAt": 1798629403704,
+      "outcome": "finished",
+      "encodedDataLength": 4270
+    },
+    {
+      "requestId": "13404.2",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/chiron_web.js",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "resourceType": "Script",
+      "startedAt": 1798629403705,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": null,
+      "status": 200,
+      "mimeType": "text/javascript",
+      "responseAt": 1798629403707,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "x-frame-options": "DENY"
+      },
+      "dataBytes": 176091,
+      "encodedBytes": 176091,
+      "dataEvents": 3,
+      "finishedAt": 1798629403708,
+      "outcome": "finished",
+      "encodedDataLength": 176381
+    },
+    {
+      "requestId": "13404.3",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "resourceType": "Fetch",
+      "startedAt": 1798629403708,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": null,
+      "status": 200,
+      "mimeType": "application/wasm",
+      "responseAt": 1798629403709,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "28951375",
+        "content-type": "application/wasm",
+        "x-frame-options": "DENY"
+      },
+      "dataBytes": 28951375,
+      "encodedBytes": 28951375,
+      "dataEvents": 749,
+      "finishedAt": 1798629403949,
+      "outcome": "finished",
+      "encodedDataLength": 28951668
+    },
+    {
+      "requestId": "13404.4",
+      "method": "POST",
+      "url": "http://127.0.0.1:36182/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "resourceType": "Fetch",
+      "startedAt": 1798629404276,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": "{\"mode\":\"local\"}",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseAt": 1798629404280,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "302"
+      },
+      "dataBytes": 302,
+      "encodedBytes": 302,
+      "dataEvents": 1,
+      "finishedAt": 1798629404280,
+      "outcome": "finished",
+      "encodedDataLength": 411
+    },
+    {
+      "requestId": "13404.5",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": 1798629404283,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "postData": null,
+      "status": 200,
+      "mimeType": "application/json",
+      "responseAt": 1798629404286,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "505"
+      },
+      "dataBytes": 505,
+      "encodedBytes": 505,
+      "dataEvents": 1,
+      "finishedAt": 1798629404286,
+      "outcome": "finished",
+      "encodedDataLength": 614
+    },
+    {
+      "requestId": "F8FABA88AFE02F1A461A069C64F35EE8",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "resourceType": "Document",
+      "startedAt": 1798629411358,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": null,
+      "status": 200,
+      "mimeType": "text/html",
+      "responseAt": 1798629411362,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "content-length": "3988",
+        "content-type": "text/html",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY"
+      },
+      "dataBytes": 3988,
+      "encodedBytes": 0,
+      "dataEvents": 1,
+      "finishedAt": 1798629411403,
+      "outcome": "finished",
+      "encodedDataLength": 4270
+    },
+    {
+      "requestId": "13404.7",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/chiron_web.js",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "resourceType": "Script",
+      "startedAt": 1798629411405,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": null,
+      "status": 200,
+      "mimeType": "text/javascript",
+      "responseAt": 1798629411412,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "176091",
+        "content-type": "text/javascript",
+        "x-frame-options": "DENY"
+      },
+      "dataBytes": 176091,
+      "encodedBytes": 176091,
+      "dataEvents": 4,
+      "finishedAt": 1798629411413,
+      "outcome": "finished",
+      "encodedDataLength": 176381
+    },
+    {
+      "requestId": "13404.8",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "resourceType": "Fetch",
+      "startedAt": 1798629411413,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": null,
+      "status": 200,
+      "mimeType": "application/wasm",
+      "responseAt": 1798629411421,
+      "responseHeaders": {
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-length": "28951375",
+        "content-type": "application/wasm",
+        "x-frame-options": "DENY"
+      },
+      "dataBytes": 28951375,
+      "encodedBytes": 28951375,
+      "dataEvents": 711,
+      "finishedAt": 1798629411584,
+      "outcome": "finished",
+      "encodedDataLength": 28951668
+    },
+    {
+      "requestId": "13404.9",
+      "method": "POST",
+      "url": "http://127.0.0.1:36182/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "resourceType": "Fetch",
+      "startedAt": 1798629411752,
+      "authorizationPresent": false,
+      "authorizationScheme": null,
+      "postData": "{\"mode\":\"local\"}",
+      "status": 200,
+      "mimeType": "application/json",
+      "responseAt": 1798629411755,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "302"
+      },
+      "dataBytes": 302,
+      "encodedBytes": 302,
+      "dataEvents": 1,
+      "finishedAt": 1798629411755,
+      "outcome": "finished",
+      "encodedDataLength": 411
+    },
+    {
+      "requestId": "13404.10",
+      "method": "GET",
+      "url": "http://127.0.0.1:36182/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": 1798629411756,
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "postData": null,
+      "status": 200,
+      "mimeType": "application/json",
+      "responseAt": 1798629411758,
+      "responseHeaders": {
+        "content-type": "application/json",
+        "content-length": "505"
+      },
+      "dataBytes": 505,
+      "encodedBytes": 505,
+      "dataEvents": 1,
+      "finishedAt": 1798629411759,
+      "outcome": "finished",
+      "encodedDataLength": 614
+    }
+  ],
+  "loadingFailures": [],
+  "timeline": {
+    "navigateRequestedAt": "2026-12-30T11:16:43.663Z",
+    "canvasDetectedAt": "2026-12-30T11:16:44.016Z",
+    "canvasDetectedAfterMs": 353,
+    "readyCheck": {
+      "canvas": 1,
+      "paragraphs": 0,
+      "status": "loaded"
+    },
+    "sidebarClickAt": "2026-12-30T11:16:46.567Z",
+    "reloadRequestedAt": "2026-12-30T11:16:51.351Z",
+    "reloadReadyCheck": {
+      "canvas": 1,
+      "paragraphs": 0,
+      "status": "loaded"
+    },
+    "probeObservedAt": "2026-12-30T11:16:54.701Z"
+  },
+  "probes": {
+    "initial": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:36182/",
+      "origin": "http://127.0.0.1:36182",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1,
+        "height": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "active": {
+        "tag": "TEXTAREA",
+        "ariaLabel": null,
+        "valueLength": 0
+      },
+      "localStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "sessionStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "cookieLength": 0,
+      "hook": {
+        "errors": [
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          },
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          }
+        ],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [],
+        "focusEvents": []
+      }
+    },
+    "afterInput": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:36182/",
+      "origin": "http://127.0.0.1:36182",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1,
+        "height": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "active": {
+        "tag": "TEXTAREA",
+        "ariaLabel": null,
+        "valueLength": 0
+      },
+      "localStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "sessionStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "cookieLength": 0,
+      "hook": {
+        "errors": [
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          },
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          }
+        ],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [
+          {
+            "key": "k",
+            "code": "KeyK",
+            "target": "TEXTAREA",
+            "ctrlKey": true
+          }
+        ],
+        "focusEvents": [
+          {
+            "target": "TEXTAREA"
+          }
+        ]
+      }
+    },
+    "final": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:36182/",
+      "origin": "http://127.0.0.1:36182",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1,
+        "height": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "active": {
+        "tag": "TEXTAREA",
+        "ariaLabel": null,
+        "valueLength": 0
+      },
+      "localStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "sessionStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "cookieLength": 0,
+      "hook": {
+        "errors": [
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          },
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          }
+        ],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [
+          {
+            "key": "k",
+            "code": "KeyK",
+            "target": "TEXTAREA",
+            "ctrlKey": true
+          }
+        ],
+        "focusEvents": [
+          {
+            "target": "TEXTAREA"
+          }
+        ]
+      }
+    },
+    "afterReload": {
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:36182/",
+      "origin": "http://127.0.0.1:36182",
+      "readyState": "complete",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "viewport": {
+        "width": 1410,
+        "height": 805
+      },
+      "dpr": 1,
+      "canvasCount": 1,
+      "canvas": {
+        "width": 1,
+        "height": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1410,
+          "height": 805
+        },
+        "parent": "BODY"
+      },
+      "bodyChildren": [
+        "OUTPUT#chiron-status",
+        "SCRIPT",
+        "CANVAS",
+        "TEXTAREA",
+        "DIV",
+        "DIV",
+        "DIV",
+        "DIV"
+      ],
+      "paragraphs": [],
+      "status": {
+        "state": "loaded",
+        "hidden": true,
+        "display": "none",
+        "text": "[chiron-web] wasm loaded; initializing browser graphics…"
+      },
+      "active": {
+        "tag": "TEXTAREA",
+        "ariaLabel": null,
+        "valueLength": 0
+      },
+      "localStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "sessionStorage": {
+        "keys": [],
+        "valuesLength": []
+      },
+      "cookieLength": 0,
+      "hook": {
+        "errors": [
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          },
+          {
+            "message": "Uncaught RuntimeError: unreachable",
+            "filename": "http://127.0.0.1:36182/chiron_web_bg.wasm",
+            "lineno": 1,
+            "colno": 18682939
+          }
+        ],
+        "rejections": [],
+        "inputEvents": [],
+        "keydowns": [],
+        "focusEvents": []
+      }
+    }
+  },
+  "screenshots": {
+    "initial": {
+      "file": "startup-initial.png",
+      "bytes": 5148
+    },
+    "afterInput": {
+      "file": "startup-after-input.png",
+      "bytes": 5148
+    },
+    "final": {
+      "file": "startup-final.png",
+      "bytes": 5148
+    },
+    "afterReload": {
+      "file": "startup-reload.png",
+      "bytes": 5148
+    }
+  },
+  "checks": {
+    "consoleEventTypes": {
+      "info": 8,
+      "warning": 10,
+      "error": 16
+    },
+    "consoleErrorCount": 16,
+    "exceptionCount": 4,
+    "logLevelCounts": {
+      "warning": 2
+    },
+    "http404Count": 0,
+    "httpErrorCount": 0,
+    "loadingFailureCount": 0,
+    "pageCountObservedByUi": 0,
+    "pageCountExpected": 16,
+    "panicObserved": true,
+    "panicAtHomeRefresh": true,
+    "canvasPresent": true,
+    "statusText": "[chiron-web] wasm loaded; initializing browser graphics…",
+    "afterInputSameBodyChildren": true,
+    "reloadRepeatedError": true
+  },
+  "errors": [],
+  "cleanup": {
+    "profileRemoved": true,
+    "error": null
+  },
+  "browserStderrTail": [
+    "[20596:4812:1230/191643.331:ERROR:components\\named_mojo_ipc_server\\named_mojo_server_endpoint_connector_win.cc:200] Failed to claim pipe name plugin_browser_pipe_Default_; another process may already own it: 拒绝访问。 (0x5)",
+    "DevTools listening on ws://127.0.0.1:36202/devtools/browser/15df23da-8729-4a69-8d67-82f12c5e0e29",
+    "[20596:19668:1230/191643.518:ERROR:chrome\\browser\\importer\\edge_china_browsers\\edge_qqbrowser_importer_utils_win.cc:165] QQBrowser user data path not found."
+  ]
+}

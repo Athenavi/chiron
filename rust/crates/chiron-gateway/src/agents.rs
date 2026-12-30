@@ -628,6 +628,7 @@ pub(crate) async fn run_agent(
             crate::config::ERROR_MESSAGE_TURN_CONFLICT,
         ),
         Err(TurnFailure::AgentUnavailable) => provider_unavailable(),
+        Err(TurnFailure::ProviderUnavailable) => provider_unavailable(),
         Err(TurnFailure::StorageUnavailable) => internal_error(),
     }
 }

@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_client::{
     AVAILABLE_NOTIFICATION_KINDS, ChironClient, ClientConfig, ClientError, HttpChironClient,
-    NOTIFICATION_KIND_TURN_FAILED, NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationItem,
-    NotificationListResponse, NotificationReadResult, NotificationsReadAllResult,
+    NOTIFICATION_KIND_TURN_FAILED, NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationDeleteResult,
+    NotificationItem, NotificationListResponse, NotificationReadResult, NotificationsReadAllResult,
 };
 use chiron_gateway::AppState;
 use chiron_gateway::auth::NewUser;
@@ -349,6 +349,109 @@ async fn notifications_map_errors_keep_or_clear_the_token_like_other_endpoints()
         .expect_err("signed out");
     assert!(matches!(after, ClientError::Unauthenticated(_)), "{after}");
     assert_eq!(server.request_count(), before);
+}
+
+#[tokio::test]
+async fn notification_delete_and_clear_plan_urls_bodies_and_parse_results() {
+    let deleted = json!({ "deleted": 1, "unread": 2, "total": 4 });
+    let cleared_read = json!({ "deleted": 1, "unread": 2, "total": 2 });
+    let cleared_all = json!({ "deleted": 2, "unread": 0, "total": 0 });
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE, "alice@example.com", "owner")),
+        StubResponse::json(200, envelope(deleted.clone())),
+        StubResponse::json(200, envelope(deleted.clone())),
+        StubResponse::json(200, envelope(cleared_read.clone())),
+        StubResponse::json(200, envelope(cleared_all.clone())),
+        StubResponse::json(404, error_body("not_found", "resource not found")),
+    ])
+    .await;
+    let client = client_for(&server);
+    login_stub(&client).await;
+
+    let result = client
+        .delete_notification("ntf_1")
+        .await
+        .expect("delete notification");
+    assert_eq!(
+        result,
+        NotificationDeleteResult {
+            deleted: 1,
+            unread: 2,
+            total: 4,
+        }
+    );
+    // 特殊字符 id 必须作为单个路径段被百分号编码。
+    let encoded = client
+        .delete_notification("id/with space?#")
+        .await
+        .expect("encoded delete");
+    assert_eq!(encoded, result);
+
+    let cleared_read = client
+        .clear_read_notifications()
+        .await
+        .expect("clear read notifications");
+    assert_eq!(
+        cleared_read,
+        NotificationDeleteResult {
+            deleted: 1,
+            unread: 2,
+            total: 2,
+        }
+    );
+    let cleared_all = client
+        .clear_all_notifications()
+        .await
+        .expect("clear all notifications");
+    assert_eq!(
+        cleared_all,
+        NotificationDeleteResult {
+            deleted: 2,
+            unread: 0,
+            total: 0,
+        }
+    );
+
+    // 不存在 / 已被删除（或属于他人）的 id 是 HTTP 404；令牌保留。
+    let missing = client
+        .delete_notification("missing")
+        .await
+        .expect_err("404 delete");
+    assert!(
+        matches!(missing, ClientError::HttpStatus { status: 404, .. }),
+        "{missing}"
+    );
+    assert!(client.is_authenticated());
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 6);
+    for (index, request) in requests.iter().enumerate().skip(1) {
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {TOKEN_ONE}").as_str()),
+            "request {index} must authenticate with the stored bearer token"
+        );
+    }
+    assert_eq!(requests[1].method, "DELETE");
+    assert_eq!(requests[1].target, "/v1/notifications/ntf_1");
+    assert!(
+        requests[1].body.is_empty(),
+        "single delete must not send a JSON body"
+    );
+    assert_eq!(requests[2].method, "DELETE");
+    assert_eq!(
+        requests[2].target,
+        "/v1/notifications/id%2Fwith%20space%3F%23"
+    );
+    assert_eq!(requests[3].method, "POST");
+    assert_eq!(requests[3].target, "/v1/notifications/clear-read");
+    assert_eq!(requests[3].body_json(), json!({}));
+    assert_eq!(requests[4].method, "POST");
+    assert_eq!(requests[4].target, "/v1/notifications/clear-all");
+    assert_eq!(requests[4].body_json(), json!({}));
+    assert_eq!(requests[5].method, "DELETE");
+    assert_eq!(requests[5].target, "/v1/notifications/missing");
+    assert!(requests[5].body.is_empty());
 }
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -718,6 +821,209 @@ async fn client_notifications_round_trip_real_gateway_producers_isolation_and_er
             .items
             .iter()
             .all(|item| item.read_at.is_some())
+    );
+
+    // 删除单条与清空（已读 / 全部）：重启后的真实往返。此时 alice 仍持有 2 条已读通知。
+    // 重启换了监听端口：bob / carol 必须用新 base 重新登录（旧 client 指向已停止的旧服务）。
+    let bob_client = client_for_base(&base);
+    bob_client
+        .login("bob@example.com", PASSWORD)
+        .await
+        .expect("bob login after restart");
+    let carol_client = client_for_base(&base);
+    carol_client
+        .login("carol@example.com", PASSWORD)
+        .await
+        .expect("carol login after restart");
+    let bob_foreign_delete = bob_client
+        .delete_notification(&page.items[0].id)
+        .await
+        .expect_err("bob cannot delete alice's notification");
+    assert!(
+        matches!(
+            bob_foreign_delete,
+            ClientError::HttpStatus { status: 404, .. }
+        ),
+        "{bob_foreign_delete}"
+    );
+    assert!(bob_client.is_authenticated());
+    let bob_missing_delete = bob_client
+        .delete_notification("missing-notification")
+        .await
+        .expect_err("unknown id is 404");
+    assert!(
+        matches!(
+            bob_missing_delete,
+            ClientError::HttpStatus { status: 404, .. }
+        ),
+        "{bob_missing_delete}"
+    );
+    let alice_after_foreign_delete = restarted
+        .list_notifications(20, 0, false)
+        .await
+        .expect("alice list after bob's delete attempts");
+    assert_eq!(alice_after_foreign_delete.total, 2);
+    assert_eq!(alice_after_foreign_delete.unread, 0);
+
+    // alice 删除自己的第一条已读通知：总数减一、未读数不变；重复删除返回 404。
+    let deleted_one = restarted
+        .delete_notification(&page.items[0].id)
+        .await
+        .expect("delete own notification");
+    assert_eq!(
+        deleted_one,
+        NotificationDeleteResult {
+            deleted: 1,
+            unread: 0,
+            total: 1,
+        }
+    );
+    let alice_after_delete = restarted
+        .list_notifications(20, 0, false)
+        .await
+        .expect("alice list after delete");
+    assert_eq!(
+        (alice_after_delete.total, alice_after_delete.unread),
+        (1, 0)
+    );
+    assert_eq!(alice_after_delete.items[0].id, page.items[1].id);
+    let repeat_delete = restarted
+        .delete_notification(&page.items[0].id)
+        .await
+        .expect_err("deleting an already deleted notification is 404");
+    assert!(
+        matches!(repeat_delete, ClientError::HttpStatus { status: 404, .. }),
+        "{repeat_delete}"
+    );
+
+    // bob（另一用户）：标记自己的通知已读后清空已读，只删除自己的那 1 条；重复清空 deleted=0。
+    let bob_read = bob_client
+        .mark_notification_read(&bob_page.items[0].id)
+        .await
+        .expect("bob mark read");
+    assert_eq!(bob_read.unread, 0);
+    let bob_cleared_read = bob_client
+        .clear_read_notifications()
+        .await
+        .expect("bob clear read");
+    assert_eq!(
+        bob_cleared_read,
+        NotificationDeleteResult {
+            deleted: 1,
+            unread: 0,
+            total: 0,
+        }
+    );
+    let bob_after_clear = bob_client
+        .list_notifications(20, 0, false)
+        .await
+        .expect("bob list after clear-read");
+    assert_eq!((bob_after_clear.total, bob_after_clear.unread), (0, 0));
+    let bob_cleared_again = bob_client
+        .clear_read_notifications()
+        .await
+        .expect("bob clear read again");
+    assert_eq!(
+        bob_cleared_again,
+        NotificationDeleteResult {
+            deleted: 0,
+            unread: 0,
+            total: 0,
+        }
+    );
+    // bob 的清空不影响 alice 或 carol（另一租户）。
+    assert_eq!(
+        restarted
+            .list_notifications(20, 0, false)
+            .await
+            .expect("alice after bob clear")
+            .total,
+        1
+    );
+    assert_eq!(
+        carol_client
+            .list_notifications(20, 0, false)
+            .await
+            .expect("carol after bob clear")
+            .total,
+        1
+    );
+
+    // 真实生产者仍可用：再为 alice 产生 2 条未读失败回合通知（现在 1 条已读 + 2 条未读）。
+    let _ = seed_failed_turn(&store, &alice.id, alice.tenant_id, "clear round trip 1");
+    let _ = seed_failed_turn(&store, &alice.id, alice.tenant_id, "clear round trip 2");
+    let three = restarted
+        .list_notifications(20, 0, false)
+        .await
+        .expect("alice list with new producer notifications");
+    assert_eq!((three.total, three.unread), (3, 2));
+
+    // 清空已读：只删除 1 条已读，保留 2 条未读。
+    let cleared_read = restarted
+        .clear_read_notifications()
+        .await
+        .expect("alice clear read");
+    assert_eq!(
+        cleared_read,
+        NotificationDeleteResult {
+            deleted: 1,
+            unread: 2,
+            total: 2,
+        }
+    );
+    let after_clear_read = restarted
+        .list_notifications(20, 0, false)
+        .await
+        .expect("alice list after clear-read");
+    assert_eq!((after_clear_read.total, after_clear_read.unread), (2, 2));
+    assert!(
+        after_clear_read
+            .items
+            .iter()
+            .all(NotificationItem::is_unread)
+    );
+
+    // 清空全部：删除剩余 2 条未读；真实未读数与总数归零，重复调用 deleted=0。
+    let cleared_all = restarted
+        .clear_all_notifications()
+        .await
+        .expect("alice clear all");
+    assert_eq!(
+        cleared_all,
+        NotificationDeleteResult {
+            deleted: 2,
+            unread: 0,
+            total: 0,
+        }
+    );
+    let after_clear_all = restarted
+        .list_notifications(20, 0, false)
+        .await
+        .expect("alice list after clear-all");
+    assert_eq!((after_clear_all.total, after_clear_all.unread), (0, 0));
+    assert!(after_clear_all.items.is_empty());
+    let cleared_all_again = restarted
+        .clear_all_notifications()
+        .await
+        .expect("alice clear all again");
+    assert_eq!(
+        cleared_all_again,
+        NotificationDeleteResult {
+            deleted: 0,
+            unread: 0,
+            total: 0,
+        }
+    );
+    // 清空之后，真实失败回合仍会重新产生新的未读通知（清空不是禁用生产者）。
+    let _ = seed_failed_turn(&store, &alice.id, alice.tenant_id, "after clear-all");
+    let after_new_failure = restarted
+        .list_notifications(20, 0, false)
+        .await
+        .expect("alice list after a new failure");
+    assert_eq!((after_new_failure.total, after_new_failure.unread), (1, 1));
+    assert_eq!(
+        after_new_failure.items[0].kind,
+        NOTIFICATION_KIND_TURN_FAILED
     );
 
     restarted.logout().await.expect("logout");

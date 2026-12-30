@@ -4,16 +4,21 @@
 //!
 //! 页面通过 [`MediaSource`] 读取真实数据；[`ClientMediaSource`] 是生产适配器，直接调用
 //! `ChironClient` 的 `list_media` / `get_media` / `get_media_content` / `upload_media` /
-//! `delete_media`（对应网关 `/v1/media*`）。本页不访问文件系统、不接受任何本机路径。
+//! `delete_media`（对应网关 `/v1/media*`）。本页只在用户通过平台文件选择器明确选择文件时
+//! 读取该文件的字节，不接受任意路径参数，也不把本机路径发送给服务器。
 //!
 //! 已实现并接线：
 //! - 真实列表 + 类型筛选（全部 / text/plain / image/png / image/jpeg / image/webp /
 //!   image/gif）+ offset 分页（"加载更多"，显示已加载 / 总数）；
-//! - 真实详情：按 id 读取元数据；`text/plain` 再读取真实内容并用 `CodeBlock` 渲染文本预览；
-//!   二进制类型只显示元数据，并明确标注图片缩略图 / 二进制预览 UI 尚未实现；
+//! - 真实详情：按 id 读取元数据，再读取真实内容；`text/plain` 用 `CodeBlock` 渲染文本预览，
+//!   PNG / JPEG / WebP / GIF 用 gpui 图片元素渲染真实预览（直接解码服务端返回的真实字节）；
 //! - 真实删除确认（二次确认后先删文件、再删行，成功后重新加载列表）；
 //! - 真实 `text/plain` 文本资产上传：文件名输入 + 文本输入 + "上传文本资产" 按钮，调用真实
 //!   `POST /v1/media`；成功 / 失败 / 本地校验错误都来自真实结果，没有假成功；
+//! - 真实本地文件选择与二进制上传：桌面用 gpui 原生文件对话框（`prompt_for_paths`），Web 用
+//!   浏览器 `<input type="file">`；选择后用真实 magic bytes / UTF-8 嗅探展示文件名、类型与
+//!   大小，用户确认后才通过真实 `POST /v1/media` 上传（`media-upload-file` / `media-upload-selected`
+//!   无障碍 id），支持 PNG / JPEG / WebP / GIF / UTF-8 文本，单文件 ≤ 512 KiB；
 //! - 加载 / 空 / 错误 / 重试 / 401 事件；`MediaEvent::Unauthenticated` 通知宿主切到登录流程；
 //! - 文案为页内 `zh-CN` / `en-US` / `ar` 小表，不改共享 `i18n.rs`；颜色、字体、圆角、间距
 //!   来自 `DshPalette` / `dsh_tokens`，按钮 / 徽标 / 输入框 / 代码块复用共享 DSH 组件，RTL
@@ -21,8 +26,10 @@
 //!
 //! # 未实现（界面明确标注，不提供假按钮）
 //!
-//! - 二进制文件（PNG / JPEG / WebP / GIF）上传 UI、拖拽上传、系统文件选择器、图片缩略图 /
-//!   大图预览、原图下载、签名 URL、文件夹 / 标签 / 重命名 / 移动 / 复制 / 分享、分块上传；
+//! - 列表缩略图（列表只有真实元数据；图片预览在详情中）、拖拽上传、原图二进制下载 / 保存、
+//!   签名 URL、文件夹 / 标签 / 重命名 / 移动 / 复制 / 分享、分块上传；
+//! - 桌面文件对话框由 gpui 平台实现（Windows 原生 IFileOpenDialog）；Web 由浏览器文件 input
+//!   实现。二者均不在单元测试中真实打开；未做真实窗口 / 浏览器像素验收；
 //! - 不把 base64 文本框冒充友好上传：文本资产用普通文件名 + 文本输入框，客户端内部编码；
 //! - 没有 Media 存储（未配置媒体目录）时网关返回 500，页面显示真实服务器错误；没有 client 或
 //!   client 实现未提供 Media 方法时显示 "未连接 / 不支持" 的真实错误态，不显示空列表假成功。
@@ -90,6 +97,10 @@ const MEDIA_ROW_ICON_SIZE: f32 = 36.0;
 const MEDIA_CARD_PADDING: f32 = 14.0;
 /// 文本预览块最大高度。
 const MEDIA_PREVIEW_MAX_HEIGHT: f32 = 360.0;
+/// 详情中真实图片预览区域高度（宽高比保持、不裁剪）。
+const MEDIA_IMAGE_PREVIEW_HEIGHT: f32 = 260.0;
+/// 浏览器文件选择器 accept 提示（只允许本切片支持的格式；最终仍由内容嗅探与服务端校验）。
+const MEDIA_PICKER_ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,text/plain";
 
 // ---------------------------------------------------------------------------
 // 数据源抽象
@@ -101,6 +112,210 @@ pub type MediaFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Media 页面需要的异步 future 类型（wasm 版本）。
 #[cfg(target_arch = "wasm32")]
 pub type MediaFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+// ---------------------------------------------------------------------------
+// 本地文件选择（桌面系统对话框 / Web 浏览器文件 input）
+// ---------------------------------------------------------------------------
+
+/// 平台文件选择的结果：展示文件名 + 真实字节。
+///
+/// 本机绝对路径只留在平台读取层，不会进入上传 JSON、日志或页面状态；上传只发送字节。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedFile {
+    /// 展示文件名（来自文件对话框 / 浏览器 File.name，之后会被校验）。
+    pub filename: String,
+    /// 真实文件字节。
+    pub bytes: Vec<u8>,
+}
+
+/// 读取所选文件时的平台错误（不携带本机路径）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickedFileError {
+    /// 文件为空。
+    Empty,
+    /// 文件超过 512 KiB 上限。
+    TooLarge,
+    /// 文件读取失败或不是普通文件。
+    ReadFailed,
+    /// 文件选择器不可用或被平台拒绝。
+    PickerFailed,
+}
+
+/// 文件选择 future：native 需要 `Send`，wasm 不需要。
+#[cfg(not(target_arch = "wasm32"))]
+type PickFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// 文件选择 future（wasm）。
+#[cfg(target_arch = "wasm32")]
+type PickFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_local_file(
+    cx: &mut App,
+    prompt: SharedString,
+    accept: &'static str,
+) -> PickFuture<'static, Result<Option<PickedFile>, PickedFileError>> {
+    let _ = accept;
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(prompt),
+    });
+    Box::pin(async move {
+        match receiver.await {
+            Ok(Ok(Some(mut paths))) => match paths.drain(..).next() {
+                Some(path) => read_selected_path(&path).map(Some),
+                None => Err(PickedFileError::PickerFailed),
+            },
+            Ok(Ok(None)) => Ok(None),
+            Ok(Err(_)) | Err(_) => Err(PickedFileError::PickerFailed),
+        }
+    })
+}
+
+/// 读取桌面文件对话框选中的本机文件（只接受普通文件与 512 KiB 以内；只读字节，不保存路径）。
+#[cfg(not(target_arch = "wasm32"))]
+fn read_selected_path(path: &std::path::Path) -> Result<PickedFile, PickedFileError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| PickedFileError::ReadFailed)?;
+    if !metadata.is_file() {
+        return Err(PickedFileError::ReadFailed);
+    }
+    if metadata.len() > MEDIA_MAX_BYTES as u64 {
+        return Err(PickedFileError::TooLarge);
+    }
+    let bytes = std::fs::read(path).map_err(|_| PickedFileError::ReadFailed)?;
+    if bytes.is_empty() {
+        return Err(PickedFileError::Empty);
+    }
+    if bytes.len() > MEDIA_MAX_BYTES {
+        return Err(PickedFileError::TooLarge);
+    }
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(PickedFileError::ReadFailed)?
+        .to_owned();
+    Ok(PickedFile { filename, bytes })
+}
+
+/// Web 端使用真实的浏览器 `<input type="file">`；gpui 的 `prompt_for_paths` 在 Web 明确
+/// 返回不支持。`input.click()` 必须在本函数的同步调用中触发以保留用户手势授权。
+#[cfg(target_arch = "wasm32")]
+fn pick_local_file(
+    _cx: &mut App,
+    prompt: SharedString,
+    accept: &'static str,
+) -> PickFuture<'static, Result<Option<PickedFile>, PickedFileError>> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use wasm_bindgen::JsCast as _;
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{Event, File, HtmlInputElement};
+
+    let _ = prompt;
+    let immediate = |value: Result<Option<PickedFile>, PickedFileError>| -> PickFuture<'static, _> {
+        Box::pin(async move { value })
+    };
+    let Some(window) = web_sys::window() else {
+        return immediate(Err(PickedFileError::PickerFailed));
+    };
+    let Some(document) = window.document() else {
+        return immediate(Err(PickedFileError::PickerFailed));
+    };
+    let Some(parent) = document.document_element() else {
+        return immediate(Err(PickedFileError::PickerFailed));
+    };
+    let Ok(element) = document.create_element("input") else {
+        return immediate(Err(PickedFileError::PickerFailed));
+    };
+    let Ok(input) = element.dyn_into::<HtmlInputElement>() else {
+        return immediate(Err(PickedFileError::PickerFailed));
+    };
+    input.set_type("file");
+    input.set_accept(accept);
+    let _ = input.set_attribute("style", "display:none");
+    let _ = input.set_attribute("data-chiron-media-picker", "1");
+    if parent.append_child(&input).is_err() {
+        return immediate(Err(PickedFileError::PickerFailed));
+    }
+
+    let resolve_slot: Rc<RefCell<Option<js_sys::Function>>> = Rc::new(RefCell::new(None));
+    let executor_slot = Rc::clone(&resolve_slot);
+    let promise = js_sys::Promise::new(&mut move |resolve, _reject| {
+        *executor_slot.borrow_mut() = Some(resolve);
+    });
+    let Some(resolve) = resolve_slot.borrow_mut().take() else {
+        let _ = parent.remove_child(&input);
+        return immediate(Err(PickedFileError::PickerFailed));
+    };
+
+    let input_for_change = input.clone();
+    let parent_for_change = parent.clone();
+    let resolve_for_change = resolve.clone();
+    let on_change: JsValue = Closure::once_into_js(move |_: Event| {
+        let file = input_for_change.files().and_then(|files| files.get(0));
+        let _ = parent_for_change.remove_child(&input_for_change);
+        let value: JsValue = match file {
+            Some(file) => file.into(),
+            None => JsValue::NULL,
+        };
+        let _ = resolve_for_change.call1(&JsValue::UNDEFINED, &value);
+    });
+    if input
+        .add_event_listener_with_callback("change", on_change.unchecked_ref())
+        .is_err()
+    {
+        let _ = parent.remove_child(&input);
+        return immediate(Err(PickedFileError::PickerFailed));
+    }
+
+    // 浏览器对文件选择的取消会触发 `cancel`；没有该事件的旧浏览器会保持等待而不伪造取消。
+    let input_for_cancel = input.clone();
+    let parent_for_cancel = parent.clone();
+    let resolve_for_cancel = resolve;
+    let on_cancel: JsValue = Closure::once_into_js(move |_: Event| {
+        let _ = parent_for_cancel.remove_child(&input_for_cancel);
+        let _ = resolve_for_cancel.call1(&JsValue::UNDEFINED, &JsValue::NULL);
+    });
+    let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+
+    // 同步点击：必须仍在用户点击事件中，浏览器才允许打开文件选择器。
+    input.click();
+
+    Box::pin(async move {
+        let Ok(value) = JsFuture::from(promise).await else {
+            return Err(PickedFileError::PickerFailed);
+        };
+        if value.is_null() || value.is_undefined() {
+            return Ok(None);
+        }
+        let Ok(file) = value.dyn_into::<File>() else {
+            return Err(PickedFileError::ReadFailed);
+        };
+        let size = file.size();
+        if size > MEDIA_MAX_BYTES as f64 {
+            return Err(PickedFileError::TooLarge);
+        }
+        if size <= 0.0 {
+            return Err(PickedFileError::Empty);
+        }
+        let filename = file.name();
+        let Ok(buffer) = JsFuture::from(file.array_buffer()).await else {
+            return Err(PickedFileError::ReadFailed);
+        };
+        let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+        if bytes.is_empty() {
+            return Err(PickedFileError::Empty);
+        }
+        if bytes.len() > MEDIA_MAX_BYTES {
+            return Err(PickedFileError::TooLarge);
+        }
+        Ok(Some(PickedFile { filename, bytes }))
+    })
+}
 
 /// Media 页面的最小数据源：与网关 / client 的五个真实方法一一对应。
 ///
@@ -385,6 +600,117 @@ pub fn build_text_upload(
     ))
 }
 
+/// 本地文件上传的本地校验 / 平台问题（不是服务端错误）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaFileProblem {
+    /// 文件名非法（空、含路径分隔符 / 控制字符、超过 255 字符）。
+    FilenameInvalid,
+    /// 文件为空。
+    Empty,
+    /// 文件超过 512 KiB 上限。
+    TooLarge,
+    /// 既不是允许的图片 magic，也不是合法 UTF-8 文本。
+    UnsupportedType,
+    /// 文件选择器不可用或读取所选文件失败。
+    PickFailed,
+}
+
+/// 已通过本地嗅探、等待真实上传的本地文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedMediaFile {
+    /// 展示文件名（trim 后）。
+    pub filename: String,
+    /// 本地嗅探得到的声明类型（服务端会用完整校验再次确认）。
+    pub media_type: String,
+    /// 字节数。
+    pub size: u64,
+    /// 真实字节。
+    pub bytes: Vec<u8>,
+}
+
+/// 本地文件选择阶段（不依赖网络）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaFilePhase {
+    /// 尚未选择。
+    Idle,
+    /// 文件选择器 / 文件读取进行中。
+    Choosing,
+    /// 已选择并通过本地嗅探，等待点击上传。
+    Chosen(PickedMediaFile),
+    /// 选择 / 校验失败（真实平台或本地问题）。
+    Failed(MediaFileProblem),
+}
+
+/// 只根据真实 magic bytes 识别本切片允许的图片类型；不确定返回 `None`。
+pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.starts_with(&PNG_SIGNATURE) {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+/// Media 类型 → GPUI 图片解码格式（仅 PNG / JPEG / WebP / GIF）。
+pub fn media_image_format(media_type: &str) -> Option<ImageFormat> {
+    match media_type {
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/webp" => Some(ImageFormat::Webp),
+        "image/gif" => Some(ImageFormat::Gif),
+        _ => None,
+    }
+}
+
+/// 校验一个真实选择的本地文件并判定声明类型。
+///
+/// 图片按真实 magic bytes 判定；其余必须是合法 UTF-8 文本（`text/plain`）。HTML / SVG
+/// 等文本伪装不在这里拒绝，交给服务端 400，并显示真实失败。
+pub fn prepare_picked_file(file: PickedFile) -> Result<PickedMediaFile, MediaFileProblem> {
+    let filename = file.filename.trim();
+    if filename.is_empty()
+        || filename.chars().count() > MEDIA_MAX_FILENAME_CHARS
+        || filename
+            .chars()
+            .any(|ch| ch == '\0' || ch == '/' || ch == '\\' || ch.is_control())
+    {
+        return Err(MediaFileProblem::FilenameInvalid);
+    }
+    if file.bytes.is_empty() {
+        return Err(MediaFileProblem::Empty);
+    }
+    if file.bytes.len() > MEDIA_MAX_BYTES {
+        return Err(MediaFileProblem::TooLarge);
+    }
+    let media_type = match sniff_image_media_type(&file.bytes) {
+        Some(media_type) => media_type,
+        None if std::str::from_utf8(&file.bytes).is_ok() => "text/plain",
+        None => return Err(MediaFileProblem::UnsupportedType),
+    };
+    Ok(PickedMediaFile {
+        filename: filename.to_owned(),
+        media_type: media_type.to_owned(),
+        size: file.bytes.len() as u64,
+        bytes: file.bytes,
+    })
+}
+
+fn file_problem_from_pick(error: PickedFileError) -> MediaFileProblem {
+    match error {
+        PickedFileError::Empty => MediaFileProblem::Empty,
+        PickedFileError::TooLarge => MediaFileProblem::TooLarge,
+        PickedFileError::ReadFailed | PickedFileError::PickerFailed => MediaFileProblem::PickFailed,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 无窗口状态控制器
 // ---------------------------------------------------------------------------
@@ -407,6 +733,8 @@ pub struct MediaController {
     upload_problem: Option<MediaFormProblem>,
     last_uploaded: Option<MediaAsset>,
     upload_epoch: u64,
+    file: MediaFilePhase,
+    file_epoch: u64,
 }
 
 impl MediaController {
@@ -429,6 +757,8 @@ impl MediaController {
             upload_problem: None,
             last_uploaded: None,
             upload_epoch: 0,
+            file: MediaFilePhase::Idle,
+            file_epoch: 0,
         }
     }
 
@@ -495,6 +825,19 @@ impl MediaController {
     /// 最近一次成功上传的真实资产（用于成功提示）。
     pub fn last_uploaded(&self) -> Option<&MediaAsset> {
         self.last_uploaded.as_ref()
+    }
+
+    /// 当前本地文件选择阶段。
+    pub fn file(&self) -> &MediaFilePhase {
+        &self.file
+    }
+
+    /// 已选择、等待上传的本地文件；仅在 `Chosen` 阶段存在。
+    pub fn picked_file(&self) -> Option<&PickedMediaFile> {
+        match &self.file {
+            MediaFilePhase::Chosen(file) => Some(file),
+            _ => None,
+        }
     }
 
     /// 以当前筛选与固定页大小构造某一 offset 的真实查询。
@@ -764,7 +1107,7 @@ impl MediaController {
 
     /// 开始文本资产上传；正在上传时拒绝并返回 `None`。
     pub fn begin_upload(&mut self) -> Option<u64> {
-        if self.upload == MediaUploadPhase::Uploading {
+        if self.upload == MediaUploadPhase::Uploading || self.file == MediaFilePhase::Choosing {
             return None;
         }
         self.upload_epoch = self.upload_epoch.wrapping_add(1);
@@ -788,6 +1131,9 @@ impl MediaController {
                 self.upload = MediaUploadPhase::Idle;
                 self.upload_problem = None;
                 self.last_uploaded = Some(asset);
+                // 上传成功后清掉待上传的本地文件（失败时保留，用户可重试）。
+                self.file_epoch = self.file_epoch.wrapping_add(1);
+                self.file = MediaFilePhase::Idle;
                 None
             }
             Err(error) => {
@@ -802,45 +1148,77 @@ impl MediaController {
     pub fn set_upload_problem(&mut self, problem: Option<MediaFormProblem>) {
         self.upload_problem = problem;
     }
+
+    /// 开始一次本地文件选择；上传中或已有选择进行中时拒绝。
+    pub fn begin_pick(&mut self) -> Option<u64> {
+        if self.upload == MediaUploadPhase::Uploading || self.file == MediaFilePhase::Choosing {
+            return None;
+        }
+        self.file_epoch = self.file_epoch.wrapping_add(1);
+        self.file = MediaFilePhase::Choosing;
+        Some(self.file_epoch)
+    }
+
+    /// 收回文件选择结果：过期 epoch 被丢弃；取消回到 `Idle`；平台 / 校验错误如实记录。
+    pub fn apply_pick(&mut self, epoch: u64, result: Result<Option<PickedFile>, PickedFileError>) {
+        if epoch != self.file_epoch || self.file != MediaFilePhase::Choosing {
+            return;
+        }
+        self.file = match result {
+            Ok(None) => MediaFilePhase::Idle,
+            Ok(Some(file)) => match prepare_picked_file(file) {
+                Ok(prepared) => MediaFilePhase::Chosen(prepared),
+                Err(problem) => MediaFilePhase::Failed(problem),
+            },
+            Err(error) => MediaFilePhase::Failed(file_problem_from_pick(error)),
+        };
+    }
+
+    /// 清除当前选择的文件（并让在途选择结果失效）。
+    pub fn clear_picked_file(&mut self) -> bool {
+        if self.file == MediaFilePhase::Idle {
+            return false;
+        }
+        self.file_epoch = self.file_epoch.wrapping_add(1);
+        self.file = MediaFilePhase::Idle;
+        true
+    }
 }
 
 fn validate_detail(detail: &MediaDetail, requested_id: &str) -> Result<(), MediaError> {
     if detail.asset.id != requested_id {
         return Err(MediaError::invalid_response());
     }
-    if let Some(content) = &detail.content
-        && (content.id != detail.asset.id
-            || content.media_type != detail.asset.media_type
-            || content.size != detail.asset.size
-            || content.sha256 != detail.asset.sha256)
+    // 文本预览与图片预览都使用真实内容：详情必须携带与元数据一致的 content，否则拒绝，
+    // 不渲染半真半假的预览。
+    let Some(content) = &detail.content else {
+        return Err(MediaError::invalid_response());
+    };
+    if content.id != detail.asset.id
+        || content.media_type != detail.asset.media_type
+        || content.size != detail.asset.size
+        || content.sha256 != detail.asset.sha256
     {
         return Err(MediaError::invalid_response());
     }
-    if detail.asset.media_type == "text/plain" {
-        match &detail.content {
-            Some(content) if content.text().is_some() => {}
-            _ => return Err(MediaError::invalid_response()),
-        }
+    if detail.asset.media_type == "text/plain" && content.text().is_none() {
+        return Err(MediaError::invalid_response());
     }
     Ok(())
 }
 
-/// 读取一条真实详情：先读元数据，仅对 `text/plain` 再读真实内容（避免为图片下载大块 base64）。
+/// 读取一条真实详情：先读元数据，再读真实内容（文本预览与图片预览都用真实字节）。
 async fn load_detail(source: &dyn MediaSource, id: String) -> Result<MediaDetail, MediaError> {
     let asset = source
         .get_media(id)
         .await
         .map_err(|error| MediaError::from_client(&error))?;
-    let content = if asset.media_type == "text/plain" {
-        Some(
-            source
-                .get_media_content(asset.id.clone())
-                .await
-                .map_err(|error| MediaError::from_client(&error))?,
-        )
-    } else {
-        None
-    };
+    let content = Some(
+        source
+            .get_media_content(asset.id.clone())
+            .await
+            .map_err(|error| MediaError::from_client(&error))?,
+    );
     Ok(MediaDetail { asset, content })
 }
 
@@ -891,6 +1269,7 @@ enum MediaTextKey {
     FieldId,
     FieldCreated,
     PreviewTitle,
+    ImagePreviewTitle,
     PreviewUnavailable,
     PreviewFailed,
     DeleteAction,
@@ -910,10 +1289,21 @@ enum MediaTextKey {
     Uploading,
     UploadSuccess,
     UploadBinaryNote,
+    FileUploadTitle,
+    FileUploadDescription,
+    PickFileAction,
+    FilePickerPrompt,
+    PickingFile,
+    FileSelected,
+    UploadSelectedAction,
+    ClearFileAction,
     ProblemFilenameMissing,
     ProblemFilenameInvalid,
     ProblemTextEmpty,
     ProblemTooLarge,
+    ProblemFileEmpty,
+    ProblemFileUnsupported,
+    ProblemFilePickFailed,
     UploadRejected,
     CopyLabel,
 }
@@ -962,6 +1352,7 @@ impl MediaTextKey {
         Self::FieldId,
         Self::FieldCreated,
         Self::PreviewTitle,
+        Self::ImagePreviewTitle,
         Self::PreviewUnavailable,
         Self::PreviewFailed,
         Self::DeleteAction,
@@ -981,10 +1372,21 @@ impl MediaTextKey {
         Self::Uploading,
         Self::UploadSuccess,
         Self::UploadBinaryNote,
+        Self::FileUploadTitle,
+        Self::FileUploadDescription,
+        Self::PickFileAction,
+        Self::FilePickerPrompt,
+        Self::PickingFile,
+        Self::FileSelected,
+        Self::UploadSelectedAction,
+        Self::ClearFileAction,
         Self::ProblemFilenameMissing,
         Self::ProblemFilenameInvalid,
         Self::ProblemTextEmpty,
         Self::ProblemTooLarge,
+        Self::ProblemFileEmpty,
+        Self::ProblemFileUnsupported,
+        Self::ProblemFilePickFailed,
         Self::UploadRejected,
         Self::CopyLabel,
     ];
@@ -993,9 +1395,9 @@ impl MediaTextKey {
 const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
     (
         MediaTextKey::Subtitle,
-        "按用户与租户隔离的真实媒体资产。当前切片展示安全元数据、真实文本内容预览与文本资产上传；二进制上传与图片预览尚未实现。",
-        "Real media assets isolated per user and tenant. This slice shows safe metadata, real text previews and text-asset upload; binary upload and image previews are not implemented yet.",
-        "أصول وسائط حقيقية معزولة حسب المستخدم والمستأجر. يعرض هذا الإصدار البيانات الوصفية الآمنة ومعاينات النصوص الحقيقية ورفع أصول النصوص؛ رفع الملفات الثنائية ومعاينة الصور غير منفّذين بعد.",
+        "按用户与租户隔离的真实媒体资产。当前切片展示安全元数据、真实文本与图片预览、文本与本地文件上传；文件夹、标签与签名 URL 尚未实现。",
+        "Real media assets isolated per user and tenant. This slice shows safe metadata, real text and image previews, and text / local-file uploads; folders, tags and signed URLs are not implemented yet.",
+        "أصول وسائط حقيقية معزولة حسب المستخدم والمستأجر. يعرض هذا الإصدار البيانات الوصفية الآمنة ومعاينات النصوص والصور الحقيقية ورفع النصوص والملفات المحلية؛ المجلدات والوسوم وعناوين URL الموقّعة غير منفّذة بعد.",
     ),
     (
         MediaTextKey::ListTitle,
@@ -1198,10 +1600,16 @@ const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
         "معاينة النص",
     ),
     (
+        MediaTextKey::ImagePreviewTitle,
+        "图片预览",
+        "Image preview",
+        "معاينة الصورة",
+    ),
+    (
         MediaTextKey::PreviewUnavailable,
-        "该二进制类型的内容已由服务端保存，但本页不渲染图片缩略图或大图：二进制预览 UI 尚未实现。",
-        "The server stored this binary content, but this page does not render image thumbnails or full images: binary preview UI is not implemented yet.",
-        "خزّن الخادم هذا المحتوى الثنائي، لكن هذه الصفحة لا تعرض المصغّرات أو الصور الكاملة: واجهة معاينة الملفات الثنائية غير منفّذة بعد.",
+        "该资产类型不在本页预览范围内（仅支持 text/plain 文本与 PNG / JPEG / WebP / GIF 图片）。",
+        "That asset type is outside this page's preview support (only text/plain text and PNG / JPEG / WebP / GIF images are rendered).",
+        "نوع الأصل هذا خارج نطاق المعاينة في هذه الصفحة (يُعرض فقط نص text/plain وصور PNG / JPEG / WebP / GIF).",
     ),
     (
         MediaTextKey::PreviewFailed,
@@ -1297,9 +1705,70 @@ const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
     ),
     (
         MediaTextKey::UploadBinaryNote,
-        "二进制文件（PNG / JPEG / WebP / GIF）上传 UI 与图片缩略图尚未实现；本页不提供假上传按钮。上方可以创建真实的 text/plain 文本资产。",
-        "Binary file (PNG / JPEG / WebP / GIF) upload UI and image thumbnails are not implemented yet; this page offers no fake upload button. Use the form above to create real text/plain text assets.",
-        "واجهة رفع الملفات الثنائية (PNG / JPEG / WebP / GIF) ومصغّرات الصور غير منفّذة بعد؛ لا تقدّم هذه الصفحة زر رفع وهميًا. استخدم النموذج أعلاه لإنشاء أصول text/plain حقيقية.",
+        "上方可直接创建文本资产；下方“选择文件”在桌面打开系统文件对话框、在 Web 打开浏览器文件选择。支持 PNG / JPEG / WebP / GIF 与 UTF-8 文本，单个文件最大 512 KiB；类型由真实字节嗅探，服务端再次校验。列表缩略图、拖拽上传与文件下载/签名 URL 尚未实现。",
+        "The form above creates text assets directly; “Choose file” below opens the system file dialog on desktop and the browser file picker on Web. PNG / JPEG / WebP / GIF and UTF-8 text are supported, up to 512 KiB per file; the type is sniffed from real bytes and re-validated by the server. List thumbnails, drag-and-drop and file download / signed URLs are not implemented yet.",
+        "ينشئ النموذج أعلاه أصول النصوص مباشرة؛ زر «اختيار ملف» أدناه يفتح مربع حوار ملفات النظام على سطح المكتب ومنتقي ملفات المتصفح على الويب. تُدعم PNG / JPEG / WebP / GIF والنصوص بترميز UTF-8، بحد أقصى 512 KiB لكل ملف؛ يُستنتج النوع من البايتات الحقيقية ويعيد الخادم التحقق منه. مصغّرات القائمة والسحب والإفلات وتنزيل الملفات / عناوين URL الموقّعة غير منفّذة بعد.",
+    ),
+    (
+        MediaTextKey::FileUploadTitle,
+        "本地文件上传",
+        "Local file upload",
+        "رفع ملف محلي",
+    ),
+    (
+        MediaTextKey::FileUploadDescription,
+        "选择本机文件并先查看真实嗅探结果，再点击上传；桌面使用系统文件对话框，Web 使用浏览器文件选择器。",
+        "Choose a local file, review the real sniffed result, then upload; desktop uses the system file dialog and Web uses the browser file picker.",
+        "اختر ملفًا محليًا وراجع نتيجة الاستنتاج الحقيقية ثم ارفعه؛ يستخدم سطح المكتب مربع حوار ملفات النظام ويستخدم الويب منتقي ملفات المتصفح.",
+    ),
+    (
+        MediaTextKey::PickFileAction,
+        "选择文件…",
+        "Choose file…",
+        "اختيار ملف…",
+    ),
+    (
+        MediaTextKey::FilePickerPrompt,
+        "选择媒体文件",
+        "Choose a media file",
+        "اختر ملف وسائط",
+    ),
+    (
+        MediaTextKey::PickingFile,
+        "正在等待文件选择…",
+        "Waiting for file selection…",
+        "في انتظار اختيار الملف…",
+    ),
+    (
+        MediaTextKey::FileSelected,
+        "已选择",
+        "Selected",
+        "تم الاختيار",
+    ),
+    (
+        MediaTextKey::UploadSelectedAction,
+        "上传所选文件",
+        "Upload selected file",
+        "رفع الملف المختار",
+    ),
+    (MediaTextKey::ClearFileAction, "清除", "Clear", "مسح"),
+    (
+        MediaTextKey::ProblemFileEmpty,
+        "所选文件为空",
+        "The selected file is empty",
+        "الملف المختار فارغ",
+    ),
+    (
+        MediaTextKey::ProblemFileUnsupported,
+        "不支持的本地文件：只接受 PNG / JPEG / WebP / GIF 图片或合法 UTF-8 文本。",
+        "Unsupported local file: only PNG / JPEG / WebP / GIF images or valid UTF-8 text are accepted.",
+        "ملف محلي غير مدعوم: تُقبل فقط صور PNG / JPEG / WebP / GIF أو نص UTF-8 صالح.",
+    ),
+    (
+        MediaTextKey::ProblemFilePickFailed,
+        "文件选择器不可用，或读取所选文件失败；没有发送上传请求。",
+        "The file picker is unavailable or the selected file could not be read; no upload request was sent.",
+        "منتقي الملفات غير متاح أو تعذّرت قراءة الملف المختار؛ لم يُرسل طلب رفع.",
     ),
     (
         MediaTextKey::ProblemFilenameMissing,
@@ -1378,6 +1847,26 @@ fn upload_problem_text(lang: Lang, problem: MediaFormProblem) -> &'static str {
     }
 }
 
+fn file_problem_text(lang: Lang, problem: MediaFileProblem) -> &'static str {
+    match problem {
+        MediaFileProblem::FilenameInvalid => text(lang, MediaTextKey::ProblemFilenameInvalid),
+        MediaFileProblem::Empty => text(lang, MediaTextKey::ProblemFileEmpty),
+        MediaFileProblem::TooLarge => text(lang, MediaTextKey::ProblemTooLarge),
+        MediaFileProblem::UnsupportedType => text(lang, MediaTextKey::ProblemFileUnsupported),
+        MediaFileProblem::PickFailed => text(lang, MediaTextKey::ProblemFilePickFailed),
+    }
+}
+
+fn picked_file_notice(lang: Lang, file: &PickedMediaFile) -> String {
+    format!(
+        "{}: {} · {} · {}",
+        text(lang, MediaTextKey::FileSelected),
+        file.filename,
+        file.media_type,
+        format_bytes(file.size)
+    )
+}
+
 fn count_text(lang: Lang, loaded: usize, total: u64) -> String {
     text(lang, MediaTextKey::CountFormat)
         .replace("{loaded}", &loaded.to_string())
@@ -1452,7 +1941,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// 可独立挂载的 Media 页面实体。
 ///
 /// 用 `cx.new(|_| MediaPage::new(client, theme, lang))` 创建；首次渲染自动加载第一页。
-/// 文本上传只在点击"上传文本资产"或宿主传入请求时执行；没有假上传 / 假预览按钮。
+/// 文本上传与本地文件上传只在用户点击后执行；没有假上传 / 假预览按钮。
 pub struct MediaPage {
     controller: MediaController,
     theme: DshTheme,
@@ -1633,7 +2122,12 @@ impl MediaPage {
         .detach();
     }
 
-    fn start_upload(&mut self, request: UploadMediaRequest, cx: &mut Context<Self>) {
+    fn start_upload(
+        &mut self,
+        request: UploadMediaRequest,
+        reset_text_form: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(epoch) = self.controller.begin_upload() else {
             return;
         };
@@ -1650,7 +2144,9 @@ impl MediaPage {
                     cx.emit(event);
                 }
                 if succeeded {
-                    page.form_reset_pending = true;
+                    if reset_text_form {
+                        page.form_reset_pending = true;
+                    }
                     page.start_refresh(cx);
                 }
                 cx.notify();
@@ -1796,12 +2292,48 @@ impl MediaPage {
         match build_text_upload(&filename, &body) {
             Ok(request) => {
                 self.form_reset_pending = false;
-                self.start_upload(request, cx);
+                self.start_upload(request, true, cx);
             }
             Err(problem) => {
                 self.controller.set_upload_problem(Some(problem));
                 cx.notify();
             }
+        }
+    }
+
+    fn on_pick_file_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(epoch) = self.controller.begin_pick() else {
+            return;
+        };
+        let prompt: SharedString = text(self.lang, MediaTextKey::FilePickerPrompt).into();
+        // 必须在点击处理中同步打开平台选择器：Web 端只有仍处于用户手势内才允许 input.click()。
+        let picker = pick_local_file(cx, prompt, MEDIA_PICKER_ACCEPT);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |page, cx| {
+                page.controller.apply_pick(epoch, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_upload_file_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.controller.picked_file().cloned() else {
+            return;
+        };
+        let request = UploadMediaRequest::from_bytes(
+            file.filename.clone(),
+            file.media_type.clone(),
+            &file.bytes,
+        );
+        self.start_upload(request, false, cx);
+    }
+
+    fn on_clear_file_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.clear_picked_file() {
+            cx.notify();
         }
     }
 
@@ -2055,6 +2587,7 @@ impl MediaPage {
 
     fn upload_card(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let uploading = *self.controller.upload() == MediaUploadPhase::Uploading;
+        let choosing = matches!(self.controller.file(), MediaFilePhase::Choosing);
 
         let filename_slot: AnyElement = match &self.filename_input {
             Some(input) => div()
@@ -2114,6 +2647,151 @@ impl MediaPage {
                     )
                     .child(text(lang, MediaTextKey::Uploading)),
                 );
+        }
+
+        let pick_button = Button::outline("media-upload-file", palette)
+            .size(ButtonSize::Sm)
+            .icon(IconKind::Paperclip)
+            .label(text(lang, MediaTextKey::PickFileAction))
+            .accessibility_id("media-upload-file")
+            .disabled(uploading || choosing)
+            .on_click(cx.listener(Self::on_pick_file_click));
+        let mut file_section = div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_8))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(DSH_HAIRLINE_WIDTH))
+                    .bg(color(palette.border.l1)),
+            )
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        Icon::new(IconKind::Paperclip)
+                            .size(16.0)
+                            .color(color(palette.label.secondary)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_BASE_16_STRONG,
+                        )
+                        .child(text(lang, MediaTextKey::FileUploadTitle)),
+                    ),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, MediaTextKey::FileUploadDescription)),
+            )
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_8))
+                    .child(pick_button.into_any_element())
+                    .when(choosing, |this| {
+                        this.child(
+                            Icon::new(IconKind::Spinner)
+                                .size(14.0)
+                                .color(color(palette.label.tertiary)),
+                        )
+                        .child(
+                            apply_type(
+                                div().text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(text(lang, MediaTextKey::PickingFile)),
+                        )
+                    }),
+            );
+        match self.controller.file() {
+            MediaFilePhase::Chosen(file) => {
+                let upload_selected = Button::primary("media-upload-selected", palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Upload)
+                    .label(text(lang, MediaTextKey::UploadSelectedAction))
+                    .accessibility_id("media-upload-selected")
+                    .disabled(uploading)
+                    .on_click(cx.listener(Self::on_upload_file_click));
+                let clear = Button::ghost("media-clear-file", palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Close)
+                    .label(text(lang, MediaTextKey::ClearFileAction))
+                    .accessibility_id("media-clear-file")
+                    .disabled(uploading)
+                    .on_click(cx.listener(Self::on_clear_file_click));
+                file_section = file_section.child(
+                    div()
+                        .v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(DSH_SPACE_8))
+                        .px(px(MEDIA_CARD_PADDING))
+                        .py(px(DSH_SPACE_10))
+                        .bg(color(palette.bg.layer_2))
+                        .child(
+                            div()
+                                .flex_row_dir(cx)
+                                .items_start()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(DSH_SPACE_8))
+                                .child(
+                                    Icon::new(media_icon(&file.media_type))
+                                        .size(14.0)
+                                        .color(color(palette.accessible.info)),
+                                )
+                                .child(
+                                    apply_type(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_color(color(palette.label.secondary)),
+                                        DSH_TYPE_SMALL,
+                                    )
+                                    .child(picked_file_notice(lang, file)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_row_dir(cx)
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(DSH_SPACE_8))
+                                .child(upload_selected.into_any_element())
+                                .child(clear.into_any_element()),
+                        ),
+                );
+            }
+            MediaFilePhase::Failed(problem) => {
+                file_section = file_section.child(Self::notice_row(
+                    palette,
+                    cx,
+                    file_problem_text(lang, *problem),
+                    IconKind::CircleAlert,
+                    palette.accessible.warning,
+                ));
+            }
+            MediaFilePhase::Idle | MediaFilePhase::Choosing => {}
         }
 
         let mut card = Self::card(palette)
@@ -2182,7 +2860,8 @@ impl MediaPage {
                     )
                     .child(text_slot),
             )
-            .child(actions);
+            .child(actions)
+            .child(file_section);
 
         if let Some(problem) = self.controller.upload_problem() {
             card = card.child(Self::notice_row(
@@ -2463,6 +3142,52 @@ impl MediaPage {
                             )
                             .into_any_element(),
                         },
+                        None => Self::notice_row(
+                            palette,
+                            cx,
+                            text(lang, MediaTextKey::PreviewFailed),
+                            IconKind::CircleAlert,
+                            palette.accessible.error,
+                        )
+                        .into_any_element(),
+                    };
+                    card = card.child(preview);
+                } else if let Some(format) = media_image_format(&asset.media_type) {
+                    // 真实图片预览：直接用服务端返回的真实字节交给 gpui 图片解码器；
+                    // 解码失败时 gpui 不显示伪造缩略图。
+                    let preview: AnyElement = match &detail.content {
+                        Some(content) => {
+                            let image = Arc::new(Image::from_bytes(format, content.data.clone()));
+                            div()
+                                .v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(DSH_SPACE_6))
+                                .child(
+                                    apply_type(
+                                        div().text_color(color(palette.label.secondary)),
+                                        DSH_TYPE_MICRO_STRONG,
+                                    )
+                                    .child(text(lang, MediaTextKey::ImagePreviewTitle)),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .rounded(px(DSH_RADIUS_LG))
+                                        .border(px(DSH_HAIRLINE_WIDTH))
+                                        .border_color(color(palette.border.l1))
+                                        .bg(color(palette.bg.layer_2))
+                                        .overflow_hidden()
+                                        .child(
+                                            img(image)
+                                                .w_full()
+                                                .h(px(MEDIA_IMAGE_PREVIEW_HEIGHT))
+                                                .object_fit(ObjectFit::Contain),
+                                        ),
+                                )
+                                .into_any_element()
+                        }
                         None => Self::notice_row(
                             palette,
                             cx,
@@ -2981,16 +3706,21 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use chiron_client::{
-        ClientError, MediaAsset, MediaContent, MediaPage as MediaPageData, MediaQuery,
-        TransportErrorKind, UploadMediaRequest,
+        ClientError, MEDIA_MAX_BYTES, MediaAsset, MediaContent, MediaPage as MediaPageData,
+        MediaQuery, TransportErrorKind, UploadMediaRequest,
     };
 
     // 不 `use super::*`：gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏并导致递归。
+    #[cfg(not(target_arch = "wasm32"))]
+    use super::read_selected_path;
     use super::{
         MediaController, MediaDeletePhase, MediaDetail, MediaDetailPhase, MediaError,
-        MediaErrorKind, MediaEvent, MediaFormProblem, MediaFuture, MediaLoad, MediaPage,
-        MediaSource, MediaTextKey, MediaUploadPhase, build_text_upload, count_text, error_text,
-        format_bytes, format_timestamp, load_detail, text, upload_problem_text, uploaded_notice,
+        MediaErrorKind, MediaEvent, MediaFilePhase, MediaFileProblem, MediaFormProblem,
+        MediaFuture, MediaLoad, MediaPage, MediaSource, MediaTextKey, MediaUploadPhase, PickedFile,
+        PickedFileError, PickedMediaFile, build_text_upload, count_text, error_text,
+        file_problem_text, format_bytes, format_timestamp, load_detail, media_image_format,
+        picked_file_notice, prepare_picked_file, sniff_image_media_type, text, upload_problem_text,
+        uploaded_notice,
     };
     use crate::dsh_theme::dsh_theme_for;
     use crate::i18n::Lang;
@@ -3130,6 +3860,25 @@ mod tests {
             limit: 20,
             offset,
         }
+    }
+
+    fn png_header() -> Vec<u8> {
+        vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    }
+
+    fn jpeg_header() -> Vec<u8> {
+        vec![0xFF, 0xD8, 0xFF, 0xE0]
+    }
+
+    fn webp_header() -> Vec<u8> {
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        bytes.extend_from_slice(b"WEBP");
+        bytes
+    }
+
+    fn gif_header() -> Vec<u8> {
+        b"GIF89a".to_vec()
     }
 
     fn http(status: u16, code: &str) -> ClientError {
@@ -3363,12 +4112,16 @@ mod tests {
     }
 
     #[test]
-    fn detail_is_validated_and_binary_skips_content() {
+    fn detail_is_validated_for_text_and_image_content() {
         let source = Arc::new(FakeSource::new());
+        let png_asset = asset("media_png", "pixel.png", "image/png", 8);
         let mut controller = ready_controller(
             &source,
-            vec![asset("media_1", "notes.txt", "text/plain", 5)],
-            1,
+            vec![
+                asset("media_1", "notes.txt", "text/plain", 5),
+                png_asset.clone(),
+            ],
+            2,
         );
         let ticket = controller.begin_detail("media_1").expect("detail starts");
         assert_eq!(
@@ -3430,6 +4183,37 @@ mod tests {
             MediaDetailPhase::Failed { error, .. } if error.kind == MediaErrorKind::InvalidResponse
         ));
 
+        // Image details require real content too: the preview decodes these exact bytes.
+        let image_detail = MediaDetail {
+            asset: png_asset.clone(),
+            content: Some(content("media_png", "image/png", &png_header())),
+        };
+        let ticket = controller
+            .begin_detail("media_png")
+            .expect("image detail starts");
+        assert!(
+            controller
+                .apply_detail(ticket, "media_png", Ok(image_detail.clone()))
+                .is_none()
+        );
+        assert_eq!(controller.detail(), &MediaDetailPhase::Ready(image_detail));
+        let ticket = controller
+            .begin_detail("media_png")
+            .expect("image detail reload");
+        let no_image_content = MediaDetail {
+            asset: png_asset,
+            content: None,
+        };
+        assert!(
+            controller
+                .apply_detail(ticket, "media_png", Ok(no_image_content))
+                .is_none()
+        );
+        assert!(matches!(
+            controller.detail(),
+            MediaDetailPhase::Failed { error, .. } if error.kind == MediaErrorKind::InvalidResponse
+        ));
+
         controller.close_detail();
         assert_eq!(controller.detail(), &MediaDetailPhase::Closed);
         // A stale detail result after close is ignored.
@@ -3455,7 +4239,7 @@ mod tests {
     }
 
     #[test]
-    fn load_detail_fetches_content_only_for_text_assets() {
+    fn load_detail_fetches_real_content_for_text_and_images() {
         let source = Arc::new(FakeSource::new());
         source.set_asset(Ok(asset("media_1", "notes.txt", "text/plain", 5)));
         source.set_content(Ok(content("media_1", "text/plain", b"hello")));
@@ -3465,17 +4249,19 @@ mod tests {
         assert_eq!(source.calls(), vec!["get", "content"]);
 
         let source = Arc::new(FakeSource::new());
-        source.set_asset(Ok(asset("media_2", "pixel.png", "image/png", 67)));
+        source.set_asset(Ok(asset("media_2", "pixel.png", "image/png", 8)));
+        source.set_content(Ok(content("media_2", "image/png", &png_header())));
         let detail =
             block_on(load_detail(source.as_ref(), "media_2".to_owned())).expect("binary detail");
-        assert!(
-            detail.content.is_none(),
-            "binary content is not downloaded for previews"
+        assert_eq!(
+            detail.content.as_ref().expect("image content").data,
+            png_header(),
+            "image bytes are fetched from the real content endpoint for preview"
         );
         assert_eq!(
             source.calls(),
-            vec!["get"],
-            "no content call for image types"
+            vec!["get", "content"],
+            "image details fetch metadata and real content"
         );
 
         let source = Arc::new(FakeSource::new());
@@ -3634,6 +4420,272 @@ mod tests {
         assert_eq!(event, Some(MediaEvent::Unauthenticated));
         let stale = controller.apply_upload(epoch + 1, Ok(asset("x", "x.txt", "text/plain", 1)));
         assert!(stale.is_none());
+    }
+
+    #[test]
+    fn file_selection_state_uses_real_platform_results_and_sniffs_bytes() {
+        let source = Arc::new(FakeSource::new());
+        let mut controller = MediaController::new(source);
+        assert_eq!(controller.file(), &MediaFilePhase::Idle);
+        assert!(controller.picked_file().is_none());
+        assert!(!controller.clear_picked_file());
+
+        let epoch = controller.begin_pick().expect("picker starts");
+        assert_eq!(controller.file(), &MediaFilePhase::Choosing);
+        assert!(
+            controller.begin_pick().is_none(),
+            "file pick is single-flight"
+        );
+        assert!(
+            controller.begin_upload().is_none(),
+            "no upload while the file picker is pending"
+        );
+        controller.apply_pick(epoch + 1, Err(PickedFileError::PickerFailed));
+        assert_eq!(
+            controller.file(),
+            &MediaFilePhase::Choosing,
+            "a stale picker result is ignored"
+        );
+        controller.apply_pick(epoch, Ok(None));
+        assert_eq!(
+            controller.file(),
+            &MediaFilePhase::Idle,
+            "cancelling the picker is not an error"
+        );
+
+        // Real image bytes become a Chosen pending upload with real filename / size / type.
+        let epoch = controller.begin_pick().expect("picker starts");
+        controller.apply_pick(
+            epoch,
+            Ok(Some(PickedFile {
+                filename: "pixel.png".to_owned(),
+                bytes: png_header(),
+            })),
+        );
+        let MediaFilePhase::Chosen(file) = controller.file() else {
+            panic!("expected a chosen file, got {:?}", controller.file());
+        };
+        assert_eq!(file.filename, "pixel.png");
+        assert_eq!(file.media_type, "image/png");
+        assert_eq!(file.size, 8);
+        assert_eq!(file.bytes, png_header());
+        assert_eq!(controller.picked_file(), Some(file));
+
+        // A failed upload keeps the real selection for retry; success clears it.
+        let upload_epoch = controller.begin_upload().expect("upload starts");
+        assert!(
+            controller
+                .apply_upload(upload_epoch, Err(error(MediaErrorKind::Server, Some(500))))
+                .is_none()
+        );
+        assert!(
+            matches!(controller.file(), MediaFilePhase::Chosen(_)),
+            "failed upload keeps the selected file"
+        );
+        let upload_epoch = controller.begin_upload().expect("retry starts");
+        assert!(
+            controller
+                .apply_upload(
+                    upload_epoch,
+                    Ok(asset("media_new", "pixel.png", "image/png", 8)),
+                )
+                .is_none()
+        );
+        assert_eq!(controller.file(), &MediaFilePhase::Idle);
+        assert!(controller.picked_file().is_none());
+
+        // Platform errors and content sniff failures are recorded as real local problems.
+        for (platform, expected) in [
+            (PickedFileError::PickerFailed, MediaFileProblem::PickFailed),
+            (PickedFileError::ReadFailed, MediaFileProblem::PickFailed),
+            (PickedFileError::TooLarge, MediaFileProblem::TooLarge),
+            (PickedFileError::Empty, MediaFileProblem::Empty),
+        ] {
+            let epoch = controller.begin_pick().expect("picker starts");
+            controller.apply_pick(epoch, Err(platform));
+            assert_eq!(controller.file(), &MediaFilePhase::Failed(expected));
+        }
+        let epoch = controller.begin_pick().expect("picker starts");
+        controller.apply_pick(
+            epoch,
+            Ok(Some(PickedFile {
+                filename: "x.bin".to_owned(),
+                bytes: vec![0xFF, 0xFE],
+            })),
+        );
+        assert_eq!(
+            controller.file(),
+            &MediaFilePhase::Failed(MediaFileProblem::UnsupportedType)
+        );
+        assert!(controller.clear_picked_file());
+        assert_eq!(controller.file(), &MediaFilePhase::Idle);
+        let epoch = controller.begin_pick().expect("picker starts");
+        controller.apply_pick(
+            epoch,
+            Ok(Some(PickedFile {
+                filename: "notes.txt".to_owned(),
+                bytes: b"hello".to_vec(),
+            })),
+        );
+        assert!(matches!(
+            controller.file(),
+            MediaFilePhase::Chosen(file)
+                if file.media_type == "text/plain" && file.size == 5
+        ));
+        assert_eq!(
+            controller.picked_file().map(|file| file.bytes.as_slice()),
+            Some(b"hello".as_slice()),
+            "the selected text file keeps its real bytes"
+        );
+    }
+
+    #[test]
+    fn prepare_picked_file_sniffs_real_formats_limits_and_preview_mapping() {
+        for (bytes, expected) in [
+            (png_header(), "image/png"),
+            (jpeg_header(), "image/jpeg"),
+            (webp_header(), "image/webp"),
+            (gif_header(), "image/gif"),
+        ] {
+            let prepared: PickedMediaFile = prepare_picked_file(PickedFile {
+                filename: "  asset.bin  ".to_owned(),
+                bytes: bytes.clone(),
+            })
+            .expect("allowed image bytes");
+            assert_eq!(prepared.media_type, expected);
+            assert_eq!(
+                prepared.filename, "asset.bin",
+                "display filename is trimmed"
+            );
+            assert_eq!(prepared.size, bytes.len() as u64);
+            assert_eq!(prepared.bytes, bytes);
+        }
+        let text = prepare_picked_file(PickedFile {
+            filename: "notes.txt".to_owned(),
+            bytes: "hello 媒体".as_bytes().to_vec(),
+        })
+        .expect("valid UTF-8 text");
+        assert_eq!(text.media_type, "text/plain");
+        // Markup text is still text/plain locally; the server rejects it with a real 400.
+        assert_eq!(
+            prepare_picked_file(PickedFile {
+                filename: "page.html".to_owned(),
+                bytes: b"<html></html>".to_vec(),
+            })
+            .expect("text sniff")
+            .media_type,
+            "text/plain"
+        );
+        assert_eq!(
+            prepare_picked_file(PickedFile {
+                filename: "x.bin".to_owned(),
+                bytes: vec![0xFF, 0xFE],
+            })
+            .unwrap_err(),
+            MediaFileProblem::UnsupportedType
+        );
+        for filename in ["", "   ", "a/b.txt", "a\\b.txt", "a\0b.txt"] {
+            assert_eq!(
+                prepare_picked_file(PickedFile {
+                    filename: filename.to_owned(),
+                    bytes: png_header(),
+                })
+                .unwrap_err(),
+                MediaFileProblem::FilenameInvalid,
+                "{filename:?}"
+            );
+        }
+        assert_eq!(
+            prepare_picked_file(PickedFile {
+                filename: "a".repeat(256),
+                bytes: png_header(),
+            })
+            .unwrap_err(),
+            MediaFileProblem::FilenameInvalid
+        );
+        assert_eq!(
+            prepare_picked_file(PickedFile {
+                filename: "empty.txt".to_owned(),
+                bytes: Vec::new(),
+            })
+            .unwrap_err(),
+            MediaFileProblem::Empty
+        );
+        assert_eq!(
+            prepare_picked_file(PickedFile {
+                filename: "big.bin".to_owned(),
+                bytes: vec![b'a'; MEDIA_MAX_BYTES + 1],
+            })
+            .unwrap_err(),
+            MediaFileProblem::TooLarge
+        );
+
+        assert_eq!(sniff_image_media_type(b"plain text"), None);
+        assert_eq!(sniff_image_media_type(&png_header()), Some("image/png"));
+        assert!(media_image_format("image/png").is_some());
+        assert!(media_image_format("image/jpeg").is_some());
+        assert!(media_image_format("image/webp").is_some());
+        assert!(media_image_format("image/gif").is_some());
+        assert!(media_image_format("text/plain").is_none());
+        assert!(media_image_format("image/svg+xml").is_none());
+
+        // The real selected bytes become a real upload request (no path, no fabricated data).
+        let prepared: PickedMediaFile = prepare_picked_file(PickedFile {
+            filename: "pixel.png".to_owned(),
+            bytes: png_header(),
+        })
+        .expect("png prepared");
+        let request = UploadMediaRequest::from_bytes(
+            prepared.filename.clone(),
+            prepared.media_type.clone(),
+            &prepared.bytes,
+        );
+        assert_eq!(request.filename, "pixel.png");
+        assert_eq!(request.media_type, "image/png");
+        assert!(!request.data_base64.is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn desktop_path_reader_reads_real_files_and_enforces_limits() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "chiron-ui-media-path-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let png_path = dir.join("pixel.png");
+        std::fs::write(&png_path, png_header()).expect("write png");
+        let picked = read_selected_path(&png_path).expect("reads the real selected file");
+        assert_eq!(picked.filename, "pixel.png");
+        assert_eq!(picked.bytes, png_header());
+
+        assert_eq!(
+            read_selected_path(&dir).unwrap_err(),
+            PickedFileError::ReadFailed,
+            "a directory is not a selectable file"
+        );
+        let empty_path = dir.join("empty.txt");
+        std::fs::write(&empty_path, b"").expect("empty file");
+        assert_eq!(
+            read_selected_path(&empty_path).unwrap_err(),
+            PickedFileError::Empty
+        );
+        let big_path = dir.join("big.bin");
+        let file = std::fs::File::create(&big_path).expect("big file");
+        file.set_len((MEDIA_MAX_BYTES + 1) as u64)
+            .expect("sparse oversize file");
+        drop(file);
+        assert_eq!(
+            read_selected_path(&big_path).unwrap_err(),
+            PickedFileError::TooLarge
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3828,6 +4880,23 @@ mod tests {
             assert!(!count.contains("{loaded}") && !count.contains("{total}"));
             let notice = uploaded_notice(*lang, &asset("media_new", "notes.txt", "text/plain", 5));
             assert!(notice.contains("notes.txt") && notice.contains("media_new"));
+            let prepared = prepare_picked_file(PickedFile {
+                filename: "pixel.png".to_owned(),
+                bytes: png_header(),
+            })
+            .expect("prepared image");
+            let selected = picked_file_notice(*lang, &prepared);
+            assert!(selected.contains("pixel.png") && selected.contains("image/png"));
+            assert!(selected.contains("8 B"), "{selected}");
+            for problem in [
+                MediaFileProblem::FilenameInvalid,
+                MediaFileProblem::Empty,
+                MediaFileProblem::TooLarge,
+                MediaFileProblem::UnsupportedType,
+                MediaFileProblem::PickFailed,
+            ] {
+                assert!(!file_problem_text(*lang, problem).trim().is_empty());
+            }
         }
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(512), "512 B");
@@ -3903,9 +4972,11 @@ mod tests {
                 .apply_upload(1, Err(error(MediaErrorKind::Server, None)))
                 .is_none()
         );
+        controller.apply_pick(1, Err(PickedFileError::PickerFailed));
         assert_eq!(controller.list(), &MediaLoad::Idle);
         assert_eq!(controller.detail(), &MediaDetailPhase::Closed);
         assert_eq!(controller.delete(), &MediaDeletePhase::Idle);
         assert_eq!(controller.upload(), &MediaUploadPhase::Idle);
+        assert_eq!(controller.file(), &MediaFilePhase::Idle);
     }
 }

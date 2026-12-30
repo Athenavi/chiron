@@ -16,6 +16,23 @@ serde_json = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # 浏览器墙钟（Date.now）；std::time::SystemTime::now 在 wasm32-unknown-unknown 上会 trap。
 js-sys = "0.3"
+# Media 页面在 Web 端用真实的浏览器 `<input type="file">`（gpui 的 prompt_for_paths 在 Web
+# 明确返回 unsupported）；这些依赖只用于 wasm32 目标，版本与 chiron-client / chiron-web 锁定一致。
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Node",
+    "Window",
+] }
 
 [dev-dependencies]
 async-trait = "0.1"

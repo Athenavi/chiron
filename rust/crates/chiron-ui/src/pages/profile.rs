@@ -3,7 +3,10 @@
 //! - 身份来自真实 `ChironClient::current_session()`（或调用方传入的真实 `AuthUser`）；
 //! - 登出调用真实 `logout()`；失败后重新读取会话，按客户端真实本地状态决定是否结束；
 //! - 偏好仅为 `get_preferences()` 的只读展示，不提供保存；
-//! - profile 更新、改密、2FA / Windows Hello、API key 在现有后端不存在，页面明确标注且不提供控件。
+//! - 显示名更新与改密调用真实 `update_profile` / `change_password`；成功后刷新页面内的
+//!   真实 `AuthUser`。Shell 顶部/聊天的同步由 Shell owner 通过实体观察或事件挂钩完成；
+//!   本页不伪造 Shell 状态。
+//! - 2FA / Windows Hello / API key 仍无后端，页面明确标注且不提供控件。
 //!
 //! 本模块不引用 `AppShell` 或 `shell::*` 的私有状态，可在桌面与 wasm 复用。
 //!
@@ -32,25 +35,34 @@
 //! // changed |= page.set_lang(lang);
 //! // if changed { cx.notify(); }
 //! ```
+//!
+//! 显示名/改密成功后**不新增** `ProfileEvent` 变体（避免破坏既有 Shell `match`）。Shell
+//! owner 需要在创建实体时用 `cx.observe(&page, ...)` 读取 `page.read(cx).user()`，把真实
+//! 更新后的用户同步到 `auth_user` 与 Chat 用户缓存；只依赖既有 `ProfileEvent` 时，顶部/
+//! 会话侧栏的名称仍会保持旧值。
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chiron_client::{AuthUser, ChironClient, ClientError, TransportErrorKind, UserPreferences};
+use chiron_client::{
+    AuthUser, ChangePasswordRequest, ChironClient, ClientError, PROFILE_NAME_MAX_CHARS,
+    TransportErrorKind, UpdateProfileRequest, UserPreferences,
+};
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
 use gpui_kit::*;
 
-use crate::components::{Badge, BadgeTone, Button, ButtonSize, apply_type, color};
+use crate::components::{Badge, BadgeTone, Button, ButtonSize, InputField, apply_type, color};
 use crate::dsh_theme::{DshPalette as Palette, DshTheme, dsh_theme_for};
 use crate::dsh_tokens::{
-    DSH_HAIRLINE_WIDTH, DSH_RADIUS_MD, DSH_RADIUS_XL, DSH_SPACE_2, DSH_SPACE_6, DSH_SPACE_8,
-    DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_20, DSH_SPACE_24, DSH_SPACE_32,
-    DSH_TYPE_BASE_16_STRONG, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_SMALL,
-    DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
+    DSH_HAIRLINE_WIDTH, DSH_RADIUS_MD, DSH_RADIUS_XL, DSH_SPACE_2, DSH_SPACE_4, DSH_SPACE_6,
+    DSH_SPACE_8, DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_20, DSH_SPACE_24,
+    DSH_SPACE_32, DSH_TYPE_BASE_16_STRONG, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG,
+    DSH_TYPE_SMALL, DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
@@ -66,6 +78,10 @@ const PROFILE_STATE_ICON_SIZE: f32 = 44.0;
 const PROFILE_FIELD_MIN_WIDTH: f32 = 210.0;
 /// 设置行最小高度。
 const PROFILE_ROW_MIN_HEIGHT: f32 = 44.0;
+/// 新口令的最小 UTF-8 字节数；与网关既有策略一致，仅用于本地即时校验。
+const PROFILE_PASSWORD_MIN_BYTES: usize = 8;
+/// 新口令的最大 UTF-8 字节数；与网关既有策略一致，仅用于本地即时校验。
+const PROFILE_PASSWORD_MAX_BYTES: usize = 128;
 
 // ---------------------------------------------------------------------------
 // 数据源抽象
@@ -83,8 +99,8 @@ pub type ProfileFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Profile 页的最小数据源。
 ///
-/// 只包含页面实际会调用的三个只读/动作接口：当前会话、登出、读取偏好。
-/// 故意没有 `save_preferences` 或更新用户的方法——这些能力尚无后端，页面不能伪装成功。
+/// 当前会话、登出、偏好读取必须由实现提供；显示名更新与改密提供默认拒绝实现，只有真实
+/// 支持这些操作的 transport 才覆盖。故意没有偏好保存、2FA 或 API key 方法。
 pub trait ProfileSource: Send + Sync {
     /// 读取当前登录会话；401 必须映射为 [`ClientError::Unauthenticated`]。
     fn current_session(&self) -> ProfileFuture<'_, Result<AuthUser, ClientError>>;
@@ -95,6 +111,31 @@ pub trait ProfileSource: Send + Sync {
     fn logout(&self) -> ProfileFuture<'_, Result<(), ClientError>>;
     /// 读取当前用户的真实偏好（只读展示）。
     fn get_preferences(&self) -> ProfileFuture<'_, Result<UserPreferences, ClientError>>;
+    /// 只更新当前登录用户的显示名（目标账号由当前会话决定，不存在 id 参数）。
+    fn update_profile<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> ProfileFuture<'a, Result<AuthUser, ClientError>> {
+        let _ = name;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "profile updates are not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 修改当前登录用户的口令；已有口令账号由网关校验旧口令。
+    fn change_password<'a>(
+        &'a self,
+        old_password: &'a str,
+        new_password: &'a str,
+    ) -> ProfileFuture<'a, Result<AuthUser, ClientError>> {
+        let _ = (old_password, new_password);
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "password changes are not supported by this profile source".to_owned(),
+            ))
+        })
+    }
 }
 
 /// 用真实 [`ChironClient`] 实现 [`ProfileSource`] 的生产适配器。
@@ -120,6 +161,29 @@ impl ProfileSource for ClientProfileSource {
 
     fn get_preferences(&self) -> ProfileFuture<'_, Result<UserPreferences, ClientError>> {
         Box::pin(async move { self.client.get_preferences().await })
+    }
+
+    fn update_profile<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> ProfileFuture<'a, Result<AuthUser, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .update_profile(&UpdateProfileRequest::new(name))
+                .await
+        })
+    }
+
+    fn change_password<'a>(
+        &'a self,
+        old_password: &'a str,
+        new_password: &'a str,
+    ) -> ProfileFuture<'a, Result<AuthUser, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .change_password(&ChangePasswordRequest::new(old_password, new_password))
+                .await
+        })
     }
 }
 
@@ -325,6 +389,88 @@ pub enum LogoutPhase {
     Failed(ProfileError),
 }
 
+/// 新口令未通过既有强度/长度策略的原因（与网关策略保持一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordPolicyIssue {
+    /// 口令短于 8 UTF-8 字节。
+    TooShort,
+    /// 口令长于 128 UTF-8 字节。
+    TooLong,
+    /// 缺少大写字母。
+    MissingUppercase,
+    /// 缺少小写字母。
+    MissingLowercase,
+    /// 缺少数字。
+    MissingDigit,
+    /// 缺少特殊字符（标点、符号或空格）。
+    MissingSpecial,
+}
+
+/// 显示名更新表单的客户端/服务端失败分类（不携带服务器原文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameUpdateError {
+    /// 本地校验：trim 后为空。
+    Empty,
+    /// 本地校验：超过最大字符数。
+    TooLong,
+    /// 服务端以 400 `invalid_profile` 拒绝。
+    Rejected,
+    /// 服务端以 409 拒绝。
+    Conflict,
+    /// 其他错误；只保留脱敏后的类别与状态码。
+    Client(ProfileError),
+}
+
+/// 显示名更新动作的状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameUpdatePhase {
+    /// 尚无进行中的动作，也没有成功/失败反馈。
+    Idle,
+    /// 真实 `update_profile` 正在执行；表单与相关动作禁用，重复提交被拒绝。
+    Submitting,
+    /// 已成功保存并刷新真实 `AuthUser`。
+    Succeeded,
+    /// 保存失败；页面保持登录并显示原因。
+    Failed(NameUpdateError),
+}
+
+/// 口令修改表单的客户端/服务端失败分类（不携带口令或服务器原文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordChangeError {
+    /// 已有口令账号未填写当前口令。
+    CurrentPasswordRequired,
+    /// 当前口令被服务端判定为不正确（或并发改密使旧摘要失效）。
+    CurrentPasswordIncorrect,
+    /// 未填写新口令。
+    NewPasswordRequired,
+    /// 两次输入的新口令不一致。
+    ConfirmationMismatch,
+    /// 新口令不满足本地/既有的长度与字符组成策略。
+    WeakPassword(PasswordPolicyIssue),
+    /// 新口令与当前口令相同。
+    Unchanged,
+    /// 服务端以 400 `invalid_password` 拒绝新口令。
+    RejectedNewPassword,
+    /// 其他错误；只保留脱敏后的类别与状态码。
+    Client(ProfileError),
+}
+
+/// 口令修改动作的状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordChangePhase {
+    /// 尚无进行中的动作，也没有成功/失败反馈。
+    Idle,
+    /// 真实 `change_password` 正在执行；表单与相关动作禁用，重复提交被拒绝。
+    Submitting,
+    /// 已成功修改口令并刷新真实 `AuthUser`；其他会话令牌已由网关吊销。
+    Succeeded {
+        /// 本次是否为无口令账号的首设（决定成功文案）。
+        first_set: bool,
+    },
+    /// 修改失败；当前会话与旧口令保持有效。
+    Failed(PasswordChangeError),
+}
+
 /// 登出结束时本地会话的终结原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogoutReason {
@@ -367,7 +513,9 @@ pub enum LogoutOutcome {
 /// 页面向上层发出的事件。
 ///
 /// 只有 [`ProfileEvent::LoggedOut`] 与 [`ProfileEvent::Unauthenticated`] 表示本地会话已经结束，
-/// Shell 应收起认证 UI 并展示登录页；[`ProfileEvent::LogoutFailed`] 明确表示会话仍有效。
+/// Shell 应收起认证 UI 并展示登录页；[`ProfileEvent::LogoutFailed`] 明确表示会话仍有效；
+/// [`ProfileEvent::ProfileUpdated`] 只表示显示名/口令更新成功，Shell 应同步当前用户与 Chat
+/// 用户缓存，不应切换登录页。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileEvent {
     /// `current_session` 或偏好读取收到未认证；Shell 应展示登录页。
@@ -381,6 +529,14 @@ pub enum ProfileEvent {
     LogoutFailed {
         /// 登出失败分类。
         error: ProfileError,
+    },
+    /// 显示名或口令更新成功，携带后端返回的真实新版用户。
+    ///
+    /// Shell 应把 `auth_user` 与 Chat 缓存的用户更新为 `user`；该事件不改变登录态，也不
+    /// 触发页面跳转。
+    ProfileUpdated {
+        /// 更新后的真实用户；不含口令、哈希或令牌。
+        user: AuthUser,
     },
 }
 
@@ -402,6 +558,20 @@ pub struct ProfileTicket {
     kind: ProfileTicketKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileFormTicketKind {
+    Name,
+    Password,
+}
+
+/// 表单异步请求票据；用于丢弃过期的显示名/口令修改结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub struct ProfileFormTicket {
+    form: u64,
+    kind: ProfileFormTicketKind,
+}
+
 // ---------------------------------------------------------------------------
 // 纯状态控制器（不依赖 GPUI，可单测）
 // ---------------------------------------------------------------------------
@@ -414,11 +584,14 @@ pub struct ProfileTicket {
 pub struct ProfileController {
     session_generation: u64,
     logout_generation: u64,
+    form_generation: u64,
     phase: ProfilePhase,
     user: Option<AuthUser>,
     preferences: PreferencesPhase,
     logout: LogoutPhase,
     logout_reason: Option<LogoutReason>,
+    name_update: NameUpdatePhase,
+    password_change: PasswordChangePhase,
 }
 
 impl Default for ProfileController {
@@ -433,11 +606,14 @@ impl ProfileController {
         Self {
             session_generation: 0,
             logout_generation: 0,
+            form_generation: 0,
             phase: ProfilePhase::Idle,
             user: None,
             preferences: PreferencesPhase::NotLoaded,
             logout: LogoutPhase::Idle,
             logout_reason: None,
+            name_update: NameUpdatePhase::Idle,
+            password_change: PasswordChangePhase::Idle,
         }
     }
 
@@ -487,6 +663,34 @@ impl ProfileController {
         self.logout == LogoutPhase::Pending
     }
 
+    /// 显示名更新表单的状态。
+    pub fn name_update_phase(&self) -> &NameUpdatePhase {
+        &self.name_update
+    }
+
+    /// 口令修改表单的状态。
+    pub fn password_change_phase(&self) -> &PasswordChangePhase {
+        &self.password_change
+    }
+
+    /// 是否有任何账号写操作（显示名、改密或登出）正在进行。
+    ///
+    /// 页面据此禁用三个动作及表单输入，避免并发改密/登出和重复提交。
+    pub fn account_busy(&self) -> bool {
+        self.logout_pending() || self.forms_submitting()
+    }
+
+    fn forms_submitting(&self) -> bool {
+        self.name_update == NameUpdatePhase::Submitting
+            || self.password_change == PasswordChangePhase::Submitting
+    }
+
+    fn invalidate_forms(&mut self) {
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.name_update = NameUpdatePhase::Idle;
+        self.password_change = PasswordChangePhase::Idle;
+    }
+
     /// 由调用方提供真实 `AuthUser`（例如复用 Shell 已加载的会话用户），直接进入 Ready。
     ///
     /// 这会取代任何进行中的加载/登出，并清空旧偏好与失败状态。
@@ -498,13 +702,14 @@ impl ProfileController {
         self.preferences = PreferencesPhase::NotLoaded;
         self.logout = LogoutPhase::Idle;
         self.logout_reason = None;
+        self.invalidate_forms();
     }
 
     /// 开始一次身份加载；上一次尚未完成的响应会被作废。
     ///
     /// 登出进行中时返回 `None`，避免把正在退出的会话重新显示出来。
     pub fn begin_load(&mut self) -> Option<ProfileTicket> {
-        if self.logout_pending() {
+        if self.logout_pending() || self.forms_submitting() {
             return None;
         }
         self.session_generation = self.session_generation.wrapping_add(1);
@@ -513,6 +718,7 @@ impl ProfileController {
         self.preferences = PreferencesPhase::NotLoaded;
         self.logout = LogoutPhase::Idle;
         self.logout_reason = None;
+        self.invalidate_forms();
         Some(ProfileTicket {
             session: self.session_generation,
             logout: self.logout_generation,
@@ -552,6 +758,7 @@ impl ProfileController {
                 self.logout_reason = None;
                 if error.is_unauthenticated() {
                     self.phase = ProfilePhase::Unauthenticated;
+                    self.invalidate_forms();
                     vec![ProfileEvent::Unauthenticated]
                 } else {
                     self.phase = ProfilePhase::Failed(error);
@@ -569,6 +776,7 @@ impl ProfileController {
         if self.phase != ProfilePhase::Ready
             || self.preferences != PreferencesPhase::NotLoaded
             || self.logout_pending()
+            || self.forms_submitting()
         {
             return None;
         }
@@ -585,6 +793,7 @@ impl ProfileController {
         if self.phase != ProfilePhase::Ready
             || self.preferences == PreferencesPhase::Loading
             || self.logout_pending()
+            || self.forms_submitting()
         {
             return None;
         }
@@ -606,6 +815,7 @@ impl ProfileController {
             || self.phase != ProfilePhase::Ready
             || self.preferences != PreferencesPhase::Loading
             || self.logout_pending()
+            || self.password_change == PasswordChangePhase::Submitting
         {
             return Vec::new();
         }
@@ -622,6 +832,7 @@ impl ProfileController {
                     self.preferences = PreferencesPhase::NotLoaded;
                     self.logout = LogoutPhase::Idle;
                     self.logout_reason = None;
+                    self.invalidate_forms();
                     vec![ProfileEvent::Unauthenticated]
                 } else {
                     self.preferences = PreferencesPhase::Failed(error);
@@ -635,7 +846,7 @@ impl ProfileController {
     ///
     /// 重复调用（例如连续点击或网络尚未返回时再次提交）返回 `None`，不会发出第二次请求。
     pub fn begin_logout(&mut self) -> Option<ProfileTicket> {
-        if self.phase != ProfilePhase::Ready || self.logout_pending() {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
             return None;
         }
         self.logout_generation = self.logout_generation.wrapping_add(1);
@@ -688,12 +899,192 @@ impl ProfileController {
         }
     }
 
+    /// 开始显示名更新；仅 Ready 且没有其他账号写操作时允许。
+    ///
+    /// 本地校验失败会写入 [`NameUpdatePhase::Failed`] 并返回 `None`；忙碌时（包括重复
+    /// 提交）直接返回 `None` 且不改变当前状态。
+    pub fn begin_name_update(&mut self, raw_name: &str) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        if let Err(error) = validate_profile_name_input(raw_name) {
+            self.name_update = NameUpdatePhase::Failed(error);
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.name_update = NameUpdatePhase::Submitting;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::Name,
+        })
+    }
+
+    /// 应用 `update_profile` 的结果。
+    ///
+    /// 成功时更新页面持有的真实 [`AuthUser`]、进入 [`NameUpdatePhase::Succeeded`]，并发出
+    /// [`ProfileEvent::ProfileUpdated`] 供 Shell 同步其当前用户与 Chat 用户缓存；401 会切换
+    /// 到未认证并发出 [`ProfileEvent::Unauthenticated`]；其他失败只标记表单。
+    pub fn finish_name_update(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<AuthUser, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::Name
+            || ticket.form != self.form_generation
+            || self.name_update != NameUpdatePhase::Submitting
+        {
+            return Vec::new();
+        }
+        match result {
+            Ok(user) => {
+                let event_user = user.clone();
+                self.user = Some(user);
+                self.name_update = NameUpdatePhase::Succeeded;
+                vec![ProfileEvent::ProfileUpdated { user: event_user }]
+            }
+            Err(error) => {
+                if ProfileError::from_client(&error).is_unauthenticated() {
+                    self.phase = ProfilePhase::Unauthenticated;
+                    self.user = None;
+                    self.preferences = PreferencesPhase::NotLoaded;
+                    self.logout = LogoutPhase::Idle;
+                    self.logout_reason = None;
+                    self.invalidate_forms();
+                    vec![ProfileEvent::Unauthenticated]
+                } else {
+                    self.name_update = NameUpdatePhase::Failed(name_error_from_client(&error));
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// 开始口令修改；仅 Ready 且没有其他账号写操作时允许。
+    ///
+    /// 已有口令的账号（`password_set` 缺失按契约视为 true）必须填写当前口令；新口令会按
+    /// 既有 8–128 字节与字符组成策略在本地先校验。失败/忙碌返回 `None`，不发送请求。
+    pub fn begin_password_change(
+        &mut self,
+        current_password: &str,
+        new_password: &str,
+        confirm_password: &str,
+    ) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        let requires_current = self
+            .user
+            .as_ref()
+            .and_then(|user| user.password_set)
+            .unwrap_or(true);
+        if requires_current && current_password.is_empty() {
+            self.password_change =
+                PasswordChangePhase::Failed(PasswordChangeError::CurrentPasswordRequired);
+            return None;
+        }
+        if new_password.is_empty() {
+            self.password_change =
+                PasswordChangePhase::Failed(PasswordChangeError::NewPasswordRequired);
+            return None;
+        }
+        if new_password != confirm_password {
+            self.password_change =
+                PasswordChangePhase::Failed(PasswordChangeError::ConfirmationMismatch);
+            return None;
+        }
+        if let Err(issue) = validate_new_password_policy(new_password) {
+            self.password_change =
+                PasswordChangePhase::Failed(PasswordChangeError::WeakPassword(issue));
+            return None;
+        }
+        if requires_current && current_password == new_password {
+            self.password_change = PasswordChangePhase::Failed(PasswordChangeError::Unchanged);
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.password_change = PasswordChangePhase::Submitting;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::Password,
+        })
+    }
+
+    /// 应用 `change_password` 的结果。
+    ///
+    /// 成功时更新页面持有的真实 [`AuthUser`]、进入 [`PasswordChangePhase::Succeeded`] 并
+    /// 发出 [`ProfileEvent::ProfileUpdated`]（Shell 据此同步用户缓存）；同时使之前用旧令牌
+    /// 发出的偏好读取响应过期（当前令牌仍由客户端/gateway 保留）。401 会切换到未认证并
+    /// 发出事件；其他失败保留当前会话并写入脱敏后的表单失败分类。
+    pub fn finish_password_change(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<AuthUser, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::Password
+            || ticket.form != self.form_generation
+            || self.password_change != PasswordChangePhase::Submitting
+        {
+            return Vec::new();
+        }
+        match result {
+            Ok(user) => {
+                let event_user = user.clone();
+                let first_set =
+                    self.user.as_ref().and_then(|user| user.password_set) == Some(false);
+                self.user = Some(user);
+                self.password_change = PasswordChangePhase::Succeeded { first_set };
+                // 旧令牌下的偏好响应不再可信；重新读取会使用当前（保留下来的）令牌。
+                self.session_generation = self.session_generation.wrapping_add(1);
+                if self.preferences == PreferencesPhase::Loading {
+                    self.preferences = PreferencesPhase::NotLoaded;
+                }
+                vec![ProfileEvent::ProfileUpdated { user: event_user }]
+            }
+            Err(error) => {
+                if ProfileError::from_client(&error).is_unauthenticated() {
+                    self.phase = ProfilePhase::Unauthenticated;
+                    self.user = None;
+                    self.preferences = PreferencesPhase::NotLoaded;
+                    self.logout = LogoutPhase::Idle;
+                    self.logout_reason = None;
+                    self.invalidate_forms();
+                    vec![ProfileEvent::Unauthenticated]
+                } else {
+                    self.password_change =
+                        PasswordChangePhase::Failed(password_error_from_client(&error));
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// 输入变化时清除上一次显示名更新的失败反馈；返回是否发生变化。
+    pub fn clear_name_error(&mut self) -> bool {
+        if matches!(self.name_update, NameUpdatePhase::Failed(_)) {
+            self.name_update = NameUpdatePhase::Idle;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 输入变化时清除上一次口令修改的失败反馈；返回是否发生变化。
+    pub fn clear_password_error(&mut self) -> bool {
+        if matches!(self.password_change, PasswordChangePhase::Failed(_)) {
+            self.password_change = PasswordChangePhase::Idle;
+            true
+        } else {
+            false
+        }
+    }
+
     fn complete_logout(&mut self, reason: LogoutReason) -> Vec<ProfileEvent> {
         self.phase = ProfilePhase::LoggedOut;
         self.user = None;
         self.preferences = PreferencesPhase::NotLoaded;
         self.logout = LogoutPhase::Idle;
         self.logout_reason = Some(reason);
+        self.invalidate_forms();
         vec![ProfileEvent::LoggedOut { reason }]
     }
 }
@@ -828,7 +1219,133 @@ profile_text! {
         "هذه الإمكانات لا تملك واجهة خلفية بعد؛ تعرض هذه الصفحة شرحًا فقط دون أزرار."
     ),
     EditProfile => ("编辑资料", "Edit profile", "تعديل الملف الشخصي"),
+    EditDescription => (
+        "这个名称会显示在 Chiron 中。",
+        "This name is shown in Chiron.",
+        "يظهر هذا الاسم في Chiron."
+    ),
+    NamePlaceholder => ("输入显示名", "Enter display name", "أدخل اسم العرض"),
+    SaveName => ("保存显示名", "Save display name", "حفظ اسم العرض"),
+    SavingName => ("正在保存…", "Saving…", "جارٍ الحفظ…"),
+    NameEmpty => (
+        "显示名不能为空。",
+        "Display name cannot be empty.",
+        "لا يمكن أن يكون اسم العرض فارغًا."
+    ),
+    NameTooLong => (
+        "显示名不能超过 128 个字符。",
+        "Display name must be at most 128 characters.",
+        "يجب ألا يتجاوز اسم العرض 128 حرفًا."
+    ),
+    NameRejected => (
+        "服务器拒绝了该显示名。",
+        "The server rejected this display name.",
+        "رفض الخادم اسم العرض هذا."
+    ),
+    NameConflict => (
+        "该显示名与其他账号冲突。",
+        "This display name conflicts with another account.",
+        "يتعارض اسم العرض هذا مع حساب آخر."
+    ),
+    NameUpdated => ("显示名已更新。", "Display name updated.", "تم تحديث اسم العرض."),
     ChangePassword => ("修改密码", "Change password", "تغيير كلمة المرور"),
+    PasswordDescription => (
+        "修改后，其他已登录会话将退出，当前会话会保留。",
+        "After a change, other signed-in sessions are signed out; this session stays signed in.",
+        "بعد التغيير، تُسجَّل جلسات أخرى الخروج وتبقى هذه الجلسة مسجّلة الدخول."
+    ),
+    PasswordPolicyHint => (
+        "至少 8 个字符，并包含大写字母、小写字母、数字和特殊字符。",
+        "Use at least 8 characters with uppercase and lowercase letters, a digit, and a symbol.",
+        "استخدم 8 أحرف على الأقل تتضمن أحرفًا كبيرة وصغيرة ورقمًا ورمزًا."
+    ),
+    CurrentPasswordLabel => ("当前密码", "Current password", "كلمة المرور الحالية"),
+    NewPasswordLabel => ("新密码", "New password", "كلمة المرور الجديدة"),
+    ConfirmPasswordLabel => ("确认新密码", "Confirm new password", "تأكيد كلمة المرور الجديدة"),
+    CurrentPasswordPlaceholder => (
+        "输入当前密码",
+        "Enter your current password",
+        "أدخل كلمة المرور الحالية"
+    ),
+    NewPasswordPlaceholder => ("输入新密码", "Enter a new password", "أدخل كلمة مرور جديدة"),
+    ConfirmPasswordPlaceholder => (
+        "再次输入新密码",
+        "Repeat the new password",
+        "أعد إدخال كلمة المرور الجديدة"
+    ),
+    SetPassword => ("设置密码", "Set password", "تعيين كلمة المرور"),
+    ChangePasswordBusy => ("正在修改…", "Updating…", "جارٍ التعديل…"),
+    PasswordFirstSetHint => (
+        "此账号尚未设置密码。设置后即可使用密码登录。",
+        "This account has no password yet. Set one to enable password sign-in.",
+        "لا توجد كلمة مرور لهذا الحساب بعد. عيّن واحدة لتمكين تسجيل الدخول بكلمة المرور."
+    ),
+    PasswordSet => (
+        "密码已设置，其他会话已退出。",
+        "Password set. Other sessions have been signed out.",
+        "تم تعيين كلمة المرور. تم تسجيل خروج الجلسات الأخرى."
+    ),
+    PasswordChanged => (
+        "密码已修改，其他会话已退出。",
+        "Password changed. Other sessions have been signed out.",
+        "تم تغيير كلمة المرور. تم تسجيل خروج الجلسات الأخرى."
+    ),
+    CurrentPasswordRequired => (
+        "请输入当前密码。",
+        "Enter your current password.",
+        "أدخل كلمة المرور الحالية."
+    ),
+    CurrentPasswordIncorrect => (
+        "当前密码不正确。",
+        "Current password is incorrect.",
+        "كلمة المرور الحالية غير صحيحة."
+    ),
+    NewPasswordRequired => ("请输入新密码。", "Enter a new password.", "أدخل كلمة مرور جديدة."),
+    PasswordConfirmMismatch => (
+        "两次输入的新密码不一致。",
+        "The new passwords do not match.",
+        "كلمتا المرور الجديدتان غير متطابقتين."
+    ),
+    PasswordTooShort => (
+        "新密码长度不能少于 8 个字符。",
+        "The new password must be at least 8 characters.",
+        "يجب أن تتكون كلمة المرور الجديدة من 8 أحرف على الأقل."
+    ),
+    PasswordTooLong => (
+        "新密码长度不能超过 128 个字符。",
+        "The new password must be at most 128 characters.",
+        "يجب ألا تتجاوز كلمة المرور الجديدة 128 حرفًا."
+    ),
+    PasswordMissingUppercase => (
+        "新密码必须包含大写字母。",
+        "The new password must contain an uppercase letter.",
+        "يجب أن تحتوي كلمة المرور الجديدة على حرف كبير."
+    ),
+    PasswordMissingLowercase => (
+        "新密码必须包含小写字母。",
+        "The new password must contain a lowercase letter.",
+        "يجب أن تحتوي كلمة المرور الجديدة على حرف صغير."
+    ),
+    PasswordMissingDigit => (
+        "新密码必须包含数字。",
+        "The new password must contain a digit.",
+        "يجب أن تحتوي كلمة المرور الجديدة على رقم."
+    ),
+    PasswordMissingSpecial => (
+        "新密码必须包含特殊字符。",
+        "The new password must contain a special character.",
+        "يجب أن تحتوي كلمة المرور الجديدة على رمز خاص."
+    ),
+    PasswordUnchanged => (
+        "新密码不能与当前密码相同。",
+        "The new password must differ from the current password.",
+        "يجب أن تختلف كلمة المرور الجديدة عن كلمة المرور الحالية."
+    ),
+    PasswordRejected => (
+        "服务器拒绝了该新密码。",
+        "The server rejected the new password.",
+        "رفض الخادم كلمة المرور الجديدة."
+    ),
     TwoFactor => ("双重验证（2FA）", "Two-factor authentication (2FA)", "المصادقة الثنائية (2FA)"),
     WindowsHello => ("Windows Hello", "Windows Hello", "Windows Hello"),
     ApiKeys => ("API 密钥", "API keys", "مفاتيح API"),
@@ -966,9 +1483,179 @@ fn error_text(lang: Lang, error: &ProfileError) -> String {
     text(lang, key).to_owned()
 }
 
+/// 将显示名输入归一化并校验；规则与网关一致（trim、非空、最多 128 字符）。
+fn validate_profile_name_input(raw: &str) -> Result<String, NameUpdateError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(NameUpdateError::Empty);
+    }
+    if trimmed.chars().count() > PROFILE_NAME_MAX_CHARS {
+        return Err(NameUpdateError::TooLong);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 本地即时校验新口令；规则镜像网关既有策略（8–128 UTF-8 字节，大小写/数字/特殊字符）。
+fn validate_new_password_policy(password: &str) -> Result<(), PasswordPolicyIssue> {
+    if password.len() < PROFILE_PASSWORD_MIN_BYTES {
+        return Err(PasswordPolicyIssue::TooShort);
+    }
+    if password.len() > PROFILE_PASSWORD_MAX_BYTES {
+        return Err(PasswordPolicyIssue::TooLong);
+    }
+    let mut has_upper = false;
+    let mut has_lower = false;
+    let mut has_digit = false;
+    let mut has_special = false;
+    for ch in password.chars() {
+        if ch.is_uppercase() {
+            has_upper = true;
+        } else if ch.is_lowercase() {
+            has_lower = true;
+        } else if ch.is_numeric() {
+            has_digit = true;
+        } else if ch.is_ascii_punctuation()
+            || ch == ' '
+            || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control())
+        {
+            has_special = true;
+        }
+    }
+    if !has_upper {
+        return Err(PasswordPolicyIssue::MissingUppercase);
+    }
+    if !has_lower {
+        return Err(PasswordPolicyIssue::MissingLowercase);
+    }
+    if !has_digit {
+        return Err(PasswordPolicyIssue::MissingDigit);
+    }
+    if !has_special {
+        return Err(PasswordPolicyIssue::MissingSpecial);
+    }
+    Ok(())
+}
+
+fn name_error_from_client(error: &ClientError) -> NameUpdateError {
+    if let ClientError::HttpStatus { status, code, .. } = error {
+        if *status == 400 && code.as_deref() == Some("invalid_profile") {
+            return NameUpdateError::Rejected;
+        }
+        if *status == 409 {
+            return NameUpdateError::Conflict;
+        }
+    }
+    NameUpdateError::Client(ProfileError::from_client(error))
+}
+
+fn password_error_from_client(error: &ClientError) -> PasswordChangeError {
+    if let ClientError::HttpStatus {
+        status: 400, code, ..
+    } = error
+    {
+        match code.as_deref() {
+            Some("invalid_current_password") => {
+                return PasswordChangeError::CurrentPasswordIncorrect;
+            }
+            Some("invalid_password") => return PasswordChangeError::RejectedNewPassword,
+            Some("password_unchanged") => return PasswordChangeError::Unchanged,
+            _ => {}
+        }
+    }
+    PasswordChangeError::Client(ProfileError::from_client(error))
+}
+
+/// 把显示名更新状态映射为 (是否成功, 本地化消息)；Idle/Submitting 不显示反馈。
+fn name_update_message(lang: Lang, phase: &NameUpdatePhase) -> Option<(bool, String)> {
+    match phase {
+        NameUpdatePhase::Idle | NameUpdatePhase::Submitting => None,
+        NameUpdatePhase::Succeeded => Some((true, text(lang, ProfileText::NameUpdated).to_owned())),
+        NameUpdatePhase::Failed(error) => {
+            let message = match error {
+                NameUpdateError::Empty => text(lang, ProfileText::NameEmpty).to_owned(),
+                NameUpdateError::TooLong => text(lang, ProfileText::NameTooLong).to_owned(),
+                NameUpdateError::Rejected => text(lang, ProfileText::NameRejected).to_owned(),
+                NameUpdateError::Conflict => text(lang, ProfileText::NameConflict).to_owned(),
+                NameUpdateError::Client(error) => error_text(lang, error),
+            };
+            Some((false, message))
+        }
+    }
+}
+
+fn password_policy_message(lang: Lang, issue: PasswordPolicyIssue) -> &'static str {
+    let key = match issue {
+        PasswordPolicyIssue::TooShort => ProfileText::PasswordTooShort,
+        PasswordPolicyIssue::TooLong => ProfileText::PasswordTooLong,
+        PasswordPolicyIssue::MissingUppercase => ProfileText::PasswordMissingUppercase,
+        PasswordPolicyIssue::MissingLowercase => ProfileText::PasswordMissingLowercase,
+        PasswordPolicyIssue::MissingDigit => ProfileText::PasswordMissingDigit,
+        PasswordPolicyIssue::MissingSpecial => ProfileText::PasswordMissingSpecial,
+    };
+    text(lang, key)
+}
+
+/// 把口令修改状态映射为 (是否成功, 本地化消息)；Idle/Submitting 不显示反馈。
+fn password_change_message(lang: Lang, phase: &PasswordChangePhase) -> Option<(bool, String)> {
+    match phase {
+        PasswordChangePhase::Idle | PasswordChangePhase::Submitting => None,
+        PasswordChangePhase::Succeeded { first_set } => {
+            let key = if *first_set {
+                ProfileText::PasswordSet
+            } else {
+                ProfileText::PasswordChanged
+            };
+            Some((true, text(lang, key).to_owned()))
+        }
+        PasswordChangePhase::Failed(error) => {
+            let message = match error {
+                PasswordChangeError::CurrentPasswordRequired => {
+                    text(lang, ProfileText::CurrentPasswordRequired)
+                }
+                PasswordChangeError::CurrentPasswordIncorrect => {
+                    text(lang, ProfileText::CurrentPasswordIncorrect)
+                }
+                PasswordChangeError::NewPasswordRequired => {
+                    text(lang, ProfileText::NewPasswordRequired)
+                }
+                PasswordChangeError::ConfirmationMismatch => {
+                    text(lang, ProfileText::PasswordConfirmMismatch)
+                }
+                PasswordChangeError::WeakPassword(issue) => password_policy_message(lang, *issue),
+                PasswordChangeError::Unchanged => text(lang, ProfileText::PasswordUnchanged),
+                PasswordChangeError::RejectedNewPassword => {
+                    text(lang, ProfileText::PasswordRejected)
+                }
+                PasswordChangeError::Client(error) => {
+                    return Some((false, error_text(lang, error)));
+                }
+            };
+            Some((false, message.to_owned()))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // GPUI 页面实体
 // ---------------------------------------------------------------------------
+
+/// 表单的真实输入实体及其订阅；保持与页面生命周期一致，密码仅存在于输入/请求内。
+struct ProfileInputs {
+    name: Entity<InputState>,
+    current_password: Entity<InputState>,
+    new_password: Entity<InputState>,
+    confirm_password: Entity<InputState>,
+    placeholder_lang: Lang,
+    _subscriptions: [Subscription; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileInputKind {
+    Name,
+    CurrentPassword,
+    NewPassword,
+    ConfirmPassword,
+}
 
 /// 可独立挂载的 Profile 页面实体。
 ///
@@ -981,6 +1668,9 @@ pub struct ProfilePage {
     theme: DshTheme,
     lang: Lang,
     auto_load_identity: bool,
+    inputs: Option<ProfileInputs>,
+    pending_password_clear: bool,
+    pending_name_sync: Option<String>,
 }
 
 impl ProfilePage {
@@ -1015,6 +1705,9 @@ impl ProfilePage {
             theme: dsh_theme_for(theme),
             lang,
             auto_load_identity: true,
+            inputs: None,
+            pending_password_clear: false,
+            pending_name_sync: None,
         }
     }
 
@@ -1033,6 +1726,9 @@ impl ProfilePage {
             theme: dsh_theme_for(theme),
             lang,
             auto_load_identity: false,
+            inputs: None,
+            pending_password_clear: false,
+            pending_name_sync: None,
         }
     }
 
@@ -1076,6 +1772,21 @@ impl ProfilePage {
         self.controller.logout_reason()
     }
 
+    /// 显示名更新表单状态。
+    pub fn name_update_phase(&self) -> &NameUpdatePhase {
+        self.controller.name_update_phase()
+    }
+
+    /// 口令修改表单状态。
+    pub fn password_change_phase(&self) -> &PasswordChangePhase {
+        self.controller.password_change_phase()
+    }
+
+    /// 是否有账号写操作（显示名、改密或登出）正在进行。
+    pub fn account_busy(&self) -> bool {
+        self.controller.account_busy()
+    }
+
     /// 当前 DSH 语义主题。
     pub fn dsh_theme(&self) -> DshTheme {
         self.theme
@@ -1111,6 +1822,8 @@ impl ProfilePage {
 
     /// 由 Shell 写入真实 `AuthUser`（例如登录或重新 hydration 后）；同时清空旧偏好与错误。
     pub fn set_user(&mut self, user: AuthUser) {
+        self.pending_name_sync = Some(user.name.clone());
+        self.pending_password_clear = true;
         self.controller.set_user(user);
     }
 
@@ -1125,6 +1838,12 @@ impl ProfilePage {
             let result = source.current_session().await;
             let _ = this.update(cx, |page, cx| {
                 let events = page.controller.finish_load(ticket, result);
+                if page.controller.phase() == &ProfilePhase::Ready {
+                    page.pending_name_sync = page.controller.user().map(|user| user.name.clone());
+                } else {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
                 for event in events {
                     cx.emit(event);
                 }
@@ -1146,6 +1865,13 @@ impl ProfilePage {
             let outcome = perform_logout(source.as_ref()).await;
             let _ = this.update(cx, |page, cx| {
                 let events = page.controller.finish_logout(ticket, outcome);
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::LoggedOut { .. }))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
                 for event in events {
                     cx.emit(event);
                 }
@@ -1176,6 +1902,13 @@ impl ProfilePage {
             let result = source.get_preferences().await;
             let _ = this.update(cx, |page, cx| {
                 let events = page.controller.finish_preferences_load(ticket, result);
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
                 for event in events {
                     cx.emit(event);
                 }
@@ -1186,6 +1919,257 @@ impl ProfilePage {
         true
     }
 
+    /// 首次进入 Ready 时创建真实输入实体；已存在时不重建，令牌/输入不会被清空。
+    fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inputs.is_some() || self.controller.phase() != &ProfilePhase::Ready {
+            return;
+        }
+        let lang = self.lang;
+        let name_value = self
+            .controller
+            .user()
+            .map(|user| user.name.clone())
+            .unwrap_or_default();
+        let name_placeholder = text(lang, ProfileText::NamePlaceholder);
+        let current_placeholder = text(lang, ProfileText::CurrentPasswordPlaceholder);
+        let new_placeholder = text(lang, ProfileText::NewPasswordPlaceholder);
+        let confirm_placeholder = text(lang, ProfileText::ConfirmPasswordPlaceholder);
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(name_placeholder)
+                .default_value(name_value)
+        });
+        let current_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(current_placeholder)
+                .masked(true)
+        });
+        let new_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(new_placeholder)
+                .masked(true)
+        });
+        let confirm_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(confirm_placeholder)
+                .masked(true)
+        });
+        let name_subscription = cx.subscribe(&name, |this: &mut Self, _input, event, cx| {
+            this.on_form_input_event(ProfileInputKind::Name, event, cx);
+        });
+        let current_subscription =
+            cx.subscribe(&current_password, |this: &mut Self, _input, event, cx| {
+                this.on_form_input_event(ProfileInputKind::CurrentPassword, event, cx);
+            });
+        let new_subscription = cx.subscribe(&new_password, |this: &mut Self, _input, event, cx| {
+            this.on_form_input_event(ProfileInputKind::NewPassword, event, cx);
+        });
+        let confirm_subscription =
+            cx.subscribe(&confirm_password, |this: &mut Self, _input, event, cx| {
+                this.on_form_input_event(ProfileInputKind::ConfirmPassword, event, cx);
+            });
+        self.inputs = Some(ProfileInputs {
+            name,
+            current_password,
+            new_password,
+            confirm_password,
+            placeholder_lang: lang,
+            _subscriptions: [
+                name_subscription,
+                current_subscription,
+                new_subscription,
+                confirm_subscription,
+            ],
+        });
+    }
+
+    /// 在下一帧同步表单值：成功保存后写入服务端归一化后的显示名，或清空所有密码字段。
+    fn flush_pending_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = self.inputs.as_ref() else {
+            self.pending_password_clear = false;
+            self.pending_name_sync = None;
+            return;
+        };
+        let clear = self.pending_password_clear;
+        let name_sync = self.pending_name_sync.clone();
+        if !clear && name_sync.is_none() {
+            return;
+        }
+        self.pending_password_clear = false;
+        self.pending_name_sync = None;
+        let name = inputs.name.clone();
+        let current_password = inputs.current_password.clone();
+        let new_password = inputs.new_password.clone();
+        let confirm_password = inputs.confirm_password.clone();
+        cx.defer_in(window, move |_page, window, cx| {
+            if let Some(value) = name_sync {
+                name.update(cx, |state, cx| {
+                    state.set_value(value, window, cx);
+                });
+            }
+            if clear {
+                for input in [current_password, new_password, confirm_password] {
+                    input.update(cx, |state, cx| {
+                        state.set_value("", window, cx);
+                        state.set_masked(true, window, cx);
+                    });
+                }
+            }
+        });
+    }
+
+    /// 语言切换时更新真实输入框的占位符；只在下一帧修改输入实体。
+    fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        let Some(inputs) = self.inputs.as_mut() else {
+            return;
+        };
+        if inputs.placeholder_lang == lang {
+            return;
+        }
+        inputs.placeholder_lang = lang;
+        let name = inputs.name.clone();
+        let current_password = inputs.current_password.clone();
+        let new_password = inputs.new_password.clone();
+        let confirm_password = inputs.confirm_password.clone();
+        let name_placeholder = text(lang, ProfileText::NamePlaceholder);
+        let current_placeholder = text(lang, ProfileText::CurrentPasswordPlaceholder);
+        let new_placeholder = text(lang, ProfileText::NewPasswordPlaceholder);
+        let confirm_placeholder = text(lang, ProfileText::ConfirmPasswordPlaceholder);
+        cx.defer_in(window, move |_page, window, cx| {
+            name.update(cx, |state, cx| {
+                state.set_placeholder(name_placeholder, window, cx);
+            });
+            current_password.update(cx, |state, cx| {
+                state.set_placeholder(current_placeholder, window, cx);
+            });
+            new_password.update(cx, |state, cx| {
+                state.set_placeholder(new_placeholder, window, cx);
+            });
+            confirm_password.update(cx, |state, cx| {
+                state.set_placeholder(confirm_placeholder, window, cx);
+            });
+        });
+    }
+
+    fn on_form_input_event(
+        &mut self,
+        kind: ProfileInputKind,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } => match kind {
+                ProfileInputKind::Name => self.submit_profile_form(cx),
+                ProfileInputKind::CurrentPassword
+                | ProfileInputKind::NewPassword
+                | ProfileInputKind::ConfirmPassword => self.submit_password_form(cx),
+            },
+            InputEvent::Change => {
+                let changed = match kind {
+                    ProfileInputKind::Name => self.controller.clear_name_error(),
+                    _ => self.controller.clear_password_error(),
+                };
+                if changed {
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 提交显示名更新：读取真实输入，防重复提交，成功后由 `finish_name_update` 刷新用户。
+    fn submit_profile_form(&mut self, cx: &mut Context<Self>) {
+        let Some(name_input) = self.inputs.as_ref().map(|inputs| inputs.name.clone()) else {
+            return;
+        };
+        let name = name_input.read(cx).value().trim().to_owned();
+        let Some(ticket) = self.controller.begin_name_update(&name) else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.update_profile(&name).await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_name_update(ticket, result);
+                if events.iter().any(|event| {
+                    matches!(
+                        event,
+                        ProfileEvent::Unauthenticated | ProfileEvent::LoggedOut { .. }
+                    )
+                }) {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                } else if page.controller.name_update_phase() == &NameUpdatePhase::Succeeded {
+                    page.pending_name_sync = page.controller.user().map(|user| user.name.clone());
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 提交真实改密：只向 source 发送当前口令与新口令；确认值仅用于本地校验。
+    fn submit_password_form(&mut self, cx: &mut Context<Self>) {
+        let Some((current, new, confirm)) = self.inputs.as_ref().map(|inputs| {
+            (
+                inputs.current_password.clone(),
+                inputs.new_password.clone(),
+                inputs.confirm_password.clone(),
+            )
+        }) else {
+            return;
+        };
+        let current_password = current.read(cx).value().to_string();
+        let new_password = new.read(cx).value().to_string();
+        let confirm_password = confirm.read(cx).value().to_string();
+        let Some(ticket) = self.controller.begin_password_change(
+            &current_password,
+            &new_password,
+            &confirm_password,
+        ) else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .change_password(&current_password, &new_password)
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_password_change(ticket, result);
+                let auth_ended = events.iter().any(|event| {
+                    matches!(
+                        event,
+                        ProfileEvent::Unauthenticated | ProfileEvent::LoggedOut { .. }
+                    )
+                });
+                if auth_ended
+                    || matches!(
+                        page.controller.password_change_phase(),
+                        PasswordChangePhase::Succeeded { .. }
+                    )
+                {
+                    page.pending_password_clear = true;
+                }
+                if auth_ended {
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 首次渲染触发一次身份加载；身份 Ready 后自动读取一次偏好（失败不会自动重试）。
     fn ensure_auto_actions(&mut self, cx: &mut Context<Self>) {
         if self.auto_load_identity && self.controller.phase() == &ProfilePhase::Idle {
@@ -1193,7 +2177,7 @@ impl ProfilePage {
         }
         if self.controller.phase() == &ProfilePhase::Ready
             && self.controller.preferences() == &PreferencesPhase::NotLoaded
-            && !self.controller.logout_pending()
+            && !self.controller.account_busy()
         {
             self.load_preferences(cx, false);
         }
@@ -1364,6 +2348,275 @@ impl ProfilePage {
             ))
     }
 
+    fn form_field(palette: Palette, label: &'static str, field: impl IntoElement) -> Div {
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_4))
+            .child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(label),
+            )
+            .child(field)
+    }
+
+    fn form_feedback(
+        &self,
+        palette: Palette,
+        success: bool,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (background, icon, icon_color) = if success {
+            (
+                palette.state.success_tertiary,
+                IconKind::CircleCheck,
+                palette.accessible.success,
+            )
+        } else {
+            (
+                palette.interactive.hover_danger,
+                IconKind::TriangleAlert,
+                palette.accessible.error,
+            )
+        };
+        div()
+            .flex_row_dir(cx)
+            .items_start()
+            .gap(px(DSH_SPACE_8))
+            .w_full()
+            .min_w_0()
+            .p(px(DSH_SPACE_10))
+            .rounded(px(DSH_RADIUS_MD))
+            .bg(color(background))
+            .child(Icon::new(icon).size(16.0).color(color(icon_color)))
+            .child(
+                apply_type(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.primary)),
+                    DSH_TYPE_SMALL_STRONG,
+                )
+                .child(message),
+            )
+            .into_any_element()
+    }
+
+    fn edit_profile_card(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return Self::card(palette)
+                .id("profile-edit-card")
+                .p(px(DSH_SPACE_20))
+                .into_any_element();
+        };
+        let busy = self.controller.account_busy();
+        let submitting = self.controller.name_update_phase() == &NameUpdatePhase::Submitting;
+        let feedback = name_update_message(lang, self.controller.name_update_phase());
+        let input = InputField::new(&inputs.name, palette)
+            .disabled(busy)
+            .aria_label(text(lang, ProfileText::DisplayNameLabel))
+            .accessibility_id("profile-edit-name-input");
+        let mut save = Button::primary("profile-edit-name", palette)
+            .label(if submitting {
+                text(lang, ProfileText::SavingName)
+            } else {
+                text(lang, ProfileText::SaveName)
+            })
+            .disabled(busy)
+            .accessibility_id("profile-edit-name")
+            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                page.submit_profile_form(cx);
+            }));
+        if submitting {
+            save = save.icon(IconKind::Spinner);
+        }
+        let mut card = Self::card(palette)
+            .id("profile-edit-card")
+            .accessibility_id("profile-edit-card")
+            .p(px(DSH_SPACE_20))
+            .gap(px(DSH_SPACE_12))
+            .child(
+                apply_type(
+                    div().min_w_0().text_color(color(palette.label.primary)),
+                    DSH_TYPE_BASE_16_STRONG,
+                )
+                .child(text(lang, ProfileText::EditProfile)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::EditDescription)),
+            )
+            .child(Self::form_field(
+                palette,
+                text(lang, ProfileText::DisplayNameLabel),
+                input,
+            ));
+        if let Some((success, message)) = feedback {
+            card = card.child(self.form_feedback(palette, success, message, cx));
+        }
+        card.child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_end()
+                .w_full()
+                .min_w_0()
+                .gap(px(DSH_SPACE_8))
+                .child(div().flex_none().child(save)),
+        )
+        .into_any_element()
+    }
+
+    fn password_card(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return Self::card(palette)
+                .id("profile-password-card")
+                .p(px(DSH_SPACE_20))
+                .into_any_element();
+        };
+        let busy = self.controller.account_busy();
+        let password_set = self
+            .controller
+            .user()
+            .and_then(|user| user.password_set)
+            .unwrap_or(true);
+        let submitting =
+            self.controller.password_change_phase() == &PasswordChangePhase::Submitting;
+        let feedback = password_change_message(lang, self.controller.password_change_phase());
+        let current = InputField::new(&inputs.current_password, palette)
+            .disabled(busy)
+            .aria_label(text(lang, ProfileText::CurrentPasswordLabel))
+            .accessibility_id("profile-current-password");
+        let new = InputField::new(&inputs.new_password, palette)
+            .disabled(busy)
+            .aria_label(text(lang, ProfileText::NewPasswordLabel))
+            .accessibility_id("profile-new-password");
+        let confirm = InputField::new(&inputs.confirm_password, palette)
+            .disabled(busy)
+            .aria_label(text(lang, ProfileText::ConfirmPasswordLabel))
+            .accessibility_id("profile-confirm-password");
+        let mut button = Button::primary("profile-change-password", palette)
+            .label(if submitting {
+                text(lang, ProfileText::ChangePasswordBusy)
+            } else if password_set {
+                text(lang, ProfileText::ChangePassword)
+            } else {
+                text(lang, ProfileText::SetPassword)
+            })
+            .disabled(busy)
+            .accessibility_id("profile-change-password")
+            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                page.submit_password_form(cx);
+            }));
+        if submitting {
+            button = button.icon(IconKind::Spinner);
+        }
+        let title = if password_set {
+            ProfileText::ChangePassword
+        } else {
+            ProfileText::SetPassword
+        };
+        let mut card = Self::card(palette)
+            .id("profile-password-card")
+            .accessibility_id("profile-password-card")
+            .p(px(DSH_SPACE_20))
+            .gap(px(DSH_SPACE_12))
+            .child(
+                apply_type(
+                    div().min_w_0().text_color(color(palette.label.primary)),
+                    DSH_TYPE_BASE_16_STRONG,
+                )
+                .child(text(lang, title)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::PasswordDescription)),
+            );
+        if password_set {
+            card = card.child(Self::form_field(
+                palette,
+                text(lang, ProfileText::CurrentPasswordLabel),
+                current,
+            ));
+        } else {
+            card = card.child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::PasswordFirstSetHint)),
+            );
+        }
+        card = card
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::PasswordPolicyHint)),
+            )
+            .child(Self::form_field(
+                palette,
+                text(lang, ProfileText::NewPasswordLabel),
+                new,
+            ))
+            .child(Self::form_field(
+                palette,
+                text(lang, ProfileText::ConfirmPasswordLabel),
+                confirm,
+            ));
+        if let Some((success, message)) = feedback {
+            card = card.child(self.form_feedback(palette, success, message, cx));
+        }
+        card.child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_end()
+                .w_full()
+                .min_w_0()
+                .gap(px(DSH_SPACE_8))
+                .child(div().flex_none().child(button)),
+        )
+        .into_any_element()
+    }
+
     fn retry_button(palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         Button::primary("profile-retry", palette)
             .label(tr(lang, Msg::Retry))
@@ -1514,6 +2767,7 @@ impl ProfilePage {
             return Self::card(palette).into_any_element();
         };
         let logout_pending = self.controller.logout_pending();
+        let account_busy = self.controller.account_busy();
         let logout_error = self.controller.logout_error().cloned();
         let name_text = display_name_text(&identity, lang);
         let contact_text = contact_text(&identity, lang);
@@ -1637,7 +2891,7 @@ impl ProfilePage {
             } else {
                 text(lang, ProfileText::Logout)
             })
-            .disabled(logout_pending)
+            .disabled(account_busy)
             .accessibility_id("profile-logout")
             .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
                 page.logout(cx);
@@ -1691,7 +2945,7 @@ impl ProfilePage {
     }
 
     fn preferences_card(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
-        let pending = self.controller.logout_pending();
+        let pending = self.controller.account_busy();
         let state = self.controller.preferences().clone();
         let mut card = Self::card(palette)
             .id("profile-preferences-card")
@@ -1805,8 +3059,6 @@ impl ProfilePage {
 
     fn security_card(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let labels = [
-            text(lang, ProfileText::EditProfile),
-            text(lang, ProfileText::ChangePassword),
             text(lang, ProfileText::TwoFactor),
             text(lang, ProfileText::WindowsHello),
             text(lang, ProfileText::ApiKeys),
@@ -1840,8 +3092,26 @@ impl ProfilePage {
 
     fn ready_view(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let account = self.account_card(palette, lang, cx);
+        let edit = self.edit_profile_card(palette, lang, cx);
         let preferences = self.preferences_card(palette, lang, cx);
+        let password = self.password_card(palette, lang, cx);
         let security = self.security_card(palette, lang, cx);
+        let account_body = div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_16))
+            .child(account)
+            .child(edit)
+            .into_any_element();
+        let security_body = div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_16))
+            .child(password)
+            .child(security)
+            .into_any_element();
         div()
             .v_flex()
             .w_full()
@@ -1850,7 +3120,7 @@ impl ProfilePage {
             .child(Self::section(
                 palette,
                 text(lang, ProfileText::AccountTitle),
-                account,
+                account_body,
             ))
             .child(Self::section(
                 palette,
@@ -1860,7 +3130,7 @@ impl ProfilePage {
             .child(Self::section(
                 palette,
                 text(lang, ProfileText::SecurityTitle),
-                security,
+                security_body,
             ))
             .into_any_element()
     }
@@ -1869,8 +3139,11 @@ impl ProfilePage {
 impl EventEmitter<ProfileEvent> for ProfilePage {}
 
 impl Render for ProfilePage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_auto_actions(cx);
+        self.ensure_inputs(window, cx);
+        self.flush_pending_inputs(window, cx);
+        self.sync_placeholders(window, cx);
         let palette = self.theme.palette;
         let lang = self.lang;
         let phase = self.controller.phase().clone();
@@ -1958,10 +3231,12 @@ mod tests {
 
     // 不 `use super::*`：gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏并导致递归。
     use super::{
-        LogoutOutcome, LogoutPhase, LogoutReason, PreferencesPhase, ProfileController,
-        ProfileError, ProfileErrorKind, ProfileEvent, ProfileFuture, ProfilePage, ProfilePhase,
-        ProfileSource, ProfileText, contact_text, display_name_text, language_text, perform_logout,
-        role_text, text, theme_text, value_or_placeholder,
+        LogoutOutcome, LogoutPhase, LogoutReason, NameUpdateError, NameUpdatePhase,
+        PasswordChangeError, PasswordChangePhase, PasswordPolicyIssue, PreferencesPhase,
+        ProfileController, ProfileError, ProfileErrorKind, ProfileEvent, ProfileFuture,
+        ProfilePage, ProfilePhase, ProfileSource, ProfileText, contact_text, display_name_text,
+        language_text, name_update_message, password_change_message, perform_logout, role_text,
+        text, theme_text, value_or_placeholder,
     };
     use crate::dsh_theme::dsh_theme_for;
     use crate::i18n::Lang;
@@ -2080,6 +3355,18 @@ mod tests {
             password_set: Some(true),
             must_change_password: Some(true),
         }
+    }
+
+    fn renamed(mut user: AuthUser, name: &str) -> AuthUser {
+        user.name = name.to_owned();
+        user.nickname = Some(name.to_owned());
+        user
+    }
+
+    fn credentials_updated(mut user: AuthUser) -> AuthUser {
+        user.password_set = Some(true);
+        user.must_change_password = Some(false);
+        user
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -2804,6 +4091,432 @@ mod tests {
                 message: None,
             }),
             ProfileErrorKind::Forbidden
+        );
+    }
+
+    #[test]
+    fn name_update_validates_guards_duplicates_and_refreshes_the_user() {
+        let mut controller = ProfileController::new();
+        controller.set_user(user());
+
+        assert!(controller.begin_name_update("   ").is_none());
+        assert_eq!(
+            controller.name_update_phase(),
+            &NameUpdatePhase::Failed(NameUpdateError::Empty)
+        );
+        assert!(controller.clear_name_error());
+        assert_eq!(controller.name_update_phase(), &NameUpdatePhase::Idle);
+
+        let too_long = "x".repeat(129);
+        assert!(controller.begin_name_update(&too_long).is_none());
+        assert_eq!(
+            controller.name_update_phase(),
+            &NameUpdatePhase::Failed(NameUpdateError::TooLong)
+        );
+        assert!(controller.clear_name_error());
+
+        let ticket = controller
+            .begin_name_update("  Ada Byron  ")
+            .expect("valid display name");
+        assert_eq!(controller.name_update_phase(), &NameUpdatePhase::Submitting);
+        assert!(controller.account_busy());
+        assert!(controller.begin_name_update("Another").is_none());
+        assert_eq!(controller.name_update_phase(), &NameUpdatePhase::Submitting);
+        assert!(
+            controller.begin_logout().is_none(),
+            "logout must wait for the form"
+        );
+        assert!(
+            controller
+                .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
+                .is_none()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Idle
+        );
+
+        let updated = renamed(user(), "Ada Byron");
+        let events = controller.finish_name_update(ticket, Ok(updated));
+        assert!(events.is_empty());
+        assert_eq!(controller.name_update_phase(), &NameUpdatePhase::Succeeded);
+        assert_eq!(
+            controller.user().map(|user| user.name.as_str()),
+            Some("Ada Byron")
+        );
+        assert!(!controller.account_busy());
+        assert!(
+            controller
+                .finish_name_update(ticket, Ok(renamed(user(), "Stale")))
+                .is_empty()
+        );
+        assert_eq!(
+            controller.user().map(|user| user.name.as_str()),
+            Some("Ada Byron")
+        );
+
+        let rejected = controller
+            .begin_name_update("Ada Mary")
+            .expect("another update");
+        let events = controller.finish_name_update(
+            rejected,
+            Err(ClientError::HttpStatus {
+                status: 400,
+                code: Some("invalid_profile".to_owned()),
+                message: Some("server secret text".to_owned()),
+            }),
+        );
+        assert!(events.is_empty());
+        assert_eq!(
+            controller.name_update_phase(),
+            &NameUpdatePhase::Failed(NameUpdateError::Rejected)
+        );
+        assert_eq!(
+            controller.user().map(|user| user.name.as_str()),
+            Some("Ada Byron")
+        );
+        assert!(!format!("{:?}", controller.name_update_phase()).contains("server secret"));
+        assert!(controller.begin_logout().is_some());
+    }
+
+    #[test]
+    fn form_unauthorized_results_end_the_session_and_clear_form_state() {
+        let mut controller = ProfileController::new();
+        controller.set_user(user());
+        let ticket = controller
+            .begin_name_update("Ada New")
+            .expect("valid name update");
+        let events = controller.finish_name_update(
+            ticket,
+            Err(ClientError::Unauthenticated("secret".to_owned())),
+        );
+        assert_eq!(events, vec![ProfileEvent::Unauthenticated]);
+        assert_eq!(controller.phase(), &ProfilePhase::Unauthenticated);
+        assert!(controller.user().is_none());
+        assert_eq!(controller.name_update_phase(), &NameUpdatePhase::Idle);
+        assert!(!controller.account_busy());
+
+        let mut controller = ProfileController::new();
+        controller.set_user(user());
+        let ticket = controller
+            .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
+            .expect("valid password update");
+        let events = controller.finish_password_change(
+            ticket,
+            Err(ClientError::Unauthenticated("secret".to_owned())),
+        );
+        assert_eq!(events, vec![ProfileEvent::Unauthenticated]);
+        assert_eq!(controller.phase(), &ProfilePhase::Unauthenticated);
+        assert!(controller.user().is_none());
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Idle
+        );
+    }
+
+    #[test]
+    fn password_change_enforces_policy_and_maps_server_rejections() {
+        let mut controller = ProfileController::new();
+        controller.set_user(user());
+
+        assert!(
+            controller
+                .begin_password_change("", "New-Pass2@", "New-Pass2@")
+                .is_none()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Failed(PasswordChangeError::CurrentPasswordRequired)
+        );
+        assert!(controller.clear_password_error());
+
+        assert!(
+            controller
+                .begin_password_change("Old-Pass1!", "", "")
+                .is_none()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Failed(PasswordChangeError::NewPasswordRequired)
+        );
+        assert!(controller.clear_password_error());
+
+        assert!(
+            controller
+                .begin_password_change("Old-Pass1!", "New-Pass2@", "Different-Pass3#")
+                .is_none()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Failed(PasswordChangeError::ConfirmationMismatch)
+        );
+        assert!(controller.clear_password_error());
+
+        let too_long = format!("Aa1!{}", "a".repeat(125));
+        let weak_cases = [
+            ("Aa1!".to_owned(), PasswordPolicyIssue::TooShort),
+            (too_long, PasswordPolicyIssue::TooLong),
+            (
+                "abcdefg1!".to_owned(),
+                PasswordPolicyIssue::MissingUppercase,
+            ),
+            (
+                "ABCDEFG1!".to_owned(),
+                PasswordPolicyIssue::MissingLowercase,
+            ),
+            ("Abcdefg!".to_owned(), PasswordPolicyIssue::MissingDigit),
+            ("Abcdefg1".to_owned(), PasswordPolicyIssue::MissingSpecial),
+        ];
+        for (candidate, issue) in weak_cases {
+            assert!(
+                controller
+                    .begin_password_change("Old-Pass1!", &candidate, &candidate)
+                    .is_none()
+            );
+            assert_eq!(
+                controller.password_change_phase(),
+                &PasswordChangePhase::Failed(PasswordChangeError::WeakPassword(issue))
+            );
+            assert!(controller.clear_password_error());
+        }
+
+        assert!(
+            controller
+                .begin_password_change("Old-Pass1!", "Old-Pass1!", "Old-Pass1!")
+                .is_none()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Failed(PasswordChangeError::Unchanged)
+        );
+        assert!(controller.clear_password_error());
+
+        let ticket = controller
+            .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
+            .expect("valid password update");
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Submitting
+        );
+        assert!(controller.account_busy());
+        assert!(
+            controller
+                .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
+                .is_none()
+        );
+        assert!(controller.begin_name_update("Ada Byron").is_none());
+        assert!(controller.begin_logout().is_none());
+
+        let changed = credentials_updated(renamed(user(), "Ada Byron"));
+        let events = controller.finish_password_change(ticket, Ok(changed));
+        assert!(events.is_empty());
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Succeeded { first_set: false }
+        );
+        assert_eq!(
+            controller.user().map(|user| user.name.as_str()),
+            Some("Ada Byron")
+        );
+        assert_eq!(controller.user().unwrap().must_change_password, Some(false));
+        assert!(!controller.account_busy());
+        assert!(
+            controller
+                .finish_password_change(ticket, Ok(user()))
+                .is_empty()
+        );
+        assert_eq!(
+            controller.user().map(|user| user.name.as_str()),
+            Some("Ada Byron")
+        );
+
+        let server_errors = [
+            (
+                ClientError::HttpStatus {
+                    status: 400,
+                    code: Some("invalid_current_password".to_owned()),
+                    message: Some("secret".to_owned()),
+                },
+                PasswordChangeError::CurrentPasswordIncorrect,
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 400,
+                    code: Some("invalid_password".to_owned()),
+                    message: None,
+                },
+                PasswordChangeError::RejectedNewPassword,
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 400,
+                    code: Some("password_unchanged".to_owned()),
+                    message: None,
+                },
+                PasswordChangeError::Unchanged,
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 500,
+                    code: None,
+                    message: Some("secret".to_owned()),
+                },
+                PasswordChangeError::Client(ProfileError {
+                    kind: ProfileErrorKind::Server,
+                    status: Some(500),
+                }),
+            ),
+        ];
+        for (error, expected) in server_errors {
+            let ticket = controller
+                .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
+                .expect("valid password update");
+            let events = controller.finish_password_change(ticket, Err(error));
+            assert!(events.is_empty());
+            assert_eq!(
+                controller.password_change_phase(),
+                &PasswordChangePhase::Failed(expected)
+            );
+            assert_eq!(controller.phase(), &ProfilePhase::Ready);
+            assert_eq!(
+                controller.user().map(|user| user.name.as_str()),
+                Some("Ada Byron")
+            );
+            assert!(!format!("{:?}", controller.password_change_phase()).contains("secret"));
+            assert!(controller.clear_password_error());
+        }
+    }
+
+    #[test]
+    fn password_success_invalidates_inflight_preferences() {
+        let mut controller = ProfileController::new();
+        controller.set_user(user());
+        let preferences = controller
+            .begin_preferences_load()
+            .expect("preferences loading starts");
+        assert_eq!(controller.preferences(), &PreferencesPhase::Loading);
+
+        let ticket = controller
+            .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
+            .expect("valid password update");
+        assert!(
+            controller
+                .finish_password_change(ticket, Ok(credentials_updated(user())))
+                .is_empty()
+        );
+        assert_eq!(controller.preferences(), &PreferencesPhase::NotLoaded);
+
+        // A stale preferences response carrying an old token must not sign the user out.
+        let events = controller.finish_preferences_load(
+            preferences,
+            Err(ClientError::Unauthenticated("old token".to_owned())),
+        );
+        assert!(events.is_empty());
+        assert_eq!(controller.phase(), &ProfilePhase::Ready);
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Succeeded { first_set: false }
+        );
+        assert_eq!(controller.preferences(), &PreferencesPhase::NotLoaded);
+    }
+
+    #[test]
+    fn password_first_set_is_only_allowed_for_a_passwordless_account() {
+        let mut passwordless = user();
+        passwordless.password_set = Some(false);
+        passwordless.must_change_password = Some(false);
+        let mut controller = ProfileController::new();
+        controller.set_user(passwordless);
+        let ticket = controller
+            .begin_password_change("", "First-Pass1!", "First-Pass1!")
+            .expect("a passwordless account may set its first password");
+        assert!(
+            controller
+                .finish_password_change(ticket, Ok(credentials_updated(user())))
+                .is_empty()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Succeeded { first_set: true }
+        );
+        assert_eq!(controller.user().unwrap().password_set, Some(true));
+
+        // A missing password_set flag means "password is set" per the AuthUser contract.
+        let mut unknown = user();
+        unknown.password_set = None;
+        let mut controller = ProfileController::new();
+        controller.set_user(unknown);
+        assert!(
+            controller
+                .begin_password_change("", "First-Pass1!", "First-Pass1!")
+                .is_none()
+        );
+        assert_eq!(
+            controller.password_change_phase(),
+            &PasswordChangePhase::Failed(PasswordChangeError::CurrentPasswordRequired)
+        );
+    }
+
+    #[test]
+    fn form_feedback_messages_are_localized_and_drop_server_text() {
+        assert_eq!(
+            name_update_message(Lang::EnUs, &NameUpdatePhase::Submitting),
+            None
+        );
+        assert_eq!(
+            name_update_message(Lang::EnUs, &NameUpdatePhase::Failed(NameUpdateError::Empty)),
+            Some((false, "Display name cannot be empty.".to_owned()))
+        );
+        assert_eq!(
+            name_update_message(Lang::ZhCn, &NameUpdatePhase::Succeeded),
+            Some((true, "显示名已更新。".to_owned()))
+        );
+        assert_eq!(
+            password_change_message(
+                Lang::EnUs,
+                &PasswordChangePhase::Failed(PasswordChangeError::WeakPassword(
+                    PasswordPolicyIssue::MissingDigit
+                ))
+            )
+            .map(|(_, message)| message),
+            Some(text(Lang::EnUs, ProfileText::PasswordMissingDigit).to_owned())
+        );
+        assert_eq!(
+            password_change_message(
+                Lang::EnUs,
+                &PasswordChangePhase::Succeeded { first_set: true }
+            )
+            .map(|(_, message)| message),
+            Some(text(Lang::EnUs, ProfileText::PasswordSet).to_owned())
+        );
+
+        let server = ClientError::HttpStatus {
+            status: 500,
+            code: None,
+            message: Some("secret-text".to_owned()),
+        };
+        let message = name_update_message(
+            Lang::EnUs,
+            &NameUpdatePhase::Failed(NameUpdateError::Client(ProfileError::from_client(&server))),
+        )
+        .map(|(_, message)| message)
+        .expect("server failure has a message");
+        assert_eq!(message, text(Lang::EnUs, ProfileText::ErrorServer));
+        assert!(!message.contains("secret-text"));
+    }
+
+    #[test]
+    fn profile_source_defaults_fail_closed_for_profile_and_password() {
+        let source = FakeSource::new(user());
+        let profile = block_on(source.update_profile("Ada New"));
+        assert!(
+            matches!(profile, Err(ClientError::Unsupported(_))),
+            "unexpected profile result: {profile:?}"
+        );
+        let password = block_on(source.change_password("Old-Pass1!", "New-Pass2@"));
+        assert!(
+            matches!(password, Err(ClientError::Unsupported(_))),
+            "unexpected password result: {password:?}"
         );
     }
 }

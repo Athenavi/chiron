@@ -3,6 +3,11 @@
 //! 路由表（路径可配置，默认值见 [`crate::config`]）：
 //! - `GET {health_path}`：健康检查；
 //! - `GET|POST|DELETE {auth_session_path}`：会话读取 / 签发 / 登出；
+//! - `PATCH /v1/auth/profile`：已登录用户只修改自己的显示名（请求体 `{"name":"..."}`）；
+//!   成功返回更新后的用户；未认证 401、显示名非法 400、存储失败 500；
+//! - `POST /v1/auth/password`：已登录用户自助改密（`old_password` / `new_password`）；已有口令
+//!   必须校验当前口令，新口令须满足既有 8–128 字节与大小写/数字/特殊字符策略；成功时吊销
+//!   该用户其他会话令牌并保留当前 Bearer 令牌；401/400/500 语义见处理器文档；
 //! - `GET|POST {sessions_path}`：会话列表（`limit` / `offset` 分页）与创建，需要 Bearer 令牌
 //!   与 `chat:read` / `chat:write` 权限；只读写当前 `AuthUser` 的 `id` + `tenant_id` 范围内的会话；
 //! - `GET|DELETE {sessions_path}/{id}`：会话详情与删除，权限要求同上；
@@ -66,7 +71,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::{self, Next};
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use chiron_engine::{ApprovalArguments, ApprovalDecision};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -79,13 +84,16 @@ use tracing::warn;
 
 use crate::AppState;
 use crate::agent::{TurnFailure, execute_turn};
-use crate::auth::AuthUser;
+use crate::auth::{
+    AuthUser, PasswordChangeOutcome, ProfileUpdateOutcome, normalize_profile_name,
+    validate_new_password,
+};
 use crate::config::{
     AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE,
     ERROR_CODE_AGENT_UNAVAILABLE, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
     ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
-    ERROR_CODE_TOO_MANY_REQUESTS, ERROR_CODE_TURN_CONFLICT, ERROR_CODE_UNAUTHORIZED,
-    ERROR_MESSAGE_AGENT_UNAVAILABLE, ERROR_MESSAGE_BAD_CONTENT_LENGTH,
+    ERROR_CODE_PROVIDER_UNAVAILABLE, ERROR_CODE_TOO_MANY_REQUESTS, ERROR_CODE_TURN_CONFLICT,
+    ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_AGENT_UNAVAILABLE, ERROR_MESSAGE_BAD_CONTENT_LENGTH,
     ERROR_MESSAGE_CREDENTIALS_REQUIRED, ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
     ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_CREDENTIALS,
     ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_NOTIFICATION_FILTER,
@@ -93,15 +101,22 @@ use crate::config::{
     ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
     ERROR_MESSAGE_INVALID_USAGE_RANGE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
     ERROR_MESSAGE_NO_USER_MESSAGE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
-    ERROR_MESSAGE_TOO_MANY_REQUESTS, ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED,
-    HEALTH_STATUS_OK, MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
+    ERROR_MESSAGE_PROVIDER_UNAVAILABLE, ERROR_MESSAGE_TOO_MANY_REQUESTS,
+    ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
+    MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
+};
+use crate::config::{
+    ERROR_CODE_CURRENT_PASSWORD, ERROR_CODE_INVALID_PASSWORD, ERROR_CODE_INVALID_PROFILE,
+    ERROR_CODE_PASSWORD_UNCHANGED, ERROR_MESSAGE_CURRENT_PASSWORD_INCORRECT,
+    ERROR_MESSAGE_CURRENT_PASSWORD_REQUIRED, ERROR_MESSAGE_INVALID_PASSWORD,
+    ERROR_MESSAGE_INVALID_PROFILE, ERROR_MESSAGE_PASSWORD_UNCHANGED,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
 use crate::login_rate_limit::LoginAttemptKey;
 use crate::notifications::{
-    DEFAULT_NOTIFICATION_LIST_LIMIT, MAX_NOTIFICATION_LIST_LIMIT, NotificationMarkOutcome,
-    NotificationRecord,
+    DEFAULT_NOTIFICATION_LIST_LIMIT, MAX_NOTIFICATION_LIST_LIMIT, NotificationDeleteOutcome,
+    NotificationMarkOutcome, NotificationRecord,
 };
 use crate::preferences::UserPreferences;
 use crate::rbac;
@@ -127,9 +142,25 @@ pub fn router(state: AppState) -> Router {
         format!("{}/read-all", notifications_path.trim_end_matches('/'));
     let notification_read_path =
         format!("{}/{{id}}/read", notifications_path.trim_end_matches('/'));
+    let notification_item_path = format!("{}/{{id}}", notifications_path.trim_end_matches('/'));
+    let notifications_clear_read_path =
+        format!("{}/clear-read", notifications_path.trim_end_matches('/'));
+    let notifications_clear_all_path =
+        format!("{}/clear-all", notifications_path.trim_end_matches('/'));
     let models_path = normalize_path(&state.config().models_path);
     let models_probe_path = format!("{}/probe", models_path.trim_end_matches('/'));
+    let model_providers_path = format!("{}/providers", models_path.trim_end_matches('/'));
+    let model_provider_item_path = format!("{}/{{id}}", model_providers_path.trim_end_matches('/'));
+    let model_provider_default_path = format!(
+        "{}/{{id}}/default",
+        model_providers_path.trim_end_matches('/')
+    );
+    let model_provider_probe_path = format!(
+        "{}/{{id}}/probe",
+        model_providers_path.trim_end_matches('/')
+    );
     let plugins_path = crate::plugins::PLUGINS_PATH.to_owned();
+    let plugins_tool_path = format!("{}/{{name}}", crate::plugins::PLUGINS_TOOLS_PATH);
     let memories_path = "/v1/memories".to_owned();
     let memory_item_path = format!("{memories_path}/{{id}}");
     let memories_purge_path = format!("{memories_path}/purge");
@@ -171,6 +202,8 @@ pub fn router(state: AppState) -> Router {
                 .post(create_auth_session)
                 .delete(delete_auth_session),
         )
+        .route("/v1/auth/profile", patch(update_auth_profile))
+        .route("/v1/auth/password", post(change_auth_password))
         .route(&sessions_path, get(list_sessions).post(create_session))
         .route(
             &session_item_path,
@@ -184,7 +217,22 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&usage_path, get(read_usage))
         .route(&models_path, get(crate::models::read_models))
+        .route(
+            &model_providers_path,
+            get(crate::models::list_providers).post(crate::models::create_provider),
+        )
+        .route(
+            &model_provider_item_path,
+            get(crate::models::get_provider)
+                .put(crate::models::update_provider)
+                .delete(crate::models::delete_provider),
+        )
+        .route(
+            &model_provider_default_path,
+            post(crate::models::set_default_provider),
+        )
         .route(&plugins_path, get(crate::plugins::read_plugins))
+        .route(&plugins_tool_path, put(crate::plugins::set_tool_enabled))
         .route(&market_catalog_path, get(crate::market::list_catalog))
         .route(&market_install_path, post(crate::market::install_item))
         .route(&notifications_path, get(list_notifications))
@@ -232,19 +280,16 @@ pub fn router(state: AppState) -> Router {
                 .delete(crate::agents::delete_agent),
         )
         .route(
-            &media_path,
-            get(crate::media::list_media).post(crate::media::upload_media),
-        )
-        .route(
-            &media_item_path,
-            get(crate::media::get_media).delete(crate::media::delete_media),
-        )
-        .route(&media_content_path, get(crate::media::get_media_content))
-        .route(
             &notifications_read_all_path,
             post(mark_all_notifications_read),
         )
         .route(&notification_read_path, post(mark_notification_read))
+        .route(&notification_item_path, delete(delete_notification))
+        .route(
+            &notifications_clear_read_path,
+            post(clear_read_notifications),
+        )
+        .route(&notifications_clear_all_path, post(clear_all_notifications))
         .route(&workspace_tree_path, get(crate::workspace::list_workspace))
         .route(
             &workspace_file_path,
@@ -284,6 +329,30 @@ pub fn router(state: AppState) -> Router {
         ))
         .with_state(state.clone());
 
+    // 媒体路由使用独立请求体上限：默认 64 KiB（或配置值）只约束其它路由，媒体允许的
+    // 512 KiB 原始字节经 base64 + JSON 包装后必须真实可达。超时沿用普通有限响应配置。
+    let media_body_limit = crate::media::MEDIA_UPLOAD_BODY_MAX_BYTES;
+    let media_router = Router::new()
+        .route(
+            &media_path,
+            get(crate::media::list_media).post(crate::media::upload_media),
+        )
+        .route(
+            &media_item_path,
+            get(crate::media::get_media).delete(crate::media::delete_media),
+        )
+        .route(&media_content_path, get(crate::media::get_media_content))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            timeout,
+        ))
+        .layer(RequestBodyLimitLayer::new(media_body_limit))
+        .layer(middleware::from_fn_with_state(
+            media_body_limit,
+            enforce_content_length,
+        ))
+        .with_state(state.clone());
+
     // 回合路由不套普通请求超时：LLM 回合可能远超 15s。超时由 execute_turn 内部的
     // CancelHandle（config.turn_timeout）处理，确保超时也能把回合落成 cancelled。
     let turns_router = Router::new()
@@ -293,6 +362,11 @@ pub fn router(state: AppState) -> Router {
         // 探活最多等待 `MODELS_PROBE_TIMEOUT`（≤ request_timeout），由处理器自己分类超时；
         // 不套通用 TimeoutLayer，避免在通用超时到达时返回无结构的 408。
         .route(&models_probe_path, post(crate::models::probe_models))
+        // 单 Provider 探活与旧探活共用同一结构化超时/闸门语义，不套通用 TimeoutLayer。
+        .route(
+            &model_provider_probe_path,
+            post(crate::models::probe_registered_provider),
+        )
         // Agent 运行会阻塞等待一个完整 LLM 回合，与 turns 一样不套通用超时。
         .route(&agent_run_path, post(crate::agents::run_agent))
         .with_state(state.clone());
@@ -302,6 +376,8 @@ pub fn router(state: AppState) -> Router {
         .route(&normalize_path(&state.config().events_path), get(events))
         .with_state(state);
 
+    // 默认上限先作用于普通路由，再把带独立上限的媒体路由合并进来；这样 64 KiB 层不会
+    // 重新套到媒体路由上，而后续 Trace/CORS 仍覆盖全部路由。
     let mut app = api_router
         .merge(turns_router)
         .merge(sse_router)
@@ -310,7 +386,8 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(
             max_body_bytes,
             enforce_content_length,
-        ));
+        ))
+        .merge(media_router);
 
     // TraceLayer 只记录 method / path（不打印头，避免泄漏 Authorization）与状态码、耗时。
     app = app.layer(
@@ -479,6 +556,36 @@ impl AuthSessionRequest {
     }
 }
 
+/// `PATCH /v1/auth/profile` 的响应数据。
+#[derive(Serialize)]
+struct ProfilePayload {
+    user: AuthUser,
+}
+
+/// `PATCH /v1/auth/profile` 的请求体：只接受当前用户的显示名。
+///
+/// 目标账号始终来自 Bearer 令牌，不存在可由请求体指定的 id；未知字段（含 `id`）由
+/// `deny_unknown_fields` 拒绝。
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateProfileRequest {
+    /// 新显示名；缺失、空白或超过长度上限由处理器返回 400。
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `POST /v1/auth/password` 的请求体（字段名对齐旧网关）。
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangePasswordRequest {
+    /// 当前口令；仅当账号已有口令时必需。
+    #[serde(default)]
+    old_password: Option<String>,
+    /// 新口令；必填并满足既有强度/长度策略。
+    #[serde(default)]
+    new_password: Option<String>,
+}
+
 /// `POST /v1/sessions` 的请求体。
 #[derive(Debug, Default, serde::Deserialize)]
 struct CreateSessionRequest {
@@ -601,6 +708,51 @@ fn invalid_preferences() -> Response {
     )
 }
 
+/// 400 `invalid_profile`：显示名为空、超过长度上限或请求体缺失该字段。
+fn invalid_profile() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_INVALID_PROFILE,
+        ERROR_MESSAGE_INVALID_PROFILE,
+    )
+}
+
+/// 400 `invalid_password`：新口令不满足既有长度/字符组成策略。
+fn invalid_new_password() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_INVALID_PASSWORD,
+        ERROR_MESSAGE_INVALID_PASSWORD,
+    )
+}
+
+/// 400 `invalid_current_password`：已有口令账号改密时未提供当前口令。
+fn current_password_required() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_CURRENT_PASSWORD,
+        ERROR_MESSAGE_CURRENT_PASSWORD_REQUIRED,
+    )
+}
+
+/// 400 `invalid_current_password`：当前口令不正确，或并发写入导致旧摘要失效。
+fn current_password_incorrect() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_CURRENT_PASSWORD,
+        ERROR_MESSAGE_CURRENT_PASSWORD_INCORRECT,
+    )
+}
+
+/// 400 `password_unchanged`：新口令与当前口令相同。
+fn password_unchanged() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_PASSWORD_UNCHANGED,
+        ERROR_MESSAGE_PASSWORD_UNCHANGED,
+    )
+}
+
 /// 404 `not_found`：会话不存在。
 fn session_not_found() -> Response {
     error_response(
@@ -651,6 +803,26 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
+/// 401 `unauthorized`：缺少/无效 Bearer 令牌。只使用固定文案，不包含任何凭据。
+fn unauthorized() -> Response {
+    error_response(
+        StatusCode::UNAUTHORIZED,
+        ERROR_CODE_UNAUTHORIZED,
+        ERROR_MESSAGE_UNAUTHORIZED,
+    )
+}
+
+/// 只校验有效的 Bearer 令牌并返回当前用户；用于不依赖角色权限点的本人资料/改密接口。
+fn require_authenticated(state: &AppState, headers: &HeaderMap) -> Result<AuthUser, Response> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(unauthorized());
+    };
+    state
+        .auth_store()
+        .resolve_token(&token)
+        .ok_or_else(unauthorized)
+}
+
 /// 认证与授权：解析 Bearer 令牌并校验 RBAC 权限点，成功时返回当前认证用户。
 ///
 /// 失败时返回统一的 401（令牌缺失/无效）或 403（角色缺少权限）响应，
@@ -660,19 +832,7 @@ pub(crate) fn require_permission(
     headers: &HeaderMap,
     permission: &str,
 ) -> Result<AuthUser, Response> {
-    let unauthorized = || {
-        error_response(
-            StatusCode::UNAUTHORIZED,
-            ERROR_CODE_UNAUTHORIZED,
-            ERROR_MESSAGE_UNAUTHORIZED,
-        )
-    };
-    let Some(token) = bearer_token(headers) else {
-        return Err(unauthorized());
-    };
-    let Some(user) = state.auth_store().resolve_token(&token) else {
-        return Err(unauthorized());
-    };
+    let user = require_authenticated(state, headers)?;
     if !rbac::can(&user.role, permission) {
         return Err(error_response(
             StatusCode::FORBIDDEN,
@@ -826,6 +986,114 @@ async fn delete_auth_session(State(state): State<AppState>, headers: HeaderMap) 
         state.auth_store().revoke_token(&token);
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// `PATCH /v1/auth/profile`：已登录用户修改自己的显示名。
+///
+/// 目标账号只来自 Bearer 令牌；请求体仅接受 `{"name":"..."}`（未知字段与 `id` 一律
+/// 400）。显示名 trim 后必须非空且不超过 128 个 Unicode 字符；成功时同时写入
+/// `name` 与 `nickname`，并返回新的 [`AuthUser`]。当前及其他会话令牌继续有效；下次
+/// `GET /v1/auth/session` 或 `resolve_token` 会读到新显示名。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"user":{...}}}`；
+/// - 400 `invalid_profile`：显示名缺失/空白/过长；
+/// - 400 `bad_request`：请求体不是合法 JSON 或含未知字段；
+/// - 401 `unauthorized`：缺少/无效/已吊销的 Bearer 令牌；
+/// - 413 `payload_too_large`：请求体超过配置上限；
+/// - 500 `internal_error`：存储失败（不携带底层细节）。
+async fn update_auth_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let user = match require_authenticated(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(request, state.config().max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: UpdateProfileRequest = match parse_required_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let Some(name) = payload.name.as_deref().and_then(normalize_profile_name) else {
+        return invalid_profile();
+    };
+    match state.auth_store().update_display_name(&user.id, &name) {
+        ProfileUpdateOutcome::Updated(user) => {
+            success_json(StatusCode::OK, ProfilePayload { user })
+        }
+        ProfileUpdateOutcome::Invalid | ProfileUpdateOutcome::Conflict => invalid_profile(),
+        ProfileUpdateOutcome::NotFound => unauthorized(),
+        ProfileUpdateOutcome::Unavailable => internal_error(),
+    }
+}
+
+/// `POST /v1/auth/password`：已登录用户自助改密（字段名对齐旧网关）。
+///
+/// 认证来自有效 Bearer 令牌，目标账号固定为令牌用户，不接受任何 id 参数。语义：
+/// - 账号当前没有口令哈希（如本地 owner）时允许首设，不要求 `old_password`；
+/// - 账号已有口令（包括旧 bcrypt 摘要）时必须校验旧口令并拒绝新旧相同；
+/// - 新口令必须满足既有 8–128 UTF-8 字节且含大写/小写/数字/特殊字符的策略；
+/// - 成功时在同一存储事务内替换 Argon2id 哈希、清除 `must_change_password`、吊销该用户
+///   **其他**全部令牌，并保留当前 Bearer 令牌；本请求不会返回新令牌或口令/哈希；
+/// - 旧口令错误、弱口令、并发摘要冲突都不会写入新哈希或吊销任何令牌。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"user":{...}}}`；
+/// - 400 `invalid_current_password`：缺少/写错当前口令，或并发改密使旧摘要失效；
+/// - 400 `invalid_password`：新口令缺失或不满足长度/字符组成策略；
+/// - 400 `password_unchanged`：新口令与当前口令相同；
+/// - 400 `bad_request`：请求体不是合法 JSON 或含未知字段；
+/// - 401 `unauthorized`：缺少/无效/已吊销的 Bearer 令牌；
+/// - 413 `payload_too_large`：请求体超过配置上限；
+/// - 500 `internal_error`：存储失败或哈希生成失败（不携带口令/哈希细节）。
+async fn change_auth_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let user = match require_authenticated(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(token) = bearer_token(&headers) else {
+        return unauthorized();
+    };
+    let body = match read_json_body(request, state.config().max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: ChangePasswordRequest = match parse_required_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let Some(new_password) = payload.new_password.as_deref() else {
+        return invalid_new_password();
+    };
+    if validate_new_password(new_password).is_err() {
+        return invalid_new_password();
+    }
+    let old_password = payload.old_password.as_deref().unwrap_or("");
+    match state
+        .auth_store()
+        .change_password(&user.id, &token, old_password, new_password)
+    {
+        PasswordChangeOutcome::Changed { user } => {
+            success_json(StatusCode::OK, ProfilePayload { user })
+        }
+        PasswordChangeOutcome::CurrentPasswordRequired => current_password_required(),
+        PasswordChangeOutcome::CurrentPasswordIncorrect | PasswordChangeOutcome::Conflict => {
+            current_password_incorrect()
+        }
+        PasswordChangeOutcome::PasswordUnchanged => password_unchanged(),
+        PasswordChangeOutcome::InvalidNewPassword => invalid_new_password(),
+        PasswordChangeOutcome::NotFound => unauthorized(),
+        PasswordChangeOutcome::Unavailable => internal_error(),
+    }
 }
 
 /// 解析分页参数（`limit` ∈ 1..=[`MAX_SESSION_LIST_LIMIT`]，`offset` ≥ 0）。
@@ -1331,6 +1599,110 @@ async fn mark_all_notifications_read(
     }
 }
 
+/// `DELETE {notifications_path}/{id}`：删除当前用户 + 租户的一条通知。
+///
+/// 只删除同时匹配当前 `AuthUser` 的 `id` + `tenant_id` 的通知；不存在、已经被删除或属于
+/// 其他用户 / 租户的 id 都返回 404（不泄漏存在性，也不产生任何删除）。成功返回 200 与
+/// `{"deleted":1,"unread":N,"total":N}`：`unread` / `total` 是删除后该作用域的真实未读数与
+/// 总数，可直接用于未读徽标。删除未读通知会同步减少未读数；删除已读通知只减少总数。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"deleted":1,"unread":N,"total":N}}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：通知不存在、已被删除或不属于当前用户 + 租户；
+/// - 500 `internal_error`：存储未注入 / 不可用（不假装删除成功）。
+async fn delete_notification(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if id.trim().is_empty() {
+        return notification_not_found();
+    }
+    let Some(store) = state.notifications_store() else {
+        return internal_error();
+    };
+    match store.try_delete_notification(&user, &id) {
+        NotificationDeleteOutcome::Deleted(summary) => success_json(StatusCode::OK, summary),
+        NotificationDeleteOutcome::NotFound => notification_not_found(),
+        NotificationDeleteOutcome::Unavailable => internal_error(),
+    }
+}
+
+/// `POST {notifications_path}/clear-read`：清空当前用户 + 租户的全部已读通知。
+///
+/// 请求体只接受空 JSON 对象 `{}`。只删除当前 `AuthUser` 的 `id` + `tenant_id` 范围内
+/// `read_at IS NOT NULL` 的通知；未读通知与其它用户 / 租户的通知不受影响。响应
+/// `{"deleted":N,"unread":N,"total":N}`：`deleted` 是本次实际删除的条数（没有已读通知时为 0），
+/// 其余是删除后的真实未读数与总数。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"deleted":N,"unread":N,"total":N}}`；
+/// - 400 `bad_request`：请求体不是 `{}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储未注入/不可用（不假装清空成功）。
+async fn clear_read_notifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
+        return response;
+    }
+    let Some(store) = state.notifications_store() else {
+        return internal_error();
+    };
+    match store.try_clear_read_notifications(&user) {
+        Some(summary) => success_json(StatusCode::OK, summary),
+        None => internal_error(),
+    }
+}
+
+/// `POST {notifications_path}/clear-all`：清空当前用户 + 租户的全部通知（含未读，不可恢复）。
+///
+/// 请求体只接受空 JSON 对象 `{}`。只删除当前 `AuthUser` 的 `id` + `tenant_id` 范围内的通知，
+/// 其它用户 / 租户的通知不受影响。响应 `{"deleted":N,"unread":0,"total":0}`：`deleted` 是本次
+/// 实际删除的条数（没有通知时为 0）。UI 在调用前必须让用户明确确认；网关不提供恢复或撤销。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"deleted":N,"unread":0,"total":0}}`；
+/// - 400 `bad_request`：请求体不是 `{}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储未注入/不可用（不假装清空成功）。
+async fn clear_all_notifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
+        return response;
+    }
+    let Some(store) = state.notifications_store() else {
+        return internal_error();
+    };
+    match store.try_clear_all_notifications(&user) {
+        Some(summary) => success_json(StatusCode::OK, summary),
+        None => internal_error(),
+    }
+}
+
 /// `GET /v1/sessions/{id}/messages`：按 `seq` 升序列出当前用户/租户会话的全部消息。
 ///
 /// 响应不含原始 `metadata`，只输出 [`crate::MessageRecord`] 的白名单字段（assistant 的
@@ -1440,6 +1812,15 @@ fn agent_unavailable() -> Response {
     )
 }
 
+/// 503 `provider_unavailable`：默认模型 Provider 存在但当前无法构造。
+fn provider_unavailable_turn() -> Response {
+    error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ERROR_CODE_PROVIDER_UNAVAILABLE,
+        ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
+    )
+}
+
 /// 409 `turn_conflict`：同一 `(tenant, user, session)` 已有 active 回合；不含任何内部状态。
 fn turn_conflict() -> Response {
     error_response(
@@ -1523,6 +1904,7 @@ async fn create_turn(
         Err(TurnFailure::NoUserMessage) => user_message_required(),
         Err(TurnFailure::TurnConflict) => turn_conflict(),
         Err(TurnFailure::AgentUnavailable) => agent_unavailable(),
+        Err(TurnFailure::ProviderUnavailable) => provider_unavailable_turn(),
         Err(TurnFailure::StorageUnavailable) => internal_error(),
     }
 }

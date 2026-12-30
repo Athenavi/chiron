@@ -3,7 +3,8 @@
 //! Media client coverage: URL / body planning, DTO parsing, local validation, error mapping,
 //! 401 token clearing, and a real SQLite + gateway + client round trip over a temporary media
 //! directory (upload → list → metadata → content → delete → 404, cross-user invisibility,
-//! forged MIME rejection, 413, path-like ids, real file cleanup).
+//! forged MIME rejection, 413 mapping, a real 60 KiB + 512 KiB upload while the generic gateway
+//! body cap stays at 64 KiB, path-like ids, real file cleanup).
 //!
 //! The wasm transport is compiled for wasm32 and shares every endpoint, body builder and parser
 //! with the native transport through `chiron-client::protocol`; these tests run on native only.
@@ -372,6 +373,55 @@ async fn invalid_media_requests_are_rejected_locally_without_network() {
 }
 
 #[tokio::test]
+async fn media_maps_413_without_dropping_the_token() {
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE, "alice@example.com", "member")),
+        StubResponse::json(
+            413,
+            error_body(
+                "payload_too_large",
+                "media exceeds the maximum allowed size",
+            ),
+        ),
+        StubResponse::json(
+            200,
+            envelope(asset_json("media_1", "notes.txt", "text/plain", 5)),
+        ),
+    ])
+    .await;
+    let client = client_for_base(&server.base_url());
+    client
+        .login("alice@example.com", PASSWORD)
+        .await
+        .expect("stub login");
+
+    assert_http_status(
+        client
+            .upload_media(&UploadMediaRequest::from_bytes(
+                "notes.txt",
+                "text/plain",
+                b"hello",
+            ))
+            .await
+            .expect_err("413 maps to HttpStatus"),
+        413,
+        Some("payload_too_large"),
+    );
+    // A 413 is not an authentication failure: the stored token survives and the next request
+    // still carries it.
+    let asset = client.get_media("media_1").await.expect("token kept");
+    assert_eq!(asset.id, "media_1");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for recorded in &requests[1..] {
+        let expected = format!("Bearer {TOKEN_ONE}");
+        assert_eq!(recorded.header("authorization"), Some(expected.as_str()));
+    }
+    assert_eq!(requests[1].target, "/v1/media");
+    assert_eq!(requests[2].target, "/v1/media/media_1");
+}
+
+#[tokio::test]
 async fn media_round_trip_over_real_sqlite_gateway_and_client() {
     let dir = TempDir::new("roundtrip");
     let store =
@@ -607,21 +657,53 @@ async fn media_round_trip_over_real_sqlite_gateway_and_client() {
             .await,
         Err(ClientError::Config(_))
     ));
-    // About 80 KiB of base64 fits under the media limit but over the gateway's 64 KiB body cap:
-    // the real server answers 413, mapped to HttpStatus with code payload_too_large.
+    // The media route has its own body limit: with the gateway's generic 64 KiB body cap kept
+    // in place, a 60 KiB asset (≈80 KiB base64 + JSON) is now really reachable and round-trips.
     let sixty_kib = vec![b'a'; 60 * 1024];
-    assert_http_status(
+    let sixty_asset = alice
+        .upload_media(&UploadMediaRequest::from_bytes(
+            "sixty.txt",
+            "text/plain",
+            &sixty_kib,
+        ))
+        .await
+        .expect("60 KiB upload is reachable under the media route limit");
+    assert_eq!(sixty_asset.size, sixty_kib.len() as u64);
+    assert_eq!(
         alice
-            .upload_media(&UploadMediaRequest::from_bytes(
-                "sixty.txt",
-                "text/plain",
-                &sixty_kib,
-            ))
+            .get_media_content(&sixty_asset.id)
             .await
-            .expect_err("body cap 413"),
-        413,
-        Some("payload_too_large"),
+            .expect("60 KiB content")
+            .data,
+        sixty_kib
     );
+    alice
+        .delete_media(&sixty_asset.id)
+        .await
+        .expect("delete the 60 KiB asset");
+
+    // Exactly 512 KiB is the real media upper bound, reachable through client + gateway + store
+    // even though the generic gateway body cap is still 64 KiB.
+    let max_text = vec![b'a'; MEDIA_MAX_BYTES];
+    let max_asset = alice
+        .upload_media(&UploadMediaRequest::from_bytes(
+            "max.txt",
+            "text/plain",
+            &max_text,
+        ))
+        .await
+        .expect("512 KiB upload is the real upper bound");
+    assert_eq!(max_asset.size, MEDIA_MAX_BYTES as u64);
+    let max_content = alice
+        .get_media_content(&max_asset.id)
+        .await
+        .expect("512 KiB content");
+    assert_eq!(max_content.data.len(), MEDIA_MAX_BYTES);
+    assert_eq!(max_content.data, max_text);
+    alice
+        .delete_media(&max_asset.id)
+        .await
+        .expect("delete the 512 KiB asset");
 
     // Delete removes row + file; subsequent reads are 404 and the file is gone.
     alice

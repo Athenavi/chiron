@@ -1,16 +1,19 @@
 //! Notifications 页面（自包含 GPUI 页面实体 + 可无窗口测试的状态模型）。
 //!
 //! 数据只来自真实 [`ChironClient`]：`list_notifications` / `mark_notification_read` /
-//! `mark_all_notifications_read`。通知只能由系统事件产生（回合失败、启动恢复把遗留的
-//! running 回合标记为 failed），这里**没有**创建、删除、推送或演示种子入口；空态按真实结果
-//! 诚实显示。未注入 client 时显示“当前环境不支持通知”，不伪装成空列表。
+//! `mark_all_notifications_read` / `delete_notification` / `clear_read_notifications` /
+//! `clear_all_notifications`。通知只能由系统事件产生（回合失败、启动恢复把遗留的 running
+//! 回合标记为 failed），这里**没有**创建、推送或演示种子入口；删除单条与清空（已读 / 全部）
+//! 都需要两步确认，成功后真实重新拉取列表；空态按真实结果诚实显示。未注入 client 时显示
+//! “当前环境不支持通知”，不伪装成空列表。
 //!
 //! Shell 接入（见文件末尾 `Shell 接入`）：
 //! - 用 `cx.new(|cx| NotificationsPage::new(client.clone(), palette, lang))` 创建实体，导航到
 //!   Notifications 时把实体作为子元素渲染（`Render` 已实现）；主题/语言切换后调用
 //!   `set_palette` / `set_lang`；
 //! - 未读徽标读取 `page.read(cx).unread()`（或 [`notification_badge_text`]），并用
-//!   `cx.observe(&page, ...)` 订阅变化重新渲染侧栏；
+//!   `cx.observe(&page, ...)` 订阅变化重新渲染侧栏；删除/清空成功后页面通过 `cx.notify()`
+//!   发布新的真实 `unread`，PageHost 现有 observer 会让侧栏徽标立即刷新；
 //! - 首屏由页面自己在第一次渲染时加载；外部需要强制刷新时调用 `refresh(cx)`。
 //!
 //! 页面内自带 zh-CN / en-US / ar 文案小表（不改共享 `i18n.rs`），配色只消费 [`DshPalette`]
@@ -20,7 +23,8 @@ use std::sync::Arc;
 
 use chiron_client::{
     ChironClient, ClientError, NOTIFICATION_KIND_TURN_FAILED, NOTIFICATION_KIND_TURN_INTERRUPTED,
-    NotificationItem, NotificationListResponse, NotificationReadResult, NotificationsReadAllResult,
+    NotificationDeleteResult, NotificationItem, NotificationListResponse, NotificationReadResult,
+    NotificationsReadAllResult,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::prelude::{
@@ -156,6 +160,14 @@ pub struct NotificationsState {
     pub marking: Option<String>,
     /// 是否正在“全部标为已读”。
     pub marking_all: bool,
+    /// 等待确认删除的单条通知 id（两步确认的第一步；不发起网络请求）。
+    pub pending_delete: Option<String>,
+    /// 等待确认清空的类别（两步确认的第一步；不发起网络请求）。
+    pub pending_clear: Option<NotificationClearTarget>,
+    /// 正在删除的单条通知 id。
+    pub deleting: Option<String>,
+    /// 正在清空的类别。
+    pub clearing: Option<NotificationClearTarget>,
     /// 非致命动作失败（列表仍在），直到下一次成功动作或刷新。
     pub action_error: Option<NotificationsError>,
 }
@@ -174,13 +186,22 @@ impl NotificationsState {
             loading_more: false,
             marking: None,
             marking_all: false,
+            pending_delete: None,
+            pending_clear: None,
+            deleting: None,
+            clearing: None,
             action_error: None,
         }
     }
 
     /// 是否有任何列表或已读动作在途（用于禁用会冲突的按钮）。
     pub fn busy(&self) -> bool {
-        self.loading || self.loading_more || self.marking.is_some() || self.marking_all
+        self.loading
+            || self.loading_more
+            || self.marking.is_some()
+            || self.marking_all
+            || self.deleting.is_some()
+            || self.clearing.is_some()
     }
 }
 
@@ -223,6 +244,29 @@ pub struct MarkReadRequest {
     pub notification_id: String,
 }
 
+/// 清空通知的范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationClearTarget {
+    /// 只清空已读通知（未读保持不变）。
+    Read,
+    /// 清空全部通知（含未读；不可恢复，调用前必须让用户明确确认）。
+    All,
+}
+
+/// 一次“删除单条通知”的请求（在用户完成确认后由 [`NotificationsModel::begin_delete`] 返回）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteNotificationRequest {
+    /// 要删除的通知 id。
+    pub notification_id: String,
+}
+
+/// 一次“清空通知”的请求（在用户完成确认后由 [`NotificationsModel::begin_clear`] 返回）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearNotificationsRequest {
+    /// 清空范围。
+    pub target: NotificationClearTarget,
+}
+
 /// Notifications 状态机：把真实 client 结果应用到页面状态，并拦截过期/冲突响应。
 ///
 /// 该类型不依赖 GPUI，页面实体（[`NotificationsPage`]）和无窗口测试都使用它；所有 client
@@ -258,11 +302,25 @@ impl NotificationsModel {
         self.state.phase = NotificationsPhase::Failed(NotificationsError::Unsupported);
         self.state.loading = false;
         self.state.loading_more = false;
+        self.state.marking = None;
+        self.state.marking_all = false;
+        self.state.pending_delete = None;
+        self.state.pending_clear = None;
+        self.state.deleting = None;
+        self.state.clearing = None;
         self.state.action_error = None;
     }
 
     fn busy_with_action(&self) -> bool {
-        self.state.marking.is_some() || self.state.marking_all
+        self.state.marking.is_some()
+            || self.state.marking_all
+            || self.state.deleting.is_some()
+            || self.state.clearing.is_some()
+    }
+
+    fn clear_pending(&mut self) {
+        self.state.pending_delete = None;
+        self.state.pending_clear = None;
     }
 
     fn request(&self, offset: u32, reset: bool) -> ListNotificationsRequest {
@@ -293,6 +351,7 @@ impl NotificationsModel {
         if self.state.loading || self.state.loading_more || self.busy_with_action() {
             return None;
         }
+        self.clear_pending();
         self.generation = self.generation.wrapping_add(1);
         self.state.loading = true;
         self.state.action_error = None;
@@ -310,6 +369,7 @@ impl NotificationsModel {
         if filter == self.state.filter || self.busy_with_action() {
             return None;
         }
+        self.clear_pending();
         self.state.filter = filter;
         self.generation = self.generation.wrapping_add(1);
         self.begin_loading();
@@ -326,6 +386,7 @@ impl NotificationsModel {
         {
             return None;
         }
+        self.clear_pending();
         self.state.loading_more = true;
         self.state.action_error = None;
         Some(self.request(self.state.next_offset, false))
@@ -385,6 +446,7 @@ impl NotificationsModel {
                 self.state.has_more = received > 0 && u64::from(next_offset) < page.total;
                 self.state.phase = NotificationsPhase::Ready;
                 self.state.action_error = None;
+                self.clear_pending();
             }
             Err(error) => {
                 let mapped = NotificationsError::from_client(&error);
@@ -417,6 +479,7 @@ impl NotificationsModel {
         if !is_unread {
             return None;
         }
+        self.clear_pending();
         self.state.marking = Some(notification_id.to_owned());
         self.state.action_error = None;
         Some(MarkReadRequest {
@@ -434,6 +497,7 @@ impl NotificationsModel {
         {
             return false;
         }
+        self.clear_pending();
         self.state.marking_all = true;
         self.state.action_error = None;
         true
@@ -494,6 +558,176 @@ impl NotificationsModel {
         }
     }
 
+    /// 用户第一次点击“删除”时的准备步骤：只记录待确认 id，不发起网络请求。
+    ///
+    /// 仅在 `Ready`、空闲且该条仍在当前列表中时返回 `true`。会清掉另一个待确认动作与旧错误。
+    pub fn request_delete(&mut self, notification_id: &str) -> bool {
+        if self.state.phase != NotificationsPhase::Ready || self.state.busy() {
+            return false;
+        }
+        if !self
+            .state
+            .items
+            .iter()
+            .any(|item| item.id == notification_id)
+        {
+            return false;
+        }
+        self.state.pending_clear = None;
+        self.state.pending_delete = Some(notification_id.to_owned());
+        self.state.action_error = None;
+        true
+    }
+
+    /// 用户确认删除后的开始步骤：返回真正发起 `delete_notification` 的请求。
+    ///
+    /// 必须先用 [`request_delete`](Self::request_delete) 进入待确认状态；未确认、确认的是另一个
+    /// id、动作在途或该条已不在列表中时返回 `None`（不会发送删除）。成功后清掉待确认状态并
+    /// 设置 `deleting`，直到 [`apply_delete`](Self::apply_delete) 收到结果。
+    pub fn begin_delete(&mut self, notification_id: &str) -> Option<DeleteNotificationRequest> {
+        if self.state.phase != NotificationsPhase::Ready || self.state.busy() {
+            return None;
+        }
+        if self.state.pending_delete.as_deref() != Some(notification_id) {
+            return None;
+        }
+        if !self
+            .state
+            .items
+            .iter()
+            .any(|item| item.id == notification_id)
+        {
+            self.clear_pending();
+            return None;
+        }
+        self.clear_pending();
+        self.state.deleting = Some(notification_id.to_owned());
+        self.state.action_error = None;
+        Some(DeleteNotificationRequest {
+            notification_id: notification_id.to_owned(),
+        })
+    }
+
+    /// 用户第一次点击“清空已读 / 清空全部”时的准备步骤：只记录待确认类别，不发起网络请求。
+    pub fn request_clear(&mut self, target: NotificationClearTarget) -> bool {
+        if self.state.phase != NotificationsPhase::Ready || self.state.busy() {
+            return false;
+        }
+        self.state.pending_delete = None;
+        self.state.pending_clear = Some(target);
+        self.state.action_error = None;
+        true
+    }
+
+    /// 用户确认清空后的开始步骤：返回真正发起 `clear_read_notifications` /
+    /// `clear_all_notifications` 的请求。
+    ///
+    /// 必须先用 [`request_clear`](Self::request_clear) 确认同一类别；否则返回 `None`。
+    pub fn begin_clear(
+        &mut self,
+        target: NotificationClearTarget,
+    ) -> Option<ClearNotificationsRequest> {
+        if self.state.phase != NotificationsPhase::Ready || self.state.busy() {
+            return None;
+        }
+        if self.state.pending_clear != Some(target) {
+            return None;
+        }
+        self.clear_pending();
+        self.state.clearing = Some(target);
+        self.state.action_error = None;
+        Some(ClearNotificationsRequest { target })
+    }
+
+    /// 取消尚未确认的删除 / 清空（不发起任何网络请求，也不改列表数据）。
+    pub fn cancel_pending(&mut self) {
+        self.clear_pending();
+    }
+
+    /// 待确认删除的通知 id。
+    pub fn pending_delete(&self) -> Option<&str> {
+        self.state.pending_delete.as_deref()
+    }
+
+    /// 待确认清空的类别。
+    pub fn pending_clear(&self) -> Option<NotificationClearTarget> {
+        self.state.pending_clear
+    }
+
+    /// 正在删除的通知 id。
+    pub fn deleting(&self) -> Option<&str> {
+        self.state.deleting.as_deref()
+    }
+
+    /// 正在清空的类别。
+    pub fn clearing(&self) -> Option<NotificationClearTarget> {
+        self.state.clearing
+    }
+
+    /// 应用删除结果：用服务端返回的真实未读数 / 总数更新状态并移除已删除条目。
+    ///
+    /// 失败时保留列表、不伪造删除成功，记录 `action_error`（401 进入未认证）；页面随后应真实
+    /// 重新拉取列表以与服务端重新对齐。
+    pub fn apply_delete(&mut self, outcome: Result<NotificationDeleteResult, ClientError>) {
+        let id = self.state.deleting.take();
+        match outcome {
+            Ok(result) => {
+                self.state.unread = result.unread;
+                self.state.total = result.total;
+                self.state.action_error = None;
+                if let Some(id) = id
+                    && let Some(index) = self.state.items.iter().position(|item| item.id == id)
+                {
+                    self.state.items.remove(index);
+                }
+                self.state.next_offset = self.state.next_offset.saturating_sub(1);
+                self.state.has_more =
+                    self.state.has_more && u64::from(self.state.next_offset) < self.state.total;
+            }
+            Err(error) => self.apply_action_error(&error),
+        }
+    }
+
+    /// 应用清空结果：用服务端返回的真实计数更新状态，并按类别更新本地列表。
+    ///
+    /// - `Read`：只移除已读条目；未读过滤下未读集合不变；
+    /// - `All`：列表清空，未读与总数归零。
+    ///
+    /// 失败时保留列表并记录错误；页面随后应真实重新拉取列表。
+    pub fn apply_clear(
+        &mut self,
+        target: NotificationClearTarget,
+        outcome: Result<NotificationDeleteResult, ClientError>,
+    ) {
+        self.state.clearing = None;
+        match outcome {
+            Ok(result) => {
+                self.state.unread = result.unread;
+                self.state.total = result.total;
+                self.state.action_error = None;
+                match target {
+                    NotificationClearTarget::Read => {
+                        if self.state.filter == NotificationFilter::All {
+                            self.state.items.retain(|item| item.is_unread());
+                            self.state.next_offset =
+                                self.state.next_offset.min(self.state.items.len() as u32);
+                        }
+                        self.state.has_more = self.state.has_more
+                            && u64::from(self.state.next_offset) < self.state.total;
+                    }
+                    NotificationClearTarget::All => {
+                        self.state.items.clear();
+                        self.state.total = 0;
+                        self.state.unread = 0;
+                        self.state.next_offset = 0;
+                        self.state.has_more = false;
+                    }
+                }
+            }
+            Err(error) => self.apply_action_error(&error),
+        }
+    }
+
     fn apply_action_error(&mut self, error: &ClientError) {
         let mapped = NotificationsError::from_client(error);
         if mapped == NotificationsError::Unauthenticated {
@@ -507,6 +741,12 @@ impl NotificationsModel {
         self.state.phase = NotificationsPhase::Unauthenticated;
         self.state.loading = false;
         self.state.loading_more = false;
+        self.state.marking = None;
+        self.state.marking_all = false;
+        self.state.pending_delete = None;
+        self.state.pending_clear = None;
+        self.state.deleting = None;
+        self.state.clearing = None;
         self.state.items.clear();
         self.state.total = 0;
         self.state.unread = 0;
@@ -658,6 +898,63 @@ impl NotificationsPage {
         .detach();
     }
 
+    fn start_delete(&mut self, notification_id: &str, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.model.begin_delete(notification_id) else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = client.delete_notification(&request.notification_id).await;
+            // 成功删除后真实重新拉取列表（以服务端为准）；404 说明已被其它客户端删除，也重新拉取
+            // 对齐；其它错误保留当前列表与错误提示，不伪造成功。
+            let resync = matches!(
+                &outcome,
+                Ok(_) | Err(ClientError::HttpStatus { status: 404, .. })
+            );
+            let _ = this.update(cx, |page, cx| {
+                page.model.apply_delete(outcome);
+                if resync && page.state().phase == NotificationsPhase::Ready {
+                    page.refresh(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_clear(&mut self, target: NotificationClearTarget, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(request) = self.model.begin_clear(target) else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = match request.target {
+                NotificationClearTarget::Read => client.clear_read_notifications().await,
+                NotificationClearTarget::All => client.clear_all_notifications().await,
+            };
+            let resync = outcome.is_ok();
+            let _ = this.update(cx, |page, cx| {
+                page.model.apply_clear(request.target, outcome);
+                // 成功清空后用真实列表重新加载（可能立刻又有新的系统通知）；失败不重拉、不假成功。
+                if resync && page.state().phase == NotificationsPhase::Ready {
+                    page.refresh(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn select_filter(&mut self, filter: NotificationFilter, cx: &mut Context<Self>) {
         match self.model.begin_filter(filter) {
             Some(request) => self.start_list(request, cx),
@@ -686,6 +983,39 @@ impl NotificationsPage {
 
     fn on_mark_all(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.start_mark_all(cx);
+    }
+
+    fn on_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        // 第一次点击只进入待确认；再次点击（或点击确认按钮）才调用真实 DELETE。
+        if self.model.pending_delete() == Some(id.as_str()) {
+            self.start_delete(&id, cx);
+        } else {
+            self.model.request_delete(&id);
+            cx.notify();
+        }
+    }
+
+    fn on_cancel_pending(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.model.cancel_pending();
+        cx.notify();
+    }
+
+    fn on_clear_read(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear_click(NotificationClearTarget::Read, cx);
+    }
+
+    fn on_clear_all(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear_click(NotificationClearTarget::All, cx);
+    }
+
+    fn clear_click(&mut self, target: NotificationClearTarget, cx: &mut Context<Self>) {
+        // 第一次点击只进入待确认；确认同一类别后才调用真实清空接口。
+        if self.model.pending_clear() == Some(target) {
+            self.start_clear(target, cx);
+        } else {
+            self.model.request_clear(target);
+            cx.notify();
+        }
     }
 
     fn header(&self, state: &NotificationsState, cx: &mut Context<Self>) -> impl IntoElement {
@@ -738,9 +1068,12 @@ impl NotificationsPage {
     fn controls(&self, state: &NotificationsState, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let lang = self.lang;
-        let action_busy = state.marking.is_some() || state.marking_all;
         let busy = state.busy();
         let ready = state.phase == NotificationsPhase::Ready;
+        let pending_read = state.pending_clear == Some(NotificationClearTarget::Read);
+        let pending_all = state.pending_clear == Some(NotificationClearTarget::All);
+        let clearing_read = state.clearing == Some(NotificationClearTarget::Read);
+        let clearing_all = state.clearing == Some(NotificationClearTarget::All);
         div()
             .flex_row_dir(cx)
             .items_center()
@@ -755,7 +1088,7 @@ impl NotificationsPage {
                     copy(lang, CopyKey::FilterAll),
                 )
                 .active(state.filter == NotificationFilter::All)
-                .disabled(action_busy)
+                .disabled(busy)
                 .on_click(cx.listener(Self::on_filter_all)),
             )
             .child(
@@ -765,7 +1098,7 @@ impl NotificationsPage {
                     format!("{} ({})", copy(lang, CopyKey::FilterUnread), state.unread),
                 )
                 .active(state.filter == NotificationFilter::Unread)
-                .disabled(action_busy)
+                .disabled(busy)
                 .on_click(cx.listener(Self::on_filter_unread)),
             )
             .child(div().flex_1())
@@ -777,6 +1110,64 @@ impl NotificationsPage {
                     .disabled(busy || !ready || state.unread == 0)
                     .on_click(cx.listener(Self::on_mark_all)),
             )
+            .child(
+                Button::danger("notifications-clear-read", palette)
+                    .label(if clearing_read {
+                        copy(lang, CopyKey::Clearing)
+                    } else if pending_read {
+                        copy(lang, CopyKey::ConfirmClearRead)
+                    } else {
+                        copy(lang, CopyKey::ClearRead)
+                    })
+                    .icon(if clearing_read {
+                        IconKind::Spinner
+                    } else {
+                        IconKind::Trash
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(busy || !ready)
+                    .accessibility_id("notifications-clear-read")
+                    .on_click(cx.listener(Self::on_clear_read)),
+            )
+            .when(pending_read, |this| {
+                this.child(
+                    Button::ghost("notifications-clear-read-cancel", palette)
+                        .label(copy(lang, CopyKey::Cancel))
+                        .size(ButtonSize::Sm)
+                        .disabled(busy)
+                        .accessibility_id("notifications-clear-read-cancel")
+                        .on_click(cx.listener(Self::on_cancel_pending)),
+                )
+            })
+            .child(
+                Button::danger("notifications-clear-all", palette)
+                    .label(if clearing_all {
+                        copy(lang, CopyKey::Clearing)
+                    } else if pending_all {
+                        copy(lang, CopyKey::ConfirmClearAll)
+                    } else {
+                        copy(lang, CopyKey::ClearAll)
+                    })
+                    .icon(if clearing_all {
+                        IconKind::Spinner
+                    } else {
+                        IconKind::Trash
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(busy || !ready)
+                    .accessibility_id("notifications-clear-all")
+                    .on_click(cx.listener(Self::on_clear_all)),
+            )
+            .when(pending_all, |this| {
+                this.child(
+                    Button::ghost("notifications-clear-all-cancel", palette)
+                        .label(copy(lang, CopyKey::Cancel))
+                        .size(ButtonSize::Sm)
+                        .disabled(busy)
+                        .accessibility_id("notifications-clear-all-cancel")
+                        .on_click(cx.listener(Self::on_cancel_pending)),
+                )
+            })
             .child(
                 IconButton::new(
                     "notifications.refresh",
@@ -905,9 +1296,13 @@ impl NotificationsPage {
         let lang = self.lang;
         let unread = item.is_unread();
         let (icon, title, body) = notification_copy(lang, &item.kind);
-        let action_busy = state.marking.is_some() || state.marking_all;
+        let action_busy = state.busy();
         let is_marking = state.marking.as_deref() == Some(item.id.as_str());
+        let is_deleting = state.deleting.as_deref() == Some(item.id.as_str());
+        let pending_delete = state.pending_delete.as_deref() == Some(item.id.as_str());
         let mark_id = item.id.clone();
+        let delete_id = item.id.clone();
+        let confirm_id = item.id.clone();
         let border = if unread {
             palette.border.l3
         } else {
@@ -1006,6 +1401,7 @@ impl NotificationsPage {
                 div()
                     .flex_row_dir(cx)
                     .items_center()
+                    .flex_wrap()
                     .gap(px(DSH_SPACE_8))
                     .w_full()
                     .min_w_0()
@@ -1035,9 +1431,51 @@ impl NotificationsPage {
                                 })
                                 .icon(IconKind::Check)
                                 .size(ButtonSize::Sm)
-                                .disabled(action_busy || state.loading || state.loading_more)
+                                .disabled(action_busy)
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.start_mark_read(&mark_id, cx);
+                                })),
+                        )
+                    })
+                    .when(pending_delete, |this| {
+                        this.child(
+                            Button::danger("notifications-delete", palette)
+                                .label(copy(lang, CopyKey::ConfirmDelete))
+                                .icon(IconKind::Trash)
+                                .size(ButtonSize::Sm)
+                                .disabled(action_busy)
+                                .accessibility_id("notifications-delete")
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    page.on_delete(confirm_id.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            Button::ghost("notifications-delete-cancel", palette)
+                                .label(copy(lang, CopyKey::Cancel))
+                                .size(ButtonSize::Sm)
+                                .disabled(action_busy)
+                                .accessibility_id("notifications-delete-cancel")
+                                .on_click(cx.listener(Self::on_cancel_pending)),
+                        )
+                    })
+                    .when(!pending_delete, |this| {
+                        this.child(
+                            Button::ghost(format!("notifications-delete-{}", item.id), palette)
+                                .label(if is_deleting {
+                                    copy(lang, CopyKey::Deleting)
+                                } else {
+                                    copy(lang, CopyKey::Delete)
+                                })
+                                .icon(if is_deleting {
+                                    IconKind::Spinner
+                                } else {
+                                    IconKind::Trash
+                                })
+                                .size(ButtonSize::Sm)
+                                .disabled(action_busy)
+                                .accessibility_id(format!("notifications-delete-{}", item.id))
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    page.on_delete(delete_id.clone(), cx);
                                 })),
                         )
                     }),
@@ -1279,6 +1717,15 @@ enum CopyKey {
     UnauthenticatedBody,
     MarkRead,
     Marking,
+    Delete,
+    ConfirmDelete,
+    Deleting,
+    ClearRead,
+    ConfirmClearRead,
+    ClearAll,
+    ConfirmClearAll,
+    Clearing,
+    Cancel,
     KindTurnFailedTitle,
     KindTurnFailedBody,
     KindTurnInterruptedTitle,
@@ -1318,6 +1765,15 @@ impl CopyKey {
         Self::UnauthenticatedBody,
         Self::MarkRead,
         Self::Marking,
+        Self::Delete,
+        Self::ConfirmDelete,
+        Self::Deleting,
+        Self::ClearRead,
+        Self::ConfirmClearRead,
+        Self::ClearAll,
+        Self::ConfirmClearAll,
+        Self::Clearing,
+        Self::Cancel,
         Self::KindTurnFailedTitle,
         Self::KindTurnFailedBody,
         Self::KindTurnInterruptedTitle,
@@ -1424,6 +1880,33 @@ impl CopyKey {
             (Self::Marking, Lang::ZhCn) => "正在标记…",
             (Self::Marking, Lang::EnUs) => "Marking…",
             (Self::Marking, Lang::Ar) => "جارٍ التحديد…",
+            (Self::Delete, Lang::ZhCn) => "删除",
+            (Self::Delete, Lang::EnUs) => "Delete",
+            (Self::Delete, Lang::Ar) => "حذف",
+            (Self::ConfirmDelete, Lang::ZhCn) => "确认删除",
+            (Self::ConfirmDelete, Lang::EnUs) => "Confirm delete",
+            (Self::ConfirmDelete, Lang::Ar) => "تأكيد الحذف",
+            (Self::Deleting, Lang::ZhCn) => "正在删除…",
+            (Self::Deleting, Lang::EnUs) => "Deleting…",
+            (Self::Deleting, Lang::Ar) => "جارٍ الحذف…",
+            (Self::ClearRead, Lang::ZhCn) => "清空已读",
+            (Self::ClearRead, Lang::EnUs) => "Clear read",
+            (Self::ClearRead, Lang::Ar) => "مسح المقروء",
+            (Self::ConfirmClearRead, Lang::ZhCn) => "确认清空已读",
+            (Self::ConfirmClearRead, Lang::EnUs) => "Confirm clear read",
+            (Self::ConfirmClearRead, Lang::Ar) => "تأكيد مسح المقروء",
+            (Self::ClearAll, Lang::ZhCn) => "清空全部",
+            (Self::ClearAll, Lang::EnUs) => "Clear all",
+            (Self::ClearAll, Lang::Ar) => "مسح الكل",
+            (Self::ConfirmClearAll, Lang::ZhCn) => "确认清空全部",
+            (Self::ConfirmClearAll, Lang::EnUs) => "Confirm clear all",
+            (Self::ConfirmClearAll, Lang::Ar) => "تأكيد مسح الكل",
+            (Self::Clearing, Lang::ZhCn) => "正在清空…",
+            (Self::Clearing, Lang::EnUs) => "Clearing…",
+            (Self::Clearing, Lang::Ar) => "جارٍ المسح…",
+            (Self::Cancel, Lang::ZhCn) => "取消",
+            (Self::Cancel, Lang::EnUs) => "Cancel",
+            (Self::Cancel, Lang::Ar) => "إلغاء",
             (Self::KindTurnFailedTitle, Lang::ZhCn) => "回合失败",
             (Self::KindTurnFailedTitle, Lang::EnUs) => "Turn failed",
             (Self::KindTurnFailedTitle, Lang::Ar) => "فشل الدور",
@@ -1472,15 +1955,15 @@ mod tests {
     use chiron_client::{
         AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream,
         MessageListResponse, MessageSummary, NOTIFICATION_KIND_TURN_FAILED,
-        NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationItem, NotificationListResponse,
-        NotificationReadResult, NotificationsReadAllResult, SessionListResponse, SessionSummary,
-        TurnResult, UserPreferences,
+        NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationDeleteResult, NotificationItem,
+        NotificationListResponse, NotificationReadResult, NotificationsReadAllResult,
+        SessionListResponse, SessionSummary, TurnResult, UserPreferences,
     };
 
     use super::{
-        CopyKey, NOTIFICATION_PAGE_SIZE, NotificationFilter, NotificationsError,
-        NotificationsModel, NotificationsPage, NotificationsPhase, copy, error_message,
-        format_utc_ms, notification_badge_text, notification_copy,
+        CopyKey, NOTIFICATION_PAGE_SIZE, NotificationClearTarget, NotificationFilter,
+        NotificationsError, NotificationsModel, NotificationsPage, NotificationsPhase, copy,
+        error_message, format_utc_ms, notification_badge_text, notification_copy,
     };
     use crate::i18n::Lang;
     use crate::icons::IconKind;
@@ -1512,11 +1995,14 @@ mod tests {
         }
     }
 
-    /// 最小 fake：只实现页面会用到的三个通知方法，其余方法明确不支持。
+    /// 最小 fake：只实现页面会用到的通知方法，其余方法明确不支持。
     struct FakeNotificationsClient {
         lists: Mutex<VecDeque<Result<NotificationListResponse, ClientError>>>,
         reads: Mutex<VecDeque<Result<NotificationReadResult, ClientError>>>,
         read_alls: Mutex<VecDeque<Result<NotificationsReadAllResult, ClientError>>>,
+        deletes: Mutex<VecDeque<Result<NotificationDeleteResult, ClientError>>>,
+        clear_reads: Mutex<VecDeque<Result<NotificationDeleteResult, ClientError>>>,
+        clear_alls: Mutex<VecDeque<Result<NotificationDeleteResult, ClientError>>>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -1530,8 +2016,26 @@ mod tests {
                 lists: Mutex::new(lists.into()),
                 reads: Mutex::new(reads.into()),
                 read_alls: Mutex::new(read_alls.into()),
+                deletes: Mutex::new(VecDeque::new()),
+                clear_reads: Mutex::new(VecDeque::new()),
+                clear_alls: Mutex::new(VecDeque::new()),
                 calls: Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_mutations(
+            lists: Vec<Result<NotificationListResponse, ClientError>>,
+            reads: Vec<Result<NotificationReadResult, ClientError>>,
+            read_alls: Vec<Result<NotificationsReadAllResult, ClientError>>,
+            deletes: Vec<Result<NotificationDeleteResult, ClientError>>,
+            clear_reads: Vec<Result<NotificationDeleteResult, ClientError>>,
+            clear_alls: Vec<Result<NotificationDeleteResult, ClientError>>,
+        ) -> Self {
+            let fake = Self::new(lists, reads, read_alls);
+            *fake.deletes.lock().expect("deletes lock") = deletes.into();
+            *fake.clear_reads.lock().expect("clear reads lock") = clear_reads.into();
+            *fake.clear_alls.lock().expect("clear alls lock") = clear_alls.into();
+            fake
         }
 
         fn calls(&self) -> Vec<String> {
@@ -1623,6 +2127,39 @@ mod tests {
                 .expect("read alls lock")
                 .pop_front()
                 .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted read-all".to_owned())))
+        }
+        async fn delete_notification(
+            &self,
+            notification_id: &str,
+        ) -> Result<NotificationDeleteResult, ClientError> {
+            self.push_call(format!("delete:{notification_id}"));
+            self.deletes
+                .lock()
+                .expect("deletes lock")
+                .pop_front()
+                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted delete".to_owned())))
+        }
+        async fn clear_read_notifications(&self) -> Result<NotificationDeleteResult, ClientError> {
+            self.push_call("clear-read".to_owned());
+            self.clear_reads
+                .lock()
+                .expect("clear reads lock")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(ClientError::Unsupported(
+                        "no scripted clear-read".to_owned(),
+                    ))
+                })
+        }
+        async fn clear_all_notifications(&self) -> Result<NotificationDeleteResult, ClientError> {
+            self.push_call("clear-all".to_owned());
+            self.clear_alls
+                .lock()
+                .expect("clear alls lock")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted clear-all".to_owned()))
+                })
         }
         async fn list_messages(&self, _: &str) -> Result<MessageListResponse, ClientError> {
             unsupported()
@@ -2079,6 +2616,264 @@ mod tests {
             NotificationsPhase::Failed(NotificationsError::Unsupported)
         );
         assert!(model.state().items.is_empty());
+    }
+
+    fn ready_model_with_mixed_items() -> NotificationsModel {
+        let mut model = NotificationsModel::new();
+        let request = model.begin_refresh().expect("refresh request");
+        assert!(model.apply_list(
+            &request,
+            Ok(page(
+                vec![
+                    item("n1", NOTIFICATION_KIND_TURN_FAILED, None),
+                    item("n2", NOTIFICATION_KIND_TURN_INTERRUPTED, Some(111)),
+                    item("n3", NOTIFICATION_KIND_TURN_FAILED, None),
+                ],
+                3,
+                2,
+                0,
+            ))
+        ));
+        assert_eq!(model.state().phase, NotificationsPhase::Ready);
+        model
+    }
+
+    #[test]
+    fn delete_requires_confirmation_and_reports_real_failure_or_success() {
+        let mut model = ready_model_with_mixed_items();
+        // 未确认不能删除；不存在的 id 不能进入待确认。
+        assert!(model.begin_delete("n1").is_none());
+        assert!(!model.request_delete("missing"));
+        assert!(model.request_delete("n1"));
+        assert_eq!(model.pending_delete(), Some("n1"));
+        // 确认的是另一个 id 时不能开始；切换待确认不会发请求。
+        assert!(model.begin_delete("n2").is_none());
+        assert!(model.request_delete("n2"));
+        assert_eq!(model.pending_delete(), Some("n2"));
+        model.cancel_pending();
+        assert_eq!(model.pending_delete(), None);
+        assert!(model.begin_delete("n2").is_none());
+
+        // 通过真实 trait 调用（fake）完成一次确认删除。
+        let fake = FakeNotificationsClient::with_mutations(
+            vec![],
+            vec![],
+            vec![],
+            vec![
+                Ok(NotificationDeleteResult {
+                    deleted: 1,
+                    unread: 2,
+                    total: 2,
+                }),
+                Err(status_error(500, "internal_error")),
+            ],
+            vec![],
+            vec![],
+        );
+        assert!(model.request_delete("n1"));
+        let request = model.begin_delete("n1").expect("confirmed delete request");
+        assert_eq!(request.notification_id, "n1");
+        assert_eq!(model.state().pending_delete, None);
+        assert_eq!(model.deleting(), Some("n1"));
+        assert!(model.state().busy());
+        // 删除在途时，刷新 / 过滤 / 加载更多 / 其它动作都被拦截。
+        assert!(model.begin_refresh().is_none());
+        assert!(model.begin_filter(NotificationFilter::Unread).is_none());
+        assert!(model.begin_load_more().is_none());
+        assert!(model.begin_mark_read("n3").is_none());
+        assert!(!model.begin_mark_all());
+        assert!(!model.request_clear(NotificationClearTarget::Read));
+        assert!(!model.request_delete("n3"));
+        let outcome = block_on_ready(fake.delete_notification(&request.notification_id));
+        model.apply_delete(outcome);
+        assert_eq!(model.deleting(), None);
+        assert_eq!(model.state().unread, 2);
+        assert_eq!(model.state().total, 2);
+        assert_eq!(model.state().items.len(), 2);
+        assert!(model.state().items.iter().all(|item| item.id != "n1"));
+        assert_eq!(model.state().action_error, None);
+        assert_eq!(model.state().phase, NotificationsPhase::Ready);
+
+        // 失败不伪造成功：保留列表与未读数，记录错误并清除 busy。
+        assert!(model.request_delete("n2"));
+        let request = model.begin_delete("n2").expect("second confirmed delete");
+        let outcome = block_on_ready(fake.delete_notification(&request.notification_id));
+        model.apply_delete(outcome);
+        assert_eq!(model.deleting(), None);
+        assert_eq!(model.state().items.len(), 2);
+        assert_eq!(model.state().unread, 2);
+        assert_eq!(
+            model.state().action_error,
+            Some(NotificationsError::Unavailable)
+        );
+        assert!(model.state().items.iter().any(|item| item.id == "n2"));
+        assert_eq!(fake.calls(), vec!["delete:n1", "delete:n2"]);
+    }
+
+    #[test]
+    fn clear_read_and_clear_all_require_confirmation_and_update_state() {
+        let mut model = ready_model_with_mixed_items();
+        assert!(model.begin_clear(NotificationClearTarget::Read).is_none());
+        assert!(model.request_clear(NotificationClearTarget::Read));
+        assert_eq!(model.pending_clear(), Some(NotificationClearTarget::Read));
+        assert_eq!(model.state().pending_delete, None);
+        // 确认的类别不同 → 不能开始。
+        assert!(model.begin_clear(NotificationClearTarget::All).is_none());
+        // 新的待确认动作会替换旧的；request_delete 会清掉 pending_clear。
+        assert!(model.request_clear(NotificationClearTarget::All));
+        assert_eq!(model.pending_clear(), Some(NotificationClearTarget::All));
+        assert!(model.request_delete("n1"));
+        assert_eq!(model.pending_clear(), None);
+        assert_eq!(model.pending_delete(), Some("n1"));
+        model.cancel_pending();
+        assert!(model.begin_delete("n1").is_none());
+        assert!(model.begin_clear(NotificationClearTarget::All).is_none());
+
+        let fake = FakeNotificationsClient::with_mutations(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![Ok(NotificationDeleteResult {
+                deleted: 1,
+                unread: 2,
+                total: 2,
+            })],
+            vec![
+                Err(status_error(500, "internal_error")),
+                Ok(NotificationDeleteResult {
+                    deleted: 2,
+                    unread: 0,
+                    total: 0,
+                }),
+            ],
+        );
+        // 清空已读：确认 -> 请求 -> 应用；All 过滤下只移除已读条目。
+        assert!(model.request_clear(NotificationClearTarget::Read));
+        let request = model
+            .begin_clear(NotificationClearTarget::Read)
+            .expect("confirmed clear-read");
+        assert_eq!(request.target, NotificationClearTarget::Read);
+        assert_eq!(model.pending_clear(), None);
+        assert_eq!(model.clearing(), Some(NotificationClearTarget::Read));
+        assert!(model.state().busy());
+        assert!(model.begin_refresh().is_none());
+        assert!(!model.request_delete("n3"));
+        let outcome = block_on_ready(fake.clear_read_notifications());
+        model.apply_clear(request.target, outcome);
+        assert_eq!(model.clearing(), None);
+        assert_eq!(model.state().unread, 2);
+        assert_eq!(model.state().total, 2);
+        assert_eq!(model.state().items.len(), 2);
+        assert!(model.state().items.iter().all(NotificationItem::is_unread));
+        assert!(model.state().items.iter().all(|item| item.id != "n2"));
+        assert_eq!(model.state().action_error, None);
+
+        // 清空全部失败（500）：不伪造清空，列表与未读数保留并显示错误。
+        assert!(model.request_clear(NotificationClearTarget::All));
+        let request = model
+            .begin_clear(NotificationClearTarget::All)
+            .expect("confirmed clear-all");
+        let outcome = block_on_ready(fake.clear_all_notifications());
+        model.apply_clear(request.target, outcome);
+        assert_eq!(model.clearing(), None);
+        assert_eq!(model.state().items.len(), 2);
+        assert_eq!(model.state().unread, 2);
+        assert_eq!(model.state().total, 2);
+        assert_eq!(
+            model.state().action_error,
+            Some(NotificationsError::Unavailable)
+        );
+
+        // 重试清空全部成功：条目清空、未读与总数归零。
+        assert!(model.request_clear(NotificationClearTarget::All));
+        let request = model
+            .begin_clear(NotificationClearTarget::All)
+            .expect("retry clear-all");
+        let outcome = block_on_ready(fake.clear_all_notifications());
+        model.apply_clear(request.target, outcome);
+        assert_eq!(model.clearing(), None);
+        assert_eq!(model.state().unread, 0);
+        assert_eq!(model.state().total, 0);
+        assert!(model.state().items.is_empty());
+        assert!(!model.state().has_more);
+        assert_eq!(model.state().action_error, None);
+        assert_eq!(fake.calls(), vec!["clear-read", "clear-all", "clear-all"]);
+    }
+
+    #[test]
+    fn clear_read_under_unread_filter_keeps_unread_items_and_counts() {
+        let mut model = ready_model_with_mixed_items();
+        let unread_req = model
+            .begin_filter(NotificationFilter::Unread)
+            .expect("filter request");
+        assert!(model.apply_list(
+            &unread_req,
+            Ok(page(
+                vec![
+                    item("n1", NOTIFICATION_KIND_TURN_FAILED, None),
+                    item("n3", NOTIFICATION_KIND_TURN_FAILED, None),
+                ],
+                2,
+                2,
+                0,
+            ))
+        ));
+        let fake = FakeNotificationsClient::with_mutations(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![Ok(NotificationDeleteResult {
+                deleted: 0,
+                unread: 2,
+                total: 2,
+            })],
+            vec![],
+        );
+        assert!(model.request_clear(NotificationClearTarget::Read));
+        let request = model
+            .begin_clear(NotificationClearTarget::Read)
+            .expect("confirmed clear-read");
+        let outcome = block_on_ready(fake.clear_read_notifications());
+        model.apply_clear(request.target, outcome);
+        assert_eq!(model.state().filter, NotificationFilter::Unread);
+        assert_eq!(model.state().items.len(), 2);
+        assert_eq!(model.state().total, 2);
+        assert_eq!(model.state().unread, 2);
+        assert!(!model.state().has_more);
+        assert_eq!(model.state().action_error, None);
+    }
+
+    #[test]
+    fn delete_and_clear_unauthenticated_clear_state_and_pending() {
+        let mut model = ready_model_with_mixed_items();
+        assert!(model.request_delete("n1"));
+        let request = model.begin_delete("n1").expect("confirmed delete");
+        assert_eq!(request.notification_id, "n1");
+        model.apply_delete(Err(ClientError::Unauthenticated("expired".to_owned())));
+        assert_eq!(model.state().phase, NotificationsPhase::Unauthenticated);
+        assert!(model.state().items.is_empty());
+        assert_eq!(model.state().unread, 0);
+        assert_eq!(model.deleting(), None);
+        assert_eq!(model.pending_delete(), None);
+        assert_eq!(model.pending_clear(), None);
+
+        let mut model = ready_model_with_mixed_items();
+        assert!(model.request_clear(NotificationClearTarget::All));
+        let request = model
+            .begin_clear(NotificationClearTarget::All)
+            .expect("confirmed clear-all");
+        assert_eq!(request.target, NotificationClearTarget::All);
+        model.apply_clear(
+            NotificationClearTarget::All,
+            Err(ClientError::Unauthenticated("expired".to_owned())),
+        );
+        assert_eq!(model.state().phase, NotificationsPhase::Unauthenticated);
+        assert!(model.state().items.is_empty());
+        assert_eq!(model.state().unread, 0);
+        assert_eq!(model.clearing(), None);
+        assert_eq!(model.pending_clear(), None);
     }
 
     #[test]

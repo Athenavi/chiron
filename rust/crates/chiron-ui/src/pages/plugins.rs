@@ -1,18 +1,23 @@
 //! Plugins 页面（DSH 风格，自包含 GPUI 实体 + 无窗口状态控制器）。
 //!
-//! 本页是 **只读的运行时扩展清单**：数据只来自真实
-//! [`ChironClient::get_plugins`]（`GET /v1/plugins`）。
+//! 本页展示运行时扩展清单，并支持**按当前用户真实启停已注册工具**：数据来自真实
+//! [`ChironClient::get_plugins`]（`GET /v1/plugins`）与
+//! [`ChironClient::set_plugin_tool_enabled`]（`PUT /v1/plugins/tools/{name}`）。
 //!
-//! - 工具清单：网关注入的 `ToolRegistry` 里实际注册的工具，只有名称与模型可见描述；
-//!   参数 schema、默认值与实现细节不会下发。没有工具时显示真实空态。
+//! - 工具清单：网关注入的 `ToolRegistry` 里实际注册的工具，只有名称、模型可见描述与
+//!   当前用户的启用状态；参数 schema、默认值与实现细节不会下发。没有工具时显示真实空态。
+//! - 工具启停：切换按钮调用真实 PUT；请求期间该工具显示 busy，其他开关禁用；成功时以
+//!   服务端返回的合并后清单重新渲染，失败时保留之前已确认的状态并显示错误，401 发事件。
+//!   没有偏好存储时按能力位禁用开关并说明，不伪造成功。启停只影响当前用户的下一次 Agent
+//!   回合：停用工具不会暴露给模型，模型仍尝试调用也会在执行层被拒绝。
 //! - Provider：网关 `AgentService::provider_info()` 的安全只读描述（家族、协议、模型名、
 //!   凭据是否已配置、端点 origin、是否支持探活），不包含任何密钥。
 //! - 运行时能力：workspace / skills / memory / knowledge / notifications / agents / usage
 //!   是否由网关注入，只表示“已挂载”，不是健康检查。
 //! - 网关没有注入 Agent 服务（没有 Provider/工具注册表）时显示明确的未配置状态，不报错、
 //!   不伪造工具。
-//! - **MCP、动态插件安装/移除、OAuth、启停与 allowlist 均尚未实现**：页面只有一句明确
-//!   说明和只读状态，没有任何开关、安装、连接或授权按钮；唯一的动作是按需刷新清单。
+//! - **MCP、动态插件安装/移除、OAuth 与 allowlist 仍未实现**：页面没有安装、连接或授权
+//!   按钮；可点击的动作只有刷新清单与已注册工具的启停。
 //!
 //! 未注入 client 时显示真实的 Unsupported 状态，不伪装成空清单。
 //!
@@ -20,7 +25,7 @@
 //!
 //! ```ignore
 //! // 真实 client；进入 Plugins 页时创建一次（或懒加载）：
-//! let plugins = cx.new(|_| PluginsPage::new(client.clone(), palette, lang));
+//! let plugins = cx.new(|_| PluginsPage::new(Some(client.clone()), palette, lang));
 //! // 401 事件：本页不内嵌登录表单，通知 Shell 切到登录流程。
 //! let _sub = cx.subscribe(&plugins, |_shell: &mut AppShell, _page, event: &PluginsEvent, cx| {
 //!     match event {
@@ -84,12 +89,18 @@ pub type PluginsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 pub type PluginsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// Plugins 页面的最小数据源：只有读取当前运行时清单这一个真实能力。
+/// Plugins 页面的最小数据源：读取运行时清单，并切换当前用户对一个已注册工具的启停。
 ///
-/// 故意没有安装、连接、授权或启停方法——这些后端能力尚不存在，页面不能伪装成功。
+/// 故意没有安装、连接或授权方法——这些后端能力尚不存在，页面不能伪装成功。
 pub trait PluginsSource: Send + Sync {
-    /// `GET /v1/plugins`：网关当前的只读运行时扩展清单。
+    /// `GET /v1/plugins`：网关当前的运行时扩展清单（含当前用户的工具启用状态）。
     fn get_plugins(&self) -> PluginsFuture<'_, Result<PluginsInfo, ClientError>>;
+    /// `PUT /v1/plugins/tools/{name}`：切换一个已注册工具的启停，返回合并后的最新清单。
+    fn set_plugin_tool_enabled<'a>(
+        &'a self,
+        name: &'a str,
+        enabled: bool,
+    ) -> PluginsFuture<'a, Result<PluginsInfo, ClientError>>;
 }
 
 /// 用真实 `ChironClient` 实现 [`PluginsSource`]。
@@ -107,6 +118,14 @@ impl ClientPluginsSource {
 impl PluginsSource for ClientPluginsSource {
     fn get_plugins(&self) -> PluginsFuture<'_, Result<PluginsInfo, ClientError>> {
         Box::pin(async move { self.client.get_plugins().await })
+    }
+
+    fn set_plugin_tool_enabled<'a>(
+        &'a self,
+        name: &'a str,
+        enabled: bool,
+    ) -> PluginsFuture<'a, Result<PluginsInfo, ClientError>> {
+        Box::pin(async move { self.client.set_plugin_tool_enabled(name, enabled).await })
     }
 }
 
@@ -194,11 +213,13 @@ pub enum RuntimeCapability {
     Agents,
     /// 用量存储。
     Usage,
+    /// 工具启停偏好存储。
+    ToolPreferences,
 }
 
 impl RuntimeCapability {
     /// 全部能力（展示顺序）。
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Workspace,
         Self::Skills,
         Self::Memory,
@@ -206,6 +227,7 @@ impl RuntimeCapability {
         Self::Notifications,
         Self::Agents,
         Self::Usage,
+        Self::ToolPreferences,
     ];
 
     /// 稳定 DOM/accessibility id 片段，也是对应网关字段名。
@@ -218,6 +240,7 @@ impl RuntimeCapability {
             Self::Notifications => "notifications",
             Self::Agents => "agents",
             Self::Usage => "usage",
+            Self::ToolPreferences => "tool_preferences",
         }
     }
 
@@ -231,6 +254,7 @@ impl RuntimeCapability {
             Self::Notifications => capabilities.notifications,
             Self::Agents => capabilities.agents,
             Self::Usage => capabilities.usage,
+            Self::ToolPreferences => capabilities.tool_preferences,
         }
     }
 
@@ -243,6 +267,7 @@ impl RuntimeCapability {
             Self::Notifications => IconKind::Bell,
             Self::Agents => IconKind::Bot,
             Self::Usage => IconKind::Database,
+            Self::ToolPreferences => IconKind::Settings,
         }
     }
 
@@ -259,6 +284,7 @@ impl RuntimeCapability {
             Self::Notifications => CopyKey::CapabilityNotifications,
             Self::Agents => CopyKey::CapabilityAgents,
             Self::Usage => CopyKey::CapabilityUsage,
+            Self::ToolPreferences => CopyKey::CapabilityToolPreferences,
         }
     }
 }
@@ -294,6 +320,10 @@ pub struct PluginsState {
     pub phase: PluginsPhase,
     /// 最近一次成功加载的清单；仅 `Ready` 时存在。
     pub info: Option<PluginsInfo>,
+    /// 正在切换启停状态的工具名；请求期间开关显示 busy，其他开关禁用。
+    pub toggling: Option<String>,
+    /// 最近一次启停动作失败的原因（列表仍在）；下一次启停/刷新开始时清空。
+    pub action_error: Option<PluginsError>,
 }
 
 /// 校验 UI 侧的清单一致性，防止自定义 source 渲染半真半假的状态。
@@ -329,6 +359,11 @@ pub struct PluginsController {
     generation: u64,
     /// 是否有一个真实请求在途。初始 `Loading` 只是尚未发起首屏请求，不能当成在途。
     in_flight: bool,
+    /// 正在切换启停的工具名。
+    toggling: Option<String>,
+    /// 最近一次启停失败；保留已确认的清单，不把失败显示成成功。
+    action_error: Option<PluginsError>,
+    toggle_generation: u64,
 }
 
 impl PluginsController {
@@ -345,6 +380,9 @@ impl PluginsController {
             info: None,
             generation: 0,
             in_flight: false,
+            toggling: None,
+            action_error: None,
+            toggle_generation: 0,
         }
     }
 
@@ -368,6 +406,8 @@ impl PluginsController {
         PluginsState {
             phase: self.phase.clone(),
             info: self.info.clone(),
+            toggling: self.toggling.clone(),
+            action_error: self.action_error,
         }
     }
 
@@ -377,18 +417,21 @@ impl PluginsController {
         self.phase = PluginsPhase::Failed(PluginsError::Unsupported);
         self.info = None;
         self.in_flight = false;
+        self.toggling = None;
+        self.action_error = None;
     }
 
     /// 开始加载/刷新清单；没有 source 或已有请求在途时返回 `None`。
     ///
     /// 旧清单会被清空，避免加载期间展示过期信息。返回的代数供 `apply_load` 丢弃过期响应。
     pub fn begin_refresh(&mut self) -> Option<u64> {
-        if self.source.is_none() || self.in_flight {
+        if self.source.is_none() || self.in_flight || self.toggling.is_some() {
             return None;
         }
         self.generation = self.generation.wrapping_add(1);
         self.phase = PluginsPhase::Loading;
         self.info = None;
+        self.action_error = None;
         self.in_flight = true;
         Some(self.generation)
     }
@@ -410,21 +453,85 @@ impl PluginsController {
             Ok(info) if inventory_is_consistent(&info) => {
                 self.info = Some(info);
                 self.phase = PluginsPhase::Ready;
+                self.action_error = None;
                 None
             }
             Ok(_) => {
                 self.info = None;
                 self.phase = PluginsPhase::Failed(PluginsError::InvalidResponse);
+                self.action_error = None;
                 None
             }
             Err(error) if error.is_unauthenticated() => {
                 self.info = None;
                 self.phase = PluginsPhase::Unauthenticated;
+                self.action_error = None;
                 Some(PluginsEvent::Unauthenticated)
             }
             Err(error) => {
                 self.info = None;
                 self.phase = PluginsPhase::Failed(error);
+                self.action_error = None;
+                None
+            }
+        }
+    }
+
+    /// 开始切换一个已注册工具的启停；条件不满足或已有动作在途时返回 `None`。
+    ///
+    /// 要求清单已就绪、没有加载或启停请求在途、工具当前确实在清单里，且网关报告
+    /// `capabilities.tool_preferences`（存在可持久化的偏好存储）。返回的代数供
+    /// `apply_toggle` 丢弃过期响应。
+    pub fn begin_toggle(&mut self, tool_name: &str) -> Option<u64> {
+        if self.phase != PluginsPhase::Ready || self.in_flight || self.toggling.is_some() {
+            return None;
+        }
+        let info = self.info.as_ref()?;
+        if !info.capabilities.tool_preferences
+            || !info.tools.iter().any(|tool| tool.name == tool_name)
+        {
+            return None;
+        }
+        self.toggle_generation = self.toggle_generation.wrapping_add(1);
+        self.toggling = Some(tool_name.to_owned());
+        self.action_error = None;
+        Some(self.toggle_generation)
+    }
+
+    /// 收回一次启停结果；过期代数或没有在途启停时被丢弃并返回 `None`。
+    ///
+    /// - 成功：用服务端返回的合并后清单替换当前清单（重新拉取后的真实状态），清除 busy/错误；
+    /// - 401：进入 `Unauthenticated` 并发事件，清空清单；
+    /// - 其它失败：保留此前已确认的清单与阶段，只记录 `action_error`，不把失败显示成成功；
+    /// - 响应与契约不一致：保留旧清单并记录 `InvalidResponse`。
+    pub fn apply_toggle(
+        &mut self,
+        epoch: u64,
+        result: Result<PluginsInfo, PluginsError>,
+    ) -> Option<PluginsEvent> {
+        if epoch != self.toggle_generation || self.toggling.is_none() {
+            return None;
+        }
+        self.toggling = None;
+        match result {
+            Ok(info) if inventory_is_consistent(&info) => {
+                self.info = Some(info);
+                self.phase = PluginsPhase::Ready;
+                self.action_error = None;
+                None
+            }
+            Ok(_) => {
+                self.action_error = Some(PluginsError::InvalidResponse);
+                None
+            }
+            Err(error) if error.is_unauthenticated() => {
+                self.info = None;
+                self.phase = PluginsPhase::Unauthenticated;
+                self.action_error = None;
+                Some(PluginsEvent::Unauthenticated)
+            }
+            Err(error) => {
+                self.action_error = Some(error);
                 None
             }
         }
@@ -439,7 +546,7 @@ impl PluginsController {
 enum CopyKey {
     Title,
     Subtitle,
-    ReadOnly,
+    PerUser,
     Refresh,
     Retry,
     LoadingTitle,
@@ -461,6 +568,12 @@ enum CopyKey {
     ToolsEmptyTitle,
     ToolsEmptyBody,
     ToolsSchemaNote,
+    ToolsToggleUnavailable,
+    Enabled,
+    Disabled,
+    Enable,
+    Disable,
+    Working,
     ToolNoDescription,
     ProviderTitle,
     ProviderNotConfigured,
@@ -486,6 +599,7 @@ enum CopyKey {
     CapabilityNotifications,
     CapabilityAgents,
     CapabilityUsage,
+    CapabilityToolPreferences,
 }
 
 impl CopyKey {
@@ -493,7 +607,7 @@ impl CopyKey {
     const ALL: &'static [Self] = &[
         Self::Title,
         Self::Subtitle,
-        Self::ReadOnly,
+        Self::PerUser,
         Self::Refresh,
         Self::Retry,
         Self::LoadingTitle,
@@ -515,6 +629,12 @@ impl CopyKey {
         Self::ToolsEmptyTitle,
         Self::ToolsEmptyBody,
         Self::ToolsSchemaNote,
+        Self::ToolsToggleUnavailable,
+        Self::Enabled,
+        Self::Disabled,
+        Self::Enable,
+        Self::Disable,
+        Self::Working,
         Self::ToolNoDescription,
         Self::ProviderTitle,
         Self::ProviderNotConfigured,
@@ -540,6 +660,7 @@ impl CopyKey {
         Self::CapabilityNotifications,
         Self::CapabilityAgents,
         Self::CapabilityUsage,
+        Self::CapabilityToolPreferences,
     ];
 
     fn text(self, lang: Lang) -> &'static str {
@@ -548,17 +669,17 @@ impl CopyKey {
             (Self::Title, Lang::EnUs) => "Plugins",
             (Self::Title, Lang::Ar) => "الإضافات",
             (Self::Subtitle, Lang::ZhCn) => {
-                "网关运行时当前真实拥有的内容：已注册的工具、提供方配置与可用能力。"
+                "网关运行时当前真实拥有的内容：已注册的工具、提供方配置与可用能力；可按当前用户启停工具。"
             }
             (Self::Subtitle, Lang::EnUs) => {
-                "What the gateway runtime actually has right now: registered tools, provider settings, and available capabilities."
+                "What the gateway runtime actually has right now: registered tools, provider settings, and available capabilities. You can enable or disable registered tools for your own account."
             }
             (Self::Subtitle, Lang::Ar) => {
-                "ما يملكه وقت تشغيل البوابة فعليًا الآن: الأدوات المسجلة وإعدادات الموفر والقدرات المتاحة."
+                "ما يملكه وقت تشغيل البوابة فعليًا الآن: الأدوات المسجلة وإعدادات الموفر والقدرات المتاحة. يمكنك تفعيل الأدوات المسجلة أو تعطيلها لحسابك فقط."
             }
-            (Self::ReadOnly, Lang::ZhCn) => "只读",
-            (Self::ReadOnly, Lang::EnUs) => "Read-only",
-            (Self::ReadOnly, Lang::Ar) => "للقراءة فقط",
+            (Self::PerUser, Lang::ZhCn) => "按用户",
+            (Self::PerUser, Lang::EnUs) => "Per user",
+            (Self::PerUser, Lang::Ar) => "لكل مستخدم",
             (Self::Refresh, Lang::ZhCn) => "刷新",
             (Self::Refresh, Lang::EnUs) => "Refresh",
             (Self::Refresh, Lang::Ar) => "تحديث",
@@ -614,13 +735,13 @@ impl CopyKey {
             (Self::NoticeTitle, Lang::EnUs) => "Not implemented yet",
             (Self::NoticeTitle, Lang::Ar) => "لم يُنفَّذ بعد",
             (Self::NoticeBody, Lang::ZhCn) => {
-                "MCP 连接、插件安装、OAuth 授权与启停控制尚未实现。本页只展示网关已经报告的真实运行时状态。"
+                "MCP 连接、插件安装/卸载与 OAuth 授权尚未实现。本页的工具启停只影响你自己的下一次 Agent 回合，不会安装或连接外部扩展。"
             }
             (Self::NoticeBody, Lang::EnUs) => {
-                "MCP connections, plugin installation, OAuth, and enable/disable controls aren't implemented. This page only shows the runtime state the gateway already reports."
+                "MCP connections, plugin installation/removal, and OAuth aren't implemented. Enabling or disabling a tool here only affects your own next agent turns; it never installs or connects an external extension."
             }
             (Self::NoticeBody, Lang::Ar) => {
-                "اتصالات MCP وتثبيت الإضافات وتفويض OAuth وأدوات التفعيل والتعطيل لم تُنفَّذ بعد. تعرض هذه الصفحة فقط حالة وقت التشغيل التي تبلغ عنها البوابة."
+                "اتصالات MCP وتثبيت الإضافات أو إزالتها وتفويض OAuth لم تُنفَّذ بعد. تفعيل الأدوات أو تعطيلها هنا يؤثر فقط في أدوار الوكيل التالية الخاصة بك، ولا يثبّت أي إضافة خارجية ولا يتصل بها."
             }
             (Self::UnconfiguredTitle, Lang::ZhCn) => "未配置 Agent 运行时",
             (Self::UnconfiguredTitle, Lang::EnUs) => "Agent runtime not configured",
@@ -658,6 +779,30 @@ impl CopyKey {
             (Self::ToolsSchemaNote, Lang::Ar) => {
                 "تُعرض أسماء الأدوات وأوصافها فقط، ومخططات المعاملات لا تغادر البوابة."
             }
+            (Self::ToolsToggleUnavailable, Lang::ZhCn) => {
+                "网关未提供工具偏好存储，本页无法保存启停；显示的是默认启用状态。"
+            }
+            (Self::ToolsToggleUnavailable, Lang::EnUs) => {
+                "This gateway has no tool preference store, so enable/disable can't be saved; the shown state is the default (enabled)."
+            }
+            (Self::ToolsToggleUnavailable, Lang::Ar) => {
+                "لا توفر البوابة مخزن تفضيلات الأدوات، لذا لا يمكن حفظ التفعيل أو التعطيل؛ الحالة المعروضة هي الافتراضية (مفعّلة)."
+            }
+            (Self::Enabled, Lang::ZhCn) => "已启用",
+            (Self::Enabled, Lang::EnUs) => "Enabled",
+            (Self::Enabled, Lang::Ar) => "مفعّلة",
+            (Self::Disabled, Lang::ZhCn) => "已停用",
+            (Self::Disabled, Lang::EnUs) => "Disabled",
+            (Self::Disabled, Lang::Ar) => "معطّلة",
+            (Self::Enable, Lang::ZhCn) => "启用",
+            (Self::Enable, Lang::EnUs) => "Enable",
+            (Self::Enable, Lang::Ar) => "تفعيل",
+            (Self::Disable, Lang::ZhCn) => "停用",
+            (Self::Disable, Lang::EnUs) => "Disable",
+            (Self::Disable, Lang::Ar) => "تعطيل",
+            (Self::Working, Lang::ZhCn) => "处理中…",
+            (Self::Working, Lang::EnUs) => "Working…",
+            (Self::Working, Lang::Ar) => "جارٍ التنفيذ…",
             (Self::ToolNoDescription, Lang::ZhCn) => "未提供描述。",
             (Self::ToolNoDescription, Lang::EnUs) => "No description provided.",
             (Self::ToolNoDescription, Lang::Ar) => "لم يُقدَّم وصف.",
@@ -739,6 +884,9 @@ impl CopyKey {
             (Self::CapabilityUsage, Lang::ZhCn) => "用量",
             (Self::CapabilityUsage, Lang::EnUs) => "Usage",
             (Self::CapabilityUsage, Lang::Ar) => "الاستخدام",
+            (Self::CapabilityToolPreferences, Lang::ZhCn) => "工具偏好存储",
+            (Self::CapabilityToolPreferences, Lang::EnUs) => "Tool preferences",
+            (Self::CapabilityToolPreferences, Lang::Ar) => "تفضيلات الأدوات",
         }
     }
 }
@@ -883,6 +1031,41 @@ impl PluginsPage {
         self.refresh(cx);
     }
 
+    fn start_toggle(&mut self, tool_name: String, enable: bool, cx: &mut Context<Self>) {
+        let Some(epoch) = self.controller.begin_toggle(&tool_name) else {
+            cx.notify();
+            return;
+        };
+        let Some(source) = self.controller.source().cloned() else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .set_plugin_tool_enabled(&tool_name, enable)
+                .await
+                .map_err(|error| PluginsError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                if let Some(event) = page.controller.apply_toggle(epoch, result) {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_toggle_click(
+        &mut self,
+        tool_name: String,
+        enable: bool,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_toggle(tool_name, enable, cx);
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let lang = self.lang;
@@ -907,9 +1090,9 @@ impl PluginsPage {
                         .child(copy(lang, CopyKey::Title)),
                     )
                     .child(
-                        Badge::new(palette, copy(lang, CopyKey::ReadOnly))
+                        Badge::new(palette, copy(lang, CopyKey::PerUser))
                             .tone(BadgeTone::Outline)
-                            .icon(IconKind::Eye),
+                            .icon(IconKind::User),
                     ),
             )
             .child(
@@ -981,6 +1164,7 @@ impl PluginsPage {
         let palette = self.palette;
         let lang = self.lang;
         let loading = state.phase == PluginsPhase::Loading;
+        let busy = loading || state.toggling.is_some();
         let has_source = self.controller.source().is_some();
         div()
             .flex_row_dir(cx)
@@ -997,8 +1181,43 @@ impl PluginsPage {
                     copy(lang, CopyKey::Refresh),
                 )
                 .size(ButtonSize::Sm)
-                .disabled(loading || !has_source)
+                .disabled(busy || !has_source)
                 .on_click(cx.listener(Self::on_refresh_click)),
+            )
+    }
+
+    /// 启停动作失败时的非致命错误横幅；列表仍显示上一次已确认的真实状态。
+    fn action_banner(&self, error: PluginsError, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let lang = self.lang;
+        div()
+            .flex_row_dir(cx)
+            .items_start()
+            .gap(px(DSH_SPACE_8))
+            .w_full()
+            .min_w_0()
+            .p(px(DSH_SPACE_12))
+            .rounded(px(DSH_RADIUS_LG))
+            .bg(color(palette.bg.layer_2))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(palette.border.l2))
+            .child(
+                div().flex_none().mt(px(1.0)).child(
+                    Icon::new(IconKind::TriangleAlert)
+                        .size(16.0)
+                        .color(color(palette.accessible.warning)),
+                ),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.accessible.warning)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(error_message(lang, error)),
             )
     }
 
@@ -1154,9 +1373,17 @@ impl PluginsPage {
             })
     }
 
-    fn tools_section(&self, info: &PluginsInfo, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tools_section(
+        &self,
+        state: &PluginsState,
+        info: &PluginsInfo,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = self.palette;
         let lang = self.lang;
+        let toggling = state.toggling.as_deref();
+        let busy = toggling.is_some();
+        let can_toggle = info.capabilities.tool_preferences;
         let empty = info.tools.is_empty();
         let list: AnyElement = if empty {
             div()
@@ -1201,7 +1428,13 @@ impl PluginsPage {
         } else {
             let mut list = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_8));
             for tool in &info.tools {
-                list = list.child(self.tool_row(tool, cx));
+                list = list.child(self.tool_row(
+                    tool,
+                    toggling == Some(tool.name.as_str()),
+                    busy,
+                    can_toggle,
+                    cx,
+                ));
             }
             list.into_any_element()
         };
@@ -1217,6 +1450,19 @@ impl PluginsPage {
                 cx,
             ))
             .child(list)
+            .when(!can_toggle, |this| {
+                this.child(
+                    apply_type(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.tertiary)),
+                        DSH_TYPE_SMALL,
+                    )
+                    .child(copy(lang, CopyKey::ToolsToggleUnavailable)),
+                )
+            })
             .child(
                 apply_type(
                     div()
@@ -1230,13 +1476,49 @@ impl PluginsPage {
             )
     }
 
-    fn tool_row(&self, tool: &RuntimeToolInfo, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tool_row(
+        &self,
+        tool: &RuntimeToolInfo,
+        toggling: bool,
+        busy: bool,
+        can_toggle: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = self.palette;
         let lang = self.lang;
         let description = if tool.description.trim().is_empty() {
             copy(lang, CopyKey::ToolNoDescription)
         } else {
             tool.description.as_str()
+        };
+        let toggle_id = format!("plugins-tool-toggle-{}", tool.name);
+        let toggle_name = tool.name.clone();
+        let toggle_button = if toggling {
+            Button::ghost(toggle_id.clone(), palette)
+                .size(ButtonSize::Sm)
+                .icon(IconKind::Spinner)
+                .label(copy(lang, CopyKey::Working))
+                .disabled(true)
+        } else if tool.enabled {
+            Button::outline(toggle_id.clone(), palette)
+                .size(ButtonSize::Sm)
+                .icon(IconKind::CircleX)
+                .label(copy(lang, CopyKey::Disable))
+                .disabled(busy || !can_toggle)
+                .accessibility_id(toggle_id)
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.on_toggle_click(toggle_name.clone(), false, event, window, cx);
+                }))
+        } else {
+            Button::outline(toggle_id.clone(), palette)
+                .size(ButtonSize::Sm)
+                .icon(IconKind::Zap)
+                .label(copy(lang, CopyKey::Enable))
+                .disabled(busy || !can_toggle)
+                .accessibility_id(toggle_id)
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.on_toggle_click(toggle_name.clone(), true, event, window, cx);
+                }))
         };
         div()
             .id(format!("plugins.tool.{}", tool.name))
@@ -1265,15 +1547,46 @@ impl PluginsPage {
                     .min_w_0()
                     .gap(px(DSH_SPACE_2))
                     .child(
-                        apply_type(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(color(palette.label.primary)),
-                            DSH_TYPE_CONTROL_STRONG,
-                        )
-                        .child(tool.name.clone()),
+                        div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap(px(DSH_SPACE_8))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                apply_type(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(color(palette.label.primary)),
+                                    DSH_TYPE_CONTROL_STRONG,
+                                )
+                                .child(tool.name.clone()),
+                            )
+                            .child(
+                                Badge::new(
+                                    palette,
+                                    copy(
+                                        lang,
+                                        if tool.enabled {
+                                            CopyKey::Enabled
+                                        } else {
+                                            CopyKey::Disabled
+                                        },
+                                    ),
+                                )
+                                .tone(if tool.enabled {
+                                    BadgeTone::Success
+                                } else {
+                                    BadgeTone::Quiet
+                                })
+                                .icon(if tool.enabled {
+                                    IconKind::CircleCheck
+                                } else {
+                                    IconKind::CircleX
+                                }),
+                            ),
                     )
                     .child(
                         apply_type(
@@ -1287,6 +1600,7 @@ impl PluginsPage {
                         .child(description.to_owned()),
                     ),
             )
+            .child(div().flex_none().child(toggle_button))
     }
 
     fn info_row(
@@ -1525,10 +1839,13 @@ impl PluginsPage {
                 .into_any_element();
         };
         let mut content = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_16));
+        if let Some(error) = state.action_error {
+            content = content.child(self.action_banner(error, cx));
+        }
         if !info.agent_configured {
             content = content.child(self.unconfigured_banner(cx));
         }
-        content = content.child(self.tools_section(info, cx));
+        content = content.child(self.tools_section(state, info, cx));
         content = content.child(self.provider_section(info, cx));
         content = content.child(self.capabilities_section(&info.capabilities, cx));
         content.into_any_element()
@@ -1629,9 +1946,11 @@ mod tests {
         ClientError, ModelProviderInfo, PluginsInfo, RuntimeCapabilities, RuntimeToolInfo,
     };
 
-    /// 最小 fake source：只实现页面用到的 `get_plugins`，按脚本顺序返回结果。
+    /// 最小 fake source：只实现页面用到的读取与启停，按脚本顺序返回结果。
     struct FakePluginsSource {
         results: Mutex<VecDeque<Result<PluginsInfo, ClientError>>>,
+        toggles: Mutex<VecDeque<Result<PluginsInfo, ClientError>>>,
+        toggle_calls: Mutex<Vec<(String, bool)>>,
         calls: Mutex<u32>,
     }
 
@@ -1639,12 +1958,23 @@ mod tests {
         fn new(results: Vec<Result<PluginsInfo, ClientError>>) -> Self {
             Self {
                 results: Mutex::new(results.into()),
+                toggles: Mutex::new(VecDeque::new()),
+                toggle_calls: Mutex::new(Vec::new()),
                 calls: Mutex::new(0),
             }
         }
 
+        fn with_toggles(self, toggles: Vec<Result<PluginsInfo, ClientError>>) -> Self {
+            *self.toggles.lock().expect("toggles lock") = toggles.into();
+            self
+        }
+
         fn calls(&self) -> u32 {
             *self.calls.lock().expect("calls lock")
+        }
+
+        fn toggle_calls(&self) -> Vec<(String, bool)> {
+            self.toggle_calls.lock().expect("toggle calls lock").clone()
         }
     }
 
@@ -1658,6 +1988,28 @@ mod tests {
                     .pop_front()
                     .unwrap_or_else(|| {
                         Err(ClientError::Unsupported("no scripted result".to_owned()))
+                    })
+            })
+        }
+
+        fn set_plugin_tool_enabled<'a>(
+            &'a self,
+            name: &'a str,
+            enabled: bool,
+        ) -> super::PluginsFuture<'a, Result<PluginsInfo, ClientError>> {
+            Box::pin(async move {
+                self.toggle_calls
+                    .lock()
+                    .expect("toggle calls lock")
+                    .push((name.to_owned(), enabled));
+                self.toggles
+                    .lock()
+                    .expect("toggles lock")
+                    .pop_front()
+                    .unwrap_or_else(|| {
+                        Err(ClientError::Unsupported(
+                            "no scripted toggle result".to_owned(),
+                        ))
                     })
             })
         }
@@ -1686,6 +2038,7 @@ mod tests {
         RuntimeToolInfo {
             name: name.to_owned(),
             description: description.to_owned(),
+            enabled: true,
         }
     }
 
@@ -1703,6 +2056,7 @@ mod tests {
                 notifications: true,
                 agents: true,
                 usage: true,
+                tool_preferences: true,
             },
         }
     }
@@ -1906,6 +2260,131 @@ mod tests {
         assert!(controller.begin_refresh().is_none());
     }
 
+    fn configured_info_with_alpha(enabled: bool) -> PluginsInfo {
+        let mut info = configured_info();
+        info.tools[0].enabled = enabled;
+        info
+    }
+
+    #[test]
+    fn controller_toggles_tools_with_busy_scoped_errors_and_refreshed_inventory() {
+        let inconsistent = PluginsInfo {
+            provider: None,
+            ..configured_info()
+        };
+        let fake = Arc::new(
+            FakePluginsSource::new(vec![Ok(configured_info()), Ok(configured_info())])
+                .with_toggles(vec![
+                    Ok(configured_info_with_alpha(false)),
+                    Err(status_error(403, "forbidden")),
+                    Err(ClientError::Unauthenticated("expired".to_owned())),
+                    Ok(inconsistent),
+                ]),
+        );
+        let mut controller = PluginsController::new(Some(fake.clone()));
+
+        // 首屏加载期间不能启停。
+        assert!(controller.begin_toggle("alpha").is_none());
+        let (epoch, result) = load_into(&mut controller);
+        assert_eq!(controller.apply_load(epoch, result), None);
+        assert_eq!(controller.phase(), &PluginsPhase::Ready);
+        assert!(controller.begin_toggle("missing").is_none());
+
+        // 停用 alpha：请求期间 busy；成功用服务端返回的合并清单替换当前清单。
+        let toggle = controller.begin_toggle("alpha").expect("toggle starts");
+        assert_eq!(controller.state().toggling.as_deref(), Some("alpha"));
+        assert!(
+            controller.begin_toggle("zeta").is_none(),
+            "one toggle at a time"
+        );
+        assert!(
+            controller.begin_refresh().is_none(),
+            "refresh waits for the toggle"
+        );
+        let result = block_on_ready(fake.set_plugin_tool_enabled("alpha", false))
+            .map_err(|error| PluginsError::from_client(&error));
+        assert_eq!(controller.apply_toggle(toggle, result), None);
+        let state = controller.state();
+        assert_eq!(state.phase, PluginsPhase::Ready);
+        assert_eq!(state.toggling, None);
+        assert_eq!(state.action_error, None);
+        assert!(!state.info.as_ref().expect("info").tools[0].enabled);
+        assert!(state.info.as_ref().expect("info").tools[1].enabled);
+        // 过期代数的结果和重复结果被丢弃。
+        assert_eq!(controller.apply_toggle(toggle, Ok(configured_info())), None);
+        assert!(!controller.state().info.as_ref().expect("info").tools[0].enabled);
+
+        // 403：保留上一次已确认的清单，记录 action_error，不伪造成功。
+        let toggle = controller.begin_toggle("alpha").expect("toggle starts");
+        let result = block_on_ready(fake.set_plugin_tool_enabled("alpha", true))
+            .map_err(|error| PluginsError::from_client(&error));
+        assert_eq!(controller.apply_toggle(toggle, result), None);
+        let state = controller.state();
+        assert_eq!(state.phase, PluginsPhase::Ready);
+        assert!(state.toggling.is_none());
+        assert_eq!(state.action_error, Some(PluginsError::Forbidden));
+        assert!(
+            !state.info.as_ref().expect("info").tools[0].enabled,
+            "failed toggle must keep the last confirmed state"
+        );
+
+        // 下一次启停开始时清除旧错误；401 进入 Unauthenticated 并发出事件。
+        let toggle = controller.begin_toggle("alpha").expect("toggle starts");
+        assert!(controller.state().action_error.is_none());
+        let result = block_on_ready(fake.set_plugin_tool_enabled("alpha", true))
+            .map_err(|error| PluginsError::from_client(&error));
+        assert_eq!(
+            controller.apply_toggle(toggle, result),
+            Some(PluginsEvent::Unauthenticated)
+        );
+        assert_eq!(controller.phase(), &PluginsPhase::Unauthenticated);
+        assert!(controller.info().is_none());
+
+        // 401 后可重新拉取恢复。
+        let (epoch, result) = load_into(&mut controller);
+        assert_eq!(controller.apply_load(epoch, result), None);
+        assert_eq!(controller.phase(), &PluginsPhase::Ready);
+        assert!(controller.info().is_some());
+
+        // 返回的清单与契约不一致：保留旧清单并记录 InvalidResponse。
+        let toggle = controller.begin_toggle("alpha").expect("toggle starts");
+        let result = block_on_ready(fake.set_plugin_tool_enabled("alpha", true))
+            .map_err(|error| PluginsError::from_client(&error));
+        assert_eq!(controller.apply_toggle(toggle, result), None);
+        let state = controller.state();
+        assert_eq!(state.phase, PluginsPhase::Ready);
+        assert!(state.toggling.is_none());
+        assert_eq!(state.action_error, Some(PluginsError::InvalidResponse));
+        assert!(state.info.as_ref().expect("info").tools[0].enabled);
+
+        assert_eq!(
+            fake.toggle_calls(),
+            vec![
+                ("alpha".to_owned(), false),
+                ("alpha".to_owned(), true),
+                ("alpha".to_owned(), true),
+                ("alpha".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn toggles_are_unavailable_without_the_preference_store_capability() {
+        let mut info = configured_info();
+        info.capabilities.tool_preferences = false;
+        let fake = Arc::new(FakePluginsSource::new(vec![Ok(info)]));
+        let mut controller = PluginsController::new(Some(fake.clone()));
+        let (epoch, result) = load_into(&mut controller);
+        assert_eq!(controller.apply_load(epoch, result), None);
+        assert_eq!(controller.phase(), &PluginsPhase::Ready);
+        assert!(controller.info().expect("info").tools[0].enabled);
+        assert!(
+            controller.begin_toggle("alpha").is_none(),
+            "cannot toggle when the gateway has no preference store"
+        );
+        assert!(fake.toggle_calls().is_empty());
+    }
+
     #[test]
     fn page_without_client_or_store_is_unsupported_and_setters_change_theme_and_language() {
         let palette = DSH_DARK.palette;
@@ -2035,7 +2514,7 @@ mod tests {
         assert_eq!(copy(Lang::EnUs, CopyKey::Title), "Plugins");
         assert_eq!(copy(Lang::Ar, CopyKey::Title), "الإضافات");
 
-        // 七项能力的 id 与可用性映射和网关切面一致。
+        // 八项能力的 id 与可用性映射和网关切面一致。
         let capabilities = RuntimeCapabilities {
             workspace: true,
             skills: false,
@@ -2044,6 +2523,7 @@ mod tests {
             notifications: true,
             agents: false,
             usage: true,
+            tool_preferences: true,
         };
         let ids: Vec<&str> = RuntimeCapability::ALL.iter().map(|c| c.id()).collect();
         assert_eq!(
@@ -2055,13 +2535,17 @@ mod tests {
                 "knowledge",
                 "notifications",
                 "agents",
-                "usage"
+                "usage",
+                "tool_preferences"
             ]
         );
         let available: Vec<bool> = RuntimeCapability::ALL
             .iter()
             .map(|capability| capability.available(&capabilities))
             .collect();
-        assert_eq!(available, vec![true, false, true, false, true, false, true]);
+        assert_eq!(
+            available,
+            vec![true, false, true, false, true, false, true, true]
+        );
     }
 }

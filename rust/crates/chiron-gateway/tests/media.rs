@@ -22,7 +22,9 @@ use chiron_gateway::config::{
     Config, ENV_MEDIA_ROOT, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL,
     ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE, ERROR_CODE_UNAUTHORIZED,
 };
-use chiron_gateway::media::{MEDIA_PATH, MEDIA_UPLOAD_MAX_BASE64_BYTES};
+use chiron_gateway::media::{
+    MEDIA_PATH, MEDIA_UPLOAD_BODY_MAX_BYTES, MEDIA_UPLOAD_MAX_BASE64_BYTES,
+};
 use chiron_gateway::router::router;
 use chiron_store::{MEDIA_MAX_BYTES, SqliteStore};
 use http_body_util::BodyExt;
@@ -845,26 +847,108 @@ async fn validation_sniffing_size_limits_and_honest_errors() {
         tiny_png()
     );
 
-    // The generic body limit still wins first: default 64 KiB body cap rejects a ~80 KiB
-    // base64 body with 413 before media decoding.
+    // `/v1/media` has its own body limit: the full 512 KiB raw media size (≈699 KiB as
+    // base64 + JSON) is reachable even with the generic 64 KiB default body cap, while other
+    // routes keep that 64 KiB cap.
     let limited = authenticate(live("body-limit", 64 * 1024, true)).await;
-    let approx_60_kib = vec![b'a'; 60 * 1024];
-    assert!(b64(&approx_60_kib).len() > 64 * 1024);
+    let sixty_kib = vec![b'a'; 60 * 1024];
+    assert!(b64(&sixty_kib).len() > 64 * 1024);
     let (status, body) = call(
         &limited.app,
         with_token(
             json_request(
                 "POST",
                 MEDIA_PATH,
-                &upload_body("sixty.txt", "text/plain", &approx_60_kib),
+                &upload_body("sixty.txt", "text/plain", &sixty_kib),
             ),
+            &limited.alice,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["size"], sixty_kib.len() as u64);
+    assert_eq!(media_files(&limited.media_root).len(), 1);
+
+    // Exactly 512 KiB of valid text is the real upper bound: body is under the media route
+    // limit, the asset is stored, and the content round-trips byte-for-byte.
+    let max_text = vec![b'a'; MEDIA_MAX_BYTES];
+    let max_encoded = b64(&max_text);
+    assert_eq!(max_encoded.len(), MEDIA_UPLOAD_MAX_BASE64_BYTES);
+    assert!(
+        max_encoded.len() + 256 < MEDIA_UPLOAD_BODY_MAX_BYTES,
+        "JSON envelope headroom must leave the maximum base64 payload reachable"
+    );
+    let (status, body) = upload(
+        &limited.app,
+        &limited.alice,
+        "max.txt",
+        "text/plain",
+        &max_text,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["size"], MEDIA_MAX_BYTES as u64);
+    let max_id = body["data"]["id"].as_str().expect("max id").to_owned();
+    let (status, body) = call(
+        &limited.app,
+        with_token(
+            request("GET", &format!("{MEDIA_PATH}/{max_id}/content")),
+            &limited.alice,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        decode_b64(body["data"]["dataBase64"].as_str().unwrap()),
+        max_text
+    );
+    assert_eq!(media_files(&limited.media_root).len(), 2);
+
+    // 512 KiB + 1 decoded byte still fits the route body cap but is rejected by the media
+    // size check with 413 and the media-specific error.
+    let over = vec![b'a'; MEDIA_MAX_BYTES + 1];
+    let (status, body) = upload(
+        &limited.app,
+        &limited.alice,
+        "over.txt",
+        "text/plain",
+        &over,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_error(&body, ERROR_CODE_PAYLOAD_TOO_LARGE);
+    assert_eq!(media_files(&limited.media_root).len(), 2);
+
+    // A body beyond the media route limit (600 KiB raw → ~800 KiB base64) is rejected at the
+    // route layer with 413 before any decoding or storage.
+    let way_over = vec![b'a'; 600 * 1024];
+    assert!(b64(&way_over).len() > MEDIA_UPLOAD_BODY_MAX_BYTES);
+    let (status, body) = upload(
+        &limited.app,
+        &limited.alice,
+        "way-over.txt",
+        "text/plain",
+        &way_over,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(media_files(&limited.media_root).len(), 2);
+
+    // Other routes still enforce the generic 64 KiB body cap (no accidental global relaxation).
+    let oversized_agent = json!({
+        "name": "too-big",
+        "instructions": "a".repeat(70 * 1024),
+    });
+    let (status, body) = call(
+        &limited.app,
+        with_token(
+            json_request("POST", "/v1/agents", &oversized_agent),
             &limited.alice,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
     assert_error(&body, ERROR_CODE_PAYLOAD_TOO_LARGE);
-    assert_eq!(media_files(&limited.media_root).len(), 0);
 }
 
 #[tokio::test]

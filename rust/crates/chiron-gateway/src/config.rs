@@ -218,6 +218,26 @@ pub const ERROR_MESSAGE_INVALID_MESSAGE_CONTENT: &str = "message content is inva
 /// 400 文案：回合请求的会话还没有任何 `user` 消息。
 pub const ERROR_MESSAGE_NO_USER_MESSAGE: &str = "session has no user message";
 
+/// 400 错误码：当前用户资料更新请求不合法。
+pub const ERROR_CODE_INVALID_PROFILE: &str = "invalid_profile";
+/// 400 文案：显示名为空或超过长度上限。
+pub const ERROR_MESSAGE_INVALID_PROFILE: &str = "display name is invalid";
+/// 400 错误码：新口令不符合既有强度/长度策略。
+pub const ERROR_CODE_INVALID_PASSWORD: &str = "invalid_password";
+/// 400 文案：新口令不符合既有 8–128 字节与字符组成策略。
+pub const ERROR_MESSAGE_INVALID_PASSWORD: &str = "new password does not meet the password policy";
+/// 400 错误码：已有口令账号缺少或写错了当前口令。
+pub const ERROR_CODE_CURRENT_PASSWORD: &str = "invalid_current_password";
+/// 400 文案：已有口令账号改密时必须提供当前口令。
+pub const ERROR_MESSAGE_CURRENT_PASSWORD_REQUIRED: &str = "current password is required";
+/// 400 文案：当前口令校验失败。
+pub const ERROR_MESSAGE_CURRENT_PASSWORD_INCORRECT: &str = "current password is incorrect";
+/// 400 错误码：新口令与当前口令相同或与并发摘要升级冲突。
+pub const ERROR_CODE_PASSWORD_UNCHANGED: &str = "password_unchanged";
+/// 400 文案：新口令必须不同于当前口令。
+pub const ERROR_MESSAGE_PASSWORD_UNCHANGED: &str =
+    "new password must be different from the current password";
+
 /// 401 错误码。
 pub const ERROR_CODE_UNAUTHORIZED: &str = "unauthorized";
 /// 401 文案：令牌缺失、无效或已过期。
@@ -259,6 +279,26 @@ pub const ERROR_MESSAGE_PROVIDER_UNAVAILABLE: &str = "provider is not configured
 pub const ERROR_CODE_PROBE_IN_PROGRESS: &str = "probe_in_progress";
 /// 429 文案：已有探活请求在执行。
 pub const ERROR_MESSAGE_PROBE_IN_PROGRESS: &str = "a provider probe is already running";
+
+/// 400 错误码：模型 Provider 配置非法（名称/URL/模型/凭据引用校验失败）。
+pub const ERROR_CODE_INVALID_MODEL_PROVIDER: &str = "invalid_model_provider";
+/// 400 文案：模型 Provider 配置非法。
+pub const ERROR_MESSAGE_INVALID_MODEL_PROVIDER: &str = "model provider configuration is invalid";
+
+/// 409 错误码：模型 Provider 重名或默认 Provider 约束冲突。
+pub const ERROR_CODE_MODEL_PROVIDER_CONFLICT: &str = "model_provider_conflict";
+/// 409 文案：模型 Provider 与已有配置冲突。
+pub const ERROR_MESSAGE_MODEL_PROVIDER_CONFLICT: &str =
+    "model provider conflicts with an existing configuration";
+
+/// 503 错误码：当前状态没有可用的模型 Provider 注册表存储。
+pub const ERROR_CODE_MODEL_PROVIDER_STORE_UNAVAILABLE: &str = "model_provider_store_unavailable";
+/// 503 文案：模型 Provider 注册表存储不可用。
+pub const ERROR_MESSAGE_MODEL_PROVIDER_STORE_UNAVAILABLE: &str =
+    "model provider registry is not available";
+
+/// 404 文案：模型 Provider 不存在。
+pub const ERROR_MESSAGE_MODEL_PROVIDER_NOT_FOUND: &str = "model provider not found";
 
 /// 503 错误码：部署未配置工作区。
 pub const ERROR_CODE_WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";

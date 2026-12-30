@@ -1,5 +1,6 @@
 //! Transport-agnostic client trait and event stream alias.
 
+use std::fmt;
 use std::pin::Pin;
 
 use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
@@ -56,6 +57,63 @@ pub const LANGUAGE_AR: &str = "ar";
 pub const AVAILABLE_LANGUAGES: [&str; 3] = [LANGUAGE_ZH_CN, LANGUAGE_EN_US, LANGUAGE_AR];
 /// Default language: Simplified Chinese, matching the desktop and web shell boot defaults.
 pub const DEFAULT_LANGUAGE: &str = LANGUAGE_ZH_CN;
+
+/// Maximum Unicode scalar count of a display name accepted by the profile API (trimmed).
+pub const PROFILE_NAME_MAX_CHARS: usize = 128;
+
+/// Request body for `PATCH /v1/auth/profile`.
+///
+/// Only the display name is editable in this slice. The target account is always the
+/// signed-in bearer-token user; there is no id field. The gateway trims the name, writes
+/// both `name` and `nickname`, and returns the updated `AuthUser`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProfileRequest {
+    /// New display name. Blank values and names over 128 characters are rejected locally by
+    /// [`ChironClient::update_profile`] with [`ClientError::Config`] and by the gateway with
+    /// HTTP 400.
+    pub name: String,
+}
+
+impl UpdateProfileRequest {
+    /// Build a display-name update request.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+/// Request body for `POST /v1/auth/password` (legacy snake_case field names).
+///
+/// The request is sent only to the gateway and is never persisted by the client. `Debug`
+/// redacts both passwords so accidental logging cannot disclose them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ChangePasswordRequest {
+    /// Current password. It may be empty only when the signed-in account has no password yet
+    /// (for example the local owner); the gateway decides from its stored hash.
+    #[serde(default)]
+    pub old_password: String,
+    /// New password. The gateway enforces the 8–128 byte length and character policy.
+    pub new_password: String,
+}
+
+impl ChangePasswordRequest {
+    /// Build a password-change request from the current and replacement passwords.
+    pub fn new(old_password: impl Into<String>, new_password: impl Into<String>) -> Self {
+        Self {
+            old_password: old_password.into(),
+            new_password: new_password.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ChangePasswordRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangePasswordRequest")
+            .field("old_password", &"<redacted>")
+            .field("new_password", &"<redacted>")
+            .finish()
+    }
+}
 
 /// Per-user UI preferences: the DTO of `GET /v1/preferences` and `PUT /v1/preferences`.
 ///
@@ -194,6 +252,133 @@ impl ModelProbeResult {
     /// Whether probing is unsupported for this provider.
     pub fn is_unsupported(&self) -> bool {
         self.status == ModelProbeStatus::Unsupported
+    }
+}
+
+/// The only provider kind supported by the current gateway.
+pub const MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE: &str = "openai_compatible";
+
+/// One persisted deployment-level model provider record.
+///
+/// `api_key_env` is the name of an environment variable, never the credential value.
+/// `credential_configured` only says whether that variable is currently non-empty. The record
+/// therefore never contains a plaintext API key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderRecord {
+    /// Provider id.
+    pub id: String,
+    /// Display name (unique case-insensitively).
+    pub name: String,
+    /// Provider family (currently `openai_compatible`).
+    pub kind: String,
+    /// Validated API base URL (never contains embedded credentials or a query string).
+    pub base_url: String,
+    /// Environment variable name holding the credential, when one is referenced.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Whether the referenced environment variable is currently non-empty. A provider without
+    /// a credential reference reports `false` (it is keyless, not necessarily unusable).
+    pub credential_configured: bool,
+    /// Available model names.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Model used for runtime turns.
+    pub default_model: String,
+    /// Whether the provider is enabled.
+    pub enabled: bool,
+    /// Whether this is the current default provider.
+    pub is_default: bool,
+    /// Creation time (Unix milliseconds).
+    #[serde(default)]
+    pub created_at: i64,
+    /// Last update time (Unix milliseconds).
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Input for creating or fully updating a model provider.
+///
+/// The serialized body uses camelCase (`baseUrl`, `apiKeyEnv`, `defaultModel`). Only an
+/// environment variable name is accepted for credentials; callers must never pass an API key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderInput {
+    /// Display name.
+    pub name: String,
+    /// Provider family; [`MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE`] is the only supported value.
+    pub kind: String,
+    /// API base URL.
+    pub base_url: String,
+    /// Environment variable name (not a credential value).
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Model names, at least one.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Runtime default model; when absent the gateway picks the first model.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Whether the provider is enabled.
+    pub enabled: bool,
+}
+
+impl ModelProviderInput {
+    /// Build input for an enabled OpenAI-compatible provider.
+    pub fn new(name: impl Into<String>, base_url: impl Into<String>, models: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE.to_owned(),
+            base_url: base_url.into(),
+            api_key_env: None,
+            models,
+            default_model: None,
+            enabled: true,
+        }
+    }
+
+    /// Reference a credential environment variable (its name, not the key).
+    pub fn with_api_key_env(mut self, api_key_env: impl Into<String>) -> Self {
+        self.api_key_env = Some(api_key_env.into());
+        self
+    }
+
+    /// Pick the runtime default model.
+    pub fn with_default_model(mut self, model: impl Into<String>) -> Self {
+        self.default_model = Some(model.into());
+        self
+    }
+
+    /// Enable or disable the provider.
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+/// The provider registry listing plus the runtime's current provider source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderList {
+    /// Whether the signed-in user can create/update/delete/probe providers (owner/admin).
+    pub can_manage: bool,
+    /// `registry`, `environment`, or `none`.
+    pub effective_source: String,
+    /// Id of the effective default provider when the source is `registry`.
+    #[serde(default)]
+    pub effective_provider_id: Option<String>,
+    /// Safe description of the legacy environment-variable provider, if one is configured.
+    #[serde(default)]
+    pub legacy_provider: Option<ModelProviderInfo>,
+    /// Persisted providers; the default provider sorts first.
+    #[serde(default)]
+    pub items: Vec<ModelProviderRecord>,
+}
+
+impl ModelProviderList {
+    /// Whether runtime turns currently use the persisted registry default.
+    pub fn uses_registry_default(&self) -> bool {
+        self.effective_source == "registry"
     }
 }
 
@@ -450,6 +635,23 @@ pub struct NotificationsReadAllResult {
     pub read_at: i64,
 }
 
+/// Result of deleting one notification or clearing read / all notifications.
+///
+/// Returned by `DELETE /v1/notifications/{id}`, `POST /v1/notifications/clear-read`, and
+/// `POST /v1/notifications/clear-all`. `deleted` is the number of rows removed by this call
+/// (1 for a successful single delete, 0 when a clear finds nothing to remove); `unread` and
+/// `total` are the post-delete counts for the signed-in user and can drive an unread badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeleteResult {
+    /// Number of notifications removed by this call.
+    pub deleted: u64,
+    /// Full unread count for the signed-in user after the call.
+    pub unread: u64,
+    /// Total notification count for the signed-in user after the call.
+    pub total: u64,
+}
+
 /// One message in a session transcript.
 ///
 /// The gateway returns `created_at` as an RFC 3339 string; the client converts it to Unix
@@ -595,6 +797,45 @@ pub trait ChironClient: Send + Sync {
     /// that returns `Ok(())` without contacting the gateway.
     async fn logout(&self) -> Result<(), ClientError>;
 
+    /// Update the signed-in user's own display name: `PATCH /v1/auth/profile` with
+    /// `{"name":"..."}`. The target account comes only from the stored bearer token; this
+    /// method cannot address another user. The gateway trims the name, writes both `name`
+    /// and `nickname`, and returns the updated [`AuthUser`]. Session tokens are not rotated.
+    ///
+    /// Blank or overlong names fail locally with [`ClientError::Config`]; a gateway 400 maps
+    /// to [`ClientError::HttpStatus`], a 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`], and other failures keep the token. Implementations
+    /// that do not support profile updates inherit [`ClientError::Unsupported`].
+    async fn update_profile(
+        &self,
+        request: &UpdateProfileRequest,
+    ) -> Result<AuthUser, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "profile updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Change the signed-in user's password: `POST /v1/auth/password` with
+    /// `{"old_password":"...","new_password":"..."}`. The gateway verifies the current
+    /// password for accounts that already have one, accepts a first password on accounts
+    /// without a usable hash, and enforces the 8–128 byte length and character policy.
+    ///
+    /// On success the current bearer token remains valid, every other token for the same
+    /// user is revoked, and the updated [`AuthUser`] is returned. A wrong current password or
+    /// policy failure is an HTTP 400 ([`ClientError::HttpStatus`]) and does not discard the
+    /// token; a 401 drops it and returns [`ClientError::Unauthenticated`]. Implementations
+    /// that do not support password changes inherit [`ClientError::Unsupported`].
+    async fn change_password(
+        &self,
+        request: &ChangePasswordRequest,
+    ) -> Result<AuthUser, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "password changes are not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// List sessions: `GET /v1/sessions?limit=&offset=`.
     ///
     /// Pagination bounds are enforced by the gateway and surface as
@@ -688,26 +929,134 @@ pub trait ChironClient: Send + Sync {
         ))
     }
 
+    /// List deployment-level model providers: `GET /v1/models/providers`.
+    ///
+    /// Any signed-in user with chat access can read the list; `can_manage` says whether this
+    /// account may create/update/delete/probe providers (owner/admin). The response carries only
+    /// environment-variable credential references and a boolean "configured" flag — never a key.
+    /// A 401 drops the stored token; 403/503/500 and malformed payloads map like other methods.
+    ///
+    /// Implementations without provider-registry support inherit [`ClientError::Unsupported`].
+    async fn get_providers(&self) -> Result<ModelProviderList, ClientError> {
+        Err(ClientError::Unsupported(
+            "provider listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a deployment-level provider: `POST /v1/models/providers` (owner/admin only).
+    ///
+    /// The body carries a credential environment-variable reference, not a key. Validation
+    /// failures are HTTP 400, a duplicate name is HTTP 409, and an unauthorized role is 403.
+    async fn create_provider(
+        &self,
+        input: &ModelProviderInput,
+    ) -> Result<ModelProviderRecord, ClientError> {
+        let _ = input;
+        Err(ClientError::Unsupported(
+            "provider creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Fully update one provider: `PUT /v1/models/providers/{id}` (owner/admin only).
+    ///
+    /// The provider id is treated as one opaque path segment. Updating the current default
+    /// provider to disabled is rejected with HTTP 409. The response is the stored record.
+    async fn update_provider(
+        &self,
+        id: &str,
+        input: &ModelProviderInput,
+    ) -> Result<ModelProviderRecord, ClientError> {
+        let _ = (id, input);
+        Err(ClientError::Unsupported(
+            "provider updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one provider: `DELETE /v1/models/providers/{id}` (owner/admin only).
+    ///
+    /// Deleting the current default provider clears the default; runtime turns then fall back to
+    /// the legacy environment-variable provider. Any 2xx response is accepted as success.
+    async fn delete_provider(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "provider deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Make one provider the runtime default: `POST /v1/models/providers/{id}/default`.
+    ///
+    /// Owner/admin only. The gateway switches new turns to this provider's `default_model`
+    /// without a restart; a disabled provider is rejected with HTTP 409.
+    async fn set_default_provider(&self, id: &str) -> Result<ModelProviderRecord, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "default provider switching is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Probe one registered provider: `POST /v1/models/providers/{id}/probe`.
+    ///
+    /// Owner/admin only. As with [`ChironClient::probe_models`], provider-level failures and
+    /// local credential/config problems are reported inside `Ok(ModelProbeResult)` with
+    /// `status = Failed`; gateway auth/conflict/permission errors remain [`ClientError`] values.
+    async fn probe_provider(&self, id: &str) -> Result<ModelProbeResult, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "registered provider probing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// Read the gateway's real runtime extension inventory: `GET /v1/plugins`.
     ///
     /// A gateway with no injected agent service returns
     /// `Ok(PluginsInfo { agent_configured: false, .. })` with an empty tool list and no provider
     /// description; that is an explicit "not configured" state, not an error. When configured,
     /// `tools` contains only the tool names and descriptions actually present in the injected
-    /// `ToolRegistry` (never parameter schemas), and `provider` is the same credential-free
-    /// description exposed by [`ChironClient::get_models`]. `capabilities` reports which backing
-    /// stores are injected; it is presence only, not a health check.
+    /// `ToolRegistry` (never parameter schemas), each carrying the signed-in user's persisted
+    /// enabled/disabled choice (missing preference rows default to enabled), and `provider` is
+    /// the same credential-free description exposed by [`ChironClient::get_models`].
+    /// `capabilities` reports which backing stores are injected; it is presence only, not a
+    /// health check. `capabilities.tool_preferences` says whether enable/disable can be saved.
     ///
-    /// There is no install, enable/disable, OAuth, or MCP operation here: those are not
-    /// implemented. A 401 drops the stored token and returns [`ClientError::Unauthenticated`];
-    /// other gateway failures keep the token and map to [`ClientError::HttpStatus`], and a
-    /// malformed or inconsistent payload maps to [`ClientError::InvalidResponse`].
+    /// There is no install/uninstall, OAuth, or MCP operation here: those are not implemented.
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
+    /// failures keep the token and map to [`ClientError::HttpStatus`], and a malformed or
+    /// inconsistent payload maps to [`ClientError::InvalidResponse`].
     ///
     /// Implementations that do not support this endpoint inherit a default that returns
     /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
     async fn get_plugins(&self) -> Result<PluginsInfo, ClientError> {
         Err(ClientError::Unsupported(
             "runtime extension inventory is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Enable or disable one already-registered tool for the signed-in user:
+    /// `PUT /v1/plugins/tools/{name}` with `{"enabled":bool}`.
+    ///
+    /// The gateway only accepts tools currently present in the injected `ToolRegistry`; an
+    /// unknown tool is HTTP 404 and writes nothing. Preferences are scoped to the authenticated
+    /// user + tenant; the request cannot name another user. The returned [`PluginsInfo`] is the
+    /// freshly merged inventory (with every registered tool's enabled state and the same safe
+    /// provider/capability fields as [`ChironClient::get_plugins`]), so callers can re-render
+    /// from an authoritative server response. A gateway without a preference store answers 503;
+    /// without an agent service it answers 503 as well. There is no bulk, install, or MCP
+    /// operation.
+    ///
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
+    /// failures keep the token and map to [`ClientError::HttpStatus`]; a malformed payload maps
+    /// to [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support this endpoint inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn set_plugin_tool_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<PluginsInfo, ClientError> {
+        let _ = (name, enabled);
+        Err(ClientError::Unsupported(
+            "tool enable/disable is not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -835,6 +1184,58 @@ pub trait ChironClient: Send + Sync {
     async fn mark_all_notifications_read(&self) -> Result<NotificationsReadAllResult, ClientError> {
         Err(ClientError::Unsupported(
             "marking notifications read is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one of the signed-in user's notifications: `DELETE /v1/notifications/{id}`.
+    ///
+    /// The id is treated as one opaque path segment and percent-encoded. Only the authenticated
+    /// user + tenant is affected: an unknown id, an already-deleted notification, or one that
+    /// belongs to another user / tenant returns HTTP 404 and keeps the token. Deleting an unread
+    /// notification reduces the returned `unread` count; deleting a read one only reduces
+    /// `total`. A 401 drops the stored token and returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support notifications inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_notification(
+        &self,
+        notification_id: &str,
+    ) -> Result<NotificationDeleteResult, ClientError> {
+        let _ = notification_id;
+        Err(ClientError::Unsupported(
+            "deleting notifications is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Clear the signed-in user's read notifications:
+    /// `POST /v1/notifications/clear-read` with `{}`.
+    ///
+    /// Unread notifications and other users / tenants are untouched. The returned `deleted`
+    /// count is 0 when there was nothing read to remove. A 401 drops the stored token and
+    /// returns [`ClientError::Unauthenticated`]; other gateway failures keep the token and map
+    /// to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support notifications inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn clear_read_notifications(&self) -> Result<NotificationDeleteResult, ClientError> {
+        Err(ClientError::Unsupported(
+            "clearing read notifications is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Clear all of the signed-in user's notifications (read and unread):
+    /// `POST /v1/notifications/clear-all` with `{}`.
+    ///
+    /// This is irreversible; callers must obtain explicit user confirmation before calling it.
+    /// Other users / tenants are untouched. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; other gateway failures keep the token and map to
+    /// [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support notifications inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn clear_all_notifications(&self) -> Result<NotificationDeleteResult, ClientError> {
+        Err(ClientError::Unsupported(
+            "clearing notifications is not supported by this client implementation".to_owned(),
         ))
     }
 

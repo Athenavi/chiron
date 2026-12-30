@@ -27,6 +27,7 @@ use crate::i18n::{Msg, tr};
 use crate::icons::{Icon, IconKind};
 
 use super::AppShell;
+use super::chat_markdown::assistant_markdown;
 use super::layout::{chat_column_width, composer_column_width, sidebar_width};
 
 fn flat_text<T: Styled>(element: T) -> T {
@@ -561,7 +562,7 @@ impl AppShell {
         )
     }
 
-    /// 单条消息：用户右对齐 DSH 气泡，助手正文无边框平铺（始终按纯文本渲染）。
+    /// 单条消息：用户右对齐 DSH 气泡（纯文本），助手正文无边框平铺（安全 Markdown）。
     fn chat_message_row(
         &self,
         index: usize,
@@ -622,13 +623,18 @@ impl AppShell {
                             ),
                     ),
             ),
-            "assistant" => outer.child(flat_text(
-                apply_type(
-                    div().text_color(color(palette.label.primary)),
-                    DSH_TYPE_BODY,
-                )
-                .child(message.content.clone()),
-            )),
+            "assistant" => outer.child(
+                div()
+                    .id(("message-markdown", index))
+                    .w_full()
+                    .min_w_0()
+                    .accessibility_id(format!("message-markdown.{index}"))
+                    .child(assistant_markdown(
+                        format!("chat.markdown.{}", message.id),
+                        message.content.clone(),
+                        self.dsh,
+                    )),
+            ),
             _ => outer
                 .child(
                     apply_type(
@@ -876,13 +882,7 @@ impl AppShell {
     fn chat_streaming_row(&self, text: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.dsh.palette;
         let lang = self.lang;
-        let body = flat_text(
-            apply_type(
-                div().text_color(color(palette.label.primary)),
-                DSH_TYPE_BODY,
-            )
-            .child(text.to_owned()),
-        );
+        let body = assistant_markdown("chat-streaming-markdown", text.to_owned(), self.dsh);
         div()
             .id("chat-streaming")
             .role(Role::ListItem)
@@ -914,7 +914,16 @@ impl AppShell {
                         .child(tr(lang, Msg::ChatGenerating)),
                     ),
             )
-            .when(!text.is_empty(), |this| this.child(body))
+            .when(!text.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("message-markdown-streaming")
+                        .w_full()
+                        .min_w_0()
+                        .accessibility_id("message-markdown.streaming")
+                        .child(body),
+                )
+            })
     }
 
     /// 实时审批：全部放在 Composer 上方警告卡；工具行仍保留其只读参数与结果。
