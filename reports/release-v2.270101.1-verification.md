@@ -21,6 +21,7 @@ Certificate SHA-256: `835fdb22c2417bde41785937ebb87f8e00505820a03a4cd753f3e86ac9
 - `gh release download V2.270101.1` downloaded all assets to a fresh temporary directory.
 - SHA-256 of downloaded setup, payload and signed manifest matched `SHA256SUMS.txt` (`HASH_OK` for all three).
 - `chiron-update-tool verify --envelope chiron-update.json` passed with pinned anchor `835fdb22…9efb9`, version `2.270101.1`, `tag=V2.270101.1`, `files=16`.
+- `chiron-update-tool check --current-version 2.270101.1` fetched the live GitHub `latest/download/chiron-update.json` manifest, verified its pinned signature and reported `up-to-date current=2.270101.1 latest=2.270101.1`. An older current version `2.270101.0` is correctly refused by the manifest's `min_updater_version=2.270101.1`.
 - `scripts/verify-release-signature.ps1` passed for the downloaded installer and the installed `chiron-desktop.exe` / `chiron-updater.exe` on pinned certificate chain and timestamp presence; Windows trust-store warning is expected for a self-signed certificate (pinned verification passed).
 - Silent install from the downloaded published installer: `/S` exit code `0`; installed under `%LOCALAPPDATA%\Programs\Chiron Desktop`; installed `chiron-desktop.exe --version` printed `Chiron 2.270101.1` (exit 0). Installer file version `2.27.101.1` maps to semantic version `2.270101.1`.
 - The existing old Electron install `%LOCALAPPDATA%\Programs\Chiron` remained present; old `%APPDATA%\Chiron` directory timestamp was unchanged after install. New data root is `%APPDATA%\Chiron\v2`.

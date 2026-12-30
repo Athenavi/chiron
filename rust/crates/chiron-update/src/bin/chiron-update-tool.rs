@@ -7,12 +7,15 @@ use chiron_update::generate::{
     AssetInput, DeltaInput, ManifestInput, build_manifest, manifest_payload_bytes,
 };
 use chiron_update::trust::TrustAnchor;
-use chiron_update::{verify_manifest_envelope, windows_file_version_text};
+use chiron_update::{
+    CheckOutcome, UpdateClient, verify_manifest_envelope, windows_file_version_text,
+};
 
 fn usage() -> &'static str {
     "chiron-update-tool emit-manifest --stage-dir <dir> --version <semver> --full-asset <name> --full-path <file> --out <json> [--installer-asset <name> --installer-path <file>] [--delta-metadata <json>]... [--min-updater-version <semver>] [--notes <text>] [--published-at <text>]\n\
      chiron-update-tool generate-delta --asset <name> --base-version <semver> --base-dir <dir> --target-version <semver> --target-dir <dir> --out <bin> --metadata-out <json>\n\
      chiron-update-tool verify --envelope <chiron-update.json>\n\
+     chiron-update-tool check --current-version <semver>\n\
      chiron-update-tool verify-file --path <signed.exe>\n\
      chiron-update-tool version --version <semver>"
 }
@@ -166,6 +169,39 @@ fn run() -> Result<(), UpdateError> {
                 verified.trust_anchor_sha256,
                 verified.payload_sha256,
             );
+        }
+        "check" => {
+            let mut current_version: Option<String> = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--current-version" => current_version = Some(take_value(&mut args, &flag)?),
+                    "--help" | "-h" => {
+                        println!("{}", usage());
+                        return Ok(());
+                    }
+                    other => return Err(UpdateError::Manifest(format!("unknown option {other}"))),
+                }
+            }
+            let current_version = current_version
+                .ok_or_else(|| UpdateError::Manifest("missing --current-version".to_owned()))?;
+            let client = UpdateClient::production(&current_version)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| {
+                    UpdateError::Http(format!("cannot start update runtime: {error}"))
+                })?;
+            match runtime.block_on(client.check())? {
+                CheckOutcome::UpToDate { current, latest } => {
+                    println!("up-to-date current={current} latest={latest}");
+                }
+                CheckOutcome::Available(info) => {
+                    println!(
+                        "update-available current={} latest={} tag={} payload_sha256={}",
+                        info.current, info.latest, info.manifest.tag, info.payload_sha256
+                    );
+                }
+            }
         }
         "generate-delta" => {
             let mut asset: Option<String> = None;
