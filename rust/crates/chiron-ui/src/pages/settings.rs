@@ -65,6 +65,7 @@ use gpui_kit::prelude::{
 };
 use gpui_kit::*;
 
+use crate::VERSION;
 use crate::components::{Button, ButtonSize, apply_type, color, focus_ring};
 use crate::dsh_theme::{DshPalette, dsh_theme_for};
 use crate::dsh_tokens::{
@@ -1096,8 +1097,32 @@ impl SettingsPage {
             .when_some(status, |this, status| this.child(status))
             .child(self.theme_section(palette, lang, cx))
             .child(self.language_section(palette, lang, cx))
+            .child(self.about_section(palette, lang))
             .when_some(account, |this, account| this.child(account))
             .child(self.unsupported_section(palette, lang))
+    }
+
+    fn about_section(&self, palette: DshPalette, lang: Lang) -> impl IntoElement {
+        let version = format!("V{VERSION}");
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(group_heading(palette, lang, T::AboutSection))
+            .child(
+                settings_card(palette).child(setting_row(
+                    palette,
+                    lang,
+                    T::VersionLabel,
+                    T::VersionDescription,
+                    apply_type(
+                        div().min_w_0().text_color(color(palette.label.tertiary)),
+                        DSH_TYPE_SMALL_STRONG,
+                    )
+                    .child(version),
+                )),
+            )
     }
 
     fn page_heading(&self, palette: DshPalette, lang: Lang) -> impl IntoElement {
@@ -1807,6 +1832,9 @@ enum T {
     UnexpectedError,
     UnsupportedTitle,
     UnsupportedBody,
+    AboutSection,
+    VersionLabel,
+    VersionDescription,
 }
 
 impl T {
@@ -1841,6 +1869,9 @@ impl T {
         Self::UnexpectedError,
         Self::UnsupportedTitle,
         Self::UnsupportedBody,
+        Self::AboutSection,
+        Self::VersionLabel,
+        Self::VersionDescription,
     ];
 }
 
@@ -1991,6 +2022,16 @@ const TEXT: &[(T, [&str; 3])] = &[
             "字号、键盘快捷键和两步验证目前没有真实后端支持，因此这里不提供这些开关；模型服务商（Provider）与模型配置请前往「模型」页面。",
             "Font size, keyboard shortcuts and two-factor authentication don't have a real backend yet, so no controls are shown for them. Model providers and models are configured on the Models page.",
             "حجم الخط واختصارات لوحة المفاتيح والمصادقة الثنائية ليست مدعومة بخادم حقيقي بعد، لذا لا تظهر لها عناصر تحكم؛ يمكن إعداد مزوّدي النماذج والنماذج من صفحة النماذج.",
+        ],
+    ),
+    (T::AboutSection, ["关于", "About", "حول"]),
+    (T::VersionLabel, ["版本", "Version", "الإصدار"]),
+    (
+        T::VersionDescription,
+        [
+            "当前安装的 Chiron 桌面版本。",
+            "The installed Chiron desktop version.",
+            "إصدار Chiron Desktop المثبّت حاليًا.",
         ],
     ),
 ];
@@ -2788,5 +2829,16 @@ mod tests {
         assert!(effect.requires_auth());
         assert_eq!(state.account().user(), None);
         assert_eq!(state.account(), &SettingsAccountState::Unavailable);
+    }
+
+    #[test]
+    fn about_section_has_all_translations_and_exposes_the_compile_time_version() {
+        for lang in [Lang::ZhCn, Lang::EnUs, Lang::Ar] {
+            assert!(!text(lang, T::AboutSection).is_empty());
+            assert!(!text(lang, T::VersionLabel).is_empty());
+            assert!(!text(lang, T::VersionDescription).is_empty());
+        }
+        assert_eq!(crate::VERSION, env!("CARGO_PKG_VERSION"));
+        assert_eq!(crate::VERSION, "2.270101.1");
     }
 }

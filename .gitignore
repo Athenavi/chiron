@@ -131,6 +131,7 @@ sandbox/
 *.key
 *.p12
 *.pfx
+*.password
 id_rsa*
 id_ed25519*
 *.keystore

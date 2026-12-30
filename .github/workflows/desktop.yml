@@ -5,12 +5,13 @@
 # 因此不再构建、不再分发这两个平台（此前它们是全绿出包的，属于不实承诺）。
 #
 # 触发：
-#   push tag（v*）        → 出包 + 建 GitHub Release + 挂上产物
+#   push tag（旧 V0*/V1*）→ 出包 + 建 GitHub Release + 挂上产物
 #   workflow_dispatch     → 出包，只传 artifact，不发 Release
 #
-# 版本号是唯一真相在 tag 上：推 v0.1.261025.01 时，
+# 旧链版本号来自 tag：推旧 V0.1.261025.01 / V1.* 时，
 # 打包前会把 frontend-vue/package.json 的 version 改写成 0.1.261025.01，
 # 这样安装包文件名、app 内 version、Release 标题三者一致。
+# V2* tag 由 desktop-rust-release.yml 处理，本 workflow 不再响应。
 #
 # 签名与公证不在本工作流内完成（需要 Apple Developer 证书与 Windows EV 证书）。
 # 未配置证书时 electron-builder 产出未签名包 —— 可自用，不可公开分发。
@@ -18,7 +19,9 @@ name: Desktop
 
 on:
   push:
-    tags: ['v*', 'V*']   # 大小写都要：本仓历史 tag 是**大写** V0.1.<YYMMDD>.<NN>
+    # 只保留旧 Electron 栈的 tag 范围。V2+ 由 desktop-rust-release.yml 处理，
+    # 避免同一 tag 两个 workflow 各自创建/追加 Release，或把 latest.yml 混入新链。
+    tags: ['v0*', 'V0*', 'v1*', 'V1*']
   workflow_dispatch:
 
 concurrency:

@@ -2,6 +2,12 @@
 
 `licenses/*.txt` 是 `THIRD_PARTY_NOTICES.md` 引用的标准许可证全文（SPDX 文本）。
 
+两个例外不是 SPDX 模板，而是上游包内许可文件的逐字副本：
+`licenses/pe-sign-MIT.txt`（`pe-sign` 0.1.10 的 MIT 原文，含
+`Copyright (c) 2024 REinject`）和 `licenses/NSIS-COPYING.txt`（NSIS 3.13 的
+`COPYING`，包含 zlib/libpng、bzip2、CPL-1.0 与 LZMA 特别例外）。升级对应组件时
+需要重新核对并替换这两个文件。
+
 `licenses/overrides.json` 只登记**已人工核对上游 LICENSE** 的依赖，用于补充
 `scripts/check_licenses.py` 在缺少本地 evidence（`tmp/go-licenses.txt` /
 `tmp/python-licenses.json`）时的判定：

@@ -1,0 +1,326 @@
+# Chiron Windows desktop (Rust) release pipeline.
+#
+# Tag V2* -> build, sign with the pinned project certificate, create a DRAFT
+# GitHub Release. Publishing is a manual step after reviewing the draft.
+# workflow_dispatch only builds artifacts; it never creates a release. Set the
+# sign_and_package input to exercise signing/package steps without a Release.
+name: Desktop Rust release
+
+on:
+  push:
+    tags:
+      - 'V2*'
+  workflow_dispatch:
+    inputs:
+      sign_and_package:
+        description: 'Sign and package artifacts (uses the release environment; no GitHub Release is created)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-rust-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: '1.100.1'
+
+jobs:
+  build:
+    name: Build unsigned Windows desktop
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Validate workspace version and tag
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = cargo metadata --no-deps --format-version 1 --manifest-path rust/Cargo.toml | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq 'chiron-desktop' }).version
+          if (-not $version) { throw 'cannot read chiron-desktop workspace version' }
+          if ($version -notmatch '^\d+\.\d{6}\.\d+$') { throw "workspace version must be major.YYMMDD.seq: $version" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -ne "V$version") {
+              throw "tag $($env:GITHUB_REF_NAME) does not match V$version from rust/Cargo.toml"
+            }
+          }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAG=V$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # GITHUB_ENV is job-local; outputs are what the sign-release job
+          # receives through needs.build.outputs.
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=V$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "version=$version"
+
+      - name: Test update crate
+        working-directory: rust
+        run: cargo test -p chiron-update --locked
+
+      - name: Build release binaries
+        working-directory: rust
+        run: |
+          cargo build --release --locked -p chiron-desktop --bin chiron-desktop
+          cargo build --release --locked -p chiron-update --bins
+
+      - name: Stage release tree
+        shell: pwsh
+        run: ./scripts/stage-windows-release.ps1 -CargoTargetDir 'rust/target' -StageDir 'dist/windows/stage' -Version $env:VERSION
+
+      - name: Collect release tooling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'dist/windows/tools' | Out-Null
+          Copy-Item -LiteralPath 'rust/target/release/chiron-update-tool.exe' -Destination 'dist/windows/tools/chiron-update-tool.exe' -Force
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chiron-unsigned
+          if-no-files-found: error
+          path: |
+            dist/windows/stage/**
+            dist/windows/tools/**
+
+  sign-release:
+    name: Sign and package Windows release
+    needs: build
+    if: github.ref_type == 'tag' || inputs.sign_and_package == true
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      CHIRON_RELEASE_PFX_BASE64: ${{ secrets.CHIRON_RELEASE_PFX_BASE64 }}
+      CHIRON_RELEASE_PFX_PASSWORD: ${{ secrets.CHIRON_RELEASE_PFX_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate version and tag outputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:VERSION) { throw 'build job did not provide the VERSION output' }
+          if (-not $env:TAG) { throw 'build job did not provide the TAG output' }
+          if ($env:TAG -ne "V$env:VERSION") {
+            throw "TAG $env:TAG does not match VERSION $env:VERSION"
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $env:TAG) {
+            throw "ref tag $($env:GITHUB_REF_NAME) does not match package tag $env:TAG"
+          }
+          Write-Host "signing release version=$env:VERSION tag=$env:TAG"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: chiron-unsigned
+          path: dist/windows
+
+      - name: Verify staged license bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'dist/windows/stage'
+          $required = @(
+            'LICENSE',
+            'THIRD_PARTY_NOTICES.md',
+            'licenses\Apache-2.0.txt',
+            'licenses\BSD-2-Clause.txt',
+            'licenses\BSD-3-Clause.txt',
+            'licenses\LGPL-3.0.txt',
+            'licenses\MIT.txt',
+            'licenses\MPL-2.0.txt',
+            'licenses\NSIS-COPYING.txt',
+            'licenses\PostgreSQL.txt',
+            'licenses\README.md',
+            'licenses\overrides.json',
+            'licenses\pe-sign-MIT.txt'
+          )
+          foreach ($relative in $required) {
+            $candidate = Join-Path $stage $relative
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+              throw "downloaded stage is missing $relative"
+            }
+            if ((Get-Item -LiteralPath $candidate).Length -le 0) {
+              throw "downloaded stage file is empty: $relative"
+            }
+          }
+          $notices = Get-Content -LiteralPath (Join-Path $stage 'THIRD_PARTY_NOTICES.md') -Raw
+          foreach ($reference in @('licenses/NSIS-COPYING.txt', 'licenses/pe-sign-MIT.txt')) {
+            if (-not $notices.Contains($reference)) {
+              throw "staged THIRD_PARTY_NOTICES.md does not reference $reference"
+            }
+          }
+          $versionMatch = Select-String -LiteralPath 'rust/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $versionMatch) { throw 'cannot read workspace version from rust/Cargo.toml' }
+          $expectedVersion = $versionMatch.Matches[0].Groups[1].Value
+          $reported = (& (Join-Path $stage 'chiron-desktop.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "staged chiron-desktop --version failed (exit $LASTEXITCODE)" }
+          if ($reported -ne "Chiron $expectedVersion") {
+            throw "staged chiron-desktop reports '$reported', expected 'Chiron $expectedVersion'"
+          }
+          Write-Host "verified staged license bundle and desktop version $expectedVersion"
+
+      - name: Sign executables
+        shell: pwsh
+        run: |
+          ./scripts/sign-release-windows.ps1 -Path @(
+            'dist/windows/stage/chiron-desktop.exe',
+            'dist/windows/stage/chiron-updater.exe'
+          )
+
+      - name: Verify executable signatures
+        shell: pwsh
+        run: |
+          ./scripts/verify-release-signature.ps1 -VerifierPath 'dist/windows/tools/chiron-update-tool.exe' -Path @(
+            'dist/windows/stage/chiron-desktop.exe',
+            'dist/windows/stage/chiron-updater.exe'
+          )
+
+      - name: Build and sign installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = "dist/windows/chiron-desktop-$env:VERSION-win-x64-setup.exe"
+          ./scripts/build-windows-installer.ps1 -StageDir 'dist/windows/stage' -Version $env:VERSION -OutFile $installer
+          ./scripts/sign-release-windows.ps1 -Path $installer
+          ./scripts/verify-release-signature.ps1 -VerifierPath 'dist/windows/tools/chiron-update-tool.exe' -Path $installer
+
+      - name: Build full payload and manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $payload = "dist/windows/chiron-desktop-$env:VERSION-win-x64-payload.zip"
+          Compress-Archive -Path 'dist/windows/stage/*' -DestinationPath $payload -CompressionLevel Optimal -Force
+          $installer = "dist/windows/chiron-desktop-$env:VERSION-win-x64-setup.exe"
+          $tool = 'dist/windows/tools/chiron-update-tool.exe'
+          & $tool emit-manifest `
+            --stage-dir 'dist/windows/stage' `
+            --version $env:VERSION `
+            --full-asset "chiron-desktop-$env:VERSION-win-x64-payload.zip" `
+            --full-path $payload `
+            --installer-asset "chiron-desktop-$env:VERSION-win-x64-setup.exe" `
+            --installer-path $installer `
+            --min-updater-version '2.270101.1' `
+            --notes "Chiron $env:TAG for Windows x64. See the GitHub Release page for details." `
+            --out 'dist/windows/chiron-update.payload.json'
+          if ($LASTEXITCODE -ne 0) { throw "manifest payload generation failed (exit $LASTEXITCODE)" }
+          ./scripts/sign-update-manifest.ps1 -PayloadPath 'dist/windows/chiron-update.payload.json' -OutputPath 'dist/windows/chiron-update.json'
+          & $tool verify --envelope 'dist/windows/chiron-update.json'
+          if ($LASTEXITCODE -ne 0) { throw "signed manifest verification failed (exit $LASTEXITCODE)" }
+          $assets = @(
+            $installer,
+            $payload,
+            'dist/windows/chiron-update.json'
+          )
+          $lines = foreach ($asset in $assets) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $asset)"
+          }
+          [IO.File]::WriteAllLines((Join-Path (Get-Location) 'dist/windows/SHA256SUMS.txt'), $lines, (New-Object Text.UTF8Encoding($false)))
+
+      - name: Verify installer and payload contain license files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = "dist/windows/chiron-desktop-$env:VERSION-win-x64-setup.exe"
+          $payload = "dist/windows/chiron-desktop-$env:VERSION-win-x64-payload.zip"
+          $required = @(
+            'LICENSE',
+            'THIRD_PARTY_NOTICES.md',
+            'licenses\Apache-2.0.txt',
+            'licenses\BSD-2-Clause.txt',
+            'licenses\BSD-3-Clause.txt',
+            'licenses\LGPL-3.0.txt',
+            'licenses\MIT.txt',
+            'licenses\MPL-2.0.txt',
+            'licenses\NSIS-COPYING.txt',
+            'licenses\PostgreSQL.txt',
+            'licenses\README.md',
+            'licenses\overrides.json',
+            'licenses\pe-sign-MIT.txt'
+          )
+          $sevenZipCommand = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+          $sevenZipPath = if ($sevenZipCommand) { $sevenZipCommand.Source } else { $null }
+          if (-not $sevenZipPath) {
+            $fallback = 'C:\Program Files\7-Zip\7z.exe'
+            if (Test-Path -LiteralPath $fallback -PathType Leaf) { $sevenZipPath = $fallback }
+          }
+          if (-not $sevenZipPath) { throw '7z.exe not found; cannot verify installer contents' }
+          $installerListing = (& $sevenZipPath l -ba $installer 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "7z could not list the installer (exit $LASTEXITCODE)" }
+          foreach ($relative in $required) {
+            $pattern = '(?m)(^|[\s\\/])' + [regex]::Escape($relative) + '\s*$'
+            if ($installerListing -notmatch $pattern) {
+              throw "installer is missing $relative"
+            }
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path (Get-Location) $payload))
+          try {
+            $entries = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\','/' })
+          } finally {
+            $zip.Dispose()
+          }
+          foreach ($relative in $required) {
+            $zipPath = $relative -replace '\\','/'
+            if ($entries -notcontains $zipPath) {
+              throw "payload is missing $zipPath"
+            }
+          }
+          Write-Host "verified installer and payload license contents ($($required.Count) files)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chiron-release
+          if-no-files-found: error
+          path: |
+            dist/windows/chiron-desktop-${{ env.VERSION }}-win-x64-setup.exe
+            dist/windows/chiron-desktop-${{ env.VERSION }}-win-x64-payload.zip
+            dist/windows/chiron-update.json
+            dist/windows/SHA256SUMS.txt
+
+      - name: Create draft GitHub Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG
+          $existing = gh release view $tag --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "GitHub Release for $tag already exists; refusing to overwrite it"
+          }
+          $notesPath = 'dist/windows/release-notes.md'
+          @(
+            "# Chiron $tag",
+            "",
+            "Windows x64 per-user build from $env:GITHUB_SHA.",
+            "",
+            "Artifacts are signed with the certificate pinned in rust/crates/chiron-update/trust/.",
+            "This is an automated draft; publish it only after manual review of the assets and verification logs."
+          ) | Set-Content -LiteralPath $notesPath -Encoding utf8
+          $installer = "dist/windows/chiron-desktop-$env:VERSION-win-x64-setup.exe"
+          $payload = "dist/windows/chiron-desktop-$env:VERSION-win-x64-payload.zip"
+          gh release create $tag $installer $payload --draft --title "Chiron $tag" --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
+          # The signed manifest is uploaded last so a partial upload never
+          # exposes a manifest referring to missing assets.
+          gh release upload $tag 'dist/windows/chiron-update.json' 'dist/windows/SHA256SUMS.txt'
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }

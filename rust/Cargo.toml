@@ -8,13 +8,15 @@ members = [
     "crates/chiron-engine",
     "crates/chiron-gateway",
     "crates/chiron-platform",
+    "crates/chiron-server",
     "crates/chiron-store",
     "crates/chiron-ui",
+    "crates/chiron-update",
     "crates/chiron-web",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "2.270101.1"
 edition = "2024"
 license = "MIT"
 

@@ -46,6 +46,9 @@ pub mod shell;
 pub mod theme;
 pub mod tokens;
 
+/// Version compiled into both the native desktop UI and browser WASM build.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use chat::{
     ApprovalDecision, ApprovalEditError, ApprovalFailure, ApprovalRequest, CancelFailure,
     CancelRequest, ChatActionError, ChatFailure, ChatPhase, ChatState, CreateOutcome, HistoryRow,

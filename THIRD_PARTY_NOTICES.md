@@ -3,10 +3,11 @@
 Chiron itself is released under the MIT License (see `LICENSE`). This file lists the
 third-party components that are distributed with it and the licenses they carry.
 
-Keep this file in sync with `go.mod`, `python-engine/requirements.txt`,
-`pageindex-service/requirements.txt` and `desktop-local/pyproject.toml` when those
-lists change. The authoritative license text for each component is the one shipped
-with that component; the links below point at the upstream projects.
+Keep this file in sync with `rust/Cargo.lock`, `go.mod`,
+`python-engine/requirements.txt`, `pageindex-service/requirements.txt` and
+`desktop-local/pyproject.toml` when those lists change. The authoritative license
+text for each component is the one shipped with that component; the links below
+point at the upstream projects.
 
 ## Rust workspace (GPUI)
 
@@ -21,8 +22,83 @@ desktop and wasm builds are:
 | `gpui_platform_web` | 0.3.0 (vendored patch) | Apache-2.0 | Browser platform backend for GPUI, from crates.io (`531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`), vendored at `rust/vendor/gpui_platform_web/` under `[patch.crates-io]` to fix the IME-mirror input diff. License texts in the crate (`LICENSE-APACHE`, `LICENSE`); provenance and local changes in `PATCHES.md`. |
 | IBM Plex Sans Regular/SemiBold | static TTF | SIL OFL 1.1 | Shipped in `rust/crates/chiron-web/assets/fonts/`; full license text in `rust/crates/chiron-web/assets/fonts/OFL.txt` |
 
-Before a public release, run `cargo deny`/`cargo audit` over `rust/Cargo.lock` and
-fold any additional transitive licenses into this section.
+### Windows production release additions (`chiron-update`, `chiron-server`)
+
+`chiron-update` and `chiron-server` are MIT workspace crates. The Windows release
+links the following crates that this production-release work added to
+`rust/Cargo.lock` for the signed update path. License expressions and authors were
+read from each published crate's `Cargo.toml`, and the declared license files were
+read from the local Cargo registry source cache (nothing was downloaded from the
+network):
+
+| Component | Version | License (SPDX) | Authors / source |
+| --- | --- | --- | --- |
+| `asn1-rs` | 0.7.2 | MIT OR Apache-2.0 | Pierre Chifflier — https://github.com/rusticata/asn1-rs |
+| `asn1-rs-derive` | 0.6.0 | MIT OR Apache-2.0 | Pierre Chifflier — https://github.com/rusticata/asn1-rs |
+| `asn1-rs-impl` | 0.2.0 | MIT OR Apache-2.0 (`MIT/Apache-2.0` in manifest) | Pierre Chifflier — https://github.com/rusticata/asn1-rs |
+| `chrono` | 0.4.46 | MIT OR Apache-2.0 | Kang Seonghoon and contributors — https://github.com/chronotope/chrono |
+| `cms` | 0.2.3 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/cms |
+| `const-oid` | 0.9.6 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/const-oid |
+| `data-encoding` | 2.12.0 | MIT | Julien Cretin; Google Inc. (copyright notice) — https://github.com/ia0/data-encoding |
+| `der` | 0.7.10 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/der |
+| `der_derive` | 0.7.3 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/der/derive |
+| `der-parser` | 10.0.0 | MIT OR Apache-2.0 | Pierre Chifflier — https://github.com/rusticata/der-parser |
+| `flagset` | 0.4.7 | Apache-2.0 | Nathaniel McCallum — https://github.com/enarx/flagset |
+| `iana-time-zone` | 0.1.65 | MIT OR Apache-2.0 | Andrew Straw, René Kijewski, Ryan Lopopolo — https://github.com/strawlab/iana-time-zone |
+| `iana-time-zone-haiku` | 0.1.2 | MIT OR Apache-2.0 | René Kijewski — https://github.com/strawlab/iana-time-zone |
+| `minimal-lexical` | 0.2.1 | MIT OR Apache-2.0 (`MIT/Apache-2.0` in manifest) | Alex Huszagh — https://github.com/Alexhuszagh/minimal-lexical |
+| `nom` | 7.1.3 | MIT | Geoffroy Couprie — https://github.com/Geal/nom |
+| `num-bigint-dig` | 0.8.6 | MIT OR Apache-2.0 (`MIT/Apache-2.0` in manifest) | dignifiedquire, The Rust Project Developers — https://github.com/dignifiedquire/num-bigint |
+| `oid-registry` | 0.8.1 | MIT OR Apache-2.0 | Pierre Chifflier — https://github.com/rusticata/oid-registry |
+| `pe-sign` | 0.1.10 | MIT (`license-file = "LICENSE"`; Copyright (c) 2024 REinject) | REinject — https://github.com/0xlane/pe-sign |
+| `pem-rfc7468` | 0.7.0 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/pem-rfc7468 |
+| `pem-rfc7468` | 1.0.0 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats |
+| `pkcs1` | 0.7.5 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/pkcs1 |
+| `pkcs8` | 0.10.2 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/pkcs8 |
+| `rsa` | 0.9.10 | MIT OR Apache-2.0 | RustCrypto Developers, dignifiedquire — https://github.com/RustCrypto/RSA |
+| `rusticata-macros` | 4.1.0 | MIT OR Apache-2.0 (`MIT/Apache-2.0` in manifest) | Pierre Chifflier — https://github.com/rusticata/rusticata-macros |
+| `sha1` | 0.10.7 | MIT OR Apache-2.0 | RustCrypto Developers — https://github.com/RustCrypto/hashes |
+| `sha2` | 0.10.9 | MIT OR Apache-2.0 | RustCrypto Developers — https://github.com/RustCrypto/hashes |
+| `signature` | 2.2.0 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/traits/tree/master/signature |
+| `spki` | 0.7.3 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/spki |
+| `synstructure` | 0.13.2 | MIT | Nika Layzell — https://github.com/mystor/synstructure |
+| `time-macros` | 0.2.32 | MIT OR Apache-2.0 | Jacob Pratt, Time contributors — https://github.com/time-rs/time |
+| `tls_codec` | 0.4.2 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats |
+| `tls_codec_derive` | 0.4.2 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats |
+| `x509-cert` | 0.2.5 | Apache-2.0 OR MIT | RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/x509-cert |
+| `x509-parser` | 0.18.1 | MIT OR Apache-2.0 | Pierre Chifflier — https://github.com/rusticata/x509-parser |
+
+Notes:
+
+- Versions above are the packages added by this work. Where `rust/Cargo.lock` also
+  contains another version of the same crate (`const-oid` 0.10.3, `nom` 8.0.0,
+  `num-bigint-dig` 0.9.1, `sha2` 0.11.3, `synstructure` 0.14.0), that version was
+  already present and declares the same license expression.
+- `cms` 0.2.3 and `asn1-rs-impl` 0.2.0 do not carry a `LICENSE*` file in their
+  published crate archives; the expressions above come from their Cargo metadata.
+  Confirm the upstream repository's license file before a public release.
+- `pe-sign` declares no SPDX expression, only `license-file = "LICENSE"`. The
+  verbatim MIT text (Copyright (c) 2024 REinject) is kept at
+  `licenses/pe-sign-MIT.txt`; its README also states MIT. License scanners that
+  read only the `license` field need an explicit review/exception for this crate.
+- None of the crate archives above contains a `NOTICE` file.
+
+Crates that were already in `rust/Cargo.lock` before this work but are newly used
+directly by the release crates:
+
+| Component | Version | License (SPDX) | Authors / source |
+| --- | --- | --- | --- |
+| `tracing-subscriber` | 0.3.24 | MIT | Eliza Weisman, David Barsky, Tokio Contributors — https://github.com/tokio-rs/tracing |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | Microsoft Corporation (Copyright (c) Microsoft Corporation) — https://github.com/microsoft/windows-rs |
+| `embed-resource` | 3.0.12 | MIT | nabijaczleweli and contributors — https://github.com/nabijaczleweli/rust-embed-resource (build-time only; not linked into the shipped binaries) |
+
+All other direct dependencies of the two new crates were already present in
+`rust/Cargo.lock` and are not new third-party packages. This section documents the
+new packages and the license files for them; it is not yet a complete per-crate
+inventory of every pre-existing crate in the workspace lockfile. Before a public
+release, run `cargo deny` (licenses and advisories) and `cargo about`/equivalent
+over the whole `rust/Cargo.lock`, ship the resulting license texts, and fold any
+findings into this section.
 
 ## Go modules
 
@@ -160,6 +236,26 @@ LGPL-3.0 text is in `licenses/LGPL-3.0.txt`.
 | ripgrep             | 16.0.0 (pinned)       | MIT OR Unlicense (dual)                                 | Bundled by `desktop-local/scripts/prepare_ripgrep.py` from `github.com/BurntSushi/ripgrep` releases (per-asset `.sha256` verified). Used only when `RIPGREP_ENABLED=true` (default off).                                                                                                                                                                                                                                                                                |
 | cua-driver          | 0.73.7 (pinned)       | MIT (Copyright (c) 2025 Cua AI, Inc.)                   | Bundled by `desktop-local/scripts/prepare_cuadriver.py` from `github.com/trycua/cua` release `cua-driver-rs-v0.73.7` (SHA256SUMS verified). Ships only `cua-driver`, `cua-driver-uia`, `cua-cursor-theme`, `LICENSE` and `THIRD_PARTY_NOTICES.md`; `cua_driver_sdk.dll`, the Node runtime and schemas are not shipped. Used as a built-in MCP plugin (all tools via `use_capability`); the engine runs `cua-driver telemetry disable` before connecting its MCP server. |
 
+## Windows installer (NSIS)
+
+The Windows desktop installer is built with NSIS (`makensis.exe`). NSIS is a
+build-time tool, but its runtime stub and the selected compression module are
+embedded in every generated installer; `deploy/windows/chiron-installer.nsi`
+uses `SetCompressor /SOLID lzma`, so the installer contains the LZMA module as well
+as the NSIS stub. NSIS is not linked into `chiron-desktop.exe` or
+`chiron-updater.exe`.
+
+| Component | Version | License | Notes |
+| --- | --- | --- | --- |
+| NSIS | 3.13 (locally verified; CI uses the runner's `makensis.exe`, not a pinned version) | zlib/libpng (NSIS); bzip2 license (bzip2 module); Common Public License 1.0 with the special LZMA exception (LZMA module) | Copyright (C) 1999-2026 Contributors. Full upstream `COPYING` kept verbatim at `licenses/NSIS-COPYING.txt`. The LZMA special exception permits static or dynamic linking to the LZMA module without subjecting the linked code to CPL-1.0; modifications to the LZMA module files themselves remain under CPL-1.0. Chiron does not modify NSIS. If NSIS is upgraded, re-check its `COPYING` and update this row. |
+
+The installer embeds the NSIS stub and LZMA module, so the NSIS `COPYING` (and the
+unmodified LZMA module source made available by the upstream project,
+https://github.com/kichik/nsis) must accompany the distributed installer. Signing
+uses Microsoft's `signtool.exe` from the Windows SDK only on the build runner; it is
+not redistributed. The release scripts and the generated
+`chiron-release-codesign.cer` are project artifacts, not third-party components.
+
 ## Bundled WebAssembly assets
 
 | Component                                                  | Version/source                                                                                                             | License                                                                                                 | Status                                                                                                                                                                                                                |
@@ -208,19 +304,28 @@ Full texts for the licenses used by production dependencies live in `licenses/`:
 | `licenses/MIT.txt` | MIT |
 | `licenses/BSD-2-Clause.txt` | BSD-2-Clause |
 | `licenses/BSD-3-Clause.txt` | BSD-3-Clause |
+| `licenses/pe-sign-MIT.txt` | MIT, verbatim upstream text (Copyright (c) 2024 REinject) |
+| `licenses/NSIS-COPYING.txt` | NSIS `COPYING`: zlib/libpng, bzip2 license, CPL-1.0 and LZMA special exception |
 
-These texts were copied verbatim from the SPDX license-list-data repository
+The SPDX texts were copied verbatim from the SPDX license-list-data repository
 (https://github.com/spdx/license-list-data, `text/<SPDX-id>.txt`); they are canonical
 templates, so MIT/BSD files carry `<year> <copyright holders>` placeholders rather than
-project-specific copyright lines. Per-package copyright notices remain with the
-corresponding packages (see each package's `LICENSE` / `dist-info`).
+project-specific copyright lines. `licenses/pe-sign-MIT.txt` and
+`licenses/NSIS-COPYING.txt` are verbatim copies of those upstream packages' license
+files instead. Per-package copyright notices remain with the corresponding packages
+(see each package's `LICENSE` / `dist-info`).
 
 Before publishing an installer, copy `licenses/` into the distribution's license
-directory. This file is the inventory, not a substitute for the texts themselves.
+directory. This file is the inventory, not a substitute for the texts themselves. The
+Windows release stage must ship `licenses/` (or an equivalent full license-text
+bundle) alongside `LICENSE` and `THIRD_PARTY_NOTICES.md`; see the NSIS section above
+for the installer's additional `COPYING` requirement.
 
 `scripts/check_licenses.py` scans the production manifests (`go.mod`,
 `python-engine/requirements.txt`, `pageindex-service/requirements.txt`,
 `desktop-local/pyproject.toml`, `bundled/zcode-plugins/manifest.json`) and reports
 GPL/AGPL/SSPL/Commons Clause/Unknown licenses. Run it with `make check-licenses`.
 When the local evidence files `tmp/go-licenses.txt` / `tmp/python-licenses.json` are
-missing, the script reports **SKIP** (exit code 2) instead of passing.
+missing, the script reports **SKIP** (exit code 2) instead of passing. It does not
+scan `rust/Cargo.lock`; the Rust workspace needs a separate `cargo deny`/`cargo about`
+check.

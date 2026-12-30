@@ -57,7 +57,7 @@
 | 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版（第三波）+ 助手 Markdown/会话重命名与删除（第四波）；既有 Chat 状态机/SSE/审批/历史回放保持；第四波 E2E 初验完成，2 个 bug 已在 `0b67c2a` 真实 Chrome/Edge 复验通过 |
 | 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 第一切片全部落地；第四波补齐 Agents 运行、Profile 改名/改密与 Shell 同步、Notifications 删除/清空、Plugins 工具启停、Models Provider 管理与默认切换、Media 文件上传/图片预览、Chat 会话管理与 Markdown、Market→Skills 缓存刷新；完整 parity 仍未完成 |
 | 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | Web 真实 Chrome/Edge 基线各 16/16 页、9/9 动作通过（`f5699d3`）；wasm 时钟阻断已修；桌面残留单实例锁自动恢复（本轮）；真实桌面窗口视觉/IME 仍待 CUA 授权 |
-| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过；`f5699d3` 基线、`5d8c655` 第四波（各 16/16 页、90/90 技术动作；功能 64通过/4失败/8未覆盖）与 `bd7c262` 阻断/`0b67c2a` 修复复验（各 16/16 页、18/18 技术期望、10/10 功能断言；0 错误）均已入库；真实桌面窗口验收待做 |
+| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace **1361 passed / 0 failed / 17 ignored（91 个测试结果套件）**，UI **424 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过；`f5699d3` 基线、`5d8c655` 第四波（各 16/16 页、90/90 技术动作；功能 64通过/4失败/8未覆盖）与 `bd7c262` 阻断/`0b67c2a` 修复复验（各 16/16 页、18/18 技术期望、10/10 功能断言；0 错误）均已入库；真实桌面窗口验收待做 |
 
 ### 第一波（2026-12-30，已完成并提交 `84a19a9`）
 
@@ -166,7 +166,7 @@
   旧栈 B2–B6 仍受 parity 门禁限制，未删除；[旧栈退役就绪盘点](../reports/legacy-retirement-readiness.md)
   结论为 B2–B6 全部未达门禁、当前无可安全删除项。全 workspace 与门禁数字见 §6；第四波 Chrome/Edge E2E 初验已完成，桌面验收待完成。
 
-### 配置统一与生产基础第一波（2026-12-31，代码与门禁完成）
+### 配置统一第一波（2026-12-31，代码与门禁完成）
 
 - **后端配置**：gateway/store 新增类型化运行时设置，经 `GET /v1/admin/settings` /
   `PUT /v1/admin/settings/{key}` 管理，当前 10 个白名单键；带 revision/CAS、RBAC、审计，复用
@@ -193,9 +193,32 @@
   Chat SSE seed wasm trap 后，`0b67c2a` 热修复验通过：Chrome/Edge 各 16/16 页、18/18 技术期望、
   10/10 功能断言通过，0 console/JS/HTTP/401 错误；[第四波 E2E](../reports/dsh-visual-e2e-fourth-wave.md)、
   [修复复验](../reports/dsh-visual-e2e-fourth-wave-fixes.md)。
-- **未完成**：Remote 运行时/cloud 设备桥/CUA（用户已选新建 Rust `chiron-server`）；安装器/自签名/
-  GitHub Release 更新与差异更新；网关 Provider 注册表 DPAPI `credential_ref`；token 持久化；
-  UI local-owner 登录隐藏（缺 capabilities API）；桌面窗口/IME/CUA 真实验收。
+- **未完成/下一阶段**：Remote 运行时/cloud 设备桥/CUA（`chiron-server` 第一切片已落，见下节）；桌面更新
+  UI/调用、delta 生成/应用、真实安装/升级/回滚；网关 Provider 注册表 DPAPI `credential_ref`；
+  token 持久化；UI local-owner 登录隐藏（缺 capabilities API）；桌面窗口/IME/CUA 真实验收。
+
+### 生产服务端与发布基础第一切片（2026-12-31，代码与定向验证完成）
+
+- **chiron-server（新 crate/binary，22 tests）**：真实 HTTP/SQLite 服务端第一切片；`GET /healthz`、
+  `GET /v1/meta`（服务端/协议版本、真实 features/认证方式）、`GET /v1/client/config`（需 chat:read，
+  含 limits/features/CSP/设备桥与 CUA 能力/兼容性/revision），复用共享 gateway 的 auth/sessions/
+  messages/turns/admin/provider APIs；`init-admin` 仅从指定环境变量读取口令，保存 Argon2id 哈希并写审计，
+  无默认管理员、无 local-owner 免密 bootstrap（持久化 true 也会被启动时强制修复且运行时禁止重开）；
+  非回环需显式允许 + reverse_proxy TLS；设备桥/WS 与 CUA 接口目前明确 501 占位，不会签发 ticket 或
+  启动 cua-driver。PostgreSQL/多租户/Web UI 尚未实现。
+- **chiron-update（新 crate，18 tests）**：workspace 版本 `2.270101.1`；PE 版本 `2.27.101.1`；
+  固定自签 RSA-3072 证书指纹（SHA-256 `835fdb22…9efb9`）的 RSA/SHA-256 签名更新清单；仅从固定
+  GitHub stable manifest URL 检查、防降级；流式下载 + size/SHA-256 校验 + atomic rename；真实离线
+  apply/回滚；固定证书 Authenticode 验证工具。NSIS 每用户安装器、GitHub 草稿 Release workflow
+  （旧 V2 tag 触发收窄）、新数据根 `%APPDATA%\Chiron\v2`（不读/迁移旧 Electron 数据）与许可文件
+  stage/安装/payload 校验已通过本地 dry-run；主要报告见 [发布 P0+P1](../reports/production-release-update-p0-p1.md)、
+  [许可证审查](../reports/production-release-licenses.md)。
+- **验证**：新增 22+18 项测试并入全 workspace 门禁；合并后 **1361 passed / 0 failed / 17 ignored
+  （91 个测试结果套件）**，UI **424 passed**；fmt/clippy/rustdoc/client+web wasm 通过。
+- **未完成**：桌面更新 UI/启动检查/确认下载/调用 updater；delta 生成/下载选择/应用与完整健康回滚；
+  桌面 cloud 模式/DPAPI token；服务端设备桥/WS、Ed25519 身份/票据、CUA 同意与 cua-driver MCP；
+  真实 tag/Release/安装/升级/回滚/Secrets；`cms`/`asn1-rs-impl` 缺 LICENSE 文件、NSIS 版本固定与
+  全量依赖许可证审计；当前 0b67c2a E2E 尚未覆盖版本 About/许可/服务器集成后的最终 UI 改动。
 
 ## 4. 当前已知阻塞/缺口
 
@@ -245,7 +268,12 @@
   Knowledge 上传与向量检索、Memory 自动抽取、Admin 其余分区、Billing 价格/预算/导出、Agents
   异步/历史、Market 远程源与插件/Agent 安装、密钥池/会话模型选择、Profile 2FA/API keys。
 - **测试环境**：全量构建曾在高内存压力下出现缓存/分配异常；并行时限制 job 数，最终以单次干净全量
-  回归为准。配置实现波次全 workspace 已复跑：**1319 passed / 0 failed / 17 ignored**，UI **423 passed**（见 §6）。
+  回归为准。合并 server/release 后全 workspace 已复跑：**1361 passed / 0 failed / 17 ignored**，
+  UI **424 passed**（见 §6）。
+- **服务端/发布基础**：`chiron-server` 与 `chiron-update` 第一切片已落盘并通过定向/全量门禁；版本
+  `2.270101.1`、新数据根、自签证书固定信任、NSIS/workflow/许可校验已做本地 dry-run。尚未接入桌面
+  更新 UI/调用与 delta、cloud/设备桥/CUA、真实 Release/安装/升级/回滚/Secrets。当前 HEAD 的版本/
+  About/许可变更超出 `0b67c2a` E2E 覆盖，最终浏览器/真机验收待下一波。
 - **文档/旧栈**：PRD 已重写精简（v1.2），overhand 交接稿已重写；旧栈 B2–B6 仍受 PRD §11
   parity/灰度门禁限制，未删除；[退役就绪盘点](../reports/legacy-retirement-readiness.md) 结论是
   B2–B6 全部未达门禁、暂无可安全删除项（4 个卫生候补仅记录）；B7 待门禁满足后收尾。
@@ -301,3 +329,13 @@ SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 work
   在 `0b67c2a` 各 16/16 页、18/18 技术期望、10/10 功能断言通过，0 console/JS/HTTP/401 错误；Agents 新会话
   刷新与暗色 Markdown 表格可读性均真实复验。证据：[修复复验](../reports/dsh-visual-e2e-fourth-wave-fixes.md)、
   [bd7c262 阻断](../reports/dsh-visual-e2e-fourth-wave-fixes-bd7c262.md)。
+- 2026-12-31（Rust server 与发布基础第一切片）：新增 `chiron-server`（22 tests：`/v1/meta`、
+  `/v1/client/config`、健康检查、`init-admin` 密码环境变量→Argon2id/审计、无默认管理员/local bootstrap、
+  设备桥/CUA 501 占位、共享 gateway API）与 `chiron-update`（18 tests：固定证书指纹的签名清单、
+  GitHub stable 检查、下载 SHA-256、离线 apply/回滚）。workspace 版本 `2.270101.1`，新数据根
+  `%APPDATA%\Chiron\v2`、不读旧 Electron 数据；自签 RSA-3072 证书公钥/指纹入库、私钥仅仓库外；NSIS/
+  草稿 Release workflow（旧 V2 tag 收窄）/34 个新依赖许可与安装包许可校验通过本地 dry-run。合并后全
+  workspace **1361 passed / 0 failed / 17 ignored（91 个测试结果套件）**，UI **424 passed**；fmt/clippy/
+  rustdoc/client+web wasm 全通过（[发布 P0+P1](../reports/production-release-update-p0-p1.md)、
+  [许可证审查](../reports/production-release-licenses.md)）。桌面更新 UI/调用与 delta、设备桥/CUA、
+  真实 Release/安装/升级/回滚/Secrets 与真机验收仍待做。

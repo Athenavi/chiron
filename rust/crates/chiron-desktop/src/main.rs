@@ -25,6 +25,9 @@ use ui_runtime::UiRuntime;
 const INSTANCE_NAME: &str = "chiron-desktop";
 
 fn main() -> ExitCode {
+    if let Some(code) = handle_version_flag() {
+        return code;
+    }
     let paths = match ConfigPaths::resolve() {
         Ok(paths) => paths,
         Err(error) => {
@@ -214,6 +217,25 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `chiron-desktop --version` is a headless command: it must not acquire the
+/// single-instance lock, start the gateway, or open a window.
+fn version_text() -> String {
+    format!("Chiron {}", env!("CARGO_PKG_VERSION"))
+}
+
+fn handle_version_flag() -> Option<ExitCode> {
+    let mut args = env::args_os().skip(1);
+    let first = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    if first == "--version" || first == "-V" {
+        println!("{}", version_text());
+        return Some(ExitCode::SUCCESS);
+    }
+    None
+}
+
 fn log_startup_context(
     loaded: &LoadedDesktopConfig,
     log_file: Option<&Path>,
@@ -374,6 +396,15 @@ fn record_startup_failure(data_dir: &Path, message: &str) {
 mod tests {
     use super::*;
     use config::ConnectionMode;
+
+    #[test]
+    fn version_flag_text_uses_the_workspace_version() {
+        assert_eq!(
+            version_text(),
+            format!("Chiron {}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(env!("CARGO_PKG_VERSION"), "2.270101.1");
+    }
 
     fn test_startup() -> StartupSettings {
         StartupSettings {

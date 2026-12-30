@@ -16,6 +16,11 @@ use serde_json::Value;
 pub const APP_NAME: &str = "Chiron";
 pub const DEFAULT_CONFIG_FILE_NAME: &str = "config.json";
 pub const APP_DATA_DIR_NAME: &str = "Chiron";
+/// New Rust desktop data namespace. The legacy Electron app used
+/// `%APPDATA%\Chiron` directly (including a `config.json`); keeping the v2
+/// namespace separate prevents the two applications from overwriting each
+/// other's settings. Legacy data is never read, migrated, or deleted.
+pub const APP_DATA_DIR_VERSION: &str = "v2";
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const LEGACY_CONFIG_SCHEMA_VERSION: u32 = 1;
 
@@ -284,7 +289,9 @@ impl ConfigPaths {
                 .or_else(|| lookup(HOME_ENV).filter(|value| !is_blank_os(value)))
                 .map(PathBuf::from)
                 .unwrap_or_else(env::temp_dir);
-            base.join(APP_DATA_DIR_NAME).join(DEFAULT_CONFIG_FILE_NAME)
+            base.join(APP_DATA_DIR_NAME)
+                .join(APP_DATA_DIR_VERSION)
+                .join(DEFAULT_CONFIG_FILE_NAME)
         };
         Self::from_config_path(config_path)
     }
@@ -1408,6 +1415,17 @@ mod tests {
             paths.config_path,
             app_data
                 .join(APP_DATA_DIR_NAME)
+                .join(APP_DATA_DIR_VERSION)
+                .join(DEFAULT_CONFIG_FILE_NAME)
+        );
+        assert_eq!(
+            paths.data_dir,
+            app_data.join(APP_DATA_DIR_NAME).join(APP_DATA_DIR_VERSION)
+        );
+        assert_ne!(
+            paths.config_path,
+            app_data
+                .join(APP_DATA_DIR_NAME)
                 .join(DEFAULT_CONFIG_FILE_NAME)
         );
 
@@ -1417,7 +1435,12 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        assert_eq!(paths.data_dir, base.join("home").join(APP_DATA_DIR_NAME));
+        assert_eq!(
+            paths.data_dir,
+            base.join("home")
+                .join(APP_DATA_DIR_NAME)
+                .join(APP_DATA_DIR_VERSION)
+        );
         assert!(matches!(
             ConfigPaths::resolve_from_lookup(|key| {
                 (key == CONFIG_PATH_ENV).then(|| OsString::from("relative.json"))
