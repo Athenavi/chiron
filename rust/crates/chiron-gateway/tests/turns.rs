@@ -12,6 +12,10 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, StatusCode, header};
+use chiron_engine::workspace::{
+    EDIT_FILE_TOOL, LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL, Workspace,
+    tool_registry as workspace_tool_registry,
+};
 use chiron_engine::{
     MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture,
     ProviderMessage, ProviderRequest, ProviderStream, Tool, ToolCall, ToolDefinition, ToolError,
@@ -2125,6 +2129,85 @@ async fn start_approval_turn() -> ApprovalHarness {
     }
 }
 
+/// 启动一个停在 `edit_file` 审批事件上的真实工作区工具回合；批准后会继续调用 `search_files`。
+async fn start_workspace_edit_turn(workspace: Arc<Workspace>) -> ApprovalHarness {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let registry = workspace_tool_registry(workspace);
+    let mock = Arc::new(MockProvider::new(vec![
+        tool_call_step(
+            ToolCall::new(
+                "call_edit",
+                EDIT_FILE_TOOL,
+                r#"{"path":"note.txt","old_text":"alpha","new_text":"beta"}"#,
+            ),
+            3,
+            2,
+        ),
+        tool_call_step(
+            ToolCall::new("call_search", SEARCH_FILES_TOOL, r#"{"query":"beta"}"#),
+            2,
+            1,
+        ),
+        text_step("workspace tool turn finished", 4, 1),
+    ]));
+    let (_dir, store, state) = sqlite_state(
+        Some(
+            AgentService::new(mock.clone())
+                .with_model("workspace-model")
+                .with_tools(registry),
+        ),
+        Duration::from_secs(5),
+    );
+    let app = app_for(&state);
+    let (token, owner_json) = bootstrap_owner(&app).await;
+    let owner_id = owner_json["id"].as_str().expect("owner id").to_owned();
+    let owner_tenant = owner_json["tenant_id"].as_i64().expect("owner tenant");
+    let owner = owner_user(&store);
+    let session_id = create_session(&app, &token, "workspace tool turn").await;
+    append_user_message(
+        &app,
+        &token,
+        &session_id,
+        "update the note and search for the new text",
+    )
+    .await;
+    let mut subscription = state.event_bus().subscribe_for_session(&owner, &session_id);
+    let turn_task = spawn_turn(&app, &token, &session_id);
+
+    let mut published = Vec::new();
+    let approval = loop {
+        let event = next_published_event(&mut subscription).await;
+        assert_eq!(event.scope(), &EventScope::for_session(&owner, &session_id));
+        let payload: Value = serde_json::from_str(event.payload()).expect("event json");
+        let kind = payload["type"].as_str().unwrap_or_default().to_owned();
+        published.push(event.payload().to_owned());
+        if kind == "approval" {
+            break payload;
+        }
+        assert!(
+            !matches!(kind.as_str(), "done" | "cancelled" | "error"),
+            "turn reached terminal event {kind} before asking for approval: {payload}"
+        );
+    };
+
+    ApprovalHarness {
+        _dir,
+        store,
+        app,
+        token,
+        owner,
+        owner_id,
+        owner_tenant,
+        session_id,
+        mock,
+        calls,
+        subscription,
+        turn_task,
+        published,
+        approval,
+    }
+}
+
 #[tokio::test]
 async fn registered_tool_without_approval_runs_and_persists_the_tool_flow() {
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -2691,6 +2774,137 @@ async fn approval_route_reject_skips_tool_and_feeds_denial_back() {
     assert_eq!(payloads[3]["type"], "tool_result");
     assert_eq!(payloads[3]["data"]["error"], true);
     assert_eq!(payloads[3]["data"]["content"], denial);
+    assert_eq!(
+        h.published,
+        stored
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn workspace_tools_run_through_gateway_turn_with_approval_and_result_sizes() {
+    let workspace_dir = tempfile::tempdir().expect("workspace tempdir");
+    let root = workspace_dir.path().join("workspace");
+    std::fs::create_dir_all(&root).expect("create workspace root");
+    std::fs::write(root.join("note.txt"), "alpha\n").expect("seed note");
+    let workspace = Arc::new(Workspace::open_existing(&root).expect("open workspace"));
+    let host_root = workspace.root().to_string_lossy().into_owned();
+    let mut h = start_workspace_edit_turn(Arc::clone(&workspace)).await;
+
+    let expected_tools = [
+        EDIT_FILE_TOOL,
+        LIST_FILES_TOOL,
+        READ_FILE_TOOL,
+        SEARCH_FILES_TOOL,
+        WRITE_FILE_TOOL,
+    ];
+    let requests = h.mock.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(names, expected_tools);
+    assert_eq!(h.approval["data"]["name"], EDIT_FILE_TOOL);
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).expect("note before approval"),
+        "alpha\n",
+        "edit_file must not execute before approval"
+    );
+
+    let (status, body) = submit_approval(
+        &h.app,
+        &h.token,
+        &h.session_id,
+        "call_edit",
+        &json!({"decision": "approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true, "data": {"accepted": true}}));
+
+    let data = h.finish().await;
+    assert_eq!(data["status"], "completed", "{data}");
+    assert_eq!(data["input_tokens"], 9);
+    assert_eq!(data["output_tokens"], 4);
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).expect("note after approval"),
+        "beta\n"
+    );
+    let messages = data["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 5, "{data}");
+    assert_eq!(messages[1]["role"], "tool");
+    let edit_result: Value =
+        serde_json::from_str(messages[1]["content"].as_str().expect("edit content"))
+            .expect("edit result json");
+    assert_eq!(edit_result["path"], "note.txt");
+    assert_eq!(edit_result["replacements"], 1);
+    assert_eq!(edit_result["bytes"], "beta\n".len() as u64);
+    assert_eq!(messages[3]["role"], "tool");
+    let search_content = messages[3]["content"].as_str().expect("search content");
+    assert!(!search_content.contains(&host_root), "{search_content}");
+    let search_result: Value = serde_json::from_str(search_content).expect("search result json");
+    assert_eq!(search_result["truncated"], false);
+    let matches = search_result["matches"].as_array().expect("search matches");
+    assert_eq!(matches.len(), 1, "{search_result}");
+    assert_eq!(matches[0]["kind"], "content");
+    assert_eq!(matches[0]["path"], "note.txt");
+    assert_eq!(matches[0]["line"], 1);
+    assert_eq!(matches[0]["text"], "beta");
+    assert_eq!(messages[4]["role"], "assistant");
+    assert_eq!(messages[4]["content"], "workspace tool turn finished");
+
+    let requests = h.mock.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        let names: Vec<&str> = request
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(names, expected_tools);
+        assert!(
+            !request
+                .messages
+                .iter()
+                .any(|message| format!("{message:?}").contains(&host_root)),
+            "provider-visible history must not contain the host workspace path"
+        );
+    }
+
+    let stored = h.stored_events();
+    assert_eq!(
+        event_kinds(&stored),
+        vec![
+            "usage",
+            "tool_call",
+            "approval",
+            "tool_result",
+            "usage",
+            "tool_call",
+            "tool_result",
+            "text",
+            "usage",
+            "done"
+        ]
+    );
+    let payloads = event_values(&stored);
+    assert_eq!(payloads[3]["data"]["name"], EDIT_FILE_TOOL);
+    assert_eq!(
+        payloads[3]["data"]["bytes"],
+        messages[1]["content"].as_str().unwrap().len() as u64
+    );
+    assert_eq!(payloads[6]["data"]["name"], SEARCH_FILES_TOOL);
+    assert_eq!(payloads[6]["data"]["bytes"], search_content.len() as u64);
+    assert!(
+        !payloads[6]["data"]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&host_root)
+    );
     assert_eq!(
         h.published,
         stored

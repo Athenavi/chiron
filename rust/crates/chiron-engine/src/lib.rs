@@ -18,8 +18,9 @@
 //!   拼装、用量与错误映射，Bearer 鉴权密钥不进入 Debug/错误文案）。
 //! - [`tool`]：[`Tool`] / [`ToolDefinition`] / [`ToolRegistry`]：注册、定义与执行。
 //! - [`workspace`]：[`workspace::Workspace`] / [`workspace::WorkspaceError`] 与
-//!   `list_files` / `read_file` / `write_file` 受限工作区工具（桌面与 CLI 共用；
-//!   `write_file` 需要审批，只读工具免审批，不提供 shell、网络或删除能力）。
+//!   `list_files` / `read_file` / `search_files` / `write_file` / `edit_file` 受限工作区工具
+//!   （桌面与 CLI 共用；`write_file` 与 `edit_file` 需要审批，只读工具免审批，不提供 shell、
+//!   网络或删除能力）。
 //! - [`runtime`]：[`AgentRuntime`] 回合循环（流式思考/文本 → 工具调用 → 审批 → 回灌续跑 →
 //!   唯一终态）及 `run_event` 字段映射说明。
 //! - [`sse`]：[`SseParser`] / [`SseFrame`] / [`SseError`]：增量 SSE 字节流解析器（纯状态机，

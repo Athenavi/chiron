@@ -587,6 +587,10 @@ async fn approved_tool_call_executes_and_feeds_result_back() {
         Some(&json!("echo"))
     );
     assert_eq!(content(&events[3]), "echo:hi");
+    assert_eq!(
+        events[3].data_field(config::FIELD_BYTES),
+        Some(&json!("echo:hi".len()))
+    );
     assert!(events[3].data_field(config::FIELD_ERROR).is_none());
     assert_eq!(content(&events[4]), "done");
 

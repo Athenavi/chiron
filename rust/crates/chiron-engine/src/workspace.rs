@@ -1,4 +1,5 @@
-//! 引擎内置的受限工作区工具：`list_files`、`read_file` 与 `write_file`。
+//! 引擎内置的受限工作区工具：`list_files`、`read_file`、`search_files`、`write_file`
+//! 与 `edit_file`。
 //!
 //! 桌面与 CLI 共用这一套实现，不复制工具代码。桌面工作区根由 [`prepare_workspace`]
 //! 解析并创建：`CHIRON_WORKSPACE_ROOT` 优先，否则为 `<data_dir>/workspace`；CLI 用
@@ -8,8 +9,9 @@
 //! 实际落点并确认仍在已规范化的工作区根内，因此符号链接/目录联接无法把访问带出根目录。
 //! 工具输出与错误只包含工作区相对路径，不包含宿主机绝对路径。
 //!
-//! 这里刻意不提供 shell、网络、删除或任意外部路径工具。`write_file` 在注册时标记为需要
-//! 审批，由 engine 的运行时在调用前等待用户决定；`list_files` 与 `read_file` 无需审批。
+//! 这里刻意不提供 shell、网络、删除或任意外部路径工具。`write_file` 与 `edit_file` 在注册
+//! 时标记为需要审批，由 engine 的运行时在调用前等待用户决定；`list_files`、`read_file`
+//! 与 `search_files` 无需审批。
 //!
 //! 除三个工具外，[`Workspace::list_entries`] 与 [`Workspace::read_text_file`] 以带类别的
 //! [`WorkspaceAccessError`] 暴露同一套受守卫的只读能力，供网关的 `/v1/workspace/*` 路由
@@ -28,6 +30,7 @@ use chiron_platform::paths::{atomic_write, is_within, safe_join};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::approval::truncate_utf8_to;
 use crate::{Tool, ToolDefinition, ToolError, ToolFuture, ToolRegistry};
 
 /// 覆盖工作区根目录的环境变量名。
@@ -40,11 +43,35 @@ pub const LIST_FILES_TOOL: &str = "list_files";
 pub const READ_FILE_TOOL: &str = "read_file";
 /// 需要审批的文本写入工具名。
 pub const WRITE_FILE_TOOL: &str = "write_file";
+/// 只读名称/内容搜索工具名。
+pub const SEARCH_FILES_TOOL: &str = "search_files";
+/// 需要审批的唯一匹配文本编辑工具名。
+pub const EDIT_FILE_TOOL: &str = "edit_file";
 
 /// `read_file` 允许的最大文件字节数（512 KiB）。
 pub const READ_FILE_MAX_BYTES: usize = 512 * 1024;
 /// `write_file` 允许的最大内容字节数（256 KiB）。
 pub const WRITE_FILE_MAX_BYTES: usize = 256 * 1024;
+/// `edit_file` 允许读取和写回的最大文件/内容字节数（256 KiB）。
+pub const EDIT_FILE_MAX_BYTES: usize = WRITE_FILE_MAX_BYTES;
+/// `search_files` 默认最多返回的匹配数。
+pub const SEARCH_DEFAULT_LIMIT: usize = 50;
+/// `search_files` 允许的最大匹配数。
+pub const SEARCH_MAX_LIMIT: usize = 200;
+/// `search_files` 默认遍历深度（0 仅当前目录中的文件）。
+pub const SEARCH_DEFAULT_DEPTH: usize = 8;
+/// `search_files` 允许的最大遍历深度。
+pub const SEARCH_MAX_DEPTH: usize = 16;
+/// `search_files` JSON 结果的最大字节数（32 KiB）。
+pub const SEARCH_MAX_RESULT_BYTES: usize = 32 * 1024;
+/// `search_files` 单个文件的读取上限（与 `read_file` 相同，512 KiB）。
+pub const SEARCH_MAX_FILE_BYTES: usize = READ_FILE_MAX_BYTES;
+/// `search_files` 单次扫描的普通文件数量上限，避免超大目录无界遍历。
+pub const SEARCH_MAX_FILES: usize = 5_000;
+/// `search_files` 查询字符串的最大字节数。
+pub const SEARCH_MAX_QUERY_BYTES: usize = 1024;
+/// `search_files` 返回的每个匹配行文本上限（超出时截断并追加省略号）。
+pub const SEARCH_MAX_LINE_BYTES: usize = 512;
 
 /// 目录列举默认深度（1 表示只列直接子项）。
 pub const LIST_DEFAULT_DEPTH: usize = 1;
@@ -166,6 +193,40 @@ pub struct WorkspaceTextFile {
     pub limit: usize,
 }
 
+/// 搜索匹配类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SearchMatchKind {
+    /// 文件名包含查询字符串。
+    Name,
+    /// 文件某一行包含查询字符串。
+    Content,
+}
+
+/// 一个工作区搜索匹配；路径始终是工作区相对的 `/` 分隔路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct SearchMatch {
+    kind: SearchMatchKind,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+}
+
+/// 工作区搜索工具的结果形状。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct SearchResults {
+    query: String,
+    path: String,
+    depth: usize,
+    limit: usize,
+    case_sensitive: bool,
+    matches: Vec<SearchMatch>,
+    truncated: bool,
+    files_scanned: usize,
+}
+
 /// 已创建并 canonicalize 的工作区根目录。
 #[derive(Debug)]
 pub struct Workspace {
@@ -246,6 +307,20 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn has_symlink_component(&self, path: &Path) -> io::Result<bool> {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let mut current = self.root.clone();
+        for component in relative.components() {
+            if let Component::Normal(name) = component {
+                current.push(name);
+                if fs::symlink_metadata(&current)?.file_type().is_symlink() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// 列举 `rel` 下最多 `depth` 层、`limit` 个条目。
@@ -378,6 +453,281 @@ impl Workspace {
             limit: READ_FILE_MAX_BYTES,
             content,
         })
+    }
+
+    /// 在 `rel` 下按字面量子串搜索文件名与 UTF-8 文本内容。
+    ///
+    /// 只遍历工作区内的真实普通文件与目录；符号链接/目录联接不会被跟随。二进制、非 UTF-8、
+    /// 超过 [`SEARCH_MAX_FILE_BYTES`] 或读取失败的文件会被跳过。返回数量受 `limit`、结果
+    /// 字节数受 [`SEARCH_MAX_RESULT_BYTES`]、遍历深度受 `depth`、扫描文件数受
+    /// [`SEARCH_MAX_FILES`] 限制；结果中只有工作区相对路径。
+    fn search_files(
+        &self,
+        rel: &str,
+        query: &str,
+        case_sensitive: bool,
+        depth: usize,
+        limit: usize,
+    ) -> Result<SearchResults, WorkspaceAccessError> {
+        if rel.is_empty() {
+            return Err(WorkspaceAccessError::InvalidPath(
+                empty_path_error().message,
+            ));
+        }
+        if query.is_empty() {
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "query must not be empty".to_owned(),
+            ));
+        }
+        if query.len() > SEARCH_MAX_QUERY_BYTES {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "query is too long ({} bytes; limit is {SEARCH_MAX_QUERY_BYTES} bytes)",
+                query.len()
+            )));
+        }
+        if query.contains(['\0', '\n', '\r']) {
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "query must not contain NUL bytes or line breaks".to_owned(),
+            ));
+        }
+        if depth > SEARCH_MAX_DEPTH {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "depth must be between 0 and {SEARCH_MAX_DEPTH}"
+            )));
+        }
+        if !(1..=SEARCH_MAX_LIMIT).contains(&limit) {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "limit must be between 1 and {SEARCH_MAX_LIMIT}"
+            )));
+        }
+
+        let target = self.join(rel)?;
+        let relative = self.relative_components(&target);
+        let search_path = display_relative(&relative);
+        let canonical =
+            fs::canonicalize(&target).map_err(|error| io_error("search", rel, &error))?;
+        if !is_within(&self.root, &canonical) {
+            return Err(escape_error("search", rel, "path"));
+        }
+        if self
+            .has_symlink_component(&target)
+            .map_err(|error| io_error("search", rel, &error))?
+        {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot search '{rel}': refusing to follow a symbolic link or junction"
+            )));
+        }
+        let metadata = fs::metadata(&canonical).map_err(|error| io_error("search", rel, &error))?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot search '{rel}': target is not a regular file or directory"
+            )));
+        }
+
+        let needle = if case_sensitive {
+            None
+        } else {
+            Some(query.to_lowercase())
+        };
+        let mut state = SearchState {
+            root: &self.root,
+            query,
+            needle: needle.as_deref().unwrap_or(query),
+            case_sensitive,
+            limit,
+            matches: Vec::new(),
+            truncated: false,
+            files_scanned: 0,
+        };
+        let mut current_relative = relative;
+        if metadata.is_file() {
+            state.search_file(&canonical, &mut current_relative);
+        } else {
+            state.walk_dir(&canonical, &mut current_relative, depth)?;
+        }
+
+        let mut results = SearchResults {
+            query: query.to_owned(),
+            path: search_path,
+            depth,
+            limit,
+            case_sensitive,
+            matches: state.matches,
+            truncated: state.truncated,
+            files_scanned: state.files_scanned,
+        };
+        loop {
+            let encoded = serde_json::to_string(&results).map_err(|error| {
+                WorkspaceAccessError::Io(format!("failed to encode search results: {error}"))
+            })?;
+            if encoded.len() <= SEARCH_MAX_RESULT_BYTES {
+                return Ok(results);
+            }
+            if results.matches.is_empty() {
+                return Err(WorkspaceAccessError::TooLarge(
+                    "search results are too large to return within the result size limit"
+                        .to_owned(),
+                ));
+            }
+            results.matches.pop();
+            results.truncated = true;
+        }
+    }
+
+    /// 在现有 UTF-8 文件内做唯一字面量替换，并原子写回。
+    ///
+    /// 不创建目录、不覆盖符号链接/目录联接；仅纯换行（所有换行均为 CRLF）时按 CRLF 写回，
+    /// 否则统一为 LF。UTF-8 BOM 作为内容原样保留。匹配按换行归一化后的文本进行，因此 LF 的
+    /// 参数可编辑 CRLF 文件而不改变其换行风格。
+    fn edit(
+        &self,
+        rel: &str,
+        old_text: &str,
+        new_text: &str,
+    ) -> Result<String, WorkspaceAccessError> {
+        if rel.is_empty() {
+            return Err(WorkspaceAccessError::InvalidPath(
+                empty_path_error().message,
+            ));
+        }
+        if old_text.is_empty() {
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "old_text must not be empty".to_owned(),
+            ));
+        }
+        if old_text.len() > EDIT_FILE_MAX_BYTES || new_text.len() > EDIT_FILE_MAX_BYTES {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "cannot edit '{rel}': old_text and new_text must each be at most {EDIT_FILE_MAX_BYTES} bytes"
+            )));
+        }
+
+        let target = self.join(rel)?;
+        if target == self.root {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot edit '{rel}': path must name a file inside the workspace, not the workspace root"
+            )));
+        }
+        let parent = target.parent().ok_or_else(|| {
+            WorkspaceAccessError::InvalidPath(format!(
+                "cannot edit '{rel}': path has no parent directory"
+            ))
+        })?;
+        let canonical_parent =
+            fs::canonicalize(parent).map_err(|error| io_error("edit", rel, &error))?;
+        if !is_within(&self.root, &canonical_parent) {
+            return Err(escape_error("edit", rel, "parent directory"));
+        }
+        let file_name = target.file_name().ok_or_else(|| {
+            WorkspaceAccessError::InvalidPath(format!("cannot edit '{rel}': path has no file name"))
+        })?;
+        let final_target = canonical_parent.join(file_name);
+        let metadata = match fs::symlink_metadata(&final_target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(WorkspaceAccessError::NotFound(format!(
+                    "cannot edit '{rel}': not found"
+                )));
+            }
+            Err(error) => return Err(io_error("edit", rel, &error)),
+        };
+        if metadata.file_type().is_symlink() {
+            if fs::canonicalize(&final_target).is_ok_and(|target| !is_within(&self.root, &target)) {
+                return Err(escape_error("edit", rel, "path"));
+            }
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot edit '{rel}': refusing to edit a symbolic link or junction"
+            )));
+        }
+        if !metadata.is_file() {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot edit '{rel}': not a regular file"
+            )));
+        }
+        let canonical_target =
+            fs::canonicalize(&final_target).map_err(|error| io_error("edit", rel, &error))?;
+        if !is_within(&self.root, &canonical_target) {
+            return Err(escape_error("edit", rel, "path"));
+        }
+        if self
+            .has_symlink_component(&target)
+            .map_err(|error| io_error("edit", rel, &error))?
+        {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot edit '{rel}': refusing to edit through a symbolic link or junction"
+            )));
+        }
+        if metadata.len() > EDIT_FILE_MAX_BYTES as u64 {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "cannot edit '{rel}': file is too large ({} bytes; limit is {EDIT_FILE_MAX_BYTES} bytes)",
+                metadata.len()
+            )));
+        }
+
+        let file = File::open(&final_target).map_err(|error| io_error("edit", rel, &error))?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(EDIT_FILE_MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| io_error("edit", rel, &error))?;
+        if bytes.len() > EDIT_FILE_MAX_BYTES {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "cannot edit '{rel}': file exceeds the {EDIT_FILE_MAX_BYTES}-byte limit"
+            )));
+        }
+        if bytes.contains(&0) {
+            return Err(WorkspaceAccessError::NotText(format!(
+                "cannot edit '{rel}': file appears to be binary (contains NUL bytes)"
+            )));
+        }
+        let content = String::from_utf8(bytes).map_err(|_| {
+            WorkspaceAccessError::NotText(format!(
+                "cannot edit '{rel}': file is not valid UTF-8 text"
+            ))
+        })?;
+
+        let newline = detect_line_ending(&content);
+        let normalized = normalize_newlines(&content);
+        let old_normalized = normalize_newlines(old_text);
+        let new_normalized = normalize_newlines(new_text);
+        let matches = normalized.match_indices(&old_normalized).count();
+        if matches == 0 {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "cannot edit '{rel}': old_text was not found"
+            )));
+        }
+        if matches > 1 {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "cannot edit '{rel}': old_text matched {matches} times; provide a unique match"
+            )));
+        }
+        let offset = normalized
+            .find(&old_normalized)
+            .expect("one match was counted");
+        let line = normalized[..offset]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1;
+        let replaced = normalized.replacen(&old_normalized, &new_normalized, 1);
+        let output = match newline {
+            "crlf" => replaced.replace('\n', "\r\n"),
+            _ => replaced,
+        };
+        if output.len() > EDIT_FILE_MAX_BYTES {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "cannot edit '{rel}': resulting content is too large ({} bytes; limit is {EDIT_FILE_MAX_BYTES} bytes)",
+                output.len()
+            )));
+        }
+        atomic_write(&final_target, output.as_bytes())
+            .map_err(|error| platform_error("edit", rel, error))?;
+        Ok(json!({
+            "path": display_relative(&self.relative_components(&target)),
+            "bytes": output.len(),
+            "replacements": 1,
+            "line": line,
+            "newline": newline,
+        })
+        .to_string())
     }
 
     fn write(&self, rel: &str, content: &str) -> Result<String, WorkspaceAccessError> {
@@ -529,7 +879,7 @@ pub fn workspace_root_override_from_env() -> Option<OsString> {
     env::var_os(WORKSPACE_ROOT_ENV).filter(|value| !value.to_string_lossy().trim().is_empty())
 }
 
-/// 构造只包含三个工作区工具的注册表；只有 `write_file` 需要审批。
+/// 构造包含五个工作区工具的注册表；只有 `write_file` 与 `edit_file` 需要审批。
 pub fn tool_registry(workspace: Arc<Workspace>) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     registry
@@ -549,9 +899,199 @@ pub fn tool_registry(workspace: Arc<Workspace>) -> Arc<ToolRegistry> {
         )
         .expect("read_file tool name must be unique");
     registry
-        .register(WriteFileTool { workspace }, true)
+        .register(
+            SearchFilesTool {
+                workspace: Arc::clone(&workspace),
+            },
+            false,
+        )
+        .expect("search_files tool name must be unique");
+    registry
+        .register(
+            WriteFileTool {
+                workspace: Arc::clone(&workspace),
+            },
+            true,
+        )
         .expect("write_file tool name must be unique");
+    registry
+        .register(EditFileTool { workspace }, true)
+        .expect("edit_file tool name must be unique");
     Arc::new(registry)
+}
+
+struct SearchState<'a> {
+    root: &'a Path,
+    query: &'a str,
+    needle: &'a str,
+    case_sensitive: bool,
+    limit: usize,
+    matches: Vec<SearchMatch>,
+    truncated: bool,
+    files_scanned: usize,
+}
+
+impl SearchState<'_> {
+    fn push_match(&mut self, item: SearchMatch) -> bool {
+        if self.matches.len() >= self.limit {
+            self.truncated = true;
+            return false;
+        }
+        self.matches.push(item);
+        true
+    }
+
+    fn matches_text(&self, text: &str) -> bool {
+        if self.case_sensitive {
+            text.contains(self.query)
+        } else {
+            text.to_lowercase().contains(self.needle)
+        }
+    }
+
+    fn search_file(&mut self, file: &Path, relative: &mut [String]) {
+        if self.files_scanned >= SEARCH_MAX_FILES {
+            self.truncated = true;
+            return;
+        }
+        self.files_scanned += 1;
+        let Some(name) = relative.last().cloned() else {
+            return;
+        };
+        let path = display_relative(relative);
+        if self.matches_text(&name)
+            && !self.push_match(SearchMatch {
+                kind: SearchMatchKind::Name,
+                path: path.clone(),
+                line: None,
+                text: None,
+            })
+        {
+            return;
+        }
+        let Ok(Some(text)) = read_search_text(file) else {
+            return;
+        };
+        for (index, line) in text.lines().enumerate() {
+            if self.matches_text(line) {
+                let item = SearchMatch {
+                    kind: SearchMatchKind::Content,
+                    path: path.clone(),
+                    line: Some(index + 1),
+                    text: Some(clip_search_line(line)),
+                };
+                if !self.push_match(item) {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn walk_dir(
+        &mut self,
+        dir: &Path,
+        relative: &mut Vec<String>,
+        depth: usize,
+    ) -> Result<(), WorkspaceAccessError> {
+        if self.truncated {
+            return Ok(());
+        }
+        let current = display_relative(relative);
+        let read_dir = fs::read_dir(dir).map_err(|error| io_error("search", &current, &error))?;
+        let mut children = Vec::new();
+        for entry in read_dir {
+            let entry = entry.map_err(|error| io_error("search", &current, &error))?;
+            children.push(entry);
+        }
+        children.sort_by_key(fs::DirEntry::file_name);
+        for entry in children {
+            if self.truncated {
+                break;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            relative.push(name.to_owned());
+            let child_display = relative.join("/");
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    relative.pop();
+                    return Err(io_error("search", &child_display, &error));
+                }
+            };
+            let file_type = metadata.file_type();
+            if file_type.is_symlink() {
+                relative.pop();
+                continue;
+            }
+            if file_type.is_file() {
+                self.search_file(&entry.path(), relative);
+            } else if file_type.is_dir()
+                && depth > 0
+                && let Ok(canonical) = fs::canonicalize(entry.path())
+                && is_within(self.root, &canonical)
+            {
+                self.walk_dir(&canonical, relative, depth - 1)?;
+            }
+            relative.pop();
+        }
+        Ok(())
+    }
+}
+
+fn read_search_text(path: &Path) -> io::Result<Option<String>> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.len() > SEARCH_MAX_FILE_BYTES as u64 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(SEARCH_MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > SEARCH_MAX_FILE_BYTES || bytes.contains(&0) {
+        return Ok(None);
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text.as_str());
+    Ok(Some(text.to_owned()))
+}
+
+fn clip_search_line(line: &str) -> String {
+    if line.len() <= SEARCH_MAX_LINE_BYTES {
+        line.to_owned()
+    } else {
+        format!(
+            "{}...",
+            truncate_utf8_to(line, SEARCH_MAX_LINE_BYTES.saturating_sub(3))
+        )
+    }
+}
+
+fn detect_line_ending(text: &str) -> &'static str {
+    let bytes = text.as_bytes();
+    let mut saw_crlf = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                saw_crlf = true;
+                index += 2;
+                continue;
+            }
+            b'\n' => return "lf",
+            _ => {}
+        }
+        index += 1;
+    }
+    if saw_crlf { "crlf" } else { "lf" }
+}
+
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn collect_entries(
@@ -756,6 +1296,95 @@ impl Tool for ReadFileTool {
     }
 }
 
+struct SearchFilesTool {
+    workspace: Arc<Workspace>,
+}
+
+impl SearchFilesTool {
+    fn call(&self, arguments: Map<String, Value>) -> Result<String, ToolError> {
+        reject_unknown_arguments(
+            &arguments,
+            &["query", "path", "depth", "limit", "case_sensitive"],
+        )?;
+        let query = required_string(&arguments, "query")?;
+        let path = match optional_string(&arguments, "path")? {
+            Some("") => return Err(empty_path_error()),
+            Some(path) => path,
+            None => ".",
+        };
+        let depth = bounded_nonnegative_integer(
+            &arguments,
+            "depth",
+            SEARCH_DEFAULT_DEPTH as u64,
+            SEARCH_MAX_DEPTH as u64,
+        )?;
+        let limit = bounded_integer(
+            &arguments,
+            "limit",
+            SEARCH_DEFAULT_LIMIT as u64,
+            SEARCH_MAX_LIMIT as u64,
+        )?;
+        let case_sensitive = optional_bool(&arguments, "case_sensitive")?.unwrap_or(false);
+        let results = self
+            .workspace
+            .search_files(path, query, case_sensitive, depth as usize, limit as usize)
+            .map_err(tool_error)?;
+        serde_json::to_string(&results)
+            .map_err(|error| ToolError::new(format!("failed to encode search results: {error}")))
+    }
+}
+
+impl Tool for SearchFilesTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: SEARCH_FILES_TOOL.to_owned(),
+            description: format!(
+                "Search file names and UTF-8 text contents inside the local workspace using a literal case-insensitive substring (set case_sensitive=true for an exact-case match; this is not a regex). Paths are relative to the workspace root and cannot leave it. Returns up to `limit` matches (default {SEARCH_DEFAULT_LIMIT}, max {SEARCH_MAX_LIMIT}) from at most `depth` directory levels below `path` (0 scans only files directly in it; default {SEARCH_DEFAULT_DEPTH}, max {SEARCH_MAX_DEPTH}), caps the JSON result at {} KiB, scans at most {SEARCH_MAX_FILES} files, and clips long matching lines. Content matching skips binary files, invalid UTF-8 files, files larger than {} KiB, and unreadable files; file name matches still work for those files. Symlinks and junctions are never followed or matched, and links are skipped during traversal. Each match has kind (name or content), workspace-relative path, and for content matches the 1-based line and clipped line text.",
+                SEARCH_MAX_RESULT_BYTES / 1024,
+                SEARCH_MAX_FILE_BYTES / 1024
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": SEARCH_MAX_QUERY_BYTES,
+                        "description": "Non-empty literal substring to find in file names and text lines. Must not contain line breaks."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "File or directory path relative to the workspace root. Defaults to \".\"."
+                    },
+                    "depth": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": SEARCH_MAX_DEPTH,
+                        "description": "Maximum directory levels below `path` to traverse. 0 scans only files directly in `path`. Defaults to 8."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": SEARCH_MAX_LIMIT,
+                        "description": "Maximum number of matches to return. Defaults to 50."
+                    },
+                    "case_sensitive": {
+                        "type": "boolean",
+                        "description": "Match exact case when true; defaults to false (case-insensitive)."
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn execute(&self, arguments: Map<String, Value>) -> ToolFuture<'_> {
+        let result = self.call(arguments);
+        Box::pin(async move { result })
+    }
+}
+
 struct WriteFileTool {
     workspace: Arc<Workspace>,
 }
@@ -794,6 +1423,63 @@ impl Tool for WriteFileTool {
                     }
                 },
                 "required": ["path", "content"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn execute(&self, arguments: Map<String, Value>) -> ToolFuture<'_> {
+        let result = self.call(arguments);
+        Box::pin(async move { result })
+    }
+}
+
+struct EditFileTool {
+    workspace: Arc<Workspace>,
+}
+
+impl EditFileTool {
+    fn call(&self, arguments: Map<String, Value>) -> Result<String, ToolError> {
+        reject_unknown_arguments(&arguments, &["path", "old_text", "new_text"])?;
+        let path = required_string(&arguments, "path")?;
+        let old_text = required_string(&arguments, "old_text")?;
+        let new_text = required_string(&arguments, "new_text")?;
+        if path.is_empty() {
+            return Err(empty_path_error());
+        }
+        self.workspace
+            .edit(path, old_text, new_text)
+            .map_err(tool_error)
+    }
+}
+
+impl Tool for EditFileTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: EDIT_FILE_TOOL.to_owned(),
+            description: format!(
+                "Edit an existing UTF-8 text file inside the local workspace by replacing exactly one literal match. This tool requires user approval before it runs. `old_text` must occur exactly once after newline normalization; provide more surrounding text if it is ambiguous. Paths are relative to the workspace root; absolute paths, '..', NUL, Windows reserved names, symlinks, junctions and files outside the workspace are rejected. The file must be an existing regular file of at most {} KiB ({} bytes), and the resulting content must stay within the same limit. UTF-8 BOM is preserved. LF arguments edit CRLF files without changing CRLF line endings; files whose line endings are all CRLF are written back as CRLF, otherwise line endings are normalized to LF. The file is written atomically (temporary file in the same directory, then rename). Returns JSON with the workspace-relative path, bytes written, replacements count (1), 1-based matched line, and newline style (lf or crlf).",
+                EDIT_FILE_MAX_BYTES / 1024,
+                EDIT_FILE_MAX_BYTES
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Existing file path relative to the workspace root."
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Literal text to replace. Must match exactly one location; use LF in this argument even for CRLF files."
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "Replacement text. Empty string deletes the matched text. Use LF newlines."
+                    }
+                },
+                "required": ["path", "old_text", "new_text"],
                 "additionalProperties": false
             }),
         }
@@ -849,6 +1535,16 @@ fn optional_string<'a>(
     }
 }
 
+fn optional_bool(arguments: &Map<String, Value>, name: &str) -> Result<Option<bool>, ToolError> {
+    match arguments.get(name) {
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(ToolError::new(format!(
+            "argument '{name}' must be a boolean"
+        ))),
+        None => Ok(None),
+    }
+}
+
 fn bounded_integer(
     arguments: &Map<String, Value>,
     name: &str,
@@ -866,6 +1562,28 @@ fn bounded_integer(
     if !(1..=max).contains(&number) {
         return Err(ToolError::new(format!(
             "argument '{name}' must be between 1 and {max}"
+        )));
+    }
+    Ok(number)
+}
+
+fn bounded_nonnegative_integer(
+    arguments: &Map<String, Value>,
+    name: &str,
+    default: u64,
+    max: u64,
+) -> Result<u64, ToolError> {
+    let Some(value) = arguments.get(name) else {
+        return Ok(default);
+    };
+    let Some(number) = value.as_u64() else {
+        return Err(ToolError::new(format!(
+            "argument '{name}' must be an integer between 0 and {max}"
+        )));
+    };
+    if number > max {
+        return Err(ToolError::new(format!(
+            "argument '{name}' must be between 0 and {max}"
         )));
     }
     Ok(number)
@@ -1026,6 +1744,20 @@ mod tests {
         .call(args(arguments))
     }
 
+    fn call_search(workspace: &Arc<Workspace>, arguments: Value) -> Result<String, ToolError> {
+        SearchFilesTool {
+            workspace: Arc::clone(workspace),
+        }
+        .call(args(arguments))
+    }
+
+    fn call_edit(workspace: &Arc<Workspace>, arguments: Value) -> Result<String, ToolError> {
+        EditFileTool {
+            workspace: Arc::clone(workspace),
+        }
+        .call(args(arguments))
+    }
+
     #[test]
     fn writes_reads_and_lists_relative_paths_inside_the_workspace() {
         let (_dir, workspace) = prepared_workspace();
@@ -1132,7 +1864,20 @@ mod tests {
                 .expect_err("unsafe list path must be rejected");
             let write_error = call_write(&workspace, json!({"path": path, "content": "x"}))
                 .expect_err("unsafe write path must be rejected");
-            for error in [&read_error, &list_error, &write_error] {
+            let search_error = call_search(&workspace, json!({"query": "x", "path": path}))
+                .expect_err("unsafe search path must be rejected");
+            let edit_error = call_edit(
+                &workspace,
+                json!({"path": path, "old_text": "x", "new_text": "y"}),
+            )
+            .expect_err("unsafe edit path must be rejected");
+            for error in [
+                &read_error,
+                &list_error,
+                &write_error,
+                &search_error,
+                &edit_error,
+            ] {
                 assert!(
                     !error.message.contains(&root_text),
                     "error leaked the workspace root: {}",
@@ -1239,6 +1984,61 @@ mod tests {
             )
             .expect_err("file symlink outside the workspace must not be overwritten");
             assert!(error.message.contains("escapes"), "{}", error.message);
+            let results: Value = serde_json::from_str(
+                &call_search(&workspace, json!({"query": "outside-secret"})).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                results["matches"].as_array().unwrap().is_empty(),
+                "search must not read a symlinked file outside the workspace: {results}"
+            );
+            let error = call_search(
+                &workspace,
+                json!({"query": "outside-secret", "path": "escape-file.txt"}),
+            )
+            .expect_err("searching a file symlink outside the workspace must fail");
+            assert!(error.message.contains("escapes"), "{}", error.message);
+            let error = call_edit(
+                &workspace,
+                json!({
+                    "path": "escape-file.txt",
+                    "old_text": "outside-secret",
+                    "new_text": "changed"
+                }),
+            )
+            .expect_err("editing a file symlink outside the workspace must fail");
+            assert!(error.message.contains("escapes"), "{}", error.message);
+            fs::write(workspace.root().join("inside.txt"), "inside-marker")
+                .expect("write inside file");
+            let inside_link = workspace.root().join("inside-link.txt");
+            if create_file_link(&workspace.root().join("inside.txt"), &inside_link) {
+                let results: Value = serde_json::from_str(
+                    &call_search(&workspace, json!({"query": "inside-marker"})).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(results["matches"].as_array().unwrap().len(), 1);
+                assert_eq!(results["matches"][0]["path"], "inside.txt");
+                let error = call_search(
+                    &workspace,
+                    json!({"query": "inside-marker", "path": "inside-link.txt"}),
+                )
+                .expect_err("searching an internal file symlink must fail");
+                assert!(error.message.contains("symbolic link"), "{}", error.message);
+                let error = call_edit(
+                    &workspace,
+                    json!({
+                        "path": "inside-link.txt",
+                        "old_text": "inside-marker",
+                        "new_text": "changed"
+                    }),
+                )
+                .expect_err("editing an internal file symlink must fail");
+                assert!(error.message.contains("symbolic link"), "{}", error.message);
+                assert_eq!(
+                    fs::read_to_string(workspace.root().join("inside.txt")).unwrap(),
+                    "inside-marker"
+                );
+            }
             assert_eq!(
                 fs::read_to_string(outside.join("secret.txt")).unwrap(),
                 "outside-secret"
@@ -1263,6 +2063,30 @@ mod tests {
                 json!({"path": "escape-dir/new.txt", "content": "escaped"}),
             )
             .expect_err("writing through a directory link outside the workspace must fail");
+            assert!(error.message.contains("escapes"), "{}", error.message);
+            let results: Value = serde_json::from_str(
+                &call_search(&workspace, json!({"query": "outside-secret", "depth": 3})).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                results["matches"].as_array().unwrap().is_empty(),
+                "search must not descend through a directory link: {results}"
+            );
+            let error = call_search(
+                &workspace,
+                json!({"query": "outside-secret", "path": "escape-dir"}),
+            )
+            .expect_err("searching a directory link outside the workspace must fail");
+            assert!(error.message.contains("escapes"), "{}", error.message);
+            let error = call_edit(
+                &workspace,
+                json!({
+                    "path": "escape-dir/secret.txt",
+                    "old_text": "outside-secret",
+                    "new_text": "changed"
+                }),
+            )
+            .expect_err("editing through a directory link outside the workspace must fail");
             assert!(error.message.contains("escapes"), "{}", error.message);
             assert!(
                 !outside.join("new.txt").exists(),
@@ -1469,6 +2293,314 @@ mod tests {
     }
 
     #[test]
+    fn search_files_matches_names_and_utf8_content_and_skips_binary_files() {
+        let (_dir, workspace) = prepared_workspace();
+        fs::create_dir_all(workspace.root().join("src")).expect("create src");
+        fs::create_dir_all(workspace.root().join("notes")).expect("create notes");
+        fs::write(
+            workspace.root().join("src/main.rs"),
+            "fn main() {\n    let Needle = \"猫\";\n}\n",
+        )
+        .expect("write rust source");
+        fs::write(
+            workspace.root().join("notes/needle-notes.txt"),
+            "nothing here\n",
+        )
+        .expect("write name-only match");
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice("héllo needle\n".as_bytes());
+        fs::write(workspace.root().join("bom.txt"), bom).expect("write utf-8 bom file");
+        fs::write(workspace.root().join("binary.dat"), b"needle\0hidden")
+            .expect("write binary file");
+        fs::write(workspace.root().join("invalid-utf8.txt"), b"needle\xff")
+            .expect("write invalid utf-8 file");
+
+        let encoded =
+            call_search(&workspace, json!({"query": "needle"})).expect("search files and contents");
+        let results: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(results["query"], "needle");
+        assert_eq!(results["path"], ".");
+        assert_eq!(results["case_sensitive"], false);
+        assert_eq!(results["truncated"], false);
+        assert_eq!(results["files_scanned"], 5);
+        let matches = results["matches"].as_array().expect("matches array");
+        let name = matches
+            .iter()
+            .find(|item| item["kind"] == "name" && item["path"] == "notes/needle-notes.txt")
+            .expect("file name match");
+        assert!(name.get("line").is_none());
+        assert!(name.get("text").is_none());
+        let source = matches
+            .iter()
+            .find(|item| item["kind"] == "content" && item["path"] == "src/main.rs")
+            .expect("case-insensitive content match");
+        assert_eq!(source["line"], 2);
+        assert!(source["text"].as_str().unwrap().contains("let Needle"));
+        let bom_match = matches
+            .iter()
+            .find(|item| item["path"] == "bom.txt")
+            .expect("utf-8 bom content match");
+        assert_eq!(bom_match["text"], "héllo needle");
+        assert!(!encoded.contains("hidden"), "binary file must be skipped");
+        assert!(
+            !encoded.contains("invalid-utf8.txt"),
+            "invalid utf-8 file must be skipped"
+        );
+        assert!(!encoded.contains(&workspace.root().to_string_lossy().into_owned()));
+
+        let case_sensitive: Value = serde_json::from_str(
+            &call_search(
+                &workspace,
+                json!({"query": "Needle", "case_sensitive": true}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let matches = case_sensitive["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1, "{case_sensitive}");
+        assert_eq!(matches[0]["path"], "src/main.rs");
+
+        let single_file: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "猫", "path": "src/main.rs"})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(single_file["path"], "src/main.rs");
+        assert_eq!(single_file["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(single_file["matches"][0]["line"], 2);
+
+        let error = call_search(&workspace, json!({"query": "x", "path": "missing"}))
+            .expect_err("missing search root must fail");
+        assert!(error.message.contains("not found"), "{}", error.message);
+        let error = call_search(&workspace, json!({"query": ""}))
+            .expect_err("empty query must be rejected");
+        assert!(error.message.contains("query"), "{}", error.message);
+        let error = call_search(&workspace, json!({"query": "x\ny"}))
+            .expect_err("multiline query must be rejected");
+        assert!(error.message.contains("line breaks"), "{}", error.message);
+    }
+
+    #[test]
+    fn search_files_enforces_depth_count_file_and_result_limits() {
+        let (_dir, workspace) = prepared_workspace();
+        fs::create_dir_all(workspace.root().join("deep/a")).expect("create deep tree");
+        fs::write(workspace.root().join("deep/a/deep.txt"), "deep-marker\n")
+            .expect("write deep file");
+
+        let shallow: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "deep-marker", "depth": 0})).unwrap(),
+        )
+        .unwrap();
+        assert!(shallow["matches"].as_array().unwrap().is_empty());
+        let deep: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "deep-marker", "depth": 2})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(deep["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(deep["matches"][0]["path"], "deep/a/deep.txt");
+
+        for index in 0..3 {
+            fs::write(
+                workspace.root().join(format!("m{index}.txt")),
+                "count-marker\n",
+            )
+            .expect("write count match");
+        }
+        let limited: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "count-marker", "limit": 1})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(limited["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(limited["truncated"], true);
+        let complete: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "count-marker", "limit": 3})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(complete["matches"].as_array().unwrap().len(), 3);
+        assert_eq!(complete["truncated"], false);
+
+        let oversized = format!("oversize-marker{}", "x".repeat(SEARCH_MAX_FILE_BYTES));
+        fs::write(workspace.root().join("too-big.txt"), oversized)
+            .expect("write oversized search file");
+        let results: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "oversize-marker"})).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            results["matches"].as_array().unwrap().is_empty(),
+            "oversized files must be skipped: {results}"
+        );
+
+        let result_dir = workspace.root().join("results");
+        fs::create_dir(&result_dir).expect("create results dir");
+        let long_line = format!("result-marker {}", "x".repeat(600));
+        for index in 0..60 {
+            fs::write(
+                result_dir.join(format!("result-{index:02}.txt")),
+                format!("{long_line}\n"),
+            )
+            .expect("write result file");
+        }
+        let encoded = call_search(
+            &workspace,
+            json!({"query": "result-marker", "limit": SEARCH_MAX_LIMIT}),
+        )
+        .expect("bounded search result");
+        assert!(
+            encoded.len() <= SEARCH_MAX_RESULT_BYTES,
+            "search result exceeded byte cap: {} > {SEARCH_MAX_RESULT_BYTES}",
+            encoded.len()
+        );
+        let bounded: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(bounded["truncated"], true);
+        let matches = bounded["matches"].as_array().unwrap();
+        assert!(!matches.is_empty());
+        assert!(matches.len() < 60);
+        for item in matches {
+            let text = item["text"].as_str().unwrap();
+            assert!(text.len() <= SEARCH_MAX_LINE_BYTES, "{text}");
+            assert!(text.ends_with("..."), "{text}");
+        }
+        assert!(!encoded.contains(&workspace.root().to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn edit_file_replaces_unique_text_atomically_and_preserves_line_endings_and_bom() {
+        let (_dir, workspace) = prepared_workspace();
+        let original = "\u{feff}alpha\r\n世界\r\n";
+        fs::write(workspace.root().join("note.txt"), original).expect("write crlf bom file");
+        let result: Value = serde_json::from_str(
+            &call_edit(
+                &workspace,
+                json!({"path": "note.txt", "old_text": "世界", "new_text": "猫\n朋友"}),
+            )
+            .expect("edit crlf file"),
+        )
+        .expect("edit result json");
+        let expected = "\u{feff}alpha\r\n猫\r\n朋友\r\n";
+        assert_eq!(result["path"], "note.txt");
+        assert_eq!(result["bytes"].as_u64(), Some(expected.len() as u64));
+        assert_eq!(result["replacements"], 1);
+        assert_eq!(result["line"], 2);
+        assert_eq!(result["newline"], "crlf");
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("note.txt")).unwrap(),
+            expected
+        );
+        let siblings: Vec<_> = fs::read_dir(workspace.root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(siblings, vec![OsString::from("note.txt")]);
+
+        fs::write(workspace.root().join("lf.txt"), "héllo\nworld\n").expect("write lf file");
+        let result: Value = serde_json::from_str(
+            &call_edit(
+                &workspace,
+                json!({"path": "lf.txt", "old_text": "world", "new_text": "猫"}),
+            )
+            .expect("edit lf file"),
+        )
+        .unwrap();
+        assert_eq!(result["line"], 2);
+        assert_eq!(result["newline"], "lf");
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("lf.txt")).unwrap(),
+            "héllo\n猫\n"
+        );
+        let deleted: Value = serde_json::from_str(
+            &call_edit(
+                &workspace,
+                json!({"path": "lf.txt", "old_text": "猫", "new_text": ""}),
+            )
+            .expect("delete matched text"),
+        )
+        .unwrap();
+        assert_eq!(deleted["bytes"].as_u64(), Some("héllo\n\n".len() as u64));
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("lf.txt")).unwrap(),
+            "héllo\n\n"
+        );
+    }
+
+    #[test]
+    fn edit_file_rejects_missing_ambiguous_binary_and_oversized_edits_without_changes() {
+        let (_dir, workspace) = prepared_workspace();
+        fs::write(workspace.root().join("dup.txt"), "foo foo\n").expect("write duplicate file");
+        let error = call_edit(
+            &workspace,
+            json!({"path": "dup.txt", "old_text": "foo", "new_text": "bar"}),
+        )
+        .expect_err("ambiguous replacement must fail");
+        assert!(error.message.contains("2 times"), "{}", error.message);
+        assert!(error.message.contains("unique"), "{}", error.message);
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("dup.txt")).unwrap(),
+            "foo foo\n"
+        );
+
+        let error = call_edit(
+            &workspace,
+            json!({"path": "dup.txt", "old_text": "missing", "new_text": "bar"}),
+        )
+        .expect_err("missing replacement must fail");
+        assert!(error.message.contains("not found"), "{}", error.message);
+        let error = call_edit(
+            &workspace,
+            json!({"path": "missing.txt", "old_text": "x", "new_text": "y"}),
+        )
+        .expect_err("missing file must fail");
+        assert!(error.message.contains("not found"), "{}", error.message);
+
+        fs::write(workspace.root().join("binary.dat"), b"abc\0def").expect("write binary");
+        let error = call_edit(
+            &workspace,
+            json!({"path": "binary.dat", "old_text": "abc", "new_text": "x"}),
+        )
+        .expect_err("binary edit must fail");
+        assert!(error.message.contains("binary"), "{}", error.message);
+        assert_eq!(
+            fs::read(workspace.root().join("binary.dat")).unwrap(),
+            b"abc\0def"
+        );
+
+        fs::write(workspace.root().join("invalid-utf8.txt"), [b'a', 0xff])
+            .expect("write invalid utf-8");
+        let error = call_edit(
+            &workspace,
+            json!({"path": "invalid-utf8.txt", "old_text": "a", "new_text": "b"}),
+        )
+        .expect_err("invalid utf-8 edit must fail");
+        assert!(error.message.contains("UTF-8"), "{}", error.message);
+
+        let oversized = format!("{}x", "a".repeat(EDIT_FILE_MAX_BYTES));
+        fs::write(workspace.root().join("too-big.txt"), oversized)
+            .expect("write oversized edit file");
+        let error = call_edit(
+            &workspace,
+            json!({"path": "too-big.txt", "old_text": "x", "new_text": "y"}),
+        )
+        .expect_err("oversized edit input must fail");
+        assert!(error.message.contains("too large"), "{}", error.message);
+
+        let edge = format!("{}Z", "a".repeat(EDIT_FILE_MAX_BYTES - 1));
+        fs::write(workspace.root().join("edge.txt"), &edge).expect("write edge-size file");
+        let error = call_edit(
+            &workspace,
+            json!({"path": "edge.txt", "old_text": "Z", "new_text": "ZZ"}),
+        )
+        .expect_err("oversized edit output must fail");
+        assert!(
+            error.message.contains("resulting content"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("edge.txt")).unwrap(),
+            edge
+        );
+    }
+
+    #[test]
     fn tool_definitions_are_minimal_strict_and_documented() {
         let (_dir, workspace) = prepared_workspace();
         let registry = tool_registry(Arc::clone(&workspace));
@@ -1479,7 +2611,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec![LIST_FILES_TOOL, READ_FILE_TOOL, WRITE_FILE_TOOL]
+            vec![
+                EDIT_FILE_TOOL,
+                LIST_FILES_TOOL,
+                READ_FILE_TOOL,
+                SEARCH_FILES_TOOL,
+                WRITE_FILE_TOOL
+            ]
         );
         for definition in &definitions {
             assert!(!definition.description.trim().is_empty());
@@ -1492,6 +2630,22 @@ mod tests {
                 .iter()
                 .find(|definition| definition.name == WRITE_FILE_TOOL)
                 .expect("write_file definition")
+                .description
+                .contains("approval")
+        );
+        for name in [EDIT_FILE_TOOL, SEARCH_FILES_TOOL] {
+            let definition = definitions
+                .iter()
+                .find(|definition| definition.name == name)
+                .expect("new workspace tool definition");
+            assert!(!definition.description.trim().is_empty());
+            assert_eq!(definition.parameters["additionalProperties"], false);
+        }
+        assert!(
+            definitions
+                .iter()
+                .find(|definition| definition.name == EDIT_FILE_TOOL)
+                .expect("edit_file definition")
                 .description
                 .contains("approval")
         );
@@ -1526,6 +2680,38 @@ mod tests {
         assert!(call_list(&workspace, json!({"path": "x", "depth": 2.0})).is_err());
         assert!(call_list(&workspace, json!({"path": ""})).is_err());
         assert!(call_list(&workspace, json!({"depth": 1})).is_ok());
+        for arguments in [
+            json!({"query": 7}),
+            json!({}),
+            json!({"query": "x", "extra": true}),
+            json!({"query": "x", "path": ""}),
+            json!({"query": "x", "path": 7}),
+            json!({"query": "x", "depth": -1}),
+            json!({"query": "x", "depth": 17}),
+            json!({"query": "x", "depth": "1"}),
+            json!({"query": "x", "limit": 0}),
+            json!({"query": "x", "limit": 201}),
+            json!({"query": "x", "case_sensitive": "yes"}),
+            json!({"query": "x".repeat(SEARCH_MAX_QUERY_BYTES + 1)}),
+        ] {
+            assert!(
+                call_search(&workspace, arguments.clone()).is_err(),
+                "invalid search arguments must be rejected: {arguments}"
+            );
+        }
+        for arguments in [
+            json!({"path": "a.txt", "old_text": "a"}),
+            json!({"path": "a.txt", "old_text": "a", "new_text": "b", "extra": true}),
+            json!({"path": "a.txt", "old_text": "", "new_text": "b"}),
+            json!({"path": "a.txt", "old_text": 1, "new_text": "b"}),
+            json!({"path": "", "old_text": "a", "new_text": "b"}),
+            json!({"path": 7, "old_text": "a", "new_text": "b"}),
+        ] {
+            assert!(
+                call_edit(&workspace, arguments.clone()).is_err(),
+                "invalid edit arguments must be rejected: {arguments}"
+            );
+        }
         assert!(
             !workspace.root().join("a.txt").exists(),
             "rejected arguments must not write files"
@@ -1762,6 +2948,115 @@ mod tests {
                 .contains(&workspace.root().to_string_lossy().into_owned()),
             "list result must not contain the absolute workspace path: {}",
             list.1
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_file_requires_approval_and_honors_denial_and_approval() {
+        let (_dir, workspace) = prepared_workspace();
+        fs::write(workspace.root().join("note.txt"), "before\n").expect("seed note");
+
+        let reject_gate = RecordingGate::new(ApprovalDecision::Reject);
+        let reject_dyn: Arc<dyn ApprovalGate> = reject_gate.clone();
+        let (outcome, events) = run_script(
+            &workspace,
+            vec![
+                tool_call_step(ToolCall::new(
+                    "call-edit-reject",
+                    EDIT_FILE_TOOL,
+                    r#"{"path":"note.txt","old_text":"before","new_text":"after"}"#,
+                )),
+                finish_step(),
+            ],
+            reject_dyn,
+        )
+        .await;
+        assert_eq!(reject_gate.calls(), 1, "edit_file must ask for approval");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.r#type == EventType::Approval)
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("note.txt")).unwrap(),
+            "before\n"
+        );
+        let results = tool_results(&outcome);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].2, "denied edit must return an error result");
+        assert!(results[0].1.contains("denied by user"), "{}", results[0].1);
+
+        let approve_gate = RecordingGate::new(ApprovalDecision::Approve);
+        let approve_dyn: Arc<dyn ApprovalGate> = approve_gate.clone();
+        let (outcome, events) = run_script(
+            &workspace,
+            vec![
+                tool_call_step(ToolCall::new(
+                    "call-edit-approve",
+                    EDIT_FILE_TOOL,
+                    r#"{"path":"note.txt","old_text":"before","new_text":"after"}"#,
+                )),
+                finish_step(),
+            ],
+            approve_dyn,
+        )
+        .await;
+        assert_eq!(approve_gate.calls(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.r#type == EventType::Approval)
+                .count(),
+            1
+        );
+        assert_eq!(outcome.status, TurnStatus::Completed);
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("note.txt")).unwrap(),
+            "after\n"
+        );
+        let results = tool_results(&outcome);
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].2, "approved edit must succeed");
+        let encoded: Value = serde_json::from_str(results[0].1).unwrap();
+        assert_eq!(encoded["path"], "note.txt");
+        assert_eq!(encoded["replacements"], 1);
+        assert_eq!(encoded["newline"], "lf");
+    }
+
+    #[tokio::test]
+    async fn invalid_tool_call_json_is_reported_without_side_effects() {
+        let (_dir, workspace) = prepared_workspace();
+        fs::write(workspace.root().join("note.txt"), "before\n").expect("seed note");
+        let gate = RecordingGate::new(ApprovalDecision::Approve);
+        let gate_dyn: Arc<dyn ApprovalGate> = gate.clone();
+        let (outcome, _events) = run_script(
+            &workspace,
+            vec![
+                tool_call_step(ToolCall::new(
+                    "call-invalid-json",
+                    EDIT_FILE_TOOL,
+                    r#"{"path":"note.txt","old_text":"before","new_text":"after""#,
+                )),
+                finish_step(),
+            ],
+            gate_dyn,
+        )
+        .await;
+        assert_eq!(
+            gate.calls(),
+            0,
+            "invalid JSON must be rejected before requesting approval"
+        );
+        assert_eq!(outcome.status, TurnStatus::Completed);
+        let results = tool_results(&outcome);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].2);
+        assert!(results[0].1.contains("not valid JSON"), "{}", results[0].1);
+        assert_eq!(
+            fs::read_to_string(workspace.root().join("note.txt")).unwrap(),
+            "before\n"
         );
     }
 

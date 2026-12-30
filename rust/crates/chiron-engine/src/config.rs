@@ -275,6 +275,8 @@ pub const DEFAULT_MAX_STEPS: usize = 40;
 pub const FIELD_CONTENT: &str = "content";
 /// 旧引擎事件 `name` 字段（工具名）。
 pub const FIELD_NAME: &str = "name";
+/// `tool_result.data.bytes`：工具结果正文的 UTF-8 字节数。
+pub const FIELD_BYTES: &str = "bytes";
 /// 用量字段：输入 token（与旧引擎扁平字段一致）。
 pub const FIELD_INPUT_TOKENS: &str = "input_tokens";
 /// 用量字段：输出 token（与旧引擎扁平字段一致）。

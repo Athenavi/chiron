@@ -11,7 +11,7 @@
 //! | `thinking` | `content`：思考/推理增量（仅展示，不写入助手消息） |
 //! | `tool_call` | `id`、`name`、`arguments`（模型生成的原始 JSON 文本） |
 //! | `approval` | 与 `tool_call` 同形；发出后等待 [`ApprovalGate`] 的决定 |
-//! | `tool_result` | `id`、`name`、`content`；错误结果的 `content` 为 `{"error": ...}` 且带 `error: true` |
+//! | `tool_result` | `id`、`name`、`content`、`bytes`（`content` 的 UTF-8 字节数）；错误结果的 `content` 为 `{"error": ...}` 且带 `error: true` |
 //! | `usage` | `input_tokens`、`output_tokens`：本次模型调用的增量 |
 //! | `done` | `finish_reason`（若有）、`usage` 对象，以及扁平的 `input_tokens` / `output_tokens`（回合累计） |
 //! | `cancelled` | 空对象 |
@@ -600,6 +600,7 @@ fn tool_result_data(call: &ToolCall, outcome: &ToolOutcome) -> Map<String, Value
             config::FIELD_CONTENT,
             Value::String(outcome.content.clone()),
         ),
+        (config::FIELD_BYTES, Value::from(outcome.content.len())),
     ]);
     if outcome.is_error {
         data.insert(config::FIELD_ERROR.to_owned(), Value::Bool(true));
