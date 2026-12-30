@@ -727,6 +727,18 @@ async fn edited_approval_executes_with_edited_arguments() {
         *seen.lock().unwrap(),
         vec![json!({"text": "changed"}).as_object().unwrap().clone()]
     );
+    assert!(
+        provider.recorded_requests()[1]
+            .messages
+            .iter()
+            .any(|message| matches!(
+                message,
+                ProviderMessage::Assistant { tool_calls, .. }
+                    if tool_calls
+                        == &[ToolCall::new("call-1", "echo", r#"{"text":"changed"}"#)]
+            )),
+        "assistant history must carry the edited arguments, not the model's original ones"
+    );
     assert!(matches!(
         provider.recorded_requests()[1].messages.last(),
         Some(ProviderMessage::Tool { content, is_error: false, .. }) if content == "echo:changed"

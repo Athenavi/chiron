@@ -19,6 +19,8 @@
 //!
 //! `error` / `done` / `cancelled` 是终态；每次 [`AgentRuntime::run_turn`] 在事件接收端存活时
 //! 恰好发出一个终态事件，且它是最后一个事件。所有事件带递增 `seq` 与 `{turn_id}:{seq}` 形式的 `id`。
+//! 审批决定为 edit 时，内部/持久化的 assistant `tool_calls.arguments` 会同步替换为编辑后的参数；
+//! 已发出的 `tool_call` 与 `approval` 事件仍保留模型原始参数作为审计记录。
 //!
 //! # 停止条件
 //!
@@ -383,7 +385,14 @@ impl AgentRuntime {
             match approval.effective_decision() {
                 Some(ApprovalDecision::Approve) => {}
                 Some(ApprovalDecision::Edit) => match approval.arguments {
-                    Some(edited) => arguments = edited.as_object().clone(),
+                    Some(edited) => {
+                        arguments = edited.as_object().clone();
+                        if let Ok(serialized) =
+                            serde_json::to_string(&Value::Object(arguments.clone()))
+                        {
+                            update_assistant_tool_call_arguments(turn, &call.id, serialized);
+                        }
+                    }
                     None => {
                         return Ok(Some(ToolOutcome::error(format!(
                             "tool '{name}' was not executed: approval edit has no arguments"
@@ -424,6 +433,22 @@ impl AgentRuntime {
                 ToolOutcome::error(format!("tool '{name}' failed: {message}"))
             }
         }))
+    }
+}
+
+/// 审批 edit 后，把本回合 assistant 历史中对应调用的参数替换为编辑后的 JSON。
+fn update_assistant_tool_call_arguments(
+    turn: &mut TurnState<'_>,
+    call_id: &str,
+    arguments: String,
+) {
+    for message in turn.messages.iter_mut().rev() {
+        if let ProviderMessage::Assistant { tool_calls, .. } = message
+            && let Some(call) = tool_calls.iter_mut().find(|call| call.id == call_id)
+        {
+            call.arguments = arguments;
+            break;
+        }
     }
 }
 

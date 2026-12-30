@@ -3595,7 +3595,7 @@ async fn tool_history_replays_edited_tool_execution_results() {
 
     let requests = mock.recorded_requests();
     assert_eq!(requests.len(), 3);
-    // 历史里 assistant 的工具调用保留模型原始参数（编辑只影响本次执行参数）。
+    // 审批 edit 后的参数与工具结果一致，后续历史回放使用编辑后的参数。
     assert_eq!(
         requests[2].messages,
         vec![
@@ -3605,7 +3605,7 @@ async fn tool_history_replays_edited_tool_execution_results() {
                 tool_calls: vec![ToolCall::new(
                     "call_edit",
                     "guarded",
-                    r#"{"value":"original"}"#,
+                    r#"{"value":"edited"}"#,
                 )],
             },
             ProviderMessage::Tool {

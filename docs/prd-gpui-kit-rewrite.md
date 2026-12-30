@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成十四批 M1/M2 垂直切片（详见 §1.1）。
+并完成十五批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -48,6 +48,9 @@
   新增 `ProviderEvent::ThinkingDelta`：OpenAI-compatible 解析 `reasoning_content`（缺失/空时回退
   `reasoning`，严格类型校验），`AgentRuntime` 映射为 `thinking` 事件（data.content）且不写入最终
   assistant 消息；引擎测试 91→100。
+  审批 edit 现在同时把本回合内部/持久化 assistant `tool_calls.arguments` 同步为编辑后的 JSON，
+  避免后续模型上下文出现“原始调用参数 + 编辑后工具结果”的不一致；已发出的 tool_call/approval
+  事件仍保留原始参数作审计；engine 与 gateway 历史回放测试已更新。
 - **网关**：口令改为 Argon2id + OS 随机盐，令牌与资源 id 改用 OS CSPRNG，令牌表只存 SHA-256 摘要；
   `/v1/sessions` 与 `/v1/events` 全部接入 Bearer 鉴权与最小 RBAC（`rbac` 模块）；
   会话按 `AuthUser.user_id + tenant_id` 隔离，越权访问统一 404，新增 401/403/吊销/跨租户回归测试。
@@ -165,6 +168,13 @@
   run_turn 最终 638 字符 assistant（不含 thinking）；长无空格文本折成多行完整可见，0 console.error/
   exception/404，token 不进 storage/cookie/URL。报告见 `reports/browser-e2e-cli-smoke.md`；浏览器端
   工具调用/审批/edit/取消与失败重连仍未在此 smoke 覆盖（由 native 集成/状态单测覆盖）。
+  随后用 `--workspace` 注入受限工具并配合带 tool_calls 的本地 OpenAI stub，完成 Chrome 153/Edge 159
+  四个真实浏览器场景：Edit（修改参数后 write_file 写入 58B 编辑内容）、Reject（未写文件）、Approve
+  （写入 32B）、Stop（cancelled 0/0，慢流被中止）；每浏览器 4 次 turns、3 次审批、1 次取消、0 console
+  错误/异常/404，Token 用量 300/80 与最终取消 0/0 可见，工作区文件/DB/上游请求一致。报告见
+  `reports/browser-e2e-tools-smoke.md`。发现 gpui-platform_web 0.3.0 输入镜像在“整段共享前缀一次替换”
+  时丢公共前缀（一次 `Input.insertText` 替换失败；真实逐键/先清空再输入可用）；同时在 engine 修复了
+  edit 审批后历史 tool_calls 仍保留原参数的一致性问题（事件仍保留原参数供审计）。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
@@ -174,6 +184,8 @@
   移除/替换了已删除的 architecture/plan/ops-runbook/release-signing/desktop-local-contracts 文档引用，
   现仓库非 docs/reports 中该批路径零残留；仅注释/帮助文本变化，`go build -mod=mod ./...`、Python
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
+  B1 第二批清理了剩余项目级 README 引用（实际仅 `SkillsView.vue` 1 行注释需要更新，其余均为示例
+  文件名/夹具/真实存在子文档；`.gitignore` 中残留 README 指代同步去掉），编码与门禁复检通过。
 - **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 667 passed / 0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
@@ -188,8 +200,11 @@
   旧回合 metadata 缺失时有损回退；回合 HTTP 响应仍阻塞完成，SSE 终态以最终响应为准。
   Chat 默认 30s 请求超时小于网关 300s 回合超时，长回合需显式调大或改流式。
   尚未用真实外部 LLM 端点测试，只有本地 OpenAI SSE stub 经真实 provider/gateway 的端到端测试；
-  Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息与 run_turn/SSE text+thinking/长消息换行
-  （最新 release 24.126MiB），但尚未在浏览器验证工具卡/审批/edit/取消/失败重连；一次探索性运行曾见
+  Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息、run_turn/SSE text+thinking/长消息换行/
+  工具卡/Approval/Reject/Edit/Stop 与 Token 用量（Chrome/Edge，最新 release 24.13MiB）；尚未在浏览器
+  验证 list_files/read_file、多工具并行、审批超时/重试、等待审批中取消、刷新重启与断流重连；本地
+  第三方 gpui-platform_web 0.3.0 的整段替换丢公共前缀输入镜像缺陷尚未修复（真实逐键输入可用，已留存
+  失败证据）；一次探索性运行曾见
   账号头短暂空白、正式 Chrome/Edge 重跑未复现，原因未定位；CLI 已用 `--web-dir` 原生托管 dist，
   并通过 `--workspace` 复用引擎工具集（本地 OpenAI stub 经真实 CLI 的 write_file 审批 E2E 已过），
   但仅实现 serve/migrate/health
