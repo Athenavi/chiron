@@ -1,0 +1,208 @@
+{
+  "base": "http://127.0.0.1:56141",
+  "owner": {
+    "id": "usr_f75d6fa8003dfbcfb063d50de63fd5aa",
+    "email": "owner@chiron.local",
+    "role": "owner",
+    "name": "Local",
+    "password_set": false
+  },
+  "sessions": {
+    "q4": "sess_36a88b27cd413e4dc7cb392be40d3816",
+    "release_notes": "sess_ac05db6bccf9711278facb0732fd8fe6",
+    "blank": "sess_4fc979dec364b2b8f18f7236a7355a01"
+  },
+  "knowledge_base_id": "kb_01a2c7e46dde0000",
+  "knowledge_documents": [
+    "doc_01a2c7e46ded0001",
+    "doc_01a2c7e46dfa0002"
+  ],
+  "memory_ids": [
+    "01a2c7e46e070003",
+    "01a2c7e46e140004"
+  ],
+  "skill_ids": [
+    "skill_01a2c7e46e210005",
+    "skill_01a2c7e46e2e0006"
+  ],
+  "agent_id": "agent_01a2c7e46e3b0007",
+  "agent_enabled": true,
+  "media_id": "media_01a2c7e4771e000a",
+  "runtime": {
+    "provider_keys": [
+      "canManage",
+      "effectiveSource",
+      "effectiveProviderId",
+      "legacyProvider",
+      "items"
+    ],
+    "initial_provider_count": 0,
+    "effective_source": "environment",
+    "can_manage": true
+  },
+  "records": [
+    {
+      "step": "bootstrap_owner",
+      "status": 200,
+      "email": "owner@chiron.local",
+      "role": "owner",
+      "password_set": false
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/providers",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases/kb_01a2c7e46dde0000/documents",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases/kb_01a2c7e46dde0000/documents",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "knowledge",
+      "kb_id": "kb_01a2c7e46dde0000",
+      "documents": [
+        "doc_01a2c7e46ded0001",
+        "doc_01a2c7e46dfa0002"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/skills",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/skills",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "agent_created",
+      "agent_id": "agent_01a2c7e46e3b0007",
+      "agent_enabled": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_36a88b27cd413e4dc7cb392be40d3816/messages",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_36a88b27cd413e4dc7cb392be40d3816/turns",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "session_q4",
+      "session_id": "sess_36a88b27cd413e4dc7cb392be40d3816",
+      "message_id": "msg_376f345417abdc72e8026c4f12cf2bb4",
+      "turn_status": "completed"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_ac05db6bccf9711278facb0732fd8fe6/messages",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "session_release_failure_1",
+      "session_id": "sess_ac05db6bccf9711278facb0732fd8fe6",
+      "message_id": "msg_9d3296908fdabf3476d6de4f5a18fdef",
+      "status": 200,
+      "body_status": "failed"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_ac05db6bccf9711278facb0732fd8fe6/messages",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "session_release_failure_2",
+      "session_id": "sess_ac05db6bccf9711278facb0732fd8fe6",
+      "message_id": "msg_0d7a768994fb0757faecb70dd395027c",
+      "status": 200,
+      "body_status": "failed"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "sessions",
+      "q4": "sess_36a88b27cd413e4dc7cb392be40d3816",
+      "release_notes": "sess_ac05db6bccf9711278facb0732fd8fe6",
+      "blank": "sess_4fc979dec364b2b8f18f7236a7355a01"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "notifications_after_failed_turns",
+      "unread": 2,
+      "total": 2,
+      "kinds": [
+        "turn_failed",
+        "turn_failed"
+      ]
+    }
+  ]
+}

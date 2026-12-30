@@ -54,10 +54,10 @@
 | 1 | 静态色阶、语义色、明暗主题兼容层、字号/行高/圆角/间距/阴影/动效/布局 token 与守卫测试 | `chiron-ui/src/{tokens.rs,theme.rs,dsh_tokens.rs,dsh_theme.rs}` | 已完成并提交（`84a19a9`） |
 | 2 | 基础组件与线性图标：Button/IconButton/Input/Textarea、Menu、Modal、Tooltip、Pill、DisclosureRow、CodeBlock 等 | `chiron-ui/src/components/*`、`icons.rs`、`dsh_icon_data.rs` | 已完成（第二波；组件 API 已冻结） |
 | 3 | AppFrame：移除全局标题栏/状态栏，三栏布局、可折叠 Sidebar、Chat 会话区迁入侧栏、Header/Tab、Home Hero | 拆分 `shell.rs` 为 frame/sidebar/header/page 模块 | 代码已迁移（第三波）；Chrome/Edge 基线验收通过（`f5699d3`）；真实桌面窗口视觉/IME 仍待 CUA 授权 |
-| 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版（第三波）+ 助手 Markdown/会话重命名与删除（第四波）；既有 Chat 状态机/SSE/审批/历史回放保持；第四波 E2E 初验完成，2 个 bug 修复待复验 |
+| 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版（第三波）+ 助手 Markdown/会话重命名与删除（第四波）；既有 Chat 状态机/SSE/审批/历史回放保持；第四波 E2E 初验完成，2 个 bug 已在 `0b67c2a` 真实 Chrome/Edge 复验通过 |
 | 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 第一切片全部落地；第四波补齐 Agents 运行、Profile 改名/改密与 Shell 同步、Notifications 删除/清空、Plugins 工具启停、Models Provider 管理与默认切换、Media 文件上传/图片预览、Chat 会话管理与 Markdown、Market→Skills 缓存刷新；完整 parity 仍未完成 |
 | 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | Web 真实 Chrome/Edge 基线各 16/16 页、9/9 动作通过（`f5699d3`）；wasm 时钟阻断已修；桌面残留单实例锁自动恢复（本轮）；真实桌面窗口视觉/IME 仍待 CUA 授权 |
-| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过；`f5699d3` 基线 E2E 与 `5d8c655` 第四波 E2E（各 16/16 基线与 90/90 技术动作；功能 64通过/4失败/8未覆盖，2 个 bug 已修复待复验）已入库；真实桌面窗口验收待做 |
+| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt、全 workspace clippy（`-D warnings`）、rustdoc（`-D warnings`）、client+web wasm 通过；`f5699d3` 基线、`5d8c655` 第四波（各 16/16 页、90/90 技术动作；功能 64通过/4失败/8未覆盖）与 `bd7c262` 阻断/`0b67c2a` 修复复验（各 16/16 页、18/18 技术期望、10/10 功能断言；0 错误）均已入库；真实桌面窗口验收待做 |
 
 ### 第一波（2026-12-30，已完成并提交 `84a19a9`）
 
@@ -137,7 +137,7 @@
   此前阻断证据保存在 `reports/dsh-visual-e2e-wasm-clock-blocker.*`。
 - **Chat**：真实会话重命名/删除（PATCH/DELETE、单飞、当前会话处理、删除当前运行中/待审批会话的保护）；
   助手正文改为真实 gpui-base `TextView::markdown`（标题/列表/表格/代码块/链接/引用），禁用 raw HTML，
-  只保留 http/https 链接，不发起远程图片请求；代码高亮暂关闭。第四波 E2E 初验完成，2 个 bug 修复待复验。
+  只保留 http/https 链接，不发起远程图片请求；代码高亮暂关闭。第四波 E2E 初验完成，2 个 bug 已在 `0b67c2a` 真实 Chrome/Edge 复验通过。
 - **Profile**：真实显示名修改（`PATCH /v1/auth/profile`）与改密（`POST /v1/auth/password`，Argon2id；
   保留当前令牌、吊销该用户其他令牌；无口令账号经当前会话认证后可首设）；成功事件
   `ProfileEvent::ProfileUpdated` 同步 Shell `auth_user` 与 Chat 用户。未做邮箱/用户名修改、2FA、
@@ -186,11 +186,13 @@
   （显式 opt-in，不关闭 TLS 校验）；消息 48KiB 共享常量。
 - **UI 与 E2E 修复**：主题/语言顶栏/侧栏切换统一走 Preferences 保存状态机，默认主题/语言单一来源；
   Memory 限额复用 client 常量、Admin/Settings 过期声明修正；Agents 新建会话成功后真实刷新 Chat
-  会话列表；暗色 Markdown 表格使用 DSH 主题背景/文字/边框。两个 E2E bug 已加单测，待真实浏览器复验。
+  会话列表；暗色 Markdown 表格使用 DSH 主题背景/文字/边框。两个 E2E bug 已加单测，并在 `0b67c2a` 真实 Chrome/Edge 复验通过。
 - **验证**：全 workspace **1319 passed / 0 failed / 17 ignored（83 个测试结果套件）**，UI **423 passed**；
   fmt、全 workspace clippy、rustdoc、client+web wasm 通过。第四波 E2E 在 `5d8c655` 上完成并入库：
-  Chrome/Edge 各 16/16 基线页、90/90 技术动作；功能/UI 断言 64通过/4失败/8未覆盖；2 个 bug 修复待复验。
-  详见 [第四波 E2E 报告](../reports/dsh-visual-e2e-fourth-wave.md)。
+  Chrome/Edge 各 16/16 基线页、90/90 技术动作；功能/UI 断言 64通过/4失败/8未覆盖。`bd7c262` 复验发现
+  Chat SSE seed wasm trap 后，`0b67c2a` 热修复验通过：Chrome/Edge 各 16/16 页、18/18 技术期望、
+  10/10 功能断言通过，0 console/JS/HTTP/401 错误；[第四波 E2E](../reports/dsh-visual-e2e-fourth-wave.md)、
+  [修复复验](../reports/dsh-visual-e2e-fourth-wave-fixes.md)。
 - **未完成**：Remote 运行时/cloud 设备桥/CUA（用户已选新建 Rust `chiron-server`）；安装器/自签名/
   GitHub Release 更新与差异更新；网关 Provider 注册表 DPAPI `credential_ref`；token 持久化；
   UI local-owner 登录隐藏（缺 capabilities API）；桌面窗口/IME/CUA 真实验收。
@@ -224,13 +226,15 @@
 
 ### 4.2 关键待办
 
-- **第四波 E2E 初验完成；2 个 bug 修复待复验**：`f5699d3` 基线各 16/16 页、9/9 动作通过；`5d8c655`
-  第四波 Chrome 153/Edge 159 各 16/16 基线页、90/90 技术动作通过；功能/UI 断言 64通过/4失败/8未覆盖。
-  报告见 [第四波 E2E](../reports/dsh-visual-e2e-fourth-wave.md)。真实桌面窗口截图/点击/IME 仍因 CUA
-  授权超时未验收。
+- **第四波 E2E 已完成；两个 bug 修复已在 0b67c2a 复验通过**：`f5699d3` 基线各 16/16 页、9/9 动作通过；
+  `5d8c655` 第四波 Chrome 153/Edge 159 各 16/16 基线页、90/90 技术动作通过；功能/UI 断言 64通过/4失败/8未覆盖；
+  [第四波 E2E](../reports/dsh-visual-e2e-fourth-wave.md)。`bd7c262` 复验发现 Chat SSE seed 的 wasm 时钟
+  trap 后，`0b67c2a` 热修在 clean worktree 复验：Chrome/Edge 各 16/16 页、18/18 技术期望、10/10 功能断言
+  通过，0 console/JS/HTTP/401 错误；[修复复验](../reports/dsh-visual-e2e-fourth-wave-fixes.md)。真实桌面
+  窗口截图/点击/IME 仍因 CUA 授权超时未验收。
 - **已知浏览器发现**：`f5699d3` 基线的 Skills 缓存 bug 已在 `5d8c655` 复验通过（安装后 2→3 条，手动
   刷新无循环）。`5d8c655` 第四波 E2E 新确认：Agents 新建会话需 reload 才进 Chat 列表、暗色 Markdown
-  表格白底浅字；两者已修复并有单测，待真实浏览器复验。Settings 阿拉伯语名称缺字（字体/回退待修；
+  表格白底浅字；两者已修复并在 `0b67c2a` 真实 Chrome/Edge 复验通过。Settings 阿拉伯语名称缺字（字体/回退待修；
   `ar` RTL 未覆盖）、首载/reload 并发两次 local owner bootstrap、Chrome 登出 204 的 CDP 遥测差异仍存在。
 - **会话/安全边界**：本地 owner 免密 bootstrap 默认开启，已可通过类型化运行时设置 `local_bootstrap`
   （热更新）或旧 env 覆盖关闭；桌面 UI 尚未暴露此开关。模型 Provider 注册表为部署级，当前由
@@ -290,5 +294,10 @@ SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 work
   SSE 退避/安全 HTTP 默认值、UI 主题语言持久化与 Memory/Admin 修复；修复第四波 E2E 的两个真实 bug
   （Agents 新建会话刷新 Chat 列表、暗色 Markdown 表格可读性）。全 workspace **1319 passed / 0 failed /
   17 ignored（83 个测试结果套件）**，UI **423 passed**；fmt/clippy/rustdoc/wasm 全通过。第四波 E2E
-  （5d8c655）Chrome/Edge 各 16/16 页 + 90/90 技术动作；两处 bug 修复待真实浏览器复验。Remote/CUA、
-  安装/增量更新、DPAPI registry 凭据、token 持久化与桌面真机验收仍待做。
+  （5d8c655）Chrome/Edge 各 16/16 页 + 90/90 技术动作；两处 bug 已于 `0b67c2a` 由 Chrome/Edge 真实复验通过。
+  Remote/CUA、安装/增量更新、DPAPI registry 凭据、token 持久化与桌面真机验收仍待做。
+- 2026-12-31（E2E 阻断修复与复验）：`bd7c262` 真实复验暴露 SSE jitter seed 使用 `SystemTime` 导致 wasm
+  trap（Chat 发送后无 POST turns）；`0b67c2a` 改用浏览器 `Date.now()` + atomic 序号。Chrome 153/Edge 159
+  在 `0b67c2a` 各 16/16 页、18/18 技术期望、10/10 功能断言通过，0 console/JS/HTTP/401 错误；Agents 新会话
+  刷新与暗色 Markdown 表格可读性均真实复验。证据：[修复复验](../reports/dsh-visual-e2e-fourth-wave-fixes.md)、
+  [bd7c262 阻断](../reports/dsh-visual-e2e-fourth-wave-fixes-bd7c262.md)。

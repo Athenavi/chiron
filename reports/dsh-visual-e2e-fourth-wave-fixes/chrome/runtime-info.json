@@ -1,0 +1,18 @@
+﻿{
+    "browser":  "chrome",
+    "baseUrl":  "http://127.0.0.1:43420",
+    "cliPort":  43420,
+    "stubPort":  43416,
+    "cliPid":  6712,
+    "stubPid":  7552,
+    "runtimeDir":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime",
+    "dataDir":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\data",
+    "workspace":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\workspace",
+    "mediaRoot":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\media",
+    "marketIndex":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\market\\index.json",
+    "samplePng":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\sample-regression.png",
+    "configPath":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\config.json",
+    "cliStdout":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\cli.stdout.log",
+    "cliStderr":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\cli.stderr.log",
+    "seedResult":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\seed-result.json"
+}
