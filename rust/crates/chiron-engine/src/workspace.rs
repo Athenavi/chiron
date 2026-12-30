@@ -10,6 +10,11 @@
 //!
 //! 这里刻意不提供 shell、网络、删除或任意外部路径工具。`write_file` 在注册时标记为需要
 //! 审批，由 engine 的运行时在调用前等待用户决定；`list_files` 与 `read_file` 无需审批。
+//!
+//! 除三个工具外，[`Workspace::list_entries`] 与 [`Workspace::read_text_file`] 以带类别的
+//! [`WorkspaceAccessError`] 暴露同一套受守卫的只读能力，供网关的 `/v1/workspace/*` 路由
+//! 使用；两者与工具共享路径守卫、符号链接逃逸检查、大小上限与“不返回宿主机绝对路径”
+//! 的约束。
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -41,11 +46,16 @@ pub const READ_FILE_MAX_BYTES: usize = 512 * 1024;
 /// `write_file` 允许的最大内容字节数（256 KiB）。
 pub const WRITE_FILE_MAX_BYTES: usize = 256 * 1024;
 
-const LIST_DEFAULT_DEPTH: u64 = 1;
-const LIST_MAX_DEPTH: u64 = 3;
-const LIST_DEFAULT_LIMIT: u64 = 100;
-const LIST_MAX_LIMIT: u64 = 500;
-const LIST_MAX_RESULT_BYTES: usize = 32 * 1024;
+/// 目录列举默认深度（1 表示只列直接子项）。
+pub const LIST_DEFAULT_DEPTH: usize = 1;
+/// 目录列举允许的最大深度。
+pub const LIST_MAX_DEPTH: usize = 3;
+/// 目录列举默认条目上限。
+pub const LIST_DEFAULT_LIMIT: usize = 100;
+/// 目录列举允许的最大条目数。
+pub const LIST_MAX_LIMIT: usize = 500;
+/// 目录列举 JSON 结果的最大字节数（32 KiB）。
+pub const LIST_MAX_RESULT_BYTES: usize = 32 * 1024;
 
 /// 工作区初始化失败原因；不包含工作区路径或文件内容。
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +81,89 @@ pub enum WorkspaceError {
     /// 规范化或确认工作区目录失败。
     #[error("cannot resolve workspace directory: {0}")]
     Resolve(io::Error),
+}
+
+/// 工作区访问失败类别（用户工作区 API 与内置工具共用）。
+///
+/// 每个变体的文案与工具错误保持一致，只包含工作区相对路径，不包含宿主机绝对路径或文件
+/// 内容。调用方可以按变体映射状态码（如 400 / 404 / 413 / 415 / 500）。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WorkspaceAccessError {
+    /// 路径为空、是绝对路径、包含 `..`/NUL/Windows 保留名，或经符号链接/目录联接逃出工作区。
+    #[error("{0}")]
+    InvalidPath(String),
+    /// 请求参数（列举深度或条目上限）超出允许范围。
+    #[error("{0}")]
+    InvalidArgument(String),
+    /// 目标不存在。
+    #[error("{0}")]
+    NotFound(String),
+    /// 目标文件或列举结果超过大小上限。
+    #[error("{0}")]
+    TooLarge(String),
+    /// 目标不是可读取的 UTF-8 普通文本文件（二进制、非 UTF-8 或非常规文件）。
+    #[error("{0}")]
+    NotText(String),
+    /// 其他文件系统 I/O 失败。
+    #[error("{0}")]
+    Io(String),
+}
+
+/// 工作区文件树条目类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceEntryKind {
+    /// 普通文件。
+    File,
+    /// 目录。
+    Directory,
+    /// 符号链接或目录联接（列举时不会跟随，因此没有大小）。
+    Symlink,
+    /// 既非普通文件也非目录/符号链接的其他条目。
+    Other,
+}
+
+/// 工作区目录中的一个条目；`path` 始终是工作区相对的 `/` 分隔路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceEntry {
+    /// 条目名（单段文件名）。
+    pub name: String,
+    /// 相对工作区根目录的路径。
+    pub path: String,
+    /// 条目类型。
+    #[serde(rename = "type")]
+    pub kind: WorkspaceEntryKind,
+    /// 普通文件的字节数；目录、符号链接与其他条目为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// 工作区目录列举结果（与 `list_files` 工具的 JSON 形状一致）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceListing {
+    /// 被列举目录的相对路径；根目录为 `"."`。
+    pub path: String,
+    /// 请求的深度。
+    pub depth: usize,
+    /// 请求的条目上限。
+    pub limit: usize,
+    /// 条目，按名称升序；深度大于 1 时先序展开。
+    pub entries: Vec<WorkspaceEntry>,
+    /// 是否因条目上限或结果字节上限而省略了条目。
+    pub truncated: bool,
+}
+
+/// 读取到的工作区 UTF-8 文本文件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceTextFile {
+    /// 文件相对工作区根目录的路径。
+    pub path: String,
+    /// 文件原文。
+    pub content: String,
+    /// 内容字节数（即文件实际读取的字节数）。
+    pub bytes: usize,
+    /// 允许读取的最大字节数。
+    pub limit: usize,
 }
 
 /// 已创建并 canonicalize 的工作区根目录。
@@ -137,8 +230,8 @@ impl Workspace {
         &self.root
     }
 
-    fn join(&self, rel: &str) -> Result<PathBuf, ToolError> {
-        safe_join(&self.root, rel).map_err(path_tool_error)
+    fn join(&self, rel: &str) -> Result<PathBuf, WorkspaceAccessError> {
+        safe_join(&self.root, rel).map_err(path_access_error)
     }
 
     fn relative_components(&self, path: &Path) -> Vec<String> {
@@ -155,7 +248,33 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    fn list(&self, rel: &str, depth: usize, limit: usize) -> Result<String, ToolError> {
+    /// 列举 `rel` 下最多 `depth` 层、`limit` 个条目。
+    ///
+    /// `rel` 必须是工作区相对路径，根目录用 `"."`；`depth` 必须在
+    /// `1..=LIST_MAX_DEPTH`，`limit` 必须在 `1..=LIST_MAX_LIMIT`。与 `list_files` 工具
+    /// 共用同一套路径守卫、符号链接逃逸检查与结果大小上限；返回的路径均为工作区相对路径，
+    /// 不包含宿主机绝对路径。
+    pub fn list_entries(
+        &self,
+        rel: &str,
+        depth: usize,
+        limit: usize,
+    ) -> Result<WorkspaceListing, WorkspaceAccessError> {
+        if rel.is_empty() {
+            return Err(WorkspaceAccessError::InvalidPath(
+                empty_path_error().message,
+            ));
+        }
+        if !(1..=LIST_MAX_DEPTH).contains(&depth) {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "depth must be between 1 and {LIST_MAX_DEPTH}"
+            )));
+        }
+        if !(1..=LIST_MAX_LIMIT).contains(&limit) {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "limit must be between 1 and {LIST_MAX_LIMIT}"
+            )));
+        }
         let target = self.join(rel)?;
         let canonical = fs::canonicalize(&target).map_err(|error| io_error("list", rel, &error))?;
         if !is_within(&self.root, &canonical) {
@@ -163,7 +282,7 @@ impl Workspace {
         }
         let metadata = fs::metadata(&canonical).map_err(|error| io_error("list", rel, &error))?;
         if !metadata.is_dir() {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::InvalidPath(format!(
                 "cannot list '{rel}': not a directory"
             )));
         }
@@ -180,7 +299,7 @@ impl Workspace {
             &mut entries,
             &mut truncated,
         )?;
-        let mut listing = ListResult {
+        let mut listing = WorkspaceListing {
             path: listed_path,
             depth,
             limit,
@@ -189,14 +308,15 @@ impl Workspace {
         };
         loop {
             let encoded = serde_json::to_string(&listing).map_err(|error| {
-                ToolError::new(format!("failed to encode directory listing: {error}"))
+                WorkspaceAccessError::Io(format!("failed to encode directory listing: {error}"))
             })?;
             if encoded.len() <= LIST_MAX_RESULT_BYTES {
-                return Ok(encoded);
+                return Ok(listing);
             }
             if listing.entries.is_empty() {
-                return Err(ToolError::new(
-                    "directory listing is too large to return within the result size limit",
+                return Err(WorkspaceAccessError::TooLarge(
+                    "directory listing is too large to return within the result size limit"
+                        .to_owned(),
                 ));
             }
             listing.entries.pop();
@@ -204,7 +324,17 @@ impl Workspace {
         }
     }
 
-    fn read(&self, rel: &str) -> Result<String, ToolError> {
+    /// 读取工作区内的一个 UTF-8 文本文件。
+    ///
+    /// `rel` 必须是工作区相对路径。与 `read_file` 工具共用路径守卫与符号链接逃逸检查；
+    /// 大于 [`READ_FILE_MAX_BYTES`] 的文件返回 [`WorkspaceAccessError::TooLarge`]，包含
+    /// NUL 字节或非 UTF-8 的文件返回 [`WorkspaceAccessError::NotText`]。
+    pub fn read_text_file(&self, rel: &str) -> Result<WorkspaceTextFile, WorkspaceAccessError> {
+        if rel.is_empty() {
+            return Err(WorkspaceAccessError::InvalidPath(
+                empty_path_error().message,
+            ));
+        }
         let target = self.join(rel)?;
         let canonical = fs::canonicalize(&target).map_err(|error| io_error("read", rel, &error))?;
         if !is_within(&self.root, &canonical) {
@@ -212,12 +342,12 @@ impl Workspace {
         }
         let metadata = fs::metadata(&canonical).map_err(|error| io_error("read", rel, &error))?;
         if !metadata.is_file() {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::NotText(format!(
                 "cannot read '{rel}': not a regular file"
             )));
         }
         if metadata.len() > READ_FILE_MAX_BYTES as u64 {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::TooLarge(format!(
                 "cannot read '{rel}': file is too large ({} bytes; limit is {READ_FILE_MAX_BYTES} bytes)",
                 metadata.len()
             )));
@@ -228,41 +358,51 @@ impl Workspace {
             .read_to_end(&mut bytes)
             .map_err(|error| io_error("read", rel, &error))?;
         if bytes.len() > READ_FILE_MAX_BYTES {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::TooLarge(format!(
                 "cannot read '{rel}': file exceeds the {READ_FILE_MAX_BYTES}-byte limit"
             )));
         }
         if bytes.contains(&0) {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::NotText(format!(
                 "cannot read '{rel}': file appears to be binary (contains NUL bytes)"
             )));
         }
-        String::from_utf8(bytes).map_err(|_| {
-            ToolError::new(format!("cannot read '{rel}': file is not valid UTF-8 text"))
+        let content = String::from_utf8(bytes).map_err(|_| {
+            WorkspaceAccessError::NotText(format!(
+                "cannot read '{rel}': file is not valid UTF-8 text"
+            ))
+        })?;
+        Ok(WorkspaceTextFile {
+            path: display_relative(&self.relative_components(&target)),
+            bytes: content.len(),
+            limit: READ_FILE_MAX_BYTES,
+            content,
         })
     }
 
-    fn write(&self, rel: &str, content: &str) -> Result<String, ToolError> {
+    fn write(&self, rel: &str, content: &str) -> Result<String, WorkspaceAccessError> {
         if content.len() > WRITE_FILE_MAX_BYTES {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::TooLarge(format!(
                 "cannot write '{rel}': content is too large ({} bytes; limit is {WRITE_FILE_MAX_BYTES} bytes)",
                 content.len()
             )));
         }
         let target = self.join(rel)?;
         if target == self.root {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::InvalidPath(format!(
                 "cannot write '{rel}': path must name a file inside the workspace, not the workspace root"
             )));
         }
         let parent = target.parent().ok_or_else(|| {
-            ToolError::new(format!(
+            WorkspaceAccessError::InvalidPath(format!(
                 "cannot write '{rel}': path has no parent directory"
             ))
         })?;
         let canonical_parent = self.ensure_parent_directories(parent, rel)?;
         let file_name = target.file_name().ok_or_else(|| {
-            ToolError::new(format!("cannot write '{rel}': path has no file name"))
+            WorkspaceAccessError::InvalidPath(format!(
+                "cannot write '{rel}': path has no file name"
+            ))
         })?;
         let final_target = canonical_parent.join(file_name);
         if !is_within(&self.root, &final_target) {
@@ -277,17 +417,17 @@ impl Workspace {
                     {
                         return Err(escape_error("write", rel, "path"));
                     }
-                    return Err(ToolError::new(format!(
+                    return Err(WorkspaceAccessError::InvalidPath(format!(
                         "cannot write '{rel}': refusing to overwrite a symbolic link or junction"
                     )));
                 }
                 if file_type.is_dir() {
-                    return Err(ToolError::new(format!(
+                    return Err(WorkspaceAccessError::InvalidPath(format!(
                         "cannot write '{rel}': target is a directory"
                     )));
                 }
                 if !file_type.is_file() {
-                    return Err(ToolError::new(format!(
+                    return Err(WorkspaceAccessError::InvalidPath(format!(
                         "cannot write '{rel}': target is not a regular file"
                     )));
                 }
@@ -307,7 +447,11 @@ impl Workspace {
     }
 
     /// 校验父目录中已存在的最近祖先仍在工作区内，创建缺失目录，并在创建后再次校验。
-    fn ensure_parent_directories(&self, parent: &Path, rel: &str) -> Result<PathBuf, ToolError> {
+    fn ensure_parent_directories(
+        &self,
+        parent: &Path,
+        rel: &str,
+    ) -> Result<PathBuf, WorkspaceAccessError> {
         let mut existing = parent;
         loop {
             match fs::canonicalize(existing) {
@@ -316,7 +460,7 @@ impl Workspace {
                         return Err(escape_error("write", rel, "parent directory"));
                     }
                     if !canonical.is_dir() {
-                        return Err(ToolError::new(format!(
+                        return Err(WorkspaceAccessError::InvalidPath(format!(
                             "cannot write '{rel}': parent path is not a directory"
                         )));
                     }
@@ -337,7 +481,7 @@ impl Workspace {
             return Err(escape_error("write", rel, "parent directory"));
         }
         if !canonical.is_dir() {
-            return Err(ToolError::new(format!(
+            return Err(WorkspaceAccessError::InvalidPath(format!(
                 "cannot write '{rel}': parent path is not a directory"
             )));
         }
@@ -410,34 +554,15 @@ pub fn tool_registry(workspace: Arc<Workspace>) -> Arc<ToolRegistry> {
     Arc::new(registry)
 }
 
-#[derive(Serialize)]
-struct ListEntry {
-    name: String,
-    path: String,
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    size: Option<u64>,
-}
-
-#[derive(Serialize)]
-struct ListResult {
-    path: String,
-    depth: usize,
-    limit: usize,
-    entries: Vec<ListEntry>,
-    truncated: bool,
-}
-
 fn collect_entries(
     root: &Path,
     dir: &Path,
     relative: &mut Vec<String>,
     depth: usize,
     limit: usize,
-    entries: &mut Vec<ListEntry>,
+    entries: &mut Vec<WorkspaceEntry>,
     truncated: &mut bool,
-) -> Result<(), ToolError> {
+) -> Result<(), WorkspaceAccessError> {
     if depth == 0 {
         return Ok(());
     }
@@ -470,16 +595,16 @@ fn collect_entries(
         };
         let file_type = metadata.file_type();
         let (kind, size) = if file_type.is_symlink() {
-            ("symlink", None)
+            (WorkspaceEntryKind::Symlink, None)
         } else if file_type.is_dir() {
-            ("directory", None)
+            (WorkspaceEntryKind::Directory, None)
         } else if file_type.is_file() {
-            ("file", Some(metadata.len()))
+            (WorkspaceEntryKind::File, Some(metadata.len()))
         } else {
-            ("other", None)
+            (WorkspaceEntryKind::Other, None)
         };
-        let descend = kind == "directory" && depth > 1;
-        entries.push(ListEntry {
+        let descend = kind == WorkspaceEntryKind::Directory && depth > 1;
+        entries.push(WorkspaceEntry {
             name,
             path: child_display,
             kind,
@@ -524,9 +649,24 @@ impl ListFilesTool {
             Some(path) => path,
             None => ".",
         };
-        let depth = bounded_integer(&arguments, "depth", LIST_DEFAULT_DEPTH, LIST_MAX_DEPTH)?;
-        let limit = bounded_integer(&arguments, "limit", LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT)?;
-        self.workspace.list(path, depth as usize, limit as usize)
+        let depth = bounded_integer(
+            &arguments,
+            "depth",
+            LIST_DEFAULT_DEPTH as u64,
+            LIST_MAX_DEPTH as u64,
+        )?;
+        let limit = bounded_integer(
+            &arguments,
+            "limit",
+            LIST_DEFAULT_LIMIT as u64,
+            LIST_MAX_LIMIT as u64,
+        )?;
+        let listing = self
+            .workspace
+            .list_entries(path, depth as usize, limit as usize)
+            .map_err(tool_error)?;
+        serde_json::to_string(&listing)
+            .map_err(|error| ToolError::new(format!("failed to encode directory listing: {error}")))
     }
 }
 
@@ -580,7 +720,10 @@ impl ReadFileTool {
         if path.is_empty() {
             return Err(empty_path_error());
         }
-        self.workspace.read(path)
+        self.workspace
+            .read_text_file(path)
+            .map(|file| file.content)
+            .map_err(tool_error)
     }
 }
 
@@ -625,7 +768,7 @@ impl WriteFileTool {
         if path.is_empty() {
             return Err(empty_path_error());
         }
-        self.workspace.write(path, content)
+        self.workspace.write(path, content).map_err(tool_error)
     }
 }
 
@@ -732,7 +875,12 @@ fn empty_path_error() -> ToolError {
     ToolError::new("path must not be empty; use a relative path inside the workspace")
 }
 
-fn path_tool_error(error: PlatformError) -> ToolError {
+/// 把带类别的访问错误转换成内置工具使用的错误（文案保持不变）。
+fn tool_error(error: WorkspaceAccessError) -> ToolError {
+    ToolError::new(error.to_string())
+}
+
+fn path_access_error(error: PlatformError) -> WorkspaceAccessError {
     let message = match error {
         PlatformError::EmptyPath => {
             "path must not be empty; use a relative path inside the workspace".to_owned()
@@ -754,10 +902,10 @@ fn path_tool_error(error: PlatformError) -> ToolError {
         PlatformError::NoFileName(_) => "path must name an entry inside the workspace".to_owned(),
         _ => "path is not allowed; use a relative path inside the workspace".to_owned(),
     };
-    ToolError::new(message)
+    WorkspaceAccessError::InvalidPath(message)
 }
 
-fn io_error(action: &str, rel: &str, error: &io::Error) -> ToolError {
+fn io_error(action: &str, rel: &str, error: &io::Error) -> WorkspaceAccessError {
     let reason = match error.kind() {
         io::ErrorKind::NotFound => "not found".to_owned(),
         io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
@@ -766,20 +914,25 @@ fn io_error(action: &str, rel: &str, error: &io::Error) -> ToolError {
         io::ErrorKind::InvalidData => "invalid data".to_owned(),
         _ => error.to_string(),
     };
-    ToolError::new(format!("cannot {action} '{rel}': {reason}"))
+    let message = format!("cannot {action} '{rel}': {reason}");
+    if error.kind() == io::ErrorKind::NotFound {
+        WorkspaceAccessError::NotFound(message)
+    } else {
+        WorkspaceAccessError::Io(message)
+    }
 }
 
-fn platform_error(action: &str, rel: &str, error: PlatformError) -> ToolError {
+fn platform_error(action: &str, rel: &str, error: PlatformError) -> WorkspaceAccessError {
     match error {
         PlatformError::Io(error) => io_error(action, rel, &error),
-        _ => ToolError::new(format!(
+        _ => WorkspaceAccessError::Io(format!(
             "cannot {action} '{rel}': the filesystem rejected the path"
         )),
     }
 }
 
-fn escape_error(action: &str, rel: &str, subject: &str) -> ToolError {
-    ToolError::new(format!(
+fn escape_error(action: &str, rel: &str, subject: &str) -> WorkspaceAccessError {
+    WorkspaceAccessError::InvalidPath(format!(
         "cannot {action} '{rel}': {subject} escapes the workspace root through a symbolic link or junction"
     ))
 }
@@ -1741,6 +1894,221 @@ mod tests {
         assert!(
             !dir.path().join("workspace").exists(),
             "opening an explicit directory must not create a default workspace"
+        );
+    }
+
+    #[test]
+    fn public_workspace_api_lists_and_reads_without_host_paths() {
+        let (_dir, workspace) = prepared_workspace();
+        fs::create_dir(workspace.root().join("src")).expect("create src");
+        fs::write(
+            workspace.root().join("src").join("main.rs"),
+            "fn main() {}\n",
+        )
+        .expect("write nested file");
+        fs::write(workspace.root().join("README.md"), "# Chiron\n").expect("write readme");
+
+        let listing = workspace.list_entries(".", 1, 100).expect("list root");
+        assert_eq!(listing.path, ".");
+        assert_eq!(listing.depth, 1);
+        assert_eq!(listing.limit, 100);
+        assert!(!listing.truncated);
+        assert_eq!(
+            listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["README.md", "src"],
+            "entries are sorted by name"
+        );
+        assert_eq!(listing.entries[0].kind, WorkspaceEntryKind::File);
+        assert_eq!(listing.entries[0].size, Some(9));
+        assert_eq!(listing.entries[1].kind, WorkspaceEntryKind::Directory);
+        assert_eq!(listing.entries[1].size, None);
+        assert_eq!(listing.entries[1].path, "src");
+
+        let nested = workspace.list_entries("src", 1, 10).expect("list src");
+        assert_eq!(nested.path, "src");
+        assert_eq!(nested.entries[0].path, "src/main.rs");
+        let deeper = workspace.list_entries(".", 2, 100).expect("list depth 2");
+        assert!(
+            deeper
+                .entries
+                .iter()
+                .any(|entry| entry.path == "src/main.rs")
+        );
+
+        let file = workspace
+            .read_text_file("src/main.rs")
+            .expect("read nested file");
+        assert_eq!(file.path, "src/main.rs");
+        assert_eq!(file.content, "fn main() {}\n");
+        assert_eq!(file.bytes, file.content.len());
+        assert_eq!(file.limit, READ_FILE_MAX_BYTES);
+
+        let encoded = serde_json::to_string(&listing).expect("serialize listing");
+        assert!(encoded.contains(r#""type":"directory""#));
+        assert!(encoded.contains(r#""type":"file""#));
+        let host_root = workspace.root().to_string_lossy().into_owned();
+        assert!(!encoded.contains(&host_root));
+        assert!(!file.path.contains(&host_root));
+    }
+
+    #[test]
+    fn public_workspace_api_classifies_failures() {
+        let (dir, workspace) = prepared_workspace();
+        let absolute = dir
+            .path()
+            .join("outside.txt")
+            .to_string_lossy()
+            .into_owned();
+        assert!(matches!(
+            workspace.list_entries("", 1, 10),
+            Err(WorkspaceAccessError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            workspace.read_text_file(""),
+            Err(WorkspaceAccessError::InvalidPath(_))
+        ));
+        for (depth, limit) in [
+            (0, 10),
+            (LIST_MAX_DEPTH + 1, 10),
+            (1, 0),
+            (1, LIST_MAX_LIMIT + 1),
+        ] {
+            assert!(
+                matches!(
+                    workspace.list_entries(".", depth, limit),
+                    Err(WorkspaceAccessError::InvalidArgument(_))
+                ),
+                "depth={depth} limit={limit} must be rejected"
+            );
+        }
+        for bad in ["../", "..", "/", "a\0b", "sub/../../x", absolute.as_str()] {
+            assert!(
+                matches!(
+                    workspace.list_entries(bad, 1, 10),
+                    Err(WorkspaceAccessError::InvalidPath(_))
+                ),
+                "listing {bad:?} must be rejected"
+            );
+            assert!(
+                matches!(
+                    workspace.read_text_file(bad),
+                    Err(WorkspaceAccessError::InvalidPath(_))
+                ),
+                "reading {bad:?} must be rejected"
+            );
+        }
+
+        assert!(matches!(
+            workspace.read_text_file("missing.txt"),
+            Err(WorkspaceAccessError::NotFound(_))
+        ));
+        assert!(matches!(
+            workspace.list_entries("missing", 1, 10),
+            Err(WorkspaceAccessError::NotFound(_))
+        ));
+
+        fs::write(
+            workspace.root().join("big.txt"),
+            vec![b'a'; READ_FILE_MAX_BYTES + 1],
+        )
+        .expect("write oversized file");
+        assert!(matches!(
+            workspace.read_text_file("big.txt"),
+            Err(WorkspaceAccessError::TooLarge(_))
+        ));
+        fs::write(workspace.root().join("binary.dat"), b"a\0b").expect("write binary file");
+        assert!(matches!(
+            workspace.read_text_file("binary.dat"),
+            Err(WorkspaceAccessError::NotText(_))
+        ));
+        fs::write(workspace.root().join("invalid-utf8.txt"), [0xff, 0xfe])
+            .expect("write invalid utf-8 file");
+        assert!(matches!(
+            workspace.read_text_file("invalid-utf8.txt"),
+            Err(WorkspaceAccessError::NotText(_))
+        ));
+        fs::create_dir(workspace.root().join("notes")).expect("create notes dir");
+        assert!(matches!(
+            workspace.read_text_file("notes"),
+            Err(WorkspaceAccessError::NotText(_))
+        ));
+        assert!(matches!(
+            workspace.list_entries("big.txt", 1, 10),
+            Err(WorkspaceAccessError::InvalidPath(_))
+        ));
+
+        let host_root = workspace.root().to_string_lossy().into_owned();
+        for error in [
+            workspace.read_text_file("big.txt").unwrap_err(),
+            workspace.read_text_file("../escape.txt").unwrap_err(),
+            workspace.read_text_file("binary.dat").unwrap_err(),
+        ] {
+            assert!(!error.to_string().contains(&host_root), "{error}");
+        }
+    }
+
+    #[test]
+    fn public_workspace_api_does_not_follow_links_out_of_the_root() {
+        let dir = tempdir().expect("create temp dir");
+        let data_dir = dir.path().join("data");
+        let workspace = prepare_workspace(&data_dir, None).expect("prepare temp workspace");
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).expect("create outside directory");
+        fs::write(outside.join("secret.txt"), "outside-secret").expect("write outside secret");
+
+        let file_link = workspace.root().join("escape-file.txt");
+        if create_file_link(&outside.join("secret.txt"), &file_link) {
+            assert!(
+                matches!(
+                    workspace.read_text_file("escape-file.txt"),
+                    Err(WorkspaceAccessError::InvalidPath(_))
+                ),
+                "a file symlink escaping the workspace must be rejected"
+            );
+        } else {
+            eprintln!(
+                "skipping public API file-symlink check: creating a symlink requires privileges"
+            );
+        }
+
+        let dir_link = workspace.root().join("escape-dir");
+        if create_dir_link(&outside, &dir_link) {
+            assert!(
+                matches!(
+                    workspace.list_entries("escape-dir", 1, 10),
+                    Err(WorkspaceAccessError::InvalidPath(_))
+                ),
+                "a directory link escaping the workspace must not be listed"
+            );
+            assert!(
+                matches!(
+                    workspace.read_text_file("escape-dir/secret.txt"),
+                    Err(WorkspaceAccessError::InvalidPath(_))
+                ),
+                "files behind an escaping directory link must not be readable"
+            );
+        }
+
+        let listing = workspace.list_entries(".", 3, 100).expect("list root");
+        if file_link.symlink_metadata().is_ok() {
+            let link_entry = listing
+                .entries
+                .iter()
+                .find(|entry| entry.name == "escape-file.txt")
+                .expect("symlink entry must still be listed");
+            assert_eq!(link_entry.kind, WorkspaceEntryKind::Symlink);
+            assert_eq!(link_entry.size, None);
+        }
+        assert!(
+            !listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == "secret.txt"),
+            "listing must never expose files outside the workspace"
         );
     }
 }

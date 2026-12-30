@@ -31,6 +31,20 @@
 //! `run_turn` is still in flight and reconcile with the persisted messages when it returns.
 //! [`ChironClient::subscribe_events`] keeps the original unscoped `/v1/events` behavior.
 //!
+//! `GET /v1/usage` (via [`ChironClient::get_usage`]) reads the signed-in user's real turn token
+//! usage for an optional half-open `[from, to)` Unix-millisecond range. The response
+//! ([`UsageSummary`]) carries totals plus UTC-day, status, and model buckets; missing token
+//! counts are reported as missing and never estimated. It contains no price, currency, budget,
+//! or cost fields.
+//!
+//! `GET /v1/workspace/tree` and `GET /v1/workspace/file` (via
+//! [`ChironClient::list_workspace`] / [`ChironClient::read_workspace_file`]) read the
+//! deployment-configured workspace: directory listings and UTF-8 text previews with
+//! workspace-relative paths only. The gateway requires authentication, enforces path and
+//! symlink guards, size limits, and rejects binary content; a deployment without a
+//! configured workspace answers 503 `workspace_unavailable`. The workspace is a shared
+//! deployment resource, not a per-user project selector.
+//!
 //! Security properties of the transport:
 //!
 //! - session tokens are held privately, never placed in URLs, and redacted from `Debug`;
@@ -62,8 +76,12 @@
 mod client;
 mod config;
 mod error;
+mod knowledge;
+mod memory;
 mod protocol;
+mod skills;
 mod sse;
+mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
@@ -75,17 +93,46 @@ mod wasm;
 pub use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
 
 pub use crate::client::{
-    AVAILABLE_LANGUAGES, AVAILABLE_THEMES, ChironClient, DEFAULT_LANGUAGE, DEFAULT_THEME,
-    EventStream, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, MessageListResponse, MessageSummary,
-    MessageToolCall, THEME_DARK, THEME_LIGHT, TurnResult, UserPreferences,
-    subscribe_events_for_session,
+    AVAILABLE_LANGUAGES, AVAILABLE_NOTIFICATION_KINDS, AVAILABLE_THEMES, ChironClient,
+    DEFAULT_LANGUAGE, DEFAULT_THEME, EventStream, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN,
+    MessageListResponse, MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus,
+    ModelProviderInfo, ModelsInfo, NOTIFICATION_KIND_TURN_FAILED,
+    NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationItem, NotificationListResponse,
+    NotificationReadResult, NotificationsReadAllResult, THEME_DARK, THEME_LIGHT, TurnResult,
+    UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals,
+    UserPreferences, subscribe_events_for_session,
 };
 pub use crate::config::{
     ClientConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_SSE_RECONNECT_DELAY,
 };
 pub use crate::error::{ClientError, TransportErrorKind};
+pub use crate::knowledge::{
+    AVAILABLE_KNOWLEDGE_FORMATS, CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest,
+    KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
+    KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT,
+    KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS,
+    KNOWLEDGE_SEARCH_MAX_TERMS, KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS,
+    KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase,
+    KnowledgeBasePage, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+    KnowledgeSearchHit, KnowledgeSearchPage, KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+};
+pub use crate::memory::{
+    MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT, MEMORY_MAX_TAGS, MEMORY_PAGE_MAX_LIMIT,
+    MEMORY_TAG_MAX_CHARS, MemoryCreateRequest, MemoryItem, MemoryKind, MemoryListResponse,
+    MemoryPurgeRequest, MemoryQuery, MemoryScope, MemoryUpdateRequest,
+};
+pub use crate::skills::{
+    CreateSkillRequest, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS,
+    SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT,
+    SKILL_SEARCH_MAX_CHARS, SKILL_SEARCH_MAX_TERMS, SKILL_SOURCE_MANUAL, SKILL_SOURCE_MAX_CHARS,
+    SKILL_TAG_MAX_CHARS, SKILL_TAGS_MAX_COUNT, Skill, SkillPage, SkillQuery, UpdateSkillRequest,
+};
 pub use crate::sse::SseEvent;
+pub use crate::workspace::{
+    WORKSPACE_TREE_DEFAULT_DEPTH, WORKSPACE_TREE_DEFAULT_LIMIT, WORKSPACE_TREE_MAX_DEPTH,
+    WORKSPACE_TREE_MAX_LIMIT, WorkspaceEntry, WorkspaceEntryKind, WorkspaceFile, WorkspaceTree,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::http::HttpChironClient;

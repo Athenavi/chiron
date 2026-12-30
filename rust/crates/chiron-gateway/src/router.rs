@@ -12,6 +12,9 @@
 //!   UI 偏好（`theme` / `language`）；读取需要 `chat:read`、保存需要 `chat:write`；没有保存过
 //!   时返回默认偏好（Chiron Dark + zh-CN）；未知字段、缺失字段、非法值 400，未认证 401，
 //!   存储失败 500；持久化实现与全局 `settings` 表分开（见 [`crate::preferences`]）；
+//! - `GET {usage_path}`：读取当前认证用户 + 租户的真实 turn token 用量；可选 `from` / `to`
+//!   查询参数为 Unix 毫秒（`[from, to)`，边界都是可选的）；需要 `chat:read` 权限；非法/反向
+//!   范围 400，未认证 401，无权限 403，存储未注入/失败 500；没有数据时返回全 0 与空数组；
 //! - `GET|POST {sessions_path}/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条
 //!   `role=user` 消息，权限要求同上；空/非法/超长正文 400，未知或他人会话 404，存储不可用 500；
 //! - `POST {sessions_path}/{id}/turns`：对会话已持久化的消息执行一个 Agent 回合（使用注入的
@@ -85,9 +88,10 @@ use crate::config::{
     ERROR_MESSAGE_AGENT_UNAVAILABLE, ERROR_MESSAGE_BAD_CONTENT_LENGTH,
     ERROR_MESSAGE_CREDENTIALS_REQUIRED, ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
     ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_CREDENTIALS,
-    ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_PAGINATION,
-    ERROR_MESSAGE_INVALID_PREFERENCES, ERROR_MESSAGE_INVALID_REQUEST_BODY,
-    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
+    ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_NOTIFICATION_FILTER,
+    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_PREFERENCES,
+    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
+    ERROR_MESSAGE_INVALID_USAGE_RANGE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
     ERROR_MESSAGE_NO_USER_MESSAGE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
     ERROR_MESSAGE_TOO_MANY_REQUESTS, ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED,
     HEALTH_STATUS_OK, MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
@@ -95,9 +99,14 @@ use crate::config::{
 use crate::error::error_response;
 use crate::events::sse_stream;
 use crate::login_rate_limit::LoginAttemptKey;
+use crate::notifications::{
+    DEFAULT_NOTIFICATION_LIST_LIMIT, MAX_NOTIFICATION_LIST_LIMIT, NotificationMarkOutcome,
+    NotificationRecord,
+};
 use crate::preferences::UserPreferences;
 use crate::rbac;
 use crate::session::{MessageOutcome, NewSession, normalize_title};
+use crate::usage::UsageQuery;
 
 /// 用给定状态装配网关路由。
 ///
@@ -112,6 +121,29 @@ pub fn router(state: AppState) -> Router {
     let auth_path = normalize_path(&state.config().auth_session_path);
     let sessions_path = normalize_path(&state.config().sessions_path);
     let preferences_path = normalize_path(&state.config().preferences_path);
+    let usage_path = normalize_path(&state.config().usage_path);
+    let notifications_path = normalize_path(&state.config().notifications_path);
+    let notifications_read_all_path =
+        format!("{}/read-all", notifications_path.trim_end_matches('/'));
+    let notification_read_path =
+        format!("{}/{{id}}/read", notifications_path.trim_end_matches('/'));
+    let models_path = normalize_path(&state.config().models_path);
+    let models_probe_path = format!("{}/probe", models_path.trim_end_matches('/'));
+    let memories_path = "/v1/memories".to_owned();
+    let memory_item_path = format!("{memories_path}/{{id}}");
+    let memories_purge_path = format!("{memories_path}/purge");
+    let skills_path = crate::skills::SKILLS_PATH.to_owned();
+    let skill_item_path = format!("{skills_path}/{{id}}");
+    let workspace_path = normalize_path(&state.config().workspace_path);
+    let workspace_tree_path = format!("{}/tree", workspace_path.trim_end_matches('/'));
+    let workspace_file_path = format!("{}/file", workspace_path.trim_end_matches('/'));
+    let knowledge_path = normalize_path(&state.config().knowledge_path);
+    let knowledge_bases_path = format!("{}/bases", knowledge_path.trim_end_matches('/'));
+    let knowledge_base_path = format!("{knowledge_bases_path}/{{kb_id}}");
+    let knowledge_documents_path = format!("{knowledge_bases_path}/{{kb_id}}/documents");
+    let knowledge_document_path =
+        format!("{knowledge_bases_path}/{{kb_id}}/documents/{{doc_id}}");
+    let knowledge_search_path = format!("{}/search", knowledge_path.trim_end_matches('/'));
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
     let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
     let session_turns_path = format!("{}/{{id}}/turns", sessions_path.trim_end_matches('/'));
@@ -142,6 +174,67 @@ pub fn router(state: AppState) -> Router {
             &preferences_path,
             get(read_preferences).put(save_preferences),
         )
+        .route(&usage_path, get(read_usage))
+        .route(&models_path, get(crate::models::read_models))
+        .route(&notifications_path, get(list_notifications))
+        .route(
+            &memories_path,
+            get(crate::memory::list_memories).post(crate::memory::create_memory),
+        )
+        .route(
+            &memory_item_path,
+            get(crate::memory::read_memory)
+                .patch(crate::memory::update_memory)
+                .delete(crate::memory::delete_memory),
+        )
+        .route(
+            &memories_purge_path,
+            post(crate::memory::purge_memories),
+        )
+        .route(
+            &skills_path,
+            get(crate::skills::list_skills).post(crate::skills::create_skill),
+        )
+        .route(
+            &skill_item_path,
+            get(crate::skills::get_skill)
+                .patch(crate::skills::update_skill)
+                .delete(crate::skills::delete_skill),
+        )
+        .route(
+            &notifications_read_all_path,
+            post(mark_all_notifications_read),
+        )
+        .route(&notification_read_path, post(mark_notification_read))
+        .route(&workspace_tree_path, get(crate::workspace::list_workspace))
+        .route(
+            &workspace_file_path,
+            get(crate::workspace::read_workspace_file),
+        )
+        .route(
+            &knowledge_bases_path,
+            get(crate::knowledge::list_bases).post(crate::knowledge::create_base),
+        )
+        .route(
+            &knowledge_base_path,
+            get(crate::knowledge::get_base)
+                .patch(crate::knowledge::rename_base)
+                .delete(crate::knowledge::delete_base),
+        )
+        .route(
+            &knowledge_documents_path,
+            get(crate::knowledge::list_documents).post(crate::knowledge::create_document),
+        )
+        .route(
+            &knowledge_document_path,
+            get(crate::knowledge::get_document)
+                .patch(crate::knowledge::update_document)
+                .delete(crate::knowledge::delete_document),
+        )
+        .route(
+            &knowledge_search_path,
+            get(crate::knowledge::search_documents),
+        )
         .route(
             &session_messages_path,
             get(list_messages).post(create_message),
@@ -158,6 +251,9 @@ pub fn router(state: AppState) -> Router {
         .route(&session_turns_path, post(create_turn))
         .route(&session_approvals_path, post(decide_turn_approval))
         .route(&session_cancel_path, post(cancel_turn))
+        // 探活最多等待 `MODELS_PROBE_TIMEOUT`（≤ request_timeout），由处理器自己分类超时；
+        // 不套通用 TimeoutLayer，避免在通用超时到达时返回无结构的 408。
+        .route(&models_probe_path, post(crate::models::probe_models))
         .with_state(state.clone());
 
     // SSE 长连接：不套 TimeoutLayer，否则瀑布式事件流会被整体超时切断。
@@ -280,7 +376,7 @@ struct SuccessEnvelope<T> {
 }
 
 /// 构造成功 JSON 响应：`{"success":true,"data":...}`。
-fn success_json<T: Serialize>(status: StatusCode, data: T) -> Response {
+pub(crate) fn success_json<T: Serialize>(status: StatusCode, data: T) -> Response {
     (
         status,
         Json(SuccessEnvelope {
@@ -402,7 +498,10 @@ struct ApprovalDecisionRequest {
 }
 
 /// 读取并解析 JSON 请求体：空体视为 `null`，非法 JSON 返回 400，超限返回 413。
-async fn read_json_body(request: Request, max_body_bytes: usize) -> Result<Value, Response> {
+pub(crate) async fn read_json_body(
+    request: Request,
+    max_body_bytes: usize,
+) -> Result<Value, Response> {
     let bytes = to_bytes(request.into_body(), max_body_bytes)
         .await
         .map_err(|_| {
@@ -427,7 +526,7 @@ fn parse_body<T: DeserializeOwned + Default>(value: Value) -> Result<T, Response
 }
 
 /// 把必须存在的 JSON 请求体转换成处理器用的结构；`null`/空体或结构不符返回 400。
-fn parse_required_body<T: DeserializeOwned>(value: Value) -> Result<T, Response> {
+pub(crate) fn parse_required_body<T: DeserializeOwned>(value: Value) -> Result<T, Response> {
     if value.is_null() {
         return Err(invalid_request_body());
     }
@@ -471,7 +570,7 @@ fn session_not_found() -> Response {
 }
 
 /// 500 `internal_error`：存储暂时不可用；只返回固定文案，不携带底层错误细节。
-fn internal_error() -> Response {
+pub(crate) fn internal_error() -> Response {
     error_response(
         StatusCode::INTERNAL_SERVER_ERROR,
         ERROR_CODE_INTERNAL,
@@ -515,7 +614,7 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 ///
 /// 失败时返回统一的 401（令牌缺失/无效）或 403（角色缺少权限）响应，
 /// 文案只来自 [`crate::config`]，不包含令牌、角色或内部错误细节。
-fn require_permission(
+pub(crate) fn require_permission(
     state: &AppState,
     headers: &HeaderMap,
     permission: &str,
@@ -942,6 +1041,251 @@ async fn save_preferences(
     }
     match state.preferences_store().try_save(&user, &preferences) {
         Some(saved) => success_json(StatusCode::OK, saved),
+        None => internal_error(),
+    }
+}
+
+/// `GET {usage_path}?from=&to=`：读取当前认证用户 + 租户的真实 turn token 用量。
+///
+/// `from` / `to` 都是可选的 Unix 毫秒整数；区间为 `[from, to)`（`from` 闭、`to` 开），过滤列是
+/// `turns.started_at`。缺省边界不设限；`from == to` 是合法的空区间。负值、非整数或
+/// `from > to` 返回 400。没有匹配回合时返回全 0 与空数组，不返回错误。
+///
+/// 计数只来自数据库中真实的 `turns.input_tokens` / `turns.output_tokens`：任一为空的回合计入
+/// `total.turns` 与 `turnsMissingTokens`，不估算补齐；结果不含价格、币种或预算字段。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"from":...,"to":...,"total":{...},"days":[...],
+///   "byStatus":[...],"byModel":[...]}}`；
+/// - 400 `bad_request`：`from` / `to` 不是非负整数，或 `from > to`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:read` 权限；
+/// - 500 `internal_error`：状态没有注入用量存储（例如默认内存状态），或存储失败/数据损坏
+///   （不伪装成 0）。
+async fn read_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let query = match parse_usage_query(&params) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let Some(usage) = state.usage_store() else {
+        return internal_error();
+    };
+    match usage.try_usage(&user, &query) {
+        Some(summary) => success_json(StatusCode::OK, summary),
+        None => internal_error(),
+    }
+}
+
+/// 解析用量范围查询参数：缺省合法，非负整数；同时给出时要求 `from <= to`。
+fn parse_usage_query(params: &HashMap<String, String>) -> Result<UsageQuery, Response> {
+    fn parse_bound(raw: Option<&String>) -> Result<Option<i64>, Response> {
+        match raw {
+            None => Ok(None),
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(value) if value >= 0 => Ok(Some(value)),
+                _ => Err(invalid_usage_range()),
+            },
+        }
+    }
+
+    let from = parse_bound(params.get("from"))?;
+    let to = parse_bound(params.get("to"))?;
+    if let (Some(from), Some(to)) = (from, to)
+        && from > to
+    {
+        return Err(invalid_usage_range());
+    }
+    Ok(UsageQuery { from, to })
+}
+
+/// 400 `bad_request`：用量范围非法或反向。
+fn invalid_usage_range() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_USAGE_RANGE,
+    )
+}
+
+/// `POST {notifications_path}/{id}/read` 成功响应的 `data`。
+#[derive(Debug, Serialize)]
+struct NotificationReadPayload {
+    notification: NotificationRecord,
+    unread: u64,
+}
+
+/// 解析通知列表的分页与过滤参数：`limit` 在 `1..=`[`MAX_NOTIFICATION_LIST_LIMIT`]（默认
+/// [`DEFAULT_NOTIFICATION_LIST_LIMIT`]），`offset` 是非负 32 位整数（默认 0），
+/// `unread` 只接受 `true` / `false`（也接受 `1` / `0`，默认 `false`）。
+fn parse_notification_query(
+    params: &HashMap<String, String>,
+) -> Result<(u32, u32, bool), Response> {
+    let limit = match params.get("limit") {
+        None => DEFAULT_NOTIFICATION_LIST_LIMIT,
+        Some(raw) => match raw.trim().parse::<u32>() {
+            Ok(value) if (1..=MAX_NOTIFICATION_LIST_LIMIT).contains(&value) => value,
+            _ => return Err(bad_pagination()),
+        },
+    };
+    let offset = match params.get("offset") {
+        None => 0,
+        Some(raw) => match raw.trim().parse::<u32>() {
+            Ok(value) => value,
+            Err(_) => return Err(bad_pagination()),
+        },
+    };
+    let unread_only = match params.get("unread") {
+        None => false,
+        Some(raw) => match raw.trim() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => return Err(invalid_notification_filter()),
+        },
+    };
+    Ok((limit, offset, unread_only))
+}
+
+/// 400 `bad_request`：通知列表的 `unread` 过滤参数不是受支持的布尔值。
+fn invalid_notification_filter() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_INVALID_NOTIFICATION_FILTER,
+    )
+}
+
+/// 404 `not_found`：通知不存在，或不属于当前用户 + 租户（不泄漏存在性）。
+fn notification_not_found() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        ERROR_CODE_NOT_FOUND,
+        ERROR_MESSAGE_NOT_FOUND,
+    )
+}
+
+/// `GET {notifications_path}?limit=&offset=&unread=`：分页列出当前认证用户 + 租户的系统通知。
+///
+/// 响应 `data`：`{"items":[{...}],"total":N,"unread":N,"limit":L,"offset":O}`；`unread` 始终是
+/// 全部未读数（不受 `unread=true` 过滤影响），`total` 是匹配过滤条件的总数。通知只由
+/// 真实系统事件（回合失败 / 启动恢复中断的回合）产生，没有客户端创建入口。
+///
+/// 状态码：
+/// - 200：通知列表；
+/// - 400 `bad_request`：`limit` 不在 1..=100、`offset` 不是非负 32 位整数，或 `unread` 非法；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:read` 权限；
+/// - 500 `internal_error`：状态未注入通知存储，或存储不可用/数据损坏（不伪装成空列表）。
+async fn list_notifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let (limit, offset, unread_only) = match parse_notification_query(&params) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let Some(store) = state.notifications_store() else {
+        return internal_error();
+    };
+    match store.try_list(&user, limit, offset, unread_only) {
+        Some(page) => success_json(StatusCode::OK, page),
+        None => internal_error(),
+    }
+}
+
+/// `POST {notifications_path}/{id}/read`：把当前用户 + 租户的一条通知标记为已读。
+///
+/// 请求体只接受空 JSON 对象 `{}`；不需要也不接受其他字段（`deny_unknown_fields` 等价语义）。
+/// 只读当前 `AuthUser` 的 `id` + `tenant_id` 范围内的通知：不存在或属于他人的 id 返回 404，
+/// 不泄漏存在性；已经读过的通知幂等返回原记录与首次 `read_at`。标记成功返回
+/// `{"notification":{...},"unread":N}`，`unread` 是操作后的真实未读数。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"notification":{...},"unread":N}}`；
+/// - 400 `bad_request`：请求体不是 `{}`（空体、`null`、数组、带字段对象、非法 JSON）；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 404 `not_found`：通知不存在或不属于当前用户 + 租户；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储未注入/不可用或数据损坏（不假装已读成功）。
+async fn mark_notification_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
+        return response;
+    }
+    if id.trim().is_empty() {
+        return notification_not_found();
+    }
+    let Some(store) = state.notifications_store() else {
+        return internal_error();
+    };
+    match store.try_mark_read(&user, &id) {
+        NotificationMarkOutcome::Found {
+            notification,
+            unread,
+        } => success_json(
+            StatusCode::OK,
+            NotificationReadPayload {
+                notification,
+                unread,
+            },
+        ),
+        NotificationMarkOutcome::NotFound => notification_not_found(),
+        NotificationMarkOutcome::Unavailable => internal_error(),
+    }
+}
+
+/// `POST {notifications_path}/read-all`：把当前用户 + 租户的全部未读通知标记为已读。
+///
+/// 请求体只接受空 JSON 对象 `{}`。只影响当前 `AuthUser` 的 `id` + `tenant_id` 范围内的未读
+/// 记录，不改写已读记录的 `read_at`（不覆盖首次已读时间）。响应
+/// `{"updated":N,"unread":0,"readAt":<Unix 毫秒>}`：`updated` 是本次从新标记的条数，重复调用为
+/// `0`，`readAt` 是本次写入的已读时间。
+///
+/// 状态码：
+/// - 200：`{"success":true,"data":{"updated":N,"unread":N,"readAt":...}}`；
+/// - 400 `bad_request`：请求体不是 `{}`；
+/// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
+/// - 500 `internal_error`：存储未注入/不可用（不假装全部已读）。
+async fn mark_all_notifications_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
+        return response;
+    }
+    let Some(store) = state.notifications_store() else {
+        return internal_error();
+    };
+    match store.try_mark_all_read(&user) {
+        Some(summary) => success_json(StatusCode::OK, summary),
         None => internal_error(),
     }
 }

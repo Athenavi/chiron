@@ -1244,6 +1244,21 @@ impl ChatState {
         self.invalidate_messages(MessagePhase::Idle);
     }
 
+    /// 清除当前认证用户、会话列表、选中会话与输入草稿。
+    ///
+    /// 仅供 Shell 在确认本地会话已经结束（登出成功或 401）后调用；后续登录必须重新
+    /// hydration。这里不会伪造登录态，也不会保留上一个用户的会话缓存。
+    pub fn clear_authentication(&mut self) {
+        self.phase = ChatPhase::Static;
+        self.user = None;
+        self.sessions.clear();
+        self.selected = None;
+        self.creating = false;
+        self.action_error = None;
+        self.draft.clear();
+        self.invalidate_messages(MessagePhase::Idle);
+    }
+
     /// 应用一次启动 hydration 的结果。
     ///
     /// 成功时保留仍然存在的选中项，否则选中第一条；失败时清空列表与选中项，但保留
@@ -6696,5 +6711,32 @@ mod tests {
         };
         assert_eq!(call.status(), HistoryToolStatus::Succeeded);
         assert_eq!(call.result().and_then(|result| result.is_error), None);
+    }
+
+    #[test]
+    fn clear_authentication_discards_user_sessions_messages_and_draft() {
+        let mut state = ChatState::new();
+        state.apply_hydration(HydrationOutcome::Ready {
+            user: owner(),
+            sessions: vec![session("sess-1", "First", 10)],
+        });
+        state.set_draft("draft that must not survive sign-out");
+        assert!(state.user().is_some());
+        assert_eq!(state.selected_id(), Some("sess-1"));
+
+        state.clear_authentication();
+
+        assert_eq!(state.phase(), &ChatPhase::Static);
+        assert!(state.user().is_none());
+        assert!(state.sessions().is_empty());
+        assert_eq!(state.selected_id(), None);
+        assert!(state.selected_session().is_none());
+        assert!(state.messages().is_empty());
+        assert_eq!(state.message_phase(), &MessagePhase::Idle);
+        assert!(state.draft().is_empty());
+        assert!(state.usage().is_none());
+        assert!(!state.is_sending());
+        assert!(!state.is_generating());
+        assert!(state.tool_cards().is_empty());
     }
 }

@@ -140,6 +140,153 @@ pub struct PreferencesRecord {
     pub updated_at: Option<i64>,
 }
 
+/// 通知列表单页的最大条数（仓储与网关共用同一上限）。
+pub const NOTIFICATION_PAGE_MAX_LIMIT: u32 = 100;
+/// 通知 `detail` 的最大字符数（schema v6 的 CHECK 使用同一上限）。
+pub const NOTIFICATION_DETAIL_MAX_CHARS: usize = 500;
+
+/// 通知作用域：用户 id + 租户 id。
+///
+/// 通知表以 `(tenant_id, user_id)` 归属，列表、未读数与已读操作都同时匹配两者；
+/// 用户 id 不得为空白、租户 id 必须为正，仓储调用时会校验（fail-closed）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationScope {
+    user_id: String,
+    tenant_id: i64,
+}
+
+impl NotificationScope {
+    /// 构造通知作用域。用户 id 不得为空白、租户 id 必须为正，仓储调用时会校验。
+    pub fn new(user_id: impl Into<String>, tenant_id: i64) -> Self {
+        Self {
+            user_id: user_id.into(),
+            tenant_id,
+        }
+    }
+
+    /// 用户 id。
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// 租户 id。
+    pub fn tenant_id(&self) -> i64 {
+        self.tenant_id
+    }
+}
+
+/// 系统通知的类型。只包含由真实系统事件产生的两种回合失败通知。
+///
+/// 数据库的 `kind` CHECK 同样只允许这两个值；不存在支付、套餐、演示或客户端自定义类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationKind {
+    /// 回合进入 `failed` 终态（例如 Provider、运行时或持久化失败）。
+    TurnFailed,
+    /// 启动恢复把进程遗留的 `running` 回合标记为 `failed`（回合被中断）。
+    TurnInterrupted,
+}
+
+impl NotificationKind {
+    /// 全部受支持的通知类型。
+    pub const ALL: [Self; 2] = [Self::TurnFailed, Self::TurnInterrupted];
+
+    /// 数据库中存储、并出现在 HTTP 响应里的文本值。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TurnFailed => "turn_failed",
+            Self::TurnInterrupted => "turn_interrupted",
+        }
+    }
+
+    /// 从文本解析；未知取值返回 `None`（读取时按损坏数据 fail-closed）。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "turn_failed" => Some(Self::TurnFailed),
+            "turn_interrupted" => Some(Self::TurnInterrupted),
+            _ => None,
+        }
+    }
+
+    /// 为某个回合构造幂等键：同一回合的同一类型只会存在一条通知。
+    pub fn dedupe_key(self, turn_id: &str) -> String {
+        format!("{}:{turn_id}", self.as_str())
+    }
+}
+
+/// 一条按用户 / 租户隔离的系统通知。
+///
+/// `session_id` / `turn_id` 始终指向真实的会话与回合；会话或回合被删除时通知随之级联删除。
+/// `read_at` 为 `None` 表示未读。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationRecord {
+    /// 通知 id。
+    pub id: String,
+    /// 通知类型。
+    pub kind: NotificationKind,
+    /// 触发通知的会话 id。
+    pub session_id: String,
+    /// 触发通知的回合 id。
+    pub turn_id: String,
+    /// 失败 / 中断原因（已截断到 [`NOTIFICATION_DETAIL_MAX_CHARS`] 个字符）。
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// 首次标记已读的时间（Unix 毫秒）；未读为 `None`。
+    #[serde(default)]
+    pub read_at: Option<i64>,
+    /// 通知产生时间（Unix 毫秒）。
+    pub created_at: i64,
+}
+
+impl NotificationRecord {
+    /// 是否未读。
+    pub fn is_unread(&self) -> bool {
+        self.read_at.is_none()
+    }
+}
+
+/// 通知分页结果：当前页条目、匹配 `unread_only` 的总数、全部未读数与分页参数。
+///
+/// `unread` 始终是该作用域的全部未读数（不受 `unread_only` 过滤影响），可直接用于未读徽标；
+/// `total` 是匹配当前过滤条件的总数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationPage {
+    /// 当前页的通知，按 `created_at` 降序（同毫秒按 id 降序）。
+    pub items: Vec<NotificationRecord>,
+    /// 匹配过滤条件的通知总数。
+    pub total: u64,
+    /// 该作用域的全部未读数。
+    pub unread: u64,
+    /// 本次请求的每页条数。
+    pub limit: u32,
+    /// 本次请求的偏移量。
+    pub offset: u32,
+}
+
+/// 标记单条通知已读后的结果：命中的通知（不存在或不属于当前作用域时为 `None`）与最新未读数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationReadState {
+    /// 命中并（必要时）标记为已读的通知；`None` 表示通知不存在或不属于该作用域。
+    pub notification: Option<NotificationRecord>,
+    /// 操作后该作用域的全部未读数。
+    pub unread: u64,
+}
+
+/// 全部标记已读的结果：本次新标记的条数、操作后的未读数与使用的已读时间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationReadSummary {
+    /// 本次从 `read_at IS NULL` 变为已读的条数（已读的不重复计数）。
+    pub updated: u64,
+    /// 操作后的未读数。
+    pub unread: u64,
+    /// 写入的 `read_at`（Unix 毫秒，与 `created_at` 同一时钟）。
+    pub read_at: i64,
+}
+
 /// 会话元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -403,6 +550,165 @@ impl TurnOutcome {
         self.output_tokens = Some(output_tokens);
         self
     }
+}
+
+/// 用量查询的时间范围（Unix 毫秒）：`from` 闭、`to` 开。
+///
+/// 两个边界都可选：`from = None` 表示不设下界，`to = None` 表示不设上界。实际过滤列是
+/// `turns.started_at`，即 `from <= started_at < to`。仓储与网关都拒绝负值以及 `from > to`
+/// 的反向范围；`from == to` 是合法的空区间，返回全 0 与空数组。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageQuery {
+    /// 下界（含），Unix 毫秒。
+    #[serde(default)]
+    pub from: Option<i64>,
+    /// 上界（不含），Unix 毫秒。
+    #[serde(default)]
+    pub to: Option<i64>,
+}
+
+impl UsageQuery {
+    /// 无界的用量查询。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 设置闭的下界（Unix 毫秒）。
+    pub fn from_ms(mut self, from: i64) -> Self {
+        self.from = Some(from);
+        self
+    }
+
+    /// 设置开的上界（Unix 毫秒）。
+    pub fn to_ms(mut self, to: i64) -> Self {
+        self.to = Some(to);
+        self
+    }
+
+    /// 边界是否合法：任一给定边界必须非负，且同时存在时 `from <= to`。
+    pub fn is_valid(&self) -> bool {
+        self.from.is_none_or(|from| from >= 0)
+            && self.to.is_none_or(|to| to >= 0)
+            && match (self.from, self.to) {
+                (Some(from), Some(to)) => from <= to,
+                _ => true,
+            }
+    }
+}
+
+/// 一段用量聚合的计数；只统计数据库里真实存在的值，绝不估算缺失 token。
+///
+/// - `turns`：区间内的回合数（包含 `running` / `failed` / `cancelled` 等所有状态）；
+/// - `input_tokens` / `output_tokens`：所有非空 token 值的和；
+/// - `turns_missing_tokens`：`input_tokens` 或 `output_tokens` 至少一个为 `NULL` 的回合数。
+///
+/// 因此 `turns_missing_tokens > 0` 时 token 合计只是已知值之和，调用方不得把它当作完整
+/// 账单或据此推算成本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTotals {
+    /// 回合数。
+    #[serde(default)]
+    pub turns: u64,
+    /// 输入 token 合计。
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// 输出 token 合计。
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// token 数据不完整的回合数（任一 token 列为 `NULL`）。
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// 按 UTC 日期分桶的用量；`date` 为 `YYYY-MM-DD`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDay {
+    /// UTC 日期（`YYYY-MM-DD`）。
+    pub date: String,
+    /// 该日回合数。
+    #[serde(default)]
+    pub turns: u64,
+    /// 该日输入 token 合计。
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// 该日输出 token 合计。
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// 该日 token 数据不完整的回合数。
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// 按回合状态分桶的用量；只包含 `turns.status` 的真实取值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStatusBucket {
+    /// 回合状态（`running` / `completed` / `failed` / `cancelled`）。
+    pub status: String,
+    /// 该状态的回合数。
+    #[serde(default)]
+    pub turns: u64,
+    /// 该状态的输入 token 合计。
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// 该状态的输出 token 合计。
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// 该状态中 token 数据不完整的回合数。
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// 按回合模型分桶的用量；模型未记录时 `model` 为 `None`（JSON `null`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelBucket {
+    /// `turns.model` 的真实值，可能为 `None`。
+    pub model: Option<String>,
+    /// 该模型的回合数。
+    #[serde(default)]
+    pub turns: u64,
+    /// 该模型的输入 token 合计。
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// 该模型的输出 token 合计。
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// 该模型中 token 数据不完整的回合数。
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// 一个归属范围（属主 + 租户）在指定时间区间内的真实 token 用量。
+///
+/// 只聚合 `turns` 表里已有的 `input_tokens` / `output_tokens` 值；不做任何估算或补齐，
+/// 也不含价格、成本、币种或预算。`from` / `to` 原样回显请求边界（`None` 表示未设界）。
+/// `days` 按日期升序，`by_status` / `by_model` 按状态 / 模型文本升序且 `null` 模型排在最后。
+/// 没有数据时 `total` 全为 0、各数组为空，而不是错误。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummary {
+    /// 查询下界（含），Unix 毫秒。
+    #[serde(default)]
+    pub from: Option<i64>,
+    /// 查询上界（不含），Unix 毫秒。
+    #[serde(default)]
+    pub to: Option<i64>,
+    /// 区间内总量。
+    #[serde(default)]
+    pub total: UsageTotals,
+    /// 按 UTC 日期分桶，日期升序。
+    #[serde(default)]
+    pub days: Vec<UsageDay>,
+    /// 按回合状态分桶，状态名升序。
+    #[serde(default)]
+    pub by_status: Vec<UsageStatusBucket>,
+    /// 按回合模型分桶，模型名升序且 `null` 最后。
+    #[serde(default)]
+    pub by_model: Vec<UsageModelBucket>,
 }
 
 /// 一条持久化的运行事件（SSE 7 族的落库形态）。

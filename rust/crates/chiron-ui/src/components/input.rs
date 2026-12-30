@@ -405,6 +405,8 @@ pub struct Composer {
     max_editor_height: f32,
     disabled: bool,
     footer: Option<AnyElement>,
+    aria_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
 }
 
 impl Composer {
@@ -421,6 +423,8 @@ impl Composer {
             max_editor_height: DSH_COMPOSER_TEXT_MAX_HEIGHT,
             disabled: false,
             footer: None,
+            aria_label: None,
+            accessibility_id: None,
         }
     }
 
@@ -439,6 +443,18 @@ impl Composer {
     /// 底部操作行（模型选择、附件、发送按钮等）。
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// 传给真实多行文本域的可访问名称。
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// 传给真实多行文本域的可访问性 id。
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -461,7 +477,9 @@ impl RenderOnce for Composer {
             .py(px(0.))
             .text_color(color(style.foreground))
             .text_size(px(style.font_size))
-            .line_height(px(style.line_height));
+            .line_height(px(style.line_height))
+            .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id));
         let scroll_id = format!("{}.scroll", self.id);
         let card_id = self.id.clone();
         div()

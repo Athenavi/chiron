@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{Stream, StreamExt, stream};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
@@ -31,8 +31,8 @@ use serde_json::{Map, Value, json};
 use crate::approval::truncate_utf8_to;
 use crate::config;
 use crate::provider::{
-    Provider, ProviderError, ProviderEvent, ProviderFuture, ProviderMessage, ProviderRequest,
-    ProviderStream, ToolCall, Usage,
+    Provider, ProviderError, ProviderEvent, ProviderFuture, ProviderInfo, ProviderMessage,
+    ProviderProbeFuture, ProviderProbeReport, ProviderRequest, ProviderStream, ToolCall, Usage,
 };
 use crate::sse::{SseFrame, SseParser};
 use crate::tool::ToolDefinition;
@@ -365,14 +365,54 @@ impl Provider for OpenAiCompatibleProvider {
                     message.push_str(": ");
                     message.push_str(&detail);
                 }
-                return Err(error_with(
-                    config::CODE_PROVIDER_HTTP_STATUS,
-                    message,
-                    retryable,
-                ));
+                return Err(
+                    error_with(config::CODE_PROVIDER_HTTP_STATUS, message, retryable)
+                        .with_http_status(status.as_u16()),
+                );
             }
 
             Ok(provider_stream(response, idle_timeout, api_key))
+        })
+    }
+
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo {
+            provider_type: config::PROVIDER_TYPE_OPENAI_COMPATIBLE,
+            protocol: config::PROVIDER_PROTOCOL_OPENAI_CHAT_COMPLETIONS,
+            model: Some(self.config.model.clone()),
+            credentials_configured: !self.config.api_key.is_empty(),
+            endpoint_origin: endpoint_origin(&self.config.base_url),
+            probe_supported: true,
+        }
+    }
+
+    fn probe(&self) -> ProviderProbeFuture<'_> {
+        let model = self.config.model.clone();
+        Box::pin(async move {
+            let started = Instant::now();
+            let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            // 与真实回合走完全相同的 `stream` 路径：POST {base}/chat/completions、Bearer
+            // 鉴权、SSE 解析与错误映射。提示语要求只回一个词，读到首个流事件即成功并丢弃
+            // 响应流（关闭连接），不等待完整生成。
+            let request = ProviderRequest {
+                messages: vec![ProviderMessage::User(
+                    config::OPENAI_PROBE_PROMPT.to_owned(),
+                )],
+                tools: Vec::new(),
+            };
+            let mut stream = match self.stream(request).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    return ProviderProbeReport::failed(&error, Some(model), elapsed());
+                }
+            };
+            match stream.next().await {
+                Some(ProviderEvent::Failed(error)) => {
+                    ProviderProbeReport::failed(&error, Some(model), elapsed())
+                }
+                Some(_) => ProviderProbeReport::ok(Some(model), elapsed()),
+                None => ProviderProbeReport::invalid_response(Some(model), elapsed()),
+            }
         })
     }
 }
@@ -871,6 +911,13 @@ fn chat_completions_endpoint(base_url: &str) -> String {
     } else {
         format!("{trimmed}{}", config::OPENAI_CHAT_COMPLETIONS_PATH)
     }
+}
+
+/// 只保留 scheme、host 与 port 的端点来源；用户信息、路径、query 与 fragment 都被丢弃。
+fn endpoint_origin(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    let origin = url.origin().ascii_serialization();
+    (origin != "null").then_some(origin)
 }
 
 /// 错误码为 [`config::CODE_PROVIDER_HTTP_STATUS`] 的 408 / 429 / 5xx 可重试。

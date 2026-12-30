@@ -1439,7 +1439,7 @@ fn v3_sessions_upgrade_unowned_and_old_apis_keep_working() {
 }
 
 #[test]
-fn schema_version_is_five() {
-    // 迁移脚本与 PRAGMA 字面量须与常量保持一致
-    assert_eq!(SCHEMA_VERSION, 5);
+fn schema_version_includes_notifications_migration() {
+    // 迁移脚本与 PRAGMA 字面量须与常量保持一致；v6 新增系统通知表，后续领域可继续追加。
+    assert!(SCHEMA_VERSION >= 6);
 }

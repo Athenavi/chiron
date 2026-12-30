@@ -273,6 +273,12 @@ fn run_service(
         };
         // 认证 / 会话存储与运行时迁移共用同一个 SqliteStore；网关只持有它的 Arc 克隆。
         let state = chiron_gateway::AppState::with_sqlite_store(gateway_config, Arc::clone(&store));
+        // CHIRON_WORKSPACE_ROOT（未设置时为 <data_dir>/workspace）同时作为鉴权的只读
+        // 工作区 API 根目录注入网关；工作区不可用时保持 None，接口返回 503。
+        let state = match &agent_workspace {
+            Some(workspace) => state.with_workspace(Arc::clone(workspace)),
+            None => state,
+        };
         let router = chiron_gateway::router(apply_agent_mode(state, agent_mode, agent_workspace));
         status.state.set_ready(ServiceInfo {
             gateway_addr,
@@ -315,6 +321,8 @@ fn run_service(
 ///
 /// 成功日志只包含规范化后的工作区路径，不记录文件内容或密钥。`workspace_override` 仅由测试
 /// 显式提供；生产启动使用 `CHIRON_WORKSPACE_ROOT`，未设置时回退到 `<data_dir>/workspace`。
+/// 成功解析的工作区既注入 Agent 工具，也通过 `AppState::with_workspace` 提供给鉴权的
+/// 只读 Workspace API（`/v1/workspace/tree`、`/v1/workspace/file`）。
 fn prepare_agent_workspace(
     data_dir: &Path,
     workspace_override: Option<&Path>,

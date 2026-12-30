@@ -34,16 +34,34 @@ use web_sys::{
 };
 
 use crate::client::{
-    ChironClient, EventStream, MessageListResponse, MessageSummary, TurnResult, UserPreferences,
+    ChironClient, EventStream, MessageListResponse, MessageSummary, ModelProbeResult, ModelsInfo,
+    NotificationListResponse, NotificationReadResult, NotificationsReadAllResult, TurnResult,
+    UsageQuery, UsageSummary, UserPreferences,
 };
 use crate::config::ClientConfig;
 use crate::error::{ClientError, TransportErrorKind};
+use crate::knowledge::{
+    CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest, KnowledgeBase, KnowledgeBasePage,
+    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSearchPage, KnowledgeSearchQuery,
+    UpdateKnowledgeDocumentRequest,
+};
+use crate::memory::{
+    MemoryCreateRequest, MemoryItem, MemoryListResponse, MemoryPurgeRequest, MemoryQuery,
+    MemoryUpdateRequest,
+};
+use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::protocol::{
     self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token,
-    parse_auth_payload, parse_json_body, parse_message, parse_message_list, parse_preferences,
-    parse_session, parse_session_list, parse_turn_result,
+    parse_auth_payload, parse_json_body, parse_knowledge_base, parse_knowledge_base_page,
+    parse_knowledge_document, parse_knowledge_document_page, parse_knowledge_search_page,
+    parse_memory, parse_memory_list, parse_memory_purge, parse_message, parse_message_list,
+    parse_model_probe, parse_models, parse_notification_list, parse_notification_read,
+    parse_notifications_read_all, parse_preferences, parse_session, parse_session_list,
+    parse_skill, parse_skill_page, parse_turn_result, parse_usage, parse_workspace_file,
+    parse_workspace_tree,
 };
 use crate::sse::{SseEvent, SseParser};
+use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
 /// Browser HTTP transport implementing [`ChironClient`] with Fetch and `ReadableStream`.
 ///
@@ -370,6 +388,441 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_preferences(value)
+    }
+
+    async fn get_models(&self) -> Result<ModelsInfo, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::models_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_models(value)
+    }
+
+    async fn probe_models(&self) -> Result<ModelProbeResult, ClientError> {
+        let body = protocol::probe_models_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::models_probe_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_model_probe(value)
+    }
+
+    async fn get_usage(&self, query: &UsageQuery) -> Result<UsageSummary, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::usage_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_usage(value)
+    }
+
+    async fn list_workspace(
+        &self,
+        path: &str,
+        depth: u32,
+        limit: u32,
+    ) -> Result<WorkspaceTree, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::workspace_tree_endpoint(&self.config, path, depth, limit),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_workspace_tree(value)
+    }
+
+    async fn read_workspace_file(&self, path: &str) -> Result<WorkspaceFile, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::workspace_file_endpoint(&self.config, path),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_workspace_file(value)
+    }
+
+    async fn list_notifications(
+        &self,
+        limit: u32,
+        offset: u32,
+        unread_only: bool,
+    ) -> Result<NotificationListResponse, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::notifications_page_endpoint(&self.config, limit, offset, unread_only),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_notification_list(value)
+    }
+
+    async fn mark_notification_read(
+        &self,
+        notification_id: &str,
+    ) -> Result<NotificationReadResult, ClientError> {
+        let body = protocol::notification_action_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::notification_read_endpoint(&self.config, notification_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_notification_read(value)
+    }
+
+    async fn mark_all_notifications_read(&self) -> Result<NotificationsReadAllResult, ClientError> {
+        let body = protocol::notification_action_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::notifications_read_all_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_notifications_read_all(value)
+    }
+
+    async fn list_knowledge_bases(
+        &self,
+        limit: u32,
+        offset: u32,
+        search: Option<&str>,
+    ) -> Result<KnowledgeBasePage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_bases_endpoint(&self.config, limit, offset, search),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_base_page(value)
+    }
+
+    async fn create_knowledge_base(
+        &self,
+        request: &CreateKnowledgeBaseRequest,
+    ) -> Result<KnowledgeBase, ClientError> {
+        let body = protocol::create_knowledge_base_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::knowledge_bases_collection_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_knowledge_base(value)
+    }
+
+    async fn get_knowledge_base(&self, kb_id: &str) -> Result<KnowledgeBase, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_base_endpoint(&self.config, kb_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_base(value)
+    }
+
+    async fn rename_knowledge_base(
+        &self,
+        kb_id: &str,
+        name: &str,
+    ) -> Result<KnowledgeBase, ClientError> {
+        let body = protocol::rename_knowledge_base_body(name)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::knowledge_base_endpoint(&self.config, kb_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_knowledge_base(value)
+    }
+
+    async fn delete_knowledge_base(&self, kb_id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::knowledge_base_endpoint(&self.config, kb_id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn list_knowledge_documents(
+        &self,
+        kb_id: &str,
+        limit: u32,
+        offset: u32,
+        search: Option<&str>,
+    ) -> Result<KnowledgeDocumentPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_documents_endpoint(&self.config, kb_id, limit, offset, search),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_document_page(value)
+    }
+
+    async fn create_knowledge_document(
+        &self,
+        kb_id: &str,
+        request: &CreateKnowledgeDocumentRequest,
+    ) -> Result<KnowledgeDocument, ClientError> {
+        let body = protocol::create_knowledge_document_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::knowledge_documents_collection_endpoint(&self.config, kb_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_knowledge_document(value)
+    }
+
+    async fn get_knowledge_document(
+        &self,
+        kb_id: &str,
+        doc_id: &str,
+    ) -> Result<KnowledgeDocument, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_document_endpoint(&self.config, kb_id, doc_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_document(value)
+    }
+
+    async fn update_knowledge_document(
+        &self,
+        kb_id: &str,
+        doc_id: &str,
+        update: &UpdateKnowledgeDocumentRequest,
+    ) -> Result<KnowledgeDocument, ClientError> {
+        let body = protocol::update_knowledge_document_body(update)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::knowledge_document_endpoint(&self.config, kb_id, doc_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_knowledge_document(value)
+    }
+
+    async fn delete_knowledge_document(
+        &self,
+        kb_id: &str,
+        doc_id: &str,
+    ) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::knowledge_document_endpoint(&self.config, kb_id, doc_id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn search_knowledge(
+        &self,
+        query: &KnowledgeSearchQuery,
+    ) -> Result<KnowledgeSearchPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_search_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_search_page(value)
+    }
+
+    async fn list_memories(&self, query: &MemoryQuery) -> Result<MemoryListResponse, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::memories_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_memory_list(value)
+    }
+
+    async fn get_memory(&self, id: &str) -> Result<MemoryItem, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::memory_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_memory(value)
+    }
+
+    async fn create_memory(
+        &self,
+        request: &MemoryCreateRequest,
+    ) -> Result<MemoryItem, ClientError> {
+        let body = protocol::create_memory_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::memories_collection_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_memory(value)
+    }
+
+    async fn update_memory(
+        &self,
+        id: &str,
+        request: &MemoryUpdateRequest,
+    ) -> Result<MemoryItem, ClientError> {
+        let body = protocol::update_memory_body(request)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::memory_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_memory(value)
+    }
+
+    async fn delete_memory(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::memory_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn purge_memories(&self, request: &MemoryPurgeRequest) -> Result<u64, ClientError> {
+        let body = protocol::purge_memories_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::memories_purge_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_memory_purge(value)
+    }
+
+    async fn list_skills(&self, query: &SkillQuery) -> Result<SkillPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::skills_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_skill_page(value)
+    }
+
+    async fn create_skill(&self, request: &CreateSkillRequest) -> Result<Skill, ClientError> {
+        let body = protocol::create_skill_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::skills_collection_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_skill(value)
+    }
+
+    async fn get_skill(&self, id: &str) -> Result<Skill, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::skill_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_skill(value)
+    }
+
+    async fn update_skill(
+        &self,
+        id: &str,
+        request: &UpdateSkillRequest,
+    ) -> Result<Skill, ClientError> {
+        let body = protocol::update_skill_body(request)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::skill_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_skill(value)
+    }
+
+    async fn set_skill_enabled(&self, id: &str, enabled: bool) -> Result<Skill, ClientError> {
+        let request = UpdateSkillRequest::enabled(enabled);
+        let body = protocol::update_skill_body(&request)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::skill_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_skill(value)
+    }
+
+    async fn delete_skill(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::skill_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
     }
 
     async fn list_messages(&self, session_id: &str) -> Result<MessageListResponse, ClientError> {

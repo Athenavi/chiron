@@ -34,6 +34,10 @@ pub enum StoreError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// 与已有记录冲突（同作用域重名、超过启用数量上限等）；调用方应按冲突处理，不覆盖已有数据。
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     /// 数据库中的 schema 版本高于本 crate 支持的版本。
     #[error("unsupported schema version {found} (supported up to {supported})")]
     UnsupportedSchema {

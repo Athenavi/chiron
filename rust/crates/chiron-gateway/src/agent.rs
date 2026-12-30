@@ -98,8 +98,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chiron_engine::{
     AgentRuntime, ApprovalArguments, ApprovalDecision, ApprovalError, ApprovalFuture, ApprovalGate,
-    ApprovalRequest, CancelHandle, EventType, Provider, ProviderMessage, RunEvent, ToolApproval,
-    ToolCall, ToolRegistry, TurnRequest, TurnStatus, Usage,
+    ApprovalRequest, CancelHandle, EventType, Provider, ProviderInfo, ProviderMessage,
+    ProviderProbeReport, RunEvent, ToolApproval, ToolCall, ToolRegistry, TurnRequest, TurnStatus,
+    Usage,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -180,6 +181,22 @@ impl AgentService {
     /// 底层 Provider。
     pub fn provider(&self) -> &Arc<dyn Provider> {
         &self.provider
+    }
+
+    /// 底层 Provider 的只读、无密钥描述（供 Models 页面展示）。
+    ///
+    /// 描述只包含家族、协议、模型名、凭据是否配置、端点 origin 与是否支持探活；
+    /// 不包含 API key、Authorization 头或带路径/query 的完整端点。
+    pub fn provider_info(&self) -> ProviderInfo {
+        self.provider.info()
+    }
+
+    /// 对底层 Provider 执行一次最小真实探活。
+    ///
+    /// 测试脚本/未实现探活的 Provider 返回 `Unsupported`；真实 OpenAI-compatible Provider
+    /// 会发出一个短 Chat Completions 请求。调用方负责整体超时与并发闸门。
+    pub async fn probe_provider(&self) -> ProviderProbeReport {
+        self.provider.probe().await
     }
 
     /// 注入的工具注册表（默认空表）。

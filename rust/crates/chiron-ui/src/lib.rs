@@ -41,6 +41,7 @@ pub mod dsh_theme;
 pub mod dsh_tokens;
 pub mod i18n;
 pub mod icons;
+pub mod pages;
 pub mod shell;
 pub mod theme;
 pub mod tokens;

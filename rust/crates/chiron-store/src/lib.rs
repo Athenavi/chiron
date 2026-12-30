@@ -34,18 +34,55 @@
 //! assert!(store.get_session_scoped(&scope, &session.id).unwrap().is_some());
 //! ```
 
+mod agents;
 mod error;
+mod knowledge;
+mod memory;
 mod migrations;
 mod model;
+mod skills;
 mod store;
 
 pub use error::{StoreError, StoreResult};
+pub use agents::{
+    AGENT_DEFAULT_PAGE_LIMIT, AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES,
+    AGENT_MODEL_MAX_CHARS, AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_SEARCH_MAX_CHARS,
+    AGENT_SEARCH_MAX_TERMS, AGENT_TOOLS_MAX_COUNT, AGENT_TOOL_NAME_MAX_CHARS,
+    AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentOwner, AgentPage, AgentProfile,
+    AgentQuery, AgentUpdate, AgentVisibility, NewAgent,
+};
+pub use knowledge::{
+    AVAILABLE_KNOWLEDGE_FORMATS, KNOWLEDGE_DEFAULT_PAGE_LIMIT,
+    KNOWLEDGE_DESCRIPTION_MAX_CHARS, KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES,
+    KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT, KNOWLEDGE_NAME_MAX_CHARS,
+    KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_TERMS,
+    KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS,
+    KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage,
+    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeDocumentUpdate,
+    KnowledgeOwner, KnowledgeSearchHit, KnowledgeSearchPage, NewKnowledgeBase,
+    NewKnowledgeDocument,
+};
+pub use memory::{
+    MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT, MEMORY_MAX_PER_OWNER, MEMORY_MAX_TAGS,
+    MEMORY_PAGE_MAX_LIMIT, MEMORY_SEARCH_MAX_CHARS, MEMORY_SOURCE_MANUAL, MEMORY_TAG_MAX_CHARS,
+    MemoryKind, MemoryLevel, MemoryOwner, MemoryPage, MemoryPurge, MemoryQuery, MemoryRecord,
+    MemoryUpdate, NewMemory,
+};
 pub use migrations::SCHEMA_VERSION;
+pub use skills::{
+    NewSkill, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
+    SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SEARCH_MAX_CHARS,
+    SKILL_SEARCH_MAX_TERMS, SKILL_SOURCE_MANUAL, SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS,
+    SKILL_TAGS_MAX_COUNT, Skill, SkillOwner, SkillPage, SkillQuery, SkillUpdate,
+};
 pub use model::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, AuthToken, DEFAULT_LANGUAGE, DEFAULT_THEME,
-    DEFAULT_USER_ROLE, DEFAULT_USER_TENANT_ID, Message, NewAuthToken, NewEvent, NewMessage,
-    NewSession, NewTurn, NewUser, PREFERENCES_MAX_BYTES, PreferenceScope, PreferencesRecord,
-    RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus, User, UserPreferences,
-    UserUpdate,
+    DEFAULT_USER_ROLE, DEFAULT_USER_TENANT_ID, Message, NOTIFICATION_DETAIL_MAX_CHARS,
+    NOTIFICATION_PAGE_MAX_LIMIT, NewAuthToken, NewEvent, NewMessage, NewSession, NewTurn, NewUser,
+    NotificationKind, NotificationPage, NotificationReadState, NotificationReadSummary,
+    NotificationRecord, NotificationScope, PREFERENCES_MAX_BYTES, PreferenceScope,
+    PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus,
+    UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals, User,
+    UserPreferences, UserUpdate,
 };
 pub use store::{SqliteStore, new_id, now_ms};

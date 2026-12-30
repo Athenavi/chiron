@@ -21,9 +21,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use chiron_store::{
+    KnowledgeDocumentUpdate as StoreKnowledgeDocumentUpdate, KnowledgeOwner as StoreKnowledgeOwner,
+    NewKnowledgeDocument as StoreNewKnowledgeDocument,
     Message as StoreMessage, NewAuthToken, NewEvent as StoreNewEvent,
     NewMessage as StoreNewMessage, NewSession as StoreNewSession, NewTurn as StoreNewTurn,
-    NewUser as StoreNewUser, PreferenceScope as StorePreferenceScope, Session as StoreSession,
+    NewUser as StoreNewUser, NotificationScope as StoreNotificationScope,
+    PreferenceScope as StorePreferenceScope, Session as StoreSession,
     SessionScope as StoreSessionScope, SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome,
     User as StoreUser, UserPreferences as StoreUserPreferences, UserUpdate,
 };
@@ -38,12 +41,22 @@ use crate::config::{
     ROLE_OWNER, SESSION_ID_PREFIX, SESSION_TITLE_MAX_CHARS, USER_ID_PREFIX,
 };
 use crate::id::{prefixed_id, random_hex};
+use crate::knowledge::{
+    KnowledgeBase, KnowledgeBasePage, KnowledgeDocument, KnowledgeDocumentPage,
+    KnowledgeDocumentUpdate, KnowledgeOutcome, KnowledgeSearchPage, KnowledgeStore,
+    NewKnowledgeBase, NewKnowledgeDocument,
+};
+use crate::notifications::{
+    NotificationMarkOutcome, NotificationPage, NotificationReadSummary, NotificationStore,
+};
 use crate::preferences::{PreferencesStore, UserPreferences};
 use crate::session::{
     AgentMessageRecord, AgentMessageRole, MessageList, MessageOutcome, MessageRecord, NewSession,
     SessionPage, SessionRecord, SessionStore, TurnFinish, TurnTerminalStatus, normalize_title,
     now_rfc3339, rfc3339_utc,
 };
+use crate::skills::{SkillOutcome, SkillStore, build_skill_context};
+use crate::usage::{UsageQuery, UsageStore, UsageSummary};
 
 /// 使用 [`SqliteStore`] 的认证存储。
 #[derive(Clone)]
@@ -334,6 +347,128 @@ impl PreferencesStore for SqlitePreferencesStore {
             Ok(record) => Some(store_preferences_into_gateway(record.preferences)),
             Err(error) => {
                 tracing::error!(%error, "sqlite preferences store: failed to save preferences");
+                None
+            }
+        }
+    }
+}
+
+/// 使用 [`SqliteStore`] 的用量存储。
+///
+/// 只通过 `user.id` + `user.tenant_id` 构造的 [`StoreSessionScope`] 聚合 `turns`；存储错误、
+/// 迁移后的不支持 schema、或区间内的损坏值都返回 `None`，由路由按 500 拒绝，绝不伪装成
+/// 全 0 的合法用量。
+#[derive(Clone)]
+pub struct SqliteUsageStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqliteUsageStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteUsageStore").finish_non_exhaustive()
+    }
+}
+
+impl SqliteUsageStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+}
+
+impl UsageStore for SqliteUsageStore {
+    fn try_usage(&self, user: &AuthUser, query: &UsageQuery) -> Option<UsageSummary> {
+        match self.store.usage_summary_for(&store_scope(user), query) {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                tracing::error!(%error, "sqlite usage store: failed to aggregate turn usage");
+                None
+            }
+        }
+    }
+}
+
+/// 使用 [`SqliteStore`] 的系统通知存储。
+///
+/// 只通过 `user.id` + `user.tenant_id` 构造的 [`StoreNotificationScope`] 读取 / 标记
+/// `notifications`；不存在“指定其他用户或租户”的入口。存储错误或损坏数据返回 `None` /
+/// [`NotificationMarkOutcome::Unavailable`]，由路由按 500 拒绝，绝不伪装成空列表或已读成功。
+#[derive(Clone)]
+pub struct SqliteNotificationStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqliteNotificationStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteNotificationStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqliteNotificationStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+}
+
+impl NotificationStore for SqliteNotificationStore {
+    fn try_list(
+        &self,
+        user: &AuthUser,
+        limit: u32,
+        offset: u32,
+        unread_only: bool,
+    ) -> Option<NotificationPage> {
+        match self
+            .store
+            .list_notifications(&notification_scope(user), limit, offset, unread_only)
+        {
+            Ok(page) => Some(page),
+            Err(error) => {
+                tracing::error!(%error, "sqlite notification store: failed to list notifications");
+                None
+            }
+        }
+    }
+
+    fn try_mark_read(&self, user: &AuthUser, notification_id: &str) -> NotificationMarkOutcome {
+        match self
+            .store
+            .mark_notification_read(&notification_scope(user), notification_id)
+        {
+            Ok(state) => match state.notification {
+                Some(notification) => NotificationMarkOutcome::Found {
+                    notification,
+                    unread: state.unread,
+                },
+                None => NotificationMarkOutcome::NotFound,
+            },
+            Err(error) => {
+                tracing::error!(%error, "sqlite notification store: failed to mark notification read");
+                NotificationMarkOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_mark_all_read(&self, user: &AuthUser) -> Option<NotificationReadSummary> {
+        match self
+            .store
+            .mark_all_notifications_read(&notification_scope(user))
+        {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                tracing::error!(%error, "sqlite notification store: failed to mark notifications read");
                 None
             }
         }
@@ -665,6 +800,11 @@ fn preference_scope(user: &AuthUser) -> StorePreferenceScope {
     StorePreferenceScope::new(&user.id, user.tenant_id)
 }
 
+/// 把已认证用户映射为通知作用域；空用户 id / 非正租户由存储层校验并拒绝。
+fn notification_scope(user: &AuthUser) -> StoreNotificationScope {
+    StoreNotificationScope::new(&user.id, user.tenant_id)
+}
+
 /// SQLite 偏好 → 网关 DTO。
 fn store_preferences_into_gateway(preferences: StoreUserPreferences) -> UserPreferences {
     UserPreferences {
@@ -784,6 +924,406 @@ fn ms_to_rfc3339(ms: i64) -> String {
 /// token 计数转为存储列的 `i64`；超出范围按最大值饱和，不产生负数。
 fn token_count_to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// 使用 [`SqliteStore`] 的知识库 / 文档存储。
+///
+/// 作用域只由 `user.id` + `user.tenant_id` 构造的 [`StoreKnowledgeOwner`] 决定；
+/// 存储未迁移、不可用或数据损坏都映射为 [`KnowledgeOutcome::Unavailable`]（路由 500），
+/// 输入不合法映射为 [`KnowledgeOutcome::Invalid`]（路由 400），不存在的资源映射为
+/// [`KnowledgeOutcome::NotFound`]（路由 404）。不存在任何“指定其他用户 / 租户”的入口。
+#[derive(Clone)]
+pub struct SqliteKnowledgeStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqliteKnowledgeStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteKnowledgeStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqliteKnowledgeStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+}
+
+fn store_knowledge_owner(user: &AuthUser) -> StoreKnowledgeOwner {
+    StoreKnowledgeOwner::new(user.id.clone(), user.tenant_id)
+}
+
+fn knowledge_result<T>(
+    operation: &'static str,
+    result: chiron_store::StoreResult<T>,
+) -> KnowledgeOutcome<T> {
+    match result {
+        Ok(value) => KnowledgeOutcome::Success(value),
+        Err(StoreError::InvalidInput(_)) => KnowledgeOutcome::Invalid,
+        Err(error) => {
+            tracing::error!(%error, operation, "sqlite knowledge store: operation failed");
+            KnowledgeOutcome::Unavailable
+        }
+    }
+}
+
+fn knowledge_optional<T>(
+    operation: &'static str,
+    result: chiron_store::StoreResult<Option<T>>,
+) -> KnowledgeOutcome<T> {
+    match result {
+        Ok(Some(value)) => KnowledgeOutcome::Success(value),
+        Ok(None) => KnowledgeOutcome::NotFound,
+        Err(StoreError::InvalidInput(_)) => KnowledgeOutcome::Invalid,
+        Err(error) => {
+            tracing::error!(%error, operation, "sqlite knowledge store: operation failed");
+            KnowledgeOutcome::Unavailable
+        }
+    }
+}
+
+fn knowledge_deleted(
+    operation: &'static str,
+    result: chiron_store::StoreResult<bool>,
+) -> KnowledgeOutcome<()> {
+    match result {
+        Ok(true) => KnowledgeOutcome::Success(()),
+        Ok(false) => KnowledgeOutcome::NotFound,
+        Err(StoreError::InvalidInput(_)) => KnowledgeOutcome::Invalid,
+        Err(error) => {
+            tracing::error!(%error, operation, "sqlite knowledge store: operation failed");
+            KnowledgeOutcome::Unavailable
+        }
+    }
+}
+
+impl KnowledgeStore for SqliteKnowledgeStore {
+    fn try_list_bases(
+        &self,
+        user: &AuthUser,
+        limit: u32,
+        offset: u32,
+        search: Option<&str>,
+    ) -> KnowledgeOutcome<KnowledgeBasePage> {
+        knowledge_result(
+            "list knowledge bases",
+            self.store
+                .list_knowledge_bases(&store_knowledge_owner(user), limit, offset, search),
+        )
+    }
+
+    fn try_create_base(
+        &self,
+        user: &AuthUser,
+        new: NewKnowledgeBase,
+    ) -> KnowledgeOutcome<KnowledgeBase> {
+        let new = chiron_store::NewKnowledgeBase {
+            name: new.name,
+            description: new.description,
+        };
+        knowledge_result(
+            "create knowledge base",
+            self.store.create_knowledge_base(&store_knowledge_owner(user), new),
+        )
+    }
+
+    fn try_get_base(&self, user: &AuthUser, id: &str) -> KnowledgeOutcome<KnowledgeBase> {
+        knowledge_optional(
+            "get knowledge base",
+            self.store
+                .get_knowledge_base(&store_knowledge_owner(user), id),
+        )
+    }
+
+    fn try_rename_base(
+        &self,
+        user: &AuthUser,
+        id: &str,
+        name: &str,
+    ) -> KnowledgeOutcome<KnowledgeBase> {
+        knowledge_optional(
+            "rename knowledge base",
+            self.store
+                .rename_knowledge_base(&store_knowledge_owner(user), id, name),
+        )
+    }
+
+    fn try_delete_base(&self, user: &AuthUser, id: &str) -> KnowledgeOutcome<()> {
+        knowledge_deleted(
+            "delete knowledge base",
+            self.store
+                .delete_knowledge_base(&store_knowledge_owner(user), id),
+        )
+    }
+
+    fn try_list_documents(
+        &self,
+        user: &AuthUser,
+        kb_id: &str,
+        limit: u32,
+        offset: u32,
+        search: Option<&str>,
+    ) -> KnowledgeOutcome<KnowledgeDocumentPage> {
+        knowledge_optional(
+            "list knowledge documents",
+            self.store.list_knowledge_documents(
+                &store_knowledge_owner(user),
+                kb_id,
+                limit,
+                offset,
+                search,
+            ),
+        )
+    }
+
+    fn try_create_document(
+        &self,
+        user: &AuthUser,
+        kb_id: &str,
+        new: NewKnowledgeDocument,
+    ) -> KnowledgeOutcome<KnowledgeDocument> {
+        let new = StoreNewKnowledgeDocument {
+            title: new.title,
+            content: new.content,
+            format: new.format,
+            source: new.source,
+            tags: new.tags,
+        };
+        knowledge_optional(
+            "create knowledge document",
+            self.store
+                .create_knowledge_document(&store_knowledge_owner(user), kb_id, new),
+        )
+    }
+
+    fn try_get_document(
+        &self,
+        user: &AuthUser,
+        kb_id: &str,
+        doc_id: &str,
+    ) -> KnowledgeOutcome<KnowledgeDocument> {
+        knowledge_optional(
+            "get knowledge document",
+            self.store
+                .get_knowledge_document(&store_knowledge_owner(user), kb_id, doc_id),
+        )
+    }
+
+    fn try_update_document(
+        &self,
+        user: &AuthUser,
+        kb_id: &str,
+        doc_id: &str,
+        update: KnowledgeDocumentUpdate,
+    ) -> KnowledgeOutcome<KnowledgeDocument> {
+        let update = StoreKnowledgeDocumentUpdate {
+            title: update.title,
+            content: update.content,
+            format: update.format,
+            source: update.source,
+            tags: update.tags,
+        };
+        knowledge_optional(
+            "update knowledge document",
+            self.store
+                .update_knowledge_document(&store_knowledge_owner(user), kb_id, doc_id, update),
+        )
+    }
+
+    fn try_delete_document(
+        &self,
+        user: &AuthUser,
+        kb_id: &str,
+        doc_id: &str,
+    ) -> KnowledgeOutcome<()> {
+        knowledge_deleted(
+            "delete knowledge document",
+            self.store
+                .delete_knowledge_document(&store_knowledge_owner(user), kb_id, doc_id),
+        )
+    }
+
+    fn try_search(
+        &self,
+        user: &AuthUser,
+        query: &str,
+        kb_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeOutcome<KnowledgeSearchPage> {
+        knowledge_optional(
+            "search knowledge documents",
+            self.store.search_knowledge_documents(
+                &store_knowledge_owner(user),
+                query,
+                kb_id,
+                limit,
+                offset,
+            ),
+        )
+    }
+}
+
+/// 使用 [`SqliteStore`] 的 Skills 存储适配器：只按认证用户的 `id` + `tenant_id` 读写 `skills`。
+///
+/// 输入非法映射为 [`SkillOutcome::Invalid`]（400），重名 / 启用超限映射为
+/// [`SkillOutcome::Conflict`]（409），不存在或属于他人映射为 [`SkillOutcome::NotFound`]（404），
+/// 存储不可用或数据损坏映射为 [`SkillOutcome::Unavailable`]（500）。不存在任何“指定其他用户 /
+/// 租户”的入口。
+#[derive(Clone)]
+pub struct SqliteSkillStore {
+    store: Arc<SqliteStore>,
+}
+
+impl fmt::Debug for SqliteSkillStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteSkillStore").finish_non_exhaustive()
+    }
+}
+
+impl SqliteSkillStore {
+    /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self { store }
+    }
+
+    /// 共享的底层 SQLite 存储。
+    pub fn store(&self) -> &Arc<SqliteStore> {
+        &self.store
+    }
+}
+
+fn store_skill_owner(user: &AuthUser) -> chiron_store::SkillOwner {
+    chiron_store::SkillOwner::new(user.id.clone(), user.tenant_id)
+}
+
+fn skill_result<T>(
+    operation: &'static str,
+    result: chiron_store::StoreResult<T>,
+) -> SkillOutcome<T> {
+    match result {
+        Ok(value) => SkillOutcome::Success(value),
+        Err(StoreError::InvalidInput(_)) => SkillOutcome::Invalid,
+        Err(StoreError::Conflict(_)) => SkillOutcome::Conflict,
+        Err(error) => {
+            tracing::error!(%error, operation, "sqlite skill store: operation failed");
+            SkillOutcome::Unavailable
+        }
+    }
+}
+
+fn skill_optional<T>(
+    operation: &'static str,
+    result: chiron_store::StoreResult<Option<T>>,
+) -> SkillOutcome<T> {
+    match result {
+        Ok(Some(value)) => SkillOutcome::Success(value),
+        Ok(None) => SkillOutcome::NotFound,
+        Err(StoreError::InvalidInput(_)) => SkillOutcome::Invalid,
+        Err(StoreError::Conflict(_)) => SkillOutcome::Conflict,
+        Err(error) => {
+            tracing::error!(%error, operation, "sqlite skill store: operation failed");
+            SkillOutcome::Unavailable
+        }
+    }
+}
+
+fn skill_deleted(
+    operation: &'static str,
+    result: chiron_store::StoreResult<bool>,
+) -> SkillOutcome<()> {
+    match result {
+        Ok(true) => SkillOutcome::Success(()),
+        Ok(false) => SkillOutcome::NotFound,
+        Err(StoreError::InvalidInput(_)) => SkillOutcome::Invalid,
+        Err(StoreError::Conflict(_)) => SkillOutcome::Conflict,
+        Err(error) => {
+            tracing::error!(%error, operation, "sqlite skill store: operation failed");
+            SkillOutcome::Unavailable
+        }
+    }
+}
+
+impl SkillStore for SqliteSkillStore {
+    fn try_list_skills(
+        &self,
+        user: &AuthUser,
+        query: &chiron_store::SkillQuery,
+    ) -> SkillOutcome<chiron_store::SkillPage> {
+        skill_result(
+            "list skills",
+            self.store.list_skills(&store_skill_owner(user), query),
+        )
+    }
+
+    fn try_create_skill(
+        &self,
+        user: &AuthUser,
+        new: chiron_store::NewSkill,
+    ) -> SkillOutcome<chiron_store::Skill> {
+        skill_result(
+            "create skill",
+            self.store.create_skill(&store_skill_owner(user), new),
+        )
+    }
+
+    fn try_get_skill(&self, user: &AuthUser, id: &str) -> SkillOutcome<chiron_store::Skill> {
+        skill_optional(
+            "get skill",
+            self.store.get_skill(&store_skill_owner(user), id),
+        )
+    }
+
+    fn try_update_skill(
+        &self,
+        user: &AuthUser,
+        id: &str,
+        update: chiron_store::SkillUpdate,
+    ) -> SkillOutcome<chiron_store::Skill> {
+        skill_optional(
+            "update skill",
+            self.store
+                .update_skill(&store_skill_owner(user), id, update),
+        )
+    }
+
+    fn try_set_skill_enabled(
+        &self,
+        user: &AuthUser,
+        id: &str,
+        enabled: bool,
+    ) -> SkillOutcome<chiron_store::Skill> {
+        skill_optional(
+            "set skill enabled",
+            self.store
+                .set_skill_enabled(&store_skill_owner(user), id, enabled),
+        )
+    }
+
+    fn try_delete_skill(&self, user: &AuthUser, id: &str) -> SkillOutcome<()> {
+        skill_deleted(
+            "delete skill",
+            self.store.delete_skill(&store_skill_owner(user), id),
+        )
+    }
+
+    fn try_skill_context_for_turn(&self, user: &AuthUser) -> SkillOutcome<Option<String>> {
+        match self.store.list_enabled_skills(&store_skill_owner(user)) {
+            Ok(skills) => SkillOutcome::Success(build_skill_context(&skills)),
+            Err(StoreError::InvalidInput(_)) => SkillOutcome::Invalid,
+            Err(error) => {
+                tracing::error!(%error, operation = "load enabled skills", "sqlite skill store: operation failed");
+                SkillOutcome::Unavailable
+            }
+        }
+    }
 }
 
 #[cfg(test)]

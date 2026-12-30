@@ -114,6 +114,8 @@ pub struct ProviderError {
     pub code: Option<String>,
     /// 重试同一请求是否可能成功。
     pub retryable: bool,
+    /// 上游 HTTP 状态码；仅当失败来自非 2xx 响应时存在，便于上层做稳定分类。
+    pub http_status: Option<u16>,
 }
 
 impl ProviderError {
@@ -123,6 +125,7 @@ impl ProviderError {
             message: message.into(),
             code: None,
             retryable: false,
+            http_status: None,
         }
     }
 
@@ -138,11 +141,181 @@ impl ProviderError {
         self
     }
 
+    /// 记录上游 HTTP 状态码（仅用于稳定分类，不改变错误文案）。
+    pub fn with_http_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
+    }
+
     /// 生效的错误码。
     pub fn code(&self) -> &str {
         self.code.as_deref().unwrap_or(config::CODE_PROVIDER_ERROR)
     }
 }
+
+/// Provider 的只读、无密钥描述，可安全返回给 UI。
+///
+/// 该结构不包含 API key、Authorization 头或带路径/query 的完整端点；`endpoint_origin`
+/// 只保留 scheme、host 与 port，用于让用户确认自己配置的是哪一个服务端。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderInfo {
+    /// Provider 家族，例如 `openai_compatible` / `mock` / `unknown`。
+    pub provider_type: &'static str,
+    /// 协议，例如 `openai_chat_completions` / `mock` / `unknown`。
+    pub protocol: &'static str,
+    /// 配置的模型名；未知时为 `None`。
+    pub model: Option<String>,
+    /// 是否已配置凭据（仅布尔值，绝不包含凭据本身）。
+    pub credentials_configured: bool,
+    /// 端点 origin（`scheme://host[:port]`）；不含 userinfo、路径、query 或 fragment。
+    pub endpoint_origin: Option<String>,
+    /// 是否支持真实探活。测试脚本 Provider 为 `false`，以免把脚本事件当真实连接。
+    pub probe_supported: bool,
+}
+
+impl ProviderInfo {
+    /// 自定义 Provider 未提供描述时的安全默认值：未知且不可探测。
+    pub fn unknown() -> Self {
+        Self {
+            provider_type: config::PROVIDER_TYPE_UNKNOWN,
+            protocol: config::PROVIDER_PROTOCOL_UNKNOWN,
+            model: None,
+            credentials_configured: false,
+            endpoint_origin: None,
+            probe_supported: false,
+        }
+    }
+}
+
+/// 一次探活的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderProbeStatus {
+    /// 真实请求成功（收到上游流事件）。
+    Ok,
+    /// 真实请求失败；具体分类见 [`ProviderProbeReport::code`]。
+    Failed,
+    /// 当前 Provider 不支持安全探测；不是成功，也不是连接失败。
+    Unsupported,
+}
+
+impl ProviderProbeStatus {
+    /// 稳定字符串，用于跨层 DTO。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => config::PROBE_CODE_OK,
+            Self::Failed => "failed",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// 一次真实连通性探测的结果。
+///
+/// 结果只包含稳定状态、分类码、布尔重试标记、可选上游 HTTP 状态、耗时与模型名；
+/// **不包含**上游错误文案、请求头、密钥或完整端点，因此可安全地经 gateway 返回给 UI。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderProbeReport {
+    /// 探活状态。
+    pub status: ProviderProbeStatus,
+    /// 稳定结果码（成功为 `ok`，失败时见 [`config`] 的 `PROBE_CODE_*`）。
+    pub code: &'static str,
+    /// 同样的请求之后重试是否可能成功。
+    pub retryable: bool,
+    /// 上游 HTTP 状态码（仅非 2xx 失败时存在）。
+    pub http_status: Option<u16>,
+    /// 从发起请求到收到首个流事件（或失败）的耗时，毫秒。
+    pub latency_ms: u64,
+    /// 被探测的模型名。
+    pub model: Option<String>,
+}
+
+impl ProviderProbeReport {
+    /// 真实请求成功。
+    pub fn ok(model: Option<String>, latency_ms: u64) -> Self {
+        Self {
+            status: ProviderProbeStatus::Ok,
+            code: config::PROBE_CODE_OK,
+            retryable: false,
+            http_status: None,
+            latency_ms,
+            model,
+        }
+    }
+
+    /// Provider 不支持安全探测。
+    pub fn unsupported(model: Option<String>) -> Self {
+        Self {
+            status: ProviderProbeStatus::Unsupported,
+            code: config::PROBE_CODE_UNSUPPORTED,
+            retryable: false,
+            http_status: None,
+            latency_ms: 0,
+            model,
+        }
+    }
+
+    /// 由 Provider 错误生成分类结果。
+    pub fn failed(error: &ProviderError, model: Option<String>, latency_ms: u64) -> Self {
+        Self {
+            status: ProviderProbeStatus::Failed,
+            code: probe_code_for_error(error),
+            retryable: error.retryable,
+            http_status: error.http_status,
+            latency_ms,
+            model,
+        }
+    }
+
+    /// 等待对方超时（由调用方/网关施加的整体超时）。
+    pub fn timeout(model: Option<String>, latency_ms: u64) -> Self {
+        Self {
+            status: ProviderProbeStatus::Failed,
+            code: config::PROBE_CODE_TIMEOUT,
+            retryable: true,
+            http_status: None,
+            latency_ms,
+            model,
+        }
+    }
+
+    /// 上游在未给出失败事件的情况下结束，按不完整响应处理。
+    pub fn invalid_response(model: Option<String>, latency_ms: u64) -> Self {
+        Self {
+            status: ProviderProbeStatus::Failed,
+            code: config::PROBE_CODE_INVALID_RESPONSE,
+            retryable: false,
+            http_status: None,
+            latency_ms,
+            model,
+        }
+    }
+}
+
+/// 把 [`ProviderError`] 映射为稳定的探测结果码。
+pub fn probe_code_for_error(error: &ProviderError) -> &'static str {
+    match error.code() {
+        config::CODE_PROVIDER_HTTP_STATUS => match error.http_status {
+            Some(401) => config::PROBE_CODE_UPSTREAM_UNAUTHORIZED,
+            Some(403) => config::PROBE_CODE_UPSTREAM_FORBIDDEN,
+            Some(404) => config::PROBE_CODE_UPSTREAM_NOT_FOUND,
+            Some(400 | 422) => config::PROBE_CODE_UPSTREAM_BAD_REQUEST,
+            Some(429) => config::PROBE_CODE_UPSTREAM_RATE_LIMITED,
+            Some(500..=599) => config::PROBE_CODE_UPSTREAM_SERVER_ERROR,
+            _ => config::PROBE_CODE_UPSTREAM_STATUS,
+        },
+        config::CODE_PROVIDER_TIMEOUT => config::PROBE_CODE_TIMEOUT,
+        config::CODE_PROVIDER_TRANSPORT => config::PROBE_CODE_TRANSPORT,
+        config::CODE_PROVIDER_RESPONSE_INVALID | config::CODE_PROVIDER_STREAM_INCOMPLETE => {
+            config::PROBE_CODE_INVALID_RESPONSE
+        }
+        config::CODE_PROVIDER_STREAM_ERROR => config::PROBE_CODE_STREAM_ERROR,
+        config::CODE_PROVIDER_INVALID_CONFIG => config::PROBE_CODE_INVALID_CONFIG,
+        _ => config::PROBE_CODE_PROVIDER_ERROR,
+    }
+}
+
+/// Provider 探活 future。
+pub type ProviderProbeFuture<'a> = Pin<Box<dyn Future<Output = ProviderProbeReport> + Send + 'a>>;
 
 /// Provider 输出流；运行时读取到 [`ProviderEvent::Finished`] 或 [`ProviderEvent::Failed`] 为止。
 pub type ProviderStream = Pin<Box<dyn Stream<Item = ProviderEvent> + Send + 'static>>;
@@ -155,6 +328,20 @@ pub type ProviderFuture<'a> =
 pub trait Provider: Send + Sync {
     /// 打开一次模型调用；`request` 归 Provider 所有，返回的流必须独立于它。
     fn stream(&self, request: ProviderRequest) -> ProviderFuture<'_>;
+
+    /// 返回可安全展示的 Provider 描述；自定义实现默认是“未知且不可探测”。
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo::unknown()
+    }
+
+    /// 对 Provider 做一次最小真实探活（例如一条极短的 Chat Completions 请求）。
+    ///
+    /// 默认实现明确返回 [`ProviderProbeStatus::Unsupported`]，绝不伪造成功；只有掌握真实
+    /// 传输细节的实现（如 [`crate::openai::OpenAiCompatibleProvider`]）才覆盖它。
+    fn probe(&self) -> ProviderProbeFuture<'_> {
+        let model = self.info().model;
+        Box::pin(async move { ProviderProbeReport::unsupported(model) })
+    }
 }
 
 /// [`MockProvider`] 的一步脚本：`Ok(events)` 为本次调用依次产出的事件，`Err` 为建流失败。
@@ -206,5 +393,16 @@ impl Provider for MockProvider {
                 None => Err(ProviderError::new(config::ERR_MOCK_SCRIPT_EXHAUSTED)),
             }
         })
+    }
+
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo {
+            provider_type: config::PROVIDER_TYPE_MOCK,
+            protocol: config::PROVIDER_PROTOCOL_MOCK,
+            model: None,
+            credentials_configured: false,
+            endpoint_origin: None,
+            probe_supported: false,
+        }
     }
 }

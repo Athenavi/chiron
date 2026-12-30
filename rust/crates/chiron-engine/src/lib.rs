@@ -64,8 +64,9 @@ pub use error_payload::ErrorPayload;
 pub use event::{EventType, RunEvent, ensure_event_size};
 pub use openai::{ApiKey, OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 pub use provider::{
-    MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture,
-    ProviderMessage, ProviderRequest, ProviderStream, ToolCall, Usage,
+    MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture, ProviderInfo,
+    ProviderMessage, ProviderProbeFuture, ProviderProbeReport, ProviderProbeStatus,
+    ProviderRequest, ProviderStream, ToolCall, Usage,
 };
 pub use runtime::{
     AgentRuntime, ApprovalError, ApprovalFuture, ApprovalGate, ApprovalRequest, RuntimeError,

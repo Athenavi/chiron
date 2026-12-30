@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -19,6 +19,21 @@ const MIGRATION_V2: &str = include_str!("schema_v2.sql");
 
 /// 版本 5：按用户 / 租户隔离的 UI 偏好（`user_preferences`）。
 const MIGRATION_V5: &str = include_str!("schema_v5.sql");
+
+/// 版本 6：按用户 / 租户隔离的系统通知（`notifications`）。
+const MIGRATION_V6: &str = include_str!("schema_v6.sql");
+
+/// 版本 7：按用户 / 租户隔离的手动记忆（`memories`）。
+const MIGRATION_V7: &str = include_str!("schema_v7.sql");
+
+/// 版本 8：按用户 / 租户隔离的知识库与纯文本文档（`knowledge_bases` / `knowledge_documents`）。
+const MIGRATION_V8: &str = include_str!("schema_v8.sql");
+
+/// 版本 9：按用户 / 租户隔离的用户自建技能（`skills`）。
+const MIGRATION_V9: &str = include_str!("schema_v9.sql");
+
+/// 版本 10：按用户 / 租户隔离的 Agent Profiles（`agents`）。
+const MIGRATION_V10: &str = include_str!("schema_v10.sql");
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -96,8 +111,23 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 5 {
         apply_v5(conn)?;
     }
+    if current < 6 {
+        apply_v6(conn)?;
+    }
+    if current < 7 {
+        apply_v7(conn)?;
+    }
+    if current < 8 {
+        apply_v8(conn)?;
+    }
+    if current < 9 {
+        apply_v9(conn)?;
+    }
+    if current < 10 {
+        apply_v10(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 5, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 10, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -173,6 +203,46 @@ fn apply_v5(conn: &mut Connection) -> StoreResult<()> {
     apply_script(conn, MIGRATION_V5, "PRAGMA user_version = 5;")
 }
 
+/// 应用版本 6：新建按 (tenant_id, user_id) 隔离的系统通知表。
+///
+/// 建表脚本使用 `IF NOT EXISTS`，整个升级在单个事务内完成；失败时不会留下表或版本号，
+/// 也不会触碰此前版本已有的会话 / 消息 / 回合 / 账号 / 偏好数据。
+fn apply_v6(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V6, "PRAGMA user_version = 6;")
+}
+
+/// 应用版本 7：新建按 (tenant_id, user_id) 隔离的手动记忆表。
+///
+/// 建表脚本使用 `IF NOT EXISTS`，整个升级在单个事务内完成；失败时不会留下表或版本号，
+/// 也不会触碰此前版本已有的任何数据。
+fn apply_v7(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V7, "PRAGMA user_version = 7;")
+}
+
+/// 应用版本 8：新建按 (tenant_id, user_id) 隔离的知识库 / 文档表、索引与作用域触发器。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v7 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引、触发器或版本号。
+fn apply_v8(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V8, "PRAGMA user_version = 8;")
+}
+
+/// 应用版本 9：新建按 (tenant_id, user_id) 隔离的用户自建技能表（`skills`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v8 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。
+fn apply_v9(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V9, "PRAGMA user_version = 9;")
+}
+
+/// 应用版本 10：新建按 (tenant_id, user_id) 隔离的 Agent Profiles 表（`agents`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v9 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。
+fn apply_v10(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V10, "PRAGMA user_version = 10;")
+}
+
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
 fn apply_script(conn: &mut Connection, script: &str, set_version_sql: &str) -> StoreResult<()> {
     let tx = conn.transaction()?;
@@ -213,12 +283,13 @@ mod tests {
                 "SELECT COUNT(*) FROM sqlite_master
                  WHERE type = 'table' AND name IN
                      ('sessions', 'messages', 'turns', 'run_events',
-                      'users', 'auth_tokens', 'settings', 'user_preferences')",
+                      'users', 'auth_tokens', 'settings', 'user_preferences',
+                      'notifications')",
                 [],
                 |row| row.get(0),
             )
             .expect("count tables");
-        assert_eq!(tables, 8);
+        assert_eq!(tables, 9);
     }
 
     #[test]
@@ -353,6 +424,18 @@ mod tests {
     fn open_v4() -> Connection {
         let mut conn = open_v3();
         apply_v4(&mut conn).expect("apply v4");
+        conn
+    }
+
+    fn open_v5() -> Connection {
+        let mut conn = open_v4();
+        apply_v5(&mut conn).expect("apply v5");
+        conn
+    }
+
+    fn open_v6() -> Connection {
+        let mut conn = open_v5();
+        apply_v6(&mut conn).expect("apply v6");
         conn
     }
 
@@ -776,8 +859,11 @@ mod tests {
         .expect("seed v4 rows");
         assert_eq!(current_version(&conn).expect("v4 version"), 4);
 
-        assert_eq!(apply(&mut conn).expect("upgrade to v5"), 5);
-        assert_eq!(current_version(&conn).expect("v5 version"), 5);
+        assert_eq!(apply(&mut conn).expect("upgrade to latest"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
 
         let table: i64 = conn
             .query_row(
@@ -820,14 +906,14 @@ mod tests {
 
         // 重复应用是无害空操作，不能清空或改写偏好。
         for _ in 0..3 {
-            assert_eq!(apply(&mut conn).expect("re-apply"), 5);
+            assert_eq!(apply(&mut conn).expect("re-apply"), SCHEMA_VERSION);
         }
         assert_eq!(preference_count(&conn), 1);
 
         // 模拟版本号丢失后重放 v5：建表 IF NOT EXISTS，已有偏好保留。
         conn.execute_batch("PRAGMA user_version = 4;")
             .expect("reset version");
-        assert_eq!(apply(&mut conn).expect("replay v5"), 5);
+        assert_eq!(apply(&mut conn).expect("replay from v4"), SCHEMA_VERSION);
         let value: String = conn
             .query_row(
                 "SELECT value FROM user_preferences
@@ -855,14 +941,14 @@ mod tests {
 
         conn.execute_batch("DROP VIEW idx_user_preferences_tenant_updated;")
             .expect("drop conflicting view");
-        assert_eq!(apply(&mut conn).expect("retry"), 5);
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
         assert_eq!(preference_count(&conn), 0);
     }
 
     #[test]
     fn v5_table_rejects_invalid_or_oversized_documents_from_direct_sql() {
         let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        assert_eq!(apply(&mut conn).expect("apply latest"), 5);
+        assert_eq!(apply(&mut conn).expect("apply latest"), SCHEMA_VERSION);
 
         let valid = r#"{"theme":"chiron-dark","language":"zh-CN"}"#;
         conn.execute(
@@ -909,5 +995,1023 @@ mod tests {
             );
             assert!(result.is_err(), "{label} must be rejected by the schema");
         }
+    }
+
+    fn notification_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM notifications", [], |row| row.get(0))
+            .expect("count notifications")
+    }
+
+    #[test]
+    fn upgrades_v5_to_v6_without_losing_existing_data_and_is_idempotent() {
+        let mut conn = open_v5();
+        conn.execute_batch(
+            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+                 VALUES ('u1', 'u1@example.com', 'u1', '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+                 VALUES ('s1', 'kept session', 'm', 3, 4, 0, 'u1', 1);
+             INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+                 VALUES ('m1', 's1', 1, 'user', 'kept message', 5, NULL);
+             INSERT INTO turns
+                 (id, session_id, status, started_at, finished_at, error, model,
+                  input_tokens, output_tokens)
+                 VALUES ('t1', 's1', 'completed', 7, 8, NULL, 'm', 11, 12);
+             INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+                 VALUES (1, 'u1', '{\"theme\":\"chiron-light\",\"language\":\"ar\"}', 9);",
+        )
+        .expect("seed v5 rows");
+        assert_eq!(current_version(&conn).expect("v5 version"), 5);
+        let preexisting: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'notifications'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count notifications before v6");
+        assert_eq!(preexisting, 0, "v5 must not have a notifications table");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to v6"), SCHEMA_VERSION);
+        assert_eq!(current_version(&conn).expect("v6 version"), SCHEMA_VERSION);
+        assert_eq!(notification_count(&conn), 0, "migration must not seed rows");
+
+        let title: String = conn
+            .query_row("SELECT title FROM sessions WHERE id = 's1'", [], |row| {
+                row.get(0)
+            })
+            .expect("session survives");
+        assert_eq!(title, "kept session");
+        let message: String = conn
+            .query_row("SELECT content FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .expect("message survives");
+        assert_eq!(message, "kept message");
+        let turn: (String, i64, i64) = conn
+            .query_row(
+                "SELECT status, input_tokens, output_tokens FROM turns WHERE id = 't1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("turn survives");
+        assert_eq!(turn, ("completed".to_owned(), 11, 12));
+        let preference: String = conn
+            .query_row(
+                "SELECT value FROM user_preferences WHERE tenant_id = 1 AND user_id = 'u1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("preference survives");
+        assert_eq!(preference, r#"{"theme":"chiron-light","language":"ar"}"#);
+
+        conn.execute(
+            "INSERT INTO notifications
+                 (id, tenant_id, user_id, kind, session_id, turn_id, detail, dedupe_key,
+                  read_at, created_at)
+             VALUES ('n1', 1, 'u1', 'turn_failed', 's1', 't1', 'provider failed',
+                     'turn_failed:t1', NULL, 10)",
+            [],
+        )
+        .expect("write a notification row");
+
+        for _ in 0..3 {
+            assert_eq!(
+                apply(&mut conn).expect("re-apply latest"),
+                SCHEMA_VERSION,
+                "re-applying the latest schema is a no-op"
+            );
+        }
+        assert_eq!(notification_count(&conn), 1);
+
+        // 模拟版本号丢失后重放 v6：建表/索引 IF NOT EXISTS，已有通知与旧数据都保留。
+        conn.execute_batch("PRAGMA user_version = 5;")
+            .expect("reset version");
+        assert_eq!(apply(&mut conn).expect("replay v6"), SCHEMA_VERSION);
+        assert_eq!(notification_count(&conn), 1);
+        let kept: String = conn
+            .query_row(
+                "SELECT detail FROM notifications WHERE id = 'n1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("notification survives replay");
+        assert_eq!(kept, "provider failed");
+        assert_eq!(
+            conn.query_row("SELECT title FROM sessions WHERE id = 's1'", [], |row| {
+                let title: String = row.get(0)?;
+                Ok(title)
+            })
+            .expect("session survives replay"),
+            "kept session"
+        );
+    }
+
+    #[test]
+    fn failed_v6_migration_rolls_back_objects_and_version() {
+        let mut conn = open_v5();
+        // 同名视图会让 v6 的索引创建失败（IF NOT EXISTS 仍会因命名冲突报错）。
+        conn.execute_batch("CREATE VIEW idx_notifications_owner_created AS SELECT 1;")
+            .expect("create conflicting view");
+        let err = apply(&mut conn).expect_err("v6 must fail");
+        assert!(
+            matches!(err, StoreError::Sqlite(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(current_version(&conn).expect("version"), 5);
+        let leftover: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'notifications'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count notifications after failed v6");
+        assert_eq!(leftover, 0, "a failed v6 must not leave its table behind");
+
+        conn.execute_batch("DROP VIEW idx_notifications_owner_created;")
+            .expect("drop conflicting view");
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
+        assert_eq!(notification_count(&conn), 0);
+    }
+
+    #[test]
+    fn v6_table_rejects_invalid_notifications_from_direct_sql() {
+        let mut conn = open_v5();
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("enable foreign keys");
+        conn.execute_batch(
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+                 VALUES ('s1', 'notify', 1, 2, 0, 'u1', 1);
+             INSERT INTO turns (id, session_id, status, started_at)
+                 VALUES ('t1', 's1', 'failed', 3);",
+        )
+        .expect("seed session and turn");
+        assert_eq!(apply(&mut conn).expect("upgrade"), SCHEMA_VERSION);
+
+        let valid = "INSERT INTO notifications
+             (id, tenant_id, user_id, kind, session_id, turn_id, detail, dedupe_key,
+              read_at, created_at)
+             VALUES (?1, 1, 'u1', 'turn_failed', 's1', 't1', NULL, ?2, NULL, 10)";
+        conn.execute(valid, params!["n1", "turn_failed:t1"])
+            .expect("valid notification must be accepted");
+        // 同一回合的不同 kind 是不同事件，允许各有一条。
+        conn.execute(valid, params!["n2", "turn_interrupted:t1"])
+            .expect("a different kind for the same turn is a different event");
+        // 同一 (tenant, user, dedupe_key) 只能有一条。
+        let duplicate = conn.execute(valid, params!["n3", "turn_failed:t1"]);
+        assert!(
+            duplicate.is_err(),
+            "duplicate dedupe_key must be rejected by the unique constraint"
+        );
+
+        let insert = "INSERT INTO notifications
+             (id, tenant_id, user_id, kind, session_id, turn_id, detail, dedupe_key,
+              read_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 10)";
+        let too_long = "x".repeat(501);
+        let cases: Vec<(
+            &str,
+            (&str, i64, &str, &str, &str, &str, Option<&str>, &str),
+        )> = vec![
+            (
+                "unsupported kind (payment notification)",
+                ("n4", 1, "u1", "payment_succeeded", "s1", "t1", None, "k1"),
+            ),
+            (
+                "unsupported kind (completed turn)",
+                ("n5", 1, "u1", "turn_completed", "s1", "t1", None, "k2"),
+            ),
+            (
+                "blank user",
+                ("n6", 1, "   ", "turn_failed", "s1", "t1", None, "k3"),
+            ),
+            (
+                "non-positive tenant",
+                ("n7", 0, "u1", "turn_failed", "s1", "t1", None, "k4"),
+            ),
+            (
+                "oversized detail",
+                (
+                    "n8",
+                    1,
+                    "u1",
+                    "turn_failed",
+                    "s1",
+                    "t1",
+                    Some(too_long.as_str()),
+                    "k5",
+                ),
+            ),
+            (
+                "blank dedupe key",
+                ("n9", 1, "u1", "turn_failed", "s1", "t1", None, "  "),
+            ),
+            (
+                "dangling session",
+                (
+                    "n10",
+                    1,
+                    "u1",
+                    "turn_failed",
+                    "missing-session",
+                    "t1",
+                    None,
+                    "k6",
+                ),
+            ),
+            (
+                "dangling turn",
+                (
+                    "n11",
+                    1,
+                    "u1",
+                    "turn_failed",
+                    "s1",
+                    "missing-turn",
+                    None,
+                    "k7",
+                ),
+            ),
+        ];
+        for (label, (id, tenant, user, kind, session, turn, detail, dedupe)) in cases {
+            let result = conn.execute(
+                insert,
+                params![id, tenant, user, kind, session, turn, detail, dedupe],
+            );
+            assert!(result.is_err(), "{label} must be rejected by the schema");
+        }
+        let boundary = "y".repeat(500);
+        conn.execute(valid, params!["n12", "turn_interrupted:other"])
+            .expect("seed another row for the boundary check");
+        conn.execute(
+            "UPDATE notifications SET detail = ?1 WHERE id = 'n12'",
+            params![boundary],
+        )
+        .expect("a 500-char detail is within the limit");
+        assert!(
+            conn.execute(
+                "UPDATE notifications SET detail = ?1 WHERE id = 'n12'",
+                params![format!("{boundary}z")],
+            )
+            .is_err(),
+            "a 501-char detail must be rejected"
+        );
+    }
+
+    fn memory_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+            .expect("count memories")
+    }
+
+    #[test]
+    fn upgrades_v6_to_v7_without_losing_existing_data_and_is_idempotent() {
+        let mut conn = open_v6();
+        conn.execute_batch(
+            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+                 VALUES ('u1', 'u1@example.com', 'u1', '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+                 VALUES ('s1', 'kept session', 'm', 3, 4, 0, 'u1', 1);
+             INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+                 VALUES ('m1', 's1', 1, 'user', 'kept message', 5, NULL);
+             INSERT INTO turns (id, session_id, status, started_at)
+                 VALUES ('t1', 's1', 'failed', 6);
+             INSERT INTO notifications
+                 (id, tenant_id, user_id, kind, session_id, turn_id, detail, dedupe_key,
+                  read_at, created_at)
+                 VALUES ('n1', 1, 'u1', 'turn_failed', 's1', 't1', 'provider failed',
+                         'turn_failed:t1', NULL, 7);
+             INSERT INTO user_preferences (tenant_id, user_id, value, updated_at)
+                 VALUES (1, 'u1', '{\"theme\":\"chiron-light\",\"language\":\"ar\"}', 8);",
+        )
+        .expect("seed v6 rows");
+        assert_eq!(current_version(&conn).expect("v6 version"), 6);
+        let preexisting: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'memories'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count memories before v7");
+        assert_eq!(preexisting, 0, "v6 must not have a memories table");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to v7"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&conn).expect("v7 version"),
+            SCHEMA_VERSION
+        );
+        assert_eq!(memory_count(&conn), 0, "migration must not seed rows");
+
+        let title: String = conn
+            .query_row("SELECT title FROM sessions WHERE id = 's1'", [], |row| {
+                row.get(0)
+            })
+            .expect("session survives");
+        assert_eq!(title, "kept session");
+        let message: String = conn
+            .query_row("SELECT content FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .expect("message survives");
+        assert_eq!(message, "kept message");
+        let notification: String = conn
+            .query_row("SELECT detail FROM notifications WHERE id = 'n1'", [], |row| {
+                row.get(0)
+            })
+            .expect("notification survives");
+        assert_eq!(notification, "provider failed");
+        let preference: String = conn
+            .query_row(
+                "SELECT value FROM user_preferences WHERE tenant_id = 1 AND user_id = 'u1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("preference survives");
+        assert_eq!(preference, r#"{"theme":"chiron-light","language":"ar"}"#);
+
+        conn.execute(
+            "INSERT INTO memories
+                 (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+                  created_at, updated_at)
+             VALUES ('mem1', 1, 'u1', 'prefers dark mode', 'preference', 'user', NULL,
+                     '[\"ui\"]', 'manual', 9, 9)",
+            [],
+        )
+        .expect("write a memory row");
+
+        for _ in 0..3 {
+            assert_eq!(
+                apply(&mut conn).expect("re-apply latest"),
+                SCHEMA_VERSION,
+                "re-applying the latest schema is a no-op"
+            );
+        }
+        assert_eq!(memory_count(&conn), 1);
+
+        // 模拟版本号丢失后重放 v7：建表 / 索引 IF NOT EXISTS，已有记忆与旧数据都保留。
+        conn.execute_batch("PRAGMA user_version = 6;")
+            .expect("reset version");
+        assert_eq!(apply(&mut conn).expect("replay v7"), SCHEMA_VERSION);
+        assert_eq!(memory_count(&conn), 1);
+        let kept: String = conn
+            .query_row(
+                "SELECT content FROM memories WHERE id = 'mem1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("memory survives replay");
+        assert_eq!(kept, "prefers dark mode");
+    }
+
+    #[test]
+    fn failed_v7_migration_rolls_back_objects_and_version() {
+        let mut conn = open_v6();
+        // 同名视图会让 v7 的索引创建失败（IF NOT EXISTS 仍会因命名冲突报错）。
+        conn.execute_batch("CREATE VIEW idx_memories_owner_updated AS SELECT 1;")
+            .expect("create conflicting view");
+        let err = apply(&mut conn).expect_err("v7 must fail");
+        assert!(
+            matches!(err, StoreError::Sqlite(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(current_version(&conn).expect("version"), 6);
+        let leftover: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'memories'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count memories after failed v7");
+        assert_eq!(leftover, 0, "a failed v7 must not leave its table behind");
+
+        conn.execute_batch("DROP VIEW idx_memories_owner_updated;")
+            .expect("drop conflicting view");
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
+        assert_eq!(memory_count(&conn), 0);
+    }
+
+    #[test]
+    fn v7_table_rejects_invalid_memories_from_direct_sql() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        assert_eq!(apply(&mut conn).expect("apply latest"), SCHEMA_VERSION);
+
+        let valid = "INSERT INTO memories
+             (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+              created_at, updated_at)
+             VALUES (?1, 1, 'u1', ?2, 'fact', 'user', NULL, ?3, 'manual', 1, 1)";
+        conn.execute(
+            valid,
+            params!["m-ok", "within limits", "[\"tag\"]"],
+        )
+        .expect("valid memory must be accepted");
+        // 标签数上限的边界：16 个标签可插入，17 个由 CHECK 拒绝。
+        let sixteen = format!(
+            "[{}]",
+            (0..16)
+                .map(|i| format!("\"t{i}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        conn.execute(valid, params!["m-16", "sixteen tags", sixteen])
+            .expect("16 tags are within the limit");
+        let seventeen = format!(
+            "[{}]",
+            (0..17)
+                .map(|i| format!("\"t{i}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
+        let insert = "INSERT INTO memories
+             (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+              created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+        let long_content = "x".repeat(4001);
+        let cases: Vec<(&str, (String, i64, &str, &str, &str, &str, Option<&str>, &str, &str, i64, i64))> = vec![
+            (
+                "blank id",
+                (
+                    "   ".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "blank user",
+                (
+                    "m2".to_owned(),
+                    1,
+                    "   ",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "non-positive tenant",
+                (
+                    "m3".to_owned(),
+                    0,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "blank content",
+                (
+                    "m4".to_owned(),
+                    1,
+                    "u1",
+                    "   ",
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "oversized content",
+                (
+                    "m5".to_owned(),
+                    1,
+                    "u1",
+                    &long_content,
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "unknown kind",
+                (
+                    "m6".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "automatic",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "unknown scope",
+                (
+                    "m7".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "global",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "user scope with session",
+                (
+                    "m8".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    Some("s1"),
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "session scope without session",
+                (
+                    "m9".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "session",
+                    None,
+                    "[]",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "invalid tags json",
+                (
+                    "m10".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "not-json",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "tags not an array",
+                (
+                    "m11".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "{\"tag\":1}",
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "too many tags",
+                (
+                    "m12".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    &seventeen,
+                    "manual",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "automatic source",
+                (
+                    "m13".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "extraction",
+                    1,
+                    1,
+                ),
+            ),
+            (
+                "updated before created",
+                (
+                    "m14".to_owned(),
+                    1,
+                    "u1",
+                    "x",
+                    "fact",
+                    "user",
+                    None,
+                    "[]",
+                    "manual",
+                    2,
+                    1,
+                ),
+            ),
+        ];
+        for (
+            label,
+            (id, tenant, user, content, kind, scope, session, tags, source, created, updated),
+        ) in cases
+        {
+            let result = conn.execute(
+                insert,
+                params![
+                    id, tenant, user, content, kind, scope, session, tags, source, created,
+                    updated
+                ],
+            );
+            assert!(result.is_err(), "{label} must be rejected by the schema");
+        }
+
+        let boundary = "z".repeat(4000);
+        conn.execute(
+            "UPDATE memories SET content = ?1 WHERE id = 'm-ok'",
+            params![boundary],
+        )
+        .expect("a 4000-char content is within the limit");
+        assert!(
+            conn.execute(
+                "UPDATE memories SET content = ?1 WHERE id = 'm-ok'",
+                params![format!("{boundary}z")],
+            )
+            .is_err(),
+            "a 4001-char content must be rejected"
+        );
+    }
+
+    /// Apply v1..v9 to a fresh in-memory database (the immediately preceding schema).
+    fn open_v9_for_agents() -> Connection {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        apply_v1(&mut conn).expect("apply v1");
+        apply_v2(&mut conn).expect("apply v2");
+        apply_v3(&mut conn).expect("apply v3");
+        apply_v4(&mut conn).expect("apply v4");
+        apply_v5(&mut conn).expect("apply v5");
+        apply_v6(&mut conn).expect("apply v6");
+        apply_v7(&mut conn).expect("apply v7");
+        apply_v8(&mut conn).expect("apply v8");
+        apply_v9(&mut conn).expect("apply v9");
+        conn
+    }
+
+    fn agent_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM agents", [], |row| row.get(0))
+            .expect("count agents")
+    }
+
+    #[test]
+    fn upgrades_v9_to_v10_without_losing_existing_data_and_is_idempotent() {
+        let mut conn = open_v9_for_agents();
+        conn.execute_batch(
+            "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+                 VALUES ('u1', 'u1@example.com', 'u1', '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+                 VALUES ('s1', 'kept session', 'm', 3, 4, 0, 'u1', 1);
+             INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+                 VALUES ('m1', 's1', 1, 'user', 'kept message', 5, NULL);
+             INSERT INTO knowledge_bases
+                 (id, tenant_id, user_id, name, description, created_at, updated_at)
+                 VALUES ('kb1', 1, 'u1', 'kept kb', '', 6, 6);
+             INSERT INTO skills
+                 (id, tenant_id, user_id, name, name_key, description, instructions, source,
+                  tags, enabled, created_at, updated_at)
+                 VALUES ('sk1', 1, 'u1', 'Kept Skill', 'kept skill', '', 'do a thing', 'manual',
+                         '[]', 1, 7, 7);",
+        )
+        .expect("seed v9 rows");
+        assert_eq!(current_version(&conn).expect("v9 version"), 9);
+        let preexisting: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'agents'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count agents before v10");
+        assert_eq!(preexisting, 0, "v9 must not have an agents table");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to v10"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&conn).expect("v10 version"),
+            SCHEMA_VERSION
+        );
+        assert_eq!(agent_count(&conn), 0, "migration must not seed agents");
+
+        for (sql, expected) in [
+            ("SELECT title FROM sessions WHERE id = 's1'", "kept session"),
+            ("SELECT content FROM messages WHERE id = 'm1'", "kept message"),
+            ("SELECT name FROM knowledge_bases WHERE id = 'kb1'", "kept kb"),
+            ("SELECT name FROM skills WHERE id = 'sk1'", "Kept Skill"),
+            ("SELECT email FROM users WHERE id = 'u1'", "u1@example.com"),
+        ] {
+            let value: String = conn
+                .query_row(sql, [], |row| row.get(0))
+                .expect("old row survives v10");
+            assert_eq!(value, expected, "{sql}");
+        }
+
+        conn.execute(
+            "INSERT INTO agents
+                 (id, tenant_id, user_id, name, name_key, description, instructions, model,
+                  tools, visibility, enabled, created_at, updated_at)
+             VALUES ('ag1', 1, 'u1', 'Reviewer', 'reviewer', 'reviews code', 'be thorough',
+                     'gpt-test', '[\"read_file\"]', 'private', 1, 8, 9)",
+            [],
+        )
+        .expect("write an agent row");
+
+        for _ in 0..3 {
+            assert_eq!(
+                apply(&mut conn).expect("re-apply latest"),
+                SCHEMA_VERSION,
+                "re-applying the latest schema is a no-op"
+            );
+        }
+        assert_eq!(agent_count(&conn), 1);
+
+        // Simulate a lost version number: replaying v10 must keep the existing agent row.
+        conn.execute_batch("PRAGMA user_version = 9;")
+            .expect("reset version");
+        assert_eq!(apply(&mut conn).expect("replay v10"), SCHEMA_VERSION);
+        assert_eq!(agent_count(&conn), 1);
+        let kept: String = conn
+            .query_row("SELECT instructions FROM agents WHERE id = 'ag1'", [], |row| {
+                row.get(0)
+            })
+            .expect("agent survives replay");
+        assert_eq!(kept, "be thorough");
+    }
+
+    #[test]
+    fn failed_v10_migration_rolls_back_objects_and_version() {
+        let mut conn = open_v9_for_agents();
+        // A same-named view makes the v10 index creation fail (IF NOT EXISTS still conflicts).
+        conn.execute_batch("CREATE VIEW idx_agents_owner_updated AS SELECT 1;")
+            .expect("create conflicting view");
+        let err = apply(&mut conn).expect_err("v10 must fail");
+        assert!(
+            matches!(err, StoreError::Sqlite(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(current_version(&conn).expect("version"), 9);
+        let leftover: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'agents'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count agents after failed v10");
+        assert_eq!(leftover, 0, "a failed v10 must not leave its table behind");
+
+        conn.execute_batch("DROP VIEW idx_agents_owner_updated;")
+            .expect("drop conflicting view");
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
+        assert_eq!(agent_count(&conn), 0);
+    }
+
+    #[test]
+    fn v10_table_rejects_invalid_agents_from_direct_sql() {
+        let mut conn = open_v9_for_agents();
+        assert_eq!(apply(&mut conn).expect("apply latest"), SCHEMA_VERSION);
+
+        let insert = "INSERT INTO agents
+             (id, tenant_id, user_id, name, name_key, description, instructions, model,
+              tools, visibility, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+        let valid = (
+            "ag-ok",
+            1_i64,
+            "u1",
+            "Reviewer",
+            "reviewer",
+            "reviews code",
+            "be thorough",
+            Some("gpt-test"),
+            "[\"read_file\"]",
+            "private",
+            1_i64,
+            1_i64,
+            1_i64,
+        );
+        conn.execute(
+            insert,
+            params![
+                valid.0, valid.1, valid.2, valid.3, valid.4, valid.5, valid.6, valid.7, valid.8,
+                valid.9, valid.10, valid.11, valid.12
+            ],
+        )
+        .expect("valid agent must be accepted");
+
+        // Same lowercased name in one owner is a conflict and must not overwrite.
+        let duplicate = conn.execute(
+            insert,
+            params![
+                "ag-dup",
+                1_i64,
+                "u1",
+                "REVIEWER",
+                "reviewer",
+                "",
+                "other",
+                None::<String>,
+                "[]",
+                "private",
+                1_i64,
+                2_i64,
+                2_i64
+            ],
+        );
+        assert!(duplicate.is_err(), "duplicate name_key must be rejected");
+        // The same name is allowed for another user and another tenant.
+        for (id, tenant, user) in [("ag-u2", 1_i64, "u2"), ("ag-t2", 2_i64, "u1")] {
+            conn.execute(
+                insert,
+                params![
+                    id,
+                    tenant,
+                    user,
+                    "Reviewer",
+                    "reviewer",
+                    "",
+                    "other",
+                    None::<String>,
+                    "[]",
+                    "private",
+                    1_i64,
+                    3_i64,
+                    3_i64
+                ],
+            )
+            .expect("same name in another scope must be allowed");
+        }
+
+        let long_name = "n".repeat(101);
+        let long_description = "d".repeat(1001);
+        let long_model = "m".repeat(201);
+        let long_tools = format!("[\"{}\"]", "t".repeat(5000));
+        let cases: Vec<(&str, (&str, i64, &str, &str, &str, &str, &str, Option<&str>, &str, &str, i64, i64, i64))> = vec![
+            (
+                "blank user",
+                ("a1", 1, "   ", "A", "a", "", "x", None, "[]", "private", 1, 1, 1),
+            ),
+            (
+                "non-positive tenant",
+                ("a2", 0, "u1", "A", "a", "", "x", None, "[]", "private", 1, 1, 1),
+            ),
+            (
+                "blank name",
+                ("a3", 1, "u1", "   ", "a", "", "x", None, "[]", "private", 1, 1, 1),
+            ),
+            (
+                "overlong name",
+                ("a4", 1, "u1", long_name.as_str(), "a", "", "x", None, "[]", "private", 1, 1, 1),
+            ),
+            (
+                "overlong description",
+                ("a5", 1, "u1", "A", "a", long_description.as_str(), "x", None, "[]", "private", 1, 1, 1),
+            ),
+            (
+                "blank instructions",
+                ("a6", 1, "u1", "A", "a", "", "   ", None, "[]", "private", 1, 1, 1),
+            ),
+            (
+                "blank model",
+                ("a7", 1, "u1", "A", "a", "", "x", Some("   "), "[]", "private", 1, 1, 1),
+            ),
+            (
+                "overlong model",
+                ("a8", 1, "u1", "A", "a", "", "x", Some(long_model.as_str()), "[]", "private", 1, 1, 1),
+            ),
+            (
+                "invalid tools json",
+                ("a9", 1, "u1", "A", "a", "", "x", None, "not-json", "private", 1, 1, 1),
+            ),
+            (
+                "tools not an array",
+                ("a10", 1, "u1", "A", "a", "", "x", None, "{}", "private", 1, 1, 1),
+            ),
+            (
+                "oversized tools",
+                ("a11", 1, "u1", "A", "a", "", "x", None, long_tools.as_str(), "private", 1, 1, 1),
+            ),
+            (
+                "non-private visibility",
+                ("a12", 1, "u1", "A", "a", "", "x", None, "[]", "public", 1, 1, 1),
+            ),
+            (
+                "invalid enabled flag",
+                ("a13", 1, "u1", "A", "a", "", "x", None, "[]", "private", 2, 1, 1),
+            ),
+            (
+                "updated before created",
+                ("a14", 1, "u1", "A", "a", "", "x", None, "[]", "private", 1, 2, 1),
+            ),
+        ];
+        for (
+            label,
+            (id, tenant, user, name, key, description, instructions, model, tools, visibility, enabled, created, updated),
+        ) in cases
+        {
+            let result = conn.execute(
+                insert,
+                params![
+                    id,
+                    tenant,
+                    user,
+                    name,
+                    key,
+                    description,
+                    instructions,
+                    model,
+                    tools,
+                    visibility,
+                    enabled,
+                    created,
+                    updated
+                ],
+            );
+            assert!(result.is_err(), "{label} must be rejected by the schema");
+        }
+
+        // Boundary: exactly 16 KiB of instructions is accepted, one more byte is rejected.
+        let ok = "x".repeat(16384);
+        conn.execute(
+            insert,
+            params![
+                "a-boundary",
+                1_i64,
+                "u1",
+                "Boundary",
+                "boundary",
+                "",
+                ok,
+                None::<String>,
+                "[]",
+                "private",
+                1_i64,
+                4_i64,
+                4_i64
+            ],
+        )
+        .expect("16 KiB instructions are within the limit");
+        assert!(
+            conn.execute(
+                "UPDATE agents SET instructions = ?1 WHERE id = 'a-boundary'",
+                params![format!("{}y", "x".repeat(16384))],
+            )
+            .is_err(),
+            "instructions larger than 16 KiB must be rejected"
+        );
     }
 }

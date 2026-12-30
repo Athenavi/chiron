@@ -17,10 +17,31 @@ use url::Url;
 
 use crate::client::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME, MessageListResponse,
-    MessageSummary, MessageToolCall, TurnResult, UserPreferences,
+    MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus, ModelsInfo,
+    NotificationListResponse, NotificationReadResult, NotificationsReadAllResult, TurnResult,
+    UsageQuery, UsageSummary, UserPreferences,
 };
 use crate::config::ClientConfig;
 use crate::error::ClientError;
+use crate::knowledge::{
+    AVAILABLE_KNOWLEDGE_FORMATS, CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest,
+    KNOWLEDGE_DESCRIPTION_MAX_CHARS, KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES,
+    KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS,
+    KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS,
+    KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage,
+    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeSearchPage,
+    KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+};
+use crate::memory::{
+    MemoryCreateRequest, MemoryItem, MemoryKind, MemoryListResponse, MemoryPurgeRequest,
+    MemoryQuery, MemoryScope, MemoryUpdateRequest,
+};
+use crate::skills::{
+    CreateSkillRequest, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
+    SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS,
+    SKILL_TAGS_MAX_COUNT, Skill, SkillPage, SkillQuery, UpdateSkillRequest,
+};
+use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
 /// Path of the auth session endpoint.
 pub(crate) const AUTH_SESSION_PATH: [&str; 3] = ["v1", "auth", "session"];
@@ -28,6 +49,14 @@ pub(crate) const AUTH_SESSION_PATH: [&str; 3] = ["v1", "auth", "session"];
 pub(crate) const SESSIONS_PATH: [&str; 2] = ["v1", "sessions"];
 /// Path of the current-user preferences endpoint.
 pub(crate) const PREFERENCES_PATH: [&str; 2] = ["v1", "preferences"];
+/// Path of the current-user token usage endpoint.
+pub(crate) const USAGE_PATH: [&str; 2] = ["v1", "usage"];
+/// Path of the current-user system notifications endpoint.
+pub(crate) const NOTIFICATIONS_PATH: [&str; 2] = ["v1", "notifications"];
+/// Path of the current-user manual memory endpoint.
+pub(crate) const MEMORIES_PATH: [&str; 2] = ["v1", "memories"];
+/// Path of the read-only Models endpoint.
+pub(crate) const MODELS_PATH: [&str; 2] = ["v1", "models"];
 /// Path of the SSE endpoint.
 pub(crate) const EVENTS_PATH: [&str; 2] = ["v1", "events"];
 /// MIME type required for an SSE response.
@@ -245,6 +274,265 @@ pub(crate) fn preferences_endpoint(config: &ClientConfig) -> Url {
     config.endpoint(&PREFERENCES_PATH)
 }
 
+/// Endpoint URL for the current user's token usage (`/v1/usage?from=&to=`).
+///
+/// Only the requested bounds are appended, using form-url encoding; with no bounds the URL
+/// carries no query string at all.
+pub(crate) fn usage_endpoint(config: &ClientConfig, query: &UsageQuery) -> Url {
+    let mut url = config.endpoint(&USAGE_PATH);
+    if query.from.is_some() || query.to.is_some() {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(from) = query.from {
+            pairs.append_pair("from", &from.to_string());
+        }
+        if let Some(to) = query.to {
+            pairs.append_pair("to", &to.to_string());
+        }
+    }
+    url
+}
+
+/// Endpoint URL for the gateway's read-only provider configuration (`/v1/models`).
+pub(crate) fn models_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&MODELS_PATH)
+}
+
+/// Endpoint URL for a real provider probe (`/v1/models/probe`).
+pub(crate) fn models_probe_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "models", "probe"])
+}
+
+/// JSON body of `POST /v1/models/probe`; the gateway currently ignores the body, and an empty
+/// object keeps the request shape explicit and valid JSON.
+pub(crate) fn probe_models_body() -> Result<Vec<u8>, ClientError> {
+    Ok(b"{}".to_vec())
+}
+
+/// Endpoint URL for the signed-in user's notifications
+/// (`/v1/notifications?limit=&offset=[&unread=true]`).
+///
+/// `limit` and `offset` are always sent; `unread=true` is appended only when the unread filter
+/// is requested, so a request without the filter has no `unread` query parameter at all.
+pub(crate) fn notifications_page_endpoint(
+    config: &ClientConfig,
+    limit: u32,
+    offset: u32,
+    unread_only: bool,
+) -> Url {
+    let mut url = config.endpoint(&NOTIFICATIONS_PATH);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &limit.to_string())
+            .append_pair("offset", &offset.to_string());
+        if unread_only {
+            pairs.append_pair("unread", "true");
+        }
+    }
+    url
+}
+
+/// Endpoint URL for marking one notification read
+/// (`/v1/notifications/{id}/read`, id percent-encoded as one path segment).
+pub(crate) fn notification_read_endpoint(config: &ClientConfig, notification_id: &str) -> Url {
+    config.endpoint(&["v1", "notifications", notification_id, "read"])
+}
+
+/// Endpoint URL for marking all notifications read (`/v1/notifications/read-all`).
+pub(crate) fn notifications_read_all_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "notifications", "read-all"])
+}
+
+/// Endpoint URL for the current user's memory page:
+/// `(/v1/memories?limit=&offset=[&kind=][&scope=][&session_id=][&q=])`.
+///
+/// `limit` and `offset` are always sent; other filters only when present. Every value is
+/// percent-encoded through `query_pairs_mut`. A blank keyword is omitted.
+pub(crate) fn memories_endpoint(config: &ClientConfig, query: &MemoryQuery) -> Url {
+    let mut url = config.endpoint(&MEMORIES_PATH);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+        if let Some(kind) = query.kind {
+            pairs.append_pair("kind", kind.as_str());
+        }
+        if let Some(scope) = query.scope {
+            pairs.append_pair("scope", scope.as_str());
+        }
+        if let Some(session_id) = &query.session_id {
+            pairs.append_pair("session_id", session_id);
+        }
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|search| !search.is_empty())
+        {
+            pairs.append_pair("q", search);
+        }
+    }
+    url
+}
+
+/// Endpoint URL for one memory (`/v1/memories/{id}`, id percent-encoded as one segment).
+pub(crate) fn memory_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "memories", id])
+}
+
+/// Endpoint URL for the memory collection without query parameters (`POST /v1/memories`).
+pub(crate) fn memories_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&MEMORIES_PATH)
+}
+
+/// Endpoint URL for purging the current user's memories (`/v1/memories/purge`).
+pub(crate) fn memories_purge_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "memories", "purge"])
+}
+
+/// Endpoint URL for a page of the signed-in user's skills
+/// (`/v1/skills?limit=&offset=[&q=][&enabled=true|false]`).
+pub(crate) fn skills_endpoint(config: &ClientConfig, query: &SkillQuery) -> Url {
+    let mut url = skills_collection_endpoint(config);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+        if let Some(search) = query.search.as_deref().filter(|value| !value.trim().is_empty()) {
+            pairs.append_pair("q", search);
+        }
+        if let Some(enabled) = query.enabled {
+            pairs.append_pair("enabled", if enabled { "true" } else { "false" });
+        }
+    }
+    url
+}
+
+/// Endpoint URL of the skills collection (`/v1/skills`).
+pub(crate) fn skills_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "skills"])
+}
+
+/// Endpoint URL of one skill (`/v1/skills/{id}`, id percent-encoded).
+pub(crate) fn skill_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "skills", id])
+}
+
+/// Endpoint URL for a page of the signed-in user's knowledge bases
+/// (`/v1/knowledge/bases?limit=&offset=[&q=]`).
+pub(crate) fn knowledge_bases_endpoint(
+    config: &ClientConfig,
+    limit: u32,
+    offset: u32,
+    search: Option<&str>,
+) -> Url {
+    let mut url = knowledge_bases_collection_endpoint(config);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &limit.to_string())
+            .append_pair("offset", &offset.to_string());
+        if let Some(search) = search.filter(|value| !value.trim().is_empty()) {
+            pairs.append_pair("q", search);
+        }
+    }
+    url
+}
+
+/// Endpoint URL of the knowledge base collection (`/v1/knowledge/bases`).
+pub(crate) fn knowledge_bases_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "knowledge", "bases"])
+}
+
+/// Endpoint URL of one knowledge base (`/v1/knowledge/bases/{kb_id}`, id percent-encoded).
+pub(crate) fn knowledge_base_endpoint(config: &ClientConfig, kb_id: &str) -> Url {
+    config.endpoint(&["v1", "knowledge", "bases", kb_id])
+}
+
+/// Endpoint URL for a page of document summaries in one knowledge base
+/// (`/v1/knowledge/bases/{kb_id}/documents?limit=&offset=[&q=]`).
+pub(crate) fn knowledge_documents_endpoint(
+    config: &ClientConfig,
+    kb_id: &str,
+    limit: u32,
+    offset: u32,
+    search: Option<&str>,
+) -> Url {
+    let mut url = config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents"]);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &limit.to_string())
+            .append_pair("offset", &offset.to_string());
+        if let Some(search) = search.filter(|value| !value.trim().is_empty()) {
+            pairs.append_pair("q", search);
+        }
+    }
+    url
+}
+
+/// Endpoint URL of the document collection under one knowledge base
+/// (`/v1/knowledge/bases/{kb_id}/documents`, kb id percent-encoded).
+pub(crate) fn knowledge_documents_collection_endpoint(config: &ClientConfig, kb_id: &str) -> Url {
+    config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents"])
+}
+
+/// Endpoint URL of one document (`/v1/knowledge/bases/{kb_id}/documents/{doc_id}`).
+pub(crate) fn knowledge_document_endpoint(
+    config: &ClientConfig,
+    kb_id: &str,
+    doc_id: &str,
+) -> Url {
+    config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents", doc_id])
+}
+
+/// Endpoint URL for keyword search
+/// (`/v1/knowledge/search?q=&limit=&offset=[&kb_id=]`).
+pub(crate) fn knowledge_search_endpoint(config: &ClientConfig, query: &KnowledgeSearchQuery) -> Url {
+    let mut url = config.endpoint(&["v1", "knowledge", "search"]);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("q", &query.query);
+        if let Some(kb_id) = query.kb_id.as_deref().filter(|value| !value.trim().is_empty()) {
+            pairs.append_pair("kb_id", kb_id);
+        }
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+    }
+    url
+}
+
+/// Endpoint URL for a workspace directory listing
+/// (`/v1/workspace/tree?path=&depth=&limit=`).
+///
+/// The relative path is appended as a single percent-encoded query value, so it can neither
+/// add path segments nor inject additional query parameters.
+pub(crate) fn workspace_tree_endpoint(
+    config: &ClientConfig,
+    path: &str,
+    depth: u32,
+    limit: u32,
+) -> Url {
+    let mut url = config.endpoint(&["v1", "workspace", "tree"]);
+    url.query_pairs_mut()
+        .append_pair("path", path)
+        .append_pair("depth", &depth.to_string())
+        .append_pair("limit", &limit.to_string());
+    url
+}
+
+/// Endpoint URL for a workspace text preview (`/v1/workspace/file?path=`).
+///
+/// The relative path is appended as a single percent-encoded query value.
+pub(crate) fn workspace_file_endpoint(config: &ClientConfig, path: &str) -> Url {
+    let mut url = config.endpoint(&["v1", "workspace", "file"]);
+    url.query_pairs_mut().append_pair("path", path);
+    url
+}
+
 /// Endpoint URL for a session's messages (`/v1/sessions/{id}/messages`, id percent-encoded).
 pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url {
     config.endpoint(&["v1", "sessions", session_id, "messages"])
@@ -374,6 +662,114 @@ struct CancelTurnBody {}
 /// JSON body for cancelling a running turn (`{}`).
 pub(crate) fn cancel_turn_body() -> Result<Vec<u8>, ClientError> {
     serialize_request_body(&CancelTurnBody {})
+}
+
+/// Body of `POST /v1/notifications/{id}/read` and `POST /v1/notifications/read-all`; the
+/// gateway accepts only an empty JSON object.
+#[derive(Serialize)]
+struct NotificationActionBody {}
+
+/// JSON body for notification read actions (`{}`).
+pub(crate) fn notification_action_body() -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&NotificationActionBody {})
+}
+
+/// JSON body for `POST /v1/knowledge/bases`.
+pub(crate) fn create_knowledge_base_body(
+    request: &CreateKnowledgeBaseRequest,
+) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(request)
+}
+
+/// Body of `PATCH /v1/knowledge/bases/{kb_id}`; the gateway rejects unknown fields.
+#[derive(Serialize)]
+struct RenameKnowledgeBaseBody<'a> {
+    name: &'a str,
+}
+
+/// JSON body for `PATCH /v1/knowledge/bases/{kb_id}` (`{"name":"..."}`).
+pub(crate) fn rename_knowledge_base_body(name: &str) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&RenameKnowledgeBaseBody { name })
+}
+
+/// JSON body for `POST /v1/knowledge/bases/{kb_id}/documents`.
+pub(crate) fn create_knowledge_document_body(
+    request: &CreateKnowledgeDocumentRequest,
+) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(request)
+}
+
+/// JSON body for `PATCH /v1/knowledge/bases/{kb_id}/documents/{doc_id}`.
+///
+/// An empty update is rejected locally: the gateway would answer 400, and avoiding the
+/// request makes the mistake clear to callers.
+pub(crate) fn update_knowledge_document_body(
+    request: &UpdateKnowledgeDocumentRequest,
+) -> Result<Vec<u8>, ClientError> {
+    if request.is_empty() {
+        return Err(ClientError::Config(
+            "knowledge document update must include at least one field".to_owned(),
+        ));
+    }
+    serialize_request_body(request)
+}
+
+/// JSON body for `POST /v1/memories` (`content`, `kind`, `scope`, optional `sessionId`,
+/// `tags`; `source` is never sent).
+pub(crate) fn create_memory_body(request: &MemoryCreateRequest) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(request)
+}
+
+/// JSON body for `PATCH /v1/memories/{id}`; absent fields are omitted (not sent as `null`).
+pub(crate) fn update_memory_body(request: &MemoryUpdateRequest) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(request)
+}
+
+/// Body of `POST /v1/memories/purge`; `confirm` is always `true` and filters are optional.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PurgeMemoriesBody<'a> {
+    confirm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<MemoryKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<MemoryScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<&'a str>,
+}
+
+/// JSON body for `POST /v1/memories/purge`.
+pub(crate) fn purge_memories_body(request: &MemoryPurgeRequest) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&PurgeMemoriesBody {
+        confirm: true,
+        kind: request.kind,
+        scope: request.scope,
+        session_id: request.session_id.as_deref(),
+    })
+}
+
+/// JSON body for `POST /v1/skills`; new skills always start disabled on the gateway.
+pub(crate) fn create_skill_body(request: &CreateSkillRequest) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(request)
+}
+
+/// JSON body for `PATCH /v1/skills/{id}`.
+///
+/// Empty updates and updates that mix `enabled` with content fields are rejected locally:
+/// the gateway answers 400 for both, and avoiding the request makes the mistake clear to
+/// callers without risking a half-applied edit.
+pub(crate) fn update_skill_body(request: &UpdateSkillRequest) -> Result<Vec<u8>, ClientError> {
+    if request.is_empty() {
+        return Err(ClientError::Config(
+            "skill update must include at least one field".to_owned(),
+        ));
+    }
+    if request.enabled.is_some() && request.has_content_fields() {
+        return Err(ClientError::Config(
+            "skill update must not combine enabled with content fields".to_owned(),
+        ));
+    }
+    serialize_request_body(request)
 }
 
 /// Approval decisions accepted locally before the request is sent to the gateway.
@@ -869,6 +1265,26 @@ fn invalid_preferences() -> ClientError {
     ClientError::InvalidResponse("preferences response does not match the contract".to_owned())
 }
 
+fn invalid_usage() -> ClientError {
+    ClientError::InvalidResponse("usage response does not match the contract".to_owned())
+}
+
+fn invalid_models() -> ClientError {
+    ClientError::InvalidResponse("models response does not match the contract".to_owned())
+}
+
+fn invalid_model_probe() -> ClientError {
+    ClientError::InvalidResponse("model probe response does not match the contract".to_owned())
+}
+
+fn invalid_workspace_tree() -> ClientError {
+    ClientError::InvalidResponse("workspace tree response does not match the contract".to_owned())
+}
+
+fn invalid_workspace_file() -> ClientError {
+    ClientError::InvalidResponse("workspace file response does not match the contract".to_owned())
+}
+
 fn invalid_message() -> ClientError {
     ClientError::InvalidResponse("message response does not match the contract".to_owned())
 }
@@ -980,6 +1396,370 @@ pub(crate) fn parse_preferences(value: Value) -> Result<UserPreferences, ClientE
         .filter(|language| AVAILABLE_LANGUAGES.contains(&language.as_str()))
         .unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned());
     Ok(UserPreferences { theme, language })
+}
+
+/// Parse a usage payload from the gateway envelope or a bare camelCase object.
+///
+/// Every field except `days` members is optional and defaults to zero / `None` / an empty
+/// list, so a missing or empty response body parses as a valid empty summary. Wrong types
+/// (for example negative or fractional token counts) are rejected as an invalid response.
+pub(crate) fn parse_usage(value: Value) -> Result<UsageSummary, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let usage: UsageSummary = serde_json::from_value(payload).map_err(|_| invalid_usage())?;
+    if usage.from.is_some_and(|from| from < 0) || usage.to.is_some_and(|to| to < 0) {
+        return Err(invalid_usage());
+    }
+    Ok(usage)
+}
+
+/// Parse the read-only Models payload from the gateway envelope or a bare camelCase object.
+///
+/// The configured/provider relationship must be consistent, and `endpointOrigin` must be a
+/// bare `http(s)://host[:port]` origin: anything with userinfo, a path, query, or fragment is
+/// rejected instead of being handed to the UI.
+pub(crate) fn parse_models(value: Value) -> Result<ModelsInfo, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let info: ModelsInfo = serde_json::from_value(payload).map_err(|_| invalid_models())?;
+    match (&info.configured, &info.provider) {
+        (true, Some(provider)) => {
+            if provider.provider_type.trim().is_empty() || provider.protocol.trim().is_empty() {
+                return Err(invalid_models());
+            }
+            if provider
+                .endpoint_origin
+                .as_deref()
+                .is_some_and(|origin| !is_safe_origin(origin))
+            {
+                return Err(invalid_models());
+            }
+        }
+        (true, None) | (false, Some(_)) => return Err(invalid_models()),
+        (false, None) => {}
+    }
+    Ok(info)
+}
+
+/// Parse one probe result from the gateway envelope or a bare camelCase object.
+///
+/// `status = ok` must agree with `code = ok`; any other combination is a contract violation
+/// and is rejected rather than letting the UI show a successful probe with a failure code.
+pub(crate) fn parse_model_probe(value: Value) -> Result<ModelProbeResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let result: ModelProbeResult =
+        serde_json::from_value(payload).map_err(|_| invalid_model_probe())?;
+    if result.code.trim().is_empty()
+        || (result.status == ModelProbeStatus::Ok) != (result.code == "ok")
+    {
+        return Err(invalid_model_probe());
+    }
+    Ok(result)
+}
+
+/// Whether `value` is exactly an `http(s)://host[:port]` origin.
+fn is_safe_origin(value: &str) -> bool {
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == value
+}
+
+fn invalid_notification_list() -> ClientError {
+    ClientError::InvalidResponse(
+        "notification list response does not match the contract".to_owned(),
+    )
+}
+
+fn invalid_notification_read() -> ClientError {
+    ClientError::InvalidResponse(
+        "notification read response does not match the contract".to_owned(),
+    )
+}
+
+/// Parse a notification page from the gateway envelope or a bare camelCase object.
+///
+/// Missing optional counters and `items` default to zero / empty so an older gateway yields an
+/// empty page; wrong types are rejected. An item without an id or a session / turn reference is
+/// rejected as an invalid response rather than handed to the UI as a dead link.
+pub(crate) fn parse_notification_list(
+    value: Value,
+) -> Result<NotificationListResponse, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: NotificationListResponse =
+        serde_json::from_value(payload).map_err(|_| invalid_notification_list())?;
+    if page.items.iter().any(|item| {
+        item.id.trim().is_empty()
+            || item.turn_id.trim().is_empty()
+            || item.session_id.trim().is_empty()
+    }) {
+        return Err(invalid_notification_list());
+    }
+    Ok(page)
+}
+
+/// Parse the result of marking one notification read (`{"notification":{...},"unread":N}`).
+pub(crate) fn parse_notification_read(value: Value) -> Result<NotificationReadResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let result: NotificationReadResult =
+        serde_json::from_value(payload).map_err(|_| invalid_notification_read())?;
+    if result.notification.id.trim().is_empty() {
+        return Err(invalid_notification_read());
+    }
+    Ok(result)
+}
+
+/// Parse the result of marking all notifications read
+/// (`{"updated":N,"unread":N,"readAt":<unix ms>}`).
+pub(crate) fn parse_notifications_read_all(
+    value: Value,
+) -> Result<NotificationsReadAllResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    serde_json::from_value(payload).map_err(|_| invalid_notification_read())
+}
+
+fn invalid_memory() -> ClientError {
+    ClientError::InvalidResponse("memory response does not match the contract".to_owned())
+}
+
+fn invalid_skill() -> ClientError {
+    ClientError::InvalidResponse("skill response does not match the contract".to_owned())
+}
+
+fn validate_skill(skill: &Skill) -> Result<(), ClientError> {
+    if skill.id.trim().is_empty()
+        || skill.name.trim().is_empty()
+        || skill.name.chars().count() > SKILL_NAME_MAX_CHARS
+        || skill.description.chars().count() > SKILL_DESCRIPTION_MAX_CHARS
+        || skill.instructions.trim().is_empty()
+        || skill.instructions.len() > SKILL_INSTRUCTIONS_MAX_BYTES
+        || skill.instructions.contains('\0')
+        || skill.source.trim().is_empty()
+        || skill.source.chars().count() > SKILL_SOURCE_MAX_CHARS
+        || skill.tags.len() > SKILL_TAGS_MAX_COUNT
+        || skill
+            .tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.chars().count() > SKILL_TAG_MAX_CHARS)
+        || skill.updated_at < skill.created_at
+    {
+        return Err(invalid_skill());
+    }
+    Ok(())
+}
+
+/// Parse one skill from the gateway envelope or a bare camelCase object.
+///
+/// The instructions are returned verbatim (they are untrusted text); only structural limits
+/// are validated so a malformed record is rejected instead of being shown as a usable skill.
+pub(crate) fn parse_skill(value: Value) -> Result<Skill, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let skill: Skill = serde_json::from_value(payload).map_err(|_| invalid_skill())?;
+    validate_skill(&skill)?;
+    Ok(skill)
+}
+
+/// Parse a page of skills; validates every item and the page counters.
+pub(crate) fn parse_skill_page(value: Value) -> Result<SkillPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: SkillPage = serde_json::from_value(payload).map_err(|_| invalid_skill())?;
+    if page.limit == 0
+        || page.limit > SKILL_PAGE_MAX_LIMIT
+        || page.total < page.items.len() as u64
+    {
+        return Err(invalid_skill());
+    }
+    for skill in &page.items {
+        validate_skill(skill)?;
+    }
+    Ok(page)
+}
+
+/// Parse one memory entry from the gateway envelope or a bare camelCase object.
+///
+/// An empty / missing id is rejected as an invalid response; a server record with an empty
+/// content string is passed through so the UI can show what the store actually returned.
+pub(crate) fn parse_memory(value: Value) -> Result<MemoryItem, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let item: MemoryItem = serde_json::from_value(payload).map_err(|_| invalid_memory())?;
+    if item.id.trim().is_empty() {
+        return Err(invalid_memory());
+    }
+    Ok(item)
+}
+
+/// Parse a memory page from the gateway envelope or a bare camelCase object.
+///
+/// Missing counters / `items` default to zero / empty; items with empty ids are rejected.
+pub(crate) fn parse_memory_list(value: Value) -> Result<MemoryListResponse, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: MemoryListResponse =
+        serde_json::from_value(payload).map_err(|_| invalid_memory())?;
+    if page.items.iter().any(|item| item.id.trim().is_empty()) {
+        return Err(invalid_memory());
+    }
+    Ok(page)
+}
+
+/// Parse `{"deleted": N}` from a purge response.
+pub(crate) fn parse_memory_purge(value: Value) -> Result<u64, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    payload
+        .get("deleted")
+        .and_then(Value::as_u64)
+        .ok_or_else(invalid_memory)
+}
+
+fn invalid_knowledge_base() -> ClientError {
+    ClientError::InvalidResponse("knowledge base response does not match the contract".to_owned())
+}
+
+fn invalid_knowledge_document() -> ClientError {
+    ClientError::InvalidResponse("knowledge document response does not match the contract".to_owned())
+}
+
+fn invalid_knowledge_page() -> ClientError {
+    ClientError::InvalidResponse("knowledge page response does not match the contract".to_owned())
+}
+
+fn invalid_knowledge_search() -> ClientError {
+    ClientError::InvalidResponse("knowledge search response does not match the contract".to_owned())
+}
+
+fn validate_knowledge_base(base: &KnowledgeBase) -> Result<(), ClientError> {
+    if base.id.trim().is_empty()
+        || base.name.trim().is_empty()
+        || base.name.chars().count() > KNOWLEDGE_NAME_MAX_CHARS
+        || base.description.chars().count() > KNOWLEDGE_DESCRIPTION_MAX_CHARS
+        || base.updated_at < base.created_at
+    {
+        return Err(invalid_knowledge_base());
+    }
+    Ok(())
+}
+
+fn validate_knowledge_summary(summary: &KnowledgeDocumentSummary) -> Result<(), ClientError> {
+    if summary.id.trim().is_empty()
+        || summary.kb_id.trim().is_empty()
+        || summary.title.trim().is_empty()
+        || summary.title.chars().count() > KNOWLEDGE_TITLE_MAX_CHARS
+        || !AVAILABLE_KNOWLEDGE_FORMATS.contains(&summary.format.as_str())
+        || summary.content_bytes > KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64
+        || summary.tags.len() > KNOWLEDGE_TAGS_MAX_COUNT
+        || summary.tags.iter().any(|tag| {
+            tag.trim().is_empty() || tag.chars().count() > KNOWLEDGE_TAG_MAX_CHARS
+        })
+        || summary.source.as_deref().is_some_and(|source| {
+            source.trim().is_empty() || source.chars().count() > KNOWLEDGE_SOURCE_MAX_CHARS
+        })
+        || summary.updated_at < summary.created_at
+    {
+        return Err(invalid_knowledge_document());
+    }
+    Ok(())
+}
+
+fn validate_knowledge_document(document: &KnowledgeDocument) -> Result<(), ClientError> {
+    validate_knowledge_summary(&document.summary)?;
+    if document.content.trim().is_empty()
+        || document.content.len() > KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES
+        || document.content.contains('\0')
+        || document.content.len() as u64 != document.summary.content_bytes
+    {
+        return Err(invalid_knowledge_document());
+    }
+    Ok(())
+}
+
+fn validate_knowledge_page(limit: u32, total: u64, item_count: usize) -> bool {
+    limit != 0 && limit <= KNOWLEDGE_PAGE_MAX_LIMIT && total >= item_count as u64
+}
+
+/// Parse one knowledge base from the gateway envelope or a bare camelCase object.
+pub(crate) fn parse_knowledge_base(value: Value) -> Result<KnowledgeBase, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let base: KnowledgeBase =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_base())?;
+    validate_knowledge_base(&base)?;
+    Ok(base)
+}
+
+/// Parse a page of knowledge bases; validates ids, names and the page counters.
+pub(crate) fn parse_knowledge_base_page(value: Value) -> Result<KnowledgeBasePage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: KnowledgeBasePage =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_page())?;
+    if !validate_knowledge_page(page.limit, page.total, page.items.len()) {
+        return Err(invalid_knowledge_page());
+    }
+    for base in &page.items {
+        validate_knowledge_base(base)?;
+    }
+    Ok(page)
+}
+
+/// Parse one full document; requires the stored byte count to match the returned body.
+pub(crate) fn parse_knowledge_document(value: Value) -> Result<KnowledgeDocument, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let document: KnowledgeDocument =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_document())?;
+    validate_knowledge_document(&document)?;
+    Ok(document)
+}
+
+/// Parse a page of document summaries (no bodies returned).
+pub(crate) fn parse_knowledge_document_page(
+    value: Value,
+) -> Result<KnowledgeDocumentPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: KnowledgeDocumentPage =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_page())?;
+    if !validate_knowledge_page(page.limit, page.total, page.items.len()) {
+        return Err(invalid_knowledge_page());
+    }
+    for summary in &page.items {
+        validate_knowledge_summary(summary)?;
+    }
+    Ok(page)
+}
+
+/// Parse a page of keyword-search hits; the query must echo as a valid non-blank query.
+pub(crate) fn parse_knowledge_search_page(
+    value: Value,
+) -> Result<KnowledgeSearchPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: KnowledgeSearchPage =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_search())?;
+    if page.query.trim().is_empty()
+        || page.query.chars().count() > KNOWLEDGE_SEARCH_MAX_CHARS
+        || !validate_knowledge_page(page.limit, page.total, page.items.len())
+    {
+        return Err(invalid_knowledge_search());
+    }
+    for hit in &page.items {
+        validate_knowledge_summary(&hit.document).map_err(|_| invalid_knowledge_search())?;
+        if hit.snippet.chars().count() > KNOWLEDGE_SNIPPET_MAX_CHARS + 2 {
+            return Err(invalid_knowledge_search());
+        }
+    }
+    Ok(page)
+}
+
+/// Parse a workspace tree payload from the gateway envelope or a bare camelCase object.
+///
+/// Missing collections default to empty; a payload that is not a JSON object, or has fields of
+/// the wrong type, is rejected as an invalid response. Entry paths are returned verbatim and
+/// the gateway remains the authority on which paths exist inside the workspace.
+pub(crate) fn parse_workspace_tree(value: Value) -> Result<WorkspaceTree, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    serde_json::from_value(payload).map_err(|_| invalid_workspace_tree())
+}
+
+/// Parse a workspace file payload from the gateway envelope or a bare camelCase object.
+///
+/// Missing fields default to empty/zero; a payload that is not a JSON object, or has fields of
+/// the wrong type (for example a negative byte count), is rejected as an invalid response.
+pub(crate) fn parse_workspace_file(value: Value) -> Result<WorkspaceFile, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    serde_json::from_value(payload).map_err(|_| invalid_workspace_file())
 }
 
 /// Parse one message payload, in either gateway or contract shape.

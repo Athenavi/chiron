@@ -291,6 +291,16 @@ pub enum Msg {
     ChatUsageOutput,
     /// 首页：最近会话分组。
     HomeRecentSessions,
+    /// 侧栏导航分组：工作区。
+    NavGroupWorkspace,
+    /// 侧栏导航分组：能力。
+    NavGroupCapabilities,
+    /// 侧栏导航分组：账户。
+    NavGroupAccount,
+    /// 侧栏：收起。
+    SidebarCollapse,
+    /// 侧栏：展开。
+    SidebarExpand,
 }
 
 impl Msg {
@@ -403,6 +413,11 @@ impl Msg {
         Self::ChatUsageInput,
         Self::ChatUsageOutput,
         Self::HomeRecentSessions,
+        Self::NavGroupWorkspace,
+        Self::NavGroupCapabilities,
+        Self::NavGroupAccount,
+        Self::SidebarCollapse,
+        Self::SidebarExpand,
     ];
 
     /// 稳定文案 key（点分命名，日志/翻译表/守卫测试用）。
@@ -515,6 +530,11 @@ impl Msg {
             Self::ChatUsageInput => "chat.usage_input",
             Self::ChatUsageOutput => "chat.usage_output",
             Self::HomeRecentSessions => "home.recent_sessions",
+            Self::NavGroupWorkspace => "nav.group.workspace",
+            Self::NavGroupCapabilities => "nav.group.capabilities",
+            Self::NavGroupAccount => "nav.group.account",
+            Self::SidebarCollapse => "sidebar.collapse",
+            Self::SidebarExpand => "sidebar.expand",
         }
     }
 }
@@ -645,6 +665,11 @@ const TABLE_ZH: Table = &[
     ("chat.usage_input", "输入"),
     ("chat.usage_output", "输出"),
     ("home.recent_sessions", "最近会话"),
+    ("nav.group.workspace", "工作区"),
+    ("nav.group.capabilities", "能力"),
+    ("nav.group.account", "账户"),
+    ("sidebar.collapse", "收起侧栏"),
+    ("sidebar.expand", "展开侧栏"),
 ];
 
 const TABLE_EN: Table = &[
@@ -785,6 +810,11 @@ const TABLE_EN: Table = &[
     ("chat.usage_input", "Input"),
     ("chat.usage_output", "Output"),
     ("home.recent_sessions", "Recent conversations"),
+    ("nav.group.workspace", "Workspace"),
+    ("nav.group.capabilities", "Capabilities"),
+    ("nav.group.account", "Account"),
+    ("sidebar.collapse", "Collapse sidebar"),
+    ("sidebar.expand", "Expand sidebar"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
 
@@ -917,6 +947,11 @@ const TABLE_AR: Table = &[
     ("chat.usage_input", "الإدخال"),
     ("chat.usage_output", "الإخراج"),
     ("home.recent_sessions", "أحدث المحادثات"),
+    ("nav.group.workspace", "مساحة العمل"),
+    ("nav.group.capabilities", "القدرات"),
+    ("nav.group.account", "الحساب"),
+    ("sidebar.collapse", "طيّ الشريط الجانبي"),
+    ("sidebar.expand", "توسيع الشريط الجانبي"),
 ];
 
 const fn table_for(lang: Lang) -> Table {
@@ -1006,7 +1041,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 107, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 112, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

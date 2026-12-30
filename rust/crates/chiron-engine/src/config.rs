@@ -355,6 +355,57 @@ pub const CODE_PROVIDER_RESPONSE_INVALID: &str = "provider_response_invalid";
 /// Provider 在流内报告了上游错误。
 pub const CODE_PROVIDER_STREAM_ERROR: &str = "provider_stream_error";
 
+// ---------------------------------------------------------------------------
+// Provider 只读描述与连通性探测
+// ---------------------------------------------------------------------------
+
+/// Provider 家族：OpenAI-compatible Chat Completions。
+pub const PROVIDER_TYPE_OPENAI_COMPATIBLE: &str = "openai_compatible";
+/// 协议：OpenAI-compatible Chat Completions 流式接口。
+pub const PROVIDER_PROTOCOL_OPENAI_CHAT_COMPLETIONS: &str = "openai_chat_completions";
+/// Provider 家族：确定性测试脚本。
+pub const PROVIDER_TYPE_MOCK: &str = "mock";
+/// 协议：确定性测试脚本。
+pub const PROVIDER_PROTOCOL_MOCK: &str = "mock";
+/// Provider 家族未知（自定义实现未提供描述）。
+pub const PROVIDER_TYPE_UNKNOWN: &str = "unknown";
+/// 协议未知（自定义实现未提供描述）。
+pub const PROVIDER_PROTOCOL_UNKNOWN: &str = "unknown";
+
+/// 连通性探测发送的唯一用户消息（最小真实 Chat Completions 请求）。
+pub const OPENAI_PROBE_PROMPT: &str = "Reply with the single word OK.";
+
+/// 探测结果码：成功。
+pub const PROBE_CODE_OK: &str = "ok";
+/// 探测结果码：该 Provider 不支持安全探测（例如 MockProvider）。
+pub const PROBE_CODE_UNSUPPORTED: &str = "probe_unsupported";
+/// 探测结果码：上游拒绝了凭据（HTTP 401）。
+pub const PROBE_CODE_UPSTREAM_UNAUTHORIZED: &str = "upstream_unauthorized";
+/// 探测结果码：上游禁止访问（HTTP 403）。
+pub const PROBE_CODE_UPSTREAM_FORBIDDEN: &str = "upstream_forbidden";
+/// 探测结果码：上游端点或模型不存在（HTTP 404）。
+pub const PROBE_CODE_UPSTREAM_NOT_FOUND: &str = "upstream_not_found";
+/// 探测结果码：上游认为请求非法（HTTP 400/422，例如模型名或参数不被接受）。
+pub const PROBE_CODE_UPSTREAM_BAD_REQUEST: &str = "upstream_bad_request";
+/// 探测结果码：上游限流（HTTP 429）。
+pub const PROBE_CODE_UPSTREAM_RATE_LIMITED: &str = "upstream_rate_limited";
+/// 探测结果码：上游 5xx。
+pub const PROBE_CODE_UPSTREAM_SERVER_ERROR: &str = "upstream_server_error";
+/// 探测结果码：其他非 2xx 上游状态。
+pub const PROBE_CODE_UPSTREAM_STATUS: &str = "upstream_status";
+/// 探测结果码：等待上游超时。
+pub const PROBE_CODE_TIMEOUT: &str = "timeout";
+/// 探测结果码：网络传输失败。
+pub const PROBE_CODE_TRANSPORT: &str = "transport";
+/// 探测结果码：上游返回了无法解析或未完成的流。
+pub const PROBE_CODE_INVALID_RESPONSE: &str = "invalid_response";
+/// 探测结果码：Provider 配置无效。
+pub const PROBE_CODE_INVALID_CONFIG: &str = "invalid_config";
+/// 探测结果码：上游在流内报告错误。
+pub const PROBE_CODE_STREAM_ERROR: &str = "stream_error";
+/// 探测结果码：未分类的 Provider 错误。
+pub const PROBE_CODE_PROVIDER_ERROR: &str = "provider_error";
+
 /// Provider 配置非法的错误前缀。
 pub const ERR_PROVIDER_INVALID_CONFIG: &str = "invalid OpenAI-compatible provider configuration";
 /// 非 2xx 状态错误前缀。

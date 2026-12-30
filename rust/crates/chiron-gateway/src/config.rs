@@ -88,6 +88,23 @@ pub const DEFAULT_SESSIONS_PATH: &str = "/v1/sessions";
 
 /// 默认当前用户偏好路径（`GET` 读取、`PUT` 覆盖保存）。
 pub const DEFAULT_PREFERENCES_PATH: &str = "/v1/preferences";
+/// 默认当前用户 token 用量路径（`GET` 只读）。
+pub const DEFAULT_USAGE_PATH: &str = "/v1/usage";
+/// 默认当前用户系统通知路径（`GET` 列表、`POST <path>/{id}/read`、`POST <path>/read-all`）。
+pub const DEFAULT_NOTIFICATIONS_PATH: &str = "/v1/notifications";
+/// 默认 Models 只读配置路径（`GET` 读取当前配置、`POST <path>/probe` 做真实探活）。
+pub const DEFAULT_MODELS_PATH: &str = "/v1/models";
+/// 默认工作区 API 根路径（`<path>/tree` 列目录、`<path>/file` 读文本文件）。
+pub const DEFAULT_WORKSPACE_PATH: &str = "/v1/workspace";
+/// 默认知识库 API 根路径（`<path>/bases`、`<path>/bases/{kb_id}/documents`、`<path>/search`）。
+pub const DEFAULT_KNOWLEDGE_PATH: &str = "/v1/knowledge";
+
+/// 单次模型探活的整体超时（秒）；同时受 `request_timeout` 上限约束。
+pub const MODELS_PROBE_TIMEOUT_SECS: u64 = 10;
+/// 单次模型探活的整体超时。
+pub const MODELS_PROBE_TIMEOUT: Duration = Duration::from_secs(MODELS_PROBE_TIMEOUT_SECS);
+/// `GET /v1/models` 未配置 Provider 时的稳定原因码。
+pub const MODELS_REASON_NOT_CONFIGURED: &str = "provider_not_configured";
 
 /// CORS 允许来源的协议前缀。
 pub const ORIGIN_SCHEME_HTTP: &str = "http://";
@@ -119,6 +136,16 @@ pub const ENV_AUTH_SESSION_PATH: &str = "CHIRON_GATEWAY_AUTH_SESSION_PATH";
 pub const ENV_SESSIONS_PATH: &str = "CHIRON_GATEWAY_SESSIONS_PATH";
 /// 当前用户偏好路径环境变量。
 pub const ENV_PREFERENCES_PATH: &str = "CHIRON_GATEWAY_PREFERENCES_PATH";
+/// 当前用户 token 用量路径环境变量。
+pub const ENV_USAGE_PATH: &str = "CHIRON_GATEWAY_USAGE_PATH";
+/// 当前用户系统通知路径环境变量。
+pub const ENV_NOTIFICATIONS_PATH: &str = "CHIRON_GATEWAY_NOTIFICATIONS_PATH";
+/// Models 只读路径环境变量。
+pub const ENV_MODELS_PATH: &str = "CHIRON_GATEWAY_MODELS_PATH";
+/// 工作区 API 根路径环境变量。
+pub const ENV_WORKSPACE_PATH: &str = "CHIRON_GATEWAY_WORKSPACE_PATH";
+/// 知识库 API 根路径环境变量。
+pub const ENV_KNOWLEDGE_PATH: &str = "CHIRON_GATEWAY_KNOWLEDGE_PATH";
 /// 本地免口令引导开关环境变量，取布尔值。
 pub const ENV_LOCAL_BOOTSTRAP: &str = "CHIRON_GATEWAY_LOCAL_BOOTSTRAP";
 /// 口令登录失败阈值环境变量，单位次，必须大于 0。
@@ -163,6 +190,17 @@ pub const ERROR_MESSAGE_INVALID_PAGINATION: &str =
 pub const ERROR_MESSAGE_INVALID_TITLE: &str = "title is invalid";
 /// 400 文案：偏好字段缺失、类型不符或取值不在受支持范围内。
 pub const ERROR_MESSAGE_INVALID_PREFERENCES: &str = "preferences are invalid";
+/// 400 文案：用量范围不是非负 Unix 毫秒，或 `from > to`。
+pub const ERROR_MESSAGE_INVALID_USAGE_RANGE: &str =
+    "usage range requires non-negative unix milliseconds with from <= to";
+/// 400 文案：通知列表的 `unread` 过滤参数不是 `true` / `false`。
+pub const ERROR_MESSAGE_INVALID_NOTIFICATION_FILTER: &str = "unread must be true or false";
+/// 400 文案：知识库名称 / 描述不合法。
+pub const ERROR_MESSAGE_INVALID_KNOWLEDGE_BASE: &str = "knowledge base is invalid";
+/// 400 文案：知识文档标题 / 正文 / 格式 / 来源 / 标签不合法。
+pub const ERROR_MESSAGE_INVALID_KNOWLEDGE_DOCUMENT: &str = "knowledge document is invalid";
+/// 400 文案：知识库分页参数或关键词检索查询不合法。
+pub const ERROR_MESSAGE_INVALID_KNOWLEDGE_QUERY: &str = "knowledge query is invalid";
 /// 400 文案：消息正文缺失、为空白或超出长度上限。
 pub const ERROR_MESSAGE_INVALID_MESSAGE_CONTENT: &str = "message content is invalid";
 /// 400 文案：回合请求的会话还没有任何 `user` 消息。
@@ -199,6 +237,39 @@ pub const ERROR_MESSAGE_INTERNAL: &str = "internal server error";
 pub const ERROR_CODE_AGENT_UNAVAILABLE: &str = "service_unavailable";
 /// 503 文案：未注入 Provider/Agent 服务。
 pub const ERROR_MESSAGE_AGENT_UNAVAILABLE: &str = "agent service is not configured";
+
+/// 503 错误码：Models 探活需要已注入的 Provider。
+pub const ERROR_CODE_PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+/// 503 文案：网关没有注入 Provider（`GET /v1/models` 仍返回 configured=false）。
+pub const ERROR_MESSAGE_PROVIDER_UNAVAILABLE: &str = "provider is not configured";
+
+/// 429 错误码：同一时间只允许一个探活请求。
+pub const ERROR_CODE_PROBE_IN_PROGRESS: &str = "probe_in_progress";
+/// 429 文案：已有探活请求在执行。
+pub const ERROR_MESSAGE_PROBE_IN_PROGRESS: &str = "a provider probe is already running";
+
+/// 503 错误码：部署未配置工作区。
+pub const ERROR_CODE_WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
+/// 503 文案：部署未通过 CLI/桌面配置工作区根目录。
+pub const ERROR_MESSAGE_WORKSPACE_UNAVAILABLE: &str = "workspace is not configured";
+
+/// 400 错误码：工作区路径非法或经符号链接/目录联接逃出工作区。
+pub const ERROR_CODE_INVALID_WORKSPACE_PATH: &str = "invalid_workspace_path";
+/// 400 文案：工作区路径非法。
+pub const ERROR_MESSAGE_INVALID_WORKSPACE_PATH: &str =
+    "workspace path is invalid or escapes the workspace root";
+/// 400 文案：工作区列举参数（path/depth/limit）非法。
+pub const ERROR_MESSAGE_INVALID_WORKSPACE_QUERY: &str = "workspace query parameters are invalid";
+
+/// 413 错误码：工作区文件超过读取上限。
+pub const ERROR_CODE_FILE_TOO_LARGE: &str = "file_too_large";
+/// 413 文案：工作区文件过大。
+pub const ERROR_MESSAGE_FILE_TOO_LARGE: &str = "file exceeds the configured size limit";
+
+/// 415 错误码：工作区文件不是可读取的 UTF-8 文本。
+pub const ERROR_CODE_FILE_NOT_TEXT: &str = "file_not_text";
+/// 415 文案：工作区文件不是文本。
+pub const ERROR_MESSAGE_FILE_NOT_TEXT: &str = "file is not readable UTF-8 text";
 
 /// 409 错误码：同一会话已有 active 回合，新的回合请求被拒绝。
 pub const ERROR_CODE_TURN_CONFLICT: &str = "turn_conflict";
@@ -364,6 +435,17 @@ pub struct Config {
     pub sessions_path: String,
     /// 当前用户偏好路径（`GET` 读取、`PUT` 覆盖保存）。
     pub preferences_path: String,
+    /// 当前用户 token 用量路径（`GET` 只读）。
+    pub usage_path: String,
+    /// 当前用户系统通知路径（`GET` 列表、`POST` 单条已读 / 全部已读）。
+    pub notifications_path: String,
+    /// Models 只读路径（`GET` 读取当前配置、`<path>/probe` 做真实探活）。
+    pub models_path: String,
+    /// 工作区 API 根路径（`<path>/tree` 列目录、`<path>/file` 读文本文件）。
+    pub workspace_path: String,
+    /// 知识库 API 根路径（`<path>/bases` 知识库、`<path>/bases/{kb_id}/documents` 文档、
+    /// `<path>/search` 关键词检索）。
+    pub knowledge_path: String,
     /// 是否允许本机免口令铸造本地 owner 会话。
     pub local_bootstrap: bool,
     /// 口令登录在窗口内允许的最大尝试次数；达到后窗口内后续尝试返回 429。
@@ -388,6 +470,11 @@ impl Default for Config {
             auth_session_path: DEFAULT_AUTH_SESSION_PATH.to_owned(),
             sessions_path: DEFAULT_SESSIONS_PATH.to_owned(),
             preferences_path: DEFAULT_PREFERENCES_PATH.to_owned(),
+            usage_path: DEFAULT_USAGE_PATH.to_owned(),
+            notifications_path: DEFAULT_NOTIFICATIONS_PATH.to_owned(),
+            models_path: DEFAULT_MODELS_PATH.to_owned(),
+            workspace_path: DEFAULT_WORKSPACE_PATH.to_owned(),
+            knowledge_path: DEFAULT_KNOWLEDGE_PATH.to_owned(),
             local_bootstrap: DEFAULT_LOCAL_BOOTSTRAP,
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: DEFAULT_LOGIN_RATE_LIMIT_WINDOW,
@@ -470,6 +557,21 @@ impl Config {
         }
         if let Some(raw) = read(&lookup, ENV_PREFERENCES_PATH)? {
             config.preferences_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_USAGE_PATH)? {
+            config.usage_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_NOTIFICATIONS_PATH)? {
+            config.notifications_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_MODELS_PATH)? {
+            config.models_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_WORKSPACE_PATH)? {
+            config.workspace_path = normalize_path(&raw);
+        }
+        if let Some(raw) = read(&lookup, ENV_KNOWLEDGE_PATH)? {
+            config.knowledge_path = normalize_path(&raw);
         }
         if let Some(raw) = read(&lookup, ENV_LOCAL_BOOTSTRAP)? {
             config.local_bootstrap = parse_bool(ENV_LOCAL_BOOTSTRAP, &raw)?;
@@ -660,6 +762,10 @@ mod tests {
         assert_eq!(config.auth_session_path, DEFAULT_AUTH_SESSION_PATH);
         assert_eq!(config.sessions_path, DEFAULT_SESSIONS_PATH);
         assert_eq!(config.preferences_path, DEFAULT_PREFERENCES_PATH);
+        assert_eq!(config.usage_path, DEFAULT_USAGE_PATH);
+        assert_eq!(config.notifications_path, DEFAULT_NOTIFICATIONS_PATH);
+        assert_eq!(config.models_path, DEFAULT_MODELS_PATH);
+        assert_eq!(config.workspace_path, DEFAULT_WORKSPACE_PATH);
         assert_eq!(config.local_bootstrap, DEFAULT_LOCAL_BOOTSTRAP);
         assert_eq!(
             config.login_rate_limit_max_attempts,
@@ -692,6 +798,10 @@ mod tests {
             (ENV_AUTH_SESSION_PATH, "/v1/auth"),
             (ENV_SESSIONS_PATH, "v1/chat/sessions"),
             (ENV_PREFERENCES_PATH, "/v1/user/prefs"),
+            (ENV_USAGE_PATH, "/v1/user/usage"),
+            (ENV_NOTIFICATIONS_PATH, "/v1/user/notifications"),
+            (ENV_MODELS_PATH, "/v1/user/models"),
+            (ENV_WORKSPACE_PATH, "/v1/workbench"),
             (ENV_LOCAL_BOOTSTRAP, "false"),
             (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "4"),
             (ENV_LOGIN_RATE_LIMIT_WINDOW_SECS, "90"),
@@ -716,6 +826,10 @@ mod tests {
         assert_eq!(config.auth_session_path, "/v1/auth");
         assert_eq!(config.sessions_path, "/v1/chat/sessions");
         assert_eq!(config.preferences_path, "/v1/user/prefs");
+        assert_eq!(config.usage_path, "/v1/user/usage");
+        assert_eq!(config.notifications_path, "/v1/user/notifications");
+        assert_eq!(config.models_path, "/v1/user/models");
+        assert_eq!(config.workspace_path, "/v1/workbench");
         assert!(!config.local_bootstrap);
         assert_eq!(config.login_rate_limit_max_attempts, 4);
         assert_eq!(config.login_rate_limit_window, Duration::from_secs(90));

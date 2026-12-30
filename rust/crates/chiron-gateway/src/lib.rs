@@ -14,6 +14,20 @@
 //!   （`{"theme":"chiron-light"|"chiron-dark","language":"zh-CN"|"en-US"|"ar"}`；默认内存实现，
 //!   见 [`preferences`]；SQLite 持久化见 [`SqlitePreferencesStore`]）；需要 Bearer 令牌，
 //!   读取要求 `chat:read`、保存要求 `chat:write`；未知字段/非法值 400，未认证 401，存储失败 500；
+//! - `GET /v1/usage`：读取当前认证用户 + 租户的真实 turn token 用量（可选查询参数 `from` /
+//!   `to`，Unix 毫秒，区间 `[from, to)`）；需要 Bearer 令牌与 `chat:read` 权限；非法/反向范围
+//!   400，未认证 401，无权限 403，未注入存储或存储失败 500；只聚合 `turns` 已有的
+//!   `input_tokens` / `output_tokens`（缺失值不估算），不含价格/预算；默认内存状态没有
+//!   SQLite 数据，因此返回 500 而不是伪造 0；SQLite 实现见 [`SqliteUsageStore`]；
+//! - `GET /v1/workspace/tree` 与 `GET /v1/workspace/file`：读取部署配置的工作区（由
+//!   [`AppState::with_workspace`] 注入；CLI `--workspace` / 桌面 `CHIRON_WORKSPACE_ROOT`
+//!   会传入，未配置时 503 `workspace_unavailable`）。列目录支持 `path`（默认 `.`）、
+//!   `depth`（1–3，默认 1）与 `limit`（1–500，默认 100）；读文件通过 `path` 查询参数读取
+//!   UTF-8 文本（上限 512 KiB；二进制/非 UTF-8 415，过大 413，越界或符号链接逃逸 400，
+//!   不存在 404，I/O 失败 500）。两者都需要 Bearer 令牌与 `chat:read` 权限。**产品边界**：
+//!   工作区是部署级共享资源（不是按用户/租户隔离的项目表），任何拥有 `chat:read` 的已认证
+//!   用户都能读取同一配置根目录；多用户部署必须把该根目录视为共享数据。接口不接受任意
+//!   本机路径参数，也不回退到进程当前目录或数据目录；详见 [`workspace`] 模块；
 //! - `GET|POST /v1/sessions/{id}/messages`：按 `seq` 升序列出会话消息 / 追加一条 `role=user`
 //!   消息（只接受 `{"content":"..."}`，空/超长 400，未知或他人会话 404，存储失败 500）；
 //!   消息响应不包含原始 `metadata`，只按角色投影严格校验的白名单工具字段（assistant 的
@@ -55,17 +69,25 @@ pub mod config;
 pub mod error;
 pub mod events;
 pub mod id;
+pub mod knowledge;
 mod login_rate_limit;
+pub mod memory;
+pub mod models;
+pub mod notifications;
 pub mod preferences;
 pub mod rbac;
 pub mod router;
 pub mod server;
 pub mod session;
+pub mod skills;
 pub mod sqlite;
+pub mod usage;
+pub mod workspace;
 
 use std::sync::Arc;
 
 use chiron_engine::Provider;
+use chiron_engine::workspace::Workspace;
 
 pub use agent::{AgentService, FailClosedApprovalGate, TurnResponse};
 pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
@@ -73,6 +95,14 @@ pub use config::Config;
 pub use error::{ConfigError, GatewayError};
 pub use events::{
     EventBus, EventRecvError, EventScope, EventSubscription, EventTryRecvError, ScopedEvent,
+};
+pub use knowledge::{KnowledgeOutcome, KnowledgeStore};
+pub use notifications::{
+    NotificationKind, NotificationMarkOutcome, NotificationPage, NotificationReadSummary,
+    NotificationRecord, NotificationStore,
+};
+pub use memory::{
+    MemoryOutcome, MemoryPage, MemoryRecord, MemoryStore, SqliteMemoryStore,
 };
 pub use preferences::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME,
@@ -84,7 +114,15 @@ pub use session::{
     AgentMessageRecord, InMemorySessionStore, MessageList, MessageOutcome, MessageRecord,
     MessageToolCall, SessionRecord, SessionStore,
 };
-pub use sqlite::{SqliteAuthStore, SqlitePreferencesStore, SqliteSessionStore};
+pub use sqlite::{
+    SqliteAuthStore, SqliteKnowledgeStore, SqliteNotificationStore, SqlitePreferencesStore,
+    SqliteSessionStore, SqliteSkillStore, SqliteUsageStore,
+};
+pub use skills::{SkillOutcome, SkillStore};
+pub use usage::{
+    UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageStore, UsageSummary,
+    UsageTotals,
+};
 
 use crate::login_rate_limit::LoginRateLimiter;
 use crate::preferences::InMemoryPreferencesStore as DefaultPreferencesStore;
@@ -102,7 +140,14 @@ pub struct AppState {
     auth: Arc<dyn AuthStore>,
     sessions: Arc<dyn SessionStore>,
     preferences: Arc<dyn PreferencesStore>,
+    usage: Option<Arc<dyn UsageStore>>,
+    notifications: Option<Arc<dyn NotificationStore>>,
+    memory: Option<Arc<dyn MemoryStore>>,
+    knowledge: Option<Arc<dyn KnowledgeStore>>,
+    skills: Option<Arc<dyn SkillStore>>,
+    workspace: Option<Arc<Workspace>>,
     agent: Option<Arc<AgentService>>,
+    probe: Arc<models::ProbeGate>,
     sqlite_backed: bool,
     login_limiter: Arc<LoginRateLimiter>,
 }
@@ -127,7 +172,14 @@ impl AppState {
             auth: Arc::new(InMemoryAuthStore::new()),
             sessions: Arc::new(InMemorySessionStore::new()),
             preferences: Arc::new(DefaultPreferencesStore::new()),
+            usage: None,
+            notifications: None,
+            memory: None,
+            knowledge: None,
+            skills: None,
+            workspace: None,
             agent: None,
+            probe: Arc::new(models::ProbeGate::new()),
             sqlite_backed: false,
             login_limiter,
         }
@@ -165,9 +217,21 @@ impl AppState {
         let auth: Arc<dyn AuthStore> = Arc::new(SqliteAuthStore::new(Arc::clone(&store)));
         let preferences: Arc<dyn PreferencesStore> =
             Arc::new(SqlitePreferencesStore::new(Arc::clone(&store)));
+        let usage: Arc<dyn UsageStore> = Arc::new(SqliteUsageStore::new(Arc::clone(&store)));
+        let notifications: Arc<dyn NotificationStore> =
+            Arc::new(SqliteNotificationStore::new(Arc::clone(&store)));
+        let memory: Arc<dyn MemoryStore> = Arc::new(SqliteMemoryStore::new(Arc::clone(&store)));
+        let knowledge: Arc<dyn KnowledgeStore> =
+            Arc::new(SqliteKnowledgeStore::new(Arc::clone(&store)));
+        let skills: Arc<dyn SkillStore> = Arc::new(SqliteSkillStore::new(Arc::clone(&store)));
         let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
         let mut state = Self::with_services(config, events, auth, sessions);
         state.preferences = preferences;
+        state.usage = Some(usage);
+        state.notifications = Some(notifications);
+        state.memory = Some(memory);
+        state.knowledge = Some(knowledge);
+        state.skills = Some(skills);
         state.sqlite_backed = true;
         state
     }
@@ -190,7 +254,14 @@ impl AppState {
             auth,
             sessions,
             preferences: Arc::new(DefaultPreferencesStore::new()),
+            usage: None,
+            notifications: None,
+            memory: None,
+            knowledge: None,
+            skills: None,
+            workspace: None,
             agent: None,
+            probe: Arc::new(models::ProbeGate::new()),
             sqlite_backed: false,
             login_limiter,
         }
@@ -234,6 +305,11 @@ impl AppState {
         self.agent.is_some()
     }
 
+    /// 进程内模型探活闸门（同一时间只允许一个真实探活请求）。
+    pub(crate) fn model_probe_gate(&self) -> &Arc<models::ProbeGate> {
+        &self.probe
+    }
+
     /// 替换认证存储，返回新的状态（配置、总线与另一份存储保持不变）。
     pub fn with_auth_store(mut self, auth: Arc<dyn AuthStore>) -> Self {
         self.auth = auth;
@@ -249,6 +325,66 @@ impl AppState {
     /// 替换偏好存储，返回新的状态。
     pub fn with_preferences_store(mut self, preferences: Arc<dyn PreferencesStore>) -> Self {
         self.preferences = preferences;
+        self
+    }
+
+    /// 替换用量存储，返回新的状态。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 用量存储；默认内存状态没有用量存储，
+    /// `GET /v1/usage` 在注入前返回 500（fail-closed，不伪造 0）。
+    pub fn with_usage_store(mut self, usage: Arc<dyn UsageStore>) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// 替换系统通知存储，返回新的状态。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 通知存储；默认内存状态没有通知存储，
+    /// 通知路由在注入前返回 500（fail-closed，不伪造空列表或已读成功）。
+    pub fn with_notifications_store(mut self, notifications: Arc<dyn NotificationStore>) -> Self {
+        self.notifications = Some(notifications);
+        self
+    }
+
+    /// 替换手动记忆存储，返回新的状态。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 记忆存储；默认内存状态没有记忆
+    /// 存储，`/v1/memories*` 在注入前返回 500（fail-closed，不伪造空列表或成功）。
+    pub fn with_memory_store(mut self, memory: Arc<dyn MemoryStore>) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    /// 替换知识库 / 文档存储（按认证用户的 `id` + `tenant_id` 隔离）。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 知识库存储；默认内存状态没有该
+    /// 存储，`/v1/knowledge/*` 在注入前返回 500（fail-closed，不伪造空列表或成功）。
+    pub fn with_knowledge_store(mut self, knowledge: Arc<dyn KnowledgeStore>) -> Self {
+        self.knowledge = Some(knowledge);
+        self
+    }
+
+    /// 替换技能存储（按认证用户的 `id` + `tenant_id` 隔离）。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 技能存储；默认内存状态没有该
+    /// 存储，`/v1/skills*` 在注入前返回 500（fail-closed，不伪造空列表或成功）。
+    pub fn with_skills_store(mut self, skills: Arc<dyn SkillStore>) -> Self {
+        self.skills = Some(skills);
+        self
+    }
+
+    /// 注入部署配置的工作区根目录，返回新的状态。
+    ///
+    /// 工作区是部署级共享资源：CLI `serve --workspace <DIR>` 用
+    /// [`Workspace::open_existing`] 校验现有目录，桌面端用 `CHIRON_WORKSPACE_ROOT` 或
+    /// `<data_dir>/workspace` 准备目录后通过本方法传入。未注入时 `/v1/workspace/*` 返回
+    /// 503 `workspace_unavailable`，不会回退到数据目录、进程当前目录或任意路径。
+    ///
+    /// 工作区 API 只接受工作区相对路径，并复用 engine 的 `safe_join`、canonicalize 与
+    /// 符号链接逃逸检查；调用方必须按当前网关的权限模型把它视为所有已认证用户共享的
+    /// 部署资源（读取要求 `chat:read`）。
+    pub fn with_workspace(mut self, workspace: Arc<Workspace>) -> Self {
+        self.workspace = Some(workspace);
         self
     }
 
@@ -276,6 +412,36 @@ impl AppState {
     /// 偏好存储。
     pub fn preferences_store(&self) -> &Arc<dyn PreferencesStore> {
         &self.preferences
+    }
+
+    /// 用量存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn usage_store(&self) -> Option<&Arc<dyn UsageStore>> {
+        self.usage.as_ref()
+    }
+
+    /// 系统通知存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn notifications_store(&self) -> Option<&Arc<dyn NotificationStore>> {
+        self.notifications.as_ref()
+    }
+
+    /// 手动记忆存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn memory_store(&self) -> Option<&Arc<dyn MemoryStore>> {
+        self.memory.as_ref()
+    }
+
+    /// 知识库 / 文档存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn knowledge_store(&self) -> Option<&Arc<dyn KnowledgeStore>> {
+        self.knowledge.as_ref()
+    }
+
+    /// 技能存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn skills_store(&self) -> Option<&Arc<dyn SkillStore>> {
+        self.skills.as_ref()
+    }
+
+    /// 已注入的工作区根目录；未配置时为 `None`。
+    pub fn workspace(&self) -> Option<&Arc<Workspace>> {
+        self.workspace.as_ref()
     }
 
     /// 进程内口令登录失败限流器；所有请求共享同一份状态。

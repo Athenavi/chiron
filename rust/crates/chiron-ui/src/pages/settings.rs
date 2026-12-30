@@ -1,0 +1,2525 @@
+//! DSH 风格 Settings 页面（Appearance / Language / 账户）。
+//!
+//! 本文件是 Settings 页面在 DSH 全量视觉重构中的**自包含实现**：不读取 [`crate::shell::AppShell`]
+//! 的任何私有字段，只依赖传入的 `ChironClient`、当前 `ThemeName` 与 `Lang`。桌面端与 wasm
+//! 复用同一实现（仅 boxed future 的 `Send` 约束按目标端切换）。
+//!
+//! # 真实行为
+//!
+//! - 页面创建时若拿到 client，会立刻调用 `get_preferences()`；失败不会把默认值写回状态。
+//! - 主题/语言切换先更新选项的选中态（[`SettingsState::selected_theme`] /
+//!   [`SettingsState::selected_language`]），再调用 `save_preferences()`。只有保存成功且服务端返回的
+//!   DTO 才成为新的已保存值（[`SettingsState::theme`] / [`SettingsState::language`]）；失败
+//!   （400/401/403/500/网络/非法返回值）回滚到上次已保存值并保留可读错误。
+//! - `Unauthenticated` 会触发 [`SettingsEvent::AuthRequired`]，登录流程仍由 Shell 负责。
+//! - 账户区块只在 `current_session()` 返回了真实 `AuthUser` 且包含邮箱/姓名/角色时出现。
+//!   带 `client: None` 时页面只显示不可用错误，不提供任何假保存。
+//!
+//! # Shell 接入
+//!
+//! ```ignore
+//! // Shell 应新增一个字段：settings: Entity<SettingsPage>（或其 Option）。进入 Settings 时创建：
+//! let settings = cx.new(|cx| SettingsPage::new(self.client.clone(), self.dsh.name, self.lang, cx));
+//! // 创建后立刻订阅；加载结果是异步事件，不会在 cx.new 返回前同步触发。
+//! let subscription = cx.subscribe(&settings, |shell: &mut AppShell, _page, event: &SettingsEvent, cx| {
+//!     match event {
+//!         SettingsEvent::PreferencesLoaded { theme, language }
+//!         | SettingsEvent::PreferencesSaved { theme, language } => {
+//!             // 使用页面确认后的值同步应用根主题与语言。
+//!             shell.set_theme(*theme);
+//!             shell.set_lang(*language);
+//!             // 阿拉伯语需要 RTL：沿用 Shell 现有 sync_layout_direction(*language, cx)。
+//!             sync_layout_direction(*language, cx);
+//!             cx.notify();
+//!         }
+//!         SettingsEvent::AuthRequired => {
+//!             // 打开登录流程 / 跳转登录页；页面自身保持 401 错误态。
+//!         }
+//!     }
+//! });
+//! // 渲染：root 为 size_full，会填满 AppShell 的页面容器并自行滚动。
+//! // self.settings.update(cx, |_page, cx| cx.notify()) 由页面自己的监听器触发。
+//! ```
+//!
+//! 说明：示例中的 `sync_layout_direction` 是现 `shell.rs` 内的私有辅助函数，Shell owner 需调用
+//! 自己的等价逻辑（`Lang::Ar` 对应 `LayoutDirection::Rtl`）。本页面的行/选项布局使用
+//! `flex_row_dir(cx)`，因此依赖 Shell 把全局布局方向同步为当前已确认语言的方向。
+//!
+//! # 明确未提供
+//!
+//! 2FA、字体缩放、键盘快捷键、Provider/模型配置没有真实后端；页面不渲染假开关，只在页尾说明。
+//! 账户编辑、登出、头像上传与安全设置属于 Profile/登录流程，未在此页实现。
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use chiron_client::{
+    AuthUser, ChironClient, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN,
+    UserPreferences,
+};
+use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::prelude::{
+    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
+};
+use gpui_kit::*;
+
+use crate::components::{Button, ButtonSize, apply_type, color, focus_ring};
+use crate::dsh_theme::{DshPalette, dsh_theme_for};
+use crate::dsh_tokens::{
+    DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_SPACE_4, DSH_SPACE_6, DSH_SPACE_8,
+    DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_20, DSH_SPACE_24, DSH_TYPE_COMPACT_STRONG,
+    DSH_TYPE_CONTROL_STRONG, DSH_TYPE_MICRO, DSH_TYPE_MICRO_STRONG, DSH_TYPE_SMALL,
+    DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
+};
+use crate::i18n::{Lang, Msg, tr};
+use crate::icons::{Icon, IconKind};
+use crate::theme::ThemeName;
+
+/// Settings 内容列最大宽度（DSH `ModelsSection`/General section 的 720px）。
+const SETTINGS_CONTENT_WIDTH: f32 = 720.0;
+
+// ---------------------------------------------------------------------------
+// 数据源抽象
+// ---------------------------------------------------------------------------
+
+/// Settings 页面需要的 boxed future。
+///
+/// native（含桌面）上的 `ChironClient` future 是 `Send`，wasm 上不是；这里与
+/// `ChironClient` 保持同样的目标端约束，页面因此可以在双端共用。
+#[cfg(not(target_arch = "wasm32"))]
+pub type SettingsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// Settings 页面需要的 boxed future（wasm 版，不要求 `Send`）。
+#[cfg(target_arch = "wasm32")]
+pub type SettingsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// 页面依赖的最小数据源抽象（三个真实调用）。
+///
+/// 生产环境由 [`SettingsPage::new`] 把 `Option<Arc<dyn ChironClient>>` 包成实现；测试可用本地
+/// 最小 fake 实现本 trait，不需要网络或真实 UI 替身。
+pub trait SettingsDataSource: Send + Sync {
+    /// 对应 `ChironClient::get_preferences`（`GET /v1/preferences`）。
+    fn get_preferences<'a>(&'a self) -> SettingsFuture<'a, Result<UserPreferences, ClientError>>;
+    /// 对应 `ChironClient::save_preferences`（`PUT /v1/preferences`）。
+    fn save_preferences<'a>(
+        &'a self,
+        preferences: &'a UserPreferences,
+    ) -> SettingsFuture<'a, Result<UserPreferences, ClientError>>;
+    /// 对应 `ChironClient::current_session`（`GET /v1/auth/session`），仅用于可选账户区块。
+    fn current_user<'a>(&'a self) -> SettingsFuture<'a, Result<AuthUser, ClientError>>;
+}
+
+struct ClientSettingsSource(Arc<dyn ChironClient>);
+
+impl SettingsDataSource for ClientSettingsSource {
+    fn get_preferences<'a>(&'a self) -> SettingsFuture<'a, Result<UserPreferences, ClientError>> {
+        Box::pin(async move { self.0.get_preferences().await })
+    }
+
+    fn save_preferences<'a>(
+        &'a self,
+        preferences: &'a UserPreferences,
+    ) -> SettingsFuture<'a, Result<UserPreferences, ClientError>> {
+        Box::pin(async move { self.0.save_preferences(preferences).await })
+    }
+
+    fn current_user<'a>(&'a self) -> SettingsFuture<'a, Result<AuthUser, ClientError>> {
+        Box::pin(async move { self.0.current_session().await })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 已校验的偏好值与错误
+// ---------------------------------------------------------------------------
+
+/// 通过服务端契约校验后的主题 + 语言。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SettingsValues {
+    /// 已确认/待保存的主题。
+    pub theme: ThemeName,
+    /// 已确认/待保存的语言。
+    pub language: Lang,
+}
+
+impl SettingsValues {
+    /// 构造一组值。
+    pub const fn new(theme: ThemeName, language: Lang) -> Self {
+        Self { theme, language }
+    }
+
+    /// 转为传给 `save_preferences` 的 DTO。
+    pub fn to_preferences(self) -> UserPreferences {
+        UserPreferences::new(self.theme.id(), self.language.tag())
+    }
+
+    /// 校验服务端返回的 DTO。
+    ///
+    /// 只接受契约里的精确 wire 值（`chiron-dark`/`chiron-light` 与 `zh-CN`/`en-US`/`ar`）。
+    /// 无法识别的值返回 `None`，调用方据此报错并保留旧值，**不会**回退到默认值。
+    pub fn from_preferences(preferences: &UserPreferences) -> Option<Self> {
+        Some(Self {
+            theme: ThemeName::from_id(&preferences.theme)?,
+            language: language_from_wire(&preferences.language)?,
+        })
+    }
+}
+
+fn language_from_wire(value: &str) -> Option<Lang> {
+    match value {
+        LANGUAGE_ZH_CN => Some(Lang::ZhCn),
+        LANGUAGE_EN_US => Some(Lang::EnUs),
+        LANGUAGE_AR => Some(Lang::Ar),
+        _ => None,
+    }
+}
+
+/// 可读错误分类。渲染层按分类给出三语原因；`status` 另显示 `HTTP xxx`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsErrorKind {
+    /// 未登录或会话失效（401）。
+    Unauthenticated,
+    /// 无权限（403）。
+    Forbidden,
+    /// 请求值被拒绝（400/422）。
+    BadRequest,
+    /// 请求或响应过大（413 / `ResponseTooLarge`）。
+    TooLarge,
+    /// 服务端失败（5xx）。
+    Server,
+    /// 网络/超时等传输失败。
+    Network,
+    /// 服务端返回了无法识别的内容或非法偏好值。
+    InvalidResponse,
+    /// 当前没有可用的 client/能力（未连接、配置或 unsupported）。
+    Unavailable,
+    /// 其他未归类的服务端错误。
+    Unexpected,
+}
+
+/// Settings 读写错误（结构化分类 + 已脱敏的细节）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsError {
+    kind: SettingsErrorKind,
+    status: Option<u16>,
+    detail: String,
+}
+
+impl SettingsError {
+    /// 从 `ChironClient` 的错误映射；不改写或重试请求。
+    pub fn from_client_error(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(message) => Self {
+                kind: SettingsErrorKind::Unauthenticated,
+                status: Some(401),
+                detail: message.clone(),
+            },
+            ClientError::HttpStatus {
+                status,
+                message,
+                code,
+            } => {
+                let kind = match status {
+                    400 | 422 => SettingsErrorKind::BadRequest,
+                    401 => SettingsErrorKind::Unauthenticated,
+                    403 => SettingsErrorKind::Forbidden,
+                    413 => SettingsErrorKind::TooLarge,
+                    500..=599 => SettingsErrorKind::Server,
+                    _ => SettingsErrorKind::Unexpected,
+                };
+                let detail = match (message, code) {
+                    (Some(message), Some(code)) => format!("[{code}] {message}"),
+                    (Some(message), None) => message.clone(),
+                    (None, Some(code)) => format!("[{code}]"),
+                    (None, None) => String::new(),
+                };
+                Self {
+                    kind,
+                    status: Some(*status),
+                    detail,
+                }
+            }
+            ClientError::Transport { message, .. } => Self {
+                kind: SettingsErrorKind::Network,
+                status: None,
+                detail: message.clone(),
+            },
+            ClientError::ResponseTooLarge { limit } => Self {
+                kind: SettingsErrorKind::TooLarge,
+                status: None,
+                detail: format!("response exceeds the configured limit of {limit} bytes"),
+            },
+            ClientError::InvalidResponse(message) => Self {
+                kind: SettingsErrorKind::InvalidResponse,
+                status: None,
+                detail: message.clone(),
+            },
+            ClientError::Unsupported(message) => Self {
+                kind: SettingsErrorKind::Unavailable,
+                status: None,
+                detail: message.clone(),
+            },
+            ClientError::Config(message) => Self {
+                kind: SettingsErrorKind::Unavailable,
+                status: None,
+                detail: message.clone(),
+            },
+        }
+    }
+
+    /// 页面没有拿到 client 时使用（不发出网络请求）。
+    pub fn unavailable(detail: impl Into<String>) -> Self {
+        Self {
+            kind: SettingsErrorKind::Unavailable,
+            status: None,
+            detail: detail.into(),
+        }
+    }
+
+    fn invalid_response(detail: impl Into<String>) -> Self {
+        Self {
+            kind: SettingsErrorKind::InvalidResponse,
+            status: None,
+            detail: detail.into(),
+        }
+    }
+
+    /// 错误分类。
+    pub fn kind(&self) -> SettingsErrorKind {
+        self.kind
+    }
+
+    /// HTTP 状态码（仅 HTTP 失败时存在）。
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    /// 客户端已脱敏/截断的细节，供诊断与测试；页面只显示本地化原因与状态码。
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// 是否需要 Shell 交给登录流程处理。
+    pub fn requires_auth(&self) -> bool {
+        self.kind == SettingsErrorKind::Unauthenticated
+    }
+}
+
+impl From<ClientError> for SettingsError {
+    fn from(error: ClientError) -> Self {
+        Self::from_client_error(&error)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 状态机
+// ---------------------------------------------------------------------------
+
+/// 初始偏好加载阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsLoadPhase {
+    /// 尚未触发过加载。
+    Idle,
+    /// `get_preferences()` 正在进行。
+    Loading,
+    /// 已成功加载；可编辑。
+    Loaded,
+    /// 加载失败；不可编辑，可重试。
+    Failed,
+}
+
+/// 可选账户区块的状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsAccountState {
+    /// 未开始加载。
+    Idle,
+    /// `current_session()` 正在进行（区块保持隐藏）。
+    Loading,
+    /// 已取得真实身份（区块只在 DTO 含非空邮箱/姓名/角色时渲染）。
+    Loaded(AuthUser),
+    /// 身份不可用（失败或 DTO 为空）；区块隐藏。
+    Unavailable,
+}
+
+impl SettingsAccountState {
+    /// 已加载的真实身份。
+    pub fn user(&self) -> Option<&AuthUser> {
+        match self {
+            Self::Loaded(user) => Some(user),
+            _ => None,
+        }
+    }
+}
+
+/// 一次加载请求的令牌（用于丢弃过期/重复回包）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsLoadToken {
+    generation: u64,
+}
+
+/// 一次保存请求的令牌。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsSaveToken {
+    generation: u64,
+}
+
+/// 一次账户信息请求的令牌。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsAccountToken {
+    generation: u64,
+}
+
+/// 已开始的一次保存：目标 DTO 与令牌。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsSaveRequest {
+    token: SettingsSaveToken,
+    target: UserPreferences,
+}
+
+impl SettingsSaveRequest {
+    /// 传给 `save_preferences` 的目标 DTO。
+    pub fn target(&self) -> &UserPreferences {
+        &self.target
+    }
+
+    /// 保存令牌（测试/诊断）。
+    pub fn token(&self) -> SettingsSaveToken {
+        self.token
+    }
+}
+
+/// 状态机动作的结果；页面据此发事件并通知重绘。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsEffect {
+    /// 过期/重复的回包，或当前不允许该动作（无状态变化）。
+    Ignored,
+    /// 偏好已加载，值来自服务端 DTO。
+    Loaded(SettingsValues),
+    /// 偏好加载失败，值保持不变。
+    LoadFailed(SettingsError),
+    /// 偏好已保存，值为服务端返回的 DTO。
+    Saved(SettingsValues),
+    /// 保存失败，选中态已回滚到上次已保存值。
+    SaveFailed(SettingsError),
+    /// 已加载真实账户信息。
+    AccountLoaded,
+    /// `current_session()` 成功但没有可展示的真实身份字段。
+    AccountUnavailable,
+    /// 账户信息加载失败（区块隐藏）；`Unauthenticated` 时 `requires_auth()` 为真。
+    AccountFailed(SettingsError),
+}
+
+impl SettingsEffect {
+    /// 成功加载/保存后的已确认值。
+    pub fn values(&self) -> Option<SettingsValues> {
+        match self {
+            Self::Loaded(values) | Self::Saved(values) => Some(*values),
+            _ => None,
+        }
+    }
+
+    /// 是否需要交给登录流程。
+    pub fn requires_auth(&self) -> bool {
+        match self {
+            Self::LoadFailed(error) | Self::SaveFailed(error) | Self::AccountFailed(error) => {
+                error.requires_auth()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// 与 GPUI 解耦的 Settings 状态机。
+///
+/// 不发起 I/O：调用方用 [`Self::begin_load`]/[`Self::begin_theme`]/[`Self::begin_language`]
+/// 取得令牌与目标 DTO，完成真实调用后把结果交给对应的 `apply_*`。所有回包都按令牌/在途请求
+/// 校验，重复点击与过期结果不会二次应用。
+///
+/// 状态里同时保存两组值：
+/// - 已保存/已确认（[`Self::theme`]、[`Self::language`]）：根主题应使用的值；
+/// - 选中的交互状态（[`Self::selected_theme`]、[`Self::selected_language`]）：保存进行中
+///   先乐观更新，失败时回到已保存值。
+#[derive(Debug, Clone)]
+pub struct SettingsState {
+    selected: SettingsValues,
+    saved: SettingsValues,
+    phase: SettingsLoadPhase,
+    load_error: Option<SettingsError>,
+    save_error: Option<SettingsError>,
+    save_success: bool,
+    load_flight: Option<SettingsLoadToken>,
+    save_flight: Option<SettingsSaveRequest>,
+    account: SettingsAccountState,
+    account_flight: Option<SettingsAccountToken>,
+    next_generation: u64,
+}
+
+impl SettingsState {
+    /// 用 Shell 当前的主题/语言作为初始“已保存/已确认”值创建状态（此时尚未加载）。
+    pub fn new(theme: ThemeName, lang: Lang) -> Self {
+        let values = SettingsValues::new(theme, lang);
+        Self {
+            selected: values,
+            saved: values,
+            phase: SettingsLoadPhase::Idle,
+            load_error: None,
+            save_error: None,
+            save_success: false,
+            load_flight: None,
+            save_flight: None,
+            account: SettingsAccountState::Idle,
+            account_flight: None,
+            next_generation: 0,
+        }
+    }
+
+    /// 已保存/已确认的主题（服务端最后返回的值，或尚未加载时的构造函数值）。
+    pub fn theme(&self) -> ThemeName {
+        self.saved.theme
+    }
+
+    /// 已保存/已确认的语言。
+    pub fn language(&self) -> Lang {
+        self.saved.language
+    }
+
+    /// 已保存/已确认的值。
+    pub fn values(&self) -> SettingsValues {
+        self.saved
+    }
+
+    /// 当前交互选中（可能是保存进行中的乐观值）的主题。
+    pub fn selected_theme(&self) -> ThemeName {
+        self.selected.theme
+    }
+
+    /// 当前交互选中的语言。
+    pub fn selected_language(&self) -> Lang {
+        self.selected.language
+    }
+
+    /// 当前交互选中的值。
+    pub fn selected_values(&self) -> SettingsValues {
+        self.selected
+    }
+
+    /// 当前加载阶段。
+    pub fn load_phase(&self) -> SettingsLoadPhase {
+        self.phase
+    }
+
+    /// 上次加载失败的可读错误；成功后清空。
+    pub fn load_error(&self) -> Option<&SettingsError> {
+        self.load_error.as_ref()
+    }
+
+    /// 上次保存失败的可读错误；下一次保存开始或成功后清空。
+    pub fn save_error(&self) -> Option<&SettingsError> {
+        self.save_error.as_ref()
+    }
+
+    /// 上一次保存是否成功（仅成功回包后为真；下一次保存开始或重新加载时清空）。
+    pub fn save_success(&self) -> bool {
+        self.save_success
+    }
+
+    /// 可选账户区块状态。
+    pub fn account(&self) -> &SettingsAccountState {
+        &self.account
+    }
+
+    /// 是否已成功加载偏好。
+    pub fn is_loaded(&self) -> bool {
+        self.phase == SettingsLoadPhase::Loaded
+    }
+
+    /// 是否有保存在途（用于“正在保存…”与禁用选项）。
+    pub fn is_saving(&self) -> bool {
+        self.save_flight.is_some()
+    }
+
+    /// 是否允许发起新的选择/保存（已加载、无在途加载/保存）。
+    pub fn can_edit(&self) -> bool {
+        self.phase == SettingsLoadPhase::Loaded
+            && self.load_flight.is_none()
+            && self.save_flight.is_none()
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
+    }
+
+    /// 开始加载。已在加载/保存中时返回 `None`。
+    pub fn begin_load(&mut self) -> Option<SettingsLoadToken> {
+        if self.load_flight.is_some() || self.save_flight.is_some() {
+            return None;
+        }
+        let token = SettingsLoadToken {
+            generation: self.next_generation(),
+        };
+        self.load_flight = Some(token);
+        self.phase = SettingsLoadPhase::Loading;
+        self.load_error = None;
+        self.save_error = None;
+        self.save_success = false;
+        // 重新加载意味着重新确认会话；旧账户信息（包括可能属于上一个会话的）立即隐藏。
+        self.account = SettingsAccountState::Idle;
+        self.account_flight = None;
+        Some(token)
+    }
+
+    /// 应用加载结果；失败时保留现有 `saved`/`selected`，绝不写入默认值。
+    pub fn apply_load(
+        &mut self,
+        token: SettingsLoadToken,
+        result: Result<UserPreferences, SettingsError>,
+    ) -> SettingsEffect {
+        if self.load_flight != Some(token) {
+            return SettingsEffect::Ignored;
+        }
+        self.load_flight = None;
+        match result {
+            Ok(preferences) => match SettingsValues::from_preferences(&preferences) {
+                Some(values) => {
+                    self.saved = values;
+                    self.selected = values;
+                    self.phase = SettingsLoadPhase::Loaded;
+                    self.load_error = None;
+                    self.save_error = None;
+                    self.save_success = false;
+                    SettingsEffect::Loaded(values)
+                }
+                None => self.fail_load(SettingsError::invalid_response(
+                    "preferences contained an unsupported theme or language",
+                )),
+            },
+            Err(error) => self.fail_load(error),
+        }
+    }
+
+    fn fail_load(&mut self, error: SettingsError) -> SettingsEffect {
+        self.phase = SettingsLoadPhase::Failed;
+        self.load_error = Some(error.clone());
+        SettingsEffect::LoadFailed(error)
+    }
+
+    /// 选择主题：未加载、正在保存、或选择与当前选中值相同时返回 `None`（不提交）。
+    pub fn begin_theme(&mut self, theme: ThemeName) -> Option<SettingsSaveRequest> {
+        let target = SettingsValues {
+            theme,
+            ..self.selected
+        };
+        self.begin_save(target)
+    }
+
+    /// 选择语言：规则同 [`Self::begin_theme`]。
+    pub fn begin_language(&mut self, language: Lang) -> Option<SettingsSaveRequest> {
+        let target = SettingsValues {
+            language,
+            ..self.selected
+        };
+        self.begin_save(target)
+    }
+
+    fn begin_save(&mut self, target: SettingsValues) -> Option<SettingsSaveRequest> {
+        if !self.can_edit() || target == self.selected {
+            return None;
+        }
+        let token = SettingsSaveToken {
+            generation: self.next_generation(),
+        };
+        let request = SettingsSaveRequest {
+            token,
+            target: target.to_preferences(),
+        };
+        // 先更新交互状态（乐观），再等真实 save_preferences 的结果。
+        self.selected = target;
+        self.save_flight = Some(request.clone());
+        self.save_error = None;
+        self.save_success = false;
+        Some(request)
+    }
+
+    /// 应用保存结果。
+    ///
+    /// 成功：服务端返回的 DTO 成为新的已保存值，选中态也同步为它（即使与请求目标不同）。
+    /// 失败：选中态回滚到上次已保存值。
+    pub fn apply_save(
+        &mut self,
+        request: SettingsSaveRequest,
+        result: Result<UserPreferences, SettingsError>,
+    ) -> SettingsEffect {
+        if self.save_flight.as_ref() != Some(&request) {
+            return SettingsEffect::Ignored;
+        }
+        self.save_flight = None;
+        match result {
+            Ok(preferences) => match SettingsValues::from_preferences(&preferences) {
+                Some(values) => {
+                    self.saved = values;
+                    self.selected = values;
+                    self.save_success = true;
+                    self.save_error = None;
+                    SettingsEffect::Saved(values)
+                }
+                None => self.fail_save(SettingsError::invalid_response(
+                    "saved preferences contained an unsupported theme or language",
+                )),
+            },
+            Err(error) => self.fail_save(error),
+        }
+    }
+
+    fn fail_save(&mut self, error: SettingsError) -> SettingsEffect {
+        self.selected = self.saved;
+        self.save_error = Some(error.clone());
+        self.save_success = false;
+        SettingsEffect::SaveFailed(error)
+    }
+
+    /// 开始加载账户信息；Loading/Loaded 或已有在途请求时返回 `None`。
+    pub fn begin_account_load(&mut self) -> Option<SettingsAccountToken> {
+        if self.account_flight.is_some()
+            || matches!(
+                self.account,
+                SettingsAccountState::Loading | SettingsAccountState::Loaded(_)
+            )
+        {
+            return None;
+        }
+        let token = SettingsAccountToken {
+            generation: self.next_generation(),
+        };
+        self.account = SettingsAccountState::Loading;
+        self.account_flight = Some(token);
+        Some(token)
+    }
+
+    /// 应用账户信息结果；失败或空 DTO 只让区块隐藏，不影响偏好状态。
+    pub fn apply_account(
+        &mut self,
+        token: SettingsAccountToken,
+        result: Result<AuthUser, SettingsError>,
+    ) -> SettingsEffect {
+        if self.account_flight != Some(token) {
+            return SettingsEffect::Ignored;
+        }
+        self.account_flight = None;
+        match result {
+            Ok(user) if account_has_identity(&user) => {
+                self.account = SettingsAccountState::Loaded(user);
+                SettingsEffect::AccountLoaded
+            }
+            Ok(_) => {
+                self.account = SettingsAccountState::Unavailable;
+                SettingsEffect::AccountUnavailable
+            }
+            Err(error) => {
+                self.account = SettingsAccountState::Unavailable;
+                SettingsEffect::AccountFailed(error)
+            }
+        }
+    }
+}
+
+fn account_has_identity(user: &AuthUser) -> bool {
+    !user.email.trim().is_empty() || !user.name.trim().is_empty() || !user.role.trim().is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// 页面事件与 GPUI 实体
+// ---------------------------------------------------------------------------
+
+/// 页面对外事件，供 Shell 同步真实主题/语言或转入登录流程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEvent {
+    /// `get_preferences()` 成功；`theme`/`language` 是服务端返回的已确认值。
+    PreferencesLoaded {
+        /// 已确认的主题。
+        theme: ThemeName,
+        /// 已确认的语言。
+        language: Lang,
+    },
+    /// `save_preferences()` 成功；值是服务端返回的 DTO（不是请求目标）。
+    PreferencesSaved {
+        /// 已确认的主题。
+        theme: ThemeName,
+        /// 已确认的语言。
+        language: Lang,
+    },
+    /// 任一请求返回 `Unauthenticated`；Shell 应打开登录流程。
+    AuthRequired,
+}
+
+/// 独立的 Settings 页面实体。
+///
+/// 构造：`cx.new(|cx| SettingsPage::new(client, theme, lang, cx))`；
+/// client 为 `None` 时页面显示“未连接/不可用”错误，不提供可保存的假控件。
+/// 创建时会自动开始加载并触发 `get_preferences()`（client 存在时）。
+pub struct SettingsPage {
+    state: SettingsState,
+    source: Option<Arc<dyn SettingsDataSource>>,
+    theme_focus: [FocusHandle; 2],
+    language_focus: [FocusHandle; 3],
+}
+
+impl EventEmitter<SettingsEvent> for SettingsPage {}
+
+impl SettingsPage {
+    /// 生产构造：传入真实 client、当前主题与语言。`client` 为 `None` 时显示不可用错误。
+    ///
+    /// 构造时自动加载偏好；Shell 应在 `cx.new` 返回后立即订阅 [`SettingsEvent`]。
+    pub fn new(
+        client: Option<Arc<dyn ChironClient>>,
+        theme: ThemeName,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let source = client
+            .map(|client| Arc::new(ClientSettingsSource(client)) as Arc<dyn SettingsDataSource>);
+        Self::with_source(source, theme, lang, cx)
+    }
+
+    /// 可注入数据源的构造（Shell 嵌入/测试替身用）；行为同 [`Self::new`]。
+    pub fn with_source(
+        source: Option<Arc<dyn SettingsDataSource>>,
+        theme: ThemeName,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut page = Self {
+            state: SettingsState::new(theme, lang),
+            source,
+            theme_focus: [cx.focus_handle(), cx.focus_handle()],
+            language_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+        };
+        page.reload(cx);
+        page
+    }
+
+    /// 当前状态（测试/诊断）。
+    pub fn state(&self) -> &SettingsState {
+        &self.state
+    }
+
+    /// 已确认的主题（Shell 应使用事件或本 getter 同步根主题）。
+    pub fn theme(&self) -> ThemeName {
+        self.state.theme()
+    }
+
+    /// 已确认的语言。
+    pub fn language(&self) -> Lang {
+        self.state.language()
+    }
+
+    /// 保存进行中的乐观主题（未确认，不应作为根主题）。
+    pub fn selected_theme(&self) -> ThemeName {
+        self.state.selected_theme()
+    }
+
+    /// 保存进行中的乐观语言（未确认）。
+    pub fn selected_language(&self) -> Lang {
+        self.state.selected_language()
+    }
+
+    /// 是否配置了真实数据源（`false` 时页面显示不可用错误且不提供重试）。
+    pub fn has_source(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// 重新加载偏好（加载失败后的重试；加载/保存进行中时忽略）。
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.state.begin_load() else {
+            return;
+        };
+        cx.notify();
+        let Some(source) = self.source.clone() else {
+            let result = Err(SettingsError::unavailable(
+                "no settings client is configured",
+            ));
+            self.apply_load(token, result, cx);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = source.get_preferences().await.map_err(SettingsError::from);
+            let _ = this.update(cx, |page, cx| page.apply_load(token, result, cx));
+        })
+        .detach();
+    }
+
+    fn apply_load(
+        &mut self,
+        token: SettingsLoadToken,
+        result: Result<UserPreferences, SettingsError>,
+        cx: &mut Context<Self>,
+    ) {
+        let effect = self.state.apply_load(token, result);
+        self.handle_effect(effect, cx);
+    }
+
+    fn choose_theme(&mut self, theme: ThemeName, cx: &mut Context<Self>) {
+        if let Some(request) = self.state.begin_theme(theme) {
+            self.save(request, cx);
+        }
+    }
+
+    fn choose_language(&mut self, language: Lang, cx: &mut Context<Self>) {
+        if let Some(request) = self.state.begin_language(language) {
+            self.save(request, cx);
+        }
+    }
+
+    fn save(&mut self, request: SettingsSaveRequest, cx: &mut Context<Self>) {
+        let Some(source) = self.source.clone() else {
+            // can_edit() 只有在已加载时（必已有 source）才为真；这里仍防御性回滚。
+            let result = Err(SettingsError::unavailable(
+                "no settings client is configured",
+            ));
+            let effect = self.state.apply_save(request, result);
+            self.handle_effect(effect, cx);
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let target = request.target().clone();
+            let result = source
+                .save_preferences(&target)
+                .await
+                .map_err(SettingsError::from);
+            let _ = this.update(cx, |page, cx| {
+                let effect = page.state.apply_save(request, result);
+                page.handle_effect(effect, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn handle_effect(&mut self, effect: SettingsEffect, cx: &mut Context<Self>) {
+        match effect {
+            SettingsEffect::Ignored => {}
+            SettingsEffect::Loaded(values) => {
+                cx.emit(SettingsEvent::PreferencesLoaded {
+                    theme: values.theme,
+                    language: values.language,
+                });
+                self.start_account_load(cx);
+                cx.notify();
+            }
+            SettingsEffect::Saved(values) => {
+                cx.emit(SettingsEvent::PreferencesSaved {
+                    theme: values.theme,
+                    language: values.language,
+                });
+                cx.notify();
+            }
+            SettingsEffect::LoadFailed(error)
+            | SettingsEffect::SaveFailed(error)
+            | SettingsEffect::AccountFailed(error) => {
+                if error.requires_auth() {
+                    cx.emit(SettingsEvent::AuthRequired);
+                }
+                cx.notify();
+            }
+            SettingsEffect::AccountLoaded | SettingsEffect::AccountUnavailable => {
+                cx.notify();
+            }
+        }
+    }
+
+    fn start_account_load(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        let Some(token) = self.state.begin_account_load() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = source.current_user().await.map_err(SettingsError::from);
+            let _ = this.update(cx, |page, cx| {
+                let effect = page.state.apply_account(token, result);
+                page.handle_effect(effect, cx);
+            });
+        })
+        .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // 渲染
+    // -----------------------------------------------------------------------
+
+    fn render_content(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let status = self.status_area(palette, lang, cx);
+        let account = self.account_section(palette, lang, cx);
+        div()
+            .v_flex()
+            .w_full()
+            .max_w(px(SETTINGS_CONTENT_WIDTH))
+            .min_w_0()
+            .gap(px(DSH_SPACE_24))
+            .px(px(DSH_SPACE_24))
+            .pt(px(DSH_SPACE_24))
+            .pb(px(DSH_SPACE_24))
+            .child(self.page_heading(palette, lang))
+            .when_some(status, |this, status| this.child(status))
+            .child(self.theme_section(palette, lang, cx))
+            .child(self.language_section(palette, lang, cx))
+            .when_some(account, |this, account| this.child(account))
+            .child(self.unsupported_section(palette, lang))
+    }
+
+    fn page_heading(&self, palette: DshPalette, lang: Lang) -> impl IntoElement {
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_4))
+            .child(
+                apply_type(
+                    div().min_w_0().text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO_STRONG,
+                )
+                .child(tr(lang, Msg::AppName)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.primary)),
+                    DSH_TYPE_TITLE_L,
+                )
+                .child(text(lang, T::PageTitle)),
+            )
+    }
+
+    fn theme_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let enabled = self.state.can_edit();
+        let tiles: Vec<AnyElement> = ThemeName::ALL
+            .iter()
+            .map(|theme| {
+                self.theme_tile(palette, lang, *theme, enabled, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let body = div()
+            .flex_row_dir(cx)
+            .flex_wrap()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_8))
+            .children(tiles);
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(group_heading(palette, lang, T::AppearanceSection))
+            .child(settings_card(palette).child(setting_row(
+                palette,
+                lang,
+                T::ThemeRow,
+                T::ThemeDescription,
+                body,
+            )))
+    }
+
+    fn language_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let enabled = self.state.can_edit();
+        let tiles: Vec<AnyElement> = Lang::ALL
+            .iter()
+            .map(|language| {
+                self.language_tile(palette, *language, enabled, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let body = div()
+            .flex_row_dir(cx)
+            .flex_wrap()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_8))
+            .children(tiles);
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(group_heading(palette, lang, T::LanguageSection))
+            .child(settings_card(palette).child(setting_row(
+                palette,
+                lang,
+                T::LanguageRow,
+                T::LanguageDescription,
+                body,
+            )))
+    }
+
+    fn theme_tile(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        theme: ThemeName,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.state.selected_theme() == theme;
+        let focus = self.theme_focus[theme_index(theme)].clone();
+        let id = format!("settings-theme-{}", theme.id());
+        let label = text(lang, theme_label(theme));
+        let aria = format!("{label} — {}", theme.id());
+        let on_click = cx.listener(
+            move |this: &mut SettingsPage,
+                  _event: &ClickEvent,
+                  _window: &mut Window,
+                  cx: &mut Context<SettingsPage>| {
+                this.choose_theme(theme, cx);
+            },
+        );
+        let focus_color = color(palette.state.business_primary);
+        let hover_bg = color(palette.interactive.hover);
+        div()
+            .id(id.clone())
+            .accessibility_id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .aria_selected(selected)
+            .v_flex()
+            .flex_1()
+            .min_w(px(200.0))
+            .items_center()
+            .justify_center()
+            .gap(px(DSH_SPACE_4))
+            .px(px(DSH_SPACE_12))
+            .py(px(DSH_SPACE_20))
+            .rounded(px(DSH_RADIUS_XL))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(if selected {
+                palette.interactive.selected_border
+            } else {
+                palette.border.l1
+            }))
+            .bg(color(if selected {
+                palette.interactive.selected_fill
+            } else {
+                palette.bg.module_platform
+            }))
+            .text_color(color(palette.label.primary))
+            .opacity(if enabled { 1.0 } else { 0.4 })
+            .when(enabled, |this| {
+                this.track_focus(&focus)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .focus_visible(move |style| style.shadow(vec![focus_ring(focus_color)]))
+                    .when(!selected, |this| {
+                        this.hover(move |style| style.bg(hover_bg))
+                    })
+                    .on_click(on_click)
+            })
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_6))
+                    .child(
+                        Icon::new(theme_icon(theme))
+                            .size(18.0)
+                            .color(color(palette.label.primary)),
+                    )
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL_STRONG,
+                        )
+                        .child(label),
+                    )
+                    .when(selected, |this| {
+                        this.child(
+                            Icon::new(IconKind::Check)
+                                .size(14.0)
+                                .color(color(palette.accessible.info)),
+                        )
+                    }),
+            )
+            .child(
+                apply_type(
+                    div().text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO,
+                )
+                .child(theme.id()),
+            )
+    }
+
+    fn language_tile(
+        &self,
+        palette: DshPalette,
+        language: Lang,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.state.selected_language() == language;
+        let focus = self.language_focus[language_index(language)].clone();
+        let code = language.tag();
+        let id = format!("settings-language-{code}");
+        let label = native_language_name(language);
+        let aria = format!("{label} — {code}");
+        let on_click = cx.listener(
+            move |this: &mut SettingsPage,
+                  _event: &ClickEvent,
+                  _window: &mut Window,
+                  cx: &mut Context<SettingsPage>| {
+                this.choose_language(language, cx);
+            },
+        );
+        let focus_color = color(palette.state.business_primary);
+        let hover_bg = color(palette.interactive.hover);
+        div()
+            .id(id.clone())
+            .accessibility_id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .aria_selected(selected)
+            .v_flex()
+            .flex_1()
+            .min_w(px(160.0))
+            .items_center()
+            .justify_center()
+            .gap(px(DSH_SPACE_4))
+            .px(px(DSH_SPACE_12))
+            .py(px(DSH_SPACE_20))
+            .rounded(px(DSH_RADIUS_XL))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(if selected {
+                palette.interactive.selected_border
+            } else {
+                palette.border.l1
+            }))
+            .bg(color(if selected {
+                palette.interactive.selected_fill
+            } else {
+                palette.bg.module_platform
+            }))
+            .text_color(color(palette.label.primary))
+            .opacity(if enabled { 1.0 } else { 0.4 })
+            .when(enabled, |this| {
+                this.track_focus(&focus)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .focus_visible(move |style| style.shadow(vec![focus_ring(focus_color)]))
+                    .when(!selected, |this| {
+                        this.hover(move |style| style.bg(hover_bg))
+                    })
+                    .on_click(on_click)
+            })
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_6))
+                    .child(
+                        Icon::new(IconKind::Globe)
+                            .size(18.0)
+                            .color(color(palette.label.primary)),
+                    )
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL_STRONG,
+                        )
+                        .child(label),
+                    )
+                    .when(selected, |this| {
+                        this.child(
+                            Icon::new(IconKind::Check)
+                                .size(14.0)
+                                .color(color(palette.accessible.info)),
+                        )
+                    }),
+            )
+            .child(
+                apply_type(
+                    div().text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO,
+                )
+                .child(code),
+            )
+    }
+
+    fn unsupported_section(&self, palette: DshPalette, lang: Lang) -> impl IntoElement {
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_4))
+            .child(
+                apply_type(
+                    div().text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL_STRONG,
+                )
+                .child(text(lang, T::UnsupportedTitle)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, T::UnsupportedBody)),
+            )
+    }
+
+    fn status_area(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.state.load_phase() == SettingsLoadPhase::Loading {
+            return Some(status_line(
+                lang,
+                cx,
+                IconKind::Spinner,
+                T::LoadingPreferences,
+                palette.label.secondary,
+            ));
+        }
+        if self.state.is_saving() {
+            return Some(status_line(
+                lang,
+                cx,
+                IconKind::Spinner,
+                T::SavingPreferences,
+                palette.label.secondary,
+            ));
+        }
+        if let Some(error) = self.state.load_error() {
+            return Some(error_banner(
+                palette,
+                lang,
+                T::LoadErrorTitle,
+                error,
+                self.source.is_some(),
+                cx,
+            ));
+        }
+        if let Some(error) = self.state.save_error() {
+            return Some(error_banner(
+                palette,
+                lang,
+                T::SaveErrorTitle,
+                error,
+                false,
+                cx,
+            ));
+        }
+        if self.state.save_success() {
+            return Some(status_line(
+                lang,
+                cx,
+                IconKind::Check,
+                T::SavedPreferences,
+                palette.accessible.success,
+            ));
+        }
+        None
+    }
+
+    fn account_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let user = self.state.account().user()?;
+        let email = user.email.trim();
+        let name = user.name.trim();
+        let role = user.role.trim();
+        let mut entries: Vec<(T, &str)> = Vec::new();
+        if !name.is_empty() && name != email {
+            entries.push((T::NameLabel, name));
+        }
+        if !email.is_empty() {
+            entries.push((T::EmailLabel, email));
+        }
+        if !role.is_empty() {
+            entries.push((T::RoleLabel, role));
+        }
+        if entries.is_empty() {
+            return None;
+        }
+        let rows: Vec<AnyElement> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, value))| {
+                let mut row = div()
+                    .flex_row_dir(cx)
+                    .items_start()
+                    .justify_between()
+                    .gap(px(DSH_SPACE_12))
+                    .py(px(DSH_SPACE_12));
+                if index > 0 {
+                    row = row
+                        .border_t(px(DSH_HAIRLINE_WIDTH))
+                        .border_color(color(palette.border.l2));
+                }
+                row.child(
+                    apply_type(
+                        div().flex_none().text_color(color(palette.label.secondary)),
+                        DSH_TYPE_SMALL,
+                    )
+                    .child(text(lang, label)),
+                )
+                .child(
+                    apply_type(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.primary)),
+                        DSH_TYPE_CONTROL_STRONG,
+                    )
+                    .child(value.to_owned()),
+                )
+                .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(DSH_SPACE_10))
+                .child(group_heading(palette, lang, T::AccountSection))
+                .child(settings_card(palette).children(rows))
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for SettingsPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 页面自身的配色/文案只跟随**已确认**的主题/语言；保存进行中的乐观值只影响选项选中态。
+        let palette = dsh_theme_for(self.state.theme()).palette;
+        let lang = self.state.language();
+        let content = self.render_content(palette, lang, cx);
+        div()
+            .id("settings-page")
+            .accessibility_id("settings-page")
+            .v_flex()
+            .items_center()
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(color(palette.bg.base))
+            .child(content)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DSH 视觉辅助
+// ---------------------------------------------------------------------------
+
+fn group_heading(palette: DshPalette, lang: Lang, key: T) -> impl IntoElement {
+    apply_type(
+        div().min_w_0().text_color(color(palette.label.primary)),
+        DSH_TYPE_COMPACT_STRONG,
+    )
+    .child(text(lang, key))
+}
+
+/// DSH 设置卡：0.5px 中性发丝边 + R14 + layer 2 填充（不使用旧 1px 大卡片）。
+fn settings_card(palette: DshPalette) -> Div {
+    div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(DSH_SPACE_12))
+        .px(px(DSH_SPACE_16))
+        .py(px(DSH_SPACE_16))
+        .rounded(px(DSH_RADIUS_XL))
+        .border(px(DSH_HAIRLINE_WIDTH))
+        .border_color(color(palette.border.l2))
+        .bg(color(palette.bg.layer_2))
+}
+
+fn setting_row(
+    palette: DshPalette,
+    lang: Lang,
+    title: T,
+    description: T,
+    body: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(DSH_SPACE_8))
+        .child(
+            apply_type(
+                div().min_w_0().text_color(color(palette.label.primary)),
+                DSH_TYPE_CONTROL_STRONG,
+            )
+            .child(text(lang, title)),
+        )
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(text(lang, description)),
+        )
+        .child(body)
+}
+
+fn status_line(
+    lang: Lang,
+    cx: &App,
+    icon: IconKind,
+    key: T,
+    foreground: &'static str,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap(px(DSH_SPACE_8))
+        .child(Icon::new(icon).size(14.0).color(color(foreground)))
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(foreground)),
+                DSH_TYPE_SMALL,
+            )
+            .child(text(lang, key)),
+        )
+        .into_any_element()
+}
+
+fn error_banner(
+    palette: DshPalette,
+    lang: Lang,
+    title: T,
+    error: &SettingsError,
+    allow_retry: bool,
+    cx: &mut Context<SettingsPage>,
+) -> AnyElement {
+    let retry = allow_retry.then(|| {
+        Button::outline("settings-retry-button", palette)
+            .label(tr(lang, Msg::Retry))
+            .size(ButtonSize::Sm)
+            .on_click(cx.listener(
+                |this: &mut SettingsPage,
+                 _event: &ClickEvent,
+                 _window: &mut Window,
+                 cx: &mut Context<SettingsPage>| {
+                    this.reload(cx);
+                },
+            ))
+    });
+    let mut banner = div()
+        .id("settings-error-banner")
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(DSH_SPACE_8))
+        .p(px(DSH_SPACE_12))
+        .rounded(px(DSH_RADIUS_LG))
+        .bg(color(palette.interactive.hover_danger))
+        .child(
+            div()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap(px(DSH_SPACE_8))
+                .child(
+                    Icon::new(IconKind::CircleAlert)
+                        .size(16.0)
+                        .color(color(palette.accessible.error)),
+                )
+                .child(
+                    apply_type(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(color(palette.accessible.error)),
+                        DSH_TYPE_CONTROL_STRONG,
+                    )
+                    .child(text(lang, title)),
+                ),
+        )
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(error_reason(lang, error.kind())),
+        );
+    if let Some(status) = error.status() {
+        banner = banner.child(
+            apply_type(
+                div().text_color(color(palette.label.tertiary)),
+                DSH_TYPE_MICRO,
+            )
+            .child(format!("HTTP {status}")),
+        );
+    }
+    if let Some(retry) = retry {
+        banner = banner.child(retry);
+    }
+    banner.into_any_element()
+}
+
+fn theme_label(theme: ThemeName) -> T {
+    match theme {
+        ThemeName::ChironLight => T::ThemeLight,
+        ThemeName::ChironDark => T::ThemeDark,
+    }
+}
+
+fn theme_icon(theme: ThemeName) -> IconKind {
+    match theme {
+        ThemeName::ChironLight => IconKind::Sun,
+        ThemeName::ChironDark => IconKind::Moon,
+    }
+}
+
+fn theme_index(theme: ThemeName) -> usize {
+    match theme {
+        ThemeName::ChironLight => 0,
+        ThemeName::ChironDark => 1,
+    }
+}
+
+fn language_index(lang: Lang) -> usize {
+    match lang {
+        Lang::ZhCn => 0,
+        Lang::EnUs => 1,
+        Lang::Ar => 2,
+    }
+}
+
+fn native_language_name(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "简体中文",
+        Lang::EnUs => "English",
+        Lang::Ar => "العربية",
+    }
+}
+
+fn error_reason(lang: Lang, kind: SettingsErrorKind) -> &'static str {
+    let key = match kind {
+        SettingsErrorKind::Unauthenticated => T::Unauthenticated,
+        SettingsErrorKind::Forbidden => T::Forbidden,
+        SettingsErrorKind::BadRequest => T::BadRequest,
+        SettingsErrorKind::TooLarge => T::TooLarge,
+        SettingsErrorKind::Server => T::ServerError,
+        SettingsErrorKind::Network => T::NetworkError,
+        SettingsErrorKind::InvalidResponse => T::InvalidResponse,
+        SettingsErrorKind::Unavailable => T::Unavailable,
+        SettingsErrorKind::Unexpected => T::UnexpectedError,
+    };
+    text(lang, key)
+}
+
+// ---------------------------------------------------------------------------
+// 本文件内的三语小表（不改共享 i18n.rs；通用按钮复用 Msg/tr）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum T {
+    PageTitle,
+    AppearanceSection,
+    ThemeRow,
+    ThemeDescription,
+    ThemeLight,
+    ThemeDark,
+    LanguageSection,
+    LanguageRow,
+    LanguageDescription,
+    AccountSection,
+    EmailLabel,
+    NameLabel,
+    RoleLabel,
+    LoadingPreferences,
+    SavingPreferences,
+    SavedPreferences,
+    LoadErrorTitle,
+    SaveErrorTitle,
+    Unauthenticated,
+    Forbidden,
+    BadRequest,
+    TooLarge,
+    ServerError,
+    NetworkError,
+    InvalidResponse,
+    Unavailable,
+    UnexpectedError,
+    UnsupportedTitle,
+    UnsupportedBody,
+}
+
+impl T {
+    #[cfg(test)]
+    const ALL: &'static [T] = &[
+        Self::PageTitle,
+        Self::AppearanceSection,
+        Self::ThemeRow,
+        Self::ThemeDescription,
+        Self::ThemeLight,
+        Self::ThemeDark,
+        Self::LanguageSection,
+        Self::LanguageRow,
+        Self::LanguageDescription,
+        Self::AccountSection,
+        Self::EmailLabel,
+        Self::NameLabel,
+        Self::RoleLabel,
+        Self::LoadingPreferences,
+        Self::SavingPreferences,
+        Self::SavedPreferences,
+        Self::LoadErrorTitle,
+        Self::SaveErrorTitle,
+        Self::Unauthenticated,
+        Self::Forbidden,
+        Self::BadRequest,
+        Self::TooLarge,
+        Self::ServerError,
+        Self::NetworkError,
+        Self::InvalidResponse,
+        Self::Unavailable,
+        Self::UnexpectedError,
+        Self::UnsupportedTitle,
+        Self::UnsupportedBody,
+    ];
+}
+
+/// 顺序：`[zh-CN, en-US, ar]`。
+const TEXT: &[(T, [&str; 3])] = &[
+    (T::PageTitle, ["设置", "Settings", "الإعدادات"]),
+    (T::AppearanceSection, ["外观", "Appearance", "المظهر"]),
+    (T::ThemeRow, ["主题", "Theme", "السمة"]),
+    (
+        T::ThemeDescription,
+        [
+            "选择 Chiron 主题，更改会保存到你的账户。",
+            "Choose a Chiron theme. The change is saved to your account.",
+            "اختر سمة Chiron. يُحفظ التغيير في حسابك.",
+        ],
+    ),
+    (T::ThemeLight, ["浅色", "Light", "فاتح"]),
+    (T::ThemeDark, ["深色", "Dark", "داكن"]),
+    (T::LanguageSection, ["语言", "Language", "اللغة"]),
+    (
+        T::LanguageRow,
+        ["界面语言", "Interface language", "لغة الواجهة"],
+    ),
+    (
+        T::LanguageDescription,
+        [
+            "选择 Chiron 界面的语言，更改会保存到你的账户。",
+            "Choose the language for Chiron. The change is saved to your account.",
+            "اختر لغة واجهة Chiron. يُحفظ التغيير في حسابك.",
+        ],
+    ),
+    (T::AccountSection, ["账户", "Account", "الحساب"]),
+    (T::EmailLabel, ["邮箱", "Email", "البريد الإلكتروني"]),
+    (T::NameLabel, ["姓名", "Name", "الاسم"]),
+    (T::RoleLabel, ["角色", "Role", "الدور"]),
+    (
+        T::LoadingPreferences,
+        [
+            "正在加载偏好设置…",
+            "Loading preferences…",
+            "جارٍ تحميل التفضيلات…",
+        ],
+    ),
+    (T::SavingPreferences, ["正在保存…", "Saving…", "جارٍ الحفظ…"]),
+    (
+        T::SavedPreferences,
+        ["偏好设置已保存。", "Preferences saved.", "تم حفظ التفضيلات."],
+    ),
+    (
+        T::LoadErrorTitle,
+        [
+            "无法加载偏好设置",
+            "Couldn't load preferences",
+            "تعذّر تحميل التفضيلات",
+        ],
+    ),
+    (
+        T::SaveErrorTitle,
+        [
+            "无法保存更改",
+            "Couldn't save changes",
+            "تعذّر حفظ التغييرات",
+        ],
+    ),
+    (
+        T::Unauthenticated,
+        [
+            "登录已失效。请重新登录后再试。",
+            "Your session has expired. Sign in again and try again.",
+            "انتهت صلاحية جلستك. سجّل الدخول مرة أخرى ثم أعد المحاولة.",
+        ],
+    ),
+    (
+        T::Forbidden,
+        [
+            "你没有权限更改这些偏好设置。",
+            "You don't have permission to change these preferences.",
+            "ليس لديك إذن لتغيير هذه التفضيلات.",
+        ],
+    ),
+    (
+        T::BadRequest,
+        [
+            "服务器拒绝了这些偏好设置值。",
+            "The server rejected these preference values.",
+            "رفض الخادم قيم التفضيلات هذه.",
+        ],
+    ),
+    (
+        T::TooLarge,
+        [
+            "偏好设置数据过大，服务器无法保存。",
+            "The preferences are too large for the server to save.",
+            "بيانات التفضيلات أكبر من أن يحفظها الخادم.",
+        ],
+    ),
+    (
+        T::ServerError,
+        [
+            "服务器无法完成请求，请稍后重试。",
+            "The server couldn't complete the request. Try again shortly.",
+            "تعذّر على الخادم إكمال الطلب. أعد المحاولة بعد قليل.",
+        ],
+    ),
+    (
+        T::NetworkError,
+        [
+            "无法连接到服务器，请检查网络后重试。",
+            "Couldn't reach the server. Check your connection and try again.",
+            "تعذّر الوصول إلى الخادم. تحقق من اتصالك ثم أعد المحاولة.",
+        ],
+    ),
+    (
+        T::InvalidResponse,
+        [
+            "服务器返回了 Chiron 无法识别的内容。",
+            "The server returned a response Chiron couldn't read.",
+            "أعاد الخادم ردًا لا يستطيع Chiron قراءته.",
+        ],
+    ),
+    (
+        T::Unavailable,
+        [
+            "Chiron 尚未连接到服务器，暂时无法读取或保存设置。",
+            "Chiron isn't connected to a server, so settings can't be loaded or saved yet.",
+            "Chiron غير متصل بخادم، لذا لا يمكن تحميل الإعدادات أو حفظها بعد.",
+        ],
+    ),
+    (
+        T::UnexpectedError,
+        [
+            "发生了意外错误，请重试。",
+            "Something went wrong. Try again.",
+            "حدث خطأ غير متوقع. أعد المحاولة.",
+        ],
+    ),
+    (
+        T::UnsupportedTitle,
+        [
+            "更多设置尚未提供",
+            "More settings aren't available yet",
+            "إعدادات إضافية غير متاحة بعد",
+        ],
+    ),
+    (
+        T::UnsupportedBody,
+        [
+            "字号、键盘快捷键、两步验证和 Provider 配置目前没有真实后端支持，因此这里不提供这些开关。",
+            "Font size, keyboard shortcuts, two-factor authentication and provider configuration don't have a real backend yet, so no controls are shown for them.",
+            "حجم الخط واختصارات لوحة المفاتيح والمصادقة الثنائية وإعداد المزوّد ليست مدعومة بخادم حقيقي بعد، لذا لا تظهر لها عناصر تحكم.",
+        ],
+    ),
+];
+
+fn text(lang: Lang, key: T) -> &'static str {
+    let column = match lang {
+        Lang::ZhCn => 0,
+        Lang::EnUs => 1,
+        Lang::Ar => 2,
+    };
+    TEXT.iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map(|(_, translations)| translations[column])
+        .unwrap_or("")
+}
+
+// ---------------------------------------------------------------------------
+// 测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    // 只做选择性导入：`use super::*` 会把父模块的 `gpui_kit::*`（含 `test` 宏）带进来，
+    // 导致 `#[test]` 被解析成 gpui-kit 的宏并触发递归展开。测试不需要任何 GPUI 项。
+    use super::{
+        SettingsAccountState, SettingsDataSource, SettingsEffect, SettingsError, SettingsErrorKind,
+        SettingsFuture, SettingsLoadPhase, SettingsState, SettingsValues, T, error_reason,
+        language_index, native_language_name, text, theme_icon, theme_index, theme_label,
+    };
+    use crate::i18n::Lang;
+    use crate::icons::IconKind;
+    use crate::theme::ThemeName;
+    use chiron_client::{
+        AuthUser, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, THEME_DARK,
+        THEME_LIGHT, TransportErrorKind, UserPreferences,
+    };
+    use futures_util::FutureExt as _;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    const LIGHT_EN: SettingsValues = SettingsValues::new(ThemeName::ChironLight, Lang::EnUs);
+    const DARK_ZH: SettingsValues = SettingsValues::new(ThemeName::ChironDark, Lang::ZhCn);
+
+    /// 本地最小数据源：按队列返回结果，并记录真实传给 `save_preferences` 的 DTO。
+    /// 不触网、不依赖 GPUI 窗口或私有 UI 测试替身。
+    struct FakeSource {
+        loads: Mutex<VecDeque<Result<UserPreferences, ClientError>>>,
+        saves: Mutex<VecDeque<Result<UserPreferences, ClientError>>>,
+        users: Mutex<VecDeque<Result<AuthUser, ClientError>>>,
+        saved_requests: Mutex<Vec<UserPreferences>>,
+    }
+
+    impl FakeSource {
+        fn new() -> Self {
+            Self {
+                loads: Mutex::new(VecDeque::new()),
+                saves: Mutex::new(VecDeque::new()),
+                users: Mutex::new(VecDeque::new()),
+                saved_requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn push_load(&self, result: Result<UserPreferences, ClientError>) {
+            self.loads.lock().expect("loads lock").push_back(result);
+        }
+
+        fn push_save(&self, result: Result<UserPreferences, ClientError>) {
+            self.saves.lock().expect("saves lock").push_back(result);
+        }
+
+        fn push_user(&self, result: Result<AuthUser, ClientError>) {
+            self.users.lock().expect("users lock").push_back(result);
+        }
+
+        fn saved_requests(&self) -> Vec<UserPreferences> {
+            self.saved_requests
+                .lock()
+                .expect("saved requests lock")
+                .clone()
+        }
+    }
+
+    impl SettingsDataSource for FakeSource {
+        fn get_preferences<'a>(
+            &'a self,
+        ) -> SettingsFuture<'a, Result<UserPreferences, ClientError>> {
+            let result = self
+                .loads
+                .lock()
+                .expect("loads lock")
+                .pop_front()
+                .expect("unexpected get_preferences() call");
+            Box::pin(async move { result })
+        }
+
+        fn save_preferences<'a>(
+            &'a self,
+            preferences: &'a UserPreferences,
+        ) -> SettingsFuture<'a, Result<UserPreferences, ClientError>> {
+            self.saved_requests
+                .lock()
+                .expect("saved requests lock")
+                .push(preferences.clone());
+            let result = self
+                .saves
+                .lock()
+                .expect("saves lock")
+                .pop_front()
+                .expect("unexpected save_preferences() call");
+            Box::pin(async move { result })
+        }
+
+        fn current_user<'a>(&'a self) -> SettingsFuture<'a, Result<AuthUser, ClientError>> {
+            let result = self
+                .users
+                .lock()
+                .expect("users lock")
+                .pop_front()
+                .expect("unexpected current_session() call");
+            Box::pin(async move { result })
+        }
+    }
+
+    fn ready<T>(future: SettingsFuture<'_, T>) -> T {
+        future
+            .now_or_never()
+            .expect("the local fake future resolves immediately")
+    }
+
+    fn prefs(theme: &str, language: &str) -> UserPreferences {
+        UserPreferences::new(theme, language)
+    }
+
+    fn http_error(status: u16) -> ClientError {
+        ClientError::HttpStatus {
+            status,
+            code: None,
+            message: None,
+        }
+    }
+
+    fn server_error() -> SettingsError {
+        SettingsError::from_client_error(&http_error(500))
+    }
+
+    /// 构造一个已经加载成功（服务端返回 `values`）的状态；种子值与 `values` 故意不同。
+    fn loaded_state(values: SettingsValues) -> SettingsState {
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let token = state.begin_load().expect("idle state can start a load");
+        let effect = state.apply_load(token, Ok(values.to_preferences()));
+        assert_eq!(effect, SettingsEffect::Loaded(values));
+        state
+    }
+
+    #[test]
+    fn initial_load_calls_get_preferences_and_applies_returned_values() {
+        let source = FakeSource::new();
+        source.push_load(Ok(prefs(THEME_DARK, LANGUAGE_AR)));
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        assert_eq!(state.load_phase(), SettingsLoadPhase::Idle);
+        assert!(!state.can_edit());
+
+        let token = state.begin_load().expect("first load starts");
+        assert!(
+            state.begin_load().is_none(),
+            "a second load while one is in flight is ignored"
+        );
+        assert_eq!(state.load_phase(), SettingsLoadPhase::Loading);
+        assert!(!state.can_edit());
+
+        let result = ready(source.get_preferences()).map_err(SettingsError::from);
+        let effect = state.apply_load(token, result);
+        assert_eq!(
+            effect,
+            SettingsEffect::Loaded(SettingsValues::new(ThemeName::ChironDark, Lang::Ar))
+        );
+        assert_eq!(state.theme(), ThemeName::ChironDark);
+        assert_eq!(state.language(), Lang::Ar);
+        assert_eq!(
+            state.selected_values(),
+            SettingsValues::new(ThemeName::ChironDark, Lang::Ar)
+        );
+        assert_eq!(state.load_phase(), SettingsLoadPhase::Loaded);
+        assert!(state.load_error().is_none());
+        assert!(!state.save_success());
+        assert!(state.can_edit());
+    }
+
+    #[test]
+    fn load_failure_keeps_previous_values_without_writing_defaults() {
+        let source = FakeSource::new();
+        source.push_load(Err(http_error(500)));
+        // 种子是 Chiron Light + en-US，而网关默认值是 Chiron Dark + zh-CN；
+        // 失败后必须仍是种子值，不能“回退”成默认值。
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let token = state.begin_load().expect("load starts");
+        let result = ready(source.get_preferences()).map_err(SettingsError::from);
+        let effect = state.apply_load(token, result);
+        match effect {
+            SettingsEffect::LoadFailed(error) => {
+                assert_eq!(error.kind(), SettingsErrorKind::Server);
+                assert_eq!(error.status(), Some(500));
+                assert!(!error.requires_auth());
+            }
+            other => panic!("expected LoadFailed, got {other:?}"),
+        }
+        assert_eq!(state.load_phase(), SettingsLoadPhase::Failed);
+        assert!(!state.can_edit());
+        assert_eq!(state.values(), LIGHT_EN);
+        assert_eq!(state.selected_values(), LIGHT_EN);
+        assert!(state.load_error().is_some());
+        assert!(state.begin_theme(ThemeName::ChironDark).is_none());
+    }
+
+    #[test]
+    fn save_success_adopts_the_server_returned_dto() {
+        let source = FakeSource::new();
+        let mut state = loaded_state(DARK_ZH);
+        let request = state
+            .begin_theme(ThemeName::ChironLight)
+            .expect("a different theme starts a save");
+        assert_eq!(request.target(), &prefs(THEME_LIGHT, LANGUAGE_ZH_CN));
+        // 先乐观更新选中态；已保存/已确认值仍是旧值。
+        assert_eq!(state.selected_theme(), ThemeName::ChironLight);
+        assert_eq!(state.theme(), ThemeName::ChironDark);
+        assert!(state.is_saving());
+        assert!(!state.can_edit());
+
+        // 服务端返回的 DTO 与请求目标不同（语言被规范成 ar）：以返回值为准。
+        source.push_save(Ok(prefs(THEME_LIGHT, LANGUAGE_AR)));
+        let target = request.target().clone();
+        let result = ready(source.save_preferences(&target)).map_err(SettingsError::from);
+        let effect = state.apply_save(request, result);
+        assert_eq!(
+            effect,
+            SettingsEffect::Saved(SettingsValues::new(ThemeName::ChironLight, Lang::Ar))
+        );
+        assert_eq!(state.theme(), ThemeName::ChironLight);
+        assert_eq!(state.language(), Lang::Ar);
+        assert_eq!(
+            state.selected_values(),
+            SettingsValues::new(ThemeName::ChironLight, Lang::Ar)
+        );
+        assert!(state.save_success());
+        assert!(state.save_error().is_none());
+        assert!(!state.is_saving());
+        assert!(state.can_edit());
+        assert_eq!(source.saved_requests(), vec![target]);
+    }
+
+    #[test]
+    fn save_failure_rolls_back_to_the_last_saved_value() {
+        let source = FakeSource::new();
+        let mut state = loaded_state(DARK_ZH);
+        let request = state
+            .begin_language(Lang::EnUs)
+            .expect("a different language starts a save");
+        assert_eq!(state.selected_language(), Lang::EnUs);
+        assert_eq!(state.language(), Lang::ZhCn);
+
+        source.push_save(Err(http_error(400)));
+        let target = request.target().clone();
+        let result = ready(source.save_preferences(&target)).map_err(SettingsError::from);
+        let effect = state.apply_save(request, result);
+        match effect {
+            SettingsEffect::SaveFailed(error) => {
+                assert_eq!(error.kind(), SettingsErrorKind::BadRequest);
+                assert_eq!(error.status(), Some(400));
+                assert!(!error.requires_auth());
+            }
+            other => panic!("expected SaveFailed, got {other:?}"),
+        }
+        assert_eq!(state.selected_language(), Lang::ZhCn);
+        assert_eq!(state.values(), DARK_ZH);
+        assert!(state.save_error().is_some());
+        assert!(!state.save_success());
+        assert!(!state.is_saving());
+        assert!(state.can_edit());
+    }
+
+    #[test]
+    fn unauthenticated_save_rolls_back_and_requires_auth() {
+        let source = FakeSource::new();
+        let mut state = loaded_state(DARK_ZH);
+        let request = state
+            .begin_theme(ThemeName::ChironLight)
+            .expect("a different theme starts a save");
+        source.push_save(Err(ClientError::Unauthenticated(
+            "token expired".to_owned(),
+        )));
+        let target = request.target().clone();
+        let result = ready(source.save_preferences(&target)).map_err(SettingsError::from);
+        let effect = state.apply_save(request, result);
+        assert!(matches!(
+            &effect,
+            SettingsEffect::SaveFailed(error)
+                if error.kind() == SettingsErrorKind::Unauthenticated && error.status() == Some(401)
+        ));
+        assert!(effect.requires_auth());
+        assert_eq!(state.values(), DARK_ZH);
+        assert_eq!(state.selected_values(), DARK_ZH);
+        assert!(state.save_error().is_some_and(SettingsError::requires_auth));
+        assert!(state.can_edit());
+    }
+
+    #[test]
+    fn unauthenticated_load_fails_without_changing_values() {
+        let source = FakeSource::new();
+        source.push_load(Err(ClientError::Unauthenticated(
+            "token expired".to_owned(),
+        )));
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let token = state.begin_load().expect("load starts");
+        let result = ready(source.get_preferences()).map_err(SettingsError::from);
+        let effect = state.apply_load(token, result);
+        assert!(matches!(
+            &effect,
+            SettingsEffect::LoadFailed(error)
+                if error.kind() == SettingsErrorKind::Unauthenticated
+        ));
+        assert!(effect.requires_auth());
+        assert_eq!(state.load_phase(), SettingsLoadPhase::Failed);
+        assert!(!state.can_edit());
+        assert_eq!(state.values(), LIGHT_EN);
+        assert_eq!(state.selected_values(), LIGHT_EN);
+        assert!(state.load_error().is_some_and(SettingsError::requires_auth));
+    }
+
+    #[test]
+    fn duplicate_submissions_are_refused_while_a_save_is_in_flight() {
+        let mut state = loaded_state(DARK_ZH);
+        let first = state
+            .begin_theme(ThemeName::ChironLight)
+            .expect("first change starts a save");
+
+        // 保存还在途：所有新选择/加载与再次提交都必须被拒绝，目标不能被改写。
+        assert!(state.begin_theme(ThemeName::ChironDark).is_none());
+        assert!(state.begin_theme(ThemeName::ChironLight).is_none());
+        assert!(state.begin_language(Lang::EnUs).is_none());
+        assert!(state.begin_load().is_none());
+        assert_eq!(
+            state.selected_values(),
+            SettingsValues::new(ThemeName::ChironLight, Lang::ZhCn)
+        );
+
+        let target = first.target().clone();
+        let effect = state.apply_save(first.clone(), Ok(target));
+        assert!(matches!(effect, SettingsEffect::Saved(_)));
+        // 重新点已保存的值不是一次更改，不发起保存。
+        assert!(state.begin_theme(ThemeName::ChironLight).is_none());
+
+        let second = state
+            .begin_theme(ThemeName::ChironDark)
+            .expect("a new change after completion starts a new save");
+        // 上一个保存的迟到回包必须被丢弃，不能覆盖第二个保存的乐观选中态。
+        let late = state.apply_save(first, Ok(prefs(THEME_LIGHT, LANGUAGE_ZH_CN)));
+        assert_eq!(late, SettingsEffect::Ignored);
+        assert_eq!(
+            state.selected_values(),
+            SettingsValues::new(ThemeName::ChironDark, Lang::ZhCn)
+        );
+        assert!(state.is_saving());
+
+        let target = second.target().clone();
+        let effect = state.apply_save(second, Ok(target));
+        assert_eq!(
+            effect,
+            SettingsEffect::Saved(SettingsValues::new(ThemeName::ChironDark, Lang::ZhCn))
+        );
+    }
+
+    #[test]
+    fn duplicate_load_responses_are_ignored_and_reload_gets_a_new_token() {
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let first = state.begin_load().expect("first load starts");
+        assert!(state.begin_load().is_none());
+
+        let effect = state.apply_load(first, Ok(prefs(THEME_DARK, LANGUAGE_AR)));
+        assert_eq!(
+            effect,
+            SettingsEffect::Loaded(SettingsValues::new(ThemeName::ChironDark, Lang::Ar))
+        );
+        // 同一个令牌的重复回包不再应用。
+        let repeated = state.apply_load(first, Ok(prefs(THEME_LIGHT, LANGUAGE_EN_US)));
+        assert_eq!(repeated, SettingsEffect::Ignored);
+        assert_eq!(
+            state.values(),
+            SettingsValues::new(ThemeName::ChironDark, Lang::Ar)
+        );
+
+        let retry = state.begin_load().expect("reload after completion starts");
+        assert_ne!(retry, first);
+        let effect = state.apply_load(retry, Err(server_error()));
+        assert!(matches!(effect, SettingsEffect::LoadFailed(_)));
+        assert_eq!(
+            state.values(),
+            SettingsValues::new(ThemeName::ChironDark, Lang::Ar),
+            "a reload failure keeps the last confirmed values"
+        );
+
+        let third = state.begin_load().expect("retry after failure starts");
+        assert_ne!(third, retry);
+    }
+
+    #[test]
+    fn client_errors_map_to_error_kinds_and_statuses() {
+        let cases: Vec<(ClientError, SettingsErrorKind, Option<u16>)> = vec![
+            (http_error(400), SettingsErrorKind::BadRequest, Some(400)),
+            (http_error(422), SettingsErrorKind::BadRequest, Some(422)),
+            (
+                http_error(401),
+                SettingsErrorKind::Unauthenticated,
+                Some(401),
+            ),
+            (http_error(403), SettingsErrorKind::Forbidden, Some(403)),
+            (http_error(413), SettingsErrorKind::TooLarge, Some(413)),
+            (http_error(500), SettingsErrorKind::Server, Some(500)),
+            (http_error(503), SettingsErrorKind::Server, Some(503)),
+            (http_error(418), SettingsErrorKind::Unexpected, Some(418)),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Timeout,
+                    message: "timed out".to_owned(),
+                },
+                SettingsErrorKind::Network,
+                None,
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Connect,
+                    message: "connection refused".to_owned(),
+                },
+                SettingsErrorKind::Network,
+                None,
+            ),
+            (
+                ClientError::ResponseTooLarge { limit: 1024 },
+                SettingsErrorKind::TooLarge,
+                None,
+            ),
+            (
+                ClientError::InvalidResponse("malformed body".to_owned()),
+                SettingsErrorKind::InvalidResponse,
+                None,
+            ),
+            (
+                ClientError::Unsupported("not available".to_owned()),
+                SettingsErrorKind::Unavailable,
+                None,
+            ),
+            (
+                ClientError::Config("invalid config".to_owned()),
+                SettingsErrorKind::Unavailable,
+                None,
+            ),
+            (
+                ClientError::Unauthenticated("session expired".to_owned()),
+                SettingsErrorKind::Unauthenticated,
+                Some(401),
+            ),
+        ];
+
+        for (error, kind, status) in cases {
+            let mapped = SettingsError::from_client_error(&error);
+            assert_eq!(mapped.kind(), kind, "mapping for {error:?}");
+            assert_eq!(mapped.status(), status, "status for {error:?}");
+            assert_eq!(
+                mapped.requires_auth(),
+                kind == SettingsErrorKind::Unauthenticated
+            );
+            for lang in Lang::ALL {
+                assert!(
+                    !error_reason(*lang, kind).trim().is_empty(),
+                    "missing localized reason for {kind:?} in {lang:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_wire_values_are_rolled_back_instead_of_defaulting() {
+        let mut state = SettingsState::new(LIGHT_EN.theme, LIGHT_EN.language);
+        let token = state.begin_load().expect("load starts");
+        let effect = state.apply_load(token, Ok(prefs("solarized-dark", LANGUAGE_AR)));
+        assert!(matches!(
+            &effect,
+            SettingsEffect::LoadFailed(error) if error.kind() == SettingsErrorKind::InvalidResponse
+        ));
+        assert_eq!(state.load_phase(), SettingsLoadPhase::Failed);
+        assert_eq!(
+            state.values(),
+            LIGHT_EN,
+            "an invalid load response must not replace current values with defaults"
+        );
+        assert_eq!(state.selected_values(), LIGHT_EN);
+
+        let mut state = loaded_state(DARK_ZH);
+        let request = state
+            .begin_theme(ThemeName::ChironLight)
+            .expect("a different theme starts a save");
+        let effect = state.apply_save(request, Ok(prefs(THEME_LIGHT, "xx-YY")));
+        assert!(matches!(
+            &effect,
+            SettingsEffect::SaveFailed(error) if error.kind() == SettingsErrorKind::InvalidResponse
+        ));
+        assert_eq!(state.values(), DARK_ZH);
+        assert_eq!(state.selected_values(), DARK_ZH);
+        assert!(state.save_error().is_some());
+        assert!(state.can_edit());
+    }
+
+    #[test]
+    fn settings_values_round_trip_the_client_wire_contract() {
+        for theme in ThemeName::ALL {
+            for lang in Lang::ALL {
+                let values = SettingsValues::new(*theme, *lang);
+                let dto = values.to_preferences();
+                assert_eq!(dto, UserPreferences::new(theme.id(), lang.tag()));
+                assert_eq!(SettingsValues::from_preferences(&dto), Some(values));
+            }
+        }
+        assert_eq!(
+            LIGHT_EN.to_preferences(),
+            UserPreferences::new(THEME_LIGHT, LANGUAGE_EN_US)
+        );
+        assert_eq!(
+            DARK_ZH.to_preferences(),
+            UserPreferences::new(THEME_DARK, LANGUAGE_ZH_CN)
+        );
+        assert_eq!(
+            SettingsValues::from_preferences(&prefs("chiron-light", LANGUAGE_ZH_CN)),
+            Some(SettingsValues::new(ThemeName::ChironLight, Lang::ZhCn))
+        );
+        // 语言只接受契约里的精确 wire 值；主题只接受 Chiron 的两个品牌主题。
+        assert_eq!(
+            SettingsValues::from_preferences(&prefs(THEME_DARK, "en")),
+            None
+        );
+        assert_eq!(
+            SettingsValues::from_preferences(&prefs(THEME_DARK, "fr")),
+            None
+        );
+        assert_eq!(
+            SettingsValues::from_preferences(&prefs("solarized-dark", LANGUAGE_AR)),
+            None
+        );
+    }
+
+    #[test]
+    fn every_settings_string_is_translated_in_all_three_languages() {
+        for key in T::ALL {
+            for lang in Lang::ALL {
+                let value = text(*lang, *key);
+                assert!(!value.trim().is_empty(), "{key:?} has no text for {lang:?}");
+                match lang {
+                    Lang::ZhCn => assert!(
+                        value
+                            .chars()
+                            .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+                        "{key:?} zh-CN text has no CJK characters: {value:?}"
+                    ),
+                    Lang::EnUs => assert!(
+                        value.chars().any(|ch| ch.is_ascii_alphabetic()),
+                        "{key:?} en-US text has no Latin letters: {value:?}"
+                    ),
+                    Lang::Ar => assert!(
+                        value
+                            .chars()
+                            .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch)),
+                        "{key:?} ar text has no Arabic characters: {value:?}"
+                    ),
+                }
+            }
+            assert_ne!(
+                text(Lang::ZhCn, *key),
+                text(Lang::EnUs, *key),
+                "{key:?} should not reuse the English text for zh-CN"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_and_language_labels_cover_every_value_in_every_language() {
+        for theme in ThemeName::ALL {
+            assert!(!theme.id().is_empty());
+            for lang in Lang::ALL {
+                assert!(
+                    !text(*lang, theme_label(*theme)).trim().is_empty(),
+                    "missing theme label for {} in {lang:?}",
+                    theme.id()
+                );
+            }
+            assert!(matches!(theme_icon(*theme), IconKind::Sun | IconKind::Moon));
+        }
+        for language in Lang::ALL {
+            assert!(!native_language_name(*language).trim().is_empty());
+            assert!(!language.tag().is_empty());
+            assert!(language_index(*language) < Lang::ALL.len());
+        }
+        assert_eq!(native_language_name(Lang::ZhCn), "简体中文");
+        assert_eq!(native_language_name(Lang::EnUs), "English");
+        assert_eq!(native_language_name(Lang::Ar), "العربية");
+        assert_eq!(theme_index(ThemeName::ChironLight), 0);
+        assert_eq!(theme_index(ThemeName::ChironDark), 1);
+        assert_eq!(language_index(Lang::ZhCn), 0);
+        assert_eq!(language_index(Lang::EnUs), 1);
+        assert_eq!(language_index(Lang::Ar), 2);
+    }
+
+    #[test]
+    fn account_info_is_shown_only_for_real_identity_data() {
+        let source = FakeSource::new();
+        let mut state = loaded_state(DARK_ZH);
+        assert_eq!(state.account(), &SettingsAccountState::Idle);
+        let token = state.begin_account_load().expect("account load starts");
+        assert!(
+            state.begin_account_load().is_none(),
+            "a second account load while one is in flight is ignored"
+        );
+
+        source.push_user(Ok(AuthUser {
+            email: "owner@example.test".to_owned(),
+            name: "Owner".to_owned(),
+            role: "owner".to_owned(),
+            ..AuthUser::default()
+        }));
+        let result = ready(source.current_user()).map_err(SettingsError::from);
+        let effect = state.apply_account(token, result);
+        assert_eq!(effect, SettingsEffect::AccountLoaded);
+        let user = state.account().user().expect("loaded identity is visible");
+        assert_eq!(user.email, "owner@example.test");
+        assert_eq!(user.role, "owner");
+        // 同一令牌的重复/迟到回包不能覆盖已加载身份。
+        assert_eq!(
+            state.apply_account(token, Ok(AuthUser::default())),
+            SettingsEffect::Ignored
+        );
+        assert!(matches!(
+            state.account(),
+            SettingsAccountState::Loaded(user) if user.email == "owner@example.test"
+        ));
+
+        let mut state = loaded_state(DARK_ZH);
+        let token = state.begin_account_load().expect("account load starts");
+        let effect = state.apply_account(token, Ok(AuthUser::default()));
+        assert_eq!(effect, SettingsEffect::AccountUnavailable);
+        assert_eq!(state.account().user(), None);
+        assert_eq!(state.account(), &SettingsAccountState::Unavailable);
+
+        let mut state = loaded_state(DARK_ZH);
+        let token = state.begin_account_load().expect("account load starts");
+        let missing =
+            SettingsError::from_client_error(&ClientError::Unauthenticated("expired".to_owned()));
+        let effect = state.apply_account(token, Err(missing));
+        assert!(matches!(effect, SettingsEffect::AccountFailed(_)));
+        assert!(effect.requires_auth());
+        assert_eq!(state.account().user(), None);
+        assert_eq!(state.account(), &SettingsAccountState::Unavailable);
+    }
+}

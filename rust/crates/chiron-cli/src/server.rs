@@ -6,6 +6,10 @@
 //! `ConnectInfo` 与本地 owner 回环引导闸门保持与网关一致。可选的 `--web-dir` 静态托管
 //! 只包裹在网关路由之外：`/healthz` 与 `/v1/*` 仍直接交给网关，其他路径才由
 //! `crate::web` 提供静态文件与 SPA 回退，SSE 与 API 响应不经过静态层。
+//! 可选的 `--workspace` 除注入 Agent 的 list_files/read_file/write_file 工具外，还会作为
+//! `AppState::with_workspace` 的部署工作区根，供鉴权的只读 `/v1/workspace/tree` 与
+//! `/v1/workspace/file` 使用（Agent 未启用时同样有效）；未提供时这些路由返回 503，不会
+//! 回退到数据目录或进程当前目录。
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -51,7 +55,9 @@ pub struct ServerOptions {
     ///
     /// 在 `bind` 中、绑定端口与打开数据库之前校验并 canonicalize；非法路径返回
     /// [`CliError::Usage`]（退出码 2）且不产生磁盘/端口副作用。Agent 启用时把它构造的
-    /// engine 工具注册表注入 `AgentService::with_tools`；未提供时保持无工具行为。
+    /// engine 工具注册表注入 `AgentService::with_tools`；同时通过
+    /// `AppState::with_workspace` 暴露给鉴权的只读工作区 API（Agent 未启用也有效）。
+    /// 未提供时 Agent 保持无工具行为，工作区 API 返回 503。
     pub workspace: Option<PathBuf>,
     /// 可选的 `chiron-web` dist 目录；`None` 时只提供网关 API。
     ///
@@ -209,7 +215,8 @@ impl Gateway {
 /// 顺序与安全约束：
 /// 1. 先做回环校验（未授权的非回环地址在产生任何文件/端口副作用前被拒绝）；
 /// 2. 配置了 `--workspace` 时用 engine 的 [`Workspace::open_existing`] 校验现有目录并
-///    canonicalize（不创建目录）；非法路径在产生任何文件/端口副作用前以用法错误拒绝；
+///    canonicalize（不创建目录）；非法路径在产生任何文件/端口副作用前以用法错误拒绝。
+///    校验成功后通过 `AppState::with_workspace` 注入网关（不依赖 Agent 是否启用）；
 /// 3. 配置了 `web_dir` 时先校验目录与可读的 `index.html`（非法目录在产生任何副作用前以
 ///    用法错误拒绝）；
 /// 4. 先绑定端口，端口冲突时不会创建/迁移数据库；
@@ -220,7 +227,7 @@ impl Gateway {
 /// 7. Agent 启用时用 `chiron-engine` 的 `OpenAiCompatibleProvider` 构造 Provider，装入
 ///    [`AgentService`] 并设置模型名与精确脱敏密钥；只有同时提供 `--workspace` 时才用
 ///    engine 的 [`workspace::tool_registry`] 构造注册表并通过 `with_tools` 注入。禁用时记录
-///    原因并保持 `turns` 返回 503，已校验的工作区只用于日志观察、不注入工具。
+///    原因并保持 `turns` 返回 503；已校验的工作区仍通过工作区 API 可用，只是不注入工具。
 ///
 /// 返回的 [`Gateway`] 尚未开始处理请求；调用 [`Gateway::serve`] 启动。
 pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
@@ -271,6 +278,12 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
         ..Config::default()
     };
     let state = AppState::with_sqlite_store(config, Arc::new(store));
+    // --workspace 同时是鉴权的只读工作区 API 根目录：即使 Agent 未启用也可浏览/预览，
+    // 未提供时工作区 API 返回 503，绝不回退到数据目录或进程当前目录。
+    let state = match &workspace {
+        Some(workspace) => state.with_workspace(Arc::clone(workspace)),
+        None => state,
+    };
 
     let workspace_dir = workspace
         .as_ref()
@@ -315,6 +328,7 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
                 info!(
                     workspace = %workspace.root().display(),
                     workspace_tools = false,
+                    workspace_api = true,
                     "workspace validated; workspace tools disabled because the agent is not enabled"
                 );
             }

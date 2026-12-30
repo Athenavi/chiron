@@ -862,6 +862,8 @@ async fn workspace_is_validated_and_canonicalized_without_injecting_tools_when_a
     std::fs::create_dir(&workspace_dir).expect("create explicit workspace");
     let mut options = server_options(&dir, disabled_agent());
     options.workspace = Some(workspace_dir.clone());
+    std::fs::write(workspace_dir.join("hello.txt"), "hello workspace\n")
+        .expect("write workspace fixture");
 
     let gateway = bind(&options)
         .await
@@ -874,6 +876,48 @@ async fn workspace_is_validated_and_canonicalized_without_injecting_tools_when_a
         !gateway.workspace_tools_enabled(),
         "no tools may be injected without an enabled agent"
     );
+
+    // 工作区 API 不依赖 Agent：真实 HTTP + CLI 注入后可以列出并预览配置的根目录。
+    let server = start(gateway).await;
+    let base = format!("http://{}", server.addr);
+    let client = http_client();
+    let token = bootstrap_token(&client, &base).await;
+    let tree = client
+        .get(format!("{base}/v1/workspace/tree"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("workspace tree request");
+    assert_eq!(tree.status(), 200);
+    let body = read_json(tree).await;
+    assert_eq!(body["data"]["path"], ".");
+    assert_eq!(body["data"]["entries"][0]["name"], "hello.txt");
+    assert_eq!(body["data"]["entries"][0]["path"], "hello.txt");
+
+    let file = client
+        .get(format!("{base}/v1/workspace/file?path=hello.txt"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("workspace file request");
+    assert_eq!(file.status(), 200);
+    let body = read_json(file).await;
+    assert_eq!(body["data"]["content"], "hello workspace\n");
+    assert!(
+        !body
+            .to_string()
+            .contains(&canonical_workspace.to_string_lossy().into_owned()),
+        "the workspace API must not expose the host absolute root"
+    );
+
+    let unauthenticated = client
+        .get(format!("{base}/v1/workspace/tree"))
+        .send()
+        .await
+        .expect("unauthenticated workspace request");
+    assert_eq!(unauthenticated.status(), 401);
+
+    stop(server).await;
 }
 
 #[tokio::test]

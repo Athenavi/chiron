@@ -7,7 +7,18 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ClientError;
+use crate::knowledge::{
+    CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest, KnowledgeBase, KnowledgeBasePage,
+    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSearchPage, KnowledgeSearchQuery,
+    UpdateKnowledgeDocumentRequest,
+};
+use crate::memory::{
+    MemoryCreateRequest, MemoryItem, MemoryListResponse, MemoryPurgeRequest, MemoryQuery,
+    MemoryUpdateRequest,
+};
+use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::SseEvent;
+use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
 /// Boxed stream of server-sent events returned by [`ChironClient::subscribe_events`] and
 /// [`ChironClient::subscribe_events_for_session`].
@@ -77,6 +88,360 @@ impl UserPreferences {
         AVAILABLE_THEMES.contains(&self.theme.as_str())
             && AVAILABLE_LANGUAGES.contains(&self.language.as_str())
     }
+}
+
+/// Read-only provider description returned by `GET /v1/models`.
+///
+/// The gateway never includes credentials, auth headers, or the full provider endpoint here.
+/// `endpoint_origin` is only `scheme://host[:port]`; `credentials_configured` is a boolean,
+/// never a key. `provider_type` and `protocol` are the engine's stable identifiers, for
+/// example `openai_compatible` / `openai_chat_completions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderInfo {
+    /// Provider family, for example `openai_compatible` / `mock` / `unknown`.
+    pub provider_type: String,
+    /// Protocol, for example `openai_chat_completions` / `mock` / `unknown`.
+    pub protocol: String,
+    /// Configured model name, when known.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Whether a credential is configured (boolean only; never the credential itself).
+    pub credentials_configured: bool,
+    /// Endpoint origin (`scheme://host[:port]`); never contains path, query, or userinfo.
+    #[serde(default)]
+    pub endpoint_origin: Option<String>,
+    /// Whether the provider supports a real connectivity probe.
+    pub probe_supported: bool,
+}
+
+/// The gateway's current, read-only provider configuration: the response of `GET /v1/models`.
+///
+/// `configured == false` means the gateway has no provider injected; that is a normal, explicit
+/// state (not an error) and `provider` is `None`. A configured gateway always carries a
+/// `provider` description. The client validates this consistency so the UI never has to guess.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsInfo {
+    /// Whether the gateway has a provider injected.
+    pub configured: bool,
+    /// Safe provider description; present exactly when [`ModelsInfo::configured`] is true.
+    #[serde(default)]
+    pub provider: Option<ModelProviderInfo>,
+    /// Machine-readable reason when the gateway has no provider, for example
+    /// `provider_not_configured`; `None` when configured.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Outcome of one real provider probe: the `status` of `POST /v1/models/probe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProbeStatus {
+    /// A real request to the upstream provider succeeded.
+    Ok,
+    /// A real request was made and failed; see [`ModelProbeResult::code`].
+    Failed,
+    /// The provider does not support a safe probe. This is neither success nor a failed
+    /// connection: the configured provider was not called.
+    Unsupported,
+}
+
+/// Result of one provider probe: the response of `POST /v1/models/probe`.
+///
+/// A probe that reaches the upstream but fails (for example the upstream rejects the
+/// credential with 401 or returns 500) is returned as `Ok` at the transport level with
+/// `status = Failed`; the upstream status is in [`ModelProbeResult::http_status`]. The
+/// gateway's own 401/403/429/503 remain [`ClientError`] values, so callers can distinguish
+/// "my gateway session is invalid" from "the upstream rejected the provider credential".
+///
+/// The result contains only stable status/classification fields, a boolean retry hint, the
+/// optional upstream HTTP status, elapsed milliseconds, and the model name. Free-form upstream
+/// error text, headers, and credentials are never included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbeResult {
+    /// Probe status.
+    pub status: ModelProbeStatus,
+    /// Stable classification code (`ok`, `upstream_unauthorized`, `probe_timeout`, ...).
+    pub code: String,
+    /// Whether retrying the same probe may succeed.
+    #[serde(default)]
+    pub retryable: bool,
+    /// Upstream HTTP status code when the failure came from a non-2xx response.
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    /// Elapsed time from starting the probe to its first stream event, success, or failure.
+    #[serde(default)]
+    pub latency_ms: u64,
+    /// Model name that was probed, when known.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl ModelProbeResult {
+    /// Whether the real upstream request succeeded.
+    pub fn is_ok(&self) -> bool {
+        self.status == ModelProbeStatus::Ok
+    }
+
+    /// Whether probing is unsupported for this provider.
+    pub fn is_unsupported(&self) -> bool {
+        self.status == ModelProbeStatus::Unsupported
+    }
+}
+
+/// Time range for [`ChironClient::get_usage`] (Unix milliseconds): `from` inclusive, `to`
+/// exclusive.
+///
+/// Both bounds are optional; an omitted bound leaves that side open. The gateway rejects
+/// negative bounds and `from > to` with HTTP 400. `from == to` is a valid empty range that
+/// returns zero totals and empty arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageQuery {
+    /// Inclusive lower bound on `turns.started_at`, in Unix milliseconds.
+    #[serde(default)]
+    pub from: Option<i64>,
+    /// Exclusive upper bound on `turns.started_at`, in Unix milliseconds.
+    #[serde(default)]
+    pub to: Option<i64>,
+}
+
+impl UsageQuery {
+    /// An unbounded usage query.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the inclusive lower bound (Unix milliseconds).
+    pub fn from_ms(mut self, from: i64) -> Self {
+        self.from = Some(from);
+        self
+    }
+
+    /// Set the exclusive upper bound (Unix milliseconds).
+    pub fn to_ms(mut self, to: i64) -> Self {
+        self.to = Some(to);
+        self
+    }
+}
+
+/// Real token totals for a usage query; missing values are never estimated.
+///
+/// `turns` counts every turn in range (all statuses). `input_tokens` and `output_tokens` sum
+/// only stored non-null values. `turns_missing_tokens` counts turns where either token column
+/// is null, so a non-zero value means the sums are incomplete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTotals {
+    /// Number of turns in range.
+    #[serde(default)]
+    pub turns: u64,
+    /// Sum of stored input token counts.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Sum of stored output token counts.
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Turns with a null input or output token value.
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// Usage for one UTC day (`date` is `YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDay {
+    /// UTC calendar date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Number of turns started on this day.
+    #[serde(default)]
+    pub turns: u64,
+    /// Sum of stored input token counts for this day.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Sum of stored output token counts for this day.
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Turns on this day with a null input or output token value.
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// Usage for one real turn status (`running`, `completed`, `failed`, or `cancelled`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStatusBucket {
+    /// Stored turn status.
+    pub status: String,
+    /// Number of turns with this status.
+    #[serde(default)]
+    pub turns: u64,
+    /// Sum of stored input token counts for this status.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Sum of stored output token counts for this status.
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Turns with this status and a null input or output token value.
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// Usage for one stored turn model; `model` is `None` when the turn did not record one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelBucket {
+    /// The stored model name, or `None` when no model was recorded.
+    pub model: Option<String>,
+    /// Number of turns for this model.
+    #[serde(default)]
+    pub turns: u64,
+    /// Sum of stored input token counts for this model.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Sum of stored output token counts for this model.
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Turns for this model with a null input or output token value.
+    #[serde(default)]
+    pub turns_missing_tokens: u64,
+}
+
+/// The signed-in user's real token usage: the response of `GET /v1/usage`.
+///
+/// Only stored `turns.input_tokens` / `turns.output_tokens` are aggregated; there are no price,
+/// currency, budget, or cost fields. Bounds are echoed from the request. `days` is ordered by
+/// date, `by_status` by status name, and `by_model` by model name with a missing model last.
+/// A response with no matching turns carries zero totals and empty arrays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummary {
+    /// Inclusive lower bound in Unix milliseconds, when one was requested.
+    #[serde(default)]
+    pub from: Option<i64>,
+    /// Exclusive upper bound in Unix milliseconds, when one was requested.
+    #[serde(default)]
+    pub to: Option<i64>,
+    /// Totals for the whole range.
+    #[serde(default)]
+    pub total: UsageTotals,
+    /// Usage per UTC date, ascending.
+    #[serde(default)]
+    pub days: Vec<UsageDay>,
+    /// Usage per turn status.
+    #[serde(default)]
+    pub by_status: Vec<UsageStatusBucket>,
+    /// Usage per turn model.
+    #[serde(default)]
+    pub by_model: Vec<UsageModelBucket>,
+}
+
+/// Notification kind written when a turn reaches the `failed` terminal state.
+pub const NOTIFICATION_KIND_TURN_FAILED: &str = "turn_failed";
+/// Notification kind written by startup recovery when a leftover `running` turn is marked
+/// `failed` (the turn was interrupted by a process stop / restart).
+pub const NOTIFICATION_KIND_TURN_INTERRUPTED: &str = "turn_interrupted";
+/// Notification kinds this client knows how to label. Unknown kinds are still returned to the
+/// caller unchanged so a newer gateway is not rejected; the UI should render a generic label.
+pub const AVAILABLE_NOTIFICATION_KINDS: [&str; 2] = [
+    NOTIFICATION_KIND_TURN_FAILED,
+    NOTIFICATION_KIND_TURN_INTERRUPTED,
+];
+
+/// One system notification from `GET /v1/notifications`.
+///
+/// Notifications are created only by real system events (a failed turn, or a turn marked failed
+/// by startup recovery); there is no client API to create one. `session_id` / `turn_id` always
+/// reference real rows and the gateway deletes notifications with their session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationItem {
+    /// Notification id.
+    pub id: String,
+    /// Notification kind: [`NOTIFICATION_KIND_TURN_FAILED`],
+    /// [`NOTIFICATION_KIND_TURN_INTERRUPTED`], or an unknown future value.
+    pub kind: String,
+    /// Session of the turn that produced the notification.
+    pub session_id: String,
+    /// Turn that produced the notification.
+    pub turn_id: String,
+    /// Failure / interruption reason (truncated by the gateway to 500 characters).
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Unix milliseconds when the notification was first marked read; `None` means unread.
+    #[serde(default)]
+    pub read_at: Option<i64>,
+    /// Unix milliseconds when the notification was created.
+    pub created_at: i64,
+}
+
+impl NotificationItem {
+    /// Whether this notification has not been marked read yet.
+    pub fn is_unread(&self) -> bool {
+        self.read_at.is_none()
+    }
+
+    /// Whether [`NotificationItem::kind`] is one of the kinds this client can label.
+    pub fn has_known_kind(&self) -> bool {
+        AVAILABLE_NOTIFICATION_KINDS.contains(&self.kind.as_str())
+    }
+}
+
+/// One page of system notifications from `GET /v1/notifications`.
+///
+/// `total` is the number of notifications matching the requested filter; `unread` is always the
+/// full unread count for the signed-in user, independent of the filter, so it can be used
+/// directly for an unread badge. `limit` / `offset` echo the request that produced the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationListResponse {
+    /// Notifications in this page, newest first.
+    #[serde(default)]
+    pub items: Vec<NotificationItem>,
+    /// Number of notifications matching the requested filter.
+    #[serde(default)]
+    pub total: u64,
+    /// Full unread count for the signed-in user.
+    #[serde(default)]
+    pub unread: u64,
+    /// Page size used for this page.
+    #[serde(default)]
+    pub limit: u32,
+    /// Offset of this page.
+    #[serde(default)]
+    pub offset: u32,
+}
+
+impl NotificationListResponse {
+    /// Whether more notifications exist after the items in this page.
+    pub fn has_more(&self) -> bool {
+        (self.offset as u64).saturating_add(self.items.len() as u64) < self.total
+    }
+}
+
+/// Result of `POST /v1/notifications/{id}/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationReadResult {
+    /// The notification after the operation (already-read notifications keep their first
+    /// `read_at`).
+    pub notification: NotificationItem,
+    /// Full unread count for the signed-in user after the operation.
+    pub unread: u64,
+}
+
+/// Result of `POST /v1/notifications/read-all`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationsReadAllResult {
+    /// Number of notifications that changed from unread to read in this call.
+    pub updated: u64,
+    /// Full unread count for the signed-in user after the operation (normally 0).
+    pub unread: u64,
+    /// Unix milliseconds written as `read_at` for the notifications marked in this call.
+    pub read_at: i64,
 }
 
 /// One message in a session transcript.
@@ -282,6 +647,587 @@ pub trait ChironClient: Send + Sync {
         &self,
         preferences: &UserPreferences,
     ) -> Result<UserPreferences, ClientError>;
+
+    /// Read the gateway's current provider configuration: `GET /v1/models`.
+    ///
+    /// A gateway with no injected provider returns `Ok(ModelsInfo { configured: false, .. })`;
+    /// that is an explicit "not configured" state, not an error. A 401 drops the stored token
+    /// and returns [`ClientError::Unauthenticated`]; 403/500 and malformed payloads keep the
+    /// token and map to [`ClientError::HttpStatus`] / [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support this endpoint inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_models(&self) -> Result<ModelsInfo, ClientError> {
+        Err(ClientError::Unsupported(
+            "model introspection is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Run one real, minimal provider probe: `POST /v1/models/probe`.
+    ///
+    /// The gateway calls the injected provider's real Chat Completions endpoint with a short
+    /// prompt and bounded timeout. Provider-level failures are reported inside an
+    /// `Ok(ModelProbeResult)` with [`ModelProbeStatus::Failed`] and a stable code; they are
+    /// **not** mapped to gateway auth errors, so an upstream 401 does not look like the user's
+    /// own session expiring. Gateway-level failures stay errors: 401 drops the token and
+    /// returns [`ClientError::Unauthenticated`], 403/429/503/500 map to
+    /// [`ClientError::HttpStatus`]. A provider that cannot be probed returns
+    /// [`ModelProbeStatus::Unsupported`] (not success).
+    ///
+    /// Implementations that do not support this endpoint inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn probe_models(&self) -> Result<ModelProbeResult, ClientError> {
+        Err(ClientError::Unsupported(
+            "model probing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read the signed-in user's real token usage: `GET /v1/usage` with optional `from` / `to`
+    /// query parameters (Unix milliseconds, `[from, to)`).
+    ///
+    /// The gateway scopes the result to the authenticated user and tenant. Missing response
+    /// fields parse as zero totals / empty arrays, so a gateway with no data or an older
+    /// response shape yields a valid empty summary rather than an error. A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`]; 400 (invalid range), 403, and 500
+    /// keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support usage queries inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_usage(&self, query: &UsageQuery) -> Result<UsageSummary, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "usage queries are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List one directory of the deployment-configured workspace:
+    /// `GET /v1/workspace/tree?path=&depth=&limit=`.
+    ///
+    /// `path` is a workspace-relative path (`"."` for the root); it is sent only as a
+    /// percent-encoded query value and the gateway validates it with the engine's
+    /// path/symlink guards. `depth` must be within `1..=3` and `limit` within `1..=500`
+    /// (the gateway rejects other values with HTTP 400). The returned paths are
+    /// workspace-relative. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; 400 (invalid path/query), 403 (missing `chat:read`),
+    /// 404, 413, and 503 (`workspace_unavailable` when the deployment has no configured
+    /// workspace) map to [`ClientError::HttpStatus`] and keep the token.
+    ///
+    /// The deployment workspace is shared by every authenticated user with `chat:read`; the
+    /// client never supplies or discovers a local absolute path.
+    ///
+    /// Implementations that do not support workspaces inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_workspace(
+        &self,
+        path: &str,
+        depth: u32,
+        limit: u32,
+    ) -> Result<WorkspaceTree, ClientError> {
+        let _ = (path, depth, limit);
+        Err(ClientError::Unsupported(
+            "workspace listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read a UTF-8 text file from the deployment-configured workspace:
+    /// `GET /v1/workspace/file?path=`.
+    ///
+    /// `path` is a workspace-relative path sent only as a percent-encoded query value. The
+    /// gateway rejects absolute paths, `..`, NUL, Windows reserved names, symlink/junction
+    /// escapes (400), missing files (404), files over its read limit (413), and
+    /// binary/non-UTF-8/non-regular files (415). A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; 403/404/413/415/500/503 map to
+    /// [`ClientError::HttpStatus`] and keep the token. A deployment with no configured
+    /// workspace returns 503 with code `workspace_unavailable`.
+    ///
+    /// Implementations that do not support workspaces inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn read_workspace_file(&self, path: &str) -> Result<WorkspaceFile, ClientError> {
+        let _ = path;
+        Err(ClientError::Unsupported(
+            "workspace previews are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's system notifications: `GET /v1/notifications` with `limit`,
+    /// `offset`, and an optional `unread=true` filter.
+    ///
+    /// The gateway scopes the results to the authenticated user and tenant and enforces
+    /// `1 <= limit <= 100`; invalid pagination surfaces as HTTP 400. The returned `unread`
+    /// count is always the full unread count, even when `unread_only` is `true`. There is no
+    /// client API to create notifications: they are produced only by real system events.
+    ///
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
+    /// failures keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support notifications inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_notifications(
+        &self,
+        limit: u32,
+        offset: u32,
+        unread_only: bool,
+    ) -> Result<NotificationListResponse, ClientError> {
+        let _ = (limit, offset, unread_only);
+        Err(ClientError::Unsupported(
+            "notification listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Mark one of the signed-in user's notifications as read:
+    /// `POST /v1/notifications/{id}/read` with `{}`.
+    ///
+    /// The id is treated as one opaque path segment and percent-encoded. Already-read
+    /// notifications are idempotent and keep their first `read_at`. An unknown id or a
+    /// notification belonging to another user / tenant returns HTTP 404; that and other
+    /// non-401 gateway failures keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support notifications inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn mark_notification_read(
+        &self,
+        notification_id: &str,
+    ) -> Result<NotificationReadResult, ClientError> {
+        let _ = notification_id;
+        Err(ClientError::Unsupported(
+            "marking notifications read is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Mark all of the signed-in user's unread notifications as read:
+    /// `POST /v1/notifications/read-all` with `{}`.
+    ///
+    /// Only the authenticated user + tenant is affected; already-read notifications keep their
+    /// first `read_at`. A 401 drops the stored token and returns [`ClientError::Unauthenticated`];
+    /// other gateway failures keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support notifications inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn mark_all_notifications_read(&self) -> Result<NotificationsReadAllResult, ClientError> {
+        Err(ClientError::Unsupported(
+            "marking notifications read is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's knowledge bases: `GET /v1/knowledge/bases`.
+    ///
+    /// `limit` must be within `1..=100` and `offset` a non-negative integer; out-of-range
+    /// pagination surfaces as HTTP 400. When `search` is `Some`, the gateway filters by a
+    /// **keyword** match over names and descriptions (whitespace-separated terms, all
+    /// required; ASCII case-insensitive `LIKE`), never semantic search. A 401 drops the
+    /// stored token and returns [`ClientError::Unauthenticated`]; other gateway failures
+    /// keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_knowledge_bases(
+        &self,
+        limit: u32,
+        offset: u32,
+        search: Option<&str>,
+    ) -> Result<KnowledgeBasePage, ClientError> {
+        let _ = (limit, offset, search);
+        Err(ClientError::Unsupported(
+            "knowledge base listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a knowledge base: `POST /v1/knowledge/bases` with `{name, description?}`.
+    ///
+    /// The gateway trims the name and enforces its limits; blank / too-long values are
+    /// rejected with HTTP 400. The created base returned by the gateway is parsed with the
+    /// same validation as [`ChironClient::list_knowledge_bases`]. A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_knowledge_base(
+        &self,
+        request: &CreateKnowledgeBaseRequest,
+    ) -> Result<KnowledgeBase, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "knowledge base creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one knowledge base: `GET /v1/knowledge/bases/{kb_id}`.
+    ///
+    /// The id is treated as one opaque path segment and percent-encoded. An unknown id or
+    /// one belonging to another user / tenant returns HTTP 404, mapped to
+    /// [`ClientError::HttpStatus`] while keeping the token. A 401 drops the token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_knowledge_base(&self, kb_id: &str) -> Result<KnowledgeBase, ClientError> {
+        let _ = kb_id;
+        Err(ClientError::Unsupported(
+            "knowledge base reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Rename a knowledge base: `PATCH /v1/knowledge/bases/{kb_id}` with `{name}`.
+    ///
+    /// The gateway validates and trims the name; it does not change the description or any
+    /// document. Unknown / cross-user ids return HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn rename_knowledge_base(
+        &self,
+        kb_id: &str,
+        name: &str,
+    ) -> Result<KnowledgeBase, ClientError> {
+        let _ = (kb_id, name);
+        Err(ClientError::Unsupported(
+            "knowledge base renaming is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete a knowledge base and (on the server) all documents it contains:
+    /// `DELETE /v1/knowledge/bases/{kb_id}`.
+    ///
+    /// Any 2xx response is accepted; the gateway normally answers 204. An unknown /
+    /// cross-user id returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_knowledge_base(&self, kb_id: &str) -> Result<(), ClientError> {
+        let _ = kb_id;
+        Err(ClientError::Unsupported(
+            "knowledge base deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List document summaries in one knowledge base:
+    /// `GET /v1/knowledge/bases/{kb_id}/documents`.
+    ///
+    /// The response omits document bodies; use [`ChironClient::get_knowledge_document`] to
+    /// read one document. `search` is the same real keyword filter as the knowledge-base
+    /// listing, applied to titles and bodies. An unknown / cross-user knowledge base
+    /// returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_knowledge_documents(
+        &self,
+        kb_id: &str,
+        limit: u32,
+        offset: u32,
+        search: Option<&str>,
+    ) -> Result<KnowledgeDocumentPage, ClientError> {
+        let _ = (kb_id, limit, offset, search);
+        Err(ClientError::Unsupported(
+            "knowledge document listing is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Create a document under a knowledge base:
+    /// `POST /v1/knowledge/bases/{kb_id}/documents`.
+    ///
+    /// Only plain UTF-8 text / Markdown bodies are accepted (no upload or attachment
+    /// parsing). The gateway validates and trims the title, preserves the body verbatim,
+    /// and returns the complete stored document. Blank / too-long fields return HTTP 400;
+    /// an unknown / cross-user knowledge base returns HTTP 404. A 401 drops the token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_knowledge_document(
+        &self,
+        kb_id: &str,
+        request: &CreateKnowledgeDocumentRequest,
+    ) -> Result<KnowledgeDocument, ClientError> {
+        let _ = (kb_id, request);
+        Err(ClientError::Unsupported(
+            "knowledge document creation is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Read one document including its full body:
+    /// `GET /v1/knowledge/bases/{kb_id}/documents/{doc_id}`.
+    ///
+    /// Unknown ids or ids belonging to another user / tenant return HTTP 404. A 401 drops
+    /// the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_knowledge_document(
+        &self,
+        kb_id: &str,
+        doc_id: &str,
+    ) -> Result<KnowledgeDocument, ClientError> {
+        let _ = (kb_id, doc_id);
+        Err(ClientError::Unsupported(
+            "knowledge document reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Partially update a document:
+    /// `PATCH /v1/knowledge/bases/{kb_id}/documents/{doc_id}`.
+    ///
+    /// Only the `Some` fields are sent and changed; the gateway rejects an empty update,
+    /// invalid fields, or an oversized body with HTTP 400 and leaves the document
+    /// unchanged. A 401 drops the stored token; 404 means the document or base is missing
+    /// or belongs to another user / tenant.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn update_knowledge_document(
+        &self,
+        kb_id: &str,
+        doc_id: &str,
+        update: &UpdateKnowledgeDocumentRequest,
+    ) -> Result<KnowledgeDocument, ClientError> {
+        let _ = (kb_id, doc_id, update);
+        Err(ClientError::Unsupported(
+            "knowledge document updates are not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Delete a document: `DELETE /v1/knowledge/bases/{kb_id}/documents/{doc_id}`.
+    ///
+    /// Any 2xx response is accepted; the gateway normally answers 204. An unknown /
+    /// cross-user id returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_knowledge_document(
+        &self,
+        kb_id: &str,
+        doc_id: &str,
+    ) -> Result<(), ClientError> {
+        let _ = (kb_id, doc_id);
+        Err(ClientError::Unsupported(
+            "knowledge document deletion is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Search the signed-in user's documents with real keyword matching:
+    /// `GET /v1/knowledge/search?q=&kb_id=&limit=&offset=`.
+    ///
+    /// Whitespace-separated terms are all required to appear in a document's title or body
+    /// (SQLite `LIKE`, ASCII case-insensitive; wildcards are literal). Results are ordered
+    /// by last update, not relevance, and carry a body snippet. This is **keyword search**:
+    /// there is no embedding, vector, semantic or LLM-based retrieval. A blank / oversized
+    /// query or invalid pagination returns HTTP 400; a `kb_id` that is missing or belongs
+    /// to another user / tenant returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn search_knowledge(
+        &self,
+        query: &KnowledgeSearchQuery,
+    ) -> Result<KnowledgeSearchPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "knowledge search is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's manually authored memories:
+    /// `GET /v1/memories?limit=&offset=&kind=&scope=&session_id=&q=`.
+    ///
+    /// The gateway scopes results to the authenticated user and tenant. `kind` / `scope` are
+    /// validated lowercase values; `session_id` narrows to one session and `q` is a keyword
+    /// filter (whitespace-separated terms, all present in content or tags), **not** semantic
+    /// search. `limit` must be `1..=100`; invalid filters surface as HTTP 400.
+    ///
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
+    /// failures (400, 403, 500) keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support memories inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_memories(&self, query: &MemoryQuery) -> Result<MemoryListResponse, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "memory listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one memory: `GET /v1/memories/{id}`.
+    ///
+    /// The id is one opaque path segment and is percent-encoded. An unknown id or an entry
+    /// belonging to another user / tenant returns HTTP 404 (mapped to
+    /// [`ClientError::HttpStatus`]); a 401 drops the stored token.
+    ///
+    /// Implementations that do not support memories inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_memory(&self, id: &str) -> Result<MemoryItem, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "memory reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a manual memory entry: `POST /v1/memories`.
+    ///
+    /// The body carries `content`, `kind`, `scope`, optional `sessionId`, and `tags`; `source`
+    /// is never sent (the gateway stores `manual`). The gateway trims content and validates
+    /// size, tags, scope / session ownership and per-user quotas, rejecting invalid input with
+    /// HTTP 400. The returned item reflects the stored record.
+    ///
+    /// Implementations that do not support memories inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_memory(
+        &self,
+        request: &MemoryCreateRequest,
+    ) -> Result<MemoryItem, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "memory creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Update a memory's content, kind, and/or tags: `PATCH /v1/memories/{id}`.
+    ///
+    /// At least one field must be present; `scope`, `session_id` and `source` cannot be changed
+    /// through this API. The id is percent-encoded as one path segment. Invalid input returns
+    /// HTTP 400, an unknown / foreign id returns HTTP 404, and a 401 drops the stored token.
+    ///
+    /// Implementations that do not support memories inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn update_memory(
+        &self,
+        id: &str,
+        request: &MemoryUpdateRequest,
+    ) -> Result<MemoryItem, ClientError> {
+        let _ = (id, request);
+        Err(ClientError::Unsupported(
+            "memory updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one memory: `DELETE /v1/memories/{id}`.
+    ///
+    /// The id is percent-encoded as one path segment. An unknown / foreign id returns HTTP 404;
+    /// a 401 drops the stored token.
+    ///
+    /// Implementations that do not support memories inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_memory(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "memory deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete the signed-in user's memories matching a filter:
+    /// `POST /v1/memories/purge` with `{"confirm":true,...}`.
+    ///
+    /// The client always sends the explicit `confirm: true` flag; the gateway rejects requests
+    /// without it. `MemoryPurgeRequest::all()` purges every entry of the user + tenant. The
+    /// return value is the real number of deleted rows. Only the current user + tenant is
+    /// affected; a 401 drops the stored token.
+    ///
+    /// Implementations that do not support memories inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn purge_memories(&self, request: &MemoryPurgeRequest) -> Result<u64, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "memory purging is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's skills: `GET /v1/skills?limit=&offset=[&q=][&enabled=]`.
+    ///
+    /// The gateway scopes results to the authenticated user and tenant and enforces
+    /// `1 <= limit <= 100`. `q` is a real keyword filter (whitespace-separated terms, all
+    /// present in name / description / instructions, ASCII case-insensitive `LIKE`), never
+    /// semantic search. Invalid pagination or filters surface as HTTP 400; a 401 drops the
+    /// stored token and returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support skills inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_skills(&self, query: &SkillQuery) -> Result<SkillPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "skill listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a personal skill: `POST /v1/skills` with `{name, description?, instructions, tags?}`.
+    ///
+    /// New skills always start disabled. The gateway validates the limits and rejects
+    /// duplicates in the same user + tenant with HTTP 409; malformed input is HTTP 400.
+    /// Neither replaces an existing skill. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support skills inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_skill(&self, request: &CreateSkillRequest) -> Result<Skill, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "skill creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one skill: `GET /v1/skills/{id}`.
+    ///
+    /// The id is treated as one opaque path segment and percent-encoded. An unknown id or
+    /// one belonging to another user / tenant returns HTTP 404 (mapped to
+    /// [`ClientError::HttpStatus`] while keeping the token). A 401 drops the token.
+    ///
+    /// Implementations that do not support skills inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_skill(&self, id: &str) -> Result<Skill, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "skill reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Partially update a skill: `PATCH /v1/skills/{id}`.
+    ///
+    /// `None` fields are omitted and stay unchanged. The body must contain either content
+    /// fields or a lone `enabled` flag; empty updates and mixed bodies are rejected locally
+    /// as [`ClientError::Config`] (the gateway also answers 400). The gateway re-validates
+    /// all limits, returns HTTP 409 for a duplicate name and HTTP 404 for an unknown /
+    /// cross-user id. The updated record returned by the gateway is parsed and validated.
+    ///
+    /// Implementations that do not support skills inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn update_skill(
+        &self,
+        id: &str,
+        request: &UpdateSkillRequest,
+    ) -> Result<Skill, ClientError> {
+        let _ = (id, request);
+        Err(ClientError::Unsupported(
+            "skill updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Enable or disable a skill: `PATCH /v1/skills/{id}` with `{"enabled":bool}`.
+    ///
+    /// A convenience wrapper around [`ChironClient::update_skill`]. Enabling beyond the
+    /// per-user limit returns HTTP 409 and leaves the skill unchanged; re-applying the same
+    /// state is idempotent. Unknown / cross-user ids return HTTP 404. A 401 drops the token.
+    ///
+    /// Implementations that do not support skills inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn set_skill_enabled(&self, id: &str, enabled: bool) -> Result<Skill, ClientError> {
+        let _ = (id, enabled);
+        Err(ClientError::Unsupported(
+            "skill toggling is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete a skill: `DELETE /v1/skills/{id}`.
+    ///
+    /// Any 2xx response is accepted; the gateway normally answers 204. An unknown /
+    /// cross-user id returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support skills inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_skill(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "skill deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
 
     /// Read a session's messages: `GET /v1/sessions/{id}/messages`.
     ///
