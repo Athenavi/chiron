@@ -46,7 +46,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
@@ -75,18 +75,20 @@ use crate::config::{
     AUTH_BEARER_SCHEME, DEFAULT_SESSION_LIST_LIMIT, DEFAULT_SESSION_TITLE,
     ERROR_CODE_AGENT_UNAVAILABLE, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
     ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
-    ERROR_CODE_TURN_CONFLICT, ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_AGENT_UNAVAILABLE,
-    ERROR_MESSAGE_BAD_CONTENT_LENGTH, ERROR_MESSAGE_CREDENTIALS_REQUIRED,
-    ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS, ERROR_MESSAGE_INTERNAL,
-    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_INVALID_MESSAGE_CONTENT,
-    ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
-    ERROR_MESSAGE_INVALID_TITLE, ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN,
-    ERROR_MESSAGE_NO_USER_MESSAGE, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+    ERROR_CODE_TOO_MANY_REQUESTS, ERROR_CODE_TURN_CONFLICT, ERROR_CODE_UNAUTHORIZED,
+    ERROR_MESSAGE_AGENT_UNAVAILABLE, ERROR_MESSAGE_BAD_CONTENT_LENGTH,
+    ERROR_MESSAGE_CREDENTIALS_REQUIRED, ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
+    ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_CREDENTIALS,
+    ERROR_MESSAGE_INVALID_MESSAGE_CONTENT, ERROR_MESSAGE_INVALID_PAGINATION,
+    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_INVALID_TITLE,
+    ERROR_MESSAGE_LOCAL_BOOTSTRAP_FORBIDDEN, ERROR_MESSAGE_NO_USER_MESSAGE,
+    ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_TOO_MANY_REQUESTS,
     ERROR_MESSAGE_TURN_CONFLICT, ERROR_MESSAGE_UNAUTHORIZED, HEALTH_STATUS_OK,
     MAX_SESSION_LIST_LIMIT, MESSAGE_CONTENT_MAX_BYTES, normalize_path,
 };
 use crate::error::error_response;
 use crate::events::sse_stream;
+use crate::login_rate_limit::LoginAttemptKey;
 use crate::rbac;
 use crate::session::{MessageOutcome, NewSession, normalize_title};
 
@@ -511,6 +513,8 @@ fn local_bootstrap_session(state: &AppState, peer: Option<IpAddr>) -> Response {
 /// - 400 `bad_request`：请求体不是合法 JSON、字段类型不符，或只给了标识与口令中的一半；
 /// - 401 `unauthorized`：标识或口令不对（`invalid email or password`），
 ///   或本地引导已关闭却没提供凭据；
+/// - 429 `too_many_requests`：同一规范化 identifier + 来源 IP 在统计窗口内已达到失败阈值
+///   （不调用口令校验、不签发令牌；带 `Retry-After` 秒数头），安全细节见 [`crate::config`]；
 /// - 403 `forbidden`：非本机来源请求本地免口令引导；
 /// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`。
 async fn create_auth_session(State(state): State<AppState>, request: Request) -> Response {
@@ -528,8 +532,16 @@ async fn create_auth_session(State(state): State<AppState>, request: Request) ->
     match (payload.identifier(), payload.password.as_deref()) {
         // 口令登录：标识 + 口令必须同时给出。
         (Some(identifier), Some(password)) => {
+            let limiter = state.login_limiter();
+            let key = LoginAttemptKey::new(identifier, peer);
+            if let Err(retry_after) = limiter.begin_attempt(&key, Instant::now()) {
+                return login_rate_limited(retry_after);
+            }
             match state.auth_store().verify_password(identifier, password) {
-                Some(user) => issue_session(&state, user),
+                Some(user) => {
+                    limiter.clear(&key);
+                    issue_session(&state, user)
+                }
                 None => error_response(
                     StatusCode::UNAUTHORIZED,
                     ERROR_CODE_UNAUTHORIZED,
@@ -546,6 +558,23 @@ async fn create_auth_session(State(state): State<AppState>, request: Request) ->
         // 无凭据：本地 owner 免口令引导，两道闸门（配置开关 + 来源是本机）。
         (None, None) => local_bootstrap_session(&state, peer),
     }
+}
+
+/// 429 `too_many_requests`：统一错误体，并带 `Retry-After` 秒数。
+fn login_rate_limited(retry_after: Duration) -> Response {
+    let mut response = error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        ERROR_CODE_TOO_MANY_REQUESTS,
+        ERROR_MESSAGE_TOO_MANY_REQUESTS,
+    );
+    let seconds = retry_after
+        .as_secs()
+        .saturating_add(u64::from(retry_after.subsec_nanos() > 0))
+        .max(1);
+    if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
 }
 
 /// `GET /v1/auth/session`：按 `Authorization: Bearer <token>` 返回当前会话。

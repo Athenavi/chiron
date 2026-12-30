@@ -22,3 +22,8 @@ license = "MIT"
 gpui-kit = "=1.2.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Local fix for the input-mirror diff bug in gpui_platform_web 0.3.0.
+# See vendor/gpui_platform_web/PATCHES.md and reports/browser-e2e-input-fix.md.
+[patch.crates-io]
+gpui_platform_web = { path = "vendor/gpui_platform_web" }

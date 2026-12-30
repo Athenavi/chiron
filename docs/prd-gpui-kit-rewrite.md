@@ -32,7 +32,7 @@
 
 当前进度：M0 运行时 spike 与 5 个 crate 骨架已完成（`gpui-kit 1.0.0`，可编译/可测/wasm check 通过）；
 工作区已升级到 `gpui-kit =1.2.0` 并扩展到 9 个 crate。2026-12-30 已将最新 `main` 合入 `gpui-kit`，
-并完成十五批 M1/M2 垂直切片（详见 §1.1）。
+并完成十六批 M1/M2 垂直切片（详见 §1.1）。
 
 ### 1.1 执行快照（2026-12-30）
 
@@ -54,6 +54,14 @@
 - **网关**：口令改为 Argon2id + OS 随机盐，令牌与资源 id 改用 OS CSPRNG，令牌表只存 SHA-256 摘要；
   `/v1/sessions` 与 `/v1/events` 全部接入 Bearer 鉴权与最小 RBAC（`rbac` 模块）；
   会话按 `AuthUser.user_id + tenant_id` 隔离，越权访问统一 404，新增 401/403/吊销/跨租户回归测试。
+  口令登录加固：不存在的账号、无口令账号与损坏/非 argon2id PHC 均执行固定参数的 dummy Argon2id
+  后返回与错误口令完全相同的 401；InMemory 与 SQLite 均释放存储锁后再校验。按“规范化 identifier +
+  canonical peer IP”（不信任 X-Forwarded-For，取不到 peer 时只用 identifier）做进程内有界固定窗口
+  失败限流：默认 10 次/900 秒、最多 10000 个 key，超限统一 429 + `Retry-After`，不调用校验也不签发
+  令牌；成功登录清除，过期自动恢复，容量满淘汰最早窗口。阈值/窗口/容量可由
+  `CHIRON_GATEWAY_LOGIN_RATE_LIMIT_{MAX_ATTEMPTS,WINDOW_SECS,MAX_KEYS}` 覆盖并校验必须为正数；
+  空凭据本地 owner 引导、半凭据 400、GET/DELETE auth、会话/SSE/回合/审批/取消路径不受影响。
+  gateway 测试 151→166，新增时序、统一响应、限流阈值/隔离/恢复/淘汰与回归覆盖。
   EventBus 改为显式 `EventScope`（tenant 必填，可选 user/session），移除无作用域的
   `publish(String)`/`subscribe()`；SSE 订阅按已认证用户过滤，支持可选 `?session_id=` 收窄，
   同租户不同用户/不同租户/会话不匹配与 lag 后均不泄漏。
@@ -172,9 +180,19 @@
   四个真实浏览器场景：Edit（修改参数后 write_file 写入 58B 编辑内容）、Reject（未写文件）、Approve
   （写入 32B）、Stop（cancelled 0/0，慢流被中止）；每浏览器 4 次 turns、3 次审批、1 次取消、0 console
   错误/异常/404，Token 用量 300/80 与最终取消 0/0 可见，工作区文件/DB/上游请求一致。报告见
-  `reports/browser-e2e-tools-smoke.md`。发现 gpui-platform_web 0.3.0 输入镜像在“整段共享前缀一次替换”
-  时丢公共前缀（一次 `Input.insertText` 替换失败；真实逐键/先清空再输入可用）；同时在 engine 修复了
-  edit 审批后历史 tool_calls 仍保留原参数的一致性问题（事件仍保留原参数供审计）。
+  `reports/browser-e2e-tools-smoke.md`。该轮发现 gpui-platform_web 0.3.0 输入镜像在“整段共享前缀
+  一次替换”时丢公共前缀（一次 `Input.insertText` 替换失败，逐键/先清空再输入可用），已在 engine 修复
+  edit 审批后历史 tool_calls 仍保留原参数的一致性问题（事件仍保留原参数供审计）。随后把该 crate
+  复制到 `rust/vendor/gpui_platform_web/` 打最小补丁：`[patch.crates-io]` 指向本地路径，仅把
+  registry 源码中 `register_input` 的全值前后缀 diff 换成选区约束的纯 UTF-16 `diff_input`，不让公共
+  前缀越过原选区左界、公共后缀越过右界，并保护代理对；保留 IME caret 锚定/回退与多字节语义。新增
+  15 项 diff 单测（vendor 共 22 passed）。Chrome 153/Edge 159 以 release wasm（25,301,203 B / 24.13MiB）
+  复跑原失败路径：Ctrl+A 后仅一次 `Input.insertText` 替换共享前缀 JSON，两浏览器均 POST `/approvals`
+  200、工作区 edit.txt 写入 58B、回合 completed（300/80），各 28/28 项检查通过；报告见
+  `reports/browser-e2e-input-fix.md`，补丁来源/许可证/维护说明见
+  `rust/vendor/gpui_platform_web/PATCHES.md` 与 `THIRD_PARTY_NOTICES.md`。vendor 另加空 `[workspace]`
+  便于独立测试，并把因 registry manifest 缺 path-only dev-deps 而上游原生测试无法编译的
+  `glyph_cache`/`run_replacements` 收紧为仅 wasm。
 - **契约校验**：修复 `:param`（如 `:1d`）非法参数名被放行的问题。
 - **契约刷新**：以合并后的 `main` 重新提取，HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 仍为 7 族；Rust 常量与测试已同步。
@@ -186,7 +204,9 @@
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
   B1 第二批清理了剩余项目级 README 引用（实际仅 `SkillsView.vue` 1 行注释需要更新，其余均为示例
   文件名/夹具/真实存在子文档；`.gitignore` 中残留 README 指代同步去掉），编码与门禁复检通过。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 667 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 682 passed / 0 failed；
+  `cargo test --manifest-path vendor/gpui_platform_web/Cargo.toml --target-dir target` 22 passed /
+  0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过；
   `cargo check -p chiron-client --target wasm32-unknown-unknown` 通过；
@@ -201,15 +221,19 @@
   Chat 默认 30s 请求超时小于网关 300s 回合超时，长回合需显式调大或改流式。
   尚未用真实外部 LLM 端点测试，只有本地 OpenAI SSE stub 经真实 provider/gateway 的端到端测试；
   Web 浏览器端已用真实网关验证同源 bootstrap/会话/消息、run_turn/SSE text+thinking/长消息换行/
-  工具卡/Approval/Reject/Edit/Stop 与 Token 用量（Chrome/Edge，最新 release 24.13MiB）；尚未在浏览器
-  验证 list_files/read_file、多工具并行、审批超时/重试、等待审批中取消、刷新重启与断流重连；本地
-  第三方 gpui-platform_web 0.3.0 的整段替换丢公共前缀输入镜像缺陷尚未修复（真实逐键输入可用，已留存
-  失败证据）；一次探索性运行曾见
+  工具卡/Approval/Reject/Edit/Stop 与 Token 用量（Chrome/Edge，最新 release 24.13MiB）；整段替换
+  输入镜像缺陷已由本地 vendored patch 修复并在两浏览器回归（局部选区/插入/删除/IME 形状/中文/emoji
+  由 15 项原生单测覆盖），但升级 gpui 或 gpui-kit 时该 `0.3.0` 补丁可能失效，须评估上游版本并重跑
+  回归；尚未在浏览器验证 list_files/read_file、多工具并行、审批超时/重试、等待审批中取消、刷新重启与
+  断流重连；一次探索性运行曾见
   账号头短暂空白、正式 Chrome/Edge 重跑未复现，原因未定位；CLI 已用 `--web-dir` 原生托管 dist，
   并通过 `--workspace` 复用引擎工具集（本地 OpenAI stub 经真实 CLI 的 write_file 审批 E2E 已过），
   但仅实现 serve/migrate/health
   （无 start/stop/status/import-legacy；根内符号链接视为可信部署内容），
   非回环部署受本地引导闸门限制；Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
+  登录失败限流仅在进程内、每个 AppState 一份，多实例/重启不共享且无全局 IP 限流；同一 NAT/反代出口
+  共享 identifier 桶，取不到 peer 时退化为 identifier-only，随机 identifier 仍可触发 Argon2 CPU
+  成本；令牌轮换与旧 bcrypt 兼容/登录后升级 Argon2 未做。
 
 ---
 

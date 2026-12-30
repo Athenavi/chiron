@@ -1,6 +1,8 @@
 //! `chiron-store::SqliteStore` 适配器：把网关的认证与会话存储 trait 落到同一份 SQLite 数据库。
 //!
 //! - [`SqliteAuthStore`]：用户记录、Argon2id 口令校验、SHA-256 令牌摘要与 TTL；
+//!   `find_user_by_identifier` 在 `SqliteStore` 内部取连接锁后返回拥有所有权的用户记录，
+//!   锁随方法返回释放；Argon2 校验与 dummy 校验都在锁外执行，不阻塞其他数据库访问；
 //! - [`SqliteSessionStore`]：网关会话与消息按已认证用户的 `id` + `tenant_id` 作用域读写
 //!   `sessions` / `messages` 表，毫秒时间戳映射为 RFC 3339；跨用户/跨租户查询在 SQL 层即被
 //!   过滤（消息只通过已存在的 `append_message_for` / `list_messages_for` 作用域 API 读写）；
@@ -25,7 +27,7 @@ use chiron_store::{
 };
 
 use crate::auth::{
-    AuthStore, AuthUser, NewUser, hash_password, token_digest, verify_password_hash,
+    AuthStore, AuthUser, NewUser, hash_password, token_digest, verify_stored_password,
 };
 use crate::config::{
     AUTH_TOKEN_PREFIX, AUTH_TOKEN_RANDOM_BYTES, AUTH_TOKEN_TTL, DEFAULT_TENANT_ID,
@@ -126,13 +128,21 @@ impl AuthStore for SqliteAuthStore {
     }
 
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
+        // 查询返回拥有所有权的用户记录，SqliteStore 内部的连接锁已在此前释放；
+        // 存在、无口令、不存在与查询失败都在锁外走同一条 Argon2/dummy 校验路径。
         let user = self
             .store
             .find_user_by_identifier(identifier)
             .ok()
-            .flatten()?;
-        let password_hash = user.password_hash.as_deref()?;
-        verify_password_hash(password_hash, password).then(|| auth_user_from_store(user))
+            .flatten();
+        let verified = verify_stored_password(
+            user.as_ref().and_then(|user| user.password_hash.as_deref()),
+            password,
+        );
+        if !verified {
+            return None;
+        }
+        user.map(auth_user_from_store)
     }
 
     fn create_user(&self, user: NewUser) -> Option<AuthUser> {

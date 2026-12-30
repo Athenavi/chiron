@@ -1,0 +1,1079 @@
+{
+  "meta": {
+    "title": "Chiron real-browser regression: one-shot Input.insertText full-selection replacement of write_file arguments",
+    "browser": "edge",
+    "generatedAt": "2026-12-30T00:15:58.472Z",
+    "branch": "gpui-kit",
+    "stage": "full",
+    "viewport": {
+      "width": 1418,
+      "height": 802,
+      "dpr": 1
+    },
+    "userMessage": "EDIT_CASE 请在浏览器里编辑 write_file 参数后提交审批",
+    "originalArgumentsJson": "{\"path\":\"edit.txt\",\"content\":\"ORIGINAL_CONTENT_FROM_STUB_SHOULD_BE_REPLACED\"}",
+    "originalArgumentsUtf16Units": 77,
+    "replacementArgumentsJson": "{\"path\":\"edit.txt\",\"content\":\"EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容\"}",
+    "replacementArgumentsUtf16Units": 78,
+    "expectedFileContent": "EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容",
+    "expectedFileUtf8Bytes": 58,
+    "oldFailureEvidence": {
+      "report": "reports/browser-e2e-tools-smoke.md §7.1",
+      "screenshot": "reports/browser-e2e-tools-edit-json-error.png",
+      "observedCanvasDraft": "EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容\"}",
+      "observedUiError": "参数不是合法的 JSON",
+      "observedApprovalRequests": 0
+    },
+    "runRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-input-fix-e2e\\runs\\edge-2026-12-30T00-15-58-469Z",
+    "stubPort": 52603,
+    "origin": "http://127.0.0.1:52604",
+    "cliLogReady": true,
+    "browserVersion": {
+      "browser": "Edg/159.0.4402.78",
+      "protocolVersion": "1.3",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+      "v8Version": "15.9.17.7"
+    },
+    "browserExecutable": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "browserArgs": [
+      "--headless",
+      "--remote-debugging-port=0",
+      "--user-data-dir=C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-input-fix-e2e\\runs\\edge-2026-12-30T00-15-58-469Z\\profile",
+      "--window-size=1440,900",
+      "--force-device-scale-factor=1",
+      "--hide-scrollbars",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-default-apps",
+      "--disable-sync",
+      "--metrics-recording-only",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--mute-audio",
+      "--disable-features=Translate,OptimizationHints,MediaRouter",
+      "--no-proxy-server",
+      "about:blank"
+    ],
+    "sessionId": "sess_c043b14c0fcdbdc9672070cb3efb8551"
+  },
+  "upstream": [
+    {
+      "receivedAt": "2026-12-30T00:16:03.832Z",
+      "path": "/v1/chat/completions",
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationMatchesStubKey": true,
+      "userAgent": "chiron-engine/0.1.0",
+      "model": "chiron-input-fix-e2e-model",
+      "stream": true,
+      "includeUsage": true,
+      "messageRoles": [
+        "user"
+      ],
+      "messageContents": [
+        {
+          "role": "user",
+          "contentChars": 37,
+          "content": "EDIT_CASE 请在浏览器里编辑 write_file 参数后提交审批"
+        }
+      ],
+      "toolNames": [
+        "list_files",
+        "read_file",
+        "write_file"
+      ],
+      "responseKind": "tool_call"
+    },
+    {
+      "receivedAt": "2026-12-30T00:16:06.767Z",
+      "path": "/v1/chat/completions",
+      "authorizationPresent": true,
+      "authorizationScheme": "Bearer",
+      "authorizationMatchesStubKey": true,
+      "userAgent": "chiron-engine/0.1.0",
+      "model": "chiron-input-fix-e2e-model",
+      "stream": true,
+      "includeUsage": true,
+      "messageRoles": [
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "messageContents": [
+        {
+          "role": "user",
+          "contentChars": 37,
+          "content": "EDIT_CASE 请在浏览器里编辑 write_file 参数后提交审批"
+        },
+        {
+          "role": "assistant",
+          "contentChars": 0,
+          "toolCalls": [
+            {
+              "id": "call_input_fix_edit_1",
+              "name": "write_file",
+              "arguments": "{\"content\":\"EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容\",\"path\":\"edit.txt\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "contentChars": 47,
+          "content": "{\"bytes\":58,\"path\":\"edit.txt\",\"replaced\":false}",
+          "toolCallId": "call_input_fix_edit_1"
+        }
+      ],
+      "toolNames": [
+        "list_files",
+        "read_file",
+        "write_file"
+      ],
+      "responseKind": "final",
+      "servedFinalText": "工具已完成：write_file 已写入 edit.txt（58 字节）。INPUT_FIX_FINAL_END_MARKER_2026-12-30"
+    }
+  ],
+  "snapshots": {
+    "page": {
+      "innerWidth": 1418,
+      "innerHeight": 802,
+      "dpr": 1,
+      "canvasCount": 1,
+      "textareaCount": 1,
+      "title": "Chiron Web",
+      "url": "http://127.0.0.1:52604/"
+    },
+    "afterMessageTyped": {
+      "activeTag": "TEXTAREA",
+      "textareaCount": 1,
+      "textarea": {
+        "value": "EDIT_CASE 请在浏览器里编辑 write_file 参数后提交审批",
+        "valueLength": 37,
+        "selectionStart": 37,
+        "selectionEnd": 37,
+        "focused": true,
+        "readOnly": false,
+        "disabled": false
+      },
+      "hooks": {
+        "inputEvents": [
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": "2026-12-30T00:16:03.481Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 37,
+            "selectionStart": 37,
+            "selectionEnd": 37,
+            "at": "2026-12-30T00:16:03.485Z"
+          }
+        ],
+        "keydowns": [],
+        "errors": [],
+        "unhandled": []
+      }
+    },
+    "editOpened": {
+      "activeTag": "TEXTAREA",
+      "textareaCount": 1,
+      "textarea": {
+        "value": "{\"path\":\"edit.txt\",\"content\":\"ORIGINAL_CONTENT_FROM_STUB_SHOULD_BE_REPLACED\"}",
+        "valueLength": 77,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true,
+        "readOnly": false,
+        "disabled": false
+      },
+      "hooks": {
+        "inputEvents": [
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": "2026-12-30T00:16:03.481Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 37,
+            "selectionStart": 37,
+            "selectionEnd": 37,
+            "at": "2026-12-30T00:16:03.485Z"
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:03.796Z"
+          }
+        ],
+        "errors": [],
+        "unhandled": []
+      }
+    },
+    "afterCtrlA": {
+      "activeTag": "TEXTAREA",
+      "textareaCount": 1,
+      "textarea": {
+        "value": "{\"path\":\"edit.txt\",\"content\":\"ORIGINAL_CONTENT_FROM_STUB_SHOULD_BE_REPLACED\"}",
+        "valueLength": 77,
+        "selectionStart": 0,
+        "selectionEnd": 77,
+        "focused": true,
+        "readOnly": false,
+        "disabled": false
+      },
+      "hooks": {
+        "inputEvents": [
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": "2026-12-30T00:16:03.481Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 37,
+            "selectionStart": 37,
+            "selectionEnd": 37,
+            "at": "2026-12-30T00:16:03.485Z"
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:03.796Z"
+          },
+          {
+            "key": "a",
+            "code": "KeyA",
+            "ctrlKey": true,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:05.680Z"
+          }
+        ],
+        "errors": [],
+        "unhandled": []
+      }
+    },
+    "afterSingleInsertText": {
+      "activeTag": "TEXTAREA",
+      "textareaCount": 1,
+      "textarea": {
+        "value": "{\"path\":\"edit.txt\",\"content\":\"EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容\"}",
+        "valueLength": 78,
+        "selectionStart": 78,
+        "selectionEnd": 78,
+        "focused": true,
+        "readOnly": false,
+        "disabled": false
+      },
+      "hooks": {
+        "inputEvents": [
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": "2026-12-30T00:16:03.481Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 37,
+            "selectionStart": 37,
+            "selectionEnd": 37,
+            "at": "2026-12-30T00:16:03.485Z"
+          },
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 78,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 77,
+            "selectionStart": 0,
+            "selectionEnd": 77,
+            "at": "2026-12-30T00:16:06.133Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 78,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 78,
+            "selectionStart": 78,
+            "selectionEnd": 78,
+            "at": "2026-12-30T00:16:06.135Z"
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:03.796Z"
+          },
+          {
+            "key": "a",
+            "code": "KeyA",
+            "ctrlKey": true,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:05.680Z"
+          }
+        ],
+        "errors": [],
+        "unhandled": []
+      }
+    },
+    "afterApplyClick": {
+      "activeTag": "TEXTAREA",
+      "textareaCount": 1,
+      "textarea": {
+        "value": "",
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true,
+        "readOnly": true,
+        "disabled": false
+      },
+      "hooks": {
+        "inputEvents": [
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": "2026-12-30T00:16:03.481Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 37,
+            "selectionStart": 37,
+            "selectionEnd": 37,
+            "at": "2026-12-30T00:16:03.485Z"
+          },
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 78,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 77,
+            "selectionStart": 0,
+            "selectionEnd": 77,
+            "at": "2026-12-30T00:16:06.133Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 78,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 78,
+            "selectionStart": 78,
+            "selectionEnd": 78,
+            "at": "2026-12-30T00:16:06.135Z"
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:03.796Z"
+          },
+          {
+            "key": "a",
+            "code": "KeyA",
+            "ctrlKey": true,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:05.680Z"
+          }
+        ],
+        "errors": [],
+        "unhandled": []
+      }
+    },
+    "afterTurn": {
+      "activeTag": "TEXTAREA",
+      "textareaCount": 1,
+      "textarea": {
+        "value": "",
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "focused": true,
+        "readOnly": true,
+        "disabled": false
+      },
+      "hooks": {
+        "inputEvents": [
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 0,
+            "selectionStart": 0,
+            "selectionEnd": 0,
+            "at": "2026-12-30T00:16:03.481Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 37,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 37,
+            "selectionStart": 37,
+            "selectionEnd": 37,
+            "at": "2026-12-30T00:16:03.485Z"
+          },
+          {
+            "type": "beforeinput",
+            "inputType": "insertText",
+            "dataChars": 78,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 77,
+            "selectionStart": 0,
+            "selectionEnd": 77,
+            "at": "2026-12-30T00:16:06.133Z"
+          },
+          {
+            "type": "input",
+            "inputType": "insertText",
+            "dataChars": 78,
+            "isComposing": false,
+            "tag": "TEXTAREA",
+            "valueLength": 78,
+            "selectionStart": 78,
+            "selectionEnd": 78,
+            "at": "2026-12-30T00:16:06.135Z"
+          }
+        ],
+        "keydowns": [
+          {
+            "key": "Enter",
+            "code": "Enter",
+            "ctrlKey": false,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:03.796Z"
+          },
+          {
+            "key": "a",
+            "code": "KeyA",
+            "ctrlKey": true,
+            "metaKey": false,
+            "altKey": false,
+            "at": "2026-12-30T00:16:05.680Z"
+          }
+        ],
+        "errors": [],
+        "unhandled": []
+      }
+    }
+  },
+  "checks": {
+    "domAfterCtrlASelectsWholeOriginal": true,
+    "domAfterSingleInsertTextEqualsReplacement": true,
+    "domAfterSingleInsertTextSelectionAtEnd": true,
+    "replacementJsonParses": true,
+    "approvalRequestMethodAndPath": true,
+    "approvalHttp200": true,
+    "approvalDecisionEdit": true,
+    "approvalArgumentsPath": true,
+    "approvalArgumentsContent": true,
+    "approvalArgumentsEqualReplacementJson": true,
+    "workspaceFileMatchesReplacementContent": true,
+    "workspaceFileUtf8Bytes58": true,
+    "turnHttp200": true,
+    "turnCompleted": true,
+    "turnTokens300And80": true,
+    "toolCallIdUsed": true,
+    "firstUpstreamMessagesOnlyUser": true,
+    "firstUpstreamTools": true,
+    "secondUpstreamHasToolResult": true,
+    "secondUpstreamToolResultBytes58": true,
+    "expectedApprovalAndEventsAbortsOnly": true,
+    "noHttpServerErrors": true,
+    "noConsoleErrors": true,
+    "noExceptions": true,
+    "noWindowErrors": true,
+    "noLogErrors": true,
+    "allBrowserAuthHeadersPresentOnProtectedRequests": true,
+    "noAuthorizationTokensOrKeysInEvidence": true
+  },
+  "screenshots": [
+    {
+      "name": "await",
+      "file": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-input-fix-edge-await.png",
+      "bytes": 68709
+    },
+    {
+      "name": "typed",
+      "file": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-input-fix-edge-typed.png",
+      "bytes": 78503
+    },
+    {
+      "name": "final",
+      "file": "D:\\desket\\compare\\chiron\\reports\\browser-e2e-input-fix-edge-final.png",
+      "bytes": 76119
+    }
+  ],
+  "console": [
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:52604/"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shade"
+    },
+    {
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    }
+  ],
+  "exceptions": [],
+  "logEntries": [
+    {
+      "level": "warning",
+      "source": "rendering",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127"
+    }
+  ],
+  "turnRequest": {
+    "status": 200,
+    "mimeType": "application/json",
+    "failed": false,
+    "errorText": null
+  },
+  "turnResponse": {
+    "raw": "{\"success\":true,\"data\":{\"turn_id\":\"turn_71901048cd60fe2a82beb8584b1030ef\",\"status\":\"completed\",\"messages\":[{\"id\":\"msg_a028d1a7854bba841c0f9d48ea1f005e\",\"session_id\":\"sess_c043b14c0fcdbdc9672070cb3efb8551\",\"seq\":2,\"role\":\"assistant\",\"content\":\"\",\"created_at\":\"2026-12-30T00:16:06Z\"},{\"id\":\"msg_c2ad96fd1742be936dd1f0724aa8c926\",\"session_id\":\"sess_c043b14c0fcdbdc9672070cb3efb8551\",\"seq\":3,\"role\":\"tool\",\"content\":\"{\\\"bytes\\\":58,\\\"path\\\":\\\"edit.txt\\\",\\\"replaced\\\":false}\",\"created_at\":\"2026-12-30T00:16:06Z\"},{\"id\":\"msg_bee70dc1f343fc6e3725671a2a1c34c2\",\"session_id\":\"sess_c043b14c0fcdbdc9672070cb3efb8551\",\"seq\":4,\"role\":\"assistant\",\"content\":\"工具已完成：write_file 已写入 edit.txt（58 字节）。INPUT_FIX_FINAL_END_MARKER_2026-12-30\",\"created_at\":\"2026-12-30T00:16:06Z\"}],\"input_tokens\":300,\"output_tokens\":80,\"error\":null}}",
+    "parsed": {
+      "success": true,
+      "data": {
+        "turn_id": "turn_71901048cd60fe2a82beb8584b1030ef",
+        "status": "completed",
+        "messages": [
+          {
+            "id": "msg_a028d1a7854bba841c0f9d48ea1f005e",
+            "session_id": "sess_c043b14c0fcdbdc9672070cb3efb8551",
+            "seq": 2,
+            "role": "assistant",
+            "content": "",
+            "created_at": "2026-12-30T00:16:06Z"
+          },
+          {
+            "id": "msg_c2ad96fd1742be936dd1f0724aa8c926",
+            "session_id": "sess_c043b14c0fcdbdc9672070cb3efb8551",
+            "seq": 3,
+            "role": "tool",
+            "content": "{\"bytes\":58,\"path\":\"edit.txt\",\"replaced\":false}",
+            "created_at": "2026-12-30T00:16:06Z"
+          },
+          {
+            "id": "msg_bee70dc1f343fc6e3725671a2a1c34c2",
+            "session_id": "sess_c043b14c0fcdbdc9672070cb3efb8551",
+            "seq": 4,
+            "role": "assistant",
+            "content": "工具已完成：write_file 已写入 edit.txt（58 字节）。INPUT_FIX_FINAL_END_MARKER_2026-12-30",
+            "created_at": "2026-12-30T00:16:06Z"
+          }
+        ],
+        "input_tokens": 300,
+        "output_tokens": 80,
+        "error": null
+      }
+    }
+  },
+  "workspace": {
+    "pathRel": "edit.txt",
+    "exists": true,
+    "content": "EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容",
+    "chars": 46,
+    "utf8Bytes": 58,
+    "expectedContent": "EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容",
+    "expectedChars": 46,
+    "expectedUtf8Bytes": 58,
+    "matchesExpected": true
+  },
+  "approval": {
+    "requestMethod": "POST",
+    "requestPath": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/approvals/call_input_fix_edit_1",
+    "status": 200,
+    "postData": "{\"decision\":\"edit\",\"arguments\":{\"path\":\"edit.txt\",\"content\":\"EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容\"}}",
+    "postDataParsed": {
+      "decision": "edit",
+      "arguments": {
+        "path": "edit.txt",
+        "content": "EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容"
+      }
+    },
+    "responseFailedAsExpectedBodyDiscard": true
+  },
+  "turnSummary": {
+    "status": "completed",
+    "inputTokens": 300,
+    "outputTokens": 80,
+    "messageRoles": [
+      "assistant",
+      "tool",
+      "assistant"
+    ],
+    "finalAssistant": "工具已完成：write_file 已写入 edit.txt（58 字节）。INPUT_FIX_FINAL_END_MARKER_2026-12-30"
+  },
+  "windowHooks": {
+    "inputEvents": [
+      {
+        "type": "beforeinput",
+        "inputType": "insertText",
+        "dataChars": 37,
+        "isComposing": false,
+        "tag": "TEXTAREA",
+        "valueLength": 0,
+        "selectionStart": 0,
+        "selectionEnd": 0,
+        "at": "2026-12-30T00:16:03.481Z"
+      },
+      {
+        "type": "input",
+        "inputType": "insertText",
+        "dataChars": 37,
+        "isComposing": false,
+        "tag": "TEXTAREA",
+        "valueLength": 37,
+        "selectionStart": 37,
+        "selectionEnd": 37,
+        "at": "2026-12-30T00:16:03.485Z"
+      },
+      {
+        "type": "beforeinput",
+        "inputType": "insertText",
+        "dataChars": 78,
+        "isComposing": false,
+        "tag": "TEXTAREA",
+        "valueLength": 77,
+        "selectionStart": 0,
+        "selectionEnd": 77,
+        "at": "2026-12-30T00:16:06.133Z"
+      },
+      {
+        "type": "input",
+        "inputType": "insertText",
+        "dataChars": 78,
+        "isComposing": false,
+        "tag": "TEXTAREA",
+        "valueLength": 78,
+        "selectionStart": 78,
+        "selectionEnd": 78,
+        "at": "2026-12-30T00:16:06.135Z"
+      }
+    ],
+    "keydowns": [
+      {
+        "key": "Enter",
+        "code": "Enter",
+        "ctrlKey": false,
+        "metaKey": false,
+        "altKey": false,
+        "at": "2026-12-30T00:16:03.796Z"
+      },
+      {
+        "key": "a",
+        "code": "KeyA",
+        "ctrlKey": true,
+        "metaKey": false,
+        "altKey": false,
+        "at": "2026-12-30T00:16:05.680Z"
+      }
+    ],
+    "errors": [],
+    "unhandled": []
+  },
+  "network": [
+    {
+      "requestId": "0534BA9A49BAFD96C80776AEEA55918E",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/",
+      "pathname": "/",
+      "pathWithQuery": "/",
+      "postData": null,
+      "resourceType": "Document",
+      "startedAt": "2026-12-30T00:15:59.438Z",
+      "authorizationHeaderPresent": false,
+      "status": 200,
+      "mimeType": "text/html",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:15:59.448Z",
+      "responseHeaders": {
+        "contentType": "text/html",
+        "contentLength": "3988"
+      },
+      "finishedAt": "2026-12-30T00:15:59.498Z"
+    },
+    {
+      "requestId": "13084.2",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/chiron_web.js",
+      "pathname": "/chiron_web.js",
+      "pathWithQuery": "/chiron_web.js",
+      "postData": null,
+      "resourceType": "Script",
+      "startedAt": "2026-12-30T00:15:59.499Z",
+      "authorizationHeaderPresent": false,
+      "status": 200,
+      "mimeType": "text/javascript",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:15:59.502Z",
+      "responseHeaders": {
+        "contentType": "text/javascript",
+        "contentLength": "176091"
+      },
+      "finishedAt": "2026-12-30T00:15:59.503Z"
+    },
+    {
+      "requestId": "13084.3",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/chiron_web_bg.wasm",
+      "pathname": "/chiron_web_bg.wasm",
+      "pathWithQuery": "/chiron_web_bg.wasm",
+      "postData": null,
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:15:59.504Z",
+      "authorizationHeaderPresent": false,
+      "status": 200,
+      "mimeType": "application/wasm",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:15:59.507Z",
+      "responseHeaders": {
+        "contentType": "application/wasm",
+        "contentLength": "25301203"
+      },
+      "finishedAt": "2026-12-30T00:15:59.695Z"
+    },
+    {
+      "requestId": "13084.4",
+      "method": "POST",
+      "url": "http://127.0.0.1:52604/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "pathWithQuery": "/v1/auth/session",
+      "postData": "{\"mode\":\"local\"}",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:00.212Z",
+      "authorizationHeaderPresent": false,
+      "status": 200,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:00.218Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "302"
+      },
+      "finishedAt": "2026-12-30T00:16:00.218Z"
+    },
+    {
+      "requestId": "13084.5",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "postData": null,
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:00.221Z",
+      "authorizationHeaderPresent": true,
+      "status": 200,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:00.223Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "69"
+      },
+      "finishedAt": "2026-12-30T00:16:00.223Z"
+    },
+    {
+      "requestId": "13084.6",
+      "method": "POST",
+      "url": "http://127.0.0.1:52604/v1/sessions",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions",
+      "postData": "{\"title\":\"\"}",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:02.032Z",
+      "authorizationHeaderPresent": true,
+      "status": 201,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:02.034Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "164"
+      },
+      "finishedAt": "2026-12-30T00:16:02.034Z"
+    },
+    {
+      "requestId": "13084.7",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "pathWithQuery": "/v1/sessions?limit=100&offset=0",
+      "postData": null,
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:02.035Z",
+      "authorizationHeaderPresent": true,
+      "status": 200,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:02.037Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "209"
+      },
+      "finishedAt": "2026-12-30T00:16:02.037Z"
+    },
+    {
+      "requestId": "13084.8",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/messages",
+      "pathname": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/messages",
+      "pathWithQuery": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/messages",
+      "postData": null,
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:02.038Z",
+      "authorizationHeaderPresent": true,
+      "status": 200,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:02.068Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "46"
+      },
+      "finishedAt": "2026-12-30T00:16:02.068Z"
+    },
+    {
+      "requestId": "13084.9",
+      "method": "POST",
+      "url": "http://127.0.0.1:52604/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/messages",
+      "pathname": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/messages",
+      "pathWithQuery": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/messages",
+      "postData": "{\"content\":\"EDIT_CASE 请在浏览器里编辑 write_file 参数后提交审批\"}",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:03.803Z",
+      "authorizationHeaderPresent": true,
+      "status": 201,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:03.805Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "260"
+      },
+      "finishedAt": "2026-12-30T00:16:03.805Z"
+    },
+    {
+      "requestId": "13084.10",
+      "method": "GET",
+      "url": "http://127.0.0.1:52604/v1/events?session_id=sess_c043b14c0fcdbdc9672070cb3efb8551",
+      "pathname": "/v1/events",
+      "pathWithQuery": "/v1/events?session_id=sess_c043b14c0fcdbdc9672070cb3efb8551",
+      "postData": null,
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:03.807Z",
+      "authorizationHeaderPresent": true,
+      "status": 200,
+      "mimeType": "text/event-stream",
+      "finished": true,
+      "failed": true,
+      "errorText": "net::ERR_ABORTED",
+      "canceled": true,
+      "responseAt": "2026-12-30T00:16:03.821Z",
+      "responseHeaders": {
+        "contentType": "text/event-stream",
+        "contentLength": null
+      },
+      "failedAt": "2026-12-30T00:16:06.823Z"
+    },
+    {
+      "requestId": "13084.11",
+      "method": "POST",
+      "url": "http://127.0.0.1:52604/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/turns",
+      "pathname": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/turns",
+      "pathWithQuery": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/turns",
+      "postData": "{}",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:03.825Z",
+      "authorizationHeaderPresent": true,
+      "status": 200,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": false,
+      "errorText": null,
+      "canceled": false,
+      "responseAt": "2026-12-30T00:16:06.821Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "837"
+      },
+      "finishedAt": "2026-12-30T00:16:06.822Z"
+    },
+    {
+      "requestId": "13084.12",
+      "method": "POST",
+      "url": "http://127.0.0.1:52604/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/approvals/call_input_fix_edit_1",
+      "pathname": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/approvals/call_input_fix_edit_1",
+      "pathWithQuery": "/v1/sessions/sess_c043b14c0fcdbdc9672070cb3efb8551/approvals/call_input_fix_edit_1",
+      "postData": "{\"decision\":\"edit\",\"arguments\":{\"path\":\"edit.txt\",\"content\":\"EDITED_BY_BROWSER_TEXTAREA_2026-12-30 | 编辑后的内容\"}}",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T00:16:06.761Z",
+      "authorizationHeaderPresent": true,
+      "status": 200,
+      "mimeType": "application/json",
+      "finished": true,
+      "failed": true,
+      "errorText": "net::ERR_ABORTED",
+      "canceled": true,
+      "responseAt": "2026-12-30T00:16:06.764Z",
+      "responseHeaders": {
+        "contentType": "application/json",
+        "contentLength": "41"
+      },
+      "failedAt": "2026-12-30T00:16:06.765Z"
+    }
+  ],
+  "overallPassed": true,
+  "cleanup": {
+    "browserExit": {
+      "code": 0,
+      "signal": null
+    },
+    "browserExitedAfterClose": true,
+    "browserClosedByUs": true,
+    "cliExit": {
+      "code": null,
+      "signal": "SIGTERM"
+    },
+    "stubClosed": true,
+    "profileExistsAfterClose": true,
+    "runRootExistsAfterCleanup": false
+  },
+  "finishedAt": "2026-12-30T00:16:08.853Z"
+}

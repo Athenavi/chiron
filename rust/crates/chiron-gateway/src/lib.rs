@@ -32,6 +32,11 @@
 //!
 //! 所有魔法值（地址、限额、超时、心跳、路径、文案）集中在 [`config`] 模块。
 //!
+//! 口令登录安全：未知账号、无口令账号与错误口令都执行同参数 Argon2id 校验并返回相同 401；
+//! 带口令的 `POST /v1/auth/session` 按规范化 identifier + 来源 IP 做进程内、有界的失败限流，
+//! 达到阈值后窗口内返回 429（不调用口令校验、不签发令牌）。限流不写数据库、不跨进程/实例
+//! 共享，也不影响本地 owner 免口令引导、会话读取/登出或其他接口。
+//!
 //! 状态注入：路由由 [`AppState`] 驱动，调用方可以在路由之外持有 [`EventBus`] 并以显式
 //! [`EventScope`] 发布事件（不存在缺省作用域），或替换 [`auth::AuthStore`] /
 //! [`session::SessionStore`] 的实现（例如换成 `chiron-store` 的 SQLite 版本）。
@@ -42,6 +47,7 @@ pub mod config;
 pub mod error;
 pub mod events;
 pub mod id;
+mod login_rate_limit;
 pub mod rbac;
 pub mod router;
 pub mod server;
@@ -67,7 +73,9 @@ pub use session::{
 };
 pub use sqlite::{SqliteAuthStore, SqliteSessionStore};
 
-/// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储 + 可选 Agent 服务。
+use crate::login_rate_limit::LoginRateLimiter;
+
+/// 路由共享状态：配置 + 事件总线 + 认证存储 + 会话存储 + 可选 Agent 服务 + 进程内登录限流。
 ///
 /// `Clone` 很廉价：[`EventBus`] 按值克隆但共享同一个 broadcast 通道，两个存储用 [`Arc`]
 /// 共享，因此调用方可以在路由之外持有总线、以显式作用域发布事件，或注入自定义存储实现。
@@ -81,6 +89,7 @@ pub struct AppState {
     sessions: Arc<dyn SessionStore>,
     agent: Option<Arc<AgentService>>,
     sqlite_backed: bool,
+    login_limiter: Arc<LoginRateLimiter>,
 }
 
 impl Default for AppState {
@@ -92,6 +101,11 @@ impl Default for AppState {
 impl AppState {
     /// 用配置构造默认状态：新建事件总线 + 内存认证与会话存储。
     pub fn new(config: Config) -> Self {
+        let login_limiter = Arc::new(LoginRateLimiter::new(
+            config.login_rate_limit_max_attempts,
+            config.login_rate_limit_window,
+            config.login_rate_limit_max_keys,
+        ));
         Self {
             events: EventBus::new(config::SSE_BROADCAST_CAPACITY),
             config,
@@ -99,6 +113,7 @@ impl AppState {
             sessions: Arc::new(InMemorySessionStore::new()),
             agent: None,
             sqlite_backed: false,
+            login_limiter,
         }
     }
 
@@ -145,6 +160,11 @@ impl AppState {
         auth: Arc<dyn AuthStore>,
         sessions: Arc<dyn SessionStore>,
     ) -> Self {
+        let login_limiter = Arc::new(LoginRateLimiter::new(
+            config.login_rate_limit_max_attempts,
+            config.login_rate_limit_window,
+            config.login_rate_limit_max_keys,
+        ));
         Self {
             config,
             events,
@@ -152,6 +172,7 @@ impl AppState {
             sessions,
             agent: None,
             sqlite_backed: false,
+            login_limiter,
         }
     }
 
@@ -224,5 +245,10 @@ impl AppState {
     /// 会话存储。
     pub fn session_store(&self) -> &Arc<dyn SessionStore> {
         &self.sessions
+    }
+
+    /// 进程内口令登录失败限流器；所有请求共享同一份状态。
+    pub(crate) fn login_limiter(&self) -> &LoginRateLimiter {
+        &self.login_limiter
     }
 }

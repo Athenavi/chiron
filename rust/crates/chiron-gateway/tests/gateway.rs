@@ -5,6 +5,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -13,7 +14,8 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use chiron_gateway::auth::{AuthStore, AuthUser, InMemoryAuthStore, NewUser};
 use chiron_gateway::config::{
-    Config, DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_TITLE, LOCAL_OWNER_EMAIL,
+    Config, DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_TITLE, ERROR_CODE_TOO_MANY_REQUESTS,
+    ERROR_MESSAGE_INVALID_CREDENTIALS, ERROR_MESSAGE_TOO_MANY_REQUESTS, LOCAL_OWNER_EMAIL,
     MESSAGE_CONTENT_MAX_BYTES, MESSAGE_ID_PREFIX, ROLE_MEMBER, ROLE_OWNER, ROLE_READONLY,
     SESSION_ID_PREFIX,
 };
@@ -96,6 +98,17 @@ async fn login_token(app: &Router, email: &str, password: &str) -> String {
         .as_str()
         .expect("token must be a string")
         .to_owned()
+}
+
+/// 发送一次口令登录请求并原样返回响应（供限流与错误体断言使用）。
+async fn password_login_response(app: &Router, identifier: &str, password: &str) -> Response<Body> {
+    app.clone()
+        .oneshot(post_json(
+            "/v1/auth/session",
+            &json!({ "email": identifier, "password": password }),
+        ))
+        .await
+        .expect("request must not fail")
 }
 
 /// 通过 HTTP 创建一个会话并返回其 id。
@@ -1031,6 +1044,346 @@ async fn auth_session_rejects_wrong_credentials() {
             .is_some_and(|message| message.contains("invalid")),
         "unexpected message: {body}"
     );
+}
+
+#[tokio::test]
+async fn auth_session_unknown_passwordless_and_wrong_password_share_the_same_401() {
+    let store = Arc::new(
+        InMemoryAuthStore::new().with_user(NewUser::with_password("alice@example.com", "s3cret")),
+    );
+    let owner = store.ensure_local_owner();
+    let app = app_from(AppState::default().with_auth_store(store), LOOPBACK_PEER);
+
+    let mut bodies = Vec::new();
+    for (identifier, password) in [
+        ("alice@example.com", "wrong"),
+        ("missing@example.com", "wrong"),
+        (owner.email.as_str(), "anything"),
+    ] {
+        let response = password_login_response(&app, identifier, password).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "unauthorized");
+        assert_eq!(body["message"], ERROR_MESSAGE_INVALID_CREDENTIALS);
+        assert_eq!(body["error"], ERROR_MESSAGE_INVALID_CREDENTIALS);
+        assert!(body.get("data").is_none());
+        assert!(body.get("token").is_none());
+        bodies.push(body);
+    }
+    assert!(
+        bodies.windows(2).all(|pair| pair[0] == pair[1]),
+        "unknown account, passwordless account and wrong password must be indistinguishable: {bodies:?}"
+    );
+    let raw = serde_json::to_string(&bodies[0]).expect("body must serialize");
+    assert!(!raw.contains("argon2"));
+    assert!(!raw.contains("s3cret"));
+    assert!(!raw.contains("$argon2id$"));
+
+    let response = password_login_response(&app, "alice@example.com", "s3cret").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert!(
+        body["data"]["token"]
+            .as_str()
+            .is_some_and(|token| token.starts_with("chiron_")),
+        "correct password must still sign in: {body}"
+    );
+}
+
+#[tokio::test]
+async fn password_login_rate_limits_after_threshold_and_recovers_after_window() {
+    let config = Config {
+        login_rate_limit_max_attempts: 2,
+        login_rate_limit_window: Duration::from_millis(100),
+        ..Config::default()
+    };
+    let inner = Arc::new(
+        InMemoryAuthStore::new().with_user(NewUser::with_password("alice@example.com", "s3cret")),
+    );
+    let auth = Arc::new(CountingAuthStore::new_fast(
+        inner,
+        &[("alice@example.com", "s3cret")],
+    ));
+    let app = app_from(
+        AppState::new(config).with_auth_store(auth.clone()),
+        REMOTE_PEER,
+    );
+
+    for _ in 0..2 {
+        let response = password_login_response(&app, "alice@example.com", "wrong").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = read_json(response).await;
+    }
+    assert_eq!(auth.verify_calls(), 2);
+
+    let response = password_login_response(&app, "alice@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        auth.verify_calls(),
+        2,
+        "a rate-limited attempt must not verify the password"
+    );
+    let retry_after = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("429 must carry a numeric Retry-After header");
+    assert!(retry_after >= 1);
+    let body = read_json(response).await;
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], ERROR_CODE_TOO_MANY_REQUESTS);
+    assert_eq!(body["error"], ERROR_MESSAGE_TOO_MANY_REQUESTS);
+    assert_eq!(body["message"], ERROR_MESSAGE_TOO_MANY_REQUESTS);
+    assert!(body.get("data").is_none());
+
+    // 即使口令正确，窗口内也先被限流拒绝：不校验、不签发令牌。
+    let response = password_login_response(&app, "alice@example.com", "s3cret").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(auth.verify_calls(), 2);
+    let body = read_json(response).await;
+    assert!(body.get("data").is_none());
+
+    // 固定窗口从首次失败起算，过期后自动恢复，成功登录清除计数。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let response = password_login_response(&app, "alice@example.com", "s3cret").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(auth.verify_calls(), 3);
+    let body = read_json(response).await;
+    assert!(
+        body["data"]["token"]
+            .as_str()
+            .is_some_and(|token| token.starts_with("chiron_"))
+    );
+
+    for _ in 0..2 {
+        let response = password_login_response(&app, "alice@example.com", "wrong").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "a successful login must clear the failure budget"
+        );
+        let _ = read_json(response).await;
+    }
+    assert_eq!(auth.verify_calls(), 5);
+    let response = password_login_response(&app, "alice@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(auth.verify_calls(), 5);
+}
+
+#[tokio::test]
+async fn password_login_rate_limit_is_scoped_by_normalized_identifier_and_peer() {
+    let config = Config {
+        login_rate_limit_max_attempts: 2,
+        login_rate_limit_window: Duration::from_secs(60),
+        ..Config::default()
+    };
+    let inner = Arc::new(
+        InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "alice-pass"))
+            .with_user(NewUser::with_password("bob@example.com", "bob-pass")),
+    );
+    let auth = Arc::new(CountingAuthStore::new_fast(
+        inner,
+        &[
+            ("alice@example.com", "alice-pass"),
+            ("bob@example.com", "bob-pass"),
+        ],
+    ));
+    let state = AppState::new(config).with_auth_store(auth.clone());
+    let app_ip1 = app_from(state.clone(), "203.0.113.7:41000");
+    let app_ip2 = app_from(state.clone(), "203.0.113.8:42000");
+
+    for identifier in ["alice@example.com", " ALICE@Example.com "] {
+        let response = password_login_response(&app_ip1, identifier, "wrong").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = read_json(response).await;
+    }
+    let calls = auth.verify_calls();
+    let response = password_login_response(&app_ip1, "alice@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(auth.verify_calls(), calls);
+    let _ = read_json(response).await;
+
+    // 同一 identifier、不同来源 IP 不受影响。
+    let response = password_login_response(&app_ip2, "alice@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(auth.verify_calls(), calls + 1);
+    let _ = read_json(response).await;
+
+    // 同一来源 IP、不同 identifier 不受影响。
+    let response = password_login_response(&app_ip1, "bob@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(auth.verify_calls(), calls + 2);
+    let _ = read_json(response).await;
+
+    // alice 从另一个 IP 仍能正常登录，不会因为 IP1 的失败被锁定。
+    let response = password_login_response(&app_ip2, "alice@example.com", "alice-pass").await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_login_rate_limit_without_peer_falls_back_to_identifier_only() {
+    let config = Config {
+        login_rate_limit_max_attempts: 1,
+        login_rate_limit_window: Duration::from_secs(60),
+        ..Config::default()
+    };
+    let auth = Arc::new(CountingAuthStore::new_fast(
+        Arc::new(
+            InMemoryAuthStore::new()
+                .with_user(NewUser::with_password("alice@example.com", "s3cret")),
+        ),
+        &[("alice@example.com", "s3cret")],
+    ));
+    let app = router(AppState::new(config).with_auth_store(auth.clone()));
+
+    let response = password_login_response(&app, "alice@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let _ = read_json(response).await;
+    let response = password_login_response(&app, "alice@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(auth.verify_calls(), 1);
+}
+
+#[tokio::test]
+async fn password_login_rate_limit_evicts_the_oldest_key_at_capacity() {
+    let config = Config {
+        login_rate_limit_max_attempts: 1,
+        login_rate_limit_window: Duration::from_secs(60),
+        login_rate_limit_max_keys: 2,
+        ..Config::default()
+    };
+    let auth = Arc::new(CountingAuthStore::new_fast(
+        Arc::new(InMemoryAuthStore::new()),
+        &[],
+    ));
+    let app = app_from(
+        AppState::new(config).with_auth_store(auth.clone()),
+        REMOTE_PEER,
+    );
+
+    for identifier in ["alice@example.com", "bob@example.com", "carol@example.com"] {
+        let response = password_login_response(&app, identifier, "wrong").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = read_json(response).await;
+    }
+    assert_eq!(auth.verify_calls(), 3);
+
+    // 容量 2，最早插入的 alice 被 carol 挤出；bob、carol 仍在窗口内。
+    for identifier in ["bob@example.com", "carol@example.com"] {
+        let response = password_login_response(&app, identifier, "wrong").await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let _ = read_json(response).await;
+    }
+    assert_eq!(auth.verify_calls(), 3);
+    let response = password_login_response(&app, "alice@example.com", "wrong").await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "evicted alice must get a fresh attempt"
+    );
+    let _ = read_json(response).await;
+    assert_eq!(auth.verify_calls(), 4);
+
+    // 再次插入 alice 时淘汰当前最旧的 bob，容量始终有界。
+    let response = password_login_response(&app, "carol@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let _ = read_json(response).await;
+    let response = password_login_response(&app, "bob@example.com", "wrong").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let _ = read_json(response).await;
+}
+
+#[tokio::test]
+async fn password_login_lockout_does_not_affect_local_bootstrap_or_session_endpoints() {
+    let config = Config {
+        login_rate_limit_max_attempts: 1,
+        login_rate_limit_window: Duration::from_secs(60),
+        ..Config::default()
+    };
+    let store = Arc::new(
+        InMemoryAuthStore::new().with_user(NewUser::with_password("alice@example.com", "s3cret")),
+    );
+    let app = app_from(AppState::new(config).with_auth_store(store), LOOPBACK_PEER);
+
+    // 对 owner 的口令尝试把 owner + loopback IP 这个键打到限流。
+    let response = password_login_response(&app, LOCAL_OWNER_EMAIL, "not-a-password").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let _ = read_json(response).await;
+    let response = password_login_response(&app, LOCAL_OWNER_EMAIL, "not-a-password").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let _ = read_json(response).await;
+
+    // 同一键只影响“带口令登录”：半凭据仍是 400，空凭据的本地引导仍可签发 token。
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            "/v1/auth/session",
+            &json!({ "email": LOCAL_OWNER_EMAIL }),
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let _ = read_json(response).await;
+
+    let token = bootstrap_owner_token(&app).await;
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_json(response).await;
+
+    let response = app
+        .clone()
+        .oneshot(with_token(
+            post_json("/v1/sessions", &json!({ "title": "after lockout" })),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let session_id = read_json(response).await["data"]["id"]
+        .as_str()
+        .expect("session id must be a string")
+        .to_owned();
+    let response = app
+        .clone()
+        .oneshot(with_bearer("GET", "/v1/sessions", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_json(response).await;
+    let response = app
+        .clone()
+        .oneshot(with_bearer(
+            "DELETE",
+            &format!("/v1/sessions/{session_id}"),
+            &token,
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    // 其他 identifier 的正确口令登录不受影响。
+    let response = password_login_response(&app, "alice@example.com", "s3cret").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_json(response).await;
+
+    let response = app
+        .clone()
+        .oneshot(with_bearer("DELETE", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = app
+        .oneshot(with_bearer("GET", "/v1/auth/session", &token))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -2009,6 +2362,91 @@ fn auth_store_with(email: &str, role: &str, password: &str) -> Arc<InMemoryAuthS
         role: role.to_owned(),
         password: Some(password.to_owned()),
     }))
+}
+
+/// 测试用认证存储：委托内存实现并统计 `verify_password` 调用次数，用来断言 429 不校验口令。
+///
+/// `new_fast` 用固定凭据表跳过 Argon2，让限流窗口测试不依赖 CPU 校验耗时；
+/// 真实 Argon2 路径由其他认证测试覆盖。
+struct CountingAuthStore {
+    inner: Arc<InMemoryAuthStore>,
+    verify_calls: AtomicUsize,
+    fast_credentials: Option<Vec<(String, String)>>,
+}
+
+impl CountingAuthStore {
+    fn new_fast(inner: Arc<InMemoryAuthStore>, credentials: &[(&str, &str)]) -> Self {
+        Self {
+            inner,
+            verify_calls: AtomicUsize::new(0),
+            fast_credentials: Some(
+                credentials
+                    .iter()
+                    .map(|(identifier, password)| {
+                        ((*identifier).to_owned(), (*password).to_owned())
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn verify_calls(&self) -> usize {
+        self.verify_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl AuthStore for CountingAuthStore {
+    fn ensure_local_owner(&self) -> AuthUser {
+        self.inner.ensure_local_owner()
+    }
+
+    fn try_ensure_local_owner(&self) -> Option<AuthUser> {
+        self.inner.try_ensure_local_owner()
+    }
+
+    fn find_by_id(&self, id: &str) -> Option<AuthUser> {
+        self.inner.find_by_id(id)
+    }
+
+    fn find_by_identifier(&self, identifier: &str) -> Option<AuthUser> {
+        self.inner.find_by_identifier(identifier)
+    }
+
+    fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
+        self.verify_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(credentials) = &self.fast_credentials {
+            let granted = credentials
+                .iter()
+                .any(|(expected_identifier, expected_password)| {
+                    expected_identifier.eq_ignore_ascii_case(identifier.trim())
+                        && expected_password == password
+                });
+            return granted
+                .then(|| self.inner.find_by_identifier(identifier))
+                .flatten();
+        }
+        self.inner.verify_password(identifier, password)
+    }
+
+    fn create_user(&self, user: NewUser) -> Option<AuthUser> {
+        self.inner.create_user(user)
+    }
+
+    fn issue_token(&self, user: &AuthUser) -> String {
+        self.inner.issue_token(user)
+    }
+
+    fn try_issue_token(&self, user: &AuthUser) -> Option<String> {
+        self.inner.try_issue_token(user)
+    }
+
+    fn resolve_token(&self, token: &str) -> Option<AuthUser> {
+        self.inner.resolve_token(token)
+    }
+
+    fn revoke_token(&self, token: &str) -> bool {
+        self.inner.revoke_token(token)
+    }
 }
 
 /// 测试用认证存储：把内存用户表返回的用户标记为指定租户。

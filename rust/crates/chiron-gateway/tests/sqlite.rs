@@ -273,6 +273,67 @@ async fn sqlite_state_persists_owner_token_sessions_and_password_login_across_re
 }
 
 #[tokio::test]
+async fn sqlite_unknown_passwordless_and_wrong_passwords_share_the_same_401() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chiron.db");
+    let store = Arc::new(SqliteStore::open(&path).expect("open store"));
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    state
+        .auth_store()
+        .create_user(NewUser::with_password("alice@example.com", "s3cret"))
+        .expect("create password user");
+    let owner = state.auth_store().ensure_local_owner();
+    let app = app_from(state, LOOPBACK_PEER);
+
+    let mut bodies = Vec::new();
+    for (identifier, password) in [
+        ("alice@example.com", "wrong"),
+        ("missing@example.com", "wrong"),
+        (owner.email.as_str(), "anything"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(post_json(
+                "/v1/auth/session",
+                &json!({ "email": identifier, "password": password }),
+            ))
+            .await
+            .expect("request must not fail");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = read_json(response).await;
+        assert_eq!(body["success"], false);
+        assert_eq!(body["code"], "unauthorized");
+        assert_eq!(body["message"], "invalid email or password");
+        assert_eq!(body["error"], "invalid email or password");
+        assert!(body.get("data").is_none());
+        bodies.push(body);
+    }
+    assert!(
+        bodies.windows(2).all(|pair| pair[0] == pair[1]),
+        "SQLite-backed login failures must be indistinguishable: {bodies:?}"
+    );
+    let raw = serde_json::to_string(&bodies[0]).expect("body must serialize");
+    assert!(!raw.contains("$argon2id$"));
+    assert!(!raw.contains("argon2"));
+
+    let response = app
+        .oneshot(post_json(
+            "/v1/auth/session",
+            &json!({ "email": "alice@example.com", "password": "s3cret" }),
+        ))
+        .await
+        .expect("request must not fail");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["data"]["user"]["email"], "alice@example.com");
+    assert!(
+        body["data"]["token"]
+            .as_str()
+            .is_some_and(|token| token.starts_with("chiron_"))
+    );
+}
+
+#[tokio::test]
 async fn sqlite_tokens_store_only_digests_with_ttl_and_expired_tokens_are_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("chiron.db");

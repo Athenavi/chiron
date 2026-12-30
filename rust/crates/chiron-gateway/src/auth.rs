@@ -7,6 +7,10 @@
 //! 安全边界：
 //! - 口令使用 Argon2id（v0x13，参数集中在 [`crate::config`]）哈希，每个口令独立随机盐，
 //!   以 PHC 字符串保存；校验由 `argon2` 库完成恒定时间比较。
+//! - 不存在账号、无口令账号（如本地 owner）与损坏的哈希也执行同参数的 dummy Argon2id
+//!   校验，避免通过响应时间区分账号状态；校验结果恒为失败，dummy 串不进入日志或响应。
+//! - 查询用户与口令哈希后在释放存储锁的前提下执行 Argon2；SQLite 查询返回拥有所有权的
+//!   用户记录后即释放连接锁，Argon2 期间不持有任何存储锁。
 //! - 会话令牌由操作系统 CSPRNG 生成；内存存储只保存令牌的 SHA-256 摘要，不保存明文，
 //!   解析与吊销通过摘要查找完成。
 //! - 对外只暴露 [`AuthUser`]；口令与摘要不会出现在 `Debug` 输出或 HTTP 响应中。
@@ -26,6 +30,12 @@ use crate::config::{
     PASSWORD_SALT_BYTES, ROLE_MEMBER, ROLE_OWNER, USER_ID_PREFIX,
 };
 use crate::id::{hex_encode, prefixed_id, random_hex};
+
+/// 固定 dummy PHC 串：Argon2id v0x13，参数与 [`crate::config`] 的 Argon2 默认值一致。
+///
+/// 仅用于账号不存在、无口令或哈希损坏时执行等量校验；对应明文不属于任何账号，校验结果
+/// 恒被忽略为失败。该串不得写入日志或错误响应、也不得落库作为用户哈希。
+const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$n69Aty5SQPtC5m/q5zRjVw$EHYUDIqIbTXxqxLw6hbhodBJh2YN5QHPKj2V4d4UZQE";
 
 /// 已认证用户的对外视图（字段命名对齐旧 Go `UserResponse` 与前端 `User`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -230,13 +240,20 @@ impl AuthStore for InMemoryAuthStore {
     }
 
     fn verify_password(&self, identifier: &str, password: &str) -> Option<AuthUser> {
-        // 取出口令哈希与用户后立刻释放读锁，Argon2 校验期间不阻塞其他请求。
+        // 取出口令哈希与用户后立刻释放读锁；存在、无口令与不存在账号都在锁外走同一
+        // Argon2 校验路径，不按账号状态提前返回。
         let (password_hash, user) = {
             let inner = self.read_lock();
-            let stored = inner.find_by_identifier(identifier)?;
-            (stored.password_hash.clone()?, stored.user.clone())
+            match inner.find_by_identifier(identifier) {
+                Some(stored) => (stored.password_hash.clone(), Some(stored.user.clone())),
+                None => (None, None),
+            }
         };
-        verify_password_hash(&password_hash, password).then_some(user)
+        if verify_stored_password(password_hash.as_deref(), password) {
+            user
+        } else {
+            None
+        }
     }
 
     fn create_user(&self, user: NewUser) -> Option<AuthUser> {
@@ -376,6 +393,23 @@ pub(crate) fn verify_password_hash(password_hash: &str, password: &str) -> bool 
         .is_ok()
 }
 
+/// 校验存储的 PHC 串；缺失或损坏的哈希也要执行一次等参数 dummy Argon2id 后返回失败。
+///
+/// 调用方必须在任何存储锁之外调用本函数。
+pub(crate) fn verify_stored_password(password_hash: Option<&str>, password: &str) -> bool {
+    let parsed = password_hash.and_then(|hash| PasswordHash::new(hash).ok());
+    match parsed {
+        Some(parsed) if parsed.algorithm.as_str() == "argon2id" => Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok(),
+        _ => {
+            // 结果恒为失败；完整性校验必须执行，不能让不存在的账号提前返回。
+            let _ = verify_password_hash(DUMMY_PASSWORD_HASH, password);
+            false
+        }
+    }
+}
+
 /// 令牌摘要（SHA-256，十六进制）；存储层只保存它，不保存明文令牌。
 pub(crate) fn token_digest(token: &str) -> String {
     hex_encode(Sha256::digest(token.as_bytes()).as_slice())
@@ -383,6 +417,8 @@ pub(crate) fn token_digest(token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn store_with_member() -> InMemoryAuthStore {
@@ -578,6 +614,59 @@ mod tests {
                 .verify_password("alice@example.com", "wrong-password")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn dummy_hash_uses_the_configured_argon2id_parameters() {
+        let parsed = PasswordHash::new(DUMMY_PASSWORD_HASH).expect("dummy hash must be valid PHC");
+        assert_eq!(parsed.algorithm.as_str(), "argon2id");
+        assert_eq!(
+            parsed.version.map(|version| version.to_string()),
+            Some("19".to_owned())
+        );
+        let params = Params::try_from(&parsed).expect("dummy hash params must parse");
+        assert_eq!(params.m_cost(), ARGON2_MEMORY_KIB);
+        assert_eq!(params.t_cost(), ARGON2_ITERATIONS);
+        assert_eq!(params.p_cost(), ARGON2_PARALLELISM);
+        assert_eq!(
+            parsed.hash.as_ref().map(|hash| hash.len()),
+            Some(ARGON2_OUTPUT_LEN)
+        );
+        assert!(!verify_password_hash(DUMMY_PASSWORD_HASH, "anything"));
+    }
+
+    #[test]
+    fn missing_passwordless_and_corrupt_hashes_share_the_failing_verification_path() {
+        assert!(!verify_stored_password(None, "anything"));
+        assert!(!verify_stored_password(
+            Some("not-a-phc-string"),
+            "anything"
+        ));
+        assert!(!verify_stored_password(Some(""), "anything"));
+
+        let store = InMemoryAuthStore::new();
+        let owner = store.ensure_local_owner();
+        assert!(store.find_by_identifier(&owner.email).is_some());
+        assert!(store.verify_password(&owner.email, "anything").is_none());
+    }
+
+    #[test]
+    fn missing_passwordless_and_wrong_password_attempts_spend_argon2_work() {
+        let store = InMemoryAuthStore::new()
+            .with_user(NewUser::with_password("alice@example.com", "s3cret"));
+        let owner = store.ensure_local_owner();
+        for (identifier, label) in [
+            ("alice@example.com", "wrong password"),
+            ("missing@example.com", "unknown account"),
+            (owner.email.as_str(), "passwordless owner"),
+        ] {
+            let started = Instant::now();
+            assert!(store.verify_password(identifier, "wrong").is_none());
+            assert!(
+                started.elapsed() >= Duration::from_millis(1),
+                "{label} skipped its Argon2 verification"
+            );
+        }
     }
 
     #[test]

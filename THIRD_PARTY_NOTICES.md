@@ -18,6 +18,7 @@ desktop and wasm builds are:
 | --- | --- | --- | --- |
 | `gpui-kit` | 1.2.0 | Apache-2.0 | Pinned runtime/UI toolkit; includes `gpui`, `gpui-base`, `gpui-component`, `gpui-platform` and renderer crates |
 | `gpui-kit-assets` | 1.2.0 | Apache-2.0 | Embeds Lucide 1.43.0 icons (ISC; Feather-derived icons under MIT); upstream attribution in the crate's `LICENSE-LUCIDE` |
+| `gpui_platform_web` | 0.3.0 (vendored patch) | Apache-2.0 | Browser platform backend for GPUI, from crates.io (`531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`), vendored at `rust/vendor/gpui_platform_web/` under `[patch.crates-io]` to fix the IME-mirror input diff. License texts in the crate (`LICENSE-APACHE`, `LICENSE`); provenance and local changes in `PATCHES.md`. |
 | IBM Plex Sans Regular/SemiBold | static TTF | SIL OFL 1.1 | Shipped in `rust/crates/chiron-web/assets/fonts/`; full license text in `rust/crates/chiron-web/assets/fonts/OFL.txt` |
 
 Before a public release, run `cargo deny`/`cargo audit` over `rust/Cargo.lock` and

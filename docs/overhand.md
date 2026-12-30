@@ -11,7 +11,9 @@
 - Rust workspace 共 10 个 crate：`chiron-contract`、`chiron-client`、`chiron-cli`、`chiron-desktop`、
   `chiron-engine`、`chiron-gateway`、`chiron-platform`、`chiron-store`、`chiron-ui`、`chiron-web`。
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
-- 已完成十五批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
+  `gpui_platform_web 0.3.0` 通过根 `rust/Cargo.toml` 的 `[patch.crates-io]` 使用本地
+  `rust/vendor/gpui_platform_web/`（输入镜像修复；升级 gpui-kit/gpui 时须评估上游并重跑回归）。
+- 已完成十六批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
   EventBus 作用域过滤、消息/回合/事件作用域仓储与消息 HTTP API、桌面真实客户端注入、
@@ -26,7 +28,9 @@
   最新 release + 真实 CLI 网关 + 本地 OpenAI stub 的 Chrome/Edge 端到端 streaming 验证、
   旧栈 54 文件失效文档引用 B1 清理、工作区工具下沉引擎并由桌面/CLI `--workspace` 共用、
   Chat Token 用量展示、Chrome/Edge 四场景真实浏览器工具闭环（Approve/Reject/Edit/Stop）、
-  edit 审批历史 tool_calls 参数一致性修复、旧栈 README 引用 B1 第二批清理。
+  edit 审批历史 tool_calls 参数一致性修复、旧栈 README 引用 B1 第二批清理、
+  网关未知账号/无口令 dummy Argon2 时序均衡与口令登录失败限流、
+  vendored gpui_platform_web 的选区受限输入镜像修复与 Chrome/Edge 一次 `Input.insertText` 回归。
   **这些是垂直切片，不代表 M1/M2 已经出口。**
 - Rust 与旧栈契约已从合并后的源码重新提取：HTTP 路由 522 条（`/v1` 512 条）、desktop IPC 65 个
   （未映射 28 个）、前端 API 路径 197 条（未命中 30 条）、SSE 7 族。
@@ -34,12 +38,14 @@
 ## 2. 关键入口
 
 - 生命周期与配置：`rust/crates/chiron-desktop/src/{main.rs,runtime.rs,config.rs,agent.rs}`。
-- 网关：`rust/crates/chiron-gateway/src/{router.rs,agent.rs,auth.rs,sqlite.rs,session.rs,rbac.rs,events.rs}`。
+- 网关：`rust/crates/chiron-gateway/src/{router.rs,agent.rs,auth.rs,login_rate_limit.rs,sqlite.rs,session.rs,rbac.rs,events.rs}`。
 - 存储：`rust/crates/chiron-store/src/{migrations.rs,schema.sql,schema_v2.sql,store.rs,model.rs}`。
 - 客户端：`rust/crates/chiron-client/src/{lib.rs,client.rs,http.rs,native_sse.rs,config.rs,error.rs}`。
 - 引擎：`rust/crates/chiron-engine/src/{provider.rs,tool.rs,workspace.rs,runtime.rs,openai.rs,client.rs,sse.rs}`。
 - UI/Web：`rust/crates/chiron-ui/src/{shell.rs,theme.rs,tokens.rs,i18n.rs}`、
   `rust/crates/chiron-web/src/lib.rs`、`rust/crates/chiron-web/web/index.html`。
+- Web 输入补丁：`rust/vendor/gpui_platform_web/{PATCHES.md,src/input_diff.rs,src/events.rs}`；原生单测
+  与浏览器回归报告分别见 `PATCHES.md`、`reports/browser-e2e-input-fix.md`。
 - 契约快照与提取：`contracts/*.json`、`scripts/extract_contracts.py`。
 - 运维 CLI：`rust/crates/chiron-cli/src/{main.rs,args.rs,server.rs,migrate.rs,health.rs,provider.rs}`。
 
@@ -54,6 +60,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo check -p chiron-web --target wasm32-unknown-unknown
 cargo check -p chiron-client --target wasm32-unknown-unknown
 $env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps
+cargo test --manifest-path vendor/gpui_platform_web/Cargo.toml --target-dir target
 ```
 
 仓库根：
@@ -70,8 +77,12 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    （旧 API 仍保留并标 deprecated）；消息/assistant/tool 内部写入与引擎落库、metadata 历史回放已接；
    同会话并发返回 409、启动恢复 running 回合并标记 failed；旧会话迁移后无归属、HTTP 层不可见，
    需设计显式认领/迁移；客户端 wasm 已用
-   fetch 流式 SSE（不依赖 EventSource）。令牌轮换/登录限流、
-   旧 bcrypt 兼容与登录后升级 Argon2、未知用户 dummy Argon2 尚未实现。
+   fetch 流式 SSE（不依赖 EventSource）。已加入未知/无口令/损坏 PHC 的 dummy Argon2 时序均衡
+   （锁外校验）与带口令登录失败限流（默认 10 次/15 分钟、最多 10k 个 key；
+   identifier+canonical peer IP 固定窗口，429+`Retry-After`，成功清除/过期恢复，容量满淘汰最早窗口；
+   配置为 `CHIRON_GATEWAY_LOGIN_RATE_LIMIT_*`，见 `login_rate_limit.rs`）。限流仅在进程内，多实例/
+   重启不共享，无全局 IP 限流或随机 identifier 的 CPU 防护；同一 NAT/反代出口共享 identifier 桶，
+   取不到 peer 时退化为 identifier-only。令牌轮换、旧 bcrypt 兼容与登录后升级 Argon2 尚未实现。
 2. **引擎到产品链路**：文本回合执行已接网关/客户端/Chat，会话 SSE 已实时推送 text/工具/审批事件；
    受限工作区三工具（list/read/write）已下沉 `chiron-engine::workspace`，桌面与 CLI `--workspace`
    共用；审批 approve/reject/edit 路由与 Chat 的
@@ -96,8 +107,10 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    `chiron-cli serve --web-dir` 同源托管 + 本地 OpenAI stub）：bootstrap/会话/messages/run_turn/
    SSE text+thinking/最终回复/长消息换行/Token 用量，以及 `--workspace` 下工具卡/Approve/Reject/
    Edit/Stop（Chrome/Edge 各四场景）均验证；尚未在浏览器验证 list_files/read_file、多工具并行、
-   审批超时/重试、等待审批中取消、刷新重启、断流重连/失败恢复；第三方 gpui-platform_web 0.3.0 在
-   整段替换共享前缀时丢字（一次 `Input.insertText` 失败，真实逐键/先清空再输入可用），上游未修；
+   审批超时/重试、等待审批中取消、刷新重启、断流重连/失败恢复。gpui-platform_web 0.3.0 整段替换
+   共享前缀时丢前缀的输入镜像缺陷已由本地 vendored patch 修复，Chrome 153/Edge 159 各以一次
+   `Input.insertText` 替换通过 28/28 检查（报告 `reports/browser-e2e-input-fix.md`）；补丁只在
+   `gpui_platform_web 0.3.0` 下生效，升级 gpui-kit/gpui 时须重跑该回归并评估删除 vendor；
    WebGL2 回退、Firefox/Safari、真实桌面浏览器交互/IME/RTL/高 DPR、长时性能未测；探索性运行曾见
    账号头短暂空白但正式 Chrome/Edge 重跑未复现，原因未定位。
 5. **CLI**：`chiron-cli` 已有 serve/migrate/health + `--web-dir` 同源静态托管（回环默认、非回环

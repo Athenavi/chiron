@@ -116,6 +116,12 @@ pub const ENV_AUTH_SESSION_PATH: &str = "CHIRON_GATEWAY_AUTH_SESSION_PATH";
 pub const ENV_SESSIONS_PATH: &str = "CHIRON_GATEWAY_SESSIONS_PATH";
 /// 本地免口令引导开关环境变量，取布尔值。
 pub const ENV_LOCAL_BOOTSTRAP: &str = "CHIRON_GATEWAY_LOCAL_BOOTSTRAP";
+/// 口令登录失败阈值环境变量，单位次，必须大于 0。
+pub const ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS: &str = "CHIRON_GATEWAY_LOGIN_RATE_LIMIT_MAX_ATTEMPTS";
+/// 口令登录失败统计窗口环境变量，单位秒，必须大于 0。
+pub const ENV_LOGIN_RATE_LIMIT_WINDOW_SECS: &str = "CHIRON_GATEWAY_LOGIN_RATE_LIMIT_WINDOW_SECS";
+/// 口令登录限流内存键上限环境变量，单位个，必须大于 0。
+pub const ENV_LOGIN_RATE_LIMIT_MAX_KEYS: &str = "CHIRON_GATEWAY_LOGIN_RATE_LIMIT_MAX_KEYS";
 
 // ---------------------------------------------------------------------------
 // 响应文案
@@ -163,6 +169,11 @@ pub const ERROR_MESSAGE_UNAUTHORIZED: &str = "authentication required";
 pub const ERROR_MESSAGE_INVALID_CREDENTIALS: &str = "invalid email or password";
 /// 400/401 文案：缺少口令凭据（只给了一半，或本地引导已关闭）。
 pub const ERROR_MESSAGE_CREDENTIALS_REQUIRED: &str = "email/username and password are required";
+
+/// 429 错误码：口令登录失败次数超过阈值。
+pub const ERROR_CODE_TOO_MANY_REQUESTS: &str = "too_many_requests";
+/// 429 文案：口令登录失败次数过多，稍后再试。
+pub const ERROR_MESSAGE_TOO_MANY_REQUESTS: &str = "too many login attempts; try again later";
 
 /// 403 错误码。
 pub const ERROR_CODE_FORBIDDEN: &str = "forbidden";
@@ -284,6 +295,15 @@ pub const PASSWORD_SALT_BYTES: usize = 16;
 /// 默认为真：本网关的宿主是桌面端本地进程（`docs/prd-gpui-kit-rewrite.md`），
 /// 免口令仍受“来源必须是 loopback”这道硬闸门约束，可用环境变量关闭。
 pub const DEFAULT_LOCAL_BOOTSTRAP: bool = true;
+/// 默认口令登录失败阈值：窗口内允许的最大口令尝试次数。
+pub const DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS: u32 = 10;
+/// 默认口令登录失败统计窗口（秒）。
+pub const DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS: u64 = 15 * 60;
+/// 默认口令登录失败统计窗口。
+pub const DEFAULT_LOGIN_RATE_LIMIT_WINDOW: Duration =
+    Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS);
+/// 默认口令登录限流内存键上限（约 10k 个 identifier+IP 组合）。
+pub const DEFAULT_LOGIN_RATE_LIMIT_MAX_KEYS: usize = 10_000;
 /// 会话列表默认分页大小。
 pub const DEFAULT_SESSION_LIST_LIMIT: usize = 20;
 /// 会话列表允许的最大分页大小。
@@ -337,6 +357,12 @@ pub struct Config {
     pub sessions_path: String,
     /// 是否允许本机免口令铸造本地 owner 会话。
     pub local_bootstrap: bool,
+    /// 口令登录在窗口内允许的最大尝试次数；达到后窗口内后续尝试返回 429。
+    pub login_rate_limit_max_attempts: u32,
+    /// 口令登录失败统计窗口（固定窗口，从该键首次尝试开始）。
+    pub login_rate_limit_window: Duration,
+    /// 口令登录限流表最多保留的 `(identifier, IP)` 键数量。
+    pub login_rate_limit_max_keys: usize,
 }
 
 impl Default for Config {
@@ -353,6 +379,9 @@ impl Default for Config {
             auth_session_path: DEFAULT_AUTH_SESSION_PATH.to_owned(),
             sessions_path: DEFAULT_SESSIONS_PATH.to_owned(),
             local_bootstrap: DEFAULT_LOCAL_BOOTSTRAP,
+            login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+            login_rate_limit_window: DEFAULT_LOGIN_RATE_LIMIT_WINDOW,
+            login_rate_limit_max_keys: DEFAULT_LOGIN_RATE_LIMIT_MAX_KEYS,
         }
     }
 }
@@ -432,6 +461,20 @@ impl Config {
         if let Some(raw) = read(&lookup, ENV_LOCAL_BOOTSTRAP)? {
             config.local_bootstrap = parse_bool(ENV_LOCAL_BOOTSTRAP, &raw)?;
         }
+        if let Some(raw) = read(&lookup, ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS)? {
+            config.login_rate_limit_max_attempts =
+                parse_positive_u32(ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, &raw)?;
+        }
+        if let Some(raw) = read(&lookup, ENV_LOGIN_RATE_LIMIT_WINDOW_SECS)? {
+            config.login_rate_limit_window = Duration::from_secs(parse_positive_seconds(
+                ENV_LOGIN_RATE_LIMIT_WINDOW_SECS,
+                &raw,
+            )?);
+        }
+        if let Some(raw) = read(&lookup, ENV_LOGIN_RATE_LIMIT_MAX_KEYS)? {
+            config.login_rate_limit_max_keys =
+                parse_positive_usize(ENV_LOGIN_RATE_LIMIT_MAX_KEYS, &raw)?;
+        }
 
         Ok(config)
     }
@@ -471,6 +514,42 @@ fn parse_positive_seconds(key: &'static str, raw: &str) -> Result<u64, ConfigErr
         value: raw.to_owned(),
         reason: "expected a positive integer number of seconds",
     })?;
+    if value == 0 {
+        return Err(ConfigError::InvalidValue {
+            key,
+            value: raw.to_owned(),
+            reason: "must be greater than zero",
+        });
+    }
+    Ok(value)
+}
+
+/// 解析必须大于 0 的 `u32`。
+fn parse_positive_u32(key: &'static str, raw: &str) -> Result<u32, ConfigError> {
+    let value = raw.parse::<u32>().map_err(|_| ConfigError::InvalidValue {
+        key,
+        value: raw.to_owned(),
+        reason: "expected a positive integer",
+    })?;
+    if value == 0 {
+        return Err(ConfigError::InvalidValue {
+            key,
+            value: raw.to_owned(),
+            reason: "must be greater than zero",
+        });
+    }
+    Ok(value)
+}
+
+/// 解析必须大于 0 的 `usize`。
+fn parse_positive_usize(key: &'static str, raw: &str) -> Result<usize, ConfigError> {
+    let value = raw
+        .parse::<usize>()
+        .map_err(|_| ConfigError::InvalidValue {
+            key,
+            value: raw.to_owned(),
+            reason: "expected a positive integer",
+        })?;
     if value == 0 {
         return Err(ConfigError::InvalidValue {
             key,
@@ -568,6 +647,15 @@ mod tests {
         assert_eq!(config.auth_session_path, DEFAULT_AUTH_SESSION_PATH);
         assert_eq!(config.sessions_path, DEFAULT_SESSIONS_PATH);
         assert_eq!(config.local_bootstrap, DEFAULT_LOCAL_BOOTSTRAP);
+        assert_eq!(
+            config.login_rate_limit_max_attempts,
+            DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS
+        );
+        assert_eq!(config.login_rate_limit_window, Duration::from_secs(15 * 60));
+        assert_eq!(
+            config.login_rate_limit_max_keys,
+            DEFAULT_LOGIN_RATE_LIMIT_MAX_KEYS
+        );
     }
 
     #[test]
@@ -590,6 +678,9 @@ mod tests {
             (ENV_AUTH_SESSION_PATH, "/v1/auth"),
             (ENV_SESSIONS_PATH, "v1/chat/sessions"),
             (ENV_LOCAL_BOOTSTRAP, "false"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "4"),
+            (ENV_LOGIN_RATE_LIMIT_WINDOW_SECS, "90"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_KEYS, "64"),
         ]))
         .expect("valid env must parse");
 
@@ -610,6 +701,9 @@ mod tests {
         assert_eq!(config.auth_session_path, "/v1/auth");
         assert_eq!(config.sessions_path, "/v1/chat/sessions");
         assert!(!config.local_bootstrap);
+        assert_eq!(config.login_rate_limit_max_attempts, 4);
+        assert_eq!(config.login_rate_limit_window, Duration::from_secs(90));
+        assert_eq!(config.login_rate_limit_max_keys, 64);
     }
 
     #[test]
@@ -628,6 +722,14 @@ mod tests {
             (ENV_HEALTH_PATH, "   "),
             (ENV_CORS_ORIGINS, "https://a.example,bad origin"),
             (ENV_LOCAL_BOOTSTRAP, "maybe"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "0"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "-1"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, "many"),
+            (ENV_LOGIN_RATE_LIMIT_WINDOW_SECS, "0"),
+            (ENV_LOGIN_RATE_LIMIT_WINDOW_SECS, "1.5"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_KEYS, "0"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_KEYS, "-3"),
+            (ENV_LOGIN_RATE_LIMIT_MAX_KEYS, "lots"),
         ];
 
         for (key, value) in cases {
