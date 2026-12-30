@@ -1,9 +1,10 @@
 //! DSH 风格登录页（自包含 GPUI 页面实体，桌面 / wasm 共用）。
 //!
-//! 真实动作只有三个：`current_session`（挂载时校验已有会话）、`login`（邮箱/用户名 +
-//! 密码）与 `logout`（切换账号）。全部经由 [`ChironClient`] 对应的异步方法；页面不缓存
-//! 密码、不回显令牌、不把失败伪装成成功。输入控件复用 [`InputField`]（真实
-//! `InputState`，密码字段使用 `.masked(true)` 并支持眼睛图标切换）。
+//! 真实动作只有四个：`current_session`（挂载时校验已有会话）、`login`（邮箱/用户名 +
+//! 密码）、`bootstrap_local`（仅本机回环的 local owner 免密码登录）与 `logout`（切换账号）。
+//! 全部经由 [`ChironClient`] 对应的异步方法；页面不缓存密码、不回显令牌、不把失败伪装成
+//! 成功。输入控件复用 [`InputField`]（真实 `InputState`，密码字段使用 `.masked(true)` 并
+//! 支持眼睛图标切换）。
 //!
 //! # 可集成性
 //!
@@ -41,10 +42,13 @@
 //!
 //! 约定：
 //! - 只有 `client: Some(..)` 且本地无会话时才挂载本页；静态预览模式（无 client）保持原样。
-//! - 页面在后台执行 `cx.spawn`，加载状态在调用 `login` 之前同步进入 `Submitting`，重复
-//!   点击 / Enter 不会发出第二个请求。
+//! - 页面在后台执行 `cx.spawn`，加载状态在调用 `login` / `bootstrap_local` 之前同步进入
+//!   对应忙碌阶段，重复点击 / Enter 不会发出第二个请求。
 //! - Shell 必须在挂载期间保留 `cx.subscribe` 的 [`Subscription`]，并在收到
 //!   [`LoginEvent::SignedIn`] 后记录 `AuthUser`；跳转 Chat 由 Shell 决定。
+//! - 本地 owner 登录只适用于与服务器同机的回环部署；服务器禁用时失败并按
+//!   [`LoginFailureKind::LocalUnavailable`] 显示。它与密码登录成功一样发出
+//!   [`LoginEvent::SignedIn`]（`restored = false`），不新增事件类型。
 //! - 页面使用 `flex_row_dir` 等逻辑方向样式；全局 RTL 方向仍需 Shell 继续按其语言调用其
 //!   `sync_layout_direction`（或等价的 `LayoutDirection::set_global`）。
 //! - 登录成功后的偏好加载、会话列表刷新、Chat hydration 仍由 Shell 负责；本页不触碰
@@ -89,6 +93,12 @@ pub trait LoginSource: 'static {
         password: &'a str,
     ) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>>;
 
+    /// 本地 owner 登录：语义与 [`ChironClient::bootstrap_local`] 完全一致。
+    ///
+    /// 仅回环部署可用；服务器禁用或要求口令时返回 [`ClientError::Unauthenticated`]（或
+    /// HTTP 401/403），页面会显示“本地登录不可用”而不是伪造用户或令牌。
+    fn bootstrap_local<'a>(&'a self) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>>;
+
     /// 校验当前会话；语义与 [`ChironClient::current_session`] 一致。
     fn current_session<'a>(&'a self) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>>;
 
@@ -109,6 +119,10 @@ impl LoginSource for ChironLoginSource {
         password: &'a str,
     ) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>> {
         Box::pin(async move { self.0.login(identifier, password).await })
+    }
+
+    fn bootstrap_local<'a>(&'a self) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>> {
+        Box::pin(async move { self.0.bootstrap_local().await })
     }
 
     fn current_session<'a>(&'a self) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>> {
@@ -133,7 +147,9 @@ pub enum LoginPhase {
     CheckingSession,
     /// 正在提交密码登录。
     Submitting,
-    /// 已拿到真实 [`AuthUser`]（来自登录或会话校验）。
+    /// 正在请求本机回环的 local owner bootstrap（免密码）。
+    BootstrappingLocal,
+    /// 已拿到真实 [`AuthUser`]（来自密码登录、本地 owner 登录或会话校验）。
     SignedIn,
     /// 已登录用户正在退出（切换账号）。
     SigningOut,
@@ -144,7 +160,7 @@ impl LoginPhase {
     pub const fn is_busy(self) -> bool {
         matches!(
             self,
-            Self::CheckingSession | Self::Submitting | Self::SigningOut
+            Self::CheckingSession | Self::Submitting | Self::BootstrappingLocal | Self::SigningOut
         )
     }
 }
@@ -158,6 +174,9 @@ pub enum LoginFailureKind {
     MissingPassword,
     /// 401：凭据错误（或会话无效）。
     InvalidCredentials,
+    /// 本机 owner bootstrap 被服务器拒绝（401/403 或客户端 `Unauthenticated`）：
+    /// 服务器可能禁用了本地登录，或当前不在本机回环地址。提示改用账号密码。
+    LocalUnavailable,
     /// 429：请求过于频繁。
     RateLimited,
     /// 传输超时（或网关 408 / 504）。
@@ -174,6 +193,7 @@ impl LoginFailureKind {
             Self::MissingIdentifier => LoginText::MissingIdentifier,
             Self::MissingPassword => LoginText::MissingPassword,
             Self::InvalidCredentials => LoginText::InvalidCredentials,
+            Self::LocalUnavailable => LoginText::LocalUnavailable,
             Self::RateLimited => LoginText::RateLimited,
             Self::Timeout => LoginText::Timeout,
             Self::Network => LoginText::Network,
@@ -233,6 +253,26 @@ impl LoginFailure {
                 kind: LoginFailureKind::Server,
                 status: None,
             },
+        }
+    }
+
+    /// 把本地 owner bootstrap 的客户端错误归类为界面可展示的失败类别。
+    ///
+    /// 与 [`Self::from_client_error`] 的区别：bootstrap 的 `Unauthenticated` / 401 / 403
+    /// 表示服务器禁用了无口令的本地登录或请求不满足回环条件，不代表用户密码错误，因此
+    /// 归类为 [`LoginFailureKind::LocalUnavailable`]。其余传输/限流/服务错误沿用同一分类。
+    /// 服务器的原始错误正文被丢弃，不进入界面。
+    pub fn from_local_bootstrap_error(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(_) => Self {
+                kind: LoginFailureKind::LocalUnavailable,
+                status: None,
+            },
+            ClientError::HttpStatus { status, .. } if matches!(*status, 401 | 403) => Self {
+                kind: LoginFailureKind::LocalUnavailable,
+                status: Some(*status),
+            },
+            other => Self::from_client_error(other),
         }
     }
 }
@@ -401,6 +441,43 @@ impl LoginController {
         LoginApply::Applied
     }
 
+    /// 开始本机 local owner bootstrap；仅空闲状态可用，重复调用会被拒绝。
+    ///
+    /// 成功后同样记录真实 [`AuthUser`]，但不会设置密码登录的 `Submitting` 阶段，避免与
+    /// 密码登录在途状态混淆。
+    pub fn begin_local_bootstrap(&mut self) -> Option<LoginAttempt> {
+        if self.phase != LoginPhase::Idle {
+            return None;
+        }
+        self.attempt = self.attempt.wrapping_add(1);
+        self.phase = LoginPhase::BootstrappingLocal;
+        self.error = None;
+        Some(LoginAttempt(self.attempt))
+    }
+
+    /// 写入本地 owner bootstrap 结果：成功进入 [`LoginPhase::SignedIn`]，失败回到空闲。
+    pub fn apply_local_bootstrap(
+        &mut self,
+        attempt: LoginAttempt,
+        result: Result<AuthUser, ClientError>,
+    ) -> LoginApply {
+        if self.phase != LoginPhase::BootstrappingLocal || attempt != LoginAttempt(self.attempt) {
+            return LoginApply::Stale;
+        }
+        match result {
+            Ok(user) => {
+                self.user = Some(user);
+                self.error = None;
+                self.phase = LoginPhase::SignedIn;
+            }
+            Err(error) => {
+                self.error = Some(LoginFailure::from_local_bootstrap_error(&error));
+                self.phase = LoginPhase::Idle;
+            }
+        }
+        LoginApply::Applied
+    }
+
     /// 开始退出登录；仅已登录状态可用。
     pub fn begin_logout(&mut self) -> Option<LoginAttempt> {
         if self.phase != LoginPhase::SignedIn {
@@ -466,8 +543,9 @@ impl Default for LoginController {
 /// 页面事件，供 Shell 记录用户并切换到 Chat。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginEvent {
-    /// 已获得真实用户：密码登录成功（`restored = false`）或已有会话校验成功
-    /// （`restored = true`）。Shell 应记录 `AuthUser` 并跳转到 Chat。
+    /// 已获得真实用户：密码登录或本机 owner bootstrap 成功（`restored = false`），
+    /// 或已有会话校验成功（`restored = true`）。Shell 应记录 `AuthUser` 并跳转到 Chat；
+    /// 本地 owner 登录复用本事件，无需区分来源。
     SignedIn {
         /// 认证用户。
         user: AuthUser,
@@ -751,6 +829,35 @@ impl LoginPage {
         .detach();
     }
 
+    /// 发起真实的本地 owner bootstrap（免密码）。成功与密码登录一样发出 `SignedIn`。
+    fn submit_local(&mut self, cx: &mut Context<Self>) {
+        let Some(attempt) = self.controller.begin_local_bootstrap() else {
+            // 忙碌、已登录或会话检查中：不改变状态，也不发请求。
+            return;
+        };
+        cx.notify();
+        let source = self.source.clone();
+        cx.spawn(async move |this, cx| {
+            let result = source.bootstrap_local().await;
+            let _ = this.update(cx, |page, cx| {
+                if page.controller.apply_local_bootstrap(attempt, result) == LoginApply::Applied {
+                    if page.controller.is_signed_in() {
+                        // 本地登录不需要输入字段；成功时一并清空残留的账号/密码。
+                        page.pending_clear = Some(ClearFields::Both);
+                        if let Some(user) = page.controller.current_user().cloned() {
+                            cx.emit(LoginEvent::SignedIn {
+                                user,
+                                restored: false,
+                            });
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn toggle_password_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(password) = self.inputs.as_ref().map(|inputs| inputs.password.clone()) else {
             return;
@@ -857,7 +964,10 @@ impl LoginPage {
     fn form_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.dsh.palette;
         let lang = self.lang;
-        let busy = self.controller.phase() == LoginPhase::Submitting;
+        let phase = self.controller.phase();
+        let busy = phase.is_busy();
+        let signing_in_password = phase == LoginPhase::Submitting;
+        let bootstrapping_local = phase == LoginPhase::BootstrappingLocal;
         let mut card = login_card(palette).child(self.card_header(tr(lang, Msg::SignIn), cx));
         let Some(inputs) = self.inputs.as_ref() else {
             return card;
@@ -874,7 +984,7 @@ impl LoginPage {
         } else {
             login_text(lang, LoginText::ShowPassword)
         };
-        let submit_label = if busy {
+        let submit_label = if signing_in_password {
             login_text(lang, LoginText::SigningIn)
         } else {
             tr(lang, Msg::SignIn)
@@ -924,14 +1034,57 @@ impl LoginPage {
             card = card.child(error_alert(palette, cx, error_text(lang, failure)));
         }
 
-        card.child(
+        card = card.child(
             Button::primary("login-submit", palette)
                 .label(submit_label)
                 .size(ButtonSize::Md)
                 .accessibility_id("login-submit")
                 .disabled(busy)
-                .when(busy, |button| button.icon(IconKind::Spinner))
+                .when(signing_in_password, |button| button.icon(IconKind::Spinner))
                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+        );
+
+        let local_label = if bootstrapping_local {
+            login_text(lang, LoginText::LocalSigningIn)
+        } else {
+            login_text(lang, LoginText::LocalSignIn)
+        };
+        card.child(
+            div()
+                .v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(DSH_SPACE_8))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(DSH_HAIRLINE_WIDTH))
+                        .bg(color(palette.border.l2)),
+                )
+                .child(
+                    Button::outline("login-local-owner", palette)
+                        .label(local_label)
+                        .icon(if bootstrapping_local {
+                            IconKind::Spinner
+                        } else {
+                            IconKind::HardDrive
+                        })
+                        .size(ButtonSize::Md)
+                        .accessibility_id("login-local-owner")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_local(cx))),
+                )
+                .child(
+                    apply_type(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_center()
+                            .text_color(color(palette.label.secondary)),
+                        DSH_TYPE_SMALL,
+                    )
+                    .child(login_text(lang, LoginText::LocalSignInNote)),
+                ),
         )
     }
 
@@ -1089,7 +1242,9 @@ impl Render for LoginPage {
             LoginPhase::SignedIn | LoginPhase::SigningOut => {
                 self.signed_in_card(cx).into_any_element()
             }
-            LoginPhase::Idle | LoginPhase::Submitting => self.form_card(cx).into_any_element(),
+            LoginPhase::Idle | LoginPhase::Submitting | LoginPhase::BootstrappingLocal => {
+                self.form_card(cx).into_any_element()
+            }
         };
 
         // 顶部/底部等分弹性占位：内容矮时卡片垂直居中；视口过矮时占位收缩、整页可滚动。
@@ -1265,6 +1420,7 @@ enum LoginText {
     MissingIdentifier,
     MissingPassword,
     InvalidCredentials,
+    LocalUnavailable,
     RateLimited,
     Timeout,
     Network,
@@ -1275,6 +1431,9 @@ enum LoginText {
     SignOut,
     SigningOut,
     SignOutErrorPrefix,
+    LocalSignIn,
+    LocalSigningIn,
+    LocalSignInNote,
 }
 
 impl LoginText {
@@ -1290,6 +1449,7 @@ impl LoginText {
         Self::MissingIdentifier,
         Self::MissingPassword,
         Self::InvalidCredentials,
+        Self::LocalUnavailable,
         Self::RateLimited,
         Self::Timeout,
         Self::Network,
@@ -1300,6 +1460,9 @@ impl LoginText {
         Self::SignOut,
         Self::SigningOut,
         Self::SignOutErrorPrefix,
+        Self::LocalSignIn,
+        Self::LocalSigningIn,
+        Self::LocalSignInNote,
     ];
 }
 
@@ -1330,6 +1493,11 @@ fn login_text(lang: Lang, key: LoginText) -> &'static str {
             "邮箱/用户名或密码不正确，请重试。",
             "That email or username and password do not match. Try again.",
             "البريد الإلكتروني أو اسم المستخدم أو كلمة المرور غير صحيحة. حاول مرة أخرى.",
+        ],
+        LoginText::LocalUnavailable => [
+            "本地登录在当前服务器上不可用：它可能已被停用，或你不在本机回环地址上。请改用邮箱和密码登录。",
+            "Local sign-in isn't available on this server. It may be disabled, or you may not be on the local loopback address. Sign in with your email and password instead.",
+            "تسجيل الدخول المحلي غير متاح على هذا الخادم. قد يكون معطّلًا، أو قد لا تكون على عنوان الاسترجاع المحلي. سجّل الدخول ببريدك الإلكتروني وكلمة المرور بدلًا من ذلك.",
         ],
         LoginText::RateLimited => [
             "操作过于频繁，请稍后再试。",
@@ -1363,6 +1531,21 @@ fn login_text(lang: Lang, key: LoginText) -> &'static str {
         LoginText::SignOutErrorPrefix => {
             ["退出失败：", "Could not sign out: ", "تعذّر تسجيل الخروج: "]
         }
+        LoginText::LocalSignIn => [
+            "使用本机 owner 登录（免密码）",
+            "Use local owner sign-in (no password)",
+            "تسجيل الدخول كمالك محلي (بدون كلمة مرور)",
+        ],
+        LoginText::LocalSigningIn => [
+            "正在登录本机 owner…",
+            "Signing in as local owner...",
+            "جارٍ تسجيل الدخول كمالك محلي...",
+        ],
+        LoginText::LocalSignInNote => [
+            "仅适用于本机（回环地址）上的 Chiron 服务器；若服务器已禁用本地登录则会失败。",
+            "Only works when the Chiron server is on this machine (loopback). It fails if the server has disabled local sign-in.",
+            "يعمل فقط عندما يكون خادم Chiron على هذا الجهاز (عنوان الاسترجاع المحلي). سيفشل إذا عطّل الخادم تسجيل الدخول المحلي.",
+        ],
     };
     values[lang_index(lang)]
 }
@@ -1421,13 +1604,29 @@ mod tests {
         }
     }
 
+    fn local_owner() -> AuthUser {
+        AuthUser {
+            id: "local_owner_1".to_owned(),
+            email: String::new(),
+            name: "Local Owner".to_owned(),
+            role: "owner".to_owned(),
+            nickname: None,
+            username: Some("owner".to_owned()),
+            tenant_id: Some(1),
+            password_set: Some(false),
+            must_change_password: Some(false),
+        }
+    }
+
     /// 测试用最小数据源：不访问网络，记录调用以便断言页面是否真的发起/遏制了请求。
     struct FakeSource {
         authenticated: Cell<bool>,
         login_result: RefCell<Result<AuthUser, ClientError>>,
+        bootstrap_result: RefCell<Result<AuthUser, ClientError>>,
         session_result: RefCell<Result<AuthUser, ClientError>>,
         logout_result: RefCell<Result<(), ClientError>>,
         login_calls: RefCell<Vec<(String, String)>>,
+        bootstrap_calls: Cell<usize>,
         session_calls: Cell<usize>,
         logout_calls: Cell<usize>,
     }
@@ -1437,9 +1636,11 @@ mod tests {
             Self {
                 authenticated: Cell::new(false),
                 login_result: RefCell::new(Ok(user())),
+                bootstrap_result: RefCell::new(Ok(local_owner())),
                 session_result: RefCell::new(Ok(user())),
                 logout_result: RefCell::new(Ok(())),
                 login_calls: RefCell::new(Vec::new()),
+                bootstrap_calls: Cell::new(0),
                 session_calls: Cell::new(0),
                 logout_calls: Cell::new(0),
             }
@@ -1462,6 +1663,12 @@ mod tests {
                 .borrow_mut()
                 .push((identifier.to_owned(), password.to_owned()));
             let result = self.login_result.borrow().clone();
+            Box::pin(async move { result })
+        }
+
+        fn bootstrap_local<'a>(&'a self) -> LocalBoxFuture<'a, Result<AuthUser, ClientError>> {
+            self.bootstrap_calls.set(self.bootstrap_calls.get() + 1);
+            let result = self.bootstrap_result.borrow().clone();
             Box::pin(async move { result })
         }
 
@@ -1771,7 +1978,7 @@ mod tests {
 
     #[test]
     fn login_copy_is_present_in_all_three_languages() {
-        assert_eq!(LoginText::ALL.len(), 20);
+        assert_eq!(LoginText::ALL.len(), 24);
         for key in LoginText::ALL {
             let mut seen = std::collections::HashSet::new();
             for lang in Lang::ALL {
@@ -1843,5 +2050,217 @@ mod tests {
         };
         assert_eq!(account_display_name(&fallback), "u_2");
         assert!(super::account_detail(&fallback).is_none());
+    }
+
+    #[test]
+    fn local_bootstrap_login_records_user_and_prevents_duplicate_submit() {
+        let source = FakeSource::new();
+        let mut controller = LoginController::new();
+
+        let attempt = controller
+            .begin_local_bootstrap()
+            .expect("idle controller starts local bootstrap");
+        assert_eq!(controller.phase(), LoginPhase::BootstrappingLocal);
+        assert!(controller.is_busy());
+        assert!(controller.error().is_none());
+
+        // 在途期间任何入口再次提交都必须被拒绝，不能多调一次数据源。
+        assert!(controller.begin_local_bootstrap().is_none());
+        assert!(controller.begin_login("ada@example.com", "pw").is_none());
+        assert!(controller.begin_session_check().is_none());
+        assert!(controller.begin_logout().is_none());
+        assert_eq!(controller.phase(), LoginPhase::BootstrappingLocal);
+        assert_eq!(source.bootstrap_calls.get(), 0);
+
+        let result = block_on(source.bootstrap_local());
+        assert_eq!(
+            controller.apply_local_bootstrap(attempt, result),
+            LoginApply::Applied
+        );
+        assert_eq!(controller.phase(), LoginPhase::SignedIn);
+        assert!(controller.is_signed_in());
+        assert_eq!(controller.current_user(), Some(&local_owner()));
+        assert_eq!(source.bootstrap_calls.get(), 1);
+        assert!(source.login_calls.borrow().is_empty());
+        assert!(controller.begin_login("ada@example.com", "pw").is_none());
+        assert!(controller.begin_local_bootstrap().is_none());
+
+        // 迟到的第二次结果不能覆盖已建立的本地 owner 身份。
+        assert_eq!(
+            controller.apply_local_bootstrap(
+                attempt,
+                Err(ClientError::Unauthenticated("late failure".to_owned()))
+            ),
+            LoginApply::Stale
+        );
+        assert_eq!(controller.current_user(), Some(&local_owner()));
+    }
+
+    #[test]
+    fn failed_local_bootstrap_is_classified_without_leaking_server_text() {
+        let cases = [
+            (
+                ClientError::Unauthenticated("raw-server-marker".to_owned()),
+                LoginFailureKind::LocalUnavailable,
+                None,
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 401,
+                    code: Some("bootstrap_disabled".to_owned()),
+                    message: Some("raw-server-marker".to_owned()),
+                },
+                LoginFailureKind::LocalUnavailable,
+                Some(401),
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 403,
+                    code: None,
+                    message: Some("raw-server-marker".to_owned()),
+                },
+                LoginFailureKind::LocalUnavailable,
+                Some(403),
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 429,
+                    code: Some("rate_limited".to_owned()),
+                    message: Some("raw-server-marker".to_owned()),
+                },
+                LoginFailureKind::RateLimited,
+                Some(429),
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Connect,
+                    message: "raw-server-marker".to_owned(),
+                },
+                LoginFailureKind::Network,
+                None,
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Timeout,
+                    message: "raw-server-marker".to_owned(),
+                },
+                LoginFailureKind::Timeout,
+                None,
+            ),
+            (
+                ClientError::HttpStatus {
+                    status: 503,
+                    code: None,
+                    message: Some("raw-server-marker".to_owned()),
+                },
+                LoginFailureKind::Server,
+                Some(503),
+            ),
+        ];
+
+        for (error, expected_kind, expected_status) in cases {
+            let source = FakeSource::new();
+            *source.bootstrap_result.borrow_mut() = Err(error);
+            let mut controller = LoginController::new();
+            let attempt = controller
+                .begin_local_bootstrap()
+                .expect("idle controller starts local bootstrap");
+            let result = block_on(source.bootstrap_local());
+            assert_eq!(
+                controller.apply_local_bootstrap(attempt, result),
+                LoginApply::Applied
+            );
+            let failure = controller.error().expect("failure is visible");
+            assert_eq!(failure.kind, expected_kind);
+            assert_eq!(failure.status, expected_status);
+            assert!(!format!("{failure:?}").contains("raw-server-marker"));
+            let message = error_text(Lang::EnUs, failure);
+            assert!(!message.contains("raw-server-marker"));
+            if expected_kind == LoginFailureKind::LocalUnavailable {
+                assert!(message.contains("Local sign-in isn't available"));
+            }
+            assert_eq!(controller.phase(), LoginPhase::Idle);
+            assert!(controller.current_user().is_none());
+            assert_eq!(source.bootstrap_calls.get(), 1);
+            assert!(source.login_calls.borrow().is_empty());
+            // 失败后本地入口仍可重试。
+            assert!(controller.begin_local_bootstrap().is_some());
+        }
+    }
+
+    #[test]
+    fn late_local_bootstrap_result_cannot_override_password_login() {
+        let source = FakeSource::new();
+        *source.bootstrap_result.borrow_mut() = Err(ClientError::Transport {
+            kind: TransportErrorKind::Connect,
+            message: "offline".to_owned(),
+        });
+        let mut controller = LoginController::new();
+
+        let local_attempt = controller.begin_local_bootstrap().unwrap();
+        let local_result = block_on(source.bootstrap_local());
+        assert_eq!(
+            controller.apply_local_bootstrap(local_attempt, local_result),
+            LoginApply::Applied
+        );
+        assert_eq!(controller.phase(), LoginPhase::Idle);
+
+        let request = controller
+            .begin_login("ada@example.com", "pw")
+            .expect("failed local bootstrap releases the controller");
+        assert_eq!(controller.phase(), LoginPhase::Submitting);
+        // 迟到的本地 bootstrap 成功响应必须被忽略，不能改变密码登录在途状态。
+        assert_eq!(
+            controller.apply_local_bootstrap(local_attempt, Ok(local_owner())),
+            LoginApply::Stale
+        );
+        assert_eq!(controller.phase(), LoginPhase::Submitting);
+        assert!(controller.current_user().is_none());
+
+        let password_result = block_on(source.login(request.identifier(), "pw"));
+        assert_eq!(
+            controller.apply_login(request.attempt(), password_result),
+            LoginApply::Applied
+        );
+        assert_eq!(controller.current_user(), Some(&user()));
+    }
+
+    #[test]
+    fn local_sign_in_copy_is_localized_and_mentions_loopback() {
+        let local_keys = [
+            LoginText::LocalSignIn,
+            LoginText::LocalSigningIn,
+            LoginText::LocalSignInNote,
+            LoginText::LocalUnavailable,
+        ];
+        for lang in Lang::ALL {
+            for key in local_keys {
+                assert!(
+                    !login_text(*lang, key).trim().is_empty(),
+                    "missing {key:?} for {lang:?}"
+                );
+            }
+            let note = login_text(*lang, LoginText::LocalSignInNote).to_lowercase();
+            let mentions_loopback = match lang {
+                Lang::ZhCn => note.contains("本机") || note.contains("回环"),
+                Lang::EnUs => note.contains("this machine") || note.contains("loopback"),
+                Lang::Ar => note.contains("الجهاز") || note.contains("المحلي"),
+            };
+            assert!(
+                mentions_loopback,
+                "local-only note missing loopback hint for {lang:?}: {note}"
+            );
+
+            let unavailable = login_text(*lang, LoginText::LocalUnavailable).to_lowercase();
+            let mentions_password_fallback = match lang {
+                Lang::ZhCn => unavailable.contains("密码"),
+                Lang::EnUs => unavailable.contains("password"),
+                Lang::Ar => unavailable.contains("كلمة المرور"),
+            };
+            assert!(
+                mentions_password_fallback,
+                "local failure copy lacks password fallback for {lang:?}: {unavailable}"
+            );
+        }
     }
 }

@@ -188,15 +188,16 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 ## 4.2 DSH 第三波交接快照（2026-12-30）
 
 - **页面**：PageHost 16 槽全部接入（Home/Settings/Workbench/Profile/Billing/Models/Notifications/
-  Knowledge/Memory/Skills/Agents/Plugins/Market/Admin/Media/Login），Chat 内建。每页接真实 client，
+  Knowledge/Memory/Skills/Agents/Plugins/Market/Admin/Media/Login），Chat 内建；Login 已补本机
+  local owner 免密登录（`bootstrap_local`）。每页接真实 client，
   但都是第一切片；逐页能力/缺口见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md) §4.1。重点限制：
   Plugins 只读运行时清单；Market 仅本地索引 + 纯数据 Skill 安装；Media 的二进制上传 UI/缩略图未做；
   Admin 仅用户角色 + 审计；Agents 仅同步 one-shot run 且 UI 未提供运行入口；Models 仅单一配置
   Provider；Workbench 只读。
 - **数据**：SQLite schema v12（v6 notifications、v7 memory、v8 knowledge、v9 skills、v10 agents、
   v11 audit、v12 media）；只追加迁移，旧数据保留；新领域均按鉴权与 tenant+user 作用域工作。
-- **验证**：`cargo test --workspace` **1173 passed / 0 failed / 18 ignored**；
-  `cargo test -p chiron-ui --lib` **375 passed**；`cargo fmt --all -- --check`、
+- **验证**：`cargo test --workspace` **1177 passed / 0 failed / 18 ignored**；
+  `cargo test -p chiron-ui --lib` **379 passed**；`cargo fmt --all -- --check`、
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 与
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。真实 Chrome/Edge、桌面窗口
   截图/点击/IME 与新 UI 的 E2E 尚未做，历史浏览器报告只覆盖旧 UI。

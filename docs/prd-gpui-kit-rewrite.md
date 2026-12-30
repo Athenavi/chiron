@@ -37,8 +37,8 @@
 ### 1.1 执行快照（2026-12-30）
 
 - **DSH 视觉重构第三波（2026-12-30）**：AppFrame/Chat 的 DSH 首版视觉、全部页面真实第一切片与
-  PageHost 16 槽接线落盘；SQLite v6–v12；全 workspace 1173 passed / 0 failed（77 suites，18 ignored），
-  UI 375 passed。逐页能力/缺口见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md) §4.1；真实
+  PageHost 16 槽接线落盘；SQLite v6–v12；全 workspace 1177 passed / 0 failed（77 suites，18 ignored），
+  UI 379 passed。逐页能力/缺口见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md) §4.1；真实
   Chrome/Edge/桌面视觉验收未做，页面不宣称完整 parity。
 - **main 提取**：`origin/main@614145f` 已合入 `gpui-kit`（合并提交 `c98b7af`），旧栈最新代码全部进入分支；
   此前完成并提交的 Rust 检查点（`bd9e3aa`）保留，旧项目文档仍按既定清理决策保持删除。

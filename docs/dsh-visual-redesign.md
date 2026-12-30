@@ -57,7 +57,7 @@
 | 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版已迁移（第三波）；既有 Chat 状态机/SSE/审批/历史回放保持；真实窗口视觉验收待做 |
 | 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 第一切片全部落地：PageHost 16 槽（15 个导航页 + Login）全部接入，Chat 内建；逐页能力/限制见 §4.1；完整 parity 与真实 E2E 待继续 |
 | 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | wasm 构建/同源托管与桌面 Tokio 启动修复已有；真实桌面窗口/视觉/IME 与新 UI 的 Chrome/Edge 验收待做 |
-| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace 1173 passed / 0 failed（77 suites，18 ignored）；UI 375 passed；fmt、wasm check 与全 workspace clippy 通过；真实 Chrome/Edge/桌面 E2E 待做 |
+| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace 1177 passed / 0 failed（77 suites，18 ignored）；UI 379 passed；fmt、wasm check 与全 workspace clippy 通过；真实 Chrome/Edge/桌面 E2E 待做 |
 
 ### 第一波（2026-12-30，已完成并提交 `84a19a9`）
 
@@ -119,8 +119,8 @@
 - **接线**：PageHost 的 16 个槽位全部接入——Home、Settings、Workbench、Profile、Billing、Models、
   Notifications、Knowledge、Memory、Skills、Agents、Plugins、Market、Admin、Media、Login；Chat 内建。
   各页支持 Shell 主题/语言同步、401 认证回退与页面卸载清理。
-- **验证**：`cargo test --workspace` **1173 passed / 0 failed / 18 ignored**（77 个测试套件）；
-  `cargo test -p chiron-ui --lib` **375 passed**；`cargo fmt --all -- --check` 与
+- **验证**：`cargo test --workspace` **1177 passed / 0 failed / 18 ignored**（77 个测试套件）；
+  `cargo test -p chiron-ui --lib` **379 passed**；`cargo fmt --all -- --check` 与
   `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过。UI/部分 crate 的 clippy 已通过；
   全 workspace clippy 通过（`cargo clippy --workspace --all-targets -- -D warnings`）。
   **真实 Chrome/Edge 与桌面窗口视觉/交互验收尚未完成，不能宣称已通过。**
@@ -152,7 +152,7 @@
 | Market | 服务端本地 JSON 索引目录、搜索/分页；可安装纯数据 Skill 到当前用户 Skills | 远程 HTTP 源、来源 CRUD、插件/Agent/代码安装、下载/升级/卸载、签名信任；已装 Skill 的 source 仍为 manual |
 | Media | SQLite v12 + 磁盘真实存储、元数据/列表/详情/内容/上传（JSON base64）/删除、鉴权隔离；UI 列表、文本上传、文本预览、删除 | 二进制上传 UI、文件选择器/拖拽、缩略图/图片预览、签名 URL、文件夹/标签/移动/复制/分享、分块上传；JSON+base64 受网关请求体上限约束 |
 | Admin | 服务端 owner/admin RBAC；真实用户列表/搜索/角色修改（同事务写审计）与审计分页；UI Users/Audit | 其他管理分区（Monitor/Queue/Cache/Diagnostics/Settings/Providers/Shares/Personas/DataStores 等）未做且明确标注；审计只覆盖角色修改；用户删除/禁用/邀请/重置口令未做 |
-| Login | 真实口令登录/会话检查/logout、错误分类、防重复提交；401 流程接入 Shell | 找回密码/2FA 等未做 |
+| Login | 真实口令登录、本机 local owner 免密登录（`bootstrap_local`）、会话检查/logout、错误分类、防重复提交；401 流程接入 Shell | 找回密码/2FA 等未做；本机登录仅适用于回环，服务器禁用时会如实报错 |
 
 ### 4.2 关键待办
 
@@ -192,6 +192,6 @@
   API/client 落地；同时补齐 CORS 的 SSE 预检头。全工作区 790 passed / 0 failed。仍未有页面完成
   视觉迁移或偏好/重命名 UI 接线。
 - 2026-12-30（第三波完成代码与第一切片）：AppFrame/Chat DSH 视觉首版与全部页面真实第一切片落地；
-SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 workspace **1173 passed / 0 failed**
-（77 suites，18 ignored），UI **375 passed**，fmt、wasm check 与全 workspace clippy 通过。
+SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 workspace **1177 passed / 0 failed**
+（77 suites，18 ignored），UI **379 passed**，fmt、wasm check 与全 workspace clippy 通过。
   每页能力与限制见 §4.1。真实 Chrome/Edge、桌面窗口视觉/交互验收仍未完成，页面不宣称完整 parity。
