@@ -1,0 +1,17 @@
+﻿{
+    "browser":  "chrome",
+    "baseUrl":  "http://127.0.0.1:14226",
+    "cliPort":  14226,
+    "stubPort":  14224,
+    "cliPid":  25084,
+    "stubPid":  724,
+    "runtimeDir":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\runtime",
+    "dataDir":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\runtime\\data",
+    "workspace":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\workspace",
+    "mediaRoot":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\media",
+    "marketIndex":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\market\\index.json",
+    "samplePng":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\sample-e2e.png",
+    "cliStdout":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\runtime\\cli.stdout.log",
+    "cliStderr":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\runtime\\cli.stderr.log",
+    "seedResult":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\chrome\\runtime\\seed-result.json"
+}

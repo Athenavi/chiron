@@ -1,0 +1,17 @@
+﻿{
+    "browser":  "edge",
+    "baseUrl":  "http://127.0.0.1:42427",
+    "cliPort":  42427,
+    "stubPort":  42425,
+    "cliPid":  25308,
+    "stubPid":  16632,
+    "runtimeDir":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\runtime",
+    "dataDir":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\runtime\\data",
+    "workspace":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\workspace",
+    "mediaRoot":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\media",
+    "marketIndex":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\market\\index.json",
+    "samplePng":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\sample-e2e.png",
+    "cliStdout":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\runtime\\cli.stdout.log",
+    "cliStderr":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\runtime\\cli.stderr.log",
+    "seedResult":  "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\edge\\runtime\\seed-result.json"
+}

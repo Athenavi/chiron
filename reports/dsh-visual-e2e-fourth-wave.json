@@ -1,0 +1,1860 @@
+{
+  "schemaVersion": "dsh-visual-e2e-fourth-wave/1",
+  "wave": "fourth",
+  "generatedAt": "2026-12-30T15:01:21.755Z",
+  "dateLocal": "2026-12-30 (Asia/Shanghai)",
+  "testedCommit": "5d8c655a33d5fe5c4f7d435aeca4f71afdd952a283db06400d3183148cfcb6cf",
+  "build": {
+    "testedCommit": "5d8c655a33d5fe5c4f7d435aeca4f71afdd952a283db06400d3183148cfcb6cf",
+    "testedShort": "5d8c655",
+    "branch": "gpui-kit",
+    "parentCommit": "1068f377e088e0e67ffa6b65770419fa8c4a0121ce043e6a14318c71fe860e24",
+    "parentShort": "1068f37",
+    "priorAcceptedBaseline": "f5699d33f14afee6a524c7b60b1ff2fed329a12de0b473c6d6f6c5be252e4749",
+    "priorAcceptedBaselineShort": "f5699d3",
+    "worktreePath": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\wt",
+    "worktreeState": "detached HEAD 5d8c655; git status --porcelain empty; removed after verification",
+    "driverRepositoryHeadAtFinalization": "b7e7530d0e9305d5c9d23ff7b29b4c8ecb2a90a90c551ebc17141857e0afb784",
+    "driverRepositoryNote": "Main branch HEAD advanced to b7e7530 (configuration audit / production design reports) by a parallel owner while this task ran. Build/test still used the clean detached worktree at 5d8c655; this task made no commit/checkout/stash/push and did not modify application source.",
+    "commands": [
+      "powershell -NoProfile -ExecutionPolicy Bypass -File crates\\chiron-web\\scripts\\build-wasm.ps1 -BuildProfile release  (cwd: worktree rust; CARGO_TARGET_DIR=D:\\desket\\compare\\chiron\\rust\\target)",
+      "cargo build -p chiron-cli  (cwd: worktree rust; CARGO_TARGET_DIR=D:\\desket\\compare\\chiron\\rust\\target)"
+    ],
+    "timings": {
+      "wasmBuildScriptSeconds": 250.41,
+      "wasmCargoSeconds": 224,
+      "cliBuildSeconds": 74.3,
+      "cliCargoSeconds": 73
+    },
+    "artifacts": {
+      "wasm": {
+        "bytes": 33204942,
+        "sha256": "3a88a85a0e402808e8bd7b7472376bd5cf09dfd97344ef9b9b81876a38449961",
+        "gzip6Bytes": 9166390
+      },
+      "js": {
+        "bytes": 178979,
+        "sha256": "102a6031e5f88fdfe06e5e3ba1eea7b2e5231a9753e6a74457a96d1cffb84b2e"
+      },
+      "indexHtml": {
+        "bytes": 4089,
+        "sha256": "674ab73ea5523dfe8b04637070ce5d6454c846321dfe3f1ae9e908f086ae71b7"
+      },
+      "totalDistBytes": 33388010,
+      "cliDebug": {
+        "bytes": 19037184,
+        "sha256": "27e1275eea8f704921906dde74020dbef263f3c046535a57c49e28980b714b91",
+        "version": "chiron-cli 0.1.0"
+      }
+    },
+    "cargoTargetShared": "D:\\desket\\compare\\chiron\\rust\\target (build cache only; all sources came from the detached clean worktree)"
+  },
+  "fixture": {
+    "perBrowserIndependent": true,
+    "workspace": "4 real files (README.md, src/main.rs, notes/checklist.txt, config/sample.toml)",
+    "media": "isolated media root + real 96x64 PNG, 497 bytes, sha256 b97a7570f591cf158aa5c3dbeaaa20a83d0501f0fac7c2442f0ba8095a241d1a",
+    "market": "isolated JSON index with code-review, release-helper, markdown-lint",
+    "data": "fresh SQLite per browser; seeded via real API: 3 sessions (1 success / 1 with 2 failures / 1 empty), 1 KB + 2 docs, 2 memories, 2 skills, 1 enabled Agent, 1 media asset, 2 users, 1 audit, 0 registered providers; 2 unread turn_failed notifications",
+    "stub": "local HTTP OpenAI-compatible SSE stub; stub records model/tools/mode/last prompt for each request; no real external network/LLM",
+    "cli": "temporary copy of debug chiron-cli.exe serving same-origin release wasm + API",
+    "auth": "real local owner bootstrap; after real logout, LoginPage \"使用本机 owner 登录（免密码）\" clicked; no fabricated auth"
+  },
+  "browserMatrix": {
+    "chrome": {
+      "browser": "chrome",
+      "browserVersion": "Chrome/153.0.8010.53",
+      "viewport": {
+        "width": 1418,
+        "height": 802,
+        "dpr": 1,
+        "url": "http://127.0.0.1:14226/",
+        "title": "Chiron Web"
+      },
+      "baseUrl": "http://127.0.0.1:14226",
+      "screenshots": 84,
+      "filesInDir": 86,
+      "requests": 123,
+      "apiRequests": 111,
+      "responseBodiesCaptured": 85,
+      "consoleErrors": 0,
+      "exceptions": 0,
+      "consoleEventTypes": {
+        "info": 16,
+        "warning": 20
+      },
+      "logLevelCounts": {
+        "warning": 4,
+        "error": 1
+      },
+      "browserLogErrorNote": "唯一 log error 是故意提交错误当前密码导致的 POST /v1/auth/password 400 浏览器网络日志；不是 console.error，也不是应用异常。",
+      "httpErrors": 1,
+      "expectedHttpErrors": 1,
+      "unexpectedHttpErrors": 0,
+      "loadingFailures": 8,
+      "expectedLoadingFailures": 8,
+      "unexpectedLoadingFailures": 0,
+      "sse": [
+        {
+          "requestId": "30200.59",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "30200.62",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 432,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "30200.65",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "30200.94",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "30200.100",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        }
+      ],
+      "expectations": {
+        "total": 45,
+        "passed": 45,
+        "failed": 0
+      },
+      "baselinePages": {
+        "passed": 16,
+        "failed": 0,
+        "total": 16
+      },
+      "functionalChecks": {
+        "passed": 32,
+        "failed": 2,
+        "notCovered": 4,
+        "total": 38
+      },
+      "agentRun": {
+        "status": 200,
+        "summary": {
+          "dataKeys": [
+            "sessionId",
+            "agentId",
+            "agentName",
+            "turn"
+          ],
+          "sessionId": "sess_db1d29cc4368f719ce1bb242fa8b5f6a",
+          "agentName": "第四波验收代理"
+        },
+        "requestId": "30200.75",
+        "requestPath": "/v1/agents/agent_01a2c76877780009/run"
+      },
+      "agentSessionVisibleInChatWithoutReload": false,
+      "getSessionsRequestsAfterAgentRunNavigation": 0,
+      "sessionsAfterReload": [
+        "第四波验收代理",
+        "Fourth Wave Chat",
+        "Q4 Roadmap Review"
+      ],
+      "initialBootstrapPosts": [
+        {
+          "at": "2026-12-30T14:44:10.237Z",
+          "status": 200,
+          "requestId": "30200.4"
+        },
+        {
+          "at": "2026-12-30T14:44:10.243Z",
+          "status": 200,
+          "requestId": "30200.5"
+        }
+      ],
+      "stubRequests": [
+        {
+          "requestId": 1,
+          "at": "2026-12-30T14:43:59.821Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 1,
+          "roles": [
+            "user"
+          ],
+          "lastUserPreview": "请说明第四波 DSH 验收的要点，并返回 Markdown。",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "read_file",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 2745,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 2,
+          "at": "2026-12-30T14:44:01.464Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 1,
+          "roles": [
+            "user"
+          ],
+          "lastUserPreview": "请生成发布说明并触发失败回合 1 [fail]",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "read_file",
+            "write_file"
+          ],
+          "mode": "fail",
+          "bodyBytes": 2734,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 3,
+          "at": "2026-12-30T14:44:01.666Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 2,
+          "roles": [
+            "user",
+            "user"
+          ],
+          "lastUserPreview": "请生成发布说明并触发失败回合 2 [fail]",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "read_file",
+            "write_file"
+          ],
+          "mode": "fail",
+          "bodyBytes": 2814,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 4,
+          "at": "2026-12-30T14:45:39.495Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 2,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave chat: show Markdown and confirm tools after disabling read_file.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 2884,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 5,
+          "at": "2026-12-30T14:45:42.738Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 4,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave failure path [fail]",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "fail",
+          "bodyBytes": 3336,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 6,
+          "at": "2026-12-30T14:45:44.331Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 5,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave running-session delete guard probe.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 3412,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 7,
+          "at": "2026-12-30T14:46:02.547Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 3,
+          "roles": [
+            "system",
+            "system",
+            "user"
+          ],
+          "lastUserPreview": "请用 Markdown 总结第四波验收代理的运行结果。",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 2987,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 8,
+          "at": "2026-12-30T14:46:13.270Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "fourth-wave-provider-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 1,
+          "roles": [
+            "user"
+          ],
+          "lastUserPreview": "Reply with the single word OK.",
+          "toolsPresent": false,
+          "toolNames": [],
+          "mode": "normal",
+          "bodyBytes": 164,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 9,
+          "at": "2026-12-30T14:46:20.513Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "fourth-wave-provider-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 4,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave provider follow-up from Chat.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 3341,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 10,
+          "at": "2026-12-30T14:46:30.386Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 6,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave after provider deletion.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 3788,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        }
+      ]
+    },
+    "edge": {
+      "browser": "edge",
+      "browserVersion": "Edg/159.0.4402.78",
+      "viewport": {
+        "width": 1410,
+        "height": 805,
+        "dpr": 1,
+        "url": "http://127.0.0.1:42427/",
+        "title": "Chiron Web"
+      },
+      "baseUrl": "http://127.0.0.1:42427",
+      "screenshots": 84,
+      "filesInDir": 86,
+      "requests": 123,
+      "apiRequests": 111,
+      "responseBodiesCaptured": 85,
+      "consoleErrors": 0,
+      "exceptions": 0,
+      "consoleEventTypes": {
+        "info": 16,
+        "warning": 20
+      },
+      "logLevelCounts": {
+        "warning": 4,
+        "error": 1
+      },
+      "browserLogErrorNote": "唯一 log error 是故意提交错误当前密码导致的 POST /v1/auth/password 400 浏览器网络日志；不是 console.error，也不是应用异常。",
+      "httpErrors": 1,
+      "expectedHttpErrors": 1,
+      "unexpectedHttpErrors": 0,
+      "loadingFailures": 5,
+      "expectedLoadingFailures": 5,
+      "unexpectedLoadingFailures": 0,
+      "sse": [
+        {
+          "requestId": "24188.59",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "24188.62",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 432,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "24188.65",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "24188.94",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        },
+        {
+          "requestId": "24188.100",
+          "status": 200,
+          "mimeType": "text/event-stream",
+          "outcome": "failed",
+          "errorText": "net::ERR_ABORTED",
+          "dataBytes": 1461,
+          "encodedDataLength": null,
+          "eventSourceMessages": 0
+        }
+      ],
+      "expectations": {
+        "total": 45,
+        "passed": 45,
+        "failed": 0
+      },
+      "baselinePages": {
+        "passed": 16,
+        "failed": 0,
+        "total": 16
+      },
+      "functionalChecks": {
+        "passed": 32,
+        "failed": 2,
+        "notCovered": 4,
+        "total": 38
+      },
+      "agentRun": {
+        "status": 200,
+        "summary": {
+          "dataKeys": [
+            "sessionId",
+            "agentId",
+            "agentName",
+            "turn"
+          ],
+          "sessionId": "sess_c35ed1783292c1433b20dd1cb4fdfda9",
+          "agentName": "第四波验收代理"
+        },
+        "requestId": "24188.75",
+        "requestPath": "/v1/agents/agent_01a2c76cc00e0009/run"
+      },
+      "agentSessionVisibleInChatWithoutReload": false,
+      "getSessionsRequestsAfterAgentRunNavigation": 0,
+      "sessionsAfterReload": [
+        "第四波验收代理",
+        "Fourth Wave Chat",
+        "Q4 Roadmap Review"
+      ],
+      "initialBootstrapPosts": [
+        {
+          "at": "2026-12-30T14:48:51.893Z",
+          "status": 200,
+          "requestId": "24188.4"
+        },
+        {
+          "at": "2026-12-30T14:48:51.898Z",
+          "status": 200,
+          "requestId": "24188.5"
+        }
+      ],
+      "stubRequests": [
+        {
+          "requestId": 1,
+          "at": "2026-12-30T14:48:40.631Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 1,
+          "roles": [
+            "user"
+          ],
+          "lastUserPreview": "请说明第四波 DSH 验收的要点，并返回 Markdown。",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "read_file",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 2745,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 2,
+          "at": "2026-12-30T14:48:42.260Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 1,
+          "roles": [
+            "user"
+          ],
+          "lastUserPreview": "请生成发布说明并触发失败回合 1 [fail]",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "read_file",
+            "write_file"
+          ],
+          "mode": "fail",
+          "bodyBytes": 2734,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 3,
+          "at": "2026-12-30T14:48:42.453Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 2,
+          "roles": [
+            "user",
+            "user"
+          ],
+          "lastUserPreview": "请生成发布说明并触发失败回合 2 [fail]",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "read_file",
+            "write_file"
+          ],
+          "mode": "fail",
+          "bodyBytes": 2814,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 4,
+          "at": "2026-12-30T14:50:13.801Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 2,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave chat: show Markdown and confirm tools after disabling read_file.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 2884,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 5,
+          "at": "2026-12-30T14:50:16.883Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 4,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave failure path [fail]",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "fail",
+          "bodyBytes": 3336,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 6,
+          "at": "2026-12-30T14:50:18.300Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 5,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave running-session delete guard probe.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 3412,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 7,
+          "at": "2026-12-30T14:50:35.434Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 3,
+          "roles": [
+            "system",
+            "system",
+            "user"
+          ],
+          "lastUserPreview": "请用 Markdown 总结第四波验收代理的运行结果。",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 2987,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 8,
+          "at": "2026-12-30T14:50:45.854Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "fourth-wave-provider-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 1,
+          "roles": [
+            "user"
+          ],
+          "lastUserPreview": "Reply with the single word OK.",
+          "toolsPresent": false,
+          "toolNames": [],
+          "mode": "normal",
+          "bodyBytes": 164,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 9,
+          "at": "2026-12-30T14:50:53.289Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "fourth-wave-provider-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 4,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave provider follow-up from Chat.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 3341,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        },
+        {
+          "requestId": 10,
+          "at": "2026-12-30T14:51:03.116Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "chiron-e2e-model",
+          "stream": true,
+          "streamOptions": {
+            "include_usage": true
+          },
+          "messageCount": 6,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "lastUserPreview": "Fourth wave after provider deletion.",
+          "toolsPresent": true,
+          "toolNames": [
+            "list_files",
+            "write_file"
+          ],
+          "mode": "normal",
+          "bodyBytes": 3788,
+          "authorizationPresent": true,
+          "authorizationBearerOk": true,
+          "bodyContainsExpectedKey": false
+        }
+      ]
+    }
+  },
+  "baselinePages": [
+    {
+      "id": "B01",
+      "page": "Home",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "01-home"
+      ],
+      "observed": "真实首页渲染，含导航、当前用户、会话与用量区域"
+    },
+    {
+      "id": "B02",
+      "page": "Workbench",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "02-workbench",
+        "03-workbench-readme-preview"
+      ],
+      "observed": "真实工作区树；点击 README 后 GET /v1/workspace/file 200，预览显示"
+    },
+    {
+      "id": "B03",
+      "page": "Knowledge",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "04-knowledge"
+      ],
+      "observed": "真实知识库列表与 1 个 KB、2 篇文档"
+    },
+    {
+      "id": "B04",
+      "page": "Memory",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "05-memory"
+      ],
+      "observed": "真实记忆列表，2 条种子记忆"
+    },
+    {
+      "id": "B05",
+      "page": "Skills",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "06-skills-before-market"
+      ],
+      "observed": "真实技能列表，安装前 2 条"
+    },
+    {
+      "id": "B06",
+      "page": "Agents",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "07-agents"
+      ],
+      "observed": "真实 Agent 列表，1 个启用 Agent"
+    },
+    {
+      "id": "B07",
+      "page": "Plugins",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "08-plugins-before-toggle"
+      ],
+      "observed": "真实插件/工具信息，3 个工具默认启用"
+    },
+    {
+      "id": "B08",
+      "page": "Market",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "09-market"
+      ],
+      "observed": "真实本地市场目录 3 条"
+    },
+    {
+      "id": "B09",
+      "page": "Media",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "10-media-baseline"
+      ],
+      "observed": "真实媒体列表，1 个种子文本资产"
+    },
+    {
+      "id": "B10",
+      "page": "Models",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "11-models-before-provider"
+      ],
+      "observed": "真实模型页，初始 Provider 0 个、旧环境变量 Provider 生效"
+    },
+    {
+      "id": "B11",
+      "page": "Notifications",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "12-notifications-before-cleanup"
+      ],
+      "observed": "真实通知列表，2 条未读 turn_failed"
+    },
+    {
+      "id": "B12",
+      "page": "Billing",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "13-billing"
+      ],
+      "observed": "真实用量页，token 统计可见"
+    },
+    {
+      "id": "B13",
+      "page": "Profile",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "14-profile-before-rename"
+      ],
+      "observed": "真实个人资料与账户信息"
+    },
+    {
+      "id": "B14",
+      "page": "Settings",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "15-settings-dark-zh"
+      ],
+      "observed": "真实偏好设置，初始 chiron-dark / zh-CN"
+    },
+    {
+      "id": "B15",
+      "page": "Admin",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "16-admin-users",
+        "17-admin-audit"
+      ],
+      "observed": "管理员用户列表与审计页均真实加载"
+    },
+    {
+      "id": "B16",
+      "page": "Chat",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "screenshots": [
+        "18-chat-initial"
+      ],
+      "observed": "Chat 默认空会话，SSE 未发送前正常渲染"
+    }
+  ],
+  "functionalChecks": [
+    {
+      "id": "A01",
+      "requirement": "2",
+      "name": "Market 安装 Code Review：真实 POST /v1/market/items/code-review/install 201",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "19-market-detail",
+        "20-market-installed"
+      ]
+    },
+    {
+      "id": "A02",
+      "requirement": "2",
+      "name": "返回 Skills 不点刷新：自动 GET /v1/skills 200，条目 2 → 3",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "06-skills-before-market",
+        "21-skills-auto-refreshed"
+      ]
+    },
+    {
+      "id": "A03",
+      "requirement": "2",
+      "name": "手动刷新一次：仅新增一次 GET /v1/skills（无循环）",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "22-skills-after-refresh"
+      ]
+    },
+    {
+      "id": "A04",
+      "requirement": "3",
+      "name": "Agent 运行：真实 POST /v1/agents/{id}/run 200；结果面板显示完成状态、会话 ID、Agent 名与 42/18 tokens",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "61-agent-run-panel",
+        "62-agent-run-result"
+      ]
+    },
+    {
+      "id": "A05",
+      "requirement": "3",
+      "name": "Agent 新建的会话在不 reload 时出现在 Chat 列表",
+      "status": {
+        "chrome": "fail",
+        "edge": "fail"
+      },
+      "evidence": [
+        "62-agent-run-result",
+        "63-chat-after-agent-run-no-reload"
+      ]
+    },
+    {
+      "id": "A06",
+      "requirement": "3",
+      "name": "刷新后 Chat 列表显示 Agent 新会话，并可打开/查看其消息",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "71-chat-agent-session-after-reload"
+      ]
+    },
+    {
+      "id": "A07",
+      "requirement": "4",
+      "name": "通知单条删除：确认后真实 DELETE 204/200，取消路径无请求，列表/未读徽标更新",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "29-notification-delete-confirm",
+        "30-notification-delete-canceled",
+        "31-notification-deleted"
+      ]
+    },
+    {
+      "id": "A08",
+      "requirement": "4",
+      "name": "通知标为已读，并完成清空已读的取消/确认路径（真实 POST /v1/notifications/clear-read 200，最终为空）",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "32-notification-marked-read",
+        "33-notification-clear-read-confirm",
+        "34-notifications-cleared-read-empty"
+      ]
+    },
+    {
+      "id": "A09",
+      "requirement": "4",
+      "name": "失败回合产生 1 条新通知；清空全部取消后列表保留，确认后真实 POST /v1/notifications/clear-all 200 并清空/去徽标",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "57-notifications-one-unread-after-failure",
+        "58-notification-clear-all-confirm",
+        "59-notification-clear-all-canceled",
+        "60-notifications-cleared-all-empty"
+      ]
+    },
+    {
+      "id": "A10",
+      "requirement": "5",
+      "name": "Plugins 停用 read_file：真实 PUT /v1/plugins/tools/read_file 200，按钮变为启用",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "42-plugins-before-disable",
+        "43-plugins-read-file-disabled"
+      ]
+    },
+    {
+      "id": "A11",
+      "requirement": "5",
+      "name": "刷新后 read_file 保持停用（GET /v1/plugins 中 enabled=false）",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "44-home-after-reload-tool-disabled",
+        "45-plugins-disabled-persisted"
+      ]
+    },
+    {
+      "id": "A12",
+      "requirement": "5",
+      "name": "停用后下一条 Chat 真实请求体仅带 list_files/write_file；stub 日志无 read_file",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "47-chat-markdown-reply-dark"
+      ]
+    },
+    {
+      "id": "A13",
+      "requirement": "6",
+      "name": "owner 新增 Provider：真实 POST /v1/models/providers 201；凭据字段只引用 CHIRON_OPENAI_API_KEY 名称",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "65-models-provider-form",
+        "66-models-provider-filled",
+        "67-models-provider-saved"
+      ]
+    },
+    {
+      "id": "A14",
+      "requirement": "6",
+      "name": "Provider 测试连接：真实 POST /v1/models/providers/{id}/probe 200，status=ok",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "68-models-provider-probe"
+      ]
+    },
+    {
+      "id": "A15",
+      "requirement": "6",
+      "name": "Provider 设为默认：真实 POST /v1/models/providers/{id}/default 200；effectiveSource 变为 registry",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "69-models-provider-default"
+      ]
+    },
+    {
+      "id": "A16",
+      "requirement": "6",
+      "name": "下一条 Chat 回合由新 Provider 服务：stub 记录 model=fourth-wave-provider-model",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "71-chat-agent-session-after-reload",
+        "72-chat-provider-followup"
+      ]
+    },
+    {
+      "id": "A17",
+      "requirement": "6",
+      "name": "删除默认 Provider：确认后真实 DELETE 204；列表回退旧环境变量 Provider，下一 Chat 回合 stub 记录 chiron-e2e-model",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "73-models-provider-before-delete",
+        "74-models-delete-confirm",
+        "75-models-provider-deleted",
+        "76-chat-after-provider-deleted"
+      ]
+    },
+    {
+      "id": "A18",
+      "requirement": "7",
+      "name": "Media 通过隐藏 input[type=file] 注入真实 PNG（497 B）：POST /v1/media 201；不使用假数据",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "23-media-before-upload",
+        "24-media-file-selected",
+        "25-media-binary-uploaded"
+      ]
+    },
+    {
+      "id": "A19",
+      "requirement": "7",
+      "name": "列表出现 sample-e2e.png；GET /v1/media/{id}/content 200；详情/图片预览真实显示 PNG",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "26-media-list-scrolled",
+        "27-media-detail-expanded",
+        "28-media-image-preview"
+      ]
+    },
+    {
+      "id": "A20",
+      "requirement": "7",
+      "name": "Media 文本上传路径在本轮再次执行",
+      "status": {
+        "chrome": "not_covered",
+        "edge": "not_covered"
+      },
+      "evidence": []
+    },
+    {
+      "id": "A21",
+      "requirement": "8",
+      "name": "Profile 改名：真实 PATCH /v1/auth/profile 200；表单、头像首字母、顶部/侧栏/Chat 侧栏同一 Shell 立即同步，重载持久化",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "35-profile-edit-form",
+        "36-profile-name-saved",
+        "37-profile-top-after-rename",
+        "64-models-before-add-provider"
+      ]
+    },
+    {
+      "id": "A22",
+      "requirement": "8",
+      "name": "密码策略拒绝（弱密码大写缺失）：仅客户端校验，未发送 POST /v1/auth/password",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "38-profile-password-initial",
+        "39-profile-password-policy-error"
+      ]
+    },
+    {
+      "id": "A23",
+      "requirement": "8",
+      "name": "设置强密码：真实 POST /v1/auth/password 200，UI 提示已设置且其他会话退出",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "40-profile-password-set"
+      ]
+    },
+    {
+      "id": "A24",
+      "requirement": "8",
+      "name": "已有密码后提交错误当前密码：真实 POST /v1/auth/password 400 invalid_current_password；UI 显示错误",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "41-profile-password-wrong-current"
+      ]
+    },
+    {
+      "id": "A25",
+      "requirement": "8",
+      "name": "设置密码后仍可通过 LoginPage 的本地 owner 免密入口登录（bootstrap_local）",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "83-login-page-after-logout",
+        "84-after-local-owner-login"
+      ]
+    },
+    {
+      "id": "A26",
+      "requirement": "9",
+      "name": "Chat Markdown 渲染标题、粗体、斜体、链接、无序列表、rust 代码块、表格；原始 HTML 以文本显示未执行",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "47-chat-markdown-reply-dark",
+        "84-after-local-owner-login"
+      ]
+    },
+    {
+      "id": "A27",
+      "requirement": "9",
+      "name": "暗色主题下 Markdown 表格正文可读",
+      "status": {
+        "chrome": "fail",
+        "edge": "fail"
+      },
+      "evidence": [
+        "47-chat-markdown-reply-dark"
+      ]
+    },
+    {
+      "id": "A28",
+      "requirement": "9",
+      "name": "浅色主题下 Markdown 表格正文可读（与暗色形成对照）",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "84-after-local-owner-login"
+      ]
+    },
+    {
+      "id": "A29",
+      "requirement": "9",
+      "name": "Chat 失败回合：stub [fail] 触发 HTTP 500 语义并显示“回复失败”；同时产生真实未读通知",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "48-chat-failure",
+        "57-notifications-one-unread-after-failure"
+      ]
+    },
+    {
+      "id": "A30",
+      "requirement": "9",
+      "name": "会话行内重命名：输入并点击保存，真实 PATCH /v1/sessions/{id} 200；列表与页头立即更新",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "51-chat-session-rename-editor",
+        "52-chat-session-renamed"
+      ]
+    },
+    {
+      "id": "A31",
+      "requirement": "9",
+      "name": "删除未选中会话：确认后真实 DELETE /v1/sessions/{id} 204，列表移除该会话",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "53-chat-session-delete-confirm",
+        "54-chat-session-deleted"
+      ]
+    },
+    {
+      "id": "A32",
+      "requirement": "9",
+      "name": "删除持久化：下一次 GET /v1/sessions 中不再包含被删会话",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "54-chat-session-deleted",
+        "71-chat-agent-session-after-reload"
+      ]
+    },
+    {
+      "id": "A33",
+      "requirement": "9",
+      "name": "当前会话切换：点击 Q4 与重命名会话，消息区/页头切换",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "55-chat-session-switched",
+        "56-chat-session-switched-back"
+      ]
+    },
+    {
+      "id": "A34",
+      "requirement": "9",
+      "name": "删除运行中会话被禁用：生成中点击垃圾桶无确认条、无 DELETE；截图显示生成中，完成后可正常删除",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "49-chat-delete-running-guard"
+      ]
+    },
+    {
+      "id": "A35",
+      "requirement": "10",
+      "name": "Settings 切换浅色 + English：两次 PUT /v1/preferences 200；reload 后保持 chiron-light/en-US",
+      "status": {
+        "chrome": "pass",
+        "edge": "pass"
+      },
+      "evidence": [
+        "77-settings-before-theme",
+        "78-settings-light-saved",
+        "79-settings-light-en",
+        "80-home-after-reload-prefs",
+        "81-settings-after-reload"
+      ]
+    },
+    {
+      "id": "A36",
+      "requirement": "10",
+      "name": "Settings 的 ar 语言与 RTL 切换",
+      "status": {
+        "chrome": "not_covered",
+        "edge": "not_covered"
+      },
+      "evidence": []
+    },
+    {
+      "id": "A37",
+      "requirement": "5",
+      "name": "模型真实发出对已禁用工具的工具调用并被拒绝（本轮 stub 只返回文本，不产生 tool_calls）",
+      "status": {
+        "chrome": "not_covered",
+        "edge": "not_covered"
+      },
+      "evidence": []
+    },
+    {
+      "id": "A38",
+      "requirement": "8",
+      "name": "使用新设置的密码完成一次密码登录（本轮只验证了本地 owner 免密入口仍可用）",
+      "status": {
+        "chrome": "not_covered",
+        "edge": "not_covered"
+      },
+      "evidence": []
+    }
+  ],
+  "technicalExpectations": {
+    "chrome": {
+      "total": 45,
+      "passed": 45,
+      "failed": 0
+    },
+    "edge": {
+      "total": 45,
+      "passed": 45,
+      "failed": 0
+    }
+  },
+  "totals": {
+    "pages": {
+      "chrome": 16,
+      "edge": 16,
+      "passed": 32,
+      "failed": 0
+    },
+    "functionalChecks": {
+      "chrome": {
+        "passed": 32,
+        "failed": 2,
+        "notCovered": 4,
+        "total": 38
+      },
+      "edge": {
+        "passed": 32,
+        "failed": 2,
+        "notCovered": 4,
+        "total": 38
+      }
+    },
+    "technicalExpectations": {
+      "chrome": {
+        "total": 45,
+        "passed": 45,
+        "failed": 0
+      },
+      "edge": {
+        "total": 45,
+        "passed": 45,
+        "failed": 0
+      },
+      "passed": 90,
+      "failed": 0
+    },
+    "screenshots": {
+      "perBrowser": 84,
+      "total": 168
+    },
+    "processExitAndCleanup": {
+      "browserExitCodes": {
+        "chrome": 0,
+        "edge": 0
+      },
+      "profileRemoved": true,
+      "worktreeRemoved": true,
+      "tempDirRemoved": true,
+      "unexpectedConsoleErrors": 0,
+      "unexpectedExceptions": 0,
+      "unexpectedHttpErrors": 0,
+      "unexpectedLoadingFailures": 0
+    }
+  },
+  "findings": [
+    {
+      "id": "agent-session-not-visible-until-reload",
+      "type": "new",
+      "severity": "medium",
+      "requirement": "3 / 9",
+      "title": "Agent 运行成功后新建的会话不会立即出现在已缓存的 Chat 列表，整页刷新后才出现",
+      "description": "真实 Agent 运行成功（POST 200，结果面板显示新会话已保存并称可在 Chat 找到），但从 Agent 页点回 Chat 后，侧栏仍只有运行前的 2 个会话，且没有发起 GET /v1/sessions；整页 reload 后同一 Chat 才请求 GET /v1/sessions 并显示 3 个会话（新增 Agent 会话可打开）。",
+      "evidence": {
+        "chrome": {
+          "agentRunRequest": "/v1/agents/agent_01a2c76877780009/run",
+          "agentRunStatus": 200,
+          "agentSessionId": "sess_db1d29cc4368f719ce1bb242fa8b5f6a",
+          "getSessionsCountAfterAgentRunNavigation": 0,
+          "sessionsAfterReload": [
+            "第四波验收代理",
+            "Fourth Wave Chat",
+            "Q4 Roadmap Review"
+          ],
+          "screenshots": [
+            "62-agent-run-result",
+            "63-chat-after-agent-run-no-reload",
+            "71-chat-agent-session-after-reload"
+          ]
+        },
+        "edge": {
+          "agentRunRequest": "/v1/agents/agent_01a2c76cc00e0009/run",
+          "agentRunStatus": 200,
+          "agentSessionId": "sess_c35ed1783292c1433b20dd1cb4fdfda9",
+          "getSessionsCountAfterAgentRunNavigation": 0,
+          "sessionsAfterReload": [
+            "第四波验收代理",
+            "Fourth Wave Chat",
+            "Q4 Roadmap Review"
+          ],
+          "screenshots": [
+            "62-agent-run-result",
+            "63-chat-after-agent-run-no-reload",
+            "71-chat-agent-session-after-reload"
+          ]
+        }
+      },
+      "impact": "用户按 Agent 结果提示去找新会话时会误以为会话丢失；数据已正确持久化，不丢失，但需整页刷新才能发现。",
+      "suggestedFix": "Agent 运行成功后使 Chat 会话列表缓存失效，或在进入 Chat 时重新拉取 /v1/sessions。"
+    },
+    {
+      "id": "markdown-table-body-unreadable-dark",
+      "type": "new",
+      "severity": "medium",
+      "requirement": "9",
+      "title": "暗色主题下 Chat Markdown 表格正文行几乎不可读；浅色主题正常",
+      "description": "Chat 中的 Markdown 标题、粗体、斜体、链接、列表、代码块与表头正常渲染，但暗色主题下表格正文行呈默认白色背景、浅色文字，行内容“行 A / 42”对比度极低；切换浅色主题/English 后同一表格清晰可读。原始 HTML 以纯文本转义显示，未执行。",
+      "evidence": {
+        "chrome": {
+          "dark": "47-chat-markdown-reply-dark",
+          "light": "84-after-local-owner-login"
+        },
+        "edge": {
+          "dark": "47-chat-markdown-reply-dark",
+          "light": "84-after-local-owner-login"
+        }
+      },
+      "impact": "暗色主题 Chat 回复中的表格数据不可读（内容实际存在，不是模型输出丢失）。",
+      "suggestedFix": "为 Markdown table body/cell 指定主题色背景与前景（或不要只给表头设置暗色背景），使暗色主题下表体背景跟随 palette。"
+    },
+    {
+      "id": "chrome-204-delete-abort-telemetry",
+      "type": "observation",
+      "severity": "info",
+      "title": "Chrome 将成功的 204 DELETE 记录为 ERR_ABORTED（退出登录、删除会话、删除 Provider）",
+      "description": "这三个 DELETE 在 Chrome 中均先收到 HTTP 204 响应且服务端日志记录 204，但 CDP Network.loadingFailed 标记 net::ERR_ABORTED；Edge 同样请求为 finished。属于此前基线仅退出登录出现过的遥测差异，现扩展到新增 DELETE 端点。未发现功能/数据影响。",
+      "evidence": {
+        "chrome": "dsh-visual-e2e-fourth-wave-chrome.json 的 requests/loadingFailures；status=204 且 outcome=failed 的 DELETE /v1/auth/session、/v1/sessions/{id}、/v1/models/providers/{id}",
+        "edge": "对应 DELETE 均为 204 finished；loadingFailures 仅 SSE"
+      }
+    },
+    {
+      "id": "duplicate-initial-auth-bootstrap",
+      "type": "known-observation",
+      "severity": "low",
+      "title": "初始加载/整页刷新仍并发发起两次本地 owner bootstrap POST /v1/auth/session",
+      "description": "每个浏览器的首次加载都在约 6 ms 内发起两次 POST /v1/auth/session，两次均 200；与 f5699d3 基线报告的重复 bootstrap 观察一致，未在第四波修复。",
+      "evidence": {
+        "chrome": [
+          {
+            "at": "2026-12-30T14:44:10.237Z",
+            "status": 200,
+            "requestId": "30200.4"
+          },
+          {
+            "at": "2026-12-30T14:44:10.243Z",
+            "status": 200,
+            "requestId": "30200.5"
+          }
+        ],
+        "edge": [
+          {
+            "at": "2026-12-30T14:48:51.893Z",
+            "status": 200,
+            "requestId": "24188.4"
+          },
+          {
+            "at": "2026-12-30T14:48:51.898Z",
+            "status": 200,
+            "requestId": "24188.5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "settings-arabic-label-tofu",
+      "type": "known-observation",
+      "severity": "low",
+      "title": "Settings 中阿拉伯语选项名仍显示为缺字方框",
+      "description": "Settings 的语言卡片中 ar 名称仍呈方框字形；本轮未切换 ar，RTL 行为未测。",
+      "evidence": {
+        "chrome": "15-settings-dark-zh",
+        "edge": "15-settings-dark-zh"
+      }
+    }
+  ],
+  "uncovered": [
+    {
+      "id": "ar-rtl",
+      "item": "10",
+      "description": "Settings 的 ar 语言与 RTL 布局未实际切换"
+    },
+    {
+      "id": "media-text-upload",
+      "item": "7",
+      "description": "Media 真实二进制 PNG 上传已覆盖；文本上传器本轮未再次提交"
+    },
+    {
+      "id": "disabled-tool-toolcall",
+      "item": "5",
+      "description": "插件停用后已验证服务端/请求体不再向模型提供 read_file；stub 不产生 tool_calls，因此“模型实际调用禁用工具被拒绝”未执行"
+    },
+    {
+      "id": "password-login",
+      "item": "8",
+      "description": "设置强密码后验证了本地 owner 免密入口登录；未用新密码做密码登录"
+    },
+    {
+      "id": "other",
+      "item": "general",
+      "description": "其它页面（Knowledge/Memory/Skills/Agents/Market/Media/Admin/Billing 等）的次级 CRUD、外部真实 LLM、其它浏览器与性能未扩展；局部页面基线已覆盖。"
+    }
+  ],
+  "artifacts": {
+    "markdown": "reports/dsh-visual-e2e-fourth-wave.md",
+    "summaryJson": "reports/dsh-visual-e2e-fourth-wave.json",
+    "chromeJson": "reports/dsh-visual-e2e-fourth-wave-chrome.json",
+    "edgeJson": "reports/dsh-visual-e2e-fourth-wave-edge.json",
+    "screenshots": "reports/dsh-visual-e2e-fourth-wave/{chrome,edge}/ (84 PNG + runtime-info.json + seed-result.json each)"
+  },
+  "cleanup": {
+    "serversStopped": [
+      {
+        "browser": "chrome",
+        "processes": [
+          "chiron-cli.exe pid 25084",
+          "python.exe pid 724"
+        ]
+      },
+      {
+        "browser": "edge",
+        "processes": [
+          "chiron-cli.exe pid 25308",
+          "python.exe pid 16632"
+        ]
+      }
+    ],
+    "browserInstances": {
+      "chrome": {
+        "closedByDriver": true,
+        "exitCode": 0,
+        "profileRemoved": true
+      },
+      "edge": {
+        "closedByDriver": true,
+        "exitCode": 0,
+        "profileRemoved": true
+      }
+    },
+    "portsReleased": [
+      14226,
+      14224,
+      42427,
+      42425,
+      7162,
+      7160
+    ],
+    "worktreeRemoved": true,
+    "worktreePath": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave\\wt",
+    "tempDirRemoved": true,
+    "tempDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave",
+    "leftoverProcesses": "none matched chiron-dsh-fourth-wave / final server PIDs; all tested ports free",
+    "leftoverBrowserProfiles": "none matched chiron-dsh-e2e-profile-* / chiron-e2e-browser-profile-*",
+    "sourceModifiedByThisTask": false,
+    "committedByThisTask": false,
+    "checkoutStashPushUsed": false,
+    "baselineEvidencePreserved": true,
+    "baselinePathsUntouched": [
+      "reports/dsh-visual-e2e.md",
+      "reports/dsh-visual-e2e.json",
+      "reports/dsh-visual-e2e-chrome.json",
+      "reports/dsh-visual-e2e-edge.json",
+      "reports/dsh-visual-e2e/",
+      "reports/dsh-visual-e2e-wasm-clock-blocker*"
+    ],
+    "repositoryHeadAtFinalization": "b7e7530d0e9305d5c9d23ff7b29b4c8ecb2a90a90c551ebc17141857e0afb784",
+    "note": "Main repository has concurrent owners' changes and advanced to b7e7530; this task did not modify/revert them. The test build came solely from the detached clean worktree at 5d8c655 and was removed. Remaining prunable worktree reasonix-session-tmp-.../wt74 is pre-existing and untouched."
+  }
+}

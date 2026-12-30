@@ -1,0 +1,342 @@
+{
+  "at": "2026-12-30T14:44:02.128Z",
+  "base": "http://127.0.0.1:14226",
+  "owner": {
+    "id": "usr_94e6c464295f034b0ba8d616ce763a06",
+    "email": "owner@chiron.local",
+    "name": "Local",
+    "role": "owner",
+    "tenant_id": 1
+  },
+  "sessions": {
+    "success": "sess_54ec3b391f596909b1fc9cdedb74d857",
+    "failed": "sess_414181e7b0f28d317b6cd8d79cf8348d",
+    "empty": "sess_a6a99f77757bb3c82330a036645a764b"
+  },
+  "knowledge_base_id": "kb_01a2c76876de0002",
+  "seed_skill_id": "skill_01a2c768774a0007",
+  "enabled_skill_id": "skill_01a2c76877550008",
+  "agent_id": "agent_01a2c76877780009",
+  "media_id": "media_01a2c768778d000a",
+  "extra_user_id": "usr_fourth_e2e_analyst",
+  "steps": [
+    {
+      "step": "owner_bootstrap",
+      "status": 200,
+      "user": {
+        "id": "usr_94e6c464295f034b0ba8d616ce763a06",
+        "email": "owner@chiron.local",
+        "name": "Local",
+        "role": "owner",
+        "tenant_id": 1
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_54ec3b391f596909b1fc9cdedb74d857/messages",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_54ec3b391f596909b1fc9cdedb74d857/turns",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "successful_turn",
+      "session_id": "sess_54ec3b391f596909b1fc9cdedb74d857",
+      "status": "completed",
+      "messages": [
+        {
+          "role": "assistant",
+          "seq": 2,
+          "content_chars": 228,
+          "preview": "# 第四波验收回复\n\n这是 **粗体** 与 *斜体*，并带 [链接文字](https://example.invalid/docs)。\n\n- 第一项：标题\n-"
+        }
+      ],
+      "input_tokens": 42,
+      "output_tokens": 18
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_414181e7b0f28d317b6cd8d79cf8348d/messages",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "failed_turn_1",
+      "status": 200,
+      "data_status": "failed",
+      "error": "provider endpoint returned an error status: status 500: local stub synthetic failure for notification test"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/sess_414181e7b0f28d317b6cd8d79cf8348d/messages",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "step": "failed_turn_2",
+      "status": 200,
+      "data_status": "failed",
+      "error": "provider endpoint returned an error status: status 500: local stub synthetic failure for notification test"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "notifications_after_failed_turns",
+      "total": 2,
+      "unread": 2,
+      "items": [
+        {
+          "id": "01a2c768760f0001",
+          "kind": "turn_failed"
+        },
+        {
+          "id": "01a2c76875450000",
+          "kind": "turn_failed"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases/kb_01a2c76876de0002/documents",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/knowledge/bases/kb_01a2c76876de0002/documents",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/knowledge/bases?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/knowledge/bases/kb_01a2c76876de0002/documents?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "knowledge",
+      "base_id": "kb_01a2c76876de0002",
+      "base_total": 1,
+      "doc_total": 2,
+      "docs": [
+        "Release Checklist",
+        "验收清单"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memories",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memories?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "memories",
+      "total": 2,
+      "count": 2
+    },
+    {
+      "method": "POST",
+      "path": "/v1/skills",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/skills",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/skills/skill_01a2c76877550008",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "skills",
+      "total": 2,
+      "skills": [
+        {
+          "name": "发布检查清单",
+          "enabled": true,
+          "source": "manual"
+        },
+        {
+          "name": "第四波验收助手",
+          "enabled": false,
+          "source": "manual"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agents?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "agents",
+      "total": 1,
+      "agents": [
+        {
+          "id": "agent_01a2c76877780009",
+          "name": "第四波验收代理",
+          "enabled": true,
+          "model": "chiron-e2e-model"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media",
+      "status": 201,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "media",
+      "uploaded_id": "media_01a2c768778d000a",
+      "filename": "fourth-wave-welcome.txt",
+      "total": 1,
+      "items": [
+        {
+          "filename": "fourth-wave-welcome.txt",
+          "size": 55
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/users?limit=50&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/users/usr_fourth_e2e_analyst",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/audit?limit=20&offset=0",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "admin",
+      "total_users": 2,
+      "roles": [
+        {
+          "email": "fourth.analyst@example.local",
+          "role": "member"
+        },
+        {
+          "email": "owner@chiron.local",
+          "role": "owner"
+        }
+      ],
+      "audit_total": 1,
+      "audit_actions": [
+        "admin.user.role_updated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/providers",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/plugins",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "step": "runtime",
+      "models_keys": [
+        "canManage",
+        "effectiveSource",
+        "effectiveProviderId",
+        "legacyProvider",
+        "items"
+      ],
+      "models_item_count": 0,
+      "plugin_keys": [
+        "agentConfigured",
+        "tools",
+        "provider",
+        "reason",
+        "capabilities"
+      ]
+    }
+  ]
+}
