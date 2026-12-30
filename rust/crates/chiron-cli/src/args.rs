@@ -9,10 +9,13 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use chiron_gateway::config::DEFAULT_BIND_ADDR;
+use serde_json::Value;
 
+use crate::endpoint::parse_base_url;
 use crate::error::CliError;
-use crate::health::{DEFAULT_BASE_URL as DEFAULT_HEALTH_BASE_URL, health_endpoint};
+use crate::health::{DEFAULT_BASE_URL, health_endpoint};
 use crate::server::validate_bind;
+use crate::settings::parse_setting_key;
 
 /// `serve` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,38 @@ pub struct HealthOptions {
     pub base_url: String,
 }
 
+/// `settings` 的子操作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsAction {
+    /// 列出全部白名单设置的生效/持久化/默认视图。
+    List,
+    /// 读取单个设置；网关没有单键 GET，实现上读取完整列表后在本地筛选。
+    Get {
+        /// 白名单设置键（已校验）。
+        key: String,
+    },
+    /// 以 CAS 语义更新单个设置。
+    Set {
+        /// 白名单设置键（已校验）。
+        key: String,
+        /// 已按网关白名单校验/规范化的类型化 JSON 值。
+        value: Value,
+        /// 调用方看到的当前 revision；与网关不一致时更新会失败（409）。
+        expected_revision: u64,
+    },
+}
+
+/// `settings` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsOptions {
+    /// `--url`：网关基地址，默认 `http://127.0.0.1:8080`；`/v1/admin/settings` 追加在其后。
+    pub base_url: String,
+    /// `--token-file`：含 bearer token 的文件；`-` 表示从标准输入读取一个 token。
+    pub token_file: PathBuf,
+    /// 要执行的设置操作。
+    pub action: SettingsAction,
+}
+
 /// 解析后的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -66,6 +101,8 @@ pub enum Command {
     Migrate(MigrateOptions),
     /// 请求网关 `/healthz` 并校验响应。
     Health(HealthOptions),
+    /// 通过运行中网关的 `/v1/admin/settings` API 读取或更新运行时设置。
+    Settings(SettingsOptions),
 }
 
 /// 解析命令行参数（`args` 不含程序名）。
@@ -84,7 +121,7 @@ where
         .into_iter();
     let Some(first) = args.next() else {
         return Err(CliError::usage(
-            "missing command; expected serve, migrate, health, help or --version",
+            "missing command; expected serve, migrate, health, settings, help or --version",
         ));
     };
     let first = first
@@ -103,9 +140,10 @@ where
         "serve" => parse_serve(args),
         "migrate" => parse_migrate(args),
         "health" => parse_health(args),
+        "settings" => parse_settings(args),
         other if other.starts_with('-') => Err(unknown_option(other)),
         other => Err(CliError::usage(format!(
-            "unknown command '{other}'; expected serve, migrate, health, help or --version"
+            "unknown command '{other}'; expected serve, migrate, health, settings, help or --version"
         ))),
     }
 }
@@ -123,6 +161,9 @@ pub fn help_text() -> &'static str {
         "  chiron-cli serve --data-dir <DIR> [--config <FILE>] [--workspace <DIR>] [--web-dir <DIR>] [--bind <ADDR>] [--allow-non-loopback]\n",
         "  chiron-cli migrate --data-dir <DIR>\n",
         "  chiron-cli health [--url <URL>]\n",
+        "  chiron-cli settings list [--url <URL>] --token-file <FILE>\n",
+        "  chiron-cli settings get <KEY> [--url <URL>] --token-file <FILE>\n",
+        "  chiron-cli settings set <KEY> --value <JSON> --expected-revision <N> [--url <URL>] --token-file <FILE>\n",
         "  chiron-cli --help | --version\n",
         "\n",
         "Commands:\n",
@@ -151,6 +192,17 @@ pub fn help_text() -> &'static str {
         "  health   GET <URL>/healthz and require a 2xx JSON response {\"status\":\"ok\"}.\n",
         "           Exits 0 on success; non-2xx, invalid JSON, an unexpected payload,\n",
         "           or an unreachable server exits 1.\n",
+        "  settings List, read, or update typed runtime settings through a running\n",
+        "           gateway's /v1/admin/settings API. A bearer token from an owner/admin\n",
+        "           session (POST /v1/auth/session) is required; pass it only through\n",
+        "           --token-file (or '-' to read it from stdin), never as an argument,\n",
+        "           and it is never printed. `list` and `get` need admin:read; `set`\n",
+        "           needs admin:write and requires --value as JSON plus the current\n",
+        "           --expected-revision (CAS; a stale revision fails with HTTP 409).\n",
+        "           Output shows effective, stored, default, source, requiresRestart,\n",
+        "           restartPending, revision and updatedAt. Keys and values are\n",
+        "           validated locally with the gateway's whitelist; the gateway is\n",
+        "           still the source of truth for permissions and CAS.\n",
         "\n",
         "Options:\n",
         "  --data-dir <DIR>      Data directory for serve/migrate; database is <DIR>/chiron.db.\n",
@@ -180,6 +232,15 @@ pub fn help_text() -> &'static str {
         "                        without it, 0.0.0.0, [::] and other non-loopback addresses are refused.\n",
         "  --url <URL>           Gateway base URL for health; default http://127.0.0.1:8080.\n",
         "                        A path prefix is kept; /healthz is appended unless already present.\n",
+        "                        For settings, /v1/admin/settings is appended to the base URL's path.\n",
+        "  --token-file <FILE>   File containing a bearer token for `settings`; '-' reads one\n",
+        "                        token from stdin. Trimmed; an optional leading 'Bearer ' is\n",
+        "                        accepted. Must be a regular file of at most 16 KiB. Token\n",
+        "                        contents are never written to stdout/stderr.\n",
+        "  --value <JSON>        Typed JSON value for `settings set` (for example true,\n",
+        "                        131072 or '[\"https://example.test\"]').\n",
+        "  --expected-revision <N>  Required for `settings set`: the revision shown by\n",
+        "                        `settings get`/`list` (0 when the key was never stored).\n",
         "  -h, --help            Print this help.\n",
         "  -V, --version         Print the version.\n",
         "\n",
@@ -210,7 +271,12 @@ fn parse_help_topic(args: std::vec::IntoIter<OsString>) -> Result<Command, CliEr
     let rest: Vec<OsString> = args.collect();
     match rest.as_slice() {
         [] => Ok(Command::Help),
-        [topic] if matches!(topic.to_str(), Some("serve" | "migrate" | "health")) => {
+        [topic]
+            if matches!(
+                topic.to_str(),
+                Some("serve" | "migrate" | "health" | "settings")
+            ) =>
+        {
             Ok(Command::Help)
         }
         [topic] => Err(CliError::usage(format!(
@@ -377,8 +443,168 @@ fn parse_health(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError>
         }
     }
 
-    let base_url = base_url.unwrap_or_else(|| DEFAULT_HEALTH_BASE_URL.to_owned());
+    let base_url = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
     Ok(Command::Health(HealthOptions { base_url }))
+}
+
+/// `settings` 的选项解析与键/值校验。
+///
+/// 键和类型化值复用网关的白名单校验（本地失败即为用法错误，不会发请求）；最终权限与
+/// revision/CAS 仍由网关判定。token 只能通过 `--token-file`（`-` 为标准输入）传入。
+fn parse_settings(args: std::vec::IntoIter<OsString>) -> Result<Command, CliError> {
+    let mut args = args;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut base_url: Option<String> = None;
+    let mut token_file: Option<PathBuf> = None;
+    let mut typed_value: Option<Value> = None;
+    let mut expected_revision: Option<u64> = None;
+
+    while let Some(arg) = args.next() {
+        let text = arg
+            .to_str()
+            .ok_or_else(|| CliError::usage("argument is not valid UTF-8"))?;
+        if text == "-h" || text == "--help" {
+            return Ok(Command::Help);
+        }
+        let (name, inline) = split_inline(text);
+        match name {
+            "--url" => {
+                if base_url.is_some() {
+                    return Err(duplicate_option(name));
+                }
+                let value = option_value(inline, &mut args, name)?;
+                let value = value.into_string().map_err(|_| {
+                    CliError::usage(format!("invalid value for '{name}': expected a UTF-8 URL"))
+                })?;
+                parse_base_url(&value, "gateway").map_err(|error| {
+                    CliError::usage(format!("invalid value for '{name}': {}", error.message()))
+                })?;
+                base_url = Some(value);
+            }
+            "--token-file" => {
+                if token_file.is_some() {
+                    return Err(duplicate_option(name));
+                }
+                let value = option_value(inline, &mut args, name)?;
+                token_file = Some(path_value(&value, name)?);
+            }
+            "--value" => {
+                if typed_value.is_some() {
+                    return Err(duplicate_option(name));
+                }
+                let value = option_value(inline, &mut args, name)?;
+                let value = value.into_string().map_err(|_| {
+                    CliError::usage(format!("invalid value for '{name}': expected UTF-8 JSON"))
+                })?;
+                let parsed = serde_json::from_str::<Value>(&value).map_err(|error| {
+                    CliError::usage(format!("invalid value for '{name}': {error}"))
+                })?;
+                typed_value = Some(parsed);
+            }
+            "--expected-revision" => {
+                if expected_revision.is_some() {
+                    return Err(duplicate_option(name));
+                }
+                let value = option_value(inline, &mut args, name)?;
+                let value = value.into_string().map_err(|_| {
+                    CliError::usage(format!(
+                        "invalid value for '{name}': expected an unsigned integer"
+                    ))
+                })?;
+                let parsed = value.trim().parse::<u64>().map_err(|_| {
+                    CliError::usage(format!(
+                        "invalid value '{value}' for '{name}': expected an unsigned integer revision (0 for a setting not yet stored)"
+                    ))
+                })?;
+                expected_revision = Some(parsed);
+            }
+            _ if text.starts_with('-') && text.len() > 1 => return Err(unknown_option(name)),
+            _ => positionals.push(text.to_owned()),
+        }
+    }
+
+    let action = match positionals.split_first() {
+        None => {
+            return Err(CliError::usage(
+                "missing settings action; expected list, get or set",
+            ));
+        }
+        Some((action, rest)) => match (action.as_str(), rest) {
+            ("list", []) => {
+                reject_set_only_options(&typed_value, &expected_revision)?;
+                SettingsAction::List
+            }
+            ("get", [key]) => {
+                reject_set_only_options(&typed_value, &expected_revision)?;
+                SettingsAction::Get {
+                    key: parse_setting_key(key)?.as_str().to_owned(),
+                }
+            }
+            ("set", [key]) => {
+                let key = parse_setting_key(key)?;
+                let raw_value = typed_value.ok_or_else(|| {
+                    CliError::usage("missing required option '--value <JSON>' for 'settings set'")
+                })?;
+                let expected_revision = expected_revision.ok_or_else(|| {
+                    CliError::usage(
+                        "missing required option '--expected-revision <N>' for 'settings set'",
+                    )
+                })?;
+                let value = key.normalize_value(&raw_value).map_err(|error| {
+                    CliError::usage(format!("invalid value for '--value': {error}"))
+                })?;
+                SettingsAction::Set {
+                    key: key.as_str().to_owned(),
+                    value,
+                    expected_revision,
+                }
+            }
+            ("get" | "set", []) => {
+                return Err(CliError::usage(format!(
+                    "settings {action} requires a setting key"
+                )));
+            }
+            ("list", [extra, ..]) => {
+                return Err(CliError::usage(format!("unexpected argument '{extra}'")));
+            }
+            ("get" | "set", [_, extra, ..]) => {
+                return Err(CliError::usage(format!("unexpected argument '{extra}'")));
+            }
+            (other, _) => {
+                return Err(CliError::usage(format!(
+                    "unknown settings action '{other}'; expected list, get or set"
+                )));
+            }
+        },
+    };
+
+    let base_url = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
+    let token_file = token_file.ok_or_else(|| {
+        CliError::usage("missing required option '--token-file <FILE>' for 'settings'")
+    })?;
+    Ok(Command::Settings(SettingsOptions {
+        base_url,
+        token_file,
+        action,
+    }))
+}
+
+/// `list`/`get` 不接受只属于 `settings set` 的选项。
+fn reject_set_only_options(
+    value: &Option<Value>,
+    expected_revision: &Option<u64>,
+) -> Result<(), CliError> {
+    if value.is_some() {
+        return Err(CliError::usage(
+            "option '--value' is only valid for 'settings set'",
+        ));
+    }
+    if expected_revision.is_some() {
+        return Err(CliError::usage(
+            "option '--expected-revision' is only valid for 'settings set'",
+        ));
+    }
+    Ok(())
 }
 
 /// 把 `--name=value` 拆成 `(name, Some(value))`；其他形式返回 `(text, None)`。
@@ -481,6 +707,18 @@ mod tests {
         );
         assert_eq!(
             parse(&["migrate", "-h"]).expect("migrate help"),
+            Command::Help
+        );
+        assert_eq!(
+            parse(&["help", "settings"]).expect("settings help topic"),
+            Command::Help
+        );
+        assert_eq!(
+            parse(&["settings", "--help"]).expect("settings help flag"),
+            Command::Help
+        );
+        assert_eq!(
+            parse(&["settings", "list", "-h"]).expect("settings action help"),
             Command::Help
         );
         assert_eq!(parse(&["--version"]).expect("version"), Command::Version);
@@ -767,6 +1005,328 @@ mod tests {
             );
             assert!(!message.contains("password"), "{url}: {message}");
             assert!(!message.contains("secret"), "{url}: {message}");
+        }
+    }
+
+    #[test]
+    fn settings_list_defaults_and_accepts_connection_options() {
+        assert_eq!(
+            parse(&["settings", "list", "--token-file", "token.txt"]).expect("settings list"),
+            Command::Settings(SettingsOptions {
+                base_url: "http://127.0.0.1:8080".to_owned(),
+                token_file: PathBuf::from("token.txt"),
+                action: SettingsAction::List,
+            })
+        );
+        assert_eq!(
+            parse(&[
+                "settings",
+                "--url=http://127.0.0.1:9000/prefix/",
+                "--token-file=-",
+                "list",
+            ])
+            .expect("options before the action"),
+            Command::Settings(SettingsOptions {
+                base_url: "http://127.0.0.1:9000/prefix/".to_owned(),
+                token_file: PathBuf::from("-"),
+                action: SettingsAction::List,
+            })
+        );
+    }
+
+    #[test]
+    fn settings_get_reads_a_validated_key() {
+        assert_eq!(
+            parse(&[
+                "settings",
+                "get",
+                "max_body_bytes",
+                "--token-file",
+                "token.txt",
+            ])
+            .expect("settings get"),
+            Command::Settings(SettingsOptions {
+                base_url: "http://127.0.0.1:8080".to_owned(),
+                token_file: PathBuf::from("token.txt"),
+                action: SettingsAction::Get {
+                    key: "max_body_bytes".to_owned(),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn settings_set_parses_typed_values_and_keeps_the_expected_revision() {
+        let cases = [
+            ("local_bootstrap", "false", serde_json::json!(false)),
+            ("max_body_bytes", "131072", serde_json::json!(131072)),
+            (
+                "cors_origins",
+                r#"[" https://a.example ", "https://a.example", "http://b.example:8080"]"#,
+                serde_json::json!(["https://a.example", "http://b.example:8080"]),
+            ),
+        ];
+        for (key, raw, expected) in cases {
+            assert_eq!(
+                parse(&[
+                    "settings",
+                    "set",
+                    key,
+                    "--value",
+                    raw,
+                    "--expected-revision",
+                    "3",
+                    "--token-file",
+                    "token.txt",
+                ])
+                .expect("settings set"),
+                Command::Settings(SettingsOptions {
+                    base_url: "http://127.0.0.1:8080".to_owned(),
+                    token_file: PathBuf::from("token.txt"),
+                    action: SettingsAction::Set {
+                        key: key.to_owned(),
+                        value: expected,
+                        expected_revision: 3,
+                    },
+                }),
+                "key: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_rejects_missing_options_and_bad_values() {
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            (vec!["settings"], "missing settings action"),
+            (
+                vec!["settings", "list"],
+                "missing required option '--token-file <FILE>'",
+            ),
+            (
+                vec!["settings", "get", "--token-file", "t"],
+                "settings get requires a setting key",
+            ),
+            (
+                vec!["settings", "set", "--token-file", "t"],
+                "settings set requires a setting key",
+            ),
+            (
+                vec!["settings", "set", "max_body_bytes", "--token-file", "t"],
+                "missing required option '--value <JSON>' for 'settings set'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "131072",
+                    "--token-file",
+                    "t",
+                ],
+                "missing required option '--expected-revision <N>' for 'settings set'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "65536",
+                    "--expected-revision=-1",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value '-1' for '--expected-revision'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "65536",
+                    "--expected-revision",
+                    "x",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value 'x' for '--expected-revision'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "not-json",
+                    "--expected-revision",
+                    "0",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value for '--value'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "1023",
+                    "--expected-revision",
+                    "0",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value for '--value'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "local_bootstrap",
+                    "--value",
+                    "\"true\"",
+                    "--expected-revision",
+                    "0",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value for '--value'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "nope",
+                    "--value",
+                    "1",
+                    "--expected-revision",
+                    "0",
+                    "--token-file",
+                    "t",
+                ],
+                "unknown setting key 'nope'",
+            ),
+            (
+                vec!["settings", "get", "nope", "--token-file", "t"],
+                "unknown setting key 'nope'",
+            ),
+            (
+                vec!["settings", "list", "--value", "1", "--token-file", "t"],
+                "option '--value' is only valid for 'settings set'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "get",
+                    "max_body_bytes",
+                    "--expected-revision",
+                    "0",
+                    "--token-file",
+                    "t",
+                ],
+                "option '--expected-revision' is only valid for 'settings set'",
+            ),
+            (
+                vec!["settings", "frobnicate", "--token-file", "t"],
+                "unknown settings action 'frobnicate'",
+            ),
+            (
+                vec!["settings", "list", "extra", "--token-file", "t"],
+                "unexpected argument 'extra'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "get",
+                    "max_body_bytes",
+                    "extra",
+                    "--token-file",
+                    "t",
+                ],
+                "unexpected argument 'extra'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "list",
+                    "--url",
+                    "ftp://127.0.0.1:8080",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value for '--url'",
+            ),
+            (
+                vec![
+                    "settings",
+                    "list",
+                    "--url",
+                    "http://user:password@127.0.0.1:8080",
+                    "--token-file",
+                    "t",
+                ],
+                "invalid value for '--url'",
+            ),
+            (
+                vec!["settings", "list", "--token-file", "t", "--token-file", "u"],
+                "option '--token-file' specified more than once",
+            ),
+            (
+                vec!["settings", "list", "--url"],
+                "option '--url' requires a value",
+            ),
+            (
+                vec!["settings", "list", "--token-file"],
+                "option '--token-file' requires a value",
+            ),
+            (
+                vec!["settings", "list", "--token-file="],
+                "option '--token-file' requires a non-empty value",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "--expected-revision",
+                    "0",
+                    "--token-file",
+                    "t",
+                ],
+                "option '--value' requires a value",
+            ),
+            (
+                vec![
+                    "settings",
+                    "set",
+                    "max_body_bytes",
+                    "--value",
+                    "1",
+                    "--expected-revision",
+                    "0",
+                    "--expected-revision",
+                    "1",
+                    "--token-file",
+                    "t",
+                ],
+                "option '--expected-revision' specified more than once",
+            ),
+            (
+                vec!["settings", "list", "--bogus", "--token-file", "t"],
+                "unknown option '--bogus'",
+            ),
+        ];
+        for (args, needle) in cases {
+            let message = usage_error(&args);
+            assert!(
+                message.contains(needle),
+                "args {args:?} must contain {needle:?}: {message}"
+            );
+            assert!(!message.contains("password"), "args {args:?}: {message}");
         }
     }
 

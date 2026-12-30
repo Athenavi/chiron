@@ -11,6 +11,7 @@ use chiron_gateway::config::{DEFAULT_HEALTH_PATH, HEALTH_STATUS_OK};
 use reqwest::Url;
 use serde_json::Value;
 
+use crate::endpoint::parse_base_url;
 use crate::error::CliError;
 
 /// 默认网关基地址。
@@ -49,26 +50,7 @@ impl fmt::Display for HealthReport {
 ///
 /// 非法输入返回 [`CliError::Usage`]；错误文案不回显原始 URL（可能含敏感 query）。
 pub fn health_endpoint(base_url: &str) -> Result<Url, CliError> {
-    let raw = base_url.trim().trim_end_matches('/');
-    if raw.is_empty() {
-        return Err(CliError::usage("health URL must not be empty"));
-    }
-    let mut url = Url::parse(raw)
-        .map_err(|error| CliError::usage(format!("health URL is not a valid URL: {error}")))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(CliError::usage("health URL must use http:// or https://"));
-    }
-    if url.host_str().is_none() {
-        return Err(CliError::usage("health URL must include a host"));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(CliError::usage("health URL must not embed credentials"));
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(CliError::usage(
-            "health URL must not contain a query string or fragment",
-        ));
-    }
+    let mut url = parse_base_url(base_url, "health")?;
     if !url.path().ends_with(DEFAULT_HEALTH_PATH) {
         url.path_segments_mut()
             .map_err(|()| CliError::usage("health URL cannot be used as a base URL"))?

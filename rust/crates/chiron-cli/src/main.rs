@@ -1,9 +1,10 @@
-//! `chiron-cli` 二进制入口：解析参数并分派到 `serve` / `migrate` / `health`。
+//! `chiron-cli` 二进制入口：解析参数并分派到 `serve` / `migrate` / `health` / `settings`。
 
 use std::process::ExitCode;
 
 use chiron_cli::{
-    CliError, Command, check_health, help_text, parse_args, run_migrate, server, version_text,
+    CliError, Command, check_health, help_text, parse_args, run_migrate, run_settings, server,
+    version_text,
 };
 
 #[tokio::main]
@@ -43,6 +44,11 @@ async fn run() -> Result<(), CliError> {
         Command::Health(options) => {
             let report = check_health(&options.base_url).await?;
             println!("{report}");
+            Ok(())
+        }
+        Command::Settings(options) => {
+            let report = run_settings(&options).await?;
+            print!("{report}");
             Ok(())
         }
     }

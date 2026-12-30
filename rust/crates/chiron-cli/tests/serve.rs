@@ -766,7 +766,16 @@ async fn cli_workspace_tools_run_tool_call_approval_write_and_final_reply() {
             .iter()
             .filter_map(|tool| tool["function"]["name"].as_str())
             .collect();
-        assert_eq!(names, vec!["list_files", "read_file", "write_file"]);
+        assert_eq!(
+            names,
+            vec![
+                "edit_file",
+                "list_files",
+                "read_file",
+                "search_files",
+                "write_file"
+            ]
+        );
         assert!(
             !request.to_string().contains(STUB_API_KEY),
             "the API key must not be serialized into the provider request body"
