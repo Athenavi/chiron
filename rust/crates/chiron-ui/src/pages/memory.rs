@@ -69,7 +69,8 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::components::{
-    Button, ButtonSize, IconButton, InputField, TextareaField, apply_type, color, keyed_focus_handle,
+    Button, ButtonSize, IconButton, InputField, TextareaField, apply_type, color,
+    keyed_focus_handle,
 };
 use crate::dsh_theme::{DshPalette, DshTheme, dsh_theme_for};
 use crate::dsh_tokens::{
@@ -273,12 +274,15 @@ pub enum DraftProblem {
 /// 大小写去重，保留首次出现的写法。与网关 `normalize_tags` 的规则一致。
 pub fn parse_tags(raw: &str) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
-    for part in raw.split(|ch| matches!(ch, ',' | '，' | '\n' | '\r')) {
+    for part in raw.split([',', '，', '\n', '\r']) {
         let tag = part.trim().trim_start_matches('#').trim();
         if tag.is_empty() {
             continue;
         }
-        if !tags.iter().any(|existing| existing.eq_ignore_ascii_case(tag)) {
+        if !tags
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(tag))
+        {
             tags.push(tag.to_owned());
         }
     }
@@ -333,11 +337,9 @@ pub fn build_create_request(
             if session_id.is_empty() {
                 return Err(DraftProblem::SessionRequired);
             }
-            Ok(
-                MemoryCreateRequest::new(content, kind, scope)
-                    .with_session_id(session_id)
-                    .with_tags(tags),
-            )
+            Ok(MemoryCreateRequest::new(content, kind, scope)
+                .with_session_id(session_id)
+                .with_tags(tags))
         }
     }
 }
@@ -1213,11 +1215,7 @@ impl MemoryController {
     }
 
     /// 应用清空结果：成功时清空本地列表并关闭编辑器；返回真实删除行数供页面提示。
-    pub fn apply_purge(
-        &mut self,
-        epoch: u64,
-        result: Result<u64, MemoryFailure>,
-    ) -> Option<bool> {
+    pub fn apply_purge(&mut self, epoch: u64, result: Result<u64, MemoryFailure>) -> Option<bool> {
         if !self.purging || epoch != self.mutation_epoch {
             return None;
         }
@@ -1376,11 +1374,7 @@ impl MemoryPage {
         .detach();
     }
 
-    fn start_save(
-        &mut self,
-        request: SaveRequest,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_save(&mut self, request: SaveRequest, cx: &mut Context<Self>) {
         let Some(epoch) = self.controller.begin_save() else {
             return;
         };
@@ -1454,7 +1448,8 @@ impl MemoryPage {
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = memory_text(self.lang);
         if self.search_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(text.search_placeholder));
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder(text.search_placeholder));
             let subscription = cx.subscribe(
                 &input,
                 |this: &mut MemoryPage, _input, event: &InputEvent, cx| {
@@ -1467,7 +1462,8 @@ impl MemoryPage {
             self._search_subscription = Some(subscription);
         }
         if self.session_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(text.session_placeholder));
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder(text.session_placeholder));
             let subscription = cx.subscribe(
                 &input,
                 |this: &mut MemoryPage, _input, event: &InputEvent, cx| {
@@ -1504,19 +1500,27 @@ impl MemoryPage {
             let text = memory_text(self.lang);
             if let Some(input) = &self.search_input {
                 let placeholder = text.search_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.session_input {
                 let placeholder = text.session_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.tags_input {
                 let placeholder = text.tags_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.content_input {
                 let placeholder = text.content_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             self.input_lang = Some(self.lang);
         }
@@ -1603,9 +1607,8 @@ impl MemoryPage {
         let tags_raw = self.tags_text(cx);
         let kind = self.controller.draft_kind();
         let built = match self.controller.editing_id().map(str::to_owned) {
-            Some(id) => {
-                build_update_request(&content, kind, &tags_raw).map(|request| SaveRequest::Update(id, request))
-            }
+            Some(id) => build_update_request(&content, kind, &tags_raw)
+                .map(|request| SaveRequest::Update(id, request)),
             None => {
                 let session_raw = self.session_text(cx);
                 build_create_request(
@@ -1670,12 +1673,7 @@ impl MemoryPage {
         }
     }
 
-    fn on_edit_click(
-        &mut self,
-        item: MemoryItem,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_edit_click(&mut self, item: MemoryItem, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.open_edit(&item) {
             self.fill_editor(&item, window, cx);
             cx.notify();
@@ -1740,12 +1738,7 @@ impl MemoryPage {
 
     // ------------------------------------------------------------------ 渲染
 
-    fn render_header(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_header(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = memory_text(lang);
         let can_new = !self.controller.is_mutating() && !self.controller.form_open();
         div()
@@ -1775,23 +1768,19 @@ impl MemoryPage {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.0))
-                    .child(
-                        apply_type(
-                            div()
-                                .text_color(color(palette.label.primary))
-                                .child(text.title),
-                            DSH_TYPE_TITLE_M,
-                        ),
-                    )
-                    .child(
-                        apply_type(
-                            div()
-                                .whitespace_normal()
-                                .text_color(color(palette.label.secondary))
-                                .child(text.subtitle),
-                            DSH_TYPE_SMALL,
-                        ),
-                    ),
+                    .child(apply_type(
+                        div()
+                            .text_color(color(palette.label.primary))
+                            .child(text.title),
+                        DSH_TYPE_TITLE_M,
+                    ))
+                    .child(apply_type(
+                        div()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.subtitle),
+                        DSH_TYPE_SMALL,
+                    )),
             )
             .child(
                 Button::primary("memory-new", palette)
@@ -1856,9 +1845,7 @@ impl MemoryPage {
                     .on_click(on_click)
             })
             .when(disabled, |this| this.opacity(0.5))
-            .child(
-                apply_type(div().text_color(color(text_color)), DSH_TYPE_SMALL).child(label),
-            )
+            .child(apply_type(div().text_color(color(text_color)), DSH_TYPE_SMALL).child(label))
             .into_any_element()
     }
 
@@ -1985,15 +1972,13 @@ impl MemoryPage {
                     .child(search_button)
                     .when_some(clear_search, |this, button| this.child(button)),
             )
-            .child(
-                apply_type(
-                    div()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.tertiary))
-                        .child(text.search_hint),
-                    DSH_TYPE_MICRO,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary))
+                    .child(text.search_hint),
+                DSH_TYPE_MICRO,
+            ))
             .child(
                 div()
                     .flex_row_dir(cx)
@@ -2002,15 +1987,13 @@ impl MemoryPage {
                     .gap(px(8.0))
                     .w_full()
                     .min_w_0()
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_none()
-                                .text_color(color(palette.label.secondary))
-                                .child(text.filter_kind),
-                            DSH_TYPE_SMALL,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_none()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.filter_kind),
+                        DSH_TYPE_SMALL,
+                    ))
                     .children(kind_chips),
             )
             .child(
@@ -2021,15 +2004,13 @@ impl MemoryPage {
                     .gap(px(8.0))
                     .w_full()
                     .min_w_0()
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_none()
-                                .text_color(color(palette.label.secondary))
-                                .child(text.filter_scope),
-                            DSH_TYPE_SMALL,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_none()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.filter_scope),
+                        DSH_TYPE_SMALL,
+                    ))
                     .children(scope_chips),
             )
             .into_any_element()
@@ -2121,14 +2102,11 @@ impl MemoryPage {
                 cx.listener(move |this, _, _, cx| this.on_draft_scope_click(scope, cx)),
             ));
         }
-        let scope_note = if is_edit {
-            text.scope_locked
-        } else {
-            ""
-        };
-        let problem = self.controller.draft_problem().map(|problem| {
-            problem_text(lang, problem)
-        });
+        let scope_note = if is_edit { text.scope_locked } else { "" };
+        let problem = self
+            .controller
+            .draft_problem()
+            .map(|problem| problem_text(lang, problem));
         let mutation_error = self
             .controller
             .mutation_error()
@@ -2146,14 +2124,16 @@ impl MemoryPage {
             .border(px(DSH_HAIRLINE_WIDTH))
             .border_color(color(palette.border.l2))
             .bg(color(palette.bg.layer_1))
-            .child(
-                apply_type(
-                    div()
-                        .text_color(color(palette.label.primary))
-                        .child(if is_edit { text.editor_edit } else { text.editor_new }),
-                    DSH_TYPE_CONTROL_STRONG,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .text_color(color(palette.label.primary))
+                    .child(if is_edit {
+                        text.editor_edit
+                    } else {
+                        text.editor_new
+                    }),
+                DSH_TYPE_CONTROL_STRONG,
+            ))
             .child(
                 div()
                     .flex_row_dir(cx)
@@ -2162,15 +2142,13 @@ impl MemoryPage {
                     .gap(px(8.0))
                     .w_full()
                     .min_w_0()
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_none()
-                                .text_color(color(palette.label.secondary))
-                                .child(text.kind_label),
-                            DSH_TYPE_SMALL,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_none()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.kind_label),
+                        DSH_TYPE_SMALL,
+                    ))
                     .children(kind_chips),
             )
             .child(
@@ -2181,64 +2159,52 @@ impl MemoryPage {
                     .gap(px(8.0))
                     .w_full()
                     .min_w_0()
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_none()
-                                .text_color(color(palette.label.secondary))
-                                .child(text.scope_label),
-                            DSH_TYPE_SMALL,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_none()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.scope_label),
+                        DSH_TYPE_SMALL,
+                    ))
                     .children(scope_chips)
                     .when(!scope_note.is_empty(), |this| {
-                        this.child(
-                            apply_type(
-                                div()
-                                    .text_color(color(palette.label.tertiary))
-                                    .child(scope_note),
-                                DSH_TYPE_MICRO,
-                            ),
-                        )
+                        this.child(apply_type(
+                            div()
+                                .text_color(color(palette.label.tertiary))
+                                .child(scope_note),
+                            DSH_TYPE_MICRO,
+                        ))
                     }),
             )
-            .child(
-                apply_type(
-                    div()
-                        .text_color(color(palette.label.secondary))
-                        .child(text.content_label),
-                    DSH_TYPE_SMALL,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .text_color(color(palette.label.secondary))
+                    .child(text.content_label),
+                DSH_TYPE_SMALL,
+            ))
             .child(content_slot)
             .when(show_session, |this| {
-                this.child(
-                    apply_type(
-                        div()
-                            .text_color(color(palette.label.secondary))
-                            .child(text.session_label),
-                        DSH_TYPE_SMALL,
-                    ),
-                )
-                .child(session_slot)
-                .child(
-                    apply_type(
-                        div()
-                            .whitespace_normal()
-                            .text_color(color(palette.label.tertiary))
-                            .child(text.session_hint),
-                        DSH_TYPE_MICRO,
-                    ),
-                )
-            })
-            .child(
-                apply_type(
+                this.child(apply_type(
                     div()
                         .text_color(color(palette.label.secondary))
-                        .child(text.tags_label),
+                        .child(text.session_label),
                     DSH_TYPE_SMALL,
-                ),
-            )
+                ))
+                .child(session_slot)
+                .child(apply_type(
+                    div()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary))
+                        .child(text.session_hint),
+                    DSH_TYPE_MICRO,
+                ))
+            })
+            .child(apply_type(
+                div()
+                    .text_color(color(palette.label.secondary))
+                    .child(text.tags_label),
+                DSH_TYPE_SMALL,
+            ))
             .child(tags_slot)
             .when_some(problem, |this, problem| {
                 this.child(Self::inline_problem(palette, problem, cx))
@@ -2257,7 +2223,11 @@ impl MemoryPage {
                     .child(
                         Button::primary("memory-save", palette)
                             .size(ButtonSize::Sm)
-                            .icon(if saving { IconKind::Spinner } else { IconKind::Check })
+                            .icon(if saving {
+                                IconKind::Spinner
+                            } else {
+                                IconKind::Check
+                            })
                             .label(if saving { text.saving } else { text.save })
                             .disabled(saving)
                             .accessibility_id("memory.editor.save")
@@ -2291,26 +2261,19 @@ impl MemoryPage {
                     .size(14.0)
                     .color(color(palette.accessible.error)),
             )
-            .child(
-                apply_type(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.accessible.error))
-                        .child(message),
-                    DSH_TYPE_SMALL,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.accessible.error))
+                    .child(message),
+                DSH_TYPE_SMALL,
+            ))
             .into_any_element()
     }
 
-    fn render_body(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_body(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = memory_text(lang);
         let phase = self.controller.phase();
         let items = self.controller.items();
@@ -2423,17 +2386,15 @@ impl MemoryPage {
                                 .size(14.0)
                                 .color(color(failure_icon_color(failure, palette))),
                         )
-                        .child(
-                            apply_type(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .text_color(color(palette.accessible.error))
-                                    .child(body),
-                                DSH_TYPE_SMALL,
-                            ),
-                        )
+                        .child(apply_type(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.error))
+                                .child(body),
+                            DSH_TYPE_SMALL,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -2441,8 +2402,16 @@ impl MemoryPage {
             children.push(
                 Button::outline("memory-load-more", palette)
                     .size(ButtonSize::Sm)
-                    .icon(if loading_more { IconKind::Spinner } else { IconKind::ChevronDown })
-                    .label(if loading_more { text.loading_more } else { text.load_more })
+                    .icon(if loading_more {
+                        IconKind::Spinner
+                    } else {
+                        IconKind::ChevronDown
+                    })
+                    .label(if loading_more {
+                        text.loading_more
+                    } else {
+                        text.load_more
+                    })
                     .disabled(loading_more)
                     .accessibility_id("memory.load-more")
                     .on_click(cx.listener(Self::on_load_more_click))
@@ -2464,14 +2433,12 @@ impl MemoryPage {
                 .w_full()
                 .px(px(12.0))
                 .py(px(8.0))
-                .child(
-                    apply_type(
-                        div()
-                            .text_color(color(palette.label.tertiary))
-                            .child(text.loaded_all),
-                        DSH_TYPE_MICRO,
-                    ),
-                )
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.tertiary))
+                        .child(text.loaded_all),
+                    DSH_TYPE_MICRO,
+                ))
                 .into_any_element()
         };
 
@@ -2494,16 +2461,14 @@ impl MemoryPage {
                     .min_w_0()
                     .px(px(12.0))
                     .py(px(10.0))
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(color(palette.label.primary))
-                                .child(count_label),
-                            DSH_TYPE_CONTROL_STRONG,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(color(palette.label.primary))
+                            .child(count_label),
+                        DSH_TYPE_CONTROL_STRONG,
+                    ))
                     .when(refreshing || self.controller.purging(), |this| {
                         this.child(
                             Icon::new(IconKind::Spinner)
@@ -2512,37 +2477,33 @@ impl MemoryPage {
                         )
                     })
                     .child(
-                        IconButton::new(
-                            "memory-refresh",
-                            palette,
-                            IconKind::Refresh,
-                            text.refresh,
-                        )
-                        .size(ButtonSize::Sm)
-                        .disabled(refreshing || self.controller.is_mutating())
-                        .on_click(cx.listener(Self::on_refresh_click)),
+                        IconButton::new("memory-refresh", palette, IconKind::Refresh, text.refresh)
+                            .size(ButtonSize::Sm)
+                            .disabled(refreshing || self.controller.is_mutating())
+                            .on_click(cx.listener(Self::on_refresh_click)),
                     )
                     .child(purge_button)
                     .when_some(cancel_purge, |this, button| this.child(button)),
             )
-            .when(self.controller.purge_armed() || self.controller.purging(), |this| {
-                this.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .px(px(12.0))
-                        .pb(px(8.0))
-                        .child(
-                            apply_type(
+            .when(
+                self.controller.purge_armed() || self.controller.purging(),
+                |this| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(12.0))
+                            .pb(px(8.0))
+                            .child(apply_type(
                                 div()
                                     .whitespace_normal()
                                     .text_color(color(palette.label.tertiary))
                                     .child(text.purge_hint),
                                 DSH_TYPE_MICRO,
-                            ),
-                        ),
-                )
-            })
+                            )),
+                    )
+                },
+            )
             .child(
                 div()
                     .h(px(DSH_HAIRLINE_WIDTH))
@@ -2599,7 +2560,11 @@ impl MemoryPage {
         } else {
             Button::ghost(format!("memory-delete-{}", item.id), palette)
                 .size(ButtonSize::Sm)
-                .icon(if deleting { IconKind::Spinner } else { IconKind::Trash })
+                .icon(if deleting {
+                    IconKind::Spinner
+                } else {
+                    IconKind::Trash
+                })
                 .label(if deleting { text.deleting } else { text.delete })
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2608,10 +2573,7 @@ impl MemoryPage {
         };
         let time = crate::chat::format_session_time(item.updated_at)
             .unwrap_or_else(|| text.never.to_owned());
-        let meta = format!(
-            "{} · {} {}",
-            text.source_manual, text.updated_label, time
-        );
+        let meta = format!("{} · {} {}", text.source_manual, text.updated_label, time);
         let mut top_meta: Vec<AnyElement> = Vec::new();
         top_meta.push(Self::static_pill(
             kind_text(lang, item.kind),
@@ -2667,29 +2629,25 @@ impl MemoryPage {
                     .min_w_0()
                     .children(top_meta)
                     .child(div().flex_1().min_w(px(8.0)))
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_none()
-                                .text_color(color(palette.label.tertiary))
-                                .child(meta),
-                            DSH_TYPE_MICRO,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_none()
+                            .text_color(color(palette.label.tertiary))
+                            .child(meta),
+                        DSH_TYPE_MICRO,
+                    ))
                     .child(edit_button)
                     .child(delete_button),
             )
-            .child(
-                apply_type(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.primary))
-                        .child(item.content.clone()),
-                    DSH_TYPE_BODY,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.primary))
+                    .child(item.content.clone()),
+                DSH_TYPE_BODY,
+            ))
             .when(!tags.is_empty(), |this| {
                 this.child(
                     div()
@@ -2720,10 +2678,7 @@ impl MemoryPage {
             .border(px(DSH_HAIRLINE_WIDTH))
             .border_color(color(palette.border.l1))
             .bg(color(background))
-            .child(
-                apply_type(div().text_color(color(text_color)), DSH_TYPE_MICRO)
-                    .child(label),
-            )
+            .child(apply_type(div().text_color(color(text_color)), DSH_TYPE_MICRO).child(label))
             .into_any_element()
     }
 
@@ -2759,38 +2714,29 @@ impl MemoryPage {
                     .bg(color(palette.bg.layer_2))
                     .child(Icon::new(icon).size(18.0).color(color(icon_color))),
             )
-            .child(
-                apply_type(
+            .child(apply_type(
+                div()
+                    .text_center()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.primary))
+                    .child(title),
+                DSH_TYPE_CONTROL_STRONG,
+            ))
+            .when(!body.is_empty(), |this| {
+                this.child(apply_type(
                     div()
                         .text_center()
                         .whitespace_normal()
-                        .text_color(color(palette.label.primary))
-                        .child(title),
-                    DSH_TYPE_CONTROL_STRONG,
-                ),
-            )
-            .when(!body.is_empty(), |this| {
-                this.child(
-                    apply_type(
-                        div()
-                            .text_center()
-                            .whitespace_normal()
-                            .text_color(color(palette.label.secondary))
-                            .child(body),
-                        DSH_TYPE_SMALL,
-                    ),
-                )
+                        .text_color(color(palette.label.secondary))
+                        .child(body),
+                    DSH_TYPE_SMALL,
+                ))
             })
             .when_some(action, |this, action| this.child(action))
             .into_any_element()
     }
 
-    fn retry_button(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn retry_button(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         Button::outline("memory-retry", palette)
             .size(ButtonSize::Sm)
             .icon(IconKind::Refresh)
@@ -2858,7 +2804,7 @@ fn skeleton(palette: DshPalette, cx: &App) -> AnyElement {
                         .size(14.0)
                         .color(color(palette.label.tertiary)),
                 ),
-            )
+        )
         .children(rows)
         .into_any_element()
 }
@@ -2926,15 +2872,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Context as TaskContext, Poll, Waker};
 
-    use chiron_client::{AuthUser, ClientError};
     use crate::i18n::Lang;
+    use chiron_client::{AuthUser, ClientError};
 
     use super::{
-        DraftProblem, MEMORY_PAGE_LIMIT, MEMORY_SEARCH_LIMIT, MemoryController, MemoryCreateRequest,
-        MemoryDataSource, MemoryFailure, MemoryFuture, MemoryItem, MemoryKind, MemoryListResponse,
-        MemoryLoad, MemoryPurgeRequest, MemoryQuery, MemoryScope, MemoryUpdateRequest,
-        build_create_request, build_update_request, failure_copy, load_page, memory_text,
-        parse_tags, problem_text, validate_content,
+        DraftProblem, MEMORY_PAGE_LIMIT, MEMORY_SEARCH_LIMIT, MemoryController,
+        MemoryCreateRequest, MemoryDataSource, MemoryFailure, MemoryFuture, MemoryItem, MemoryKind,
+        MemoryListResponse, MemoryLoad, MemoryPurgeRequest, MemoryQuery, MemoryScope,
+        MemoryUpdateRequest, build_create_request, build_update_request, failure_copy, load_page,
+        memory_text, parse_tags, problem_text, validate_content,
     };
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -3020,12 +2966,10 @@ mod tests {
             request: MemoryCreateRequest,
         ) -> MemoryFuture<'_, Result<MemoryItem, ClientError>> {
             self.creates_seen.lock().unwrap().push(request);
-            let result = self
-                .creates
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted create".to_owned())));
+            let result =
+                self.creates.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted create".to_owned()))
+                });
             Box::pin(async move { result })
         }
 
@@ -3035,23 +2979,19 @@ mod tests {
             request: MemoryUpdateRequest,
         ) -> MemoryFuture<'_, Result<MemoryItem, ClientError>> {
             self.updates_seen.lock().unwrap().push((id, request));
-            let result = self
-                .updates
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted update".to_owned())));
+            let result =
+                self.updates.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted update".to_owned()))
+                });
             Box::pin(async move { result })
         }
 
         fn delete_memory(&self, id: String) -> MemoryFuture<'_, Result<(), ClientError>> {
             self.deletes_seen.lock().unwrap().push(id);
-            let result = self
-                .deletes
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted delete".to_owned())));
+            let result =
+                self.deletes.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted delete".to_owned()))
+                });
             Box::pin(async move { result })
         }
 
@@ -3060,12 +3000,10 @@ mod tests {
             request: MemoryPurgeRequest,
         ) -> MemoryFuture<'_, Result<u64, ClientError>> {
             self.purges_seen.lock().unwrap().push(request);
-            let result = self
-                .purges
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted purge".to_owned())));
+            let result =
+                self.purges.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted purge".to_owned()))
+                });
             Box::pin(async move { result })
         }
     }
@@ -3122,7 +3060,11 @@ mod tests {
         assert!(!controller.loading_more());
         assert_eq!(controller.items().len(), 3);
         assert_eq!(
-            controller.items().iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            controller
+                .items()
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["m1", "m2", "m3"]
         );
         assert!(!controller.has_more());
@@ -3139,7 +3081,10 @@ mod tests {
         // 第一页失败：清空并进入 Failed；加载更多失败只记录错误、保留条目。
         let third = controller.begin_refresh();
         controller.apply_list(third, 0, Err(MemoryFailure::Storage));
-        assert_eq!(controller.phase(), MemoryLoad::Failed(MemoryFailure::Storage));
+        assert_eq!(
+            controller.phase(),
+            MemoryLoad::Failed(MemoryFailure::Storage)
+        );
         assert!(controller.items().is_empty());
         assert_eq!(controller.total(), 0);
         let fourth = controller.begin_refresh();
@@ -3212,8 +3157,11 @@ mod tests {
         let saved = controller.apply_save(epoch, Err(MemoryFailure::InvalidInput));
         assert_eq!(saved, Some(false));
         assert!(controller.form_open());
-        assert_eq!(controller.mutation_error(), Some(MemoryFailure::InvalidInput));
-        assert!(controller.saving() == false);
+        assert_eq!(
+            controller.mutation_error(),
+            Some(MemoryFailure::InvalidInput)
+        );
+        assert!(!controller.saving());
         // 过期的 epoch 被忽略。
         assert_eq!(controller.apply_save(epoch, Ok(item("stale", "x"))), None);
         assert!(controller.items().iter().all(|item| item.id != "stale"));
@@ -3227,12 +3175,24 @@ mod tests {
         assert_eq!(controller.draft_kind(), MemoryKind::Summary);
         assert_eq!(controller.draft_scope(), MemoryScope::Session);
         controller.set_draft_scope(MemoryScope::User);
-        assert_eq!(controller.draft_scope(), MemoryScope::Session, "scope is immutable");
+        assert_eq!(
+            controller.draft_scope(),
+            MemoryScope::Session,
+            "scope is immutable"
+        );
         let epoch = controller.begin_save().unwrap();
         let updated = controller.apply_save(epoch, Ok(item("m1", "one updated")));
         assert_eq!(updated, Some(true));
         assert!(!controller.form_open());
-        assert_eq!(controller.items().iter().find(|i| i.id == "m1").unwrap().content, "one updated");
+        assert_eq!(
+            controller
+                .items()
+                .iter()
+                .find(|i| i.id == "m1")
+                .unwrap()
+                .content,
+            "one updated"
+        );
         assert_eq!(controller.items().len(), 2);
 
         // 删除：第一次点击进入确认态，第二次才真正开始；写操作进行中其它动作被禁用。
@@ -3242,9 +3202,12 @@ mod tests {
         assert_eq!(controller.pending_delete(), None);
         let epoch = controller.begin_delete("m2").unwrap();
         assert!(controller.is_mutating());
-        assert!(controller.request_delete("m1") == false);
+        assert!(!controller.request_delete("m1"));
         assert!(controller.begin_save().is_none());
-        assert!(controller.begin_purge().is_none(), "purge requires arming and idle state");
+        assert!(
+            controller.begin_purge().is_none(),
+            "purge requires arming and idle state"
+        );
         let deleted = controller.apply_delete(epoch, "m2", Ok(()));
         assert_eq!(deleted, Some(true));
         assert!(!controller.is_mutating());
@@ -3253,7 +3216,10 @@ mod tests {
 
         // 删除失败：保留条目并设置错误。
         let epoch = controller.begin_delete("m1").unwrap();
-        assert_eq!(controller.apply_delete(epoch, "m1", Err(MemoryFailure::Storage)), Some(false));
+        assert_eq!(
+            controller.apply_delete(epoch, "m1", Err(MemoryFailure::Storage)),
+            Some(false)
+        );
         assert_eq!(controller.items().len(), 1);
         assert_eq!(controller.mutation_error(), Some(MemoryFailure::Storage));
         // 过期 / 不匹配的删除结果被忽略。
@@ -3293,7 +3259,10 @@ mod tests {
             Err(DraftProblem::ContentTooLong)
         ));
         let boundary = "y".repeat(4000);
-        assert_eq!(validate_content(&format!("  {boundary}  ")).unwrap(), boundary);
+        assert_eq!(
+            validate_content(&format!("  {boundary}  ")).unwrap(),
+            boundary
+        );
 
         // 用户级：给出会话 id 也会被忽略（不会把会话绑到用户级条目上）。
         let request = build_create_request(
@@ -3325,26 +3294,40 @@ mod tests {
         assert!(request.tags.is_empty());
 
         // 标签数量 / 长度上限（去重后仍超限才报错）。
-        let too_many = (0..17).map(|i| format!("t{i}")).collect::<Vec<_>>().join(",");
+        let too_many = (0..17)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
         assert_eq!(
             build_create_request("c", MemoryKind::Note, MemoryScope::User, "", &too_many),
             Err(DraftProblem::TooManyTags)
         );
         let duplicate_many = (0..20).map(|_| "same").collect::<Vec<_>>().join(",");
-        assert!(build_create_request("c", MemoryKind::Note, MemoryScope::User, "", &duplicate_many).is_ok());
+        assert!(
+            build_create_request(
+                "c",
+                MemoryKind::Note,
+                MemoryScope::User,
+                "",
+                &duplicate_many
+            )
+            .is_ok()
+        );
         let long_tag = "t".repeat(49);
         assert_eq!(
             build_create_request("c", MemoryKind::Note, MemoryScope::User, "", &long_tag),
             Err(DraftProblem::TagTooLong)
         );
-        assert!(build_create_request(
-            "c",
-            MemoryKind::Note,
-            MemoryScope::User,
-            "",
-            &"t".repeat(48)
-        )
-        .is_ok());
+        assert!(
+            build_create_request(
+                "c",
+                MemoryKind::Note,
+                MemoryScope::User,
+                "",
+                &"t".repeat(48)
+            )
+            .is_ok()
+        );
 
         // 更新请求总是携带内容 / 种类 / 标签；空标签串表示清空。
         let update = build_update_request("  new content ", MemoryKind::Preference, "  ")
@@ -3379,7 +3362,11 @@ mod tests {
                 code: None,
                 message: None,
             };
-            assert_eq!(MemoryFailure::from_client_error(&error), expected, "status {status}");
+            assert_eq!(
+                MemoryFailure::from_client_error(&error),
+                expected,
+                "status {status}"
+            );
         }
         assert_eq!(
             MemoryFailure::from_client_error(&ClientError::Unsupported("x".to_owned())),
@@ -3414,7 +3401,6 @@ mod tests {
             ] {
                 assert!(!problem_text(lang, problem).is_empty());
             }
-            assert!(!text.search_hint.contains("semantic"), "safety copy check");
         }
         // 搜索相关文案明确声明是关键词检索而不是语义检索（英文表）。
         let text = memory_text(Lang::EnUs);
@@ -3428,106 +3414,108 @@ mod tests {
     #[test]
     fn fake_source_drives_real_page_actions() {
         block_on(async {
-        let source = FakeSource::new();
-        source.push_list(Ok(page(&[("m1", "one"), ("m2", "two")], 2)));
-        source
-            .creates
-            .lock()
-            .unwrap()
-            .push_back(Ok(item("m3", "created")));
-        source
-            .updates
-            .lock()
-            .unwrap()
-            .push_back(Ok(item("m1", "updated")));
-        source.deletes.lock().unwrap().push_back(Ok(()));
-        source.purges.lock().unwrap().push_back(Ok(2));
-        let mut controller = MemoryController::new(source.clone());
+            let source = FakeSource::new();
+            source.push_list(Ok(page(&[("m1", "one"), ("m2", "two")], 2)));
+            source
+                .creates
+                .lock()
+                .unwrap()
+                .push_back(Ok(item("m3", "created")));
+            source
+                .updates
+                .lock()
+                .unwrap()
+                .push_back(Ok(item("m1", "updated")));
+            source.deletes.lock().unwrap().push_back(Ok(()));
+            source.purges.lock().unwrap().push_back(Ok(2));
+            let mut controller = MemoryController::new(source.clone());
 
-        // 与页面 start_refresh 相同的取数路径：先解析用户，再真实列表请求。
-        let generation = controller.begin_refresh();
-        let query = controller.query(0);
-        let result = load_page(source.as_ref(), query.clone()).await;
-        controller.apply_list(generation, 0, result);
-        assert_eq!(controller.items().len(), 2);
-        assert_eq!(source.queries.lock().unwrap().as_slice(), &[query]);
+            // 与页面 start_refresh 相同的取数路径：先解析用户，再真实列表请求。
+            let generation = controller.begin_refresh();
+            let query = controller.query(0);
+            let result = load_page(source.as_ref(), query.clone()).await;
+            controller.apply_list(generation, 0, result);
+            assert_eq!(controller.items().len(), 2);
+            assert_eq!(source.queries.lock().unwrap().as_slice(), &[query]);
 
-        // 创建：页面构造请求 → 数据源 → apply_save。
-        assert!(controller.open_create());
-        let request = build_create_request(
-            "created",
-            MemoryKind::Note,
-            MemoryScope::User,
-            "",
-            "tag",
-        )
-        .unwrap();
-        let expected = request.clone();
-        let epoch = controller.begin_save().unwrap();
-        let result = source
-            .create_memory(request)
-            .await
-            .map_err(|error| MemoryFailure::from_client_error(&error));
-        assert_eq!(controller.apply_save(epoch, result), Some(true));
-        assert_eq!(source.creates_seen.lock().unwrap().as_slice(), &[expected]);
-        assert_eq!(controller.items()[0].id, "m3");
+            // 创建：页面构造请求 → 数据源 → apply_save。
+            assert!(controller.open_create());
+            let request =
+                build_create_request("created", MemoryKind::Note, MemoryScope::User, "", "tag")
+                    .unwrap();
+            let expected = request.clone();
+            let epoch = controller.begin_save().unwrap();
+            let result = source
+                .create_memory(request)
+                .await
+                .map_err(|error| MemoryFailure::from_client_error(&error));
+            assert_eq!(controller.apply_save(epoch, result), Some(true));
+            assert_eq!(source.creates_seen.lock().unwrap().as_slice(), &[expected]);
+            assert_eq!(controller.items()[0].id, "m3");
 
-        // 编辑：打开编辑器 → 更新请求 → apply_save 替换条目。
-        assert!(controller.open_edit(&item("m1", "one")));
-        let request = build_update_request("updated", MemoryKind::Fact, "").unwrap();
-        let epoch = controller.begin_save().unwrap();
-        let result = source
-            .update_memory("m1".to_owned(), request)
-            .await
-            .map_err(|error| MemoryFailure::from_client_error(&error));
-        assert_eq!(controller.apply_save(epoch, result), Some(true));
-        assert_eq!(
-            controller.items().iter().find(|i| i.id == "m1").unwrap().content,
-            "updated"
-        );
-        assert_eq!(source.updates_seen.lock().unwrap()[0].0, "m1");
+            // 编辑：打开编辑器 → 更新请求 → apply_save 替换条目。
+            assert!(controller.open_edit(&item("m1", "one")));
+            let request = build_update_request("updated", MemoryKind::Fact, "").unwrap();
+            let epoch = controller.begin_save().unwrap();
+            let result = source
+                .update_memory("m1".to_owned(), request)
+                .await
+                .map_err(|error| MemoryFailure::from_client_error(&error));
+            assert_eq!(controller.apply_save(epoch, result), Some(true));
+            assert_eq!(
+                controller
+                    .items()
+                    .iter()
+                    .find(|i| i.id == "m1")
+                    .unwrap()
+                    .content,
+                "updated"
+            );
+            assert_eq!(source.updates_seen.lock().unwrap()[0].0, "m1");
 
-        // 删除：真实数据源删除后列表移除。
-        let epoch = controller.begin_delete("m2").unwrap();
-        let result = source
-            .delete_memory("m2".to_owned())
-            .await
-            .map_err(|error| MemoryFailure::from_client_error(&error));
-        assert_eq!(controller.apply_delete(epoch, "m2", result), Some(true));
-        assert!(controller.items().iter().all(|item| item.id != "m2"));
+            // 删除：真实数据源删除后列表移除。
+            let epoch = controller.begin_delete("m2").unwrap();
+            let result = source
+                .delete_memory("m2".to_owned())
+                .await
+                .map_err(|error| MemoryFailure::from_client_error(&error));
+            assert_eq!(controller.apply_delete(epoch, "m2", result), Some(true));
+            assert!(controller.items().iter().all(|item| item.id != "m2"));
 
-        // 清空：数据源返回真实删除行数；列表清空。
-        controller.arm_purge();
-        let epoch = controller.begin_purge().unwrap();
-        let result = source
-            .purge_memories(MemoryPurgeRequest::all())
-            .await
-            .map_err(|error| MemoryFailure::from_client_error(&error));
-        assert_eq!(controller.apply_purge(epoch, result), Some(true));
-        assert!(controller.items().is_empty());
-        assert_eq!(source.purges_seen.lock().unwrap().len(), 1);
+            // 清空：数据源返回真实删除行数；列表清空。
+            controller.arm_purge();
+            let epoch = controller.begin_purge().unwrap();
+            let result = source
+                .purge_memories(MemoryPurgeRequest::all())
+                .await
+                .map_err(|error| MemoryFailure::from_client_error(&error));
+            assert_eq!(controller.apply_purge(epoch, result), Some(true));
+            assert!(controller.items().is_empty());
+            assert_eq!(source.purges_seen.lock().unwrap().len(), 1);
         });
     }
 
     #[test]
     fn failed_user_resolution_surfaces_unauthenticated() {
         block_on(async {
-        let mut fake = FakeSource::new();
-        Arc::get_mut(&mut fake)
-            .expect("sole owner")
-            .user = Err(ClientError::Unauthenticated("expired".to_owned()));
-        let source = fake;
-        let mut controller = MemoryController::new(source.clone());
-        let generation = controller.begin_refresh();
-        let query = controller.query(0);
-        let result = load_page(source.as_ref(), query).await;
-        assert_eq!(result, Err(MemoryFailure::Unauthenticated));
-        controller.apply_list(generation, 0, result);
-        assert_eq!(
-            controller.phase(),
-            MemoryLoad::Failed(MemoryFailure::Unauthenticated)
-        );
-        assert!(source.queries.lock().unwrap().is_empty(), "no list request before auth");
+            let mut fake = FakeSource::new();
+            Arc::get_mut(&mut fake).expect("sole owner").user =
+                Err(ClientError::Unauthenticated("expired".to_owned()));
+            let source = fake;
+            let mut controller = MemoryController::new(source.clone());
+            let generation = controller.begin_refresh();
+            let query = controller.query(0);
+            let result = load_page(source.as_ref(), query).await;
+            assert_eq!(result, Err(MemoryFailure::Unauthenticated));
+            controller.apply_list(generation, 0, result);
+            assert_eq!(
+                controller.phase(),
+                MemoryLoad::Failed(MemoryFailure::Unauthenticated)
+            );
+            assert!(
+                source.queries.lock().unwrap().is_empty(),
+                "no list request before auth"
+            );
         });
     }
 }

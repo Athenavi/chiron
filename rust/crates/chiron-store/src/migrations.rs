@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -34,6 +34,12 @@ const MIGRATION_V9: &str = include_str!("schema_v9.sql");
 
 /// 版本 10：按用户 / 租户隔离的 Agent Profiles（`agents`）。
 const MIGRATION_V10: &str = include_str!("schema_v10.sql");
+
+/// 版本 11：按租户隔离的管理审计事件（`audit_events`）。
+const MIGRATION_V11: &str = include_str!("schema_v11.sql");
+
+/// 版本 12：按用户 / 租户隔离的媒体资产元数据（`media_assets`；字节存于媒体目录）。
+const MIGRATION_V12: &str = include_str!("schema_v12.sql");
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -126,8 +132,14 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 10 {
         apply_v10(conn)?;
     }
+    if current < 11 {
+        apply_v11(conn)?;
+    }
+    if current < 12 {
+        apply_v12(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 10, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 12, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -241,6 +253,23 @@ fn apply_v9(conn: &mut Connection) -> StoreResult<()> {
 /// 完成，失败时不会留下表、索引或版本号。
 fn apply_v10(conn: &mut Connection) -> StoreResult<()> {
     apply_script(conn, MIGRATION_V10, "PRAGMA user_version = 10;")
+}
+
+/// 应用版本 11：新建按租户隔离的管理审计事件表（`audit_events`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v10 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。审计只追加，不提供更新/删除迁移。
+fn apply_v11(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V11, "PRAGMA user_version = 11;")
+}
+
+/// 应用版本 12：新建按 (tenant_id, user_id) 隔离的媒体资产元数据表（`media_assets`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v11 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。字节内容不在数据库中，由 `media` 模块写入
+/// 服务端配置的媒体目录。
+fn apply_v12(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V12, "PRAGMA user_version = 12;")
 }
 
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
@@ -1171,10 +1200,20 @@ mod tests {
               read_at, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 10)";
         let too_long = "x".repeat(501);
-        let cases: Vec<(
-            &str,
-            (&str, i64, &str, &str, &str, &str, Option<&str>, &str),
-        )> = vec![
+        type NotificationCase<'a> = (
+            &'a str,
+            (
+                &'a str,
+                i64,
+                &'a str,
+                &'a str,
+                &'a str,
+                &'a str,
+                Option<&'a str>,
+                &'a str,
+            ),
+        );
+        let cases: Vec<NotificationCase<'_>> = vec![
             (
                 "unsupported kind (payment notification)",
                 ("n4", 1, "u1", "payment_succeeded", "s1", "t1", None, "k1"),
@@ -1299,10 +1338,7 @@ mod tests {
         assert_eq!(preexisting, 0, "v6 must not have a memories table");
 
         assert_eq!(apply(&mut conn).expect("upgrade to v7"), SCHEMA_VERSION);
-        assert_eq!(
-            current_version(&conn).expect("v7 version"),
-            SCHEMA_VERSION
-        );
+        assert_eq!(current_version(&conn).expect("v7 version"), SCHEMA_VERSION);
         assert_eq!(memory_count(&conn), 0, "migration must not seed rows");
 
         let title: String = conn
@@ -1318,9 +1354,11 @@ mod tests {
             .expect("message survives");
         assert_eq!(message, "kept message");
         let notification: String = conn
-            .query_row("SELECT detail FROM notifications WHERE id = 'n1'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT detail FROM notifications WHERE id = 'n1'",
+                [],
+                |row| row.get(0),
+            )
             .expect("notification survives");
         assert_eq!(notification, "provider failed");
         let preference: String = conn
@@ -1403,11 +1441,8 @@ mod tests {
              (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
               created_at, updated_at)
              VALUES (?1, 1, 'u1', ?2, 'fact', 'user', NULL, ?3, 'manual', 1, 1)";
-        conn.execute(
-            valid,
-            params!["m-ok", "within limits", "[\"tag\"]"],
-        )
-        .expect("valid memory must be accepted");
+        conn.execute(valid, params!["m-ok", "within limits", "[\"tag\"]"])
+            .expect("valid memory must be accepted");
         // 标签数上限的边界：16 个标签可插入，17 个由 CHECK 拒绝。
         let sixteen = format!(
             "[{}]",
@@ -1431,7 +1466,23 @@ mod tests {
               created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
         let long_content = "x".repeat(4001);
-        let cases: Vec<(&str, (String, i64, &str, &str, &str, &str, Option<&str>, &str, &str, i64, i64))> = vec![
+        type MemoryCase<'a> = (
+            &'a str,
+            (
+                String,
+                i64,
+                &'a str,
+                &'a str,
+                &'a str,
+                &'a str,
+                Option<&'a str>,
+                &'a str,
+                &'a str,
+                i64,
+                i64,
+            ),
+        );
+        let cases: Vec<MemoryCase<'_>> = vec![
             (
                 "blank id",
                 (
@@ -1665,8 +1716,7 @@ mod tests {
             let result = conn.execute(
                 insert,
                 params![
-                    id, tenant, user, content, kind, scope, session, tags, source, created,
-                    updated
+                    id, tenant, user, content, kind, scope, session, tags, source, created, updated
                 ],
             );
             assert!(result.is_err(), "{label} must be rejected by the schema");
@@ -1741,16 +1791,19 @@ mod tests {
         assert_eq!(preexisting, 0, "v9 must not have an agents table");
 
         assert_eq!(apply(&mut conn).expect("upgrade to v10"), SCHEMA_VERSION);
-        assert_eq!(
-            current_version(&conn).expect("v10 version"),
-            SCHEMA_VERSION
-        );
+        assert_eq!(current_version(&conn).expect("v10 version"), SCHEMA_VERSION);
         assert_eq!(agent_count(&conn), 0, "migration must not seed agents");
 
         for (sql, expected) in [
             ("SELECT title FROM sessions WHERE id = 's1'", "kept session"),
-            ("SELECT content FROM messages WHERE id = 'm1'", "kept message"),
-            ("SELECT name FROM knowledge_bases WHERE id = 'kb1'", "kept kb"),
+            (
+                "SELECT content FROM messages WHERE id = 'm1'",
+                "kept message",
+            ),
+            (
+                "SELECT name FROM knowledge_bases WHERE id = 'kb1'",
+                "kept kb",
+            ),
             ("SELECT name FROM skills WHERE id = 'sk1'", "Kept Skill"),
             ("SELECT email FROM users WHERE id = 'u1'", "u1@example.com"),
         ] {
@@ -1785,9 +1838,11 @@ mod tests {
         assert_eq!(apply(&mut conn).expect("replay v10"), SCHEMA_VERSION);
         assert_eq!(agent_count(&conn), 1);
         let kept: String = conn
-            .query_row("SELECT instructions FROM agents WHERE id = 'ag1'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT instructions FROM agents WHERE id = 'ag1'",
+                [],
+                |row| row.get(0),
+            )
             .expect("agent survives replay");
         assert_eq!(kept, "be thorough");
     }
@@ -1900,67 +1955,187 @@ mod tests {
         let long_description = "d".repeat(1001);
         let long_model = "m".repeat(201);
         let long_tools = format!("[\"{}\"]", "t".repeat(5000));
-        let cases: Vec<(&str, (&str, i64, &str, &str, &str, &str, &str, Option<&str>, &str, &str, i64, i64, i64))> = vec![
+        type AgentCase<'a> = (
+            &'a str,
+            (
+                &'a str,
+                i64,
+                &'a str,
+                &'a str,
+                &'a str,
+                &'a str,
+                &'a str,
+                Option<&'a str>,
+                &'a str,
+                &'a str,
+                i64,
+                i64,
+                i64,
+            ),
+        );
+        let cases: Vec<AgentCase<'_>> = vec![
             (
                 "blank user",
-                ("a1", 1, "   ", "A", "a", "", "x", None, "[]", "private", 1, 1, 1),
+                (
+                    "a1", 1, "   ", "A", "a", "", "x", None, "[]", "private", 1, 1, 1,
+                ),
             ),
             (
                 "non-positive tenant",
-                ("a2", 0, "u1", "A", "a", "", "x", None, "[]", "private", 1, 1, 1),
+                (
+                    "a2", 0, "u1", "A", "a", "", "x", None, "[]", "private", 1, 1, 1,
+                ),
             ),
             (
                 "blank name",
-                ("a3", 1, "u1", "   ", "a", "", "x", None, "[]", "private", 1, 1, 1),
+                (
+                    "a3", 1, "u1", "   ", "a", "", "x", None, "[]", "private", 1, 1, 1,
+                ),
             ),
             (
                 "overlong name",
-                ("a4", 1, "u1", long_name.as_str(), "a", "", "x", None, "[]", "private", 1, 1, 1),
+                (
+                    "a4",
+                    1,
+                    "u1",
+                    long_name.as_str(),
+                    "a",
+                    "",
+                    "x",
+                    None,
+                    "[]",
+                    "private",
+                    1,
+                    1,
+                    1,
+                ),
             ),
             (
                 "overlong description",
-                ("a5", 1, "u1", "A", "a", long_description.as_str(), "x", None, "[]", "private", 1, 1, 1),
+                (
+                    "a5",
+                    1,
+                    "u1",
+                    "A",
+                    "a",
+                    long_description.as_str(),
+                    "x",
+                    None,
+                    "[]",
+                    "private",
+                    1,
+                    1,
+                    1,
+                ),
             ),
             (
                 "blank instructions",
-                ("a6", 1, "u1", "A", "a", "", "   ", None, "[]", "private", 1, 1, 1),
+                (
+                    "a6", 1, "u1", "A", "a", "", "   ", None, "[]", "private", 1, 1, 1,
+                ),
             ),
             (
                 "blank model",
-                ("a7", 1, "u1", "A", "a", "", "x", Some("   "), "[]", "private", 1, 1, 1),
+                (
+                    "a7",
+                    1,
+                    "u1",
+                    "A",
+                    "a",
+                    "",
+                    "x",
+                    Some("   "),
+                    "[]",
+                    "private",
+                    1,
+                    1,
+                    1,
+                ),
             ),
             (
                 "overlong model",
-                ("a8", 1, "u1", "A", "a", "", "x", Some(long_model.as_str()), "[]", "private", 1, 1, 1),
+                (
+                    "a8",
+                    1,
+                    "u1",
+                    "A",
+                    "a",
+                    "",
+                    "x",
+                    Some(long_model.as_str()),
+                    "[]",
+                    "private",
+                    1,
+                    1,
+                    1,
+                ),
             ),
             (
                 "invalid tools json",
-                ("a9", 1, "u1", "A", "a", "", "x", None, "not-json", "private", 1, 1, 1),
+                (
+                    "a9", 1, "u1", "A", "a", "", "x", None, "not-json", "private", 1, 1, 1,
+                ),
             ),
             (
                 "tools not an array",
-                ("a10", 1, "u1", "A", "a", "", "x", None, "{}", "private", 1, 1, 1),
+                (
+                    "a10", 1, "u1", "A", "a", "", "x", None, "{}", "private", 1, 1, 1,
+                ),
             ),
             (
                 "oversized tools",
-                ("a11", 1, "u1", "A", "a", "", "x", None, long_tools.as_str(), "private", 1, 1, 1),
+                (
+                    "a11",
+                    1,
+                    "u1",
+                    "A",
+                    "a",
+                    "",
+                    "x",
+                    None,
+                    long_tools.as_str(),
+                    "private",
+                    1,
+                    1,
+                    1,
+                ),
             ),
             (
                 "non-private visibility",
-                ("a12", 1, "u1", "A", "a", "", "x", None, "[]", "public", 1, 1, 1),
+                (
+                    "a12", 1, "u1", "A", "a", "", "x", None, "[]", "public", 1, 1, 1,
+                ),
             ),
             (
                 "invalid enabled flag",
-                ("a13", 1, "u1", "A", "a", "", "x", None, "[]", "private", 2, 1, 1),
+                (
+                    "a13", 1, "u1", "A", "a", "", "x", None, "[]", "private", 2, 1, 1,
+                ),
             ),
             (
                 "updated before created",
-                ("a14", 1, "u1", "A", "a", "", "x", None, "[]", "private", 1, 2, 1),
+                (
+                    "a14", 1, "u1", "A", "a", "", "x", None, "[]", "private", 1, 2, 1,
+                ),
             ),
         ];
         for (
             label,
-            (id, tenant, user, name, key, description, instructions, model, tools, visibility, enabled, created, updated),
+            (
+                id,
+                tenant,
+                user,
+                name,
+                key,
+                description,
+                instructions,
+                model,
+                tools,
+                visibility,
+                enabled,
+                created,
+                updated,
+            ),
         ) in cases
         {
             let result = conn.execute(
@@ -2013,5 +2188,436 @@ mod tests {
             .is_err(),
             "instructions larger than 16 KiB must be rejected"
         );
+    }
+
+    /// 依次应用 v1..v10，得到立即前一个版本的数据库。
+    fn open_v10_for_audit() -> Connection {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        apply_v1(&mut conn).expect("apply v1");
+        apply_v2(&mut conn).expect("apply v2");
+        apply_v3(&mut conn).expect("apply v3");
+        apply_v4(&mut conn).expect("apply v4");
+        apply_v5(&mut conn).expect("apply v5");
+        apply_v6(&mut conn).expect("apply v6");
+        apply_v7(&mut conn).expect("apply v7");
+        apply_v8(&mut conn).expect("apply v8");
+        apply_v9(&mut conn).expect("apply v9");
+        apply_v10(&mut conn).expect("apply v10");
+        conn
+    }
+
+    fn audit_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
+            .expect("count audit events")
+    }
+
+    #[test]
+    fn upgrades_v10_to_v11_without_losing_existing_data_and_is_idempotent() {
+        let mut conn = open_v10_for_audit();
+        conn.execute_batch(
+            "INSERT INTO users (id, email, username, name, role, tenant_id, password_hash,
+                                created_at, updated_at)
+             VALUES ('u1', 'owner@example.com', 'owner', 'Owner', 'owner', 1,
+                     '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('s1', 'kept session', 'm', 3, 4, 0, 'u1', 1);
+             INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+             VALUES ('m1', 's1', 1, 'user', 'kept message', 5, NULL);
+             INSERT INTO settings (\"key\", value, updated_at)
+             VALUES ('global', '{\"kept\":true}', 6);
+             INSERT INTO agents
+                 (id, tenant_id, user_id, name, name_key, description, instructions, model,
+                  tools, visibility, enabled, created_at, updated_at)
+             VALUES ('ag1', 1, 'u1', 'Reviewer', 'reviewer', '', 'be thorough', NULL, '[]',
+                     'private', 1, 7, 7);",
+        )
+        .expect("seed v10 rows");
+        assert_eq!(current_version(&conn).expect("v10 version"), 10);
+        let preexisting: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'audit_events'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count audit table before v11");
+        assert_eq!(preexisting, 0, "v10 must not have an audit_events table");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to v11"), SCHEMA_VERSION);
+        assert_eq!(current_version(&conn).expect("v11 version"), SCHEMA_VERSION);
+        assert_eq!(
+            audit_count(&conn),
+            0,
+            "migration must not invent audit rows"
+        );
+
+        for (sql, expected) in [
+            ("SELECT title FROM sessions WHERE id = 's1'", "kept session"),
+            (
+                "SELECT content FROM messages WHERE id = 'm1'",
+                "kept message",
+            ),
+            ("SELECT name FROM agents WHERE id = 'ag1'", "Reviewer"),
+            ("SELECT role FROM users WHERE id = 'u1'", "owner"),
+            (
+                "SELECT password_hash FROM users WHERE id = 'u1'",
+                "$argon2id$hash",
+            ),
+            (
+                "SELECT value FROM settings WHERE \"key\" = 'global'",
+                "{\"kept\":true}",
+            ),
+        ] {
+            let value: String = conn
+                .query_row(sql, [], |row| row.get(0))
+                .expect("old row survives v11");
+            assert_eq!(value, expected, "{sql}");
+        }
+
+        conn.execute(
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, target_type, target_id, details, created_at)
+             VALUES ('ev1', 1, 'u1', 'admin.user.role_updated', 'user', 'u2',
+                     '{\"previous_role\":\"member\",\"new_role\":\"readonly\"}', 8)",
+            [],
+        )
+        .expect("write an audit row");
+
+        for _ in 0..3 {
+            assert_eq!(
+                apply(&mut conn).expect("re-apply latest"),
+                SCHEMA_VERSION,
+                "re-applying the latest schema is a no-op"
+            );
+        }
+        assert_eq!(audit_count(&conn), 1);
+
+        // 模拟版本号丢失后重放 v11：建表/索引 IF NOT EXISTS，已有审计与旧数据都保留。
+        conn.execute_batch("PRAGMA user_version = 10;")
+            .expect("reset version");
+        assert_eq!(apply(&mut conn).expect("replay v11"), SCHEMA_VERSION);
+        assert_eq!(audit_count(&conn), 1);
+        let kept: String = conn
+            .query_row(
+                "SELECT details FROM audit_events WHERE id = 'ev1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("audit row survives replay");
+        assert_eq!(
+            kept,
+            "{\"previous_role\":\"member\",\"new_role\":\"readonly\"}"
+        );
+        let title: String = conn
+            .query_row("SELECT title FROM sessions WHERE id = 's1'", [], |row| {
+                row.get(0)
+            })
+            .expect("session survives replay");
+        assert_eq!(title, "kept session");
+    }
+
+    #[test]
+    fn failed_v11_migration_rolls_back_objects_and_version() {
+        let mut conn = open_v10_for_audit();
+        // 同名视图会让 v11 的索引创建失败（IF NOT EXISTS 仍会因命名冲突报错）。
+        conn.execute_batch("CREATE VIEW idx_audit_events_tenant_created AS SELECT 1;")
+            .expect("create conflicting view");
+        let err = apply(&mut conn).expect_err("v11 must fail");
+        assert!(
+            matches!(err, StoreError::Sqlite(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(current_version(&conn).expect("version"), 10);
+        let leftover: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'audit_events'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count audit_events after failed v11");
+        assert_eq!(leftover, 0, "a failed v11 must not leave its table behind");
+
+        conn.execute_batch("DROP VIEW idx_audit_events_tenant_created;")
+            .expect("drop conflicting view");
+        assert_eq!(apply(&mut conn).expect("retry"), SCHEMA_VERSION);
+        assert_eq!(audit_count(&conn), 0);
+    }
+
+    #[test]
+    fn v11_table_rejects_invalid_audit_rows_from_direct_sql() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        assert_eq!(apply(&mut conn).expect("apply latest"), SCHEMA_VERSION);
+
+        let insert = "INSERT INTO audit_events
+             (id, tenant_id, actor_user_id, action, target_type, target_id, details, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+        conn.execute(
+            insert,
+            params![
+                "ev1",
+                1_i64,
+                "u1",
+                "admin.user.role_updated",
+                "user",
+                "u2",
+                "{\"previous_role\":\"member\",\"new_role\":\"readonly\"}",
+                1_i64
+            ],
+        )
+        .expect("valid audit row must be accepted");
+
+        let too_long_id = "i".repeat(129);
+        let too_long_actor = "a".repeat(201);
+        let too_long_action = "x".repeat(101);
+        let too_long_target_type = "t".repeat(65);
+        let too_long_target_id = "u".repeat(201);
+        let too_long_details = format!("{{\"pad\":\"{}\"}}", "x".repeat(4096));
+        type AuditCase<'a> = (
+            &'a str,
+            (
+                &'a str,
+                i64,
+                &'a str,
+                &'a str,
+                &'a str,
+                &'a str,
+                &'a str,
+                i64,
+            ),
+        );
+        let cases: Vec<AuditCase<'_>> = vec![
+            ("blank id", ("   ", 1, "u1", "a", "user", "u2", "{}", 1)),
+            (
+                "overlong id",
+                (too_long_id.as_str(), 1, "u1", "a", "user", "u2", "{}", 1),
+            ),
+            (
+                "non-positive tenant",
+                ("ev2", 0, "u1", "a", "user", "u2", "{}", 1),
+            ),
+            ("blank actor", ("ev3", 1, "   ", "a", "user", "u2", "{}", 1)),
+            (
+                "overlong actor",
+                (
+                    "ev4",
+                    1,
+                    too_long_actor.as_str(),
+                    "a",
+                    "user",
+                    "u2",
+                    "{}",
+                    1,
+                ),
+            ),
+            (
+                "blank action",
+                ("ev5", 1, "u1", "  ", "user", "u2", "{}", 1),
+            ),
+            (
+                "overlong action",
+                (
+                    "ev6",
+                    1,
+                    "u1",
+                    too_long_action.as_str(),
+                    "user",
+                    "u2",
+                    "{}",
+                    1,
+                ),
+            ),
+            (
+                "blank target type",
+                ("ev7", 1, "u1", "a", "   ", "u2", "{}", 1),
+            ),
+            (
+                "overlong target type",
+                (
+                    "ev8",
+                    1,
+                    "u1",
+                    "a",
+                    too_long_target_type.as_str(),
+                    "u2",
+                    "{}",
+                    1,
+                ),
+            ),
+            (
+                "overlong target id",
+                (
+                    "ev9",
+                    1,
+                    "u1",
+                    "a",
+                    "user",
+                    too_long_target_id.as_str(),
+                    "{}",
+                    1,
+                ),
+            ),
+            (
+                "invalid details json",
+                ("ev10", 1, "u1", "a", "user", "u2", "not-json", 1),
+            ),
+            (
+                "details not an object",
+                ("ev11", 1, "u1", "a", "user", "u2", "[]", 1),
+            ),
+            (
+                "oversized details",
+                (
+                    "ev12",
+                    1,
+                    "u1",
+                    "a",
+                    "user",
+                    "u2",
+                    too_long_details.as_str(),
+                    1,
+                ),
+            ),
+            (
+                "negative created_at",
+                ("ev13", 1, "u1", "a", "user", "u2", "{}", -1),
+            ),
+        ];
+        for (label, (id, tenant, actor, action, target_type, target_id, details, created_at)) in
+            cases
+        {
+            let result = conn.execute(
+                insert,
+                params![
+                    id,
+                    tenant,
+                    actor,
+                    action,
+                    target_type,
+                    target_id,
+                    details,
+                    created_at
+                ],
+            );
+            assert!(result.is_err(), "{label} must be rejected by the schema");
+        }
+
+        // 边界：4096 字节的 details 可以写入，4097 字节被拒绝。
+        let overhead = "{\"pad\":\"\"}".len();
+        let exact = format!("{{\"pad\":\"{}\"}}", "x".repeat(4096 - overhead));
+        assert_eq!(exact.len(), 4096);
+        conn.execute(
+            insert,
+            params!["ev-boundary", 1_i64, "u1", "a", "user", "u2", exact, 2_i64],
+        )
+        .expect("4 KiB details are within the limit");
+        assert!(
+            conn.execute(
+                "UPDATE audit_events SET details = ?1 WHERE id = 'ev-boundary'",
+                params![format!("{}z", exact)],
+            )
+            .is_err(),
+            "details larger than 4 KiB must be rejected"
+        );
+    }
+
+    #[test]
+    fn v11_to_latest_chain_preserves_audit_rows_and_constraints() {
+        // Build a database that stopped exactly at v11, seed a real audit row, then upgrade
+        // to the current latest schema (v12 media migration or later).
+        let mut conn = open_v10_for_audit();
+        apply_v11(&mut conn).expect("apply v11");
+        assert_eq!(current_version(&conn).expect("v11 version"), 11);
+        let details = r#"{"previous_role":"member","new_role":"readonly"}"#;
+        conn.execute(
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, target_type, target_id, details, created_at)
+             VALUES ('ev-chain', 1, 'owner1', 'admin.user.role_updated', 'user', 'member1', ?1, 42)",
+            params![details],
+        )
+        .expect("seed audit row at v11");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to latest"), SCHEMA_VERSION);
+        const {
+            assert!(
+                SCHEMA_VERSION >= 12,
+                "this test requires the v12 migration to be wired after v11"
+            );
+        }
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+
+        let row: (String, i64, String, String, String, String, i64) = conn
+            .query_row(
+                "SELECT actor_user_id, tenant_id, action, target_type, target_id, details, created_at
+                 FROM audit_events WHERE id = 'ev-chain'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .expect("audit row survives the v11 -> latest upgrade");
+        assert_eq!(
+            row,
+            (
+                "owner1".to_owned(),
+                1,
+                "admin.user.role_updated".to_owned(),
+                "user".to_owned(),
+                "member1".to_owned(),
+                details.to_owned(),
+                42,
+            )
+        );
+
+        // Re-applying the latest schema and replaying from a lost version number (v11) are
+        // both no-ops for existing audit data.
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 11;")
+            .expect("rewind version to 11");
+        assert_eq!(apply(&mut conn).expect("replay from v11"), SCHEMA_VERSION);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE id = 'ev-chain'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count audit rows");
+        assert_eq!(count, 1, "replaying from v11 must keep the audit row");
+
+        // v11 constraints stay enforced after later migrations: bad tenant / details / JSON fail.
+        for sql in [
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, target_type, target_id, details, created_at)
+             VALUES ('bad-tenant', 0, 'owner1', 'a', 'user', 'x', '{}', 1)",
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, target_type, target_id, details, created_at)
+             VALUES ('bad-json', 1, 'owner1', 'a', 'user', 'x', 'not-json', 1)",
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, target_type, target_id, details, created_at)
+             VALUES ('bad-empty', 1, '   ', 'a', 'user', 'x', '{}', 1)",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "audit constraint must remain enforced: {sql}"
+            );
+        }
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
+            .expect("count all audit rows");
+        assert_eq!(total, 1, "rejected rows must not be stored");
     }
 }

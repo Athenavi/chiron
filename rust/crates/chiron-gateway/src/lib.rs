@@ -63,7 +63,9 @@
 //! [`EventScope`] 发布事件（不存在缺省作用域），或替换 [`auth::AuthStore`] /
 //! [`session::SessionStore`] 的实现（例如换成 `chiron-store` 的 SQLite 版本）。
 
+pub mod admin;
 pub mod agent;
+pub mod agents;
 pub mod auth;
 pub mod config;
 pub mod error;
@@ -71,9 +73,12 @@ pub mod events;
 pub mod id;
 pub mod knowledge;
 mod login_rate_limit;
+pub mod market;
+pub mod media;
 pub mod memory;
 pub mod models;
 pub mod notifications;
+pub mod plugins;
 pub mod preferences;
 pub mod rbac;
 pub mod router;
@@ -89,7 +94,12 @@ use std::sync::Arc;
 use chiron_engine::Provider;
 use chiron_engine::workspace::Workspace;
 
+pub use admin::{
+    ADMIN_AUDIT_PATH, ADMIN_USER_ITEM_PATH, ADMIN_USERS_PATH, AdminOutcome, AdminStore,
+    SqliteAdminStore,
+};
 pub use agent::{AgentService, FailClosedApprovalGate, TurnResponse};
+pub use agents::{AgentOutcome, AgentStore, SqliteAgentStore};
 pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
 pub use config::Config;
 pub use error::{ConfigError, GatewayError};
@@ -97,12 +107,12 @@ pub use events::{
     EventBus, EventRecvError, EventScope, EventSubscription, EventTryRecvError, ScopedEvent,
 };
 pub use knowledge::{KnowledgeOutcome, KnowledgeStore};
+pub use market::{MARKET_CATALOG_PATH, MARKET_PATH, MarketCatalogEntry, MarketCatalogPage};
+pub use media::{MediaOutcome, MediaStore, SqliteMediaStore};
+pub use memory::{MemoryOutcome, MemoryPage, MemoryRecord, MemoryStore, SqliteMemoryStore};
 pub use notifications::{
     NotificationKind, NotificationMarkOutcome, NotificationPage, NotificationReadSummary,
     NotificationRecord, NotificationStore,
-};
-pub use memory::{
-    MemoryOutcome, MemoryPage, MemoryRecord, MemoryStore, SqliteMemoryStore,
 };
 pub use preferences::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME,
@@ -114,11 +124,11 @@ pub use session::{
     AgentMessageRecord, InMemorySessionStore, MessageList, MessageOutcome, MessageRecord,
     MessageToolCall, SessionRecord, SessionStore,
 };
+pub use skills::{SkillOutcome, SkillStore};
 pub use sqlite::{
     SqliteAuthStore, SqliteKnowledgeStore, SqliteNotificationStore, SqlitePreferencesStore,
     SqliteSessionStore, SqliteSkillStore, SqliteUsageStore,
 };
-pub use skills::{SkillOutcome, SkillStore};
 pub use usage::{
     UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageStore, UsageSummary,
     UsageTotals,
@@ -145,6 +155,9 @@ pub struct AppState {
     memory: Option<Arc<dyn MemoryStore>>,
     knowledge: Option<Arc<dyn KnowledgeStore>>,
     skills: Option<Arc<dyn SkillStore>>,
+    agents_store: Option<Arc<dyn AgentStore>>,
+    admin: Option<Arc<dyn AdminStore>>,
+    media_store: Option<Arc<dyn MediaStore>>,
     workspace: Option<Arc<Workspace>>,
     agent: Option<Arc<AgentService>>,
     probe: Arc<models::ProbeGate>,
@@ -177,6 +190,9 @@ impl AppState {
             memory: None,
             knowledge: None,
             skills: None,
+            agents_store: None,
+            admin: None,
+            media_store: None,
             workspace: None,
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
@@ -224,6 +240,20 @@ impl AppState {
         let knowledge: Arc<dyn KnowledgeStore> =
             Arc::new(SqliteKnowledgeStore::new(Arc::clone(&store)));
         let skills: Arc<dyn SkillStore> = Arc::new(SqliteSkillStore::new(Arc::clone(&store)));
+        let agents_store: Arc<dyn AgentStore> = Arc::new(SqliteAgentStore::new(Arc::clone(&store)));
+        let admin: Arc<dyn AdminStore> = Arc::new(SqliteAdminStore::new(Arc::clone(&store)));
+        let media_store: Option<Arc<dyn MediaStore>> = match config.media_root.clone() {
+            Some(root) => match chiron_store::MediaVault::open(Arc::clone(&store), root) {
+                Ok(vault) => Some(Arc::new(SqliteMediaStore::new(Arc::new(vault)))),
+                Err(_) => {
+                    tracing::error!(
+                        "failed to initialize media storage; /v1/media will answer 500 until configured"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
         let mut state = Self::with_services(config, events, auth, sessions);
         state.preferences = preferences;
@@ -232,6 +262,9 @@ impl AppState {
         state.memory = Some(memory);
         state.knowledge = Some(knowledge);
         state.skills = Some(skills);
+        state.agents_store = Some(agents_store);
+        state.admin = Some(admin);
+        state.media_store = media_store;
         state.sqlite_backed = true;
         state
     }
@@ -259,6 +292,9 @@ impl AppState {
             memory: None,
             knowledge: None,
             skills: None,
+            agents_store: None,
+            admin: None,
+            media_store: None,
             workspace: None,
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
@@ -373,6 +409,35 @@ impl AppState {
         self
     }
 
+    /// 替换 Agent Profiles 存储（按认证用户的 `id` + `tenant_id` 隔离）。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite Agent 存储；默认内存状态没有该
+    /// 存储，`/v1/agents*` 在注入前返回 500（fail-closed，不伪造空列表或成功）。
+    pub fn with_agents_store(mut self, agents: Arc<dyn AgentStore>) -> Self {
+        self.agents_store = Some(agents);
+        self
+    }
+
+    /// 替换管理后台存储（用户列表 / 角色修改 / 审计列表）。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 管理存储；默认内存状态没有该
+    /// 存储，`/v1/admin/*` 在注入前返回 500（fail-closed，不伪造空列表或成功）。
+    pub fn with_admin_store(mut self, admin: Arc<dyn AdminStore>) -> Self {
+        self.admin = Some(admin);
+        self
+    }
+
+    /// 替换媒体存储（按认证用户的 `id` + `tenant_id` 隔离，字节存于独立的媒体目录）。
+    ///
+    /// [`AppState::with_sqlite_store`] 在 `Config::media_root`（环境变量
+    /// `CHIRON_GATEWAY_MEDIA_ROOT`，必须是绝对路径）已配置时自动注入 SQLite + 目录实现；
+    /// 未配置或初始化失败时没有该存储，`/v1/media*` 在注入前返回 500（fail-closed，不伪造
+    /// 空列表或成功）。也可用本方法显式注入自定义 `MediaStore`。
+    pub fn with_media_store(mut self, media: Arc<dyn MediaStore>) -> Self {
+        self.media_store = Some(media);
+        self
+    }
+
     /// 注入部署配置的工作区根目录，返回新的状态。
     ///
     /// 工作区是部署级共享资源：CLI `serve --workspace <DIR>` 用
@@ -437,6 +502,21 @@ impl AppState {
     /// 技能存储；未注入（例如默认内存状态）时为 `None`。
     pub fn skills_store(&self) -> Option<&Arc<dyn SkillStore>> {
         self.skills.as_ref()
+    }
+
+    /// Agent Profiles 存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn agents_store(&self) -> Option<&Arc<dyn AgentStore>> {
+        self.agents_store.as_ref()
+    }
+
+    /// 管理后台存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn admin_store(&self) -> Option<&Arc<dyn AdminStore>> {
+        self.admin.as_ref()
+    }
+
+    /// 媒体存储；未配置媒体目录或未注入时为 `None`。
+    pub fn media_store(&self) -> Option<&Arc<dyn MediaStore>> {
+        self.media_store.as_ref()
     }
 
     /// 已注入的工作区根目录；未配置时为 `None`。

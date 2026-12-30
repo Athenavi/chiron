@@ -524,7 +524,11 @@ fn like_patterns(search: &str) -> Vec<String> {
 }
 
 /// 构建列表 / 计数共用的 `WHERE` 子句与绑定值；返回子句（从 `tenant_id = ?1` 开始）。
-fn build_filter(owner: &MemoryOwner, query: &MemoryQuery, search: &[String]) -> (String, Vec<Value>) {
+fn build_filter(
+    owner: &MemoryOwner,
+    query: &MemoryQuery,
+    search: &[String],
+) -> (String, Vec<Value>) {
     let mut sql = String::from("tenant_id = ?1 AND user_id = ?2");
     let mut values = vec![
         Value::Integer(owner.tenant_id()),
@@ -710,7 +714,11 @@ impl SqliteStore {
         update: MemoryUpdate,
     ) -> StoreResult<Option<MemoryRecord>> {
         validate_owner(owner)?;
-        let new_content = update.content.as_deref().map(normalize_content).transpose()?;
+        let new_content = update
+            .content
+            .as_deref()
+            .map(normalize_content)
+            .transpose()?;
         let new_tags = update.tags.as_deref().map(normalize_tags).transpose()?;
         let mut conn = self.lock()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

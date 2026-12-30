@@ -24,23 +24,21 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::AuthUser;
-use crate::config::{
-    ERROR_CODE_BAD_REQUEST, ERROR_CODE_NOT_FOUND, ERROR_MESSAGE_NOT_FOUND,
-};
+use crate::config::{ERROR_CODE_BAD_REQUEST, ERROR_CODE_NOT_FOUND, ERROR_MESSAGE_NOT_FOUND};
 use crate::error::error_response;
 use crate::rbac;
 use crate::router::{
     internal_error, parse_required_body, read_json_body, require_permission, success_json,
 };
 use chiron_store::{
-    NewSkill, SKILL_DEFAULT_PAGE_LIMIT, SKILL_MAX_ENABLED, SKILL_PAGE_MAX_LIMIT, Skill, SkillPage,
-    SkillQuery, SkillUpdate,
+    NewSkill, SKILL_DEFAULT_PAGE_LIMIT, SKILL_PAGE_MAX_LIMIT, Skill, SkillPage, SkillQuery,
+    SkillUpdate,
 };
 
 pub use chiron_store::{
-    SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_NAME_MAX_CHARS,
-    SKILL_SEARCH_MAX_CHARS, SKILL_SEARCH_MAX_TERMS, SKILL_SOURCE_MANUAL, SKILL_SOURCE_MAX_CHARS,
-    SKILL_TAG_MAX_CHARS, SKILL_TAGS_MAX_COUNT,
+    SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_MAX_ENABLED,
+    SKILL_NAME_MAX_CHARS, SKILL_SEARCH_MAX_CHARS, SKILL_SEARCH_MAX_TERMS, SKILL_SOURCE_MANUAL,
+    SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS, SKILL_TAGS_MAX_COUNT,
 };
 
 /// 技能路由前缀（与知识库 / 记忆一样固定在网关内，不开放为配置）。
@@ -54,7 +52,8 @@ pub const ERROR_MESSAGE_INVALID_SKILL: &str = "skill is invalid";
 /// 技能列表 / 查询参数非法时的文案（HTTP 400）。
 pub const ERROR_MESSAGE_INVALID_SKILL_QUERY: &str = "skill query parameters are invalid";
 /// 技能冲突时的文案（HTTP 409）。
-pub const ERROR_MESSAGE_SKILL_CONFLICT: &str = "skill conflicts with an existing skill or enabled limit";
+pub const ERROR_MESSAGE_SKILL_CONFLICT: &str =
+    "skill conflicts with an existing skill or enabled limit";
 
 /// 一次技能存储操作的结果分类。
 ///

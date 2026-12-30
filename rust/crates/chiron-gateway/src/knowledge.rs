@@ -51,8 +51,8 @@ pub use chiron_store::{
     KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_TERMS,
     KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT,
     KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage, KnowledgeDocument,
-    KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeDocumentUpdate,
-    KnowledgeSearchHit, KnowledgeSearchPage, NewKnowledgeBase, NewKnowledgeDocument,
+    KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeDocumentUpdate, KnowledgeSearchHit,
+    KnowledgeSearchPage, NewKnowledgeBase, NewKnowledgeDocument,
 };
 
 /// 一次知识库存储操作的结果分类。
@@ -459,7 +459,9 @@ pub(crate) async fn create_document(
     let new = NewKnowledgeDocument {
         title: payload.title,
         content: payload.content,
-        format: payload.format.unwrap_or_else(|| KNOWLEDGE_FORMAT_MARKDOWN.to_owned()),
+        format: payload
+            .format
+            .unwrap_or_else(|| KNOWLEDGE_FORMAT_MARKDOWN.to_owned()),
         source: payload.source,
         tags: payload.tags.unwrap_or_default(),
     };

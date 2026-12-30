@@ -270,7 +270,11 @@ fn run_service(
         let gateway_config = chiron_gateway::Config {
             bind_addr: gateway_addr,
             ..chiron_gateway::Config::default()
-        };
+        }
+        .with_market_index_from_env()
+        .map_err(|error| ServiceError::Startup(format!("invalid Market configuration: {error}")))?
+        .with_media_root_from_env()
+        .map_err(|error| ServiceError::Startup(format!("invalid Media configuration: {error}")))?;
         // 认证 / 会话存储与运行时迁移共用同一个 SqliteStore；网关只持有它的 Arc 克隆。
         let state = chiron_gateway::AppState::with_sqlite_store(gateway_config, Arc::clone(&store));
         // CHIRON_WORKSPACE_ROOT（未设置时为 <data_dir>/workspace）同时作为鉴权的只读

@@ -5,6 +5,11 @@
 > 状态与验收以 [`prd-gpui-kit-rewrite.md`](prd-gpui-kit-rewrite.md) §1.1 为准。本文件只保留
 > 接手所需的环境、验证入口与未完成事项，不再重复各里程碑的历史明细。
 
+> 2026-12-30 第三波更新：DSH 全量视觉重构已落盘全部 16 个 PageHost 槽位与各页真实第一切片；
+> 逐页能力、schema v6–v12、当前验证和未完成项见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md)
+> §4.1、§6。下文 §4 中“页面未实现/仅 Chat 可用/Workbench 空占位”等描述是第二波前的历史快照，
+> 已被本波取代；真实 Chrome/Edge 与桌面窗口视觉验收仍待做。
+
 ## 1. 当前基线
 
 - 最新 `main` 已提取并合入（`c98b7af`），最新旧栈更新在分支上都可见；旧项目文档按既定清理决策保持删除。
@@ -14,8 +19,9 @@
   `gpui_platform_web 0.3.0` 通过根 `rust/Cargo.toml` 的 `[patch.crates-io]` 使用本地
   `rust/vendor/gpui_platform_web/`（输入镜像修复；升级 gpui-kit/gpui 时须评估上游并重跑回归）。
 - 用户 2026-12-30 追加 **DSH 全量视觉重构**：保留 Chiron 品牌、桌面+Web 同时、全部页面真实实现并
-  完整接线；执行跟踪见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md)。第一波已完成 DSH design
-  token/主题基础与桌面真实启动 Tokio runtime 修复（细节见 §4 第 0 项）。
+  完整接线；执行跟踪见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md)。第三波已让 PageHost
+  （16 槽：15 个导航页 + Login）全部接入真实第一切片，Chat 内建；逐页能力/缺口见跟踪文档 §4.1。
+  真实 Chrome/Edge 与桌面窗口视觉/IME 验收仍待完成。
 - 已完成十八批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v5 作用域持久化与按用户偏好、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
@@ -178,6 +184,24 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
   desktop 单测 22→26，真实 debug 启动 hydration POST/GET 200、窗口标题 Chiron、无 panic、单实例与
   优雅退出正常。CUA 访问授权超时，**真实窗口截图与窗口内交互/视觉仍未验收**；Windows 以外的桌面
   事件循环也未验证。
+
+## 4.2 DSH 第三波交接快照（2026-12-30）
+
+- **页面**：PageHost 16 槽全部接入（Home/Settings/Workbench/Profile/Billing/Models/Notifications/
+  Knowledge/Memory/Skills/Agents/Plugins/Market/Admin/Media/Login），Chat 内建。每页接真实 client，
+  但都是第一切片；逐页能力/缺口见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md) §4.1。重点限制：
+  Plugins 只读运行时清单；Market 仅本地索引 + 纯数据 Skill 安装；Media 的二进制上传 UI/缩略图未做；
+  Admin 仅用户角色 + 审计；Agents 仅同步 one-shot run 且 UI 未提供运行入口；Models 仅单一配置
+  Provider；Workbench 只读。
+- **数据**：SQLite schema v12（v6 notifications、v7 memory、v8 knowledge、v9 skills、v10 agents、
+  v11 audit、v12 media）；只追加迁移，旧数据保留；新领域均按鉴权与 tenant+user 作用域工作。
+- **验证**：`cargo test --workspace` **1173 passed / 0 failed / 18 ignored**；
+  `cargo test -p chiron-ui --lib` **375 passed**；`cargo fmt --all -- --check`、
+  `cargo check -p chiron-web --target wasm32-unknown-unknown` 与
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。真实 Chrome/Edge、桌面窗口
+  截图/点击/IME 与新 UI 的 E2E 尚未做，历史浏览器报告只覆盖旧 UI。
+- **下一步**：先做真实浏览器/桌面验收并修复可见问题；再按 §4.1 补各页 parity；PRD 彻底重写/冗余清理
+  与旧栈 B2–B7 删除继续，不在本波宣称完成。
 
 ## 5. 环境注意
 

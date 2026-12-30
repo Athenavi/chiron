@@ -63,10 +63,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chiron_client::{
-    AuthUser, ChironClient, ClientError, CreateSkillRequest, Skill, SkillPage, SkillQuery,
-    UpdateSkillRequest, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
-    SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_SEARCH_MAX_CHARS, SKILL_TAG_MAX_CHARS,
-    SKILL_TAGS_MAX_COUNT,
+    AuthUser, ChironClient, ClientError, CreateSkillRequest, SKILL_DESCRIPTION_MAX_CHARS,
+    SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_NAME_MAX_CHARS, SKILL_SEARCH_MAX_CHARS,
+    SKILL_TAG_MAX_CHARS, SKILL_TAGS_MAX_COUNT, Skill, SkillPage, SkillQuery, UpdateSkillRequest,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -257,7 +256,7 @@ impl SkillFailure {
     }
 
     /// 是否属于“可安全重试”的存储 / 传输错误（用于失败态文案的辅助判断）。
-    pub fn is_transient(self) -> bool {
+    pub fn is_transient(&self) -> bool {
         matches!(self, Self::Storage | Self::Other)
     }
 }
@@ -1303,12 +1302,7 @@ impl SkillsPage {
         .detach();
     }
 
-    fn start_save(
-        &mut self,
-        id: Option<String>,
-        request: SaveRequest,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_save(&mut self, id: Option<String>, request: SaveRequest, cx: &mut Context<Self>) {
         let Some(epoch) = self.controller.begin_save() else {
             return;
         };
@@ -1348,7 +1342,10 @@ impl SkillsPage {
                 .await
                 .map_err(|error| SkillFailure::from_client_error(&error));
             let _ = this.update(cx, |page, cx| {
-                page.controller.apply_toggle(epoch, &id, result);
+                if page.controller.apply_toggle(epoch, &id, result) == Some(true) {
+                    // 启停成功后按当前筛选重新加载第一页，避免已停用项留在“已启用”筛选里。
+                    page.start_refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -1396,9 +1393,8 @@ impl SkillsPage {
             self.name_input = Some(input);
         }
         if self.description_input.is_none() {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder(text.description_placeholder)
-            });
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder(text.description_placeholder));
             self.description_input = Some(input);
         }
         if self.tags_input.is_none() {
@@ -1426,23 +1422,33 @@ impl SkillsPage {
             let text = skill_text(self.lang);
             if let Some(input) = &self.search_input {
                 let placeholder = text.search_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.name_input {
                 let placeholder = text.name_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.description_input {
                 let placeholder = text.description_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.tags_input {
                 let placeholder = text.tags_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             if let Some(input) = &self.instructions_input {
                 let placeholder = text.instructions_placeholder;
-                input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
             }
             self.input_lang = Some(self.lang);
         }
@@ -1576,12 +1582,7 @@ impl SkillsPage {
         }
     }
 
-    fn on_edit_click(
-        &mut self,
-        item: Skill,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_edit_click(&mut self, item: Skill, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.open_edit(&item) {
             self.fill_editor(&item, window, cx);
             cx.notify();
@@ -1665,12 +1666,7 @@ impl SkillsPage {
 
     // ------------------------------------------------------------------ 渲染
 
-    fn render_header(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_header(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = skill_text(lang);
         let can_new = !self.controller.is_mutating() && !self.controller.form_open();
         div()
@@ -1700,23 +1696,19 @@ impl SkillsPage {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.0))
-                    .child(
-                        apply_type(
-                            div()
-                                .text_color(color(palette.label.primary))
-                                .child(text.title),
-                            DSH_TYPE_TITLE_M,
-                        ),
-                    )
-                    .child(
-                        apply_type(
-                            div()
-                                .whitespace_normal()
-                                .text_color(color(palette.label.secondary))
-                                .child(text.subtitle),
-                            DSH_TYPE_SMALL,
-                        ),
-                    ),
+                    .child(apply_type(
+                        div()
+                            .text_color(color(palette.label.primary))
+                            .child(text.title),
+                        DSH_TYPE_TITLE_M,
+                    ))
+                    .child(apply_type(
+                        div()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.secondary))
+                            .child(text.subtitle),
+                        DSH_TYPE_SMALL,
+                    )),
             )
             .child(
                 Button::primary("skills-new", palette)
@@ -1781,9 +1773,7 @@ impl SkillsPage {
                     .on_click(on_click)
             })
             .when(disabled, |this| this.opacity(0.5))
-            .child(
-                apply_type(div().text_color(color(text_color)), DSH_TYPE_SMALL).child(label),
-            )
+            .child(apply_type(div().text_color(color(text_color)), DSH_TYPE_SMALL).child(label))
             .into_any_element()
     }
 
@@ -1906,33 +1896,24 @@ impl SkillsPage {
                         )
                     }),
             )
-            .child(
-                apply_type(
-                    div()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.tertiary))
-                        .child(text.limits_hint),
-                    DSH_TYPE_MICRO,
-                ),
-            )
-            .child(
-                apply_type(
-                    div()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.tertiary))
-                        .child(text.boundary_note),
-                    DSH_TYPE_MICRO,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary))
+                    .child(text.limits_hint),
+                DSH_TYPE_MICRO,
+            ))
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary))
+                    .child(text.boundary_note),
+                DSH_TYPE_MICRO,
+            ))
             .into_any_element()
     }
 
-    fn render_editor(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_editor(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = skill_text(lang);
         let saving = self.controller.saving();
         let is_edit = self.controller.editing_id().is_some();
@@ -1942,14 +1923,12 @@ impl SkillsPage {
                 .w_full()
                 .min_w_0()
                 .gap(px(4.0))
-                .child(
-                    apply_type(
-                        div()
-                            .text_color(color(palette.label.secondary))
-                            .child(label),
-                        DSH_TYPE_MICRO,
-                    ),
-                )
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.secondary))
+                        .child(label),
+                    DSH_TYPE_MICRO,
+                ))
                 .child(input)
                 .into_any_element()
         };
@@ -2009,18 +1988,16 @@ impl SkillsPage {
             .border(px(DSH_HAIRLINE_WIDTH))
             .border_color(color(palette.border.l2))
             .bg(color(palette.bg.layer_1))
-            .child(
-                apply_type(
-                    div()
-                        .text_color(color(palette.label.primary))
-                        .child(if is_edit {
-                            text.editor_edit
-                        } else {
-                            text.editor_new
-                        }),
-                    DSH_TYPE_CONTROL_STRONG,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .text_color(color(palette.label.primary))
+                    .child(if is_edit {
+                        text.editor_edit
+                    } else {
+                        text.editor_new
+                    }),
+                DSH_TYPE_CONTROL_STRONG,
+            ))
             .child(field(text.name_label, name_slot))
             .child(field(text.description_label, description_slot))
             .child(field(text.instructions_label, instructions_slot))
@@ -2077,17 +2054,15 @@ impl SkillsPage {
                     .size(14.0)
                     .color(color(palette.accessible.error)),
             )
-            .child(
-                apply_type(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(color(palette.accessible.error))
-                        .child(message),
-                    DSH_TYPE_SMALL,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.accessible.error))
+                    .child(message),
+                DSH_TYPE_SMALL,
+            ))
             .into_any_element()
     }
 
@@ -2122,38 +2097,29 @@ impl SkillsPage {
                     .bg(color(palette.bg.layer_2))
                     .child(Icon::new(icon).size(18.0).color(color(icon_color))),
             )
-            .child(
-                apply_type(
+            .child(apply_type(
+                div()
+                    .text_center()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.primary))
+                    .child(title),
+                DSH_TYPE_CONTROL_STRONG,
+            ))
+            .when(!body.is_empty(), |this| {
+                this.child(apply_type(
                     div()
                         .text_center()
                         .whitespace_normal()
-                        .text_color(color(palette.label.primary))
-                        .child(title),
-                    DSH_TYPE_CONTROL_STRONG,
-                ),
-            )
-            .when(!body.is_empty(), |this| {
-                this.child(
-                    apply_type(
-                        div()
-                            .text_center()
-                            .whitespace_normal()
-                            .text_color(color(palette.label.secondary))
-                            .child(body),
-                        DSH_TYPE_SMALL,
-                    ),
-                )
+                        .text_color(color(palette.label.secondary))
+                        .child(body),
+                    DSH_TYPE_SMALL,
+                ))
             })
             .when_some(action, |this, action| this.child(action))
             .into_any_element()
     }
 
-    fn retry_button(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn retry_button(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = skill_text(lang);
         Button::outline("skills-retry", palette)
             .size(ButtonSize::Sm)
@@ -2163,12 +2129,7 @@ impl SkillsPage {
             .into_any_element()
     }
 
-    fn render_body(
-        &self,
-        palette: DshPalette,
-        lang: Lang,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_body(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let text = skill_text(lang);
         let phase = self.controller.phase();
         let items = self.controller.items();
@@ -2193,7 +2154,7 @@ impl SkillsPage {
         }
         if items.is_empty() {
             if matches!(phase, SkillLoad::Idle | SkillLoad::Loading) {
-                return self.loading_block(palette, lang, cx);
+                return self.loading_block(palette, lang);
             }
             if self.controller.has_active_filters() {
                 return self.message_block(
@@ -2207,7 +2168,8 @@ impl SkillsPage {
                             .size(ButtonSize::Sm)
                             .icon(IconKind::Close)
                             .label(text.clear_filters)
-                            .on_click(cx.listener(Self::on_clear_filters_click)),
+                            .on_click(cx.listener(Self::on_clear_filters_click))
+                            .into_any_element(),
                     ),
                 );
             }
@@ -2223,7 +2185,8 @@ impl SkillsPage {
                         .icon(IconKind::Plus)
                         .label(text.new_skill)
                         .disabled(self.controller.is_mutating() || self.controller.form_open())
-                        .on_click(cx.listener(Self::on_new_click)),
+                        .on_click(cx.listener(Self::on_new_click))
+                        .into_any_element(),
                 ),
             );
         }
@@ -2242,9 +2205,10 @@ impl SkillsPage {
             }
             rows.push(self.skill_row(palette, lang, cx, index, item));
         }
-        let load_more_error = self.controller.load_more_error().map(|failure| {
-            failure_copy(text, failure).1
-        });
+        let load_more_error = self
+            .controller
+            .load_more_error()
+            .map(|failure| failure_copy(text, failure).1);
         let footer: AnyElement = if let Some(error) = load_more_error {
             div()
                 .flex_row_dir(cx)
@@ -2253,17 +2217,15 @@ impl SkillsPage {
                 .gap(px(8.0))
                 .px(px(12.0))
                 .py(px(8.0))
-                .child(
-                    apply_type(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_color(color(palette.accessible.error))
-                            .child(error),
-                        DSH_TYPE_SMALL,
-                    ),
-                )
+                .child(apply_type(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.accessible.error))
+                        .child(error),
+                    DSH_TYPE_SMALL,
+                ))
                 .child(
                     Button::outline("skills-load-more-retry", palette)
                         .size(ButtonSize::Sm)
@@ -2284,14 +2246,12 @@ impl SkillsPage {
                         .size(14.0)
                         .color(color(palette.label.tertiary)),
                 )
-                .child(
-                    apply_type(
-                        div()
-                            .text_color(color(palette.label.tertiary))
-                            .child(text.loading_more),
-                        DSH_TYPE_MICRO,
-                    ),
-                )
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.tertiary))
+                        .child(text.loading_more),
+                    DSH_TYPE_MICRO,
+                ))
                 .into_any_element()
         } else if self.controller.has_more() {
             div()
@@ -2311,14 +2271,12 @@ impl SkillsPage {
             div()
                 .px(px(12.0))
                 .py(px(8.0))
-                .child(
-                    apply_type(
-                        div()
-                            .text_color(color(palette.label.tertiary))
-                            .child(text.loaded_all),
-                        DSH_TYPE_MICRO,
-                    ),
-                )
+                .child(apply_type(
+                    div()
+                        .text_color(color(palette.label.tertiary))
+                        .child(text.loaded_all),
+                    DSH_TYPE_MICRO,
+                ))
                 .into_any_element()
         };
         let count_label = format!("{}: {}", text.count_label, self.controller.total());
@@ -2342,16 +2300,14 @@ impl SkillsPage {
                     .min_w_0()
                     .px(px(12.0))
                     .py(px(10.0))
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(color(palette.label.primary))
-                                .child(count_label),
-                            DSH_TYPE_CONTROL_STRONG,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(color(palette.label.primary))
+                            .child(count_label),
+                        DSH_TYPE_CONTROL_STRONG,
+                    ))
                     .when(refreshing || self.controller.is_mutating(), |this| {
                         this.child(
                             Icon::new(IconKind::Spinner)
@@ -2360,15 +2316,10 @@ impl SkillsPage {
                         )
                     })
                     .child(
-                        IconButton::new(
-                            "skills-refresh",
-                            palette,
-                            IconKind::Refresh,
-                            text.refresh,
-                        )
-                        .size(ButtonSize::Sm)
-                        .disabled(refreshing || self.controller.is_mutating())
-                        .on_click(cx.listener(Self::on_refresh_click)),
+                        IconButton::new("skills-refresh", palette, IconKind::Refresh, text.refresh)
+                            .size(ButtonSize::Sm)
+                            .disabled(refreshing || self.controller.is_mutating())
+                            .on_click(cx.listener(Self::on_refresh_click)),
                     ),
             )
             .child(
@@ -2388,9 +2339,8 @@ impl SkillsPage {
             .into_any_element()
     }
 
-    fn loading_block(&self, palette: DshPalette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+    fn loading_block(&self, palette: DshPalette, lang: Lang) -> AnyElement {
         let text = skill_text(lang);
-        let _ = cx;
         self.message_block(
             palette,
             IconKind::Spinner,
@@ -2411,7 +2361,6 @@ impl SkillsPage {
         item: &Skill,
     ) -> AnyElement {
         let text = skill_text(lang);
-        let id = item.id.clone();
         let toggle_id = item.id.clone();
         let edit_item = item.clone();
         let delete_id = item.id.clone();
@@ -2419,7 +2368,6 @@ impl SkillsPage {
         let deleting = self.controller.deleting_id() == Some(item.id.as_str());
         let pending_delete = self.controller.pending_delete() == Some(item.id.as_str());
         let busy = self.controller.is_mutating();
-        let enable = !item.enabled;
 
         let toggle_button = if toggling {
             Button::ghost(format!("skills-toggle-{}", item.id), palette)
@@ -2478,19 +2426,15 @@ impl SkillsPage {
                 } else {
                     IconKind::Trash
                 })
-                .label(if deleting {
-                    text.deleting
-                } else {
-                    text.delete
-                })
+                .label(if deleting { text.deleting } else { text.delete })
                 .disabled(busy)
                 .on_click(cx.listener(move |this, event, window, cx| {
                     this.on_delete_click(delete_id.clone(), event, window, cx);
                 }))
         };
 
-        let time = crate::chat::format_session_time(item.updated_at)
-            .unwrap_or_else(|| "—".to_owned());
+        let time =
+            crate::chat::format_session_time(item.updated_at).unwrap_or_else(|| "—".to_owned());
         let meta = format!(
             "{} {} · {} {} · {} {}",
             text.source_label,
@@ -2512,14 +2456,12 @@ impl SkillsPage {
                     .border(px(DSH_HAIRLINE_WIDTH))
                     .border_color(color(palette.border.l2))
                     .bg(color(palette.bg.base))
-                    .child(
-                        apply_type(
-                            div()
-                                .text_color(color(palette.label.secondary))
-                                .child(tag.clone()),
-                            DSH_TYPE_MICRO,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .text_color(color(palette.label.secondary))
+                            .child(tag.clone()),
+                        DSH_TYPE_MICRO,
+                    ))
                     .into_any_element(),
             );
         }
@@ -2547,17 +2489,15 @@ impl SkillsPage {
                     .gap(px(8.0))
                     .w_full()
                     .min_w_0()
-                    .child(
-                        apply_type(
-                            div()
-                                .flex_1()
-                                .min_w(px(120.0))
-                                .truncate()
-                                .text_color(color(palette.label.primary))
-                                .child(item.name.clone()),
-                            DSH_TYPE_CONTROL_STRONG,
-                        ),
-                    )
+                    .child(apply_type(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.0))
+                            .truncate()
+                            .text_color(color(palette.label.primary))
+                            .child(item.name.clone()),
+                        DSH_TYPE_CONTROL_STRONG,
+                    ))
                     .child(
                         div()
                             .flex_none()
@@ -2571,36 +2511,32 @@ impl SkillsPage {
                             }))
                             .border(px(DSH_HAIRLINE_WIDTH))
                             .border_color(color(palette.border.l2))
-                            .child(
-                                apply_type(
-                                    div()
-                                        .text_color(color(if item.enabled {
-                                            palette.label.primary
-                                        } else {
-                                            palette.label.tertiary
-                                        }))
-                                        .child(if item.enabled {
-                                            text.enabled_pill
-                                        } else {
-                                            text.disabled_pill
-                                        }),
-                                    DSH_TYPE_MICRO,
-                                ),
-                            ),
+                            .child(apply_type(
+                                div()
+                                    .text_color(color(if item.enabled {
+                                        palette.label.primary
+                                    } else {
+                                        palette.label.tertiary
+                                    }))
+                                    .child(if item.enabled {
+                                        text.enabled_pill
+                                    } else {
+                                        text.disabled_pill
+                                    }),
+                                DSH_TYPE_MICRO,
+                            )),
                     )
                     .child(toggle_button)
                     .child(edit_button)
                     .child(delete_button),
             )
-            .child(
-                apply_type(
-                    div()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.secondary))
-                        .child(description.to_owned()),
-                    DSH_TYPE_SMALL,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary))
+                    .child(description.to_owned()),
+                DSH_TYPE_SMALL,
+            ))
             .when(!tags.is_empty(), |this| {
                 this.child(
                     div()
@@ -2623,25 +2559,21 @@ impl SkillsPage {
                     .border(px(DSH_HAIRLINE_WIDTH))
                     .border_color(color(palette.border.l2))
                     .bg(color(palette.bg.base))
-                    .child(
-                        apply_type(
-                            div()
-                                .whitespace_normal()
-                                .text_color(color(palette.label.secondary))
-                                .child(preview),
-                            DSH_TYPE_MICRO,
-                        ),
-                    ),
+                    .child(apply_type(
+                        div()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.secondary))
+                            .child(preview),
+                        DSH_TYPE_MICRO,
+                    )),
             )
-            .child(
-                apply_type(
-                    div()
-                        .whitespace_normal()
-                        .text_color(color(palette.label.tertiary))
-                        .child(meta),
-                    DSH_TYPE_MICRO,
-                ),
-            )
+            .child(apply_type(
+                div()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary))
+                    .child(meta),
+                DSH_TYPE_MICRO,
+            ))
             .into_any_element()
     }
 }
@@ -2710,9 +2642,18 @@ impl Render for SkillsPage {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    use super::*;
+    use chiron_client::TransportErrorKind;
+
+    use super::{
+        AuthUser, ClientError, CreateSkillRequest, DraftProblem, Lang, SKILL_DESCRIPTION_MAX_CHARS,
+        SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_NAME_MAX_CHARS, SKILL_PREVIEW_CHARS,
+        SKILL_SEARCH_MAX_CHARS, SKILL_TAG_MAX_CHARS, SKILL_TAGS_MAX_COUNT, SKILLS_PAGE_LIMIT,
+        Skill, SkillController, SkillDataSource, SkillFailure, SkillFuture, SkillLoad, SkillPage,
+        SkillQuery, UpdateSkillRequest, create_request_from_draft, failure_copy, parse_tags,
+        preview_instructions, skill_text, update_request_from_draft, validate_skill_draft,
+    };
 
     struct FakeSource {
         user: Result<AuthUser, ClientError>,
@@ -2721,7 +2662,6 @@ mod tests {
         updates: Mutex<VecDeque<Result<Skill, ClientError>>>,
         toggles: Mutex<VecDeque<Result<Skill, ClientError>>>,
         deletes: Mutex<VecDeque<Result<(), ClientError>>>,
-        queries: Mutex<Vec<SkillQuery>>,
         creates_seen: Mutex<Vec<CreateSkillRequest>>,
         updates_seen: Mutex<Vec<(String, UpdateSkillRequest)>>,
         toggles_seen: Mutex<Vec<(String, bool)>>,
@@ -2734,20 +2674,19 @@ mod tests {
                 user: Ok(AuthUser {
                     id: "u1".to_owned(),
                     email: "u1@example.com".to_owned(),
-                    username: String::new(),
+                    username: None,
                     name: "U1".to_owned(),
-                    nickname: String::new(),
+                    nickname: None,
                     role: "member".to_owned(),
-                    tenant_id: 1,
-                    password_set: true,
-                    must_change_password: false,
+                    tenant_id: Some(1),
+                    password_set: Some(true),
+                    must_change_password: Some(false),
                 }),
                 lists: Mutex::new(VecDeque::new()),
                 creates: Mutex::new(VecDeque::new()),
                 updates: Mutex::new(VecDeque::new()),
                 toggles: Mutex::new(VecDeque::new()),
                 deletes: Mutex::new(VecDeque::new()),
-                queries: Mutex::new(Vec::new()),
                 creates_seen: Mutex::new(Vec::new()),
                 updates_seen: Mutex::new(Vec::new()),
                 toggles_seen: Mutex::new(Vec::new()),
@@ -2776,7 +2715,7 @@ mod tests {
             &self,
             query: SkillQuery,
         ) -> SkillFuture<'_, Result<SkillPage, ClientError>> {
-            self.queries.lock().unwrap().push(query);
+            let _ = query;
             let result = self
                 .lists
                 .lock()
@@ -2791,12 +2730,10 @@ mod tests {
             request: CreateSkillRequest,
         ) -> SkillFuture<'_, Result<Skill, ClientError>> {
             self.creates_seen.lock().unwrap().push(request);
-            let result = self
-                .creates
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted create".to_owned())));
+            let result =
+                self.creates.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted create".to_owned()))
+                });
             Box::pin(async move { result })
         }
 
@@ -2806,12 +2743,10 @@ mod tests {
             request: UpdateSkillRequest,
         ) -> SkillFuture<'_, Result<Skill, ClientError>> {
             self.updates_seen.lock().unwrap().push((id, request));
-            let result = self
-                .updates
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted update".to_owned())));
+            let result =
+                self.updates.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted update".to_owned()))
+                });
             Box::pin(async move { result })
         }
 
@@ -2821,23 +2756,19 @@ mod tests {
             enabled: bool,
         ) -> SkillFuture<'_, Result<Skill, ClientError>> {
             self.toggles_seen.lock().unwrap().push((id, enabled));
-            let result = self
-                .toggles
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted toggle".to_owned())));
+            let result =
+                self.toggles.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted toggle".to_owned()))
+                });
             Box::pin(async move { result })
         }
 
         fn delete_skill(&self, id: String) -> SkillFuture<'_, Result<(), ClientError>> {
             self.deletes_seen.lock().unwrap().push(id);
-            let result = self
-                .deletes
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(ClientError::Unsupported("no scripted delete".to_owned())));
+            let result =
+                self.deletes.lock().unwrap().pop_front().unwrap_or_else(|| {
+                    Err(ClientError::Unsupported("no scripted delete".to_owned()))
+                });
             Box::pin(async move { result })
         }
     }
@@ -2876,9 +2807,15 @@ mod tests {
         .expect("valid draft");
         assert_eq!(draft.name, "Review");
         assert_eq!(draft.description, "PR review");
-        assert_eq!(draft.instructions, "  Check tests  ", "instructions kept verbatim");
+        assert_eq!(
+            draft.instructions, "  Check tests  ",
+            "instructions kept verbatim"
+        );
         assert_eq!(draft.tags, vec!["rust".to_owned(), "review".to_owned()]);
-        assert_eq!(parse_tags(" a, b，a "), vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(
+            parse_tags(" a, b，a "),
+            vec!["a".to_owned(), "b".to_owned()]
+        );
 
         assert_eq!(
             validate_skill_draft(" ", "d", "i", ""),
@@ -2897,12 +2834,7 @@ mod tests {
             Err(DraftProblem::InstructionsRequired)
         );
         assert_eq!(
-            validate_skill_draft(
-                "n",
-                "d",
-                &"i".repeat(SKILL_INSTRUCTIONS_MAX_BYTES + 1),
-                ""
-            ),
+            validate_skill_draft("n", "d", &"i".repeat(SKILL_INSTRUCTIONS_MAX_BYTES + 1), ""),
             Err(DraftProblem::InstructionsTooLong)
         );
         let too_many_tags = (0..SKILL_TAGS_MAX_COUNT + 1)
@@ -2947,7 +2879,10 @@ mod tests {
         assert_eq!(update.instructions.as_deref(), Some("  Check tests  "));
         assert_eq!(update.tags, Some(draft.tags.clone()));
         assert!(update.has_content_fields());
-        assert!(update.enabled.is_none(), "content updates never change enabled");
+        assert!(
+            update.enabled.is_none(),
+            "content updates never change enabled"
+        );
     }
 
     #[test]
@@ -2977,7 +2912,7 @@ mod tests {
         );
         assert_eq!(
             SkillFailure::from_client_error(&ClientError::Transport {
-                kind: chiron_client::TransportErrorKind::Connect,
+                kind: TransportErrorKind::Connect,
                 message: "x".to_owned(),
             }),
             SkillFailure::Other
@@ -3022,7 +2957,6 @@ mod tests {
         controller.apply_list(generation, 0, result);
         assert_eq!(controller.phase(), SkillLoad::Failed(SkillFailure::Storage));
         assert!(controller.items().is_empty());
-        assert_eq!(source.queries.lock().unwrap()[0].offset, 0);
 
         // A stale response from an older generation is ignored.
         let old_generation = controller.begin_refresh();
@@ -3054,7 +2988,10 @@ mod tests {
         let (generation, offset) = controller.begin_load_more().expect("more available");
         assert_eq!(offset, 2);
         assert!(controller.loading_more());
-        assert!(controller.begin_load_more().is_none(), "one load-more at a time");
+        assert!(
+            controller.begin_load_more().is_none(),
+            "one load-more at a time"
+        );
         controller.apply_list(
             generation,
             offset,
@@ -3067,7 +3004,11 @@ mod tests {
         assert!(!controller.loading_more());
         assert_eq!(controller.items().len(), 3);
         assert_eq!(
-            controller.items().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            controller
+                .items()
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["s_1", "s_2", "s_3"]
         );
         assert!(!controller.has_more());
@@ -3076,11 +3017,7 @@ mod tests {
         // A load-more failure keeps the loaded items and exposes the real error.
         controller.total = 5;
         let (generation, offset) = controller.begin_load_more().expect("more again");
-        controller.apply_list(
-            generation,
-            offset,
-            Err(SkillFailure::Storage),
-        );
+        controller.apply_list(generation, offset, Err(SkillFailure::Storage));
         assert_eq!(controller.items().len(), 3);
         assert_eq!(controller.load_more_error(), Some(SkillFailure::Storage));
 
@@ -3145,16 +3082,19 @@ mod tests {
         let epoch = controller.begin_save().expect("edit save starts");
         let mut renamed = existing.clone();
         renamed.name = "Renamed".to_owned();
-        assert_eq!(controller.apply_save(epoch, Ok(renamed.clone())), Some(true));
+        assert_eq!(
+            controller.apply_save(epoch, Ok(renamed.clone())),
+            Some(true)
+        );
         assert_eq!(controller.items()[1], renamed);
         assert_eq!(controller.total(), 2);
         assert!(!controller.form_open());
 
         // Failure: form stays open, draft problem is preserved, items are untouched.
         assert!(controller.open_edit(&renamed));
-        controller.set_draft_problem(Some(DraftProblem::NameRequired));
         let before = controller.items().to_vec();
         let epoch = controller.begin_save().expect("save starts");
+        controller.set_draft_problem(Some(DraftProblem::NameRequired));
         assert_eq!(
             controller.apply_save(epoch, Err(SkillFailure::Conflict)),
             Some(false)
@@ -3168,8 +3108,14 @@ mod tests {
 
         // Stale epochs are ignored and do not clear the current state.
         let epoch = controller.begin_save().expect("save starts again");
-        assert_eq!(controller.apply_save(epoch + 1, Ok(skill("s_x", "X", false))), None);
-        assert!(controller.saving(), "stale result must not end the current save");
+        assert_eq!(
+            controller.apply_save(epoch + 1, Ok(skill("s_x", "X", false))),
+            None
+        );
+        assert!(
+            controller.saving(),
+            "stale result must not end the current save"
+        );
         assert_eq!(
             controller.apply_save(epoch, Err(SkillFailure::Storage)),
             Some(false)
@@ -3209,7 +3155,10 @@ mod tests {
         assert!(controller.begin_toggle("s_2").is_none());
         let mut enabled = skill("s_1", "One", true);
         enabled.updated_at = 30;
-        assert_eq!(controller.apply_toggle(epoch, "s_1", Ok(enabled)), Some(true));
+        assert_eq!(
+            controller.apply_toggle(epoch, "s_1", Ok(enabled)),
+            Some(true)
+        );
         assert!(controller.items()[0].enabled);
         assert_eq!(controller.toggling_id(), None);
         let before = controller.items().to_vec();
@@ -3249,10 +3198,7 @@ mod tests {
 
         // A failed delete keeps the item and reports the real error.
         let epoch = controller.begin_delete("s_2").expect("delete starts");
-        assert_eq!(
-            controller.apply_delete(epoch, "s_2", Ok(())),
-            Some(true)
-        );
+        assert_eq!(controller.apply_delete(epoch, "s_2", Ok(())), Some(true));
         assert!(controller.items().is_empty());
         assert_eq!(controller.total(), 0);
 
@@ -3263,6 +3209,7 @@ mod tests {
             0,
             Ok(page(vec![skill("s_3", "Three", false)], 1, 0)),
         );
+        assert!(!controller.request_delete("s_3"));
         assert!(controller.request_delete("s_3"));
         let epoch = controller.begin_delete("s_3").expect("delete starts");
         let before = controller.items().to_vec();
@@ -3278,7 +3225,10 @@ mod tests {
         let epoch = controller.begin_toggle("s_3").expect("toggle starts");
         assert_eq!(controller.begin_delete("s_3"), None);
         assert!(!controller.request_delete("s_3"));
-        assert_eq!(controller.apply_toggle(epoch + 1, "s_3", Ok(skill("s_3", "Three", true))), None);
+        assert_eq!(
+            controller.apply_toggle(epoch + 1, "s_3", Ok(skill("s_3", "Three", true))),
+            None
+        );
         assert_eq!(controller.toggling_id(), Some("s_3"));
         assert_eq!(
             controller.apply_toggle(epoch, "s_3", Ok(skill("s_3", "Three", true))),

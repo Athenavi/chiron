@@ -53,11 +53,11 @@
 | 0 | 基线：DSH 克隆/分析、保留决策、现有 UI/页面/依赖盘点 | 本文件 | 分析完成 |
 | 1 | 静态色阶、语义色、明暗主题兼容层、字号/行高/圆角/间距/阴影/动效/布局 token 与守卫测试 | `chiron-ui/src/{tokens.rs,theme.rs,dsh_tokens.rs,dsh_theme.rs}` | 已完成并提交（`84a19a9`） |
 | 2 | 基础组件与线性图标：Button/IconButton/Input/Textarea、Menu、Modal、Tooltip、Pill、DisclosureRow、CodeBlock 等 | `chiron-ui/src/components/*`、`icons.rs`、`dsh_icon_data.rs` | 已完成（第二波；组件 API 已冻结） |
-| 3 | AppFrame：移除全局标题栏/状态栏，三栏布局、可折叠 Sidebar、Chat 会话区迁入侧栏、Header/Tab、Home Hero | 拆分 `shell.rs` 为 frame/sidebar/header/page 模块 | 待开始 |
-| 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | 待开始 |
-| 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 审计完成：16 页 0 页完整、1 页主链、2 页部分、13 页占位；偏好/会话重命名公共后端已落地，其余领域与 UI 接线待做 |
-| 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | 桌面 Tokio 启动修复已完成；Web 入口/窗口外观/性能待开始 |
-| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 待开始 |
+| 3 | AppFrame：移除全局标题栏/状态栏，三栏布局、可折叠 Sidebar、Chat 会话区迁入侧栏、Header/Tab、Home Hero | 拆分 `shell.rs` 为 frame/sidebar/header/page 模块 | 代码已迁移（第三波）；真实窗口视觉/IME 验收待做 |
+| 4 | Chat：用户右对齐气泡、助手无边框 Markdown/纯文本、DSH 流程行（thinking/工具/历史卡）、审批警告卡、Composer、统计 pill、流式状态 | 新 `chat_view.rs` / `composer.rs`，保留 `chat.rs` 状态机 | DSH 视觉首版已迁移（第三波）；既有 Chat 状态机/SSE/审批/历史回放保持；真实窗口视觉验收待做 |
+| 5 | 全部页面真实实现并完整接线：Home、Workbench、Knowledge、Memory、Skills、Agents、Plugins、Market、Media、Notifications、Billing、Models、Profile、Settings、Admin 等；逐页盘点所需后端能力与真实动作 | 新页面模块、`chiron-client`/gateway/engine/store 按需 | 第一切片全部落地：PageHost 16 槽（15 个导航页 + Login）全部接入，Chat 内建；逐页能力/限制见 §4.1；完整 parity 与真实 E2E 待继续 |
+| 6 | Web 入口/品牌资源/构建、桌面真实窗口启动修复、Windows 标题栏/托盘/外观与性能 | `chiron-web/**`、`chiron-desktop/**`、`chiron-platform/**` | wasm 构建/同源托管与桌面 Tokio 启动修复已有；真实桌面窗口/视觉/IME 与新 UI 的 Chrome/Edge 验收待做 |
+| 7 | 回归与验收：单测/组件测试/wasm/桌面真实启动/Chrome+Edge E2E、截图对照、差异清单、文档与提交 | 全部 | 全 workspace 1173 passed / 0 failed（77 suites，18 ignored）；UI 375 passed；fmt、wasm check 与全 workspace clippy 通过；真实 Chrome/Edge/桌面 E2E 待做 |
 
 ### 第一波（2026-12-30，已完成并提交 `84a19a9`）
 
@@ -107,34 +107,63 @@
   12 页占位；没有登录界面、偏好不持久化、会话管理/模型管理/各领域后端缺失，client 两端无 multipart
   （其中偏好持久化与会话重命名后端已由第二波补上，UI 与其他领域仍待做）。
 
-### 第三波及后续
+### 第三波（2026-12-30，本轮）
 
-1. **UI 壳层与 Chat（最高优先）**：由 Shell owner 先将 `shell.rs` 拆出 frame/sidebar/header/page 与
-   chat/composer 模块，再迁移 AppFrame、Sidebar、Header、Hero 与 Chat（用户气泡、无边框助手正文、
-   DisclosureRow 工具/思考/历史卡、审批警告卡、Composer、Token pill）；保留现有 ChatState/SSE/审批
-   语义，给页面 agent 留出 `pages/*` 文件槽。
-2. **页面真实实现与接线**：按审计 §7 的 G1–G7 分组推进（身份/偏好/通知、Models/Usage/Home、Workbench、
-   Knowledge+Memory、Skills+Agents、Market+Media、Admin）；共享 API 注册/迁移只由 API owner 修改，
-   每页必须先有真实 client 调用与可用动作，再接 UI。旧 `/v1/conversations`、`/submit` 不得恢复为第二套链路。
-3. **双端接入与收口**：登录/登出/偏好 UI、Web 入口与静态资源、真实桌面窗口视觉/键盘验收、Chrome/Edge
-   截图与 E2E、历史工具卡/审批/停止回归；最后清理旧 Chiron 视觉常量与冗余占位代码。
-
-每波都遵守文件所有权，完成后由 root 集成、跑全量验证并提交；不得以 FakeClient 单测、空表/假 Toast、
-静态页截图或占位页冒充实装完成。
+- **Shell/Chat**：AppFrame、Header、Sidebar（280/56 展开/rail 与分组导航）、会话侧栏、Chat 气泡/无边框
+  助手/过程行/审批警告/R20 Composer/Usage pill 的 DSH 视觉首版落盘；保留 ChatState 状态机、SSE、审批、
+  取消与历史工具回放语义。当前没有新增独立视觉验收结论。
+- **数据与 API**：SQLite schema 从 v5 追加至 v12：v6 `notifications`、v7 `memories`、v8 `knowledge_*`、
+  v9 `skills`、v10 `agents`、v11 `audit_events`、v12 `media_assets`；迁移只追加、旧数据保留。前端接入了
+  真实账户/偏好/用量/会话/模型探活/工作区只读/通知/知识/记忆/技能/Agent/插件清单/本地市场/媒体/用户与
+  审计/登录等能力；每页真实边界见 §4.1。
+- **接线**：PageHost 的 16 个槽位全部接入——Home、Settings、Workbench、Profile、Billing、Models、
+  Notifications、Knowledge、Memory、Skills、Agents、Plugins、Market、Admin、Media、Login；Chat 内建。
+  各页支持 Shell 主题/语言同步、401 认证回退与页面卸载清理。
+- **验证**：`cargo test --workspace` **1173 passed / 0 failed / 18 ignored**（77 个测试套件）；
+  `cargo test -p chiron-ui --lib` **375 passed**；`cargo fmt --all -- --check` 与
+  `cargo check -p chiron-web --target wasm32-unknown-unknown` 通过。UI/部分 crate 的 clippy 已通过；
+  全 workspace clippy 通过（`cargo clippy --workspace --all-targets -- -D warnings`）。
+  **真实 Chrome/Edge 与桌面窗口视觉/交互验收尚未完成，不能宣称已通过。**
+- **后续**：真实浏览器/桌面验收；逐页完成 §4.1 列出的 parity 缺口；重做/清理 PRD 冗余与旧栈 B2–B7
+  仍需继续。不得以 FakeClient 单测、空表、假 Toast、静态截图或占位页冒充实装完成。
 
 ## 4. 当前已知阻塞/缺口
 
-- **桌面真实启动**：原首次 hydration 的 `no reactor running` panic 已在第一波修复并有真实启动日志
-  证明（见上）；仍需在后续波次完成真实窗口视觉/点击/IME 验收（本次 CUA 授权超时，未取得截图）。
-- **全部页面真实接线**：审计已完成（见上）；当前仅 Chat 有真实主链，Home/Settings 部分真实，
-  Workbench + 12 页为空占位。偏好/会话重命名的后端已落地但 UI 尚未接入；登录 UI、偏好/会话管理 UI、
-  模型管理、上传、通知生产者与其余领域后端仍是缺口；必须按真实接口逐页补齐，不能用 FakeClient 单测、
-  空表、假 Toast 或占位页冒充完成。
-- **状态与数据的刷新恢复**：Token 用量不持久化、待审批中刷新/重启恢复未实现、历史工具卡只读；
-  这些在 Chat 重做时按产品优先级处理，不因视觉重构而回退，也不谎称已支持。
-- **测试环境**：全量构建在高内存压力下曾出现缓存/分配异常，并行编译需限制 job 数并避免多个 cargo 同时
-  写入同一 target；`chiron-ui --target wasm32 --all-targets` 的既有测试 `FakeClient` async_trait 问题
-  仍需在组件/测试迁移中一并收尾。
+### 4.1 页面能力快照（第三波真实第一切片）
+
+下表只记录已核对的能力与明确限制；页面视觉细节仍待真实窗口/浏览器确认。实现以各页面源码与
+[`reports/dsh-page-wiring-audit.md`](../reports/dsh-page-wiring-audit.md) 之后的实际契约为准。
+
+| 页面 | 已接真实能力 | 明确未完成/限制 |
+| --- | --- | --- |
+| Chat | 真实会话/消息、SSE text/thinking、工具卡/审批/取消/历史回放、Token usage、DSH 视觉首版 | Markdown/附件；Token 用量不持久化；待审批中刷新/重启恢复；并行工具、审批超时/重试、断流恢复；真实视觉/IME 验收 |
+| Home | 当前用户、真实最近会话、创建会话、真实 usage 摘要 | 更丰富的首页工作台/模型分布等；视觉验收 |
+| Settings | 服务端偏好（主题/语言）真实读写并即时生效；真实账户只读摘要 | 2FA、快捷键、Provider/API 地址等无真实后端的设置未做 |
+| Profile | 真实 `current_session` 身份、只读偏好、真实 logout | 编辑资料、改密、2FA、Windows Hello、API keys 未做 |
+| Billing | 真实 usage 聚合、范围筛选、状态/模型/UTC 日分桶 | 价格/成本/预算/付款/导出未做；无价格时明确提示 |
+| Models | 真实当前 Provider 的安全只读信息与真实探活 | Provider/模型 CRUD、密钥池、多 Provider、会话模型选择未做；当前仅单一配置 Provider |
+| Workbench | 受守卫工作区真实只读文件树 + 文本预览 | 编辑/保存、搜索、Git、终端；工作区为部署级共享而非按用户隔离 |
+| Notifications | DB 通知（`turn_failed`/`turn_interrupted` 真实生产者）、分页、未读、标已读、全部已读 | 无删除/创建 API、无推送；支付/演示类通知不恢复 |
+| Knowledge | 真实 KB/文档 CRUD、分页、关键词搜索 | 上传/解析、embedding/向量、引用、分享/权限；仅关键词检索 |
+| Memory | 真实手动记忆 CRUD（用户/会话范围、类型/标签）、关键词检索、purge | LLM 自动抽取/摘要、embedding/向量、冲突整理、保留策略 |
+| Skills | 真实技能 CRUD/搜索/启停；已启用技能作为临时 System 上下文注入 Agent 回合 | 安装/发现/升级、动态工具注入、MCP、沙箱执行；仅关键词 |
+| Agents | 真实 Agent Profile CRUD/搜索/启停/删除；同步 one-shot run API/client；instructions 注入 Agent 回合 | UI 未提供 run；无异步 run/取消/历史；model/tools 仅保存不生效；共享/复制/导入导出未做 |
+| Plugins | 真实只读运行时清单：工具、Provider 安全信息、注入能力布尔 | MCP/stdio+HTTP、外部插件安装/卸载、OAuth、启停、allowlist、持久化未做 |
+| Market | 服务端本地 JSON 索引目录、搜索/分页；可安装纯数据 Skill 到当前用户 Skills | 远程 HTTP 源、来源 CRUD、插件/Agent/代码安装、下载/升级/卸载、签名信任；已装 Skill 的 source 仍为 manual |
+| Media | SQLite v12 + 磁盘真实存储、元数据/列表/详情/内容/上传（JSON base64）/删除、鉴权隔离；UI 列表、文本上传、文本预览、删除 | 二进制上传 UI、文件选择器/拖拽、缩略图/图片预览、签名 URL、文件夹/标签/移动/复制/分享、分块上传；JSON+base64 受网关请求体上限约束 |
+| Admin | 服务端 owner/admin RBAC；真实用户列表/搜索/角色修改（同事务写审计）与审计分页；UI Users/Audit | 其他管理分区（Monitor/Queue/Cache/Diagnostics/Settings/Providers/Shares/Personas/DataStores 等）未做且明确标注；审计只覆盖角色修改；用户删除/禁用/邀请/重置口令未做 |
+| Login | 真实口令登录/会话检查/logout、错误分类、防重复提交；401 流程接入 Shell | 找回密码/2FA 等未做 |
+
+### 4.2 关键待办
+
+- **真实视觉/E2E 验收未完成**：第三波只有库测试、fmt、wasm 与 controller/页面测试；真实 Chrome/Edge
+  全链路、桌面窗口截图/点击/IME、浅深色与 RTL/窄视口验收仍待做（历史报告覆盖的是旧 UI，不能充当本轮证据）。
+- **完整 parity**：§4.1 的“明确未完成/限制”仍需逐页补齐；不得把“第一切片”写成“页面完成”。
+- **旧的阻塞仍在**：Token 用量不持久化、待审批中刷新/重启恢复、历史工具卡只读等 Chat 后端边界没有因
+  视觉重构而消失。
+- **测试环境**：全量构建在高内存压力下曾出现缓存/分配异常；本轮并行时限制 job 数并避免多个 cargo
+  同时写同一 target。全 workspace clippy 已通过；后续并行改动仍需重新跑全量验证。
+- **文档/旧栈**：PRD 的彻底重写/冗余清理与旧 Electron/Vue/Go/Python B2–B7 删除继续按 PRD §11 门禁推进。
 
 ## 5. 验收门槛（逐阶段累计）
 
@@ -162,3 +191,7 @@
 - 2026-12-30（第二波完成）：基础组件/图标（UI 199 项测试）与 store schema v5 用户偏好、会话重命名
   API/client 落地；同时补齐 CORS 的 SSE 预检头。全工作区 790 passed / 0 failed。仍未有页面完成
   视觉迁移或偏好/重命名 UI 接线。
+- 2026-12-30（第三波完成代码与第一切片）：AppFrame/Chat DSH 视觉首版与全部页面真实第一切片落地；
+SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 workspace **1173 passed / 0 failed**
+（77 suites，18 ignored），UI **375 passed**，fmt、wasm check 与全 workspace clippy 通过。
+  每页能力与限制见 §4.1。真实 Chrome/Edge、桌面窗口视觉/交互验收仍未完成，页面不宣称完整 parity。

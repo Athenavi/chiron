@@ -22,13 +22,13 @@ use std::sync::Arc;
 
 use chiron_store::{
     KnowledgeDocumentUpdate as StoreKnowledgeDocumentUpdate, KnowledgeOwner as StoreKnowledgeOwner,
-    NewKnowledgeDocument as StoreNewKnowledgeDocument,
     Message as StoreMessage, NewAuthToken, NewEvent as StoreNewEvent,
-    NewMessage as StoreNewMessage, NewSession as StoreNewSession, NewTurn as StoreNewTurn,
-    NewUser as StoreNewUser, NotificationScope as StoreNotificationScope,
-    PreferenceScope as StorePreferenceScope, Session as StoreSession,
-    SessionScope as StoreSessionScope, SqliteStore, StoreError, TurnOutcome as StoreTurnOutcome,
-    User as StoreUser, UserPreferences as StoreUserPreferences, UserUpdate,
+    NewKnowledgeDocument as StoreNewKnowledgeDocument, NewMessage as StoreNewMessage,
+    NewSession as StoreNewSession, NewTurn as StoreNewTurn, NewUser as StoreNewUser,
+    NotificationScope as StoreNotificationScope, PreferenceScope as StorePreferenceScope,
+    Session as StoreSession, SessionScope as StoreSessionScope, SqliteStore, StoreError,
+    TurnOutcome as StoreTurnOutcome, User as StoreUser, UserPreferences as StoreUserPreferences,
+    UserUpdate,
 };
 
 use crate::auth::{
@@ -1030,7 +1030,8 @@ impl KnowledgeStore for SqliteKnowledgeStore {
         };
         knowledge_result(
             "create knowledge base",
-            self.store.create_knowledge_base(&store_knowledge_owner(user), new),
+            self.store
+                .create_knowledge_base(&store_knowledge_owner(user), new),
         )
     }
 
@@ -1132,8 +1133,12 @@ impl KnowledgeStore for SqliteKnowledgeStore {
         };
         knowledge_optional(
             "update knowledge document",
-            self.store
-                .update_knowledge_document(&store_knowledge_owner(user), kb_id, doc_id, update),
+            self.store.update_knowledge_document(
+                &store_knowledge_owner(user),
+                kb_id,
+                doc_id,
+                update,
+            ),
         )
     }
 

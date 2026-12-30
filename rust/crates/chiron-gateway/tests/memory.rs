@@ -13,8 +13,8 @@ use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use chiron_gateway::AppState;
 use chiron_gateway::auth::NewUser;
 use chiron_gateway::config::{
-    Config, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND,
-    ERROR_CODE_UNAUTHORIZED,
+    Config, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL,
+    ERROR_CODE_NOT_FOUND, ERROR_CODE_UNAUTHORIZED,
 };
 use chiron_gateway::router::router;
 use chiron_store::SqliteStore;
@@ -75,7 +75,9 @@ fn with_token(mut request: Request<Body>, token: &str) -> Request<Body> {
 }
 
 fn app_from(state: AppState) -> Router {
-    let addr: SocketAddr = LOOPBACK_PEER.parse().expect("peer must be a socket address");
+    let addr: SocketAddr = LOOPBACK_PEER
+        .parse()
+        .expect("peer must be a socket address");
     router(state).layer(MockConnectInfo(addr))
 }
 
@@ -142,11 +144,7 @@ fn readonly(email: &str) -> NewUser {
 }
 
 async fn create_memory(app: &Router, token: &str, body: &Value) -> (StatusCode, Value) {
-    call(
-        app,
-        with_token(json_request("POST", MEMORIES, body), token),
-    )
-    .await
+    call(app, with_token(json_request("POST", MEMORIES, body), token)).await
 }
 
 fn memory_body(content: &str) -> Value {
@@ -202,7 +200,11 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     let (status, session_body) = call(
         &app,
         with_token(
-            json_request("POST", "/v1/sessions", &json!({ "title": "memory session" })),
+            json_request(
+                "POST",
+                "/v1/sessions",
+                &json!({ "title": "memory session" }),
+            ),
             &token,
         ),
     )
@@ -234,7 +236,10 @@ async fn auth_rbac_crud_and_persistence_over_http() {
         .to_owned();
 
     for (label, payload) in [
-        ("missing sessionId", json!({ "content": "x", "kind": "note", "scope": "session" })),
+        (
+            "missing sessionId",
+            json!({ "content": "x", "kind": "note", "scope": "session" }),
+        ),
         (
             "unknown sessionId",
             json!({ "content": "x", "kind": "note", "scope": "session", "sessionId": "sess_missing" }),
@@ -258,7 +263,10 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     assert_eq!(body["data"]["items"].as_array().expect("items").len(), 2);
     let (_, body) = call(
         &app,
-        with_token(request("GET", &format!("{MEMORIES}?kind=preference")), &token),
+        with_token(
+            request("GET", &format!("{MEMORIES}?kind=preference")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(body["data"]["total"], 1);
@@ -291,14 +299,20 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     assert_eq!(body["data"]["items"][0]["id"], session_memory_id.as_str());
     let (_, body) = call(
         &app,
-        with_token(request("GET", &format!("{MEMORIES}?q=keyword%20search")), &token),
+        with_token(
+            request("GET", &format!("{MEMORIES}?q=keyword%20search")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(body["data"]["total"], 1);
     assert_eq!(body["data"]["items"][0]["id"], id.as_str());
     let (_, body) = call(
         &app,
-        with_token(request("GET", &format!("{MEMORIES}?q=nothing-matches")), &token),
+        with_token(
+            request("GET", &format!("{MEMORIES}?q=nothing-matches")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(body["data"]["total"], 0);
@@ -306,16 +320,25 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     // 分页：limit=1 两页内容不同、total 不变。
     let (_, page_one) = call(
         &app,
-        with_token(request("GET", &format!("{MEMORIES}?limit=1&offset=0")), &token),
+        with_token(
+            request("GET", &format!("{MEMORIES}?limit=1&offset=0")),
+            &token,
+        ),
     )
     .await;
     let (_, page_two) = call(
         &app,
-        with_token(request("GET", &format!("{MEMORIES}?limit=1&offset=1")), &token),
+        with_token(
+            request("GET", &format!("{MEMORIES}?limit=1&offset=1")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(page_one["data"]["total"], 2);
-    assert_ne!(page_one["data"]["items"][0]["id"], page_two["data"]["items"][0]["id"]);
+    assert_ne!(
+        page_one["data"]["items"][0]["id"],
+        page_two["data"]["items"][0]["id"]
+    );
 
     // 读取单条 + PATCH（content / kind / tags）返回真实更新后的记录。
     let (status, body) = call(
@@ -344,7 +367,10 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     assert_eq!(body["data"]["tags"], json!(["db"]));
     assert_eq!(body["data"]["scope"], "user");
     assert_eq!(body["data"]["source"], "manual");
-    assert!(body["data"]["updatedAt"].as_i64().expect("updatedAt") >= created["updatedAt"].as_i64().unwrap());
+    assert!(
+        body["data"]["updatedAt"].as_i64().expect("updatedAt")
+            >= created["updatedAt"].as_i64().unwrap()
+    );
 
     // 旧关键词不再命中；空 PATCH 400；未知字段 400；空白内容 400。
     let (_, body) = call(
@@ -355,7 +381,10 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     assert_eq!(body["data"]["total"], 0);
     for (label, payload) in [
         ("empty patch", json!({})),
-        ("unknown field", json!({ "content": "x", "source": "extraction" })),
+        (
+            "unknown field",
+            json!({ "content": "x", "source": "extraction" }),
+        ),
         ("scope change", json!({ "scope": "session" })),
         ("blank content", json!({ "content": "   " })),
     ] {
@@ -380,10 +409,7 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     // 删除：204 → GET 404；再删仍 404。
     let (status, body) = call(
         &app,
-        with_token(
-            request("DELETE", &format!("{MEMORIES}/{id}")),
-            &token,
-        ),
+        with_token(request("DELETE", &format!("{MEMORIES}/{id}")), &token),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -397,10 +423,7 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     assert_eq!(body["code"], ERROR_CODE_NOT_FOUND);
     let (status, _) = call(
         &app,
-        with_token(
-            request("DELETE", &format!("{MEMORIES}/{id}")),
-            &token,
-        ),
+        with_token(request("DELETE", &format!("{MEMORIES}/{id}")), &token),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -414,7 +437,10 @@ async fn auth_rbac_crud_and_persistence_over_http() {
     ));
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{MEMORIES}/{session_memory_id}")), &token),
+        with_token(
+            request("GET", &format!("{MEMORIES}/{session_memory_id}")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -438,13 +464,34 @@ async fn validation_errors_do_not_write_or_leak_internals() {
         ("blank content", json!({ "content": "   ", "kind": "fact" })),
         ("missing content", json!({ "kind": "fact" })),
         ("missing kind", json!({ "content": "x" })),
-        ("unknown kind", json!({ "content": "x", "kind": "automatic" })),
-        ("unknown scope", json!({ "content": "x", "kind": "fact", "scope": "global" })),
-        ("unknown field source", json!({ "content": "x", "kind": "fact", "source": "manual" })),
-        ("oversized content", json!({ "content": long_content, "kind": "fact" })),
-        ("too many tags", json!({ "content": "x", "kind": "fact", "tags": too_many_tags })),
-        ("oversized tag", json!({ "content": "x", "kind": "fact", "tags": [long_tag] })),
-        ("blank tag", json!({ "content": "x", "kind": "fact", "tags": ["  "] })),
+        (
+            "unknown kind",
+            json!({ "content": "x", "kind": "automatic" }),
+        ),
+        (
+            "unknown scope",
+            json!({ "content": "x", "kind": "fact", "scope": "global" }),
+        ),
+        (
+            "unknown field source",
+            json!({ "content": "x", "kind": "fact", "source": "manual" }),
+        ),
+        (
+            "oversized content",
+            json!({ "content": long_content, "kind": "fact" }),
+        ),
+        (
+            "too many tags",
+            json!({ "content": "x", "kind": "fact", "tags": too_many_tags }),
+        ),
+        (
+            "oversized tag",
+            json!({ "content": "x", "kind": "fact", "tags": [long_tag] }),
+        ),
+        (
+            "blank tag",
+            json!({ "content": "x", "kind": "fact", "tags": ["  "] }),
+        ),
     ];
     for (label, payload) in invalid_creates {
         let (status, body) = create_memory(&app, &token, &payload).await;
@@ -458,7 +505,10 @@ async fn validation_errors_do_not_write_or_leak_internals() {
         ("array body", raw_request("POST", MEMORIES, "[]")),
         ("empty body", raw_request("POST", MEMORIES, "")),
         ("invalid json", raw_request("POST", MEMORIES, "{not json")),
-        ("unknown route field", raw_request("POST", MEMORIES, r#"{"content":"x"}"#)),
+        (
+            "unknown route field",
+            raw_request("POST", MEMORIES, r#"{"content":"x"}"#),
+        ),
     ] {
         let (status, body) = call(&app, with_token(req, &token)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
@@ -522,7 +572,10 @@ async fn validation_errors_do_not_write_or_leak_internals() {
         ("purge without confirm", json!({})),
         ("purge confirm false", json!({ "confirm": false })),
         ("purge confirm wrong type", json!({ "confirm": "true" })),
-        ("purge unknown field", json!({ "confirm": true, "user": "bob" })),
+        (
+            "purge unknown field",
+            json!({ "confirm": true, "user": "bob" }),
+        ),
         (
             "purge user scope with session",
             json!({ "confirm": true, "scope": "user", "sessionId": "sess_1" }),
@@ -543,7 +596,10 @@ async fn validation_errors_do_not_write_or_leak_internals() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
     }
     let (_, body) = call(&app, with_token(request("GET", MEMORIES), &token)).await;
-    assert_eq!(body["data"]["total"], 1, "failed purges must not delete anything");
+    assert_eq!(
+        body["data"]["total"], 1,
+        "failed purges must not delete anything"
+    );
 }
 
 #[tokio::test]
@@ -615,10 +671,7 @@ async fn cross_user_isolation_and_readonly_rbac() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, body) = call(
         &app,
-        with_token(
-            request("DELETE", &format!("{MEMORIES}/{alice_id}")),
-            &bob,
-        ),
+        with_token(request("DELETE", &format!("{MEMORIES}/{alice_id}")), &bob),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -704,12 +757,8 @@ async fn purge_counts_and_filters_are_real() {
         ("pref one", "preference"),
         ("note one", "note"),
     ] {
-        let (status, body) = create_memory(
-            &app,
-            &token,
-            &json!({ "content": content, "kind": kind }),
-        )
-        .await;
+        let (status, body) =
+            create_memory(&app, &token, &json!({ "content": content, "kind": kind })).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
     let (status, body) = call(
@@ -770,16 +819,9 @@ async fn missing_memory_store_fails_closed_with_500() {
         ("list", request("GET", MEMORIES)),
         (
             "create",
-            json_request(
-                "POST",
-                MEMORIES,
-                &json!({ "content": "x", "kind": "fact" }),
-            ),
+            json_request("POST", MEMORIES, &json!({ "content": "x", "kind": "fact" })),
         ),
-        (
-            "get",
-            request("GET", &format!("{MEMORIES}/mem_1")),
-        ),
+        ("get", request("GET", &format!("{MEMORIES}/mem_1"))),
         (
             "update",
             json_request(
@@ -788,10 +830,7 @@ async fn missing_memory_store_fails_closed_with_500() {
                 &json!({ "content": "x" }),
             ),
         ),
-        (
-            "delete",
-            request("DELETE", &format!("{MEMORIES}/mem_1")),
-        ),
+        ("delete", request("DELETE", &format!("{MEMORIES}/mem_1"))),
         (
             "purge",
             json_request(

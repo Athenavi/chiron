@@ -35,32 +35,47 @@
 //! ```
 
 mod agents;
+mod audit;
 mod error;
 mod knowledge;
+mod media;
 mod memory;
 mod migrations;
 mod model;
 mod skills;
 mod store;
 
-pub use error::{StoreError, StoreResult};
 pub use agents::{
     AGENT_DEFAULT_PAGE_LIMIT, AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES,
     AGENT_MODEL_MAX_CHARS, AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_SEARCH_MAX_CHARS,
-    AGENT_SEARCH_MAX_TERMS, AGENT_TOOLS_MAX_COUNT, AGENT_TOOL_NAME_MAX_CHARS,
+    AGENT_SEARCH_MAX_TERMS, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT,
     AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentOwner, AgentPage, AgentProfile,
     AgentQuery, AgentUpdate, AgentVisibility, NewAgent,
 };
+pub use audit::{
+    ADMIN_USER_DEFAULT_PAGE_LIMIT, ADMIN_USER_PAGE_MAX_LIMIT, ADMIN_USER_SEARCH_MAX_CHARS,
+    ASSIGNABLE_ROLES, AUDIT_ACTION_USER_ROLE_UPDATED, AUDIT_DEFAULT_PAGE_LIMIT,
+    AUDIT_DETAILS_MAX_BYTES, AUDIT_DETAILS_MAX_STRING_CHARS, AUDIT_FIELD_MAX_CHARS,
+    AUDIT_PAGE_MAX_LIMIT, AUDIT_TARGET_USER, AdminUserPage, AdminUserRecord, AuditEvent, AuditPage,
+    NewAuditEvent, ROLE_ADMIN, ROLE_LEGACY_USER, ROLE_MEMBER, ROLE_OWNER, ROLE_READONLY,
+    RoleChangeOutcome, is_admin_role, is_assignable_role, sanitize_audit_details,
+    validate_admin_user_pagination, validate_audit_pagination,
+};
+pub use error::{StoreError, StoreResult};
 pub use knowledge::{
-    AVAILABLE_KNOWLEDGE_FORMATS, KNOWLEDGE_DEFAULT_PAGE_LIMIT,
-    KNOWLEDGE_DESCRIPTION_MAX_CHARS, KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES,
-    KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT, KNOWLEDGE_NAME_MAX_CHARS,
-    KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_TERMS,
-    KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS,
-    KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage,
-    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeDocumentUpdate,
-    KnowledgeOwner, KnowledgeSearchHit, KnowledgeSearchPage, NewKnowledgeBase,
-    NewKnowledgeDocument,
+    AVAILABLE_KNOWLEDGE_FORMATS, KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
+    KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT,
+    KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS,
+    KNOWLEDGE_SEARCH_MAX_TERMS, KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS,
+    KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase,
+    KnowledgeBasePage, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+    KnowledgeDocumentUpdate, KnowledgeOwner, KnowledgeSearchHit, KnowledgeSearchPage,
+    NewKnowledgeBase, NewKnowledgeDocument,
+};
+pub use media::{
+    MEDIA_ALLOWED_TYPES, MEDIA_DEFAULT_PAGE_LIMIT, MEDIA_MAX_BYTES, MEDIA_MAX_FILENAME_CHARS,
+    MEDIA_PAGE_MAX_LIMIT, MEDIA_STORAGE_KEY_MAX_CHARS, MediaAsset, MediaContent, MediaError,
+    MediaOwner, MediaPage, MediaQuery, MediaResult, MediaVault, NewMedia, validate_media_content,
 };
 pub use memory::{
     MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT, MEMORY_MAX_PER_OWNER, MEMORY_MAX_TAGS,
@@ -69,12 +84,6 @@ pub use memory::{
     MemoryUpdate, NewMemory,
 };
 pub use migrations::SCHEMA_VERSION;
-pub use skills::{
-    NewSkill, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
-    SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SEARCH_MAX_CHARS,
-    SKILL_SEARCH_MAX_TERMS, SKILL_SOURCE_MANUAL, SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS,
-    SKILL_TAGS_MAX_COUNT, Skill, SkillOwner, SkillPage, SkillQuery, SkillUpdate,
-};
 pub use model::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, AuthToken, DEFAULT_LANGUAGE, DEFAULT_THEME,
     DEFAULT_USER_ROLE, DEFAULT_USER_TENANT_ID, Message, NOTIFICATION_DETAIL_MAX_CHARS,
@@ -84,5 +93,11 @@ pub use model::{
     PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn, TurnOutcome, TurnStatus,
     UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals, User,
     UserPreferences, UserUpdate,
+};
+pub use skills::{
+    NewSkill, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
+    SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SEARCH_MAX_CHARS,
+    SKILL_SEARCH_MAX_TERMS, SKILL_SOURCE_MANUAL, SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS,
+    SKILL_TAGS_MAX_COUNT, Skill, SkillOwner, SkillPage, SkillQuery, SkillUpdate,
 };
 pub use store::{SqliteStore, new_id, now_ms};

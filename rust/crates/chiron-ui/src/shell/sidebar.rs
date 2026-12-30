@@ -609,12 +609,24 @@ impl AppShell {
         } else {
             DSH_TYPE_CONTROL
         };
+        let unread_badge = if msg == Msg::NavNotifications {
+            self.pages
+                .notifications
+                .as_ref()
+                .and_then(|slot| slot.entity.read(cx).unread_badge_label())
+        } else {
+            None
+        };
+        let aria_label = match unread_badge.as_deref() {
+            Some(badge) => format!("{} ({badge})", tr(lang, msg)),
+            None => tr(lang, msg).to_owned(),
+        };
         apply_type(div(), text_style)
             .id(("nav-item", index))
             .role(Role::Button)
             .tab_index(0)
             .accessibility_id(msg.key())
-            .aria_label(tr(lang, msg))
+            .aria_label(aria_label)
             .aria_selected(is_active)
             .track_focus(&focus)
             .flex_row_dir(cx)
@@ -637,8 +649,24 @@ impl AppShell {
                     .size(16.0)
                     .color(color(icon_foreground)),
             )
-            .when(!rail, |this| {
-                this.child(div().min_w_0().flex_1().truncate().child(tr(lang, msg)))
+            .when(!rail, move |this| {
+                let this = this.child(div().min_w_0().flex_1().truncate().child(tr(lang, msg)));
+                if let Some(badge) = unread_badge {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(999.0))
+                            .bg(color(palette.bg.layer_3))
+                            .text_color(color(palette.label.secondary))
+                            .child(apply_type(div(), DSH_TYPE_SMALL).child(badge)),
+                    )
+                } else {
+                    this
+                }
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.select(msg);

@@ -6,16 +6,22 @@ use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, Sessi
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::{
+    AgentPage, AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
+};
 use crate::error::ClientError;
 use crate::knowledge::{
     CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest, KnowledgeBase, KnowledgeBasePage,
     KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSearchPage, KnowledgeSearchQuery,
     UpdateKnowledgeDocumentRequest,
 };
+use crate::market::{MarketPage, MarketQuery};
+use crate::media::{MediaAsset, MediaContent, MediaPage, MediaQuery, UploadMediaRequest};
 use crate::memory::{
     MemoryCreateRequest, MemoryItem, MemoryListResponse, MemoryPurgeRequest, MemoryQuery,
     MemoryUpdateRequest,
 };
+use crate::plugins::PluginsInfo;
 use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::SseEvent;
 use crate::workspace::{WorkspaceFile, WorkspaceTree};
@@ -682,6 +688,29 @@ pub trait ChironClient: Send + Sync {
         ))
     }
 
+    /// Read the gateway's real runtime extension inventory: `GET /v1/plugins`.
+    ///
+    /// A gateway with no injected agent service returns
+    /// `Ok(PluginsInfo { agent_configured: false, .. })` with an empty tool list and no provider
+    /// description; that is an explicit "not configured" state, not an error. When configured,
+    /// `tools` contains only the tool names and descriptions actually present in the injected
+    /// `ToolRegistry` (never parameter schemas), and `provider` is the same credential-free
+    /// description exposed by [`ChironClient::get_models`]. `capabilities` reports which backing
+    /// stores are injected; it is presence only, not a health check.
+    ///
+    /// There is no install, enable/disable, OAuth, or MCP operation here: those are not
+    /// implemented. A 401 drops the stored token and returns [`ClientError::Unauthenticated`];
+    /// other gateway failures keep the token and map to [`ClientError::HttpStatus`], and a
+    /// malformed or inconsistent payload maps to [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support this endpoint inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_plugins(&self) -> Result<PluginsInfo, ClientError> {
+        Err(ClientError::Unsupported(
+            "runtime extension inventory is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// Read the signed-in user's real token usage: `GET /v1/usage` with optional `from` / `to`
     /// query parameters (Unix milliseconds, `[from, to)`).
     ///
@@ -809,6 +838,48 @@ pub trait ChironClient: Send + Sync {
         ))
     }
 
+    /// List the deployment-configured local Market catalog:
+    /// `GET /v1/market/catalog?limit=&offset=[&q=][&kind=]`.
+    ///
+    /// The gateway reads a local index chosen by the deployment. Clients cannot submit a URL or
+    /// filesystem path, and there is no remote-fetch endpoint. `limit` must be within `1..=100`;
+    /// invalid pagination, kind, or search text returns HTTP 400. The gateway reports an
+    /// unconfigured index as 503 `market_not_configured`, an unavailable file as 503
+    /// `market_index_unavailable`, and malformed index data as 422 `market_index_invalid` —
+    /// all as [`ClientError::HttpStatus`]. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`].
+    ///
+    /// Catalog items are validated (including checksum shape and instruction limits) before
+    /// being returned; instructions are untrusted text and are never executed by the client.
+    ///
+    /// Implementations that do not support the catalog inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_market_catalog(&self, query: &MarketQuery) -> Result<MarketPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "market catalog listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Install a verified pure-data Market skill into the signed-in user's Skills store:
+    /// `POST /v1/market/items/{id}/install`.
+    ///
+    /// The id is treated as one opaque path segment and percent-encoded. The gateway validates
+    /// the local index and its `sha256:` instruction checksum, then creates a disabled personal
+    /// skill for the authenticated user + tenant; an existing skill with the same name returns
+    /// HTTP 409 and is never overwritten. A non-installable or unknown entry returns HTTP 400 /
+    /// 404. Agent / plugin installation, downloads, upgrades, and uninstall are not implemented.
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support Market installation inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn install_market_skill(&self, id: &str) -> Result<Skill, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "market skill installation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// List the signed-in user's knowledge bases: `GET /v1/knowledge/bases`.
     ///
     /// `limit` must be within `1..=100` and `offset` a non-negative integer; out-of-range
@@ -918,8 +989,7 @@ pub trait ChironClient: Send + Sync {
     ) -> Result<KnowledgeDocumentPage, ClientError> {
         let _ = (kb_id, limit, offset, search);
         Err(ClientError::Unsupported(
-            "knowledge document listing is not supported by this client implementation"
-                .to_owned(),
+            "knowledge document listing is not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -940,8 +1010,7 @@ pub trait ChironClient: Send + Sync {
     ) -> Result<KnowledgeDocument, ClientError> {
         let _ = (kb_id, request);
         Err(ClientError::Unsupported(
-            "knowledge document creation is not supported by this client implementation"
-                .to_owned(),
+            "knowledge document creation is not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -982,8 +1051,7 @@ pub trait ChironClient: Send + Sync {
     ) -> Result<KnowledgeDocument, ClientError> {
         let _ = (kb_id, doc_id, update);
         Err(ClientError::Unsupported(
-            "knowledge document updates are not supported by this client implementation"
-                .to_owned(),
+            "knowledge document updates are not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -1001,8 +1069,7 @@ pub trait ChironClient: Send + Sync {
     ) -> Result<(), ClientError> {
         let _ = (kb_id, doc_id);
         Err(ClientError::Unsupported(
-            "knowledge document deletion is not supported by this client implementation"
-                .to_owned(),
+            "knowledge document deletion is not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -1229,6 +1296,209 @@ pub trait ChironClient: Send + Sync {
         ))
     }
 
+    /// List the signed-in user's agent profiles: `GET /v1/agents`.
+    ///
+    /// `limit` must be within `1..=100` and `offset` non-negative; invalid pagination surfaces
+    /// as HTTP 400. `search` is a real **keyword** filter over names and descriptions, and
+    /// `enabled` restricts the result to enabled or disabled profiles. A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`]; other gateway failures keep the
+    /// token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_agents(&self, query: &AgentQuery) -> Result<AgentPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "agent listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create an agent profile: `POST /v1/agents`.
+    ///
+    /// The gateway validates all limits, rejects duplicate names in the same user + tenant with
+    /// HTTP 409 and malformed input with HTTP 400. The returned record reflects the stored
+    /// profile. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_agent(
+        &self,
+        request: &CreateAgentRequest,
+    ) -> Result<AgentProfile, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "agent creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one agent profile: `GET /v1/agents/{id}`.
+    ///
+    /// An unknown id or one belonging to another user / tenant returns HTTP 404, mapped to
+    /// [`ClientError::HttpStatus`] while keeping the token. A 401 drops the token.
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_agent(&self, id: &str) -> Result<AgentProfile, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "agent reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Partially update an agent profile: `PATCH /v1/agents/{id}`.
+    ///
+    /// `None` fields are omitted and stay unchanged. Empty updates and unsupported visibility
+    /// values are rejected locally as [`ClientError::Config`]; the gateway also answers 400.
+    /// The gateway re-validates all limits, returns HTTP 409 for a duplicate name and HTTP 404
+    /// for an unknown / cross-user id. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn update_agent(
+        &self,
+        id: &str,
+        request: &UpdateAgentRequest,
+    ) -> Result<AgentProfile, ClientError> {
+        let _ = (id, request);
+        Err(ClientError::Unsupported(
+            "agent updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Enable or disable an agent profile: `PATCH /v1/agents/{id}` with `{"enabled":bool}`.
+    ///
+    /// A convenience wrapper around [`ChironClient::update_agent`]. Re-applying the same state
+    /// is idempotent; unknown / cross-user ids return HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn set_agent_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<AgentProfile, ClientError> {
+        let _ = (id, enabled);
+        Err(ClientError::Unsupported(
+            "agent toggling is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete an agent profile: `DELETE /v1/agents/{id}`.
+    ///
+    /// Any 2xx response is accepted; the gateway normally answers 204. An unknown / cross-user
+    /// id returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_agent(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "agent deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Run one real, synchronous agent turn with the caller's own enabled profile:
+    /// `POST /v1/agents/{id}/run` with `{"message":"..."}`.
+    ///
+    /// The gateway creates a new session owned by the caller, appends the user message, and
+    /// executes one turn whose temporary system message is the profile's `instructions`. The
+    /// returned [`AgentRunResult`] carries the new session id and the real terminal turn
+    /// result; a provider failure is reported inside `turn.status` (`failed`) rather than as a
+    /// gateway error. Gateway-level failures stay errors: 401 drops the token, 400/403/404/409
+    /// (`agent_disabled`)/413/500/503 map to [`ClientError::HttpStatus`].
+    ///
+    /// This is one-shot: the profile is not bound to the new session, so later Chat turns in
+    /// that session do not receive the profile's instructions. There is no asynchronous run,
+    /// cancellation, or run-history endpoint.
+    ///
+    /// Implementations that do not support agents inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn run_agent(&self, id: &str, message: &str) -> Result<AgentRunResult, ClientError> {
+        let _ = (id, message);
+        Err(ClientError::Unsupported(
+            "agent runs are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's media metadata: `GET /v1/media?limit=&offset=&media_type=`.
+    ///
+    /// Only safe metadata is returned (no server storage key, paths, or inline bytes). A 401
+    /// drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
+    /// failures keep the token and map to [`ClientError::HttpStatus`] (404/403/400/413/500 are
+    /// preserved as their HTTP status). Malformed responses are [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_media(&self, query: &MediaQuery) -> Result<MediaPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "media listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one media metadata record: `GET /v1/media/{id}`.
+    ///
+    /// An unknown id or one belonging to another user / tenant returns HTTP 404, mapped to
+    /// [`ClientError::HttpStatus`] while keeping the token. A 401 drops the token.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_media(&self, id: &str) -> Result<MediaAsset, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one media asset's real content: `GET /v1/media/{id}/content`.
+    ///
+    /// The wire format is JSON with `dataBase64`; the client strictly decodes it into
+    /// [`MediaContent::data`] and checks that the decoded length equals `size`. The client
+    /// does not verify `sha256` itself; the gateway / store do that before answering.
+    /// Missing or cross-user ids return 404 as [`ClientError::HttpStatus`]; a 401 drops the
+    /// token; a corrupted / missing server file maps to 500.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_media_content(&self, id: &str) -> Result<MediaContent, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media content reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Upload one media asset: `POST /v1/media` with `{filename, mediaType, dataBase64}`.
+    ///
+    /// [`UploadMediaRequest::from_bytes`] base64-encodes real bytes. Invalid filenames, types
+    /// outside the allow-list, non-canonical / empty / oversized base64, invalid UTF-8 for
+    /// `text/plain`, and payloads over 512 KiB are rejected locally as [`ClientError::Config`]
+    /// and no request is sent. The gateway re-validates magic bytes and limits, answering 400
+    /// for invalid content and 413 for an over-limit request; both map to
+    /// [`ClientError::HttpStatus`]. A 401 drops the stored token; the token is kept otherwise.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn upload_media(&self, request: &UploadMediaRequest) -> Result<MediaAsset, ClientError> {
+        let _ = request;
+        Err(ClientError::Unsupported(
+            "media uploads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one media asset: `DELETE /v1/media/{id}`.
+    ///
+    /// Any 2xx response is accepted; the gateway normally answers 204. An unknown / cross-user
+    /// id returns HTTP 404. A 401 drops the stored token; the token is kept otherwise.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_media(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// Read a session's messages: `GET /v1/sessions/{id}/messages`.
     ///
     /// The messages are returned in the gateway's order (ascending `seq`), with RFC 3339
@@ -1331,6 +1601,65 @@ pub trait ChironClient: Send + Sync {
     /// This is a local check only; it does not prove that the token is still valid on the
     /// gateway.
     fn is_authenticated(&self) -> bool;
+
+    /// List users in the signed-in admin's tenant: `GET /v1/admin/users?limit=&offset=&q=`.
+    ///
+    /// The gateway requires an owner / admin role (`users:manage`). Unauthenticated calls
+    /// return [`ClientError::Unauthenticated`] after dropping the stored token; a member /
+    /// readonly caller gets [`ClientError::HttpStatus`] with `status = 403`. The response is
+    /// the gateway's safe projection and never contains password hashes or tokens.
+    ///
+    /// Implementations that do not support admin APIs inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_admin_users(
+        &self,
+        query: &crate::admin::AdminUserQuery,
+    ) -> Result<crate::admin::AdminUserPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "admin user listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Change a user's role: `PATCH /v1/admin/users/{id}` with `{"role":"..."}`.
+    ///
+    /// The gateway enforces owner / admin RBAC and the last-owner, self-change, and
+    /// admin-scope rules. Errors are preserved as real statuses: 400 invalid role, 403
+    /// forbidden, 404 unknown or cross-tenant user, 409 last owner, 500 storage failure.
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]. Success
+    /// returns the updated safe user projection; every success is audited by the gateway.
+    ///
+    /// Implementations that do not support admin APIs inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn change_admin_user_role(
+        &self,
+        user_id: &str,
+        role: &str,
+    ) -> Result<crate::admin::AdminUser, ClientError> {
+        let _ = (user_id, role);
+        Err(ClientError::Unsupported(
+            "admin user role changes are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List audit events for the signed-in admin's tenant: `GET /v1/admin/audit`.
+    ///
+    /// The gateway requires an owner / admin role (`audit:read`). Unauthenticated calls
+    /// return [`ClientError::Unauthenticated`] after dropping the stored token; a member /
+    /// readonly caller gets [`ClientError::HttpStatus`] with `status = 403`. Event details
+    /// are already redacted and contain no password hash, token, or secret.
+    ///
+    /// Implementations that do not support admin APIs inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_admin_audit(
+        &self,
+        query: &crate::admin::AuditQuery,
+    ) -> Result<crate::admin::AuditPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "admin audit listing is not supported by this client implementation".to_owned(),
+        ))
+    }
 }
 
 /// Convenience wrapper around [`ChironClient::subscribe_events_for_session`].

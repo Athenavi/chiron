@@ -437,7 +437,10 @@ async fn models_client_round_trips_through_a_real_gateway_and_provider_stub() {
         .expect("read models via real gateway");
     assert!(models.configured);
     assert_eq!(models.reason, None);
-    let provider = models.provider.expect("configured provider description");
+    let provider = models
+        .provider
+        .as_ref()
+        .expect("configured provider description");
     assert_eq!(provider.provider_type, "openai_compatible");
     assert_eq!(provider.protocol, "openai_chat_completions");
     assert_eq!(provider.model.as_deref(), Some(UPSTREAM_MODEL));

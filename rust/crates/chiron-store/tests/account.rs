@@ -41,7 +41,9 @@ fn fresh_database_migrates_to_latest_and_is_idempotent() {
     {
         let store = SqliteStore::open(&path).expect("open store");
         // v6 起包含系统通知表（后续领域还会继续追加迁移）；PRAGMA 版本须与常量一致。
-        assert!(SCHEMA_VERSION >= 6);
+        const {
+            assert!(SCHEMA_VERSION >= 6);
+        }
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
         for _ in 0..3 {
             assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);

@@ -186,7 +186,8 @@ pub struct AppShell {
     auth_user: Option<AuthUser>,
     /// 本地会话是否已结束；为真时根视图挂载完整登录页而不是 AppFrame。
     auth_required: bool,
-    /// 独立页面实体宿主（Home/Settings/Workbench/Profile/Billing/Login）。
+    /// 独立页面实体宿主（Home/Settings/Workbench/Profile/Billing/Models/
+    /// Notifications/Knowledge/Memory/Skills/Agents/Plugins/Market/Admin/Media/Login）。
     pages: PageHost,
 }
 
@@ -1603,6 +1604,16 @@ mod tests {
         assert!(shell.pages.profile.is_none());
         assert!(shell.pages.billing.is_none());
         assert!(shell.pages.workbench.is_none());
+        assert!(shell.pages.models.is_none());
+        assert!(shell.pages.notifications.is_none());
+        assert!(shell.pages.knowledge.is_none());
+        assert!(shell.pages.memory.is_none());
+        assert!(shell.pages.skills.is_none());
+        assert!(shell.pages.agents.is_none());
+        assert!(shell.pages.plugins.is_none());
+        assert!(shell.pages.market.is_none());
+        assert!(shell.pages.admin.is_none());
+        assert!(shell.pages.media.is_none());
         // 登录实体不由该清理函数丢弃，登录页自身的 SignedOut 事件可继续使用它。
         assert!(shell.pages.login.is_none());
     }

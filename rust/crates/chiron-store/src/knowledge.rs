@@ -379,8 +379,11 @@ impl SqliteStore {
     ) -> StoreResult<KnowledgeBase> {
         validate_owner(owner)?;
         let name = normalize_required(&new.name, "knowledge base name", KNOWLEDGE_NAME_MAX_CHARS)?;
-        let description =
-            normalize_optional(&new.description, "knowledge base description", KNOWLEDGE_DESCRIPTION_MAX_CHARS)?;
+        let description = normalize_optional(
+            &new.description,
+            "knowledge base description",
+            KNOWLEDGE_DESCRIPTION_MAX_CHARS,
+        )?;
         let id = format!("kb_{}", new_id());
         let now = now_ms();
         let conn = self.lock()?;
@@ -450,7 +453,8 @@ impl SqliteStore {
         let count_sql = format!(
             "SELECT COUNT(*) FROM knowledge_bases WHERE tenant_id = ? AND user_id = ?{filter}"
         );
-        let total: i64 = conn.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
+        let total: i64 =
+            conn.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
         Ok(KnowledgeBasePage {
             items,
             total: count_u64(total)?,
@@ -516,7 +520,11 @@ impl SqliteStore {
     ) -> StoreResult<Option<KnowledgeDocument>> {
         validate_owner(owner)?;
         validate_id(kb_id, "knowledge base id")?;
-        let title = normalize_required(&new.title, "knowledge document title", KNOWLEDGE_TITLE_MAX_CHARS)?;
+        let title = normalize_required(
+            &new.title,
+            "knowledge document title",
+            KNOWLEDGE_TITLE_MAX_CHARS,
+        )?;
         validate_content(&new.content)?;
         let format = normalize_format(&new.format)?;
         let source = normalize_source(new.source.as_deref())?;
@@ -623,12 +631,18 @@ impl SqliteStore {
         let mut list_args = args.clone();
         list_args.push(Value::Integer(i64::from(limit)));
         list_args.push(Value::Integer(i64::from(offset)));
-        let items = query_rows(&tx, &list_sql, &list_args, knowledge_document_summary_from_row)?;
+        let items = query_rows(
+            &tx,
+            &list_sql,
+            &list_args,
+            knowledge_document_summary_from_row,
+        )?;
         let count_sql = format!(
             "SELECT COUNT(*) FROM knowledge_documents
              WHERE tenant_id = ? AND user_id = ? AND kb_id = ?{filter}"
         );
-        let total: i64 = tx.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
+        let total: i64 =
+            tx.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
         tx.commit()?;
         Ok(Some(KnowledgeDocumentPage {
             items,
@@ -809,7 +823,8 @@ impl SqliteStore {
         let count_sql = format!(
             "SELECT COUNT(*) FROM knowledge_documents WHERE tenant_id = ? AND user_id = ?{filter}"
         );
-        let total: i64 = tx.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
+        let total: i64 =
+            tx.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
         tx.commit()?;
         let items = documents
             .into_iter()
@@ -847,10 +862,14 @@ fn validate_owner(owner: &KnowledgeOwner) -> StoreResult<()> {
 
 fn validate_id(id: &str, label: &str) -> StoreResult<()> {
     if id.trim().is_empty() {
-        return Err(StoreError::InvalidInput(format!("{label} must not be blank")));
+        return Err(StoreError::InvalidInput(format!(
+            "{label} must not be blank"
+        )));
     }
     if id.contains('\0') {
-        return Err(StoreError::InvalidInput(format!("{label} must not contain NUL")));
+        return Err(StoreError::InvalidInput(format!(
+            "{label} must not contain NUL"
+        )));
     }
     Ok(())
 }
@@ -915,7 +934,11 @@ fn normalize_source(raw: Option<&str>) -> StoreResult<Option<String>> {
     match raw {
         None => Ok(None),
         Some(source) => {
-            let trimmed = normalize_optional(source, "knowledge document source", KNOWLEDGE_SOURCE_MAX_CHARS)?;
+            let trimmed = normalize_optional(
+                source,
+                "knowledge document source",
+                KNOWLEDGE_SOURCE_MAX_CHARS,
+            )?;
             if trimmed.is_empty() {
                 Ok(None)
             } else {
@@ -1078,8 +1101,9 @@ fn build_snippet(content: &str, terms: &[String]) -> String {
 // ------------------------------------------------------------------ SQL helpers
 
 fn count_u64(value: i64) -> StoreResult<u64> {
-    u64::try_from(value)
-        .map_err(|_| StoreError::InvalidInput("knowledge count is negative or out of range".to_owned()))
+    u64::try_from(value).map_err(|_| {
+        StoreError::InvalidInput("knowledge count is negative or out of range".to_owned())
+    })
 }
 
 fn query_base(
@@ -1144,7 +1168,9 @@ fn knowledge_base_from_row(row: &Row<'_>) -> rusqlite::Result<KnowledgeBase> {
     })
 }
 
-fn knowledge_document_summary_from_row(row: &Row<'_>) -> rusqlite::Result<KnowledgeDocumentSummary> {
+fn knowledge_document_summary_from_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<KnowledgeDocumentSummary> {
     let raw_tags: String = row.get(4)?;
     let tags: Vec<String> = serde_json::from_str(&raw_tags).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(4, Type::Text, Box::new(error))

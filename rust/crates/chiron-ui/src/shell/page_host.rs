@@ -15,11 +15,21 @@ use crate::dsh_tokens::{
 };
 use crate::i18n::{Msg, tr};
 use crate::icons::{Icon, IconKind};
+use crate::pages::admin::{AdminEvent, AdminPage};
+use crate::pages::agents::{AgentsEvent, AgentsPage};
 use crate::pages::billing::BillingPage;
 use crate::pages::home::{HomeEvent, HomePage};
+use crate::pages::knowledge::{KnowledgeEvent, KnowledgePage};
 use crate::pages::login::{LoginEvent, LoginPage};
+use crate::pages::market::{MarketEvent, MarketPage};
+use crate::pages::media::{MediaEvent, MediaPage};
+use crate::pages::memory::{MemoryFailure, MemoryLoad, MemoryPage};
+use crate::pages::models::{ModelsEvent, ModelsPage};
+use crate::pages::notifications::{NotificationsPage, NotificationsPhase};
+use crate::pages::plugins::{PluginsEvent, PluginsPage};
 use crate::pages::profile::{ProfileEvent, ProfilePage};
 use crate::pages::settings::{SettingsEvent, SettingsPage};
+use crate::pages::skills::{SkillFailure, SkillLoad, SkillsPage};
 use crate::pages::workbench::WorkbenchPage;
 
 use super::{AppShell, sync_layout_direction};
@@ -47,6 +57,16 @@ pub(super) struct PageHost {
     pub(super) profile: Option<PageSlot<ProfilePage>>,
     pub(super) billing: Option<PageSlot<BillingPage>>,
     pub(super) workbench: Option<PageSlot<WorkbenchPage>>,
+    pub(super) notifications: Option<PageSlot<NotificationsPage>>,
+    pub(super) knowledge: Option<PageSlot<KnowledgePage>>,
+    pub(super) memory: Option<PageSlot<MemoryPage>>,
+    pub(super) skills: Option<PageSlot<SkillsPage>>,
+    pub(super) agents: Option<PageSlot<AgentsPage>>,
+    pub(super) plugins: Option<PageSlot<PluginsPage>>,
+    pub(super) market: Option<PageSlot<MarketPage>>,
+    pub(super) models: Option<PageSlot<ModelsPage>>,
+    pub(super) admin: Option<PageSlot<AdminPage>>,
+    pub(super) media: Option<PageSlot<MediaPage>>,
     pub(super) login: Option<PageSlot<LoginPage>>,
 }
 
@@ -57,6 +77,16 @@ impl PageHost {
         self.profile = None;
         self.billing = None;
         self.workbench = None;
+        self.notifications = None;
+        self.knowledge = None;
+        self.memory = None;
+        self.skills = None;
+        self.agents = None;
+        self.plugins = None;
+        self.market = None;
+        self.models = None;
+        self.admin = None;
+        self.media = None;
     }
 }
 
@@ -74,6 +104,20 @@ impl AppShell {
             Msg::NavWorkbench if self.pages.workbench.is_none() => {
                 self.create_workbench_page(cx);
             }
+            Msg::NavNotifications if self.pages.notifications.is_none() => {
+                self.create_notifications_page(cx);
+            }
+            Msg::NavKnowledge if self.pages.knowledge.is_none() => {
+                self.create_knowledge_page(cx);
+            }
+            Msg::NavMemory if self.pages.memory.is_none() => self.create_memory_page(cx),
+            Msg::NavSkills if self.pages.skills.is_none() => self.create_skills_page(cx),
+            Msg::NavAgents if self.pages.agents.is_none() => self.create_agents_page(cx),
+            Msg::NavPlugins if self.pages.plugins.is_none() => self.create_plugins_page(cx),
+            Msg::NavMarket if self.pages.market.is_none() => self.create_market_page(cx),
+            Msg::NavModels if self.pages.models.is_none() => self.create_models_page(cx),
+            Msg::NavAdmin if self.pages.admin.is_none() => self.create_admin_page(cx),
+            Msg::NavMedia if self.pages.media.is_none() => self.create_media_page(cx),
             _ => {}
         }
     }
@@ -161,6 +205,186 @@ impl AppShell {
         self.pages.workbench = Some(PageSlot::new(page, None));
     }
 
+    fn create_notifications_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let page = cx.new(|_| NotificationsPage::new(Some(client), palette, lang));
+        // 该页没有 EventEmitter：观察其状态变化以驱动侧栏未读徽标，并在
+        // 401/Unauthenticated 时进入 Shell 的登录视图。
+        let observer = cx.observe(
+            &page,
+            |shell: &mut AppShell, page: Entity<NotificationsPage>, cx| {
+                let phase = page.read(cx).state().phase.clone();
+                if matches!(phase, NotificationsPhase::Unauthenticated) {
+                    shell.mark_auth_required(cx);
+                } else {
+                    cx.notify();
+                }
+            },
+        );
+        self.pages.notifications = Some(PageSlot::new(page, Some(observer)));
+    }
+
+    fn create_knowledge_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh;
+        let lang = self.lang;
+        let page = cx.new(|_| KnowledgePage::new(client, theme, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &KnowledgeEvent, cx| match event {
+                KnowledgeEvent::Unauthenticated => shell.mark_auth_required(cx),
+                KnowledgeEvent::SelectionChanged { .. } => cx.notify(),
+            },
+        );
+        self.pages.knowledge = Some(PageSlot::new(page, Some(subscription)));
+    }
+
+    fn create_memory_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh;
+        let lang = self.lang;
+        let page = cx.new(|_| MemoryPage::new(client, theme, lang));
+        // MemoryPage 不发射事件；观察真实控制器的未认证状态并交给 Shell 登录流程。
+        let observer = cx.observe(
+            &page,
+            |shell: &mut AppShell, page: Entity<MemoryPage>, cx| {
+                if matches!(
+                    page.read(cx).controller().phase(),
+                    MemoryLoad::Failed(MemoryFailure::Unauthenticated)
+                ) {
+                    shell.mark_auth_required(cx);
+                }
+            },
+        );
+        self.pages.memory = Some(PageSlot::new(page, Some(observer)));
+    }
+
+    fn create_skills_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh;
+        let lang = self.lang;
+        let page = cx.new(|_| SkillsPage::new(client, theme, lang));
+        // SkillsPage 不发射事件；观察真实控制器的未认证状态并交给 Shell 登录流程。
+        let observer = cx.observe(
+            &page,
+            |shell: &mut AppShell, page: Entity<SkillsPage>, cx| {
+                if matches!(
+                    page.read(cx).controller().phase(),
+                    SkillLoad::Failed(SkillFailure::Unauthenticated)
+                ) {
+                    shell.mark_auth_required(cx);
+                }
+            },
+        );
+        self.pages.skills = Some(PageSlot::new(page, Some(observer)));
+    }
+
+    fn create_agents_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh;
+        let lang = self.lang;
+        let page = cx.new(|_| AgentsPage::new(client, theme, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &AgentsEvent, cx| match event {
+                AgentsEvent::Unauthenticated => shell.mark_auth_required(cx),
+            },
+        );
+        self.pages.agents = Some(PageSlot::new(page, Some(subscription)));
+    }
+
+    fn create_plugins_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let page = cx.new(|_| PluginsPage::new(Some(client), palette, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &PluginsEvent, cx| match event {
+                PluginsEvent::Unauthenticated => shell.mark_auth_required(cx),
+            },
+        );
+        self.pages.plugins = Some(PageSlot::new(page, Some(subscription)));
+    }
+
+    fn create_market_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh.name;
+        let lang = self.lang;
+        let page = cx.new(|_| MarketPage::new(client, theme, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &MarketEvent, cx| match event {
+                MarketEvent::Unauthenticated => shell.mark_auth_required(cx),
+            },
+        );
+        self.pages.market = Some(PageSlot::new(page, Some(subscription)));
+    }
+
+    fn create_models_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh.name;
+        let lang = self.lang;
+        let page = cx.new(|_| ModelsPage::new(client, theme, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &ModelsEvent, cx| {
+                shell.handle_models_event(event, cx);
+            },
+        );
+        self.pages.models = Some(PageSlot::new(page, Some(subscription)));
+    }
+
+    fn create_admin_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh.name;
+        let lang = self.lang;
+        let page = cx.new(|_| AdminPage::new(client, theme, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &AdminEvent, cx| match event {
+                AdminEvent::Unauthenticated => shell.mark_auth_required(cx),
+            },
+        );
+        self.pages.admin = Some(PageSlot::new(page, Some(subscription)));
+    }
+
+    fn create_media_page(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let theme = self.dsh;
+        let lang = self.lang;
+        let page = cx.new(|_| MediaPage::new(client, theme, lang));
+        let subscription = cx.subscribe(
+            &page,
+            |shell: &mut AppShell, _page, event: &MediaEvent, cx| match event {
+                MediaEvent::Unauthenticated => shell.mark_auth_required(cx),
+            },
+        );
+        self.pages.media = Some(PageSlot::new(page, Some(subscription)));
+    }
+
     /// 登录页在未认证时挂载到 AppFrame 根视图（完整页面，不带侧栏/Header）。
     pub(super) fn ensure_login_page(
         &mut self,
@@ -241,6 +465,136 @@ impl AppShell {
                     page.set_theme(theme);
                 }
                 if page.state().lang() != lang {
+                    page.set_lang(lang);
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.notifications.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.palette() != theme.palette;
+                if changed {
+                    page.set_palette(theme.palette);
+                }
+                if page.lang() != lang {
+                    page.set_lang(lang);
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.knowledge.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.set_theme(theme);
+                changed |= page.set_lang(lang);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.memory.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.theme().name != theme.name;
+                if changed {
+                    page.set_theme(theme);
+                }
+                if page.lang() != lang {
+                    page.set_lang(lang);
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.skills.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.theme().name != theme.name;
+                if changed {
+                    page.set_theme(theme);
+                }
+                if page.lang() != lang {
+                    page.set_lang(lang);
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.plugins.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.palette() != theme.palette;
+                if changed {
+                    page.set_palette(theme.palette);
+                }
+                if page.lang() != lang {
+                    page.set_lang(lang);
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.agents.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.set_theme_name(theme.name);
+                changed |= page.set_lang(lang);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.market.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.set_theme(theme.name);
+                changed |= page.set_lang(lang);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.models.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.set_theme(theme.name);
+                changed |= page.set_lang(lang);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.admin.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.set_theme(theme.name);
+                changed |= page.set_lang(lang);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(slot) = self.pages.media.as_ref() {
+            let page = slot.entity.clone();
+            page.update(cx, |page, cx| {
+                let mut changed = page.theme().name != theme.name;
+                if changed {
+                    page.set_theme(theme);
+                }
+                if page.lang() != lang {
                     page.set_lang(lang);
                     changed = true;
                 }
@@ -436,6 +790,12 @@ impl AppShell {
                 self.require_authentication_state();
                 cx.notify();
             }
+        }
+    }
+
+    fn handle_models_event(&mut self, event: &ModelsEvent, cx: &mut Context<Self>) {
+        match event {
+            ModelsEvent::Unauthenticated => self.mark_auth_required(cx),
         }
     }
 

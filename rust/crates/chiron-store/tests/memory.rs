@@ -18,14 +18,20 @@ fn mem_owner(user: &str, tenant: i64) -> MemoryOwner {
 /// 为 owner 建一个真实会话并返回 id（会话级记忆需要）。
 fn session_for(store: &SqliteStore, user: &str, tenant: i64) -> String {
     store
-        .create_session(NewSession::new(SessionScope::new(user, tenant), "memory test"))
+        .create_session(NewSession::new(
+            SessionScope::new(user, tenant),
+            "memory test",
+        ))
         .expect("create session")
         .id
 }
 
 fn add(store: &SqliteStore, owner: &MemoryOwner, content: &str) -> String {
     store
-        .create_memory(owner, NewMemory::new(content, MemoryKind::Note, MemoryLevel::User))
+        .create_memory(
+            owner,
+            NewMemory::new(content, MemoryKind::Note, MemoryLevel::User),
+        )
         .expect("create memory")
         .id
 }
@@ -34,10 +40,12 @@ fn add(store: &SqliteStore, owner: &MemoryOwner, content: &str) -> String {
 fn schema_is_v7_migrate_is_idempotent_and_keeps_older_data() {
     let store = store();
     assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
-    assert!(
-        SCHEMA_VERSION >= 7,
-        "Memory requires the v7 schema; later migrations (Knowledge v8) may follow"
-    );
+    const {
+        assert!(
+            SCHEMA_VERSION >= 7,
+            "Memory requires the v7 schema; later migrations (Knowledge v8) may follow"
+        );
+    }
 
     let scope = SessionScope::new("u1", 1);
     let session = store
@@ -52,12 +60,21 @@ fn schema_is_v7_migrate_is_idempotent_and_keeps_older_data() {
     for _ in 0..3 {
         assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);
     }
-    assert_eq!(store.get_memory(&owner, &id).unwrap().unwrap().content, "kept memory");
     assert_eq!(
-        store.get_session_scoped(&scope, &session.id).unwrap().unwrap().title,
+        store.get_memory(&owner, &id).unwrap().unwrap().content,
+        "kept memory"
+    );
+    assert_eq!(
+        store
+            .get_session_scoped(&scope, &session.id)
+            .unwrap()
+            .unwrap()
+            .title,
         "kept session"
     );
-    let messages = store.list_messages_for(&scope, &session.id).expect("list messages");
+    let messages = store
+        .list_messages_for(&scope, &session.id)
+        .expect("list messages");
     assert_eq!(messages[0].content, "kept message");
 }
 
@@ -67,19 +84,26 @@ fn crud_round_trip_user_and_session_scope() {
     let owner = mem_owner("alice", 1);
     let session_id = session_for(&store, "alice", 1);
 
-    let created = store
-        .create_memory(
-            &owner,
-            NewMemory::new("  likes oat milk  ", MemoryKind::Preference, MemoryLevel::User)
-                .with_tags(["food", "#Drink", "drink", "  "]),
-        );
+    let created = store.create_memory(
+        &owner,
+        NewMemory::new(
+            "  likes oat milk  ",
+            MemoryKind::Preference,
+            MemoryLevel::User,
+        )
+        .with_tags(["food", "#Drink", "drink", "  "]),
+    );
     // 空白标签非法；先去重前先校验原始列表，这里去掉空白标签再重试。
     assert!(matches!(created, Err(StoreError::InvalidInput(_))));
     let created = store
         .create_memory(
             &owner,
-            NewMemory::new("  likes oat milk  ", MemoryKind::Preference, MemoryLevel::User)
-                .with_tags(["food", "#Drink", "drink"]),
+            NewMemory::new(
+                "  likes oat milk  ",
+                MemoryKind::Preference,
+                MemoryLevel::User,
+            )
+            .with_tags(["food", "#Drink", "drink"]),
         )
         .expect("create user memory");
     assert_eq!(created.content, "likes oat milk");
@@ -126,18 +150,39 @@ fn crud_round_trip_user_and_session_scope() {
     let session_memory = store
         .create_memory(
             &owner,
-            NewMemory::new("decided to use FTS", MemoryKind::Summary, MemoryLevel::Session)
-                .with_session_id(&session_id),
+            NewMemory::new(
+                "decided to use FTS",
+                MemoryKind::Summary,
+                MemoryLevel::Session,
+            )
+            .with_session_id(&session_id),
         )
         .expect("create session memory");
     assert_eq!(session_memory.scope, MemoryLevel::Session);
-    assert_eq!(session_memory.session_id.as_deref(), Some(session_id.as_str()));
+    assert_eq!(
+        session_memory.session_id.as_deref(),
+        Some(session_id.as_str())
+    );
     assert_eq!(session_memory.source, "manual");
 
     assert!(store.delete_memory(&owner, &session_memory.id).unwrap());
     assert!(!store.delete_memory(&owner, &session_memory.id).unwrap());
-    assert!(store.get_memory(&owner, &session_memory.id).unwrap().is_none());
-    assert!(store.update_memory(&owner, &session_memory.id, MemoryUpdate::new().with_kind(MemoryKind::Note)).unwrap().is_none());
+    assert!(
+        store
+            .get_memory(&owner, &session_memory.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .update_memory(
+                &owner,
+                &session_memory.id,
+                MemoryUpdate::new().with_kind(MemoryKind::Note)
+            )
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -159,7 +204,9 @@ fn scope_and_cross_tenant_isolation() {
     let bob_page = store.list_memories(&bob, &MemoryQuery::new()).unwrap();
     assert_eq!(bob_page.total, 1);
     assert_eq!(bob_page.items[0].id, bob_id);
-    let tenant_page = store.list_memories(&other_tenant, &MemoryQuery::new()).unwrap();
+    let tenant_page = store
+        .list_memories(&other_tenant, &MemoryQuery::new())
+        .unwrap();
     assert_eq!(tenant_page.items[0].id, tenant_id);
 
     // 跨用户 / 跨租户的 id 读取、更新、删除都不可见。
@@ -167,23 +214,52 @@ fn scope_and_cross_tenant_isolation() {
         assert!(store.get_memory(intruder, &alice_id).unwrap().is_none());
         assert!(
             store
-                .update_memory(intruder, &alice_id, MemoryUpdate::new().with_content("hacked"))
+                .update_memory(
+                    intruder,
+                    &alice_id,
+                    MemoryUpdate::new().with_content("hacked")
+                )
                 .unwrap()
                 .is_none()
         );
         assert!(!store.delete_memory(intruder, &alice_id).unwrap());
     }
-    assert_eq!(store.get_memory(&alice, &alice_id).unwrap().unwrap().content, "alice private");
+    assert_eq!(
+        store
+            .get_memory(&alice, &alice_id)
+            .unwrap()
+            .unwrap()
+            .content,
+        "alice private"
+    );
     // 他人列表 / 清理也影响不到 alice。
     assert_eq!(store.purge_memories(&bob, &MemoryPurge::all()).unwrap(), 1);
     assert!(store.get_memory(&bob, &bob_id).unwrap().is_none());
-    assert_eq!(store.list_memories(&alice, &MemoryQuery::new()).unwrap().total, 1);
-    assert_eq!(store.purge_memories(&other_tenant, &MemoryPurge::all()).unwrap(), 1);
+    assert_eq!(
+        store
+            .list_memories(&alice, &MemoryQuery::new())
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(
+        store
+            .purge_memories(&other_tenant, &MemoryPurge::all())
+            .unwrap(),
+        1
+    );
 
     // 非法作用域：空白用户或非正租户。
-    for invalid in [mem_owner("   ", 1), mem_owner("alice", 0), mem_owner("alice", -1)] {
+    for invalid in [
+        mem_owner("   ", 1),
+        mem_owner("alice", 0),
+        mem_owner("alice", -1),
+    ] {
         assert!(matches!(
-            store.create_memory(&invalid, NewMemory::new("x", MemoryKind::Fact, MemoryLevel::User)),
+            store.create_memory(
+                &invalid,
+                NewMemory::new("x", MemoryKind::Fact, MemoryLevel::User)
+            ),
             Err(StoreError::InvalidInput(_))
         ));
         assert!(store.list_memories(&invalid, &MemoryQuery::new()).is_err());
@@ -238,42 +314,69 @@ fn filters_pagination_and_keyword_search() {
     let fact = store
         .create_memory(
             &owner,
-            NewMemory::new("The project uses SQLite for storage", MemoryKind::Fact, MemoryLevel::User)
-                .with_tags(["architecture", "database"]),
+            NewMemory::new(
+                "The project uses SQLite for storage",
+                MemoryKind::Fact,
+                MemoryLevel::User,
+            )
+            .with_tags(["architecture", "database"]),
         )
         .unwrap();
     let preference = store
         .create_memory(
             &owner,
-            NewMemory::new("Prefers dark mode and 100% keyboard control", MemoryKind::Preference, MemoryLevel::User)
-                .with_tags(["ui"]),
+            NewMemory::new(
+                "Prefers dark mode and 100% keyboard control",
+                MemoryKind::Preference,
+                MemoryLevel::User,
+            )
+            .with_tags(["ui"]),
         )
         .unwrap();
     let summary = store
         .create_memory(
             &owner,
-            NewMemory::new("Session summary: fixed the migration bug_42", MemoryKind::Summary, MemoryLevel::Session)
-                .with_session_id(&session_id)
-                .with_tags(["release"]),
+            NewMemory::new(
+                "Session summary: fixed the migration bug_42",
+                MemoryKind::Summary,
+                MemoryLevel::Session,
+            )
+            .with_session_id(&session_id)
+            .with_tags(["release"]),
         )
         .unwrap();
     let note = store
         .create_memory(
             &owner,
-            NewMemory::new("读论文笔记：检索增强生成", MemoryKind::Note, MemoryLevel::User),
+            NewMemory::new(
+                "读论文笔记：检索增强生成",
+                MemoryKind::Note,
+                MemoryLevel::User,
+            ),
         )
         .unwrap();
 
     // 种类 / 级别 / 会话过滤。
-    let facts = store.list_memories(&owner, &MemoryQuery::new().with_kind(MemoryKind::Fact)).unwrap();
+    let facts = store
+        .list_memories(&owner, &MemoryQuery::new().with_kind(MemoryKind::Fact))
+        .unwrap();
     assert_eq!(facts.total, 1);
     assert_eq!(facts.items[0].id, fact.id);
-    let prefs = store.list_memories(&owner, &MemoryQuery::new().with_kind(MemoryKind::Preference)).unwrap();
+    let prefs = store
+        .list_memories(
+            &owner,
+            &MemoryQuery::new().with_kind(MemoryKind::Preference),
+        )
+        .unwrap();
     assert_eq!(prefs.items[0].id, preference.id);
-    let sessions = store.list_memories(&owner, &MemoryQuery::new().with_scope(MemoryLevel::Session)).unwrap();
+    let sessions = store
+        .list_memories(&owner, &MemoryQuery::new().with_scope(MemoryLevel::Session))
+        .unwrap();
     assert_eq!(sessions.total, 1);
     assert_eq!(sessions.items[0].id, summary.id);
-    let users = store.list_memories(&owner, &MemoryQuery::new().with_scope(MemoryLevel::User)).unwrap();
+    let users = store
+        .list_memories(&owner, &MemoryQuery::new().with_scope(MemoryLevel::User))
+        .unwrap();
     assert_eq!(users.total, 3);
     let by_session = store
         .list_memories(&owner, &MemoryQuery::new().with_session_id(&session_id))
@@ -283,20 +386,28 @@ fn filters_pagination_and_keyword_search() {
     let combined = store
         .list_memories(
             &owner,
-            &MemoryQuery::new().with_kind(MemoryKind::Preference).with_scope(MemoryLevel::Session),
+            &MemoryQuery::new()
+                .with_kind(MemoryKind::Preference)
+                .with_scope(MemoryLevel::Session),
         )
         .unwrap();
     assert_eq!(combined.total, 0);
     // 用户级 + session_id 过滤非法。
-    assert!(store
-        .list_memories(
-            &owner,
-            &MemoryQuery::new().with_scope(MemoryLevel::User).with_session_id(&session_id),
-        )
-        .is_err());
-    assert!(store
-        .list_memories(&owner, &MemoryQuery::new().with_session_id("   "))
-        .is_err());
+    assert!(
+        store
+            .list_memories(
+                &owner,
+                &MemoryQuery::new()
+                    .with_scope(MemoryLevel::User)
+                    .with_session_id(&session_id),
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .list_memories(&owner, &MemoryQuery::new().with_session_id("   "))
+            .is_err()
+    );
 
     // 分页：limit 1 逐页与总数一致，无重复、无遗漏。
     let mut seen = Vec::new();
@@ -311,7 +422,12 @@ fn filters_pagination_and_keyword_search() {
         seen.push(page.items[0].id.clone());
     }
     seen.sort();
-    let mut expected = vec![fact.id.clone(), preference.id.clone(), summary.id.clone(), note.id.clone()];
+    let mut expected = vec![
+        fact.id.clone(),
+        preference.id.clone(),
+        summary.id.clone(),
+        note.id.clone(),
+    ];
     expected.sort();
     assert_eq!(seen, expected);
     let empty_page = store
@@ -324,7 +440,10 @@ fn filters_pagination_and_keyword_search() {
     let by_content = store
         .list_memories(&owner, &MemoryQuery::new().with_search("sqlite"))
         .unwrap();
-    assert_eq!(by_content.items.iter().map(|m| &m.id).collect::<Vec<_>>(), vec![&fact.id]);
+    assert_eq!(
+        by_content.items.iter().map(|m| &m.id).collect::<Vec<_>>(),
+        vec![&fact.id]
+    );
     let by_upper = store
         .list_memories(&owner, &MemoryQuery::new().with_search("SQLITE STORAGE"))
         .unwrap();
@@ -370,7 +489,11 @@ fn filters_pagination_and_keyword_search() {
 
     // 更新内容后，旧关键词不再命中、新关键词命中。
     store
-        .update_memory(&owner, &note.id, MemoryUpdate::new().with_content("读论文笔记：纯关键词检索"))
+        .update_memory(
+            &owner,
+            &note.id,
+            MemoryUpdate::new().with_content("读论文笔记：纯关键词检索"),
+        )
         .unwrap();
     assert_eq!(
         store
@@ -404,22 +527,35 @@ fn size_count_and_validation_limits() {
 
     // 内容：空白 / 超 4000 字符拒绝；边界 4000 接受。
     assert!(matches!(
-        store.create_memory(&owner, NewMemory::new("   ", MemoryKind::Fact, MemoryLevel::User)),
+        store.create_memory(
+            &owner,
+            NewMemory::new("   ", MemoryKind::Fact, MemoryLevel::User)
+        ),
         Err(StoreError::InvalidInput(_))
     ));
     let too_long = "x".repeat(MEMORY_CONTENT_MAX_CHARS + 1);
     assert!(matches!(
-        store.create_memory(&owner, NewMemory::new(too_long.as_str(), MemoryKind::Fact, MemoryLevel::User)),
+        store.create_memory(
+            &owner,
+            NewMemory::new(too_long.as_str(), MemoryKind::Fact, MemoryLevel::User)
+        ),
         Err(StoreError::InvalidInput(_))
     ));
     let boundary = "y".repeat(MEMORY_CONTENT_MAX_CHARS);
     let id = store
-        .create_memory(&owner, NewMemory::new(boundary.as_str(), MemoryKind::Fact, MemoryLevel::User))
+        .create_memory(
+            &owner,
+            NewMemory::new(boundary.as_str(), MemoryKind::Fact, MemoryLevel::User),
+        )
         .unwrap()
         .id;
     // 更新同样受内容上限约束，失败不修改原值。
     assert!(matches!(
-        store.update_memory(&owner, &id, MemoryUpdate::new().with_content(format!("{boundary}z"))),
+        store.update_memory(
+            &owner,
+            &id,
+            MemoryUpdate::new().with_content(format!("{boundary}z"))
+        ),
         Err(StoreError::InvalidInput(_))
     ));
     assert_eq!(
@@ -462,21 +598,32 @@ fn size_count_and_validation_limits() {
         .expect("a 48-char tag is within the limit");
 
     // 分页 / 检索上限。
-    assert!(store.list_memories(&owner, &MemoryQuery::new().with_pagination(0, 0)).is_err());
-    assert!(store
-        .list_memories(&owner, &MemoryQuery::new().with_pagination(101, 0))
-        .is_err());
+    assert!(
+        store
+            .list_memories(&owner, &MemoryQuery::new().with_pagination(0, 0))
+            .is_err()
+    );
+    assert!(
+        store
+            .list_memories(&owner, &MemoryQuery::new().with_pagination(101, 0))
+            .is_err()
+    );
     let long_search = "q".repeat(MEMORY_SEARCH_MAX_CHARS + 1);
-    assert!(store
-        .list_memories(&owner, &MemoryQuery::new().with_search(long_search))
-        .is_err());
+    assert!(
+        store
+            .list_memories(&owner, &MemoryQuery::new().with_search(long_search))
+            .is_err()
+    );
     assert_eq!(MemoryQuery::default().limit, MEMORY_DEFAULT_PAGE_LIMIT);
 
     // 每 owner 最多 500 条：填满后创建被拒绝，其他 owner 不受影响，删除后可再创建。
     let fill = mem_owner("filler", 1);
     for i in 0..MEMORY_MAX_PER_OWNER {
         store
-            .create_memory(&fill, NewMemory::new(format!("entry {i}"), MemoryKind::Note, MemoryLevel::User))
+            .create_memory(
+                &fill,
+                NewMemory::new(format!("entry {i}"), MemoryKind::Note, MemoryLevel::User),
+            )
             .expect("fill within quota");
     }
     let rejected = store.create_memory(
@@ -485,13 +632,21 @@ fn size_count_and_validation_limits() {
     );
     assert!(matches!(rejected, Err(StoreError::InvalidInput(_))));
     assert_eq!(
-        store.list_memories(&fill, &MemoryQuery::new().with_pagination(1, 0)).unwrap().total,
+        store
+            .list_memories(&fill, &MemoryQuery::new().with_pagination(1, 0))
+            .unwrap()
+            .total,
         500
     );
     let other = mem_owner("other", 1);
-    assert!(store
-        .create_memory(&other, NewMemory::new("still allowed", MemoryKind::Note, MemoryLevel::User))
-        .is_ok());
+    assert!(
+        store
+            .create_memory(
+                &other,
+                NewMemory::new("still allowed", MemoryKind::Note, MemoryLevel::User)
+            )
+            .is_ok()
+    );
     let first = store
         .list_memories(&fill, &MemoryQuery::new().with_pagination(1, 0))
         .unwrap()
@@ -499,9 +654,14 @@ fn size_count_and_validation_limits() {
         .id
         .clone();
     assert!(store.delete_memory(&fill, &first).unwrap());
-    assert!(store
-        .create_memory(&fill, NewMemory::new("room again", MemoryKind::Note, MemoryLevel::User))
-        .is_ok());
+    assert!(
+        store
+            .create_memory(
+                &fill,
+                NewMemory::new("room again", MemoryKind::Note, MemoryLevel::User)
+            )
+            .is_ok()
+    );
 }
 
 #[test]
@@ -512,11 +672,17 @@ fn delete_and_purge_are_scoped_and_report_real_counts() {
     let other_session = session_for(&store, "alice", 1);
 
     let f1 = store
-        .create_memory(&owner, NewMemory::new("fact one", MemoryKind::Fact, MemoryLevel::User))
+        .create_memory(
+            &owner,
+            NewMemory::new("fact one", MemoryKind::Fact, MemoryLevel::User),
+        )
         .unwrap()
         .id;
     let p1 = store
-        .create_memory(&owner, NewMemory::new("pref one", MemoryKind::Preference, MemoryLevel::User))
+        .create_memory(
+            &owner,
+            NewMemory::new("pref one", MemoryKind::Preference, MemoryLevel::User),
+        )
         .unwrap()
         .id;
     let s1 = store
@@ -538,7 +704,9 @@ fn delete_and_purge_are_scoped_and_report_real_counts() {
 
     // 按 kind 清理。
     assert_eq!(
-        store.purge_memories(&owner, &MemoryPurge::all().with_kind(MemoryKind::Fact)).unwrap(),
+        store
+            .purge_memories(&owner, &MemoryPurge::all().with_kind(MemoryKind::Fact))
+            .unwrap(),
         1
     );
     assert!(store.get_memory(&owner, &f1).unwrap().is_none());
@@ -557,24 +725,44 @@ fn delete_and_purge_are_scoped_and_report_real_counts() {
 
     // scope=Session 清理全部会话级条目。
     assert_eq!(
-        store.purge_memories(&owner, &MemoryPurge::all().with_scope(MemoryLevel::Session)).unwrap(),
+        store
+            .purge_memories(&owner, &MemoryPurge::all().with_scope(MemoryLevel::Session))
+            .unwrap(),
         1
     );
     assert!(store.get_memory(&owner, &s2).unwrap().is_none());
 
     // scope=User 搭配 session_id 非法。
-    assert!(store
-        .purge_memories(
-            &owner,
-            &MemoryPurge::all().with_scope(MemoryLevel::User).with_session_id(&session_id)
-        )
-        .is_err());
-    assert!(store
-        .purge_memories(&owner, &MemoryPurge::all().with_session_id("  "))
-        .is_err());
+    assert!(
+        store
+            .purge_memories(
+                &owner,
+                &MemoryPurge::all()
+                    .with_scope(MemoryLevel::User)
+                    .with_session_id(&session_id)
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .purge_memories(&owner, &MemoryPurge::all().with_session_id("  "))
+            .is_err()
+    );
 
     // 全部清空返回真实行数；再次清空为 0。
-    assert_eq!(store.purge_memories(&owner, &MemoryPurge::all()).unwrap(), 1);
-    assert_eq!(store.purge_memories(&owner, &MemoryPurge::all()).unwrap(), 0);
-    assert_eq!(store.list_memories(&owner, &MemoryQuery::new()).unwrap().total, 0);
+    assert_eq!(
+        store.purge_memories(&owner, &MemoryPurge::all()).unwrap(),
+        1
+    );
+    assert_eq!(
+        store.purge_memories(&owner, &MemoryPurge::all()).unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .list_memories(&owner, &MemoryQuery::new())
+            .unwrap()
+            .total,
+        0
+    );
 }

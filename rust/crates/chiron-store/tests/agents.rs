@@ -8,9 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_store::{
     AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODEL_MAX_CHARS,
-    AGENT_NAME_MAX_CHARS, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT, AgentOwner,
-    AgentQuery, AgentUpdate, AgentVisibility, NewAgent, NewSession, PreferenceScope,
-    SCHEMA_VERSION, SessionScope, SqliteStore, StoreError, UserPreferences,
+    AGENT_NAME_MAX_CHARS, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT, AgentOwner, AgentQuery,
+    AgentUpdate, AgentVisibility, NewAgent, NewSession, PreferenceScope, SCHEMA_VERSION,
+    SessionScope, SqliteStore, StoreError, UserPreferences,
 };
 use rusqlite::Connection;
 
@@ -55,10 +55,12 @@ fn schema_v10_migration_is_idempotent_and_preserves_v9_data() {
     {
         let store = SqliteStore::open(db.path()).expect("open store");
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
-        assert!(
-            SCHEMA_VERSION >= 10,
-            "Agents uses schema v10 on top of Skills' v9"
-        );
+        const {
+            assert!(
+                SCHEMA_VERSION >= 10,
+                "Agents uses schema v10 on top of Skills' v9"
+            );
+        }
 
         // Data that belongs to earlier schema versions and must survive the v9 -> v10 upgrade.
         let session_scope = SessionScope::new("owner-1", 1);
@@ -72,7 +74,10 @@ fn schema_v10_migration_is_idempotent_and_preserves_v9_data() {
             )
             .expect("save preferences");
         store
-            .set_setting("agents-migration-setting", serde_json::json!({"kept": true}))
+            .set_setting(
+                "agents-migration-setting",
+                serde_json::json!({"kept": true}),
+            )
             .expect("save setting");
 
         // v10 tables are usable before the simulated downgrade.
@@ -176,7 +181,10 @@ fn create_read_update_delete_roundtrip_and_persistence() {
         assert_eq!(created.description, "reviews pull requests");
         assert_eq!(created.instructions, "  Review carefully.\n");
         assert_eq!(created.model.as_deref(), Some("gpt-test"));
-        assert_eq!(created.tools, vec!["read_file".to_owned(), "grep".to_owned()]);
+        assert_eq!(
+            created.tools,
+            vec!["read_file".to_owned(), "grep".to_owned()]
+        );
         assert_eq!(created.visibility, AgentVisibility::Private);
         assert!(created.enabled);
         assert_eq!(created.created_at, created.updated_at);
@@ -216,7 +224,10 @@ fn create_read_update_delete_roundtrip_and_persistence() {
         assert_eq!(updated.description, "");
         assert_eq!(updated.instructions, "  Review carefully.\n");
         assert!(updated.model.is_none());
-        assert_eq!(updated.tools, vec!["read_file".to_owned(), "grep".to_owned()]);
+        assert_eq!(
+            updated.tools,
+            vec!["read_file".to_owned(), "grep".to_owned()]
+        );
         assert!(!updated.enabled);
         assert!(updated.updated_at > created.updated_at);
         assert_eq!(updated.created_at, created.created_at);
@@ -224,7 +235,11 @@ fn create_read_update_delete_roundtrip_and_persistence() {
         // Cross-user / cross-tenant updates and deletes are treated as missing.
         assert!(
             store
-                .update_agent(&owner("bob", 1), &id, AgentUpdate::new().with_name("Stolen"))
+                .update_agent(
+                    &owner("bob", 1),
+                    &id,
+                    AgentUpdate::new().with_name("Stolen")
+                )
                 .expect("scoped update")
                 .is_none()
         );
@@ -289,7 +304,11 @@ fn names_are_unique_per_owner_case_insensitively_but_not_across_scopes() {
     );
     // The existing record is untouched by the rejected insert.
     assert_eq!(
-        store.get_agent(&alice, &first.id).expect("get").unwrap().instructions,
+        store
+            .get_agent(&alice, &first.id)
+            .expect("get")
+            .unwrap()
+            .instructions,
         "one"
     );
 
@@ -307,7 +326,11 @@ fn names_are_unique_per_owner_case_insensitively_but_not_across_scopes() {
         .expect_err("rename duplicate must conflict");
     assert!(matches!(err, StoreError::Conflict(_)));
     assert_eq!(
-        store.get_agent(&alice, &writer.id).expect("get").unwrap().name,
+        store
+            .get_agent(&alice, &writer.id)
+            .expect("get")
+            .unwrap()
+            .name,
         "Writer"
     );
 
@@ -321,11 +344,7 @@ fn names_are_unique_per_owner_case_insensitively_but_not_across_scopes() {
 
     // Renaming to the same name (case change only) is allowed for the same row.
     let renamed = store
-        .update_agent(
-            &alice,
-            &first.id,
-            AgentUpdate::new().with_name("REVIEWER"),
-        )
+        .update_agent(&alice, &first.id, AgentUpdate::new().with_name("REVIEWER"))
         .expect("rename self")
         .expect("exists");
     assert_eq!(renamed.name, "REVIEWER");
@@ -361,10 +380,13 @@ fn names_are_unique_per_owner_case_insensitively_but_not_across_scopes() {
     let boundary = store
         .create_agent(
             &bob,
-            NewAgent::new("b".repeat(AGENT_NAME_MAX_CHARS), "i".repeat(AGENT_INSTRUCTIONS_MAX_BYTES))
-                .with_description("d".repeat(AGENT_DESCRIPTION_MAX_CHARS))
-                .with_model("m".repeat(AGENT_MODEL_MAX_CHARS))
-                .with_tools((0..AGENT_TOOLS_MAX_COUNT).map(|i| format!("t{i}"))),
+            NewAgent::new(
+                "b".repeat(AGENT_NAME_MAX_CHARS),
+                "i".repeat(AGENT_INSTRUCTIONS_MAX_BYTES),
+            )
+            .with_description("d".repeat(AGENT_DESCRIPTION_MAX_CHARS))
+            .with_model("m".repeat(AGENT_MODEL_MAX_CHARS))
+            .with_tools((0..AGENT_TOOLS_MAX_COUNT).map(|i| format!("t{i}"))),
         )
         .expect("boundary agent must be accepted");
     assert_eq!(boundary.name.chars().count(), AGENT_NAME_MAX_CHARS);
@@ -441,7 +463,10 @@ fn list_search_pagination_enabled_filter_and_scope_isolation() {
     let wildcard = store
         .list_agents(&alice, &AgentQuery::new().with_search("%"))
         .expect("percent search");
-    assert_eq!(wildcard.total, 1, "% must match only the literal percent sign");
+    assert_eq!(
+        wildcard.total, 1,
+        "% must match only the literal percent sign"
+    );
 
     // Searching instructions is not part of the documented filter.
     let not_in_instructions = store
@@ -494,7 +519,12 @@ fn list_search_pagination_enabled_filter_and_scope_isolation() {
         AgentQuery::new().with_page(0, 0),
         AgentQuery::new().with_page(101, 0),
         AgentQuery::new().with_search("x".repeat(201)),
-        AgentQuery::new().with_search((0..9).map(|i| format!("t{i}")).collect::<Vec<_>>().join(" ")),
+        AgentQuery::new().with_search(
+            (0..9)
+                .map(|i| format!("t{i}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     ] {
         let result = store.list_agents(&alice, &query);
         assert!(

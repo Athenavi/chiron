@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_store::{
-    KnowledgeOwner, NewKnowledgeBase, NewSkill, SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_MAX_ENABLED,
-    SkillOwner, SkillQuery, SkillUpdate, SCHEMA_VERSION, SqliteStore, StoreError,
+    KnowledgeOwner, NewKnowledgeBase, NewSkill, SCHEMA_VERSION, SKILL_INSTRUCTIONS_MAX_BYTES,
+    SKILL_MAX_ENABLED, SkillOwner, SkillQuery, SkillUpdate, SqliteStore, StoreError,
 };
 use rusqlite::Connection;
 
@@ -47,7 +47,12 @@ fn owner(id: &str, tenant_id: i64) -> SkillOwner {
     SkillOwner::new(id, tenant_id)
 }
 
-fn create(store: &SqliteStore, owner: &SkillOwner, name: &str, instructions: &str) -> chiron_store::Skill {
+fn create(
+    store: &SqliteStore,
+    owner: &SkillOwner,
+    name: &str,
+    instructions: &str,
+) -> chiron_store::Skill {
     store
         .create_skill(owner, NewSkill::new(name, instructions))
         .expect("create skill")
@@ -59,7 +64,10 @@ fn schema_v9_migration_is_idempotent_and_preserves_v8_data() {
     {
         let store = SqliteStore::open(db.path()).expect("open store");
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
-        assert!(SCHEMA_VERSION >= 9, "Skills use schema v9 on top of Knowledge's v8");
+        assert!(
+            store.schema_version().expect("version") >= 9,
+            "Skills use schema v9 on top of Knowledge's v8"
+        );
         // v8 data created through the public API must survive the v9 upgrade below.
         let knowledge_owner = KnowledgeOwner::new("owner-1", 1);
         store
@@ -86,7 +94,10 @@ fn schema_v9_migration_is_idempotent_and_preserves_v8_data() {
     let bases = store
         .list_knowledge_bases(&KnowledgeOwner::new("owner-1", 1), 20, 0, None)
         .expect("list knowledge bases");
-    assert_eq!(bases.total, 1, "v8 knowledge data must survive the v9 upgrade");
+    assert_eq!(
+        bases.total, 1,
+        "v8 knowledge data must survive the v9 upgrade"
+    );
     assert_eq!(bases.items[0].name, "Keep me");
 
     // The re-applied v9 table is usable and starts empty (the dropped row is gone, not hidden).
@@ -94,7 +105,12 @@ fn schema_v9_migration_is_idempotent_and_preserves_v8_data() {
         .list_skills(&owner("owner-1", 1), &SkillQuery::new())
         .expect("list skills after re-migration");
     assert_eq!(page.total, 0);
-    let recreated = create(&store, &owner("owner-1", 1), "Keep skill", "instructions again");
+    let recreated = create(
+        &store,
+        &owner("owner-1", 1),
+        "Keep skill",
+        "instructions again",
+    );
     assert!(!recreated.enabled);
 }
 
@@ -107,16 +123,22 @@ fn create_read_update_delete_and_real_defaults() {
     let created = store
         .create_skill(
             &owner,
-            NewSkill::new("  Code Review  ", "  Check tests first.\nThen check error paths.  ")
-                .with_description("  Reviews a diff  ")
-                .with_tags(["rust", " rust ", "", "review"]),
+            NewSkill::new(
+                "  Code Review  ",
+                "  Check tests first.\nThen check error paths.  ",
+            )
+            .with_description("  Reviews a diff  ")
+            .with_tags(["rust", " rust ", "", "review"]),
         )
         .expect("create skill");
     assert!(created.id.starts_with("skill_"));
     assert_eq!(created.name, "Code Review");
     assert_eq!(created.description, "Reviews a diff");
     // Instructions are preserved verbatim as untrusted text (only validated, never executed).
-    assert_eq!(created.instructions, "  Check tests first.\nThen check error paths.  ");
+    assert_eq!(
+        created.instructions,
+        "  Check tests first.\nThen check error paths.  "
+    );
     assert_eq!(created.source, "manual");
     assert_eq!(created.tags, vec!["rust", "review"]);
     assert!(!created.enabled);
@@ -147,15 +169,25 @@ fn create_read_update_delete_and_real_defaults() {
     assert!(updated.tags.is_empty());
     assert!(!updated.enabled);
     assert_eq!(updated.created_at, created.created_at);
-    assert!(updated.updated_at > created.updated_at, "update must bump updated_at");
+    assert!(
+        updated.updated_at > created.updated_at,
+        "update must bump updated_at"
+    );
     assert_eq!(
-        store.get_skill(&owner, &created.id).expect("get").expect("exists"),
+        store
+            .get_skill(&owner, &created.id)
+            .expect("get")
+            .expect("exists"),
         updated
     );
 
     // Updating only the description keeps every other field.
     let touched = store
-        .update_skill(&owner, &created.id, SkillUpdate::new().with_description("Diff review"))
+        .update_skill(
+            &owner,
+            &created.id,
+            SkillUpdate::new().with_description("Diff review"),
+        )
         .expect("update description")
         .expect("exists");
     assert_eq!(touched.name, "Review");
@@ -163,13 +195,19 @@ fn create_read_update_delete_and_real_defaults() {
     assert_eq!(touched.description, "Diff review");
 
     assert!(store.delete_skill(&owner, &created.id).expect("delete"));
-    assert!(!store.delete_skill(&owner, &created.id).expect("delete again"));
+    assert!(
+        !store
+            .delete_skill(&owner, &created.id)
+            .expect("delete again")
+    );
     assert!(store.get_skill(&owner, &created.id).expect("get").is_none());
-    assert!(store
-        .list_skills(&owner, &SkillQuery::new())
-        .expect("list")
-        .items
-        .is_empty());
+    assert!(
+        store
+            .list_skills(&owner, &SkillQuery::new())
+            .expect("list")
+            .items
+            .is_empty()
+    );
 }
 
 #[test]
@@ -184,13 +222,25 @@ fn duplicate_names_are_rejected_per_scope_and_never_overwrite() {
     let duplicate = store
         .create_skill(&alice, NewSkill::new("  deploy checklist  ", "replacement"))
         .expect_err("case-insensitive duplicate must be rejected");
-    assert!(matches!(duplicate, StoreError::Conflict(_)), "got {duplicate:?}");
+    assert!(
+        matches!(duplicate, StoreError::Conflict(_)),
+        "got {duplicate:?}"
+    );
     // The existing row is untouched and no second row was inserted.
     assert_eq!(
-        store.get_skill(&alice, &first.id).expect("get").expect("exists"),
+        store
+            .get_skill(&alice, &first.id)
+            .expect("get")
+            .expect("exists"),
         first
     );
-    assert_eq!(store.list_skills(&alice, &SkillQuery::new()).expect("list").total, 1);
+    assert_eq!(
+        store
+            .list_skills(&alice, &SkillQuery::new())
+            .expect("list")
+            .total,
+        1
+    );
 
     // Same name is allowed for another user and another tenant.
     let bob_skill = create(&store, &bob, "Deploy Checklist", "bob's own");
@@ -201,10 +251,17 @@ fn duplicate_names_are_rejected_per_scope_and_never_overwrite() {
     // Renaming onto an existing name in the same scope conflicts and leaves the row unchanged.
     let other = create(&store, &alice, "Second", "second");
     let rename = store
-        .update_skill(&alice, &other.id, SkillUpdate::new().with_name("DEPLOY CHECKLIST"))
+        .update_skill(
+            &alice,
+            &other.id,
+            SkillUpdate::new().with_name("DEPLOY CHECKLIST"),
+        )
         .expect_err("rename onto existing name must conflict");
     assert!(matches!(rename, StoreError::Conflict(_)), "got {rename:?}");
-    let unchanged = store.get_skill(&alice, &other.id).expect("get").expect("exists");
+    let unchanged = store
+        .get_skill(&alice, &other.id)
+        .expect("get")
+        .expect("exists");
     assert_eq!(unchanged.name, "Second");
     assert_eq!(unchanged.instructions, "second");
 
@@ -225,31 +282,47 @@ fn owner_and_tenant_scope_is_enforced_for_every_operation() {
     let alice_other_tenant = owner("alice", 2);
 
     let skill = create(&store, &alice, "Alice only", "private instructions");
-    assert!(store
-        .set_skill_enabled(&alice, &skill.id, true)
-        .expect("enable")
-        .expect("exists")
-        .enabled);
+    assert!(
+        store
+            .set_skill_enabled(&alice, &skill.id, true)
+            .expect("enable")
+            .expect("exists")
+            .enabled
+    );
 
     for intruder in [&bob, &alice_other_tenant] {
         assert!(store.get_skill(intruder, &skill.id).expect("get").is_none());
-        assert!(store
-            .update_skill(intruder, &skill.id, SkillUpdate::new().with_name("stolen"))
-            .expect("update")
-            .is_none());
-        assert!(store
-            .set_skill_enabled(intruder, &skill.id, false)
-            .expect("disable")
-            .is_none());
+        assert!(
+            store
+                .update_skill(intruder, &skill.id, SkillUpdate::new().with_name("stolen"))
+                .expect("update")
+                .is_none()
+        );
+        assert!(
+            store
+                .set_skill_enabled(intruder, &skill.id, false)
+                .expect("disable")
+                .is_none()
+        );
         assert!(!store.delete_skill(intruder, &skill.id).expect("delete"));
-        let page = store.list_skills(intruder, &SkillQuery::new()).expect("list");
+        let page = store
+            .list_skills(intruder, &SkillQuery::new())
+            .expect("list");
         assert_eq!(page.total, 0);
         assert!(page.items.is_empty());
-        assert!(store.list_enabled_skills(intruder).expect("enabled list").is_empty());
+        assert!(
+            store
+                .list_enabled_skills(intruder)
+                .expect("enabled list")
+                .is_empty()
+        );
     }
 
     // The real owner still sees exactly the enabled skill; nothing was modified by intruders.
-    let still_there = store.get_skill(&alice, &skill.id).expect("get").expect("exists");
+    let still_there = store
+        .get_skill(&alice, &skill.id)
+        .expect("get")
+        .expect("exists");
     assert_eq!(still_there.name, "Alice only");
     assert!(still_there.enabled);
     let enabled = store.list_enabled_skills(&alice).expect("enabled list");
@@ -285,7 +358,10 @@ fn keyword_search_enabled_filter_and_pagination_are_real() {
         )
         .expect("create gamma");
     let _disabled = store
-        .create_skill(&owner, NewSkill::new("Delta disabled", "Never mention planning"))
+        .create_skill(
+            &owner,
+            NewSkill::new("Delta disabled", "Never mention planning"),
+        )
         .expect("create delta");
     store
         .set_skill_enabled(&owner, &alpha.id, true)
@@ -302,11 +378,17 @@ fn keyword_search_enabled_filter_and_pagination_are_real() {
     let instructions = store
         .list_skills(&owner, &SkillQuery::new().with_search("release alpha"))
         .expect("search two terms");
-    assert_eq!(instructions.total, 1, "all whitespace-separated terms must match");
+    assert_eq!(
+        instructions.total, 1,
+        "all whitespace-separated terms must match"
+    );
     assert!(instructions.items[0].instructions.contains("ALPHA"));
 
     let none = store
-        .list_skills(&owner, &SkillQuery::new().with_search("planning missing-term"))
+        .list_skills(
+            &owner,
+            &SkillQuery::new().with_search("planning missing-term"),
+        )
         .expect("search miss");
     assert_eq!(none.total, 0);
     assert!(none.items.is_empty());
@@ -386,8 +468,17 @@ fn enabled_limit_is_enforced_transactionally_and_toggles_are_idempotent() {
     let rejected = store
         .set_skill_enabled(&owner, &ninth.id, true)
         .expect_err("ninth enabled skill must be rejected");
-    assert!(matches!(rejected, StoreError::Conflict(_)), "got {rejected:?}");
-    assert!(!store.get_skill(&owner, &ninth.id).expect("get").expect("exists").enabled);
+    assert!(
+        matches!(rejected, StoreError::Conflict(_)),
+        "got {rejected:?}"
+    );
+    assert!(
+        !store
+            .get_skill(&owner, &ninth.id)
+            .expect("get")
+            .expect("exists")
+            .enabled
+    );
 
     // Re-enabling an already enabled skill is an idempotent no-op, even at the limit.
     let before_noop = store
@@ -428,10 +519,12 @@ fn enabled_limit_is_enforced_transactionally_and_toggles_are_idempotent() {
     assert!(enabled.iter().all(|skill| skill.id != skills[0].id));
 
     // Unknown ids are reported as missing, not as a conflict.
-    assert!(store
-        .set_skill_enabled(&owner, "skill_missing", true)
-        .expect("missing id")
-        .is_none());
+    assert!(
+        store
+            .set_skill_enabled(&owner, "skill_missing", true)
+            .expect("missing id")
+            .is_none()
+    );
 }
 
 #[test]
@@ -464,7 +557,13 @@ fn input_limits_are_enforced_before_any_row_is_written() {
             "expected invalid input for {candidate:?}, got {result:?}"
         );
     }
-    assert_eq!(store.list_skills(&owner, &SkillQuery::new()).expect("list").total, 0);
+    assert_eq!(
+        store
+            .list_skills(&owner, &SkillQuery::new())
+            .expect("list")
+            .total,
+        0
+    );
 
     // Exactly at the limits is accepted.
     let at_limit = store
@@ -484,7 +583,11 @@ fn input_limits_are_enforced_before_any_row_is_written() {
         SkillUpdate::new().with_description("d".repeat(281)),
         SkillUpdate::new().with_instructions(" "),
         SkillUpdate::new().with_instructions("i".repeat(SKILL_INSTRUCTIONS_MAX_BYTES + 1)),
-        SkillUpdate::new().with_tags((0..9).map(|index| format!("tag{index}")).collect::<Vec<_>>()),
+        SkillUpdate::new().with_tags(
+            (0..9)
+                .map(|index| format!("tag{index}"))
+                .collect::<Vec<_>>(),
+        ),
     ] {
         let result = store.update_skill(&owner, &at_limit.id, update);
         assert!(
@@ -493,7 +596,10 @@ fn input_limits_are_enforced_before_any_row_is_written() {
         );
     }
     assert_eq!(
-        store.get_skill(&owner, &at_limit.id).expect("get").expect("exists"),
+        store
+            .get_skill(&owner, &at_limit.id)
+            .expect("get")
+            .expect("exists"),
         at_limit
     );
 
@@ -502,7 +608,12 @@ fn input_limits_are_enforced_before_any_row_is_written() {
         SkillQuery::new().with_pagination(0, 0),
         SkillQuery::new().with_pagination(101, 0),
         SkillQuery::new().with_search("x".repeat(201)),
-        SkillQuery::new().with_search((0..9).map(|i| format!("t{i}")).collect::<Vec<_>>().join(" ")),
+        SkillQuery::new().with_search(
+            (0..9)
+                .map(|i| format!("t{i}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     ] {
         assert!(matches!(
             store.list_skills(&owner, &query),
@@ -534,7 +645,13 @@ fn invalid_input_never_reaches_the_database() {
     assert!(matches!(failed, Err(StoreError::InvalidInput(_))));
     let created = create(&store, &owner, "Unique name", "instructions");
     assert_eq!(created.name, "Unique name");
-    assert_eq!(store.list_skills(&owner, &SkillQuery::new()).expect("list").total, 1);
+    assert_eq!(
+        store
+            .list_skills(&owner, &SkillQuery::new())
+            .expect("list")
+            .total,
+        1
+    );
 }
 
 #[test]
@@ -554,12 +671,18 @@ fn corrupted_rows_fail_closed_instead_of_being_skipped() {
         )
         .expect("write corrupted tags");
     }
-    assert!(store.get_skill(&owner, &skill.id).is_err(), "corrupt row must not read as valid");
+    assert!(
+        store.get_skill(&owner, &skill.id).is_err(),
+        "corrupt row must not read as valid"
+    );
     assert!(
         store.list_skills(&owner, &SkillQuery::new()).is_err(),
         "list must fail closed instead of skipping the corrupt row"
     );
-    assert!(store.list_enabled_skills(&owner).is_ok(), "disabled row is not selected by context lookup");
+    assert!(
+        store.list_enabled_skills(&owner).is_ok(),
+        "disabled row is not selected by context lookup"
+    );
 
     // A second corruption on an enabled row also fails closed in the turn-context lookup.
     let other = create(&store, &owner, "Other", "instructions");

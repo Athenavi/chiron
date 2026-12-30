@@ -5,7 +5,7 @@
 | 文档版本 | v1.1（执行稿） |
 | 日期 | 2026-12-30 |
 | 分支 | `gpui-kit` |
-| 状态 | 执行中（M1/M2 垂直切片推进；旧栈按 §11 门禁分批保留） |
+| 状态 | 执行中（M1/M2 垂直切片推进 + 2026-12-30 DSH 第三波页面第一切片；旧栈按 §11 门禁分批保留） |
 | 范围 | 全栈 Rust 重写 Chiron；以 `gpui-kit 1.2.0` 重做桌面/Web 前端；分批移除旧 Electron/Vue/Go/Python 栈 |
 | 关联材料 | `reports/m0-spike-report.md`、`docs/overhand.md`、`contracts/*.json`、https://github.com/longbridge/gpui-kit |
 
@@ -36,6 +36,10 @@
 
 ### 1.1 执行快照（2026-12-30）
 
+- **DSH 视觉重构第三波（2026-12-30）**：AppFrame/Chat 的 DSH 首版视觉、全部页面真实第一切片与
+  PageHost 16 槽接线落盘；SQLite v6–v12；全 workspace 1173 passed / 0 failed（77 suites，18 ignored），
+  UI 375 passed。逐页能力/缺口见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md) §4.1；真实
+  Chrome/Edge/桌面视觉验收未做，页面不宣称完整 parity。
 - **main 提取**：`origin/main@614145f` 已合入 `gpui-kit`（合并提交 `c98b7af`），旧栈最新代码全部进入分支；
   此前完成并提交的 Rust 检查点（`bd9e3aa`）保留，旧项目文档仍按既定清理决策保持删除。
 - **工作区**：`chiron-contract` / `chiron-desktop` / `chiron-engine` / `chiron-gateway` /

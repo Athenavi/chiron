@@ -66,7 +66,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::{self, Next};
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use chiron_engine::{ApprovalArguments, ApprovalDecision};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -129,11 +129,20 @@ pub fn router(state: AppState) -> Router {
         format!("{}/{{id}}/read", notifications_path.trim_end_matches('/'));
     let models_path = normalize_path(&state.config().models_path);
     let models_probe_path = format!("{}/probe", models_path.trim_end_matches('/'));
+    let plugins_path = crate::plugins::PLUGINS_PATH.to_owned();
     let memories_path = "/v1/memories".to_owned();
     let memory_item_path = format!("{memories_path}/{{id}}");
     let memories_purge_path = format!("{memories_path}/purge");
     let skills_path = crate::skills::SKILLS_PATH.to_owned();
     let skill_item_path = format!("{skills_path}/{{id}}");
+    let agents_path = crate::agents::AGENTS_PATH.to_owned();
+    let agent_item_path = format!("{agents_path}/{{id}}");
+    let agent_run_path = format!("{agents_path}/{{id}}/run");
+    let market_catalog_path = crate::market::MARKET_CATALOG_PATH.to_owned();
+    let market_install_path = format!("{}/items/{{id}}/install", crate::market::MARKET_PATH);
+    let media_path = crate::media::MEDIA_PATH.to_owned();
+    let media_item_path = format!("{media_path}/{{id}}");
+    let media_content_path = format!("{media_path}/{{id}}/content");
     let workspace_path = normalize_path(&state.config().workspace_path);
     let workspace_tree_path = format!("{}/tree", workspace_path.trim_end_matches('/'));
     let workspace_file_path = format!("{}/file", workspace_path.trim_end_matches('/'));
@@ -141,8 +150,7 @@ pub fn router(state: AppState) -> Router {
     let knowledge_bases_path = format!("{}/bases", knowledge_path.trim_end_matches('/'));
     let knowledge_base_path = format!("{knowledge_bases_path}/{{kb_id}}");
     let knowledge_documents_path = format!("{knowledge_bases_path}/{{kb_id}}/documents");
-    let knowledge_document_path =
-        format!("{knowledge_bases_path}/{{kb_id}}/documents/{{doc_id}}");
+    let knowledge_document_path = format!("{knowledge_bases_path}/{{kb_id}}/documents/{{doc_id}}");
     let knowledge_search_path = format!("{}/search", knowledge_path.trim_end_matches('/'));
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
     let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
@@ -176,6 +184,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&usage_path, get(read_usage))
         .route(&models_path, get(crate::models::read_models))
+        .route(&plugins_path, get(crate::plugins::read_plugins))
+        .route(&market_catalog_path, get(crate::market::list_catalog))
+        .route(&market_install_path, post(crate::market::install_item))
         .route(&notifications_path, get(list_notifications))
         .route(
             &memories_path,
@@ -187,10 +198,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(crate::memory::update_memory)
                 .delete(crate::memory::delete_memory),
         )
-        .route(
-            &memories_purge_path,
-            post(crate::memory::purge_memories),
-        )
+        .route(&memories_purge_path, post(crate::memory::purge_memories))
         .route(
             &skills_path,
             get(crate::skills::list_skills).post(crate::skills::create_skill),
@@ -201,6 +209,37 @@ pub fn router(state: AppState) -> Router {
                 .patch(crate::skills::update_skill)
                 .delete(crate::skills::delete_skill),
         )
+        .route(
+            &agents_path,
+            get(crate::agents::list_agents).post(crate::agents::create_agent),
+        )
+        .route(
+            crate::admin::ADMIN_USERS_PATH,
+            get(crate::admin::list_admin_users),
+        )
+        .route(
+            crate::admin::ADMIN_USER_ITEM_PATH,
+            patch(crate::admin::change_admin_user_role),
+        )
+        .route(
+            crate::admin::ADMIN_AUDIT_PATH,
+            get(crate::admin::list_admin_audit),
+        )
+        .route(
+            &agent_item_path,
+            get(crate::agents::get_agent)
+                .patch(crate::agents::update_agent)
+                .delete(crate::agents::delete_agent),
+        )
+        .route(
+            &media_path,
+            get(crate::media::list_media).post(crate::media::upload_media),
+        )
+        .route(
+            &media_item_path,
+            get(crate::media::get_media).delete(crate::media::delete_media),
+        )
+        .route(&media_content_path, get(crate::media::get_media_content))
         .route(
             &notifications_read_all_path,
             post(mark_all_notifications_read),
@@ -254,6 +293,8 @@ pub fn router(state: AppState) -> Router {
         // 探活最多等待 `MODELS_PROBE_TIMEOUT`（≤ request_timeout），由处理器自己分类超时；
         // 不套通用 TimeoutLayer，避免在通用超时到达时返回无结构的 408。
         .route(&models_probe_path, post(crate::models::probe_models))
+        // Agent 运行会阻塞等待一个完整 LLM 回合，与 turns 一样不套通用超时。
+        .route(&agent_run_path, post(crate::agents::run_agent))
         .with_state(state.clone());
 
     // SSE 长连接：不套 TimeoutLayer，否则瀑布式事件流会被整体超时切断。

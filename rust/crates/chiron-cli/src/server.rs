@@ -276,7 +276,11 @@ pub async fn bind(options: &ServerOptions) -> Result<Gateway, CliError> {
     let config = Config {
         bind_addr: local_addr,
         ..Config::default()
-    };
+    }
+    .with_market_index_from_env()
+    .map_err(|error| CliError::runtime(format!("invalid Market configuration: {error}")))?
+    .with_media_root_from_env()
+    .map_err(|error| CliError::runtime(format!("invalid Media configuration: {error}")))?;
     let state = AppState::with_sqlite_store(config, Arc::new(store));
     // --workspace 同时是鉴权的只读工作区 API 根目录：即使 Agent 未启用也可浏览/预览，
     // 未提供时工作区 API 返回 503，绝不回退到数据目录或进程当前目录。

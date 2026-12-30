@@ -44,6 +44,30 @@ impl AppShell {
                 Some(slot) => self.hosted_page(slot.entity.clone()),
                 None => self.workbench_page(cx).into_any_element(),
             },
+            Msg::NavKnowledge => match self.pages.knowledge.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavMemory => match self.pages.memory.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavSkills => match self.pages.skills.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavAgents => match self.pages.agents.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavPlugins => match self.pages.plugins.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavMarket => match self.pages.market.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
             Msg::NavSettings => match self.pages.settings.as_ref() {
                 Some(slot) => self.hosted_page(slot.entity.clone()),
                 None => self.settings_page(cx).into_any_element(),
@@ -53,6 +77,22 @@ impl AppShell {
                 None => self.empty_page(cx).into_any_element(),
             },
             Msg::NavBilling => match self.pages.billing.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavNotifications => match self.pages.notifications.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavModels => match self.pages.models.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavAdmin => match self.pages.admin.as_ref() {
+                Some(slot) => self.hosted_page(slot.entity.clone()),
+                None => self.empty_page(cx).into_any_element(),
+            },
+            Msg::NavMedia => match self.pages.media.as_ref() {
                 Some(slot) => self.hosted_page(slot.entity.clone()),
                 None => self.empty_page(cx).into_any_element(),
             },

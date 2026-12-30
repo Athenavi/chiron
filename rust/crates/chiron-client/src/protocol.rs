@@ -15,6 +15,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
+use crate::admin::{
+    ADMIN_AUDIT_MAX_LIMIT, ADMIN_USERS_MAX_LIMIT, AdminUser, AdminUserPage, AdminUserQuery,
+    AuditEvent, AuditPage, AuditQuery, ChangeAdminRoleRequest,
+};
+use crate::agents::{
+    AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODEL_MAX_CHARS,
+    AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT,
+    AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentPage, AgentProfile, AgentQuery,
+    AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
+};
 use crate::client::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, DEFAULT_LANGUAGE, DEFAULT_THEME, MessageListResponse,
     MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus, ModelsInfo,
@@ -31,6 +41,17 @@ use crate::knowledge::{
     KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage,
     KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeSearchPage,
     KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+};
+use crate::market::{
+    MARKET_CHECKSUM_HEX_CHARS, MARKET_CHECKSUM_PREFIX, MARKET_DESCRIPTION_MAX_CHARS,
+    MARKET_ID_MAX_CHARS, MARKET_INSTRUCTIONS_MAX_BYTES, MARKET_NAME_MAX_CHARS,
+    MARKET_PAGE_MAX_LIMIT, MARKET_TAG_MAX_CHARS, MARKET_TAGS_MAX_COUNT, MARKET_VERSION_MAX_CHARS,
+    MarketEntry, MarketKind, MarketPage, MarketQuery,
+};
+use crate::media::{
+    MEDIA_ALLOWED_TYPES, MEDIA_MAX_BYTES, MEDIA_MAX_FILENAME_CHARS, MEDIA_PAGE_MAX_LIMIT,
+    MEDIA_UPLOAD_MAX_BASE64_BYTES, MediaAsset, MediaContent, MediaPage, MediaQuery,
+    UploadMediaRequest, base64_decode_strict,
 };
 use crate::memory::{
     MemoryCreateRequest, MemoryItem, MemoryKind, MemoryListResponse, MemoryPurgeRequest,
@@ -57,6 +78,10 @@ pub(crate) const NOTIFICATIONS_PATH: [&str; 2] = ["v1", "notifications"];
 pub(crate) const MEMORIES_PATH: [&str; 2] = ["v1", "memories"];
 /// Path of the read-only Models endpoint.
 pub(crate) const MODELS_PATH: [&str; 2] = ["v1", "models"];
+/// Path of the current user's agent profiles endpoint.
+pub(crate) const AGENTS_PATH: [&str; 2] = ["v1", "agents"];
+/// Path of the current user's media assets endpoint.
+pub(crate) const MEDIA_PATH: [&str; 2] = ["v1", "media"];
 /// Path of the SSE endpoint.
 pub(crate) const EVENTS_PATH: [&str; 2] = ["v1", "events"];
 /// MIME type required for an SSE response.
@@ -400,7 +425,11 @@ pub(crate) fn skills_endpoint(config: &ClientConfig, query: &SkillQuery) -> Url 
         pairs
             .append_pair("limit", &query.limit.to_string())
             .append_pair("offset", &query.offset.to_string());
-        if let Some(search) = query.search.as_deref().filter(|value| !value.trim().is_empty()) {
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
             pairs.append_pair("q", search);
         }
         if let Some(enabled) = query.enabled {
@@ -418,6 +447,177 @@ pub(crate) fn skills_collection_endpoint(config: &ClientConfig) -> Url {
 /// Endpoint URL of one skill (`/v1/skills/{id}`, id percent-encoded).
 pub(crate) fn skill_endpoint(config: &ClientConfig, id: &str) -> Url {
     config.endpoint(&["v1", "skills", id])
+}
+
+/// Endpoint URL for one page of the deployment-configured local Market catalog
+/// (`/v1/market/catalog?limit=&offset=[&q=][&kind=]`).
+pub(crate) fn market_catalog_endpoint(config: &ClientConfig, query: &MarketQuery) -> Url {
+    let mut url = config.endpoint(&["v1", "market", "catalog"]);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|search| !search.is_empty())
+        {
+            pairs.append_pair("q", search);
+        }
+        if let Some(kind) = query.kind {
+            pairs.append_pair("kind", kind.as_str());
+        }
+    }
+    url
+}
+
+/// Endpoint URL for installing one Market entry (`/v1/market/items/{id}/install`).
+pub(crate) fn market_install_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "market", "items", id, "install"])
+}
+
+/// JSON body for `POST /v1/market/items/{id}/install`; installation takes its data from the
+/// gateway's configured index and accepts no client-supplied fields.
+pub(crate) fn install_market_item_body() -> Result<Vec<u8>, ClientError> {
+    Ok(b"{}".to_vec())
+}
+
+/// Endpoint URL for a page of the signed-in user's agent profiles
+/// (`/v1/agents?limit=&offset=[&q=][&enabled=true|false]`).
+pub(crate) fn agents_endpoint(config: &ClientConfig, query: &AgentQuery) -> Url {
+    let mut url = agents_collection_endpoint(config);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            pairs.append_pair("q", search);
+        }
+        if let Some(enabled) = query.enabled {
+            pairs.append_pair("enabled", if enabled { "true" } else { "false" });
+        }
+    }
+    url
+}
+
+/// Endpoint URL of the agents collection (`/v1/agents`).
+pub(crate) fn agents_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&AGENTS_PATH)
+}
+
+/// Endpoint URL of one agent profile (`/v1/agents/{id}`, id percent-encoded).
+pub(crate) fn agent_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "agents", id])
+}
+
+/// Endpoint URL for a one-shot agent run (`/v1/agents/{id}/run`).
+pub(crate) fn agent_run_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "agents", id, "run"])
+}
+
+/// Endpoint URL for a page of the signed-in user's media metadata
+/// (`/v1/media?limit=&offset=[&media_type=...]`).
+pub(crate) fn media_endpoint(config: &ClientConfig, query: &MediaQuery) -> Url {
+    let mut url = media_collection_endpoint(config);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+        if let Some(media_type) = query
+            .media_type
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            pairs.append_pair("media_type", media_type);
+        }
+    }
+    url
+}
+
+/// Endpoint URL of the media collection (`/v1/media`).
+pub(crate) fn media_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&MEDIA_PATH)
+}
+
+/// Endpoint URL of one media asset (`/v1/media/{id}`, id percent-encoded).
+pub(crate) fn media_item_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "media", id])
+}
+
+/// Endpoint URL for one media asset's content (`/v1/media/{id}/content`, id percent-encoded).
+pub(crate) fn media_content_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "media", id, "content"])
+}
+
+/// Endpoint URL for a page of tenant users (`/v1/admin/users?limit=&offset=[&q=]`).
+///
+/// The search string is sent as a form-url-encoded `q` only when it is non-blank; the rest
+/// of the search string is trimmed. Pagination is always sent.
+pub(crate) fn admin_users_endpoint(config: &ClientConfig, query: &AdminUserQuery) -> Url {
+    let mut url = admin_users_collection_endpoint(config);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            pairs.append_pair("q", search);
+        }
+    }
+    url
+}
+
+/// Endpoint URL of the admin users collection (`/v1/admin/users`).
+pub(crate) fn admin_users_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "admin", "users"])
+}
+
+/// Endpoint URL of one admin-managed user (`/v1/admin/users/{id}`, id percent-encoded).
+pub(crate) fn admin_user_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint(&["v1", "admin", "users", id])
+}
+
+/// Endpoint URL for a page of the tenant audit log (`/v1/admin/audit?limit=&offset=`).
+pub(crate) fn admin_audit_endpoint(config: &ClientConfig, query: &AuditQuery) -> Url {
+    let mut url = admin_audit_collection_endpoint(config);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("limit", &query.limit.to_string())
+            .append_pair("offset", &query.offset.to_string());
+    }
+    url
+}
+
+/// Endpoint URL of the tenant audit collection (`/v1/admin/audit`).
+pub(crate) fn admin_audit_collection_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint(&["v1", "admin", "audit"])
+}
+
+/// JSON body for `PATCH /v1/admin/users/{id}`: exactly `{"role":"..."}`.
+///
+/// The role is trimmed; an empty role is not sent (the gateway rejects it with 400).
+pub(crate) fn change_admin_role_body(role: &str) -> Result<Vec<u8>, ClientError> {
+    let trimmed = role.trim();
+    if trimmed.is_empty() {
+        return Err(ClientError::Config(
+            "admin role must not be empty".to_owned(),
+        ));
+    }
+    serialize_request_body(&ChangeAdminRoleRequest::new(trimmed))
 }
 
 /// Endpoint URL for a page of the signed-in user's knowledge bases
@@ -480,22 +680,25 @@ pub(crate) fn knowledge_documents_collection_endpoint(config: &ClientConfig, kb_
 }
 
 /// Endpoint URL of one document (`/v1/knowledge/bases/{kb_id}/documents/{doc_id}`).
-pub(crate) fn knowledge_document_endpoint(
-    config: &ClientConfig,
-    kb_id: &str,
-    doc_id: &str,
-) -> Url {
+pub(crate) fn knowledge_document_endpoint(config: &ClientConfig, kb_id: &str, doc_id: &str) -> Url {
     config.endpoint(&["v1", "knowledge", "bases", kb_id, "documents", doc_id])
 }
 
 /// Endpoint URL for keyword search
 /// (`/v1/knowledge/search?q=&limit=&offset=[&kb_id=]`).
-pub(crate) fn knowledge_search_endpoint(config: &ClientConfig, query: &KnowledgeSearchQuery) -> Url {
+pub(crate) fn knowledge_search_endpoint(
+    config: &ClientConfig,
+    query: &KnowledgeSearchQuery,
+) -> Url {
     let mut url = config.endpoint(&["v1", "knowledge", "search"]);
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("q", &query.query);
-        if let Some(kb_id) = query.kb_id.as_deref().filter(|value| !value.trim().is_empty()) {
+        if let Some(kb_id) = query
+            .kb_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
             pairs.append_pair("kb_id", kb_id);
         }
         pairs
@@ -770,6 +973,106 @@ pub(crate) fn update_skill_body(request: &UpdateSkillRequest) -> Result<Vec<u8>,
         ));
     }
     serialize_request_body(request)
+}
+
+/// JSON body for `POST /v1/agents`.
+pub(crate) fn create_agent_body(request: &CreateAgentRequest) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(request)
+}
+
+/// JSON body for `PATCH /v1/agents/{id}`.
+///
+/// Empty updates and unsupported visibility values are rejected locally; the gateway also
+/// answers 400. `Some(None)` for `model` is serialized as an explicit JSON `null` to clear the
+/// saved model reference, while `None` omits the field and leaves it unchanged.
+pub(crate) fn update_agent_body(request: &UpdateAgentRequest) -> Result<Vec<u8>, ClientError> {
+    if request.is_empty() {
+        return Err(ClientError::Config(
+            "agent update must include at least one field".to_owned(),
+        ));
+    }
+    if let Some(visibility) = &request.visibility
+        && !AVAILABLE_AGENT_VISIBILITIES.contains(&visibility.as_str())
+    {
+        return Err(ClientError::Config(
+            "agent visibility must be private".to_owned(),
+        ));
+    }
+    serialize_request_body(request)
+}
+
+/// JSON body for `POST /v1/agents/{id}/run`: `{"message":"..."}`.
+pub(crate) fn run_agent_body(message: &str) -> Result<Vec<u8>, ClientError> {
+    if message.trim().is_empty() {
+        return Err(ClientError::Config(
+            "agent run message must not be blank".to_owned(),
+        ));
+    }
+    #[derive(Serialize)]
+    struct RunAgentBody<'a> {
+        message: &'a str,
+    }
+    serialize_request_body(&RunAgentBody { message })
+}
+
+/// JSON body for `POST /v1/media`.
+///
+/// Invalid filenames / types, non-canonical base64, empty payloads, payloads over 512 KiB and
+/// invalid UTF-8 for `text/plain` are rejected locally as [`ClientError::Config`]; no request
+/// is sent. The gateway re-validates everything (including magic bytes) and answers 400 / 413.
+pub(crate) fn upload_media_body(request: &UploadMediaRequest) -> Result<Vec<u8>, ClientError> {
+    let filename = request.filename.trim();
+    if filename.is_empty()
+        || filename.chars().count() > MEDIA_MAX_FILENAME_CHARS
+        || filename
+            .chars()
+            .any(|ch| ch == '\0' || ch == '/' || ch == '\\' || ch.is_control())
+    {
+        return Err(ClientError::Config("media filename is invalid".to_owned()));
+    }
+    let media_type = request.media_type.trim();
+    if !MEDIA_ALLOWED_TYPES.contains(&media_type) {
+        return Err(ClientError::Config(
+            "media type is not supported by this slice".to_owned(),
+        ));
+    }
+    if request.data_base64.len() > MEDIA_UPLOAD_MAX_BASE64_BYTES {
+        return Err(ClientError::Config(
+            "media upload exceeds the maximum allowed size".to_owned(),
+        ));
+    }
+    let Some(bytes) = base64_decode_strict(&request.data_base64) else {
+        return Err(ClientError::Config(
+            "media upload data must be canonical base64".to_owned(),
+        ));
+    };
+    if bytes.is_empty() {
+        return Err(ClientError::Config(
+            "media upload data must not be empty".to_owned(),
+        ));
+    }
+    if bytes.len() > MEDIA_MAX_BYTES {
+        return Err(ClientError::Config(
+            "media upload exceeds the maximum allowed size".to_owned(),
+        ));
+    }
+    if media_type == "text/plain" && std::str::from_utf8(&bytes).is_err() {
+        return Err(ClientError::Config(
+            "text/plain media must be valid UTF-8".to_owned(),
+        ));
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UploadMediaBody<'a> {
+        filename: &'a str,
+        media_type: &'a str,
+        data_base64: &'a str,
+    }
+    serialize_request_body(&UploadMediaBody {
+        filename,
+        media_type,
+        data_base64: &request.data_base64,
+    })
 }
 
 /// Approval decisions accepted locally before the request is sent to the gateway.
@@ -1298,7 +1601,7 @@ fn invalid_turn() -> ClientError {
 }
 
 /// Remove the optional gateway `{ "success": true, "data": ... }` envelope.
-fn unwrap_envelope(value: Value) -> Result<Value, ClientError> {
+pub(crate) fn unwrap_envelope(value: Value) -> Result<Value, ClientError> {
     match value.get("success").and_then(Value::as_bool) {
         Some(true) => value.get("data").cloned().ok_or_else(|| {
             ClientError::InvalidResponse("gateway success envelope is missing `data`".to_owned())
@@ -1561,9 +1864,7 @@ pub(crate) fn parse_skill(value: Value) -> Result<Skill, ClientError> {
 pub(crate) fn parse_skill_page(value: Value) -> Result<SkillPage, ClientError> {
     let payload = unwrap_envelope(value)?;
     let page: SkillPage = serde_json::from_value(payload).map_err(|_| invalid_skill())?;
-    if page.limit == 0
-        || page.limit > SKILL_PAGE_MAX_LIMIT
-        || page.total < page.items.len() as u64
+    if page.limit == 0 || page.limit > SKILL_PAGE_MAX_LIMIT || page.total < page.items.len() as u64
     {
         return Err(invalid_skill());
     }
@@ -1571,6 +1872,374 @@ pub(crate) fn parse_skill_page(value: Value) -> Result<SkillPage, ClientError> {
         validate_skill(skill)?;
     }
     Ok(page)
+}
+
+fn invalid_market() -> ClientError {
+    ClientError::InvalidResponse("market response does not match the contract".to_owned())
+}
+
+fn safe_market_text(raw: &str, max_chars: usize, allow_newlines: bool) -> bool {
+    raw.chars().count() <= max_chars
+        && !raw.chars().any(|ch| matches!(ch, '<' | '>' | '\0'))
+        && !raw
+            .chars()
+            .any(|ch| ch.is_control() && !(allow_newlines && matches!(ch, '\n' | '\t')))
+}
+
+fn valid_market_checksum(raw: &str) -> bool {
+    raw.strip_prefix(MARKET_CHECKSUM_PREFIX).is_some_and(|hex| {
+        hex.len() == MARKET_CHECKSUM_HEX_CHARS
+            && hex
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+    })
+}
+
+fn validate_market_entry(entry: &MarketEntry) -> bool {
+    let valid_id = !entry.id.is_empty()
+        && entry.id.len() <= MARKET_ID_MAX_CHARS
+        && entry.id.as_bytes()[0].is_ascii_alphanumeric()
+        && !entry.id.as_bytes()[0].is_ascii_uppercase()
+        && entry.id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        });
+    if !valid_id
+        || entry.name.trim().is_empty()
+        || !safe_market_text(&entry.name, MARKET_NAME_MAX_CHARS, false)
+        || !safe_market_text(&entry.description, MARKET_DESCRIPTION_MAX_CHARS, true)
+        || entry.version.is_empty()
+        || entry.version.len() > MARKET_VERSION_MAX_CHARS
+        || !entry
+            .version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
+        || entry.tags.len() > MARKET_TAGS_MAX_COUNT
+    {
+        return false;
+    }
+    let mut previous_tags: Vec<&str> = Vec::with_capacity(entry.tags.len());
+    for tag in &entry.tags {
+        if tag.trim().is_empty()
+            || !safe_market_text(tag, MARKET_TAG_MAX_CHARS, false)
+            || previous_tags.contains(&tag.as_str())
+        {
+            return false;
+        }
+        previous_tags.push(tag.as_str());
+    }
+    if let Some(instructions) = entry.instructions.as_deref()
+        && (instructions.trim().is_empty()
+            || instructions.len() > MARKET_INSTRUCTIONS_MAX_BYTES
+            || !safe_market_text(instructions, MARKET_INSTRUCTIONS_MAX_BYTES, true))
+    {
+        return false;
+    }
+    if let Some(checksum) = entry.checksum.as_deref()
+        && (!valid_market_checksum(checksum) || entry.instructions.is_none())
+    {
+        return false;
+    }
+    !(entry.installable
+        && (entry.kind != MarketKind::Skill
+            || entry.instructions.is_none()
+            || entry.checksum.is_none()))
+}
+
+/// Parse a catalog page from the gateway envelope or a bare camelCase object.
+///
+/// Every entry is validated structurally (ids, safe text, limits, checksum shape) so a malformed
+/// record is rejected instead of being shown as installable. The client cannot verify the
+/// SHA-256 digest itself; the gateway verifies it again before installation.
+pub(crate) fn parse_market_page(value: Value) -> Result<MarketPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: MarketPage = serde_json::from_value(payload).map_err(|_| invalid_market())?;
+    if page.limit == 0
+        || page.limit > MARKET_PAGE_MAX_LIMIT
+        || page.items.len() > page.limit as usize
+        || u64::from(page.offset) + page.items.len() as u64 > page.total
+    {
+        return Err(invalid_market());
+    }
+    for (index, entry) in page.items.iter().enumerate() {
+        if !validate_market_entry(entry)
+            || page.items[..index]
+                .iter()
+                .any(|previous| previous.id == entry.id)
+        {
+            return Err(invalid_market());
+        }
+    }
+    Ok(page)
+}
+
+fn invalid_agent() -> ClientError {
+    ClientError::InvalidResponse("agent response does not match the contract".to_owned())
+}
+
+fn invalid_agent_run() -> ClientError {
+    ClientError::InvalidResponse("agent run response does not match the contract".to_owned())
+}
+
+fn validate_agent(profile: &AgentProfile) -> Result<(), ClientError> {
+    if profile.id.trim().is_empty()
+        || profile.name.trim().is_empty()
+        || profile.name.chars().count() > AGENT_NAME_MAX_CHARS
+        || profile.description.chars().count() > AGENT_DESCRIPTION_MAX_CHARS
+        || profile.instructions.trim().is_empty()
+        || profile.instructions.len() > AGENT_INSTRUCTIONS_MAX_BYTES
+        || profile.instructions.contains('\0')
+        || profile.visibility != AGENT_VISIBILITY_PRIVATE
+        || profile.updated_at < profile.created_at
+    {
+        return Err(invalid_agent());
+    }
+    if let Some(model) = &profile.model
+        && (model.trim().is_empty()
+            || model.chars().count() > AGENT_MODEL_MAX_CHARS
+            || model.contains('\0')
+            || model != model.trim())
+    {
+        return Err(invalid_agent());
+    }
+    if profile.tools.len() > AGENT_TOOLS_MAX_COUNT
+        || profile.tools.iter().any(|tool| {
+            tool.trim().is_empty()
+                || tool.chars().count() > AGENT_TOOL_NAME_MAX_CHARS
+                || tool.contains('\0')
+        })
+    {
+        return Err(invalid_agent());
+    }
+    Ok(())
+}
+
+/// Parse one agent profile from the gateway envelope or a bare camelCase object.
+pub(crate) fn parse_agent(value: Value) -> Result<AgentProfile, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let profile: AgentProfile = serde_json::from_value(payload).map_err(|_| invalid_agent())?;
+    validate_agent(&profile)?;
+    Ok(profile)
+}
+
+/// Parse a page of agent profiles; validates every item and the page counters.
+pub(crate) fn parse_agent_page(value: Value) -> Result<AgentPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: AgentPage = serde_json::from_value(payload).map_err(|_| invalid_agent())?;
+    if page.limit == 0 || page.limit > AGENT_PAGE_MAX_LIMIT || page.total < page.items.len() as u64
+    {
+        return Err(invalid_agent());
+    }
+    for profile in &page.items {
+        validate_agent(profile)?;
+    }
+    Ok(page)
+}
+
+fn invalid_admin_user() -> ClientError {
+    ClientError::InvalidResponse("admin user response does not match the contract".to_owned())
+}
+
+fn invalid_admin_audit() -> ClientError {
+    ClientError::InvalidResponse("admin audit response does not match the contract".to_owned())
+}
+
+fn validate_admin_user(user: &AdminUser) -> Result<(), ClientError> {
+    if user.id.trim().is_empty()
+        || user.role.trim().is_empty()
+        || user.created_at < 0
+        || user.updated_at < user.created_at
+    {
+        return Err(invalid_admin_user());
+    }
+    Ok(())
+}
+
+/// Parse one safe user projection from the gateway envelope or a bare camelCase object.
+pub(crate) fn parse_admin_user(value: Value) -> Result<AdminUser, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let user: AdminUser = serde_json::from_value(payload).map_err(|_| invalid_admin_user())?;
+    validate_admin_user(&user)?;
+    Ok(user)
+}
+
+/// Parse a page of safe user projections; validates page counters and every item.
+pub(crate) fn parse_admin_user_page(value: Value) -> Result<AdminUserPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: AdminUserPage = serde_json::from_value(payload).map_err(|_| invalid_admin_user())?;
+    if page.limit == 0 || page.limit > ADMIN_USERS_MAX_LIMIT || page.total < page.items.len() as u64
+    {
+        return Err(invalid_admin_user());
+    }
+    for user in &page.items {
+        validate_admin_user(user)?;
+    }
+    Ok(page)
+}
+
+fn validate_audit_event(event: &AuditEvent) -> Result<(), ClientError> {
+    if event.id.trim().is_empty()
+        || event.actor_user_id.trim().is_empty()
+        || event.action.trim().is_empty()
+        || event.target_type.trim().is_empty()
+        || event.tenant_id <= 0
+        || event.created_at < 0
+        || !event.details.is_object()
+    {
+        return Err(invalid_admin_audit());
+    }
+    Ok(())
+}
+
+/// Parse a page of audit events; validates page counters and every item's required fields.
+///
+/// The event `details` value must be a JSON object (the gateway always returns the redacted
+/// object it stored); a malformed page is rejected rather than rendered with invented data.
+pub(crate) fn parse_admin_audit_page(value: Value) -> Result<AuditPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: AuditPage = serde_json::from_value(payload).map_err(|_| invalid_admin_audit())?;
+    if page.limit == 0 || page.limit > ADMIN_AUDIT_MAX_LIMIT || page.total < page.items.len() as u64
+    {
+        return Err(invalid_admin_audit());
+    }
+    for event in &page.items {
+        validate_audit_event(event)?;
+    }
+    Ok(page)
+}
+
+#[derive(Deserialize)]
+struct WireAgentRun {
+    #[serde(rename = "sessionId", alias = "session_id")]
+    session_id: String,
+    #[serde(rename = "agentId", alias = "agent_id")]
+    agent_id: String,
+    #[serde(rename = "agentName", alias = "agent_name")]
+    agent_name: String,
+    turn: Value,
+}
+
+/// Parse the result of `POST /v1/agents/{id}/run`.
+///
+/// The wrapper fields are camelCase; the nested turn keeps the existing turn wire shape and is
+/// parsed with the same strict terminal-status validation as [`parse_turn_result`].
+pub(crate) fn parse_agent_run_result(value: Value) -> Result<AgentRunResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let wire: WireAgentRun = serde_json::from_value(payload).map_err(|_| invalid_agent_run())?;
+    if wire.session_id.trim().is_empty()
+        || wire.agent_id.trim().is_empty()
+        || wire.agent_name.trim().is_empty()
+    {
+        return Err(invalid_agent_run());
+    }
+    let turn = parse_turn_result(wire.turn).map_err(|_| invalid_agent_run())?;
+    Ok(AgentRunResult {
+        session_id: wire.session_id,
+        agent_id: wire.agent_id,
+        agent_name: wire.agent_name,
+        turn,
+    })
+}
+
+fn invalid_media() -> ClientError {
+    ClientError::InvalidResponse("media response does not match the contract".to_owned())
+}
+
+fn is_lower_hex_sha256(raw: &str) -> bool {
+    raw.len() == 64
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_media_asset(asset: &MediaAsset) -> Result<(), ClientError> {
+    let filename = asset.filename.trim();
+    if asset.id.trim().is_empty()
+        || asset.id.contains('\0')
+        || filename.is_empty()
+        || asset.filename.chars().count() > MEDIA_MAX_FILENAME_CHARS
+        || asset
+            .filename
+            .chars()
+            .any(|ch| ch == '\0' || ch == '/' || ch == '\\' || ch.is_control())
+        || !MEDIA_ALLOWED_TYPES.contains(&asset.media_type.as_str())
+        || asset.size == 0
+        || asset.size > MEDIA_MAX_BYTES as u64
+        || !is_lower_hex_sha256(&asset.sha256)
+        || asset.created_at < 0
+    {
+        return Err(invalid_media());
+    }
+    Ok(())
+}
+
+/// Parse one media metadata record from the gateway envelope or a bare camelCase object.
+pub(crate) fn parse_media_asset(value: Value) -> Result<MediaAsset, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let asset: MediaAsset = serde_json::from_value(payload).map_err(|_| invalid_media())?;
+    validate_media_asset(&asset)?;
+    Ok(asset)
+}
+
+/// Parse a page of media metadata; validates the page counters, every item and duplicate ids.
+pub(crate) fn parse_media_page(value: Value) -> Result<MediaPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: MediaPage = serde_json::from_value(payload).map_err(|_| invalid_media())?;
+    if page.limit == 0 || page.limit > MEDIA_PAGE_MAX_LIMIT || page.total < page.items.len() as u64
+    {
+        return Err(invalid_media());
+    }
+    for (index, asset) in page.items.iter().enumerate() {
+        validate_media_asset(asset)?;
+        if page.items[..index]
+            .iter()
+            .any(|previous| previous.id == asset.id)
+        {
+            return Err(invalid_media());
+        }
+    }
+    Ok(page)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireMediaContent {
+    id: String,
+    media_type: String,
+    size: u64,
+    sha256: String,
+    data_base64: String,
+}
+
+/// Parse `GET /v1/media/{id}/content`: strict base64, exact size, and UTF-8 for text.
+pub(crate) fn parse_media_content(value: Value) -> Result<MediaContent, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let wire: WireMediaContent = serde_json::from_value(payload).map_err(|_| invalid_media())?;
+    if wire.id.trim().is_empty()
+        || wire.id.contains('\0')
+        || !MEDIA_ALLOWED_TYPES.contains(&wire.media_type.as_str())
+        || wire.size == 0
+        || wire.size > MEDIA_MAX_BYTES as u64
+        || !is_lower_hex_sha256(&wire.sha256)
+        || wire.data_base64.len() > MEDIA_UPLOAD_MAX_BASE64_BYTES
+    {
+        return Err(invalid_media());
+    }
+    let Some(data) = base64_decode_strict(&wire.data_base64) else {
+        return Err(invalid_media());
+    };
+    if data.len() as u64 != wire.size {
+        return Err(invalid_media());
+    }
+    if wire.media_type == "text/plain" && std::str::from_utf8(&data).is_err() {
+        return Err(invalid_media());
+    }
+    Ok(MediaContent {
+        id: wire.id,
+        media_type: wire.media_type,
+        size: wire.size,
+        sha256: wire.sha256,
+        data,
+    })
 }
 
 /// Parse one memory entry from the gateway envelope or a bare camelCase object.
@@ -1591,8 +2260,7 @@ pub(crate) fn parse_memory(value: Value) -> Result<MemoryItem, ClientError> {
 /// Missing counters / `items` default to zero / empty; items with empty ids are rejected.
 pub(crate) fn parse_memory_list(value: Value) -> Result<MemoryListResponse, ClientError> {
     let payload = unwrap_envelope(value)?;
-    let page: MemoryListResponse =
-        serde_json::from_value(payload).map_err(|_| invalid_memory())?;
+    let page: MemoryListResponse = serde_json::from_value(payload).map_err(|_| invalid_memory())?;
     if page.items.iter().any(|item| item.id.trim().is_empty()) {
         return Err(invalid_memory());
     }
@@ -1613,7 +2281,9 @@ fn invalid_knowledge_base() -> ClientError {
 }
 
 fn invalid_knowledge_document() -> ClientError {
-    ClientError::InvalidResponse("knowledge document response does not match the contract".to_owned())
+    ClientError::InvalidResponse(
+        "knowledge document response does not match the contract".to_owned(),
+    )
 }
 
 fn invalid_knowledge_page() -> ClientError {
@@ -1644,9 +2314,10 @@ fn validate_knowledge_summary(summary: &KnowledgeDocumentSummary) -> Result<(), 
         || !AVAILABLE_KNOWLEDGE_FORMATS.contains(&summary.format.as_str())
         || summary.content_bytes > KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64
         || summary.tags.len() > KNOWLEDGE_TAGS_MAX_COUNT
-        || summary.tags.iter().any(|tag| {
-            tag.trim().is_empty() || tag.chars().count() > KNOWLEDGE_TAG_MAX_CHARS
-        })
+        || summary
+            .tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.chars().count() > KNOWLEDGE_TAG_MAX_CHARS)
         || summary.source.as_deref().is_some_and(|source| {
             source.trim().is_empty() || source.chars().count() > KNOWLEDGE_SOURCE_MAX_CHARS
         })
@@ -3226,5 +3897,327 @@ mod tests {
         for valid in APPROVAL_DECISIONS {
             assert!(validate_approval_decision(valid).is_ok(), "{valid:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod admin_protocol_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn config() -> ClientConfig {
+        ClientConfig::new("https://gw.example.test/root").expect("valid config")
+    }
+
+    #[test]
+    fn admin_endpoints_encode_pagination_search_and_ids() {
+        let query = AdminUserQuery::new()
+            .with_search("  review plan  ")
+            .with_pagination(5, 10);
+        assert_eq!(
+            admin_users_endpoint(&config(), &query).as_str(),
+            "https://gw.example.test/root/v1/admin/users?limit=5&offset=10&q=review+plan"
+        );
+        // Blank searches are omitted entirely; pagination is always sent.
+        let blank = AdminUserQuery::new().with_search("   ");
+        assert_eq!(
+            admin_users_endpoint(&config(), &blank).as_str(),
+            "https://gw.example.test/root/v1/admin/users?limit=50&offset=0"
+        );
+        let audit = AuditQuery::new().with_pagination(20, 40);
+        assert_eq!(
+            admin_audit_endpoint(&config(), &audit).as_str(),
+            "https://gw.example.test/root/v1/admin/audit?limit=20&offset=40"
+        );
+        // A user id is one opaque path segment: slashes and query characters are encoded.
+        assert_eq!(
+            admin_user_endpoint(&config(), "usr/a b?c#d").as_str(),
+            "https://gw.example.test/root/v1/admin/users/usr%2Fa%20b%3Fc%23d"
+        );
+    }
+
+    #[test]
+    fn change_admin_role_body_is_exact_and_rejects_blank_roles() {
+        let body = change_admin_role_body("  admin  ").expect("role body");
+        assert_eq!(String::from_utf8(body).unwrap(), r#"{"role":"admin"}"#);
+        for blank in ["", "   ", "\t\n"] {
+            let error = change_admin_role_body(blank).expect_err(blank);
+            assert!(
+                matches!(error, ClientError::Config(_)),
+                "{blank:?}: {error}"
+            );
+        }
+    }
+
+    fn user_json() -> Value {
+        json!({
+            "id": "usr_1",
+            "username": "alice",
+            "name": "Alice",
+            "email": "alice@example.com",
+            "role": "admin",
+            "createdAt": 1000,
+            "updatedAt": 2000
+        })
+    }
+
+    #[test]
+    fn admin_user_pages_parse_envelopes_and_reject_malformed_payloads() {
+        let bare = parse_admin_user(user_json()).expect("bare user object");
+        assert_eq!(bare.id, "usr_1");
+        assert_eq!(bare.role, "admin");
+        assert_eq!(bare.created_at, 1000);
+        assert_eq!(bare.updated_at, 2000);
+        assert!(bare.is_admin());
+
+        let wrapped = json!({"success": true, "data": user_json()});
+        assert_eq!(parse_admin_user(wrapped).expect("wrapped user"), bare);
+
+        let page = json!({
+            "success": true,
+            "data": {"items": [user_json()], "total": 3, "limit": 2, "offset": 0}
+        });
+        let parsed = parse_admin_user_page(page).expect("valid page");
+        assert_eq!(parsed.items, vec![bare.clone()]);
+        assert_eq!(parsed.total, 3);
+        assert_eq!(parsed.limit, 2);
+        assert!(parsed.has_more());
+        let done = AdminUserPage {
+            items: parsed.items.clone(),
+            total: 1,
+            limit: 2,
+            offset: 0,
+        };
+        assert!(!done.has_more());
+
+        for (label, page) in [
+            (
+                "limit zero",
+                json!({"success": true, "data": {"items": [], "total": 0, "limit": 0, "offset": 0}}),
+            ),
+            (
+                "limit above max",
+                json!({"success": true, "data": {"items": [], "total": 0, "limit": 101, "offset": 0}}),
+            ),
+            (
+                "total below item count",
+                json!({"success": true, "data": {"items": [user_json()], "total": 0, "limit": 50, "offset": 0}}),
+            ),
+            (
+                "missing items",
+                json!({"success": true, "data": {"total": 0, "limit": 50, "offset": 0}}),
+            ),
+            (
+                "negative createdAt",
+                json!({"success": true, "data": {"items": [{ "id": "u", "role": "member", "createdAt": -1, "updatedAt": 0 }], "total": 1, "limit": 50, "offset": 0}}),
+            ),
+            (
+                "updatedAt before createdAt",
+                json!({"success": true, "data": {"items": [{ "id": "u", "role": "member", "createdAt": 5, "updatedAt": 4 }], "total": 1, "limit": 50, "offset": 0}}),
+            ),
+            (
+                "blank id",
+                json!({"success": true, "data": {"items": [{ "id": " ", "role": "member", "createdAt": 1, "updatedAt": 1 }], "total": 1, "limit": 50, "offset": 0}}),
+            ),
+            (
+                "blank role",
+                json!({"success": true, "data": {"items": [{ "id": "u", "role": "", "createdAt": 1, "updatedAt": 1 }], "total": 1, "limit": 50, "offset": 0}}),
+            ),
+            (
+                "success false",
+                json!({"success": false, "data": {"items": [], "total": 0, "limit": 50, "offset": 0}}),
+            ),
+        ] {
+            let error = parse_admin_user_page(page).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
+            );
+        }
+        for (label, user) in [
+            (
+                "missing updatedAt",
+                json!({"id": "u", "role": "member", "createdAt": 1}),
+            ),
+            (
+                "wrong createdAt type",
+                json!({"id": "u", "role": "member", "createdAt": "1", "updatedAt": 2}),
+            ),
+        ] {
+            let error = parse_admin_user(user).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    fn audit_json() -> Value {
+        json!({
+            "id": "audit_1",
+            "tenantId": 1,
+            "actorUserId": "usr_owner",
+            "action": "admin.user.role_updated",
+            "targetType": "user",
+            "targetId": "usr_member",
+            "details": {"previous_role": "member", "new_role": "admin"},
+            "createdAt": 1234
+        })
+    }
+
+    #[test]
+    fn admin_audit_pages_validate_details_and_counters() {
+        let page = json!({
+            "success": true,
+            "data": {"items": [audit_json()], "total": 2, "limit": 1, "offset": 0}
+        });
+        let parsed = parse_admin_audit_page(page).expect("valid audit page");
+        assert_eq!(parsed.items.len(), 1);
+        let event = &parsed.items[0];
+        assert_eq!(event.id, "audit_1");
+        assert_eq!(event.tenant_id, 1);
+        assert_eq!(event.actor_user_id, "usr_owner");
+        assert_eq!(event.action, "admin.user.role_updated");
+        assert_eq!(event.target_type, "user");
+        assert_eq!(event.target_id, "usr_member");
+        assert_eq!(event.details["new_role"], "admin");
+        assert_eq!(event.created_at, 1234);
+        assert_eq!(parsed.total, 2);
+        assert_eq!(parsed.limit, 1);
+        assert!(parsed.has_more());
+
+        for (label, event) in [
+            (
+                "details not an object",
+                json!({"id": "a", "tenantId": 1, "actorUserId": "u", "action": "x", "targetType": "user", "targetId": "", "details": "secret", "createdAt": 1}),
+            ),
+            (
+                "missing details",
+                json!({"id": "a", "tenantId": 1, "actorUserId": "u", "action": "x", "targetType": "user", "targetId": "", "createdAt": 1}),
+            ),
+            (
+                "tenant zero",
+                json!({"id": "a", "tenantId": 0, "actorUserId": "u", "action": "x", "targetType": "user", "targetId": "", "details": {}, "createdAt": 1}),
+            ),
+            (
+                "blank actor",
+                json!({"id": "a", "tenantId": 1, "actorUserId": " ", "action": "x", "targetType": "user", "targetId": "", "details": {}, "createdAt": 1}),
+            ),
+            (
+                "blank action",
+                json!({"id": "a", "tenantId": 1, "actorUserId": "u", "action": "", "targetType": "user", "targetId": "", "details": {}, "createdAt": 1}),
+            ),
+            (
+                "blank targetType",
+                json!({"id": "a", "tenantId": 1, "actorUserId": "u", "action": "x", "targetType": " ", "targetId": "", "details": {}, "createdAt": 1}),
+            ),
+            (
+                "negative createdAt",
+                json!({"id": "a", "tenantId": 1, "actorUserId": "u", "action": "x", "targetType": "user", "targetId": "", "details": {}, "createdAt": -1}),
+            ),
+        ] {
+            let page = json!({
+                "success": true,
+                "data": {"items": [event], "total": 1, "limit": 50, "offset": 0}
+            });
+            let error = parse_admin_audit_page(page).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
+            );
+        }
+        for (label, data) in [
+            (
+                "limit zero",
+                json!({"items": [], "total": 0, "limit": 0, "offset": 0}),
+            ),
+            (
+                "total below items",
+                json!({"items": [audit_json()], "total": 0, "limit": 50, "offset": 0}),
+            ),
+        ] {
+            let error =
+                parse_admin_audit_page(json!({"success": true, "data": data})).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn admin_http_errors_map_to_distinct_variants_and_401_clears_the_used_token() {
+        let auth = AuthState::new();
+        let token = Token::new("chiron_admin_token_0123456789".to_owned());
+        auth.set(token.clone());
+
+        let error = auth.map_http_error(
+            403,
+            Some(br#"{"success":false,"code":"forbidden","message":"insufficient permissions"}"#),
+            Some(&token),
+            &[],
+        );
+        assert!(
+            matches!(error, ClientError::HttpStatus { status: 403, code: Some(ref code), .. } if code == "forbidden"),
+            "{error}"
+        );
+        assert!(auth.token().is_some(), "403 must keep the token");
+
+        let error = auth.map_http_error(400, Some(br#"{"success":false,"code":"bad_request","message":"role must be one of owner, admin, member, readonly"}"#), Some(&token), &[]);
+        assert!(
+            matches!(error, ClientError::HttpStatus { status: 400, code: Some(ref code), .. } if code == "bad_request"),
+            "{error}"
+        );
+
+        let error = auth.map_http_error(
+            404,
+            Some(br#"{"success":false,"code":"not_found","message":"resource not found"}"#),
+            Some(&token),
+            &[],
+        );
+        assert!(
+            matches!(error, ClientError::HttpStatus { status: 404, code: Some(ref code), .. } if code == "not_found"),
+            "{error}"
+        );
+
+        let error = auth.map_http_error(409, Some(br#"{"success":false,"code":"conflict","message":"the last owner of the tenant cannot be demoted"}"#), Some(&token), &[]);
+        assert!(
+            matches!(error, ClientError::HttpStatus { status: 409, code: Some(ref code), .. } if code == "conflict"),
+            "{error}"
+        );
+
+        let error = auth.map_http_error(
+            500,
+            Some(br#"{"success":false,"code":"internal_error","message":"internal server error"}"#),
+            Some(&token),
+            &[],
+        );
+        assert!(
+            matches!(error, ClientError::HttpStatus { status: 500, code: Some(ref code), .. } if code == "internal_error"),
+            "{error}"
+        );
+        assert!(auth.token().is_some(), "non-401 errors must keep the token");
+
+        let error = auth.map_http_error(
+            401,
+            Some(br#"{"success":false,"code":"unauthorized","message":"authentication required"}"#),
+            Some(&token),
+            &[],
+        );
+        assert!(matches!(error, ClientError::Unauthenticated(_)), "{error}");
+        assert!(auth.token().is_none(), "401 must clear the token it used");
+
+        // A 401 for a stale token must not clear a newer token held by the client.
+        let newer = Token::new("chiron_admin_token_newer_0123456789".to_owned());
+        auth.set(newer.clone());
+        let _ = auth.map_http_error(401, None, Some(&token), &[]);
+        assert!(
+            auth.token().is_some(),
+            "stale 401 must not clear a newer token"
+        );
+        assert_eq!(
+            auth.token().map(|t| t.as_str().to_owned()),
+            Some(newer.as_str().to_owned())
+        );
     }
 }

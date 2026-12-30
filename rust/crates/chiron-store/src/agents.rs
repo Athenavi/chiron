@@ -427,8 +427,8 @@ impl SqliteStore {
                 now
             ],
         )?;
-        let record = query_agent(&tx, owner, &id)?
-            .ok_or_else(|| StoreError::not_found("agent", &id))?;
+        let record =
+            query_agent(&tx, owner, &id)?.ok_or_else(|| StoreError::not_found("agent", &id))?;
         tx.commit()?;
         Ok(record)
     }
@@ -476,9 +476,8 @@ impl SqliteStore {
         list_args.push(Value::Integer(i64::from(query.limit)));
         list_args.push(Value::Integer(i64::from(query.offset)));
         let items = query_rows(&conn, &list_sql, &list_args, agent_from_row)?;
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM agents WHERE tenant_id = ? AND user_id = ?{filter}"
-        );
+        let count_sql =
+            format!("SELECT COUNT(*) FROM agents WHERE tenant_id = ? AND user_id = ?{filter}");
         let total: i64 =
             conn.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
         Ok(AgentPage {
@@ -507,7 +506,11 @@ impl SqliteStore {
             ));
         }
         let name = match update.name {
-            Some(raw) => Some(normalize_required(&raw, "agent name", AGENT_NAME_MAX_CHARS)?),
+            Some(raw) => Some(normalize_required(
+                &raw,
+                "agent name",
+                AGENT_NAME_MAX_CHARS,
+            )?),
             None => None,
         };
         let description = match update.description {
@@ -644,7 +647,9 @@ fn validate_owner(owner: &AgentOwner) -> StoreResult<()> {
 
 fn validate_id(id: &str, label: &str) -> StoreResult<()> {
     if id.trim().is_empty() {
-        return Err(StoreError::InvalidInput(format!("{label} must not be blank")));
+        return Err(StoreError::InvalidInput(format!(
+            "{label} must not be blank"
+        )));
     }
     if id.contains('\0') {
         return Err(StoreError::InvalidInput(format!(
@@ -833,9 +838,8 @@ fn like_pattern(term: &str) -> String {
 }
 
 fn count_u64(value: i64) -> StoreResult<u64> {
-    u64::try_from(value).map_err(|_| {
-        StoreError::InvalidInput("agent count is negative or out of range".to_owned())
-    })
+    u64::try_from(value)
+        .map_err(|_| StoreError::InvalidInput("agent count is negative or out of range".to_owned()))
 }
 
 // ------------------------------------------------------------------ SQL helpers
@@ -930,19 +934,15 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<AgentProfile> {
         || instructions.len() > AGENT_INSTRUCTIONS_MAX_BYTES
         || instructions.contains('\0')
     {
-        return Err(corrupt(
-            3,
-            "stored agent instructions violate the contract",
-        ));
+        return Err(corrupt(3, "stored agent instructions violate the contract"));
     }
-    if let Some(model) = &model {
-        if model.trim().is_empty()
+    if let Some(model) = &model
+        && (model.trim().is_empty()
             || model.chars().count() > AGENT_MODEL_MAX_CHARS
             || model.contains('\0')
-            || model != model.trim()
-        {
-            return Err(corrupt(4, "stored agent model violates the contract"));
-        }
+            || model != model.trim())
+    {
+        return Err(corrupt(4, "stored agent model violates the contract"));
     }
     if raw_tools.len() > AGENT_TOOLS_JSON_MAX_BYTES {
         return Err(corrupt(5, "stored agent tools are too large"));

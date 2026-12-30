@@ -33,6 +33,10 @@ use web_sys::{
     ResponseType, Window,
 };
 
+use crate::admin::{AdminUser, AdminUserPage, AdminUserQuery, AuditPage, AuditQuery};
+use crate::agents::{
+    AgentPage, AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
+};
 use crate::client::{
     ChironClient, EventStream, MessageListResponse, MessageSummary, ModelProbeResult, ModelsInfo,
     NotificationListResponse, NotificationReadResult, NotificationsReadAllResult, TurnResult,
@@ -45,21 +49,25 @@ use crate::knowledge::{
     KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSearchPage, KnowledgeSearchQuery,
     UpdateKnowledgeDocumentRequest,
 };
+use crate::market::{MarketPage, MarketQuery};
+use crate::media::{MediaAsset, MediaContent, MediaPage, MediaQuery, UploadMediaRequest};
 use crate::memory::{
     MemoryCreateRequest, MemoryItem, MemoryListResponse, MemoryPurgeRequest, MemoryQuery,
     MemoryUpdateRequest,
 };
-use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
+use crate::plugins::{PluginsInfo, parse_plugins_info};
 use crate::protocol::{
-    self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token,
-    parse_auth_payload, parse_json_body, parse_knowledge_base, parse_knowledge_base_page,
-    parse_knowledge_document, parse_knowledge_document_page, parse_knowledge_search_page,
-    parse_memory, parse_memory_list, parse_memory_purge, parse_message, parse_message_list,
-    parse_model_probe, parse_models, parse_notification_list, parse_notification_read,
-    parse_notifications_read_all, parse_preferences, parse_session, parse_session_list,
-    parse_skill, parse_skill_page, parse_turn_result, parse_usage, parse_workspace_file,
-    parse_workspace_tree,
+    self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token, parse_agent,
+    parse_agent_page, parse_agent_run_result, parse_auth_payload, parse_json_body,
+    parse_knowledge_base, parse_knowledge_base_page, parse_knowledge_document,
+    parse_knowledge_document_page, parse_knowledge_search_page, parse_market_page,
+    parse_media_asset, parse_media_content, parse_media_page, parse_memory, parse_memory_list,
+    parse_memory_purge, parse_message, parse_message_list, parse_model_probe, parse_models,
+    parse_notification_list, parse_notification_read, parse_notifications_read_all,
+    parse_preferences, parse_session, parse_session_list, parse_skill, parse_skill_page,
+    parse_turn_result, parse_usage, parse_workspace_file, parse_workspace_tree,
 };
+use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::{SseEvent, SseParser};
 use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
@@ -413,6 +421,17 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_model_probe(value)
+    }
+
+    async fn get_plugins(&self) -> Result<PluginsInfo, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::plugins::plugins_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_plugins_info(value)
     }
 
     async fn get_usage(&self, query: &UsageQuery) -> Result<UsageSummary, ClientError> {
@@ -820,6 +839,226 @@ impl ChironClient for HttpChironClient {
         self.send_no_content(
             "DELETE",
             protocol::skill_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn list_market_catalog(&self, query: &MarketQuery) -> Result<MarketPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::market_catalog_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_market_page(value)
+    }
+
+    async fn install_market_skill(&self, id: &str) -> Result<Skill, ClientError> {
+        let body = protocol::install_market_item_body()?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::market_install_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_skill(value)
+    }
+
+    async fn list_agents(&self, query: &AgentQuery) -> Result<AgentPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::agents_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_agent_page(value)
+    }
+
+    async fn create_agent(
+        &self,
+        request: &CreateAgentRequest,
+    ) -> Result<AgentProfile, ClientError> {
+        let body = protocol::create_agent_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::agents_collection_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_agent(value)
+    }
+
+    async fn get_agent(&self, id: &str) -> Result<AgentProfile, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::agent_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_agent(value)
+    }
+
+    async fn update_agent(
+        &self,
+        id: &str,
+        request: &UpdateAgentRequest,
+    ) -> Result<AgentProfile, ClientError> {
+        let body = protocol::update_agent_body(request)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::agent_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_agent(value)
+    }
+
+    async fn set_agent_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<AgentProfile, ClientError> {
+        let request = UpdateAgentRequest::enabled(enabled);
+        let body = protocol::update_agent_body(&request)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::agent_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_agent(value)
+    }
+
+    async fn delete_agent(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::agent_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn list_admin_users(&self, query: &AdminUserQuery) -> Result<AdminUserPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::admin_users_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        protocol::parse_admin_user_page(value)
+    }
+
+    async fn change_admin_user_role(
+        &self,
+        user_id: &str,
+        role: &str,
+    ) -> Result<AdminUser, ClientError> {
+        let body = protocol::change_admin_role_body(role)?;
+        let value = self
+            .send_json(
+                "PATCH",
+                protocol::admin_user_endpoint(&self.config, user_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        protocol::parse_admin_user(value)
+    }
+
+    async fn list_admin_audit(&self, query: &AuditQuery) -> Result<AuditPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::admin_audit_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        protocol::parse_admin_audit_page(value)
+    }
+
+    async fn run_agent(&self, id: &str, message: &str) -> Result<AgentRunResult, ClientError> {
+        let body = protocol::run_agent_body(message)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::agent_run_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_agent_run_result(value)
+    }
+
+    async fn list_media(&self, query: &MediaQuery) -> Result<MediaPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::media_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_media_page(value)
+    }
+
+    async fn get_media(&self, id: &str) -> Result<MediaAsset, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::media_item_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_media_asset(value)
+    }
+
+    async fn get_media_content(&self, id: &str) -> Result<MediaContent, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::media_content_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_media_content(value)
+    }
+
+    async fn upload_media(&self, request: &UploadMediaRequest) -> Result<MediaAsset, ClientError> {
+        let body = protocol::upload_media_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::media_collection_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_media_asset(value)
+    }
+
+    async fn delete_media(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::media_item_endpoint(&self.config, id),
             RequestAuth::Stored,
         )
         .await

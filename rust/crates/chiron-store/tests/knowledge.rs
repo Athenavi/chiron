@@ -74,7 +74,12 @@ fn schema_v8_migration_is_idempotent_and_preserves_v7_data() {
     {
         let store = SqliteStore::open(db.path()).expect("open store");
         assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
-        assert!(SCHEMA_VERSION >= 8, "Knowledge uses schema v8 on top of Memory's v7");
+        const {
+            assert!(
+                SCHEMA_VERSION >= 8,
+                "Knowledge uses schema v8 on top of Memory's v7"
+            );
+        }
 
         // Data that belongs to earlier schema versions and must survive the v7 -> v8 upgrade.
         let session_scope = SessionScope::new("owner-1", 1);
@@ -88,7 +93,10 @@ fn schema_v8_migration_is_idempotent_and_preserves_v7_data() {
             )
             .expect("save preferences");
         store
-            .set_setting("knowledge-migration-setting", serde_json::json!({"kept": true}))
+            .set_setting(
+                "knowledge-migration-setting",
+                serde_json::json!({"kept": true}),
+            )
             .expect("save setting");
 
         // v8 tables are usable before the simulated downgrade.
@@ -189,7 +197,10 @@ fn knowledge_bases_are_isolated_and_support_crud() {
     let alice_other_tenant = owner("alice", 2);
 
     let created = store
-        .create_knowledge_base(&alice, NewKnowledgeBase::new("  Notes  ").with_description("  my desc  "))
+        .create_knowledge_base(
+            &alice,
+            NewKnowledgeBase::new("  Notes  ").with_description("  my desc  "),
+        )
         .expect("create base");
     assert!(created.id.starts_with("kb_"), "{}", created.id);
     assert_eq!(created.name, "Notes");
@@ -216,11 +227,10 @@ fn knowledge_bases_are_isolated_and_support_crud() {
                 .expect("rename other"),
             None
         );
-        assert_eq!(
-            store
+        assert!(
+            !store
                 .delete_knowledge_base(other, &created.id)
-                .expect("delete other"),
-            false
+                .expect("delete other")
         );
         assert_eq!(
             store
@@ -242,8 +252,14 @@ fn knowledge_bases_are_isolated_and_support_crud() {
         .expect("rename")
         .expect("exists");
     assert_eq!(renamed.name, "Renamed");
-    assert_eq!(renamed.description, "my desc", "rename keeps the description");
-    assert!(renamed.updated_at > created.updated_at, "rename bumps updated_at");
+    assert_eq!(
+        renamed.description, "my desc",
+        "rename keeps the description"
+    );
+    assert!(
+        renamed.updated_at > created.updated_at,
+        "rename bumps updated_at"
+    );
     assert_eq!(renamed.created_at, created.created_at);
     assert_eq!(
         store
@@ -287,10 +303,17 @@ fn documents_are_scoped_to_owner_kb_and_support_crud() {
         .create_knowledge_document(&alice, &kb.id, new_doc)
         .expect("create doc")
         .expect("kb exists");
-    assert!(created.summary.id.starts_with("doc_"), "{}", created.summary.id);
+    assert!(
+        created.summary.id.starts_with("doc_"),
+        "{}",
+        created.summary.id
+    );
     assert_eq!(created.summary.kb_id, kb.id);
     assert_eq!(created.summary.title, "Title");
-    assert_eq!(created.content, "  body with spaces  ", "content is stored verbatim");
+    assert_eq!(
+        created.content, "  body with spaces  ",
+        "content is stored verbatim"
+    );
     assert_eq!(created.summary.content_bytes, created.content.len() as u64);
     assert_eq!(created.summary.format, "text");
     assert_eq!(created.summary.source.as_deref(), Some("wiki"));
@@ -478,18 +501,25 @@ fn deleting_a_knowledge_base_cascades_to_documents() {
 
     assert!(store.delete_knowledge_base(&alice, &kb.id).expect("delete"));
     assert_eq!(
-        store.get_knowledge_document(&alice, &kb.id, &first.summary.id).expect("get"),
+        store
+            .get_knowledge_document(&alice, &kb.id, &first.summary.id)
+            .expect("get"),
         None
     );
     assert_eq!(
-        store.get_knowledge_document(&alice, &kb.id, &second.summary.id).expect("get"),
+        store
+            .get_knowledge_document(&alice, &kb.id, &second.summary.id)
+            .expect("get"),
         None
     );
     let hits = store
         .search_knowledge_documents(&alice, "alpha", None, 20, 0)
         .expect("search")
         .expect("search all");
-    assert_eq!(hits.total, 0, "deleted documents must not remain searchable");
+    assert_eq!(
+        hits.total, 0,
+        "deleted documents must not remain searchable"
+    );
     // Bob's document in another KB/tenant is untouched.
     assert_eq!(
         store
@@ -508,7 +538,10 @@ fn deleting_a_knowledge_base_cascades_to_documents() {
             |row| row.get(0),
         )
         .expect("count rows");
-    assert_eq!(remaining, 2, "only Bob's knowledge base and document remain");
+    assert_eq!(
+        remaining, 2,
+        "only Bob's knowledge base and document remain"
+    );
 }
 
 #[test]
@@ -636,7 +669,13 @@ fn keyword_search_is_real_scoped_and_escapes_wildcards() {
         "Second rust doc",
         "Rust in another knowledge base.",
     );
-    let bob_doc = create_doc(&store, &bob, &bob_kb.id, "Rust secret", "Rust must stay private.");
+    let bob_doc = create_doc(
+        &store,
+        &bob,
+        &bob_kb.id,
+        "Rust secret",
+        "Rust must stay private.",
+    );
 
     let search = |query: &str, kb_filter: Option<&str>| {
         store
@@ -652,17 +691,35 @@ fn keyword_search_is_real_scoped_and_escapes_wildcards() {
     };
 
     // Case-insensitive (ASCII) keyword match on title and body.
-    assert_eq!(ids(&search("rust", None)), vec![second.summary.id.clone(), ownership.summary.id.clone()]);
-    assert_eq!(ids(&search("OWNERSHIP", None)), vec![ownership.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("rust", None)),
+        vec![second.summary.id.clone(), ownership.summary.id.clone()]
+    );
+    assert_eq!(
+        ids(&search("OWNERSHIP", None)),
+        vec![ownership.summary.id.clone()]
+    );
     // Every whitespace-separated term must match somewhere in the document (AND).
-    assert_eq!(ids(&search("rust borrow", None)), vec![ownership.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("rust borrow", None)),
+        vec![ownership.summary.id.clone()]
+    );
     assert_eq!(ids(&search("rust cooking", None)).len(), 0);
     // Multiple terms find documents whose terms are split across a title and body.
-    assert_eq!(ids(&search("notes match_rate", None)), vec![paths.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("notes match_rate", None)),
+        vec![paths.summary.id.clone()]
+    );
 
     // kb_id filters to one scoped KB and refuses another owner's KB as not found.
-    assert_eq!(ids(&search("rust", Some(&kb.id))), vec![ownership.summary.id.clone()]);
-    assert_eq!(ids(&search("rust", Some(&other_kb.id))), vec![second.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("rust", Some(&kb.id))),
+        vec![ownership.summary.id.clone()]
+    );
+    assert_eq!(
+        ids(&search("rust", Some(&other_kb.id))),
+        vec![second.summary.id.clone()]
+    );
     assert_eq!(
         store
             .search_knowledge_documents(&alice, "rust", Some(&bob_kb.id), 20, 0)
@@ -687,14 +744,23 @@ fn keyword_search_is_real_scoped_and_escapes_wildcards() {
     assert_eq!(ids(&bob_hits), vec![bob_doc.summary.id.clone()]);
 
     // LIKE wildcards are literal characters.
-    assert_eq!(ids(&search("100%", None)), vec![paths.summary.id.clone(), cooking.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("100%", None)),
+        vec![paths.summary.id.clone(), cooking.summary.id.clone()]
+    );
     assert_eq!(ids(&search("100", None)).len(), 2);
     assert_eq!(ids(&search("%", None)).len(), 2);
     assert_eq!(ids(&search("100X", None)).len(), 0);
-    assert_eq!(ids(&search("match_rate", None)), vec![paths.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("match_rate", None)),
+        vec![paths.summary.id.clone()]
+    );
     assert_eq!(ids(&search("matchXrate", None)).len(), 0);
     // Backslashes in a query are literal too.
-    assert_eq!(ids(&search("c:\\temp", None)), vec![paths.summary.id.clone()]);
+    assert_eq!(
+        ids(&search("c:\\temp", None)),
+        vec![paths.summary.id.clone()]
+    );
 
     // Unicode text matches exactly as stored (SQLite LIKE only folds ASCII case).
     assert_eq!(ids(&search("café", None)), vec![cooking.summary.id.clone()]);
@@ -762,7 +828,11 @@ fn search_snippets_are_bounded_and_fall_back_to_the_body_start() {
     let hit = &hits.items[0];
     assert_eq!(hit.document.id, title_only.summary.id);
     // Only the title matched, so the snippet is taken from the start of the body.
-    assert!(hit.snippet.starts_with("Body that does not mention"), "{}", hit.snippet);
+    assert!(
+        hit.snippet.starts_with("Body that does not mention"),
+        "{}",
+        hit.snippet
+    );
     assert!(hit.snippet.chars().count() <= KNOWLEDGE_SNIPPET_MAX_CHARS + 2);
 }
 
@@ -812,7 +882,9 @@ fn validation_rejects_invalid_input_without_writing() {
         NewKnowledgeDocument::new("title", "body").with_source("s".repeat(301)),
         NewKnowledgeDocument::new("title", "body").with_tags(["t".repeat(33)]),
         NewKnowledgeDocument::new("title", "body").with_tags(
-            (0..9).map(|index| format!("tag{index}")).collect::<Vec<_>>(),
+            (0..9)
+                .map(|index| format!("tag{index}"))
+                .collect::<Vec<_>>(),
         ),
     ];
     for new in bad_docs {
@@ -869,7 +941,10 @@ fn validation_rejects_invalid_input_without_writing() {
         );
     }
     // ... while the real search endpoint and invalid list filters are rejected.
-    let too_many_terms = (0..9).map(|i| format!("t{i}")).collect::<Vec<_>>().join(" ");
+    let too_many_terms = (0..9)
+        .map(|i| format!("t{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     for query in [String::new(), "   ".to_owned(), "q".repeat(201)] {
         assert!(
             matches!(
@@ -927,11 +1002,17 @@ fn content_size_limit_is_measured_in_utf8_bytes() {
     // Exactly 32 KiB is accepted, for ASCII and mixed multi-byte content.
     let exact_ascii = "a".repeat(KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES);
     let doc = create_doc(&store, &alice, &kb.id, "ascii exact", &exact_ascii);
-    assert_eq!(doc.summary.content_bytes, KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64);
+    assert_eq!(
+        doc.summary.content_bytes,
+        KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64
+    );
     let exact_mixed = format!("{}中", "a".repeat(KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES - 3));
     assert_eq!(exact_mixed.len(), KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES);
     let doc = create_doc(&store, &alice, &kb.id, "mixed exact", &exact_mixed);
-    assert_eq!(doc.summary.content_bytes, KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64);
+    assert_eq!(
+        doc.summary.content_bytes,
+        KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64
+    );
 
     // One byte over is rejected, and a character-count limit would have let it through.
     let one_over = "a".repeat(KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES + 1);
@@ -967,7 +1048,8 @@ fn content_size_limit_is_measured_in_utf8_bytes() {
             &alice,
             &kb.id,
             &doc.summary.id,
-            KnowledgeDocumentUpdate::new().with_content("z".repeat(KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES + 1))
+            KnowledgeDocumentUpdate::new()
+                .with_content("z".repeat(KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES + 1))
         ),
         Err(StoreError::InvalidInput(_))
     ));
@@ -1000,27 +1082,37 @@ fn corrupted_rows_fail_closed_instead_of_being_skipped() {
         [&doc.summary.id],
     )
     .expect("corrupt tags");
-    assert!(store
-        .list_knowledge_documents(&alice, &kb.id, 20, 0, None)
-        .is_err());
-    assert!(store
-        .get_knowledge_document(&alice, &kb.id, &doc.summary.id)
-        .is_err());
-    assert!(store
-        .search_knowledge_documents(&alice, "alpha", None, 20, 0)
-        .is_err());
+    assert!(
+        store
+            .list_knowledge_documents(&alice, &kb.id, 20, 0, None)
+            .is_err()
+    );
+    assert!(
+        store
+            .get_knowledge_document(&alice, &kb.id, &doc.summary.id)
+            .is_err()
+    );
+    assert!(
+        store
+            .search_knowledge_documents(&alice, "alpha", None, 20, 0)
+            .is_err()
+    );
 
     raw.execute(
         "UPDATE knowledge_documents SET tags = '[]', format = 'pdf' WHERE id = ?1",
         [&doc.summary.id],
     )
     .expect("corrupt format");
-    assert!(store
-        .list_knowledge_documents(&alice, &kb.id, 20, 0, None)
-        .is_err());
-    assert!(store
-        .search_knowledge_documents(&alice, "alpha", None, 20, 0)
-        .is_err());
+    assert!(
+        store
+            .list_knowledge_documents(&alice, &kb.id, 20, 0, None)
+            .is_err()
+    );
+    assert!(
+        store
+            .search_knowledge_documents(&alice, "alpha", None, 20, 0)
+            .is_err()
+    );
 
     // A BLOB with invalid UTF-8 in the text column is not accepted as a document.
     raw.execute(
@@ -1028,9 +1120,11 @@ fn corrupted_rows_fail_closed_instead_of_being_skipped() {
         [&doc.summary.id],
     )
     .expect("corrupt content type");
-    assert!(store
-        .get_knowledge_document(&alice, &kb.id, &doc.summary.id)
-        .is_err());
+    assert!(
+        store
+            .get_knowledge_document(&alice, &kb.id, &doc.summary.id)
+            .is_err()
+    );
 
     // Empty content (bypassing the non-blank CHECK) is rejected on full reads.
     raw.execute(
@@ -1038,9 +1132,11 @@ fn corrupted_rows_fail_closed_instead_of_being_skipped() {
         [&doc.summary.id],
     )
     .expect("corrupt empty content");
-    assert!(store
-        .get_knowledge_document(&alice, &kb.id, &doc.summary.id)
-        .is_err());
+    assert!(
+        store
+            .get_knowledge_document(&alice, &kb.id, &doc.summary.id)
+            .is_err()
+    );
 
     // Restoring valid data makes the same calls succeed again.
     raw.execute(

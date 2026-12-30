@@ -93,7 +93,11 @@ fn skill(id: &str, name: &str, enabled: bool) -> Skill {
 
 fn assert_http_status(error: ClientError, expected: u16, code: Option<&str>) {
     match error {
-        ClientError::HttpStatus { status, code: actual, .. } => {
+        ClientError::HttpStatus {
+            status,
+            code: actual,
+            ..
+        } => {
             assert_eq!(status, expected);
             if let Some(code) = code {
                 assert_eq!(actual.as_deref(), Some(code));
@@ -158,7 +162,10 @@ async fn skills_build_urls_bodies_and_parse_round_trip_payloads() {
         skill("skill_1", "Review", false)
     );
     let changed = client
-        .update_skill("skill_1", &UpdateSkillRequest::new().with_description("Updated"))
+        .update_skill(
+            "skill_1",
+            &UpdateSkillRequest::new().with_description("Updated"),
+        )
         .await
         .expect("update skill");
     assert_eq!(changed.id, "skill_1");
@@ -182,9 +189,10 @@ async fn skills_build_urls_bodies_and_parse_round_trip_payloads() {
         "/v1/skills?limit=5&offset=10&q=review+plan&enabled=true"
     );
     for recorded in &requests[1..] {
+        let expected = format!("Bearer {TOKEN_ONE}");
         assert_eq!(
             recorded.header("authorization"),
-            Some(format!("Bearer {TOKEN_ONE}").as_str()),
+            Some(expected.as_str()),
             "every skills request must carry the stored bearer token"
         );
     }
@@ -269,7 +277,10 @@ async fn skill_errors_map_and_401_clears_the_stored_token() {
         Some("conflict"),
     );
     assert_http_status(
-        client.list_skills(&SkillQuery::new()).await.expect_err("500"),
+        client
+            .list_skills(&SkillQuery::new())
+            .await
+            .expect_err("500"),
         500,
         Some("internal_error"),
     );
@@ -334,7 +345,11 @@ async fn invalid_updates_and_malformed_payloads_are_rejected() {
         .await
         .expect_err("enabled mixed with content is rejected locally");
     assert!(matches!(mixed, ClientError::Config(_)));
-    assert_eq!(server.request_count(), before, "invalid updates must not hit the network");
+    assert_eq!(
+        server.request_count(),
+        before,
+        "invalid updates must not hit the network"
+    );
 
     let bad_skill = client.get_skill("skill_bad").await.expect_err("bad skill");
     assert!(matches!(bad_skill, ClientError::InvalidResponse(_)));
@@ -437,7 +452,11 @@ async fn sqlite_gateway_client_skills_round_trip() {
         .expect_err("duplicate name");
     assert_http_status(duplicate, 409, Some("conflict"));
     assert_eq!(
-        alice.get_skill(&created.id).await.expect("get").instructions,
+        alice
+            .get_skill(&created.id)
+            .await
+            .expect("get")
+            .instructions,
         "Focus on error paths"
     );
 
@@ -479,10 +498,7 @@ async fn sqlite_gateway_client_skills_round_trip() {
     );
     let stored = store
         .get_skill(
-            &chiron_store::SkillOwner::new(
-                alice_user.id,
-                alice_user.tenant_id.unwrap_or(1) as i64,
-            ),
+            &chiron_store::SkillOwner::new(alice_user.id, alice_user.tenant_id.unwrap_or(1) as i64),
             &created.id,
         )
         .expect("store get")
@@ -495,11 +511,16 @@ async fn sqlite_gateway_client_skills_round_trip() {
         .await
         .expect("bob login");
     assert_eq!(
-        bob.list_skills(&SkillQuery::new()).await.expect("bob list").total,
+        bob.list_skills(&SkillQuery::new())
+            .await
+            .expect("bob list")
+            .total,
         0
     );
     assert_http_status(
-        bob.get_skill(&created.id).await.expect_err("cross-user get"),
+        bob.get_skill(&created.id)
+            .await
+            .expect_err("cross-user get"),
         404,
         Some("not_found"),
     );
@@ -511,13 +532,18 @@ async fn sqlite_gateway_client_skills_round_trip() {
         Some("not_found"),
     );
     assert_http_status(
-        bob.delete_skill(&created.id).await.expect_err("cross-user delete"),
+        bob.delete_skill(&created.id)
+            .await
+            .expect_err("cross-user delete"),
         404,
         Some("not_found"),
     );
-    assert_eq!(
-        alice.get_skill(&created.id).await.expect("alice still sees it").enabled,
-        true
+    assert!(
+        alice
+            .get_skill(&created.id)
+            .await
+            .expect("alice still sees it")
+            .enabled
     );
 
     // A readonly user can list but cannot create / update / toggle / delete.
@@ -527,7 +553,11 @@ async fn sqlite_gateway_client_skills_round_trip() {
         .await
         .expect("reader login");
     assert_eq!(
-        reader.list_skills(&SkillQuery::new()).await.expect("reader list").total,
+        reader
+            .list_skills(&SkillQuery::new())
+            .await
+            .expect("reader list")
+            .total,
         0
     );
     assert_http_status(
@@ -558,16 +588,9 @@ async fn sqlite_gateway_client_skills_round_trip() {
     );
     assert_http_status(
         alice
-            .update_skill(
-                &created.id,
-                &UpdateSkillRequest {
-                    enabled: Some(true),
-                    name: Some("Mixed".to_owned()),
-                    ..UpdateSkillRequest::default()
-                },
-            )
+            .update_skill(&created.id, &UpdateSkillRequest::new().with_name("   "))
             .await
-            .expect_err("mixed update"),
+            .expect_err("blank name update"),
         400,
         Some("bad_request"),
     );
@@ -586,7 +609,10 @@ async fn sqlite_gateway_client_skills_round_trip() {
     assert_eq!(renamed.name, "Code Review");
     assert_eq!(renamed.description, "");
     assert!(renamed.tags.is_empty());
-    assert!(renamed.enabled, "content updates must not change enabled state");
+    assert!(
+        renamed.enabled,
+        "content updates must not change enabled state"
+    );
     let disabled = alice
         .set_skill_enabled(&created.id, false)
         .await
@@ -599,7 +625,11 @@ async fn sqlite_gateway_client_skills_round_trip() {
         Some("not_found"),
     );
     assert_eq!(
-        alice.list_skills(&SkillQuery::new()).await.expect("list").total,
+        alice
+            .list_skills(&SkillQuery::new())
+            .await
+            .expect("list")
+            .total,
         0
     );
 

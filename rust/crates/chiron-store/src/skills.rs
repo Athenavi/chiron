@@ -392,9 +392,8 @@ impl SqliteStore {
         list_args.push(Value::Integer(i64::from(query.limit)));
         list_args.push(Value::Integer(i64::from(query.offset)));
         let items = query_rows(&conn, &list_sql, &list_args, skill_from_row)?;
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM skills WHERE tenant_id = ? AND user_id = ?{filter}"
-        );
+        let count_sql =
+            format!("SELECT COUNT(*) FROM skills WHERE tenant_id = ? AND user_id = ?{filter}");
         let total: i64 =
             conn.query_row(&count_sql, params_from_iter(args.iter()), |row| row.get(0))?;
         Ok(SkillPage {
@@ -423,7 +422,11 @@ impl SqliteStore {
             ));
         }
         let name = match update.name {
-            Some(raw) => Some(normalize_required(&raw, "skill name", SKILL_NAME_MAX_CHARS)?),
+            Some(raw) => Some(normalize_required(
+                &raw,
+                "skill name",
+                SKILL_NAME_MAX_CHARS,
+            )?),
             None => None,
         };
         let description = match update.description {
@@ -558,11 +561,7 @@ impl SqliteStore {
              ORDER BY updated_at DESC, id ASC LIMIT ?3"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let args = params![
-            owner.tenant_id(),
-            owner.user_id(),
-            SKILL_MAX_ENABLED as i64
-        ];
+        let args = params![owner.tenant_id(), owner.user_id(), SKILL_MAX_ENABLED as i64];
         let rows = stmt.query_map(args, skill_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -587,7 +586,9 @@ fn validate_owner(owner: &SkillOwner) -> StoreResult<()> {
 
 fn validate_id(id: &str, label: &str) -> StoreResult<()> {
     if id.trim().is_empty() {
-        return Err(StoreError::InvalidInput(format!("{label} must not be blank")));
+        return Err(StoreError::InvalidInput(format!(
+            "{label} must not be blank"
+        )));
     }
     if id.contains('\0') {
         return Err(StoreError::InvalidInput(format!(

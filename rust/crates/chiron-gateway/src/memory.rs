@@ -28,15 +28,15 @@ pub use chiron_store::{
     MemoryUpdate, NewMemory,
 };
 use chiron_store::{SqliteStore, StoreError, StoreResult};
-use serde::Serialize;
 use serde::Deserialize;
+use serde::Serialize;
 
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::config::{
-    ERROR_CODE_BAD_REQUEST, ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
-    ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_PAGINATION, ERROR_MESSAGE_INVALID_REQUEST_BODY,
-    ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+    ERROR_CODE_BAD_REQUEST, ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND,
+    ERROR_CODE_PAYLOAD_TOO_LARGE, ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_PAGINATION,
+    ERROR_MESSAGE_INVALID_REQUEST_BODY, ERROR_MESSAGE_NOT_FOUND, ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
 };
 use crate::error::error_response;
 use crate::rbac;
@@ -169,10 +169,7 @@ impl MemoryStore for SqliteMemoryStore {
         id: &str,
         update: MemoryUpdate,
     ) -> MemoryOutcome<MemoryRecord> {
-        match self
-            .store
-            .update_memory(&memory_owner(user), id, update)
-        {
+        match self.store.update_memory(&memory_owner(user), id, update) {
             Ok(Some(record)) => MemoryOutcome::Ok(record),
             Ok(None) => MemoryOutcome::NotFound,
             Err(StoreError::InvalidInput(_)) => MemoryOutcome::Invalid,
@@ -589,7 +586,9 @@ pub(crate) async fn purge_memories(
 }
 
 /// 记忆请求体必须是非空 JSON 对象；`null` / 空体 / 非对象 / 未知字段均为 400。
-fn parse_required_memory_body<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, Response> {
+fn parse_required_memory_body<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, Response> {
     if value.is_null() {
         return Err(error_response(
             StatusCode::BAD_REQUEST,

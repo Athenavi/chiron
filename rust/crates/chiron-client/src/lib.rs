@@ -73,11 +73,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod admin;
+mod agents;
 mod client;
 mod config;
 mod error;
 mod knowledge;
+mod market;
+mod media;
 mod memory;
+mod plugins;
 mod protocol;
 mod skills;
 mod sse;
@@ -92,6 +97,19 @@ mod wasm;
 
 pub use chiron_contract::{AuthUser, CreateSessionRequest, SessionListResponse, SessionSummary};
 
+pub use crate::admin::{
+    ADMIN_ASSIGNABLE_ROLES, ADMIN_AUDIT_DEFAULT_LIMIT, ADMIN_AUDIT_MAX_LIMIT, ADMIN_ROLE_ADMIN,
+    ADMIN_ROLE_LEGACY_USER, ADMIN_ROLE_MEMBER, ADMIN_ROLE_OWNER, ADMIN_ROLE_READONLY,
+    ADMIN_USERS_DEFAULT_LIMIT, ADMIN_USERS_MAX_LIMIT, ADMIN_USERS_SEARCH_MAX_CHARS, AdminUser,
+    AdminUserPage, AdminUserQuery, AuditEvent, AuditPage, AuditQuery, ChangeAdminRoleRequest,
+};
+pub use crate::agents::{
+    AGENT_DEFAULT_PAGE_LIMIT, AGENT_DESCRIPTION_MAX_CHARS, AGENT_INSTRUCTIONS_MAX_BYTES,
+    AGENT_MODEL_MAX_CHARS, AGENT_NAME_MAX_CHARS, AGENT_PAGE_MAX_LIMIT, AGENT_SEARCH_MAX_CHARS,
+    AGENT_SEARCH_MAX_TERMS, AGENT_TOOL_NAME_MAX_CHARS, AGENT_TOOLS_MAX_COUNT,
+    AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentPage, AgentProfile, AgentQuery,
+    AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
+};
 pub use crate::client::{
     AVAILABLE_LANGUAGES, AVAILABLE_NOTIFICATION_KINDS, AVAILABLE_THEMES, ChironClient,
     DEFAULT_LANGUAGE, DEFAULT_THEME, EventStream, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN,
@@ -117,11 +135,24 @@ pub use crate::knowledge::{
     KnowledgeBasePage, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
     KnowledgeSearchHit, KnowledgeSearchPage, KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
 };
+pub use crate::market::{
+    MARKET_CHECKSUM_HEX_CHARS, MARKET_CHECKSUM_PREFIX, MARKET_DEFAULT_PAGE_LIMIT,
+    MARKET_DESCRIPTION_MAX_CHARS, MARKET_ID_MAX_CHARS, MARKET_INSTRUCTIONS_MAX_BYTES,
+    MARKET_NAME_MAX_CHARS, MARKET_PAGE_MAX_LIMIT, MARKET_SEARCH_MAX_CHARS, MARKET_TAG_MAX_CHARS,
+    MARKET_TAGS_MAX_COUNT, MARKET_VERSION_MAX_CHARS, MarketEntry, MarketKind, MarketPage,
+    MarketQuery,
+};
+pub use crate::media::{
+    MEDIA_ALLOWED_TYPES, MEDIA_DEFAULT_PAGE_LIMIT, MEDIA_MAX_BYTES, MEDIA_MAX_FILENAME_CHARS,
+    MEDIA_PAGE_MAX_LIMIT, MEDIA_UPLOAD_MAX_BASE64_BYTES, MediaAsset, MediaContent, MediaPage,
+    MediaQuery, UploadMediaRequest,
+};
 pub use crate::memory::{
     MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT, MEMORY_MAX_TAGS, MEMORY_PAGE_MAX_LIMIT,
     MEMORY_TAG_MAX_CHARS, MemoryCreateRequest, MemoryItem, MemoryKind, MemoryListResponse,
     MemoryPurgeRequest, MemoryQuery, MemoryScope, MemoryUpdateRequest,
 };
+pub use crate::plugins::{PluginsInfo, RuntimeCapabilities, RuntimeToolInfo};
 pub use crate::skills::{
     CreateSkillRequest, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS,
     SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT,

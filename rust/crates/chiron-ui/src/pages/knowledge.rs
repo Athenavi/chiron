@@ -51,15 +51,15 @@ use gpui_kit::prelude::{
 use gpui_kit::*;
 
 use crate::components::{
-    Button, ButtonSize, ButtonVariant, IconButton, InputField, TextareaField, apply_type, color,
+    Button, ButtonSize, IconButton, InputField, TextareaField, apply_type, color,
     keyed_focus_handle,
 };
 use crate::dsh_theme::{DshPalette as Palette, DshTheme, dsh_theme_for};
 use crate::dsh_tokens::{
-    DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_MD, DSH_RADIUS_XL, DSH_SPACE_10, DSH_SPACE_12,
-    DSH_SPACE_16, DSH_SPACE_4, DSH_SPACE_6, DSH_SPACE_8, DSH_TYPE_BASE_16_STRONG,
-    DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_MICRO, DSH_TYPE_SMALL,
-    DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
+    DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_MD, DSH_RADIUS_XL, DSH_SPACE_4, DSH_SPACE_6,
+    DSH_SPACE_8, DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_20, DSH_SPACE_24,
+    DSH_SPACE_32, DSH_TYPE_BASE_16_STRONG, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG,
+    DSH_TYPE_MICRO, DSH_TYPE_SMALL, DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
@@ -92,7 +92,7 @@ pub trait KnowledgeSource: Send + Sync {
         &self,
         limit: u32,
         offset: u32,
-        search: Option<&str>,
+        search: Option<String>,
     ) -> KnowledgeFuture<'_, Result<KnowledgeBasePage, ClientError>>;
     /// 创建知识库。
     fn create_base(
@@ -102,43 +102,43 @@ pub trait KnowledgeSource: Send + Sync {
     /// 重命名知识库。
     fn rename_base(
         &self,
-        kb_id: &str,
-        name: &str,
+        kb_id: String,
+        name: String,
     ) -> KnowledgeFuture<'_, Result<KnowledgeBase, ClientError>>;
     /// 删除知识库（服务端级联其文档）。
-    fn delete_base(&self, kb_id: &str) -> KnowledgeFuture<'_, Result<(), ClientError>>;
+    fn delete_base(&self, kb_id: String) -> KnowledgeFuture<'_, Result<(), ClientError>>;
     /// 分页列出某知识库下的文档摘要。
     fn list_documents(
         &self,
-        kb_id: &str,
+        kb_id: String,
         limit: u32,
         offset: u32,
-        search: Option<&str>,
+        search: Option<String>,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocumentPage, ClientError>>;
     /// 创建文档。
     fn create_document(
         &self,
-        kb_id: &str,
+        kb_id: String,
         request: CreateKnowledgeDocumentRequest,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>>;
     /// 读取完整文档。
     fn get_document(
         &self,
-        kb_id: &str,
-        doc_id: &str,
+        kb_id: String,
+        doc_id: String,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>>;
     /// 局部更新文档。
     fn update_document(
         &self,
-        kb_id: &str,
-        doc_id: &str,
+        kb_id: String,
+        doc_id: String,
         update: UpdateKnowledgeDocumentRequest,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>>;
     /// 删除文档。
     fn delete_document(
         &self,
-        kb_id: &str,
-        doc_id: &str,
+        kb_id: String,
+        doc_id: String,
     ) -> KnowledgeFuture<'_, Result<(), ClientError>>;
     /// 真实关键词检索。
     fn search(
@@ -164,9 +164,13 @@ impl KnowledgeSource for ClientKnowledgeSource {
         &self,
         limit: u32,
         offset: u32,
-        search: Option<&str>,
+        search: Option<String>,
     ) -> KnowledgeFuture<'_, Result<KnowledgeBasePage, ClientError>> {
-        Box::pin(async move { self.client.list_knowledge_bases(limit, offset, search).await })
+        Box::pin(async move {
+            self.client
+                .list_knowledge_bases(limit, offset, search.as_deref())
+                .await
+        })
     }
 
     fn create_base(
@@ -178,65 +182,69 @@ impl KnowledgeSource for ClientKnowledgeSource {
 
     fn rename_base(
         &self,
-        kb_id: &str,
-        name: &str,
+        kb_id: String,
+        name: String,
     ) -> KnowledgeFuture<'_, Result<KnowledgeBase, ClientError>> {
-        Box::pin(async move { self.client.rename_knowledge_base(kb_id, name).await })
+        Box::pin(async move { self.client.rename_knowledge_base(&kb_id, &name).await })
     }
 
-    fn delete_base(&self, kb_id: &str) -> KnowledgeFuture<'_, Result<(), ClientError>> {
-        Box::pin(async move { self.client.delete_knowledge_base(kb_id).await })
+    fn delete_base(&self, kb_id: String) -> KnowledgeFuture<'_, Result<(), ClientError>> {
+        Box::pin(async move { self.client.delete_knowledge_base(&kb_id).await })
     }
 
     fn list_documents(
         &self,
-        kb_id: &str,
+        kb_id: String,
         limit: u32,
         offset: u32,
-        search: Option<&str>,
+        search: Option<String>,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocumentPage, ClientError>> {
         Box::pin(async move {
             self.client
-                .list_knowledge_documents(kb_id, limit, offset, search)
+                .list_knowledge_documents(&kb_id, limit, offset, search.as_deref())
                 .await
         })
     }
 
     fn create_document(
         &self,
-        kb_id: &str,
+        kb_id: String,
         request: CreateKnowledgeDocumentRequest,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>> {
-        Box::pin(async move { self.client.create_knowledge_document(kb_id, &request).await })
+        Box::pin(async move {
+            self.client
+                .create_knowledge_document(&kb_id, &request)
+                .await
+        })
     }
 
     fn get_document(
         &self,
-        kb_id: &str,
-        doc_id: &str,
+        kb_id: String,
+        doc_id: String,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>> {
-        Box::pin(async move { self.client.get_knowledge_document(kb_id, doc_id).await })
+        Box::pin(async move { self.client.get_knowledge_document(&kb_id, &doc_id).await })
     }
 
     fn update_document(
         &self,
-        kb_id: &str,
-        doc_id: &str,
+        kb_id: String,
+        doc_id: String,
         update: UpdateKnowledgeDocumentRequest,
     ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>> {
         Box::pin(async move {
             self.client
-                .update_knowledge_document(kb_id, doc_id, &update)
+                .update_knowledge_document(&kb_id, &doc_id, &update)
                 .await
         })
     }
 
     fn delete_document(
         &self,
-        kb_id: &str,
-        doc_id: &str,
+        kb_id: String,
+        doc_id: String,
     ) -> KnowledgeFuture<'_, Result<(), ClientError>> {
-        Box::pin(async move { self.client.delete_knowledge_document(kb_id, doc_id).await })
+        Box::pin(async move { self.client.delete_knowledge_document(&kb_id, &doc_id).await })
     }
 
     fn search(
@@ -430,11 +438,6 @@ pub struct KnowledgeEffects {
 }
 
 impl KnowledgeEffects {
-    fn with_reload_documents(mut self) -> Self {
-        self.reload_documents = true;
-        self
-    }
-
     fn with_error_event(mut self, error: &KnowledgeError) -> Self {
         if error.is_unauthenticated() {
             self.events.push(KnowledgeEvent::Unauthenticated);
@@ -755,7 +758,9 @@ impl KnowledgeController {
 
     /// 重命名表单的错误。
     pub fn rename_error(&self) -> Option<&KnowledgeFormError> {
-        self.renaming.as_ref().and_then(|rename| rename.error.as_ref())
+        self.renaming
+            .as_ref()
+            .and_then(|rename| rename.error.as_ref())
     }
 
     /// 正在确认的删除目标。
@@ -960,14 +965,12 @@ impl KnowledgeController {
             }))
         } else {
             let offset = if append {
-                match &self.search_state {
-                    Some(state) => match &state.phase {
-                        KnowledgePhase::Ready(page) if page.has_more() => {
-                            page.offset.saturating_add(page.items.len() as u32)
-                        }
-                        _ => return None,
-                    },
-                    None => return None,
+                let state = self.search_state.as_ref()?;
+                match &state.phase {
+                    KnowledgePhase::Ready(page) if page.has_more() => {
+                        page.offset.saturating_add(page.items.len() as u32)
+                    }
+                    _ => return None,
                 }
             } else {
                 0
@@ -1047,12 +1050,10 @@ impl KnowledgeController {
         match result {
             Ok(page) => {
                 state.query = page.query.clone();
-                state.phase = KnowledgePhase::Ready(
-                    match (&state.phase, load.append) {
-                        (KnowledgePhase::Ready(previous), true) => merge_search_page(previous, page),
-                        _ => page,
-                    },
-                );
+                state.phase = KnowledgePhase::Ready(match (&state.phase, load.append) {
+                    (KnowledgePhase::Ready(previous), true) => merge_search_page(previous, page),
+                    _ => page,
+                });
             }
             Err(error) => {
                 let error = KnowledgeError::from_client(&error);
@@ -1103,6 +1104,7 @@ impl KnowledgeController {
         let doc_id = self.selected_document.clone()?;
         let ticket = self.next_ticket();
         self.document_ticket = Some(ticket);
+        self.document = KnowledgePhase::Loading;
         Some(KnowledgeDocumentRequest {
             ticket,
             kb_id,
@@ -1203,7 +1205,9 @@ impl KnowledgeController {
         input: &KnowledgeEditorInput,
     ) -> Result<KnowledgeSavePlan, KnowledgeFormError> {
         let Some(editor) = self.editor.clone() else {
-            return Err(KnowledgeFormError::Validation(KnowledgeValidation::EditorTitle));
+            return Err(KnowledgeFormError::Validation(
+                KnowledgeValidation::EditorTitle,
+            ));
         };
         if self.mutation_ticket.is_some() {
             let error = KnowledgeFormError::Validation(KnowledgeValidation::Busy);
@@ -1268,7 +1272,9 @@ impl KnowledgeController {
             KnowledgeEditorMode::Edit => {
                 let Some(doc_id) = editor.doc_id.clone() else {
                     self.mutation_ticket = None;
-                    return Err(KnowledgeFormError::Validation(KnowledgeValidation::EditorTitle));
+                    return Err(KnowledgeFormError::Validation(
+                        KnowledgeValidation::EditorTitle,
+                    ));
                 };
                 let request = UpdateKnowledgeDocumentRequest::new()
                     .with_title(title)
@@ -1436,9 +1442,14 @@ impl KnowledgeController {
     }
 
     /// 校验并开始重命名当前知识库。
-    pub fn begin_rename_base(&mut self, name: &str) -> Result<KnowledgeRenamePlan, KnowledgeFormError> {
+    pub fn begin_rename_base(
+        &mut self,
+        name: &str,
+    ) -> Result<KnowledgeRenamePlan, KnowledgeFormError> {
         let Some(rename) = self.renaming.clone() else {
-            return Err(KnowledgeFormError::Validation(KnowledgeValidation::BaseName));
+            return Err(KnowledgeFormError::Validation(
+                KnowledgeValidation::BaseName,
+            ));
         };
         if self.mutation_ticket.is_some() {
             let error = KnowledgeFormError::Validation(KnowledgeValidation::Busy);
@@ -1482,12 +1493,16 @@ impl KnowledgeController {
         let mut effects = KnowledgeEffects::default();
         match result {
             Ok(base) => {
-                if let KnowledgePhase::Ready(page) = &mut self.bases {
-                    if let Some(existing) = page.items.iter_mut().find(|item| item.id == plan.kb_id) {
-                        *existing = base;
-                    }
+                if let KnowledgePhase::Ready(page) = &mut self.bases
+                    && let Some(existing) = page.items.iter_mut().find(|item| item.id == plan.kb_id)
+                {
+                    *existing = base;
                 }
-                if self.renaming.as_ref().is_some_and(|rename| rename.kb_id == plan.kb_id) {
+                if self
+                    .renaming
+                    .as_ref()
+                    .is_some_and(|rename| rename.kb_id == plan.kb_id)
+                {
                     self.renaming = None;
                 }
             }
@@ -1636,7 +1651,10 @@ fn merge_document_page(
     }
 }
 
-fn merge_search_page(previous: &KnowledgeSearchPage, next: KnowledgeSearchPage) -> KnowledgeSearchPage {
+fn merge_search_page(
+    previous: &KnowledgeSearchPage,
+    next: KnowledgeSearchPage,
+) -> KnowledgeSearchPage {
     let mut items = previous.items.clone();
     for hit in next.items {
         if !items
@@ -1743,7 +1761,6 @@ enum KnowledgeText {
     LoadMore,
     SourcePrefix,
     UpdatedPrefix,
-    EmptyFields,
 }
 
 fn kt(lang: Lang, key: KnowledgeText) -> &'static str {
@@ -1887,7 +1904,6 @@ fn kt(lang: Lang, key: KnowledgeText) -> &'static str {
         LoadMore => ["加载更多", "Load more", "تحميل المزيد"],
         SourcePrefix => ["来源", "Source", "المصدر"],
         UpdatedPrefix => ["更新于", "Updated", "آخر تحديث"],
-        EmptyFields => ["—", "—", "—"],
     }
     .get(lang_index(lang))
     .copied()
@@ -2020,7 +2036,10 @@ fn validation_text(lang: Lang, validation: KnowledgeValidation) -> &'static str 
 
 fn error_copy(lang: Lang, error: &KnowledgeError) -> (&'static str, &'static str) {
     match error.kind {
-        KnowledgeErrorKind::Validation => (kt(lang, KnowledgeText::ErrorTitle), kt(lang, KnowledgeText::ErrorBody)),
+        KnowledgeErrorKind::Validation => (
+            kt(lang, KnowledgeText::ErrorTitle),
+            kt(lang, KnowledgeText::ErrorBody),
+        ),
         KnowledgeErrorKind::Unauthenticated => (
             kt(lang, KnowledgeText::UnauthenticatedTitle),
             kt(lang, KnowledgeText::UnauthenticatedBody),
@@ -2033,7 +2052,10 @@ fn error_copy(lang: Lang, error: &KnowledgeError) -> (&'static str, &'static str
             kt(lang, KnowledgeText::NotFoundTitle),
             kt(lang, KnowledgeText::NotFoundBody),
         ),
-        _ => (kt(lang, KnowledgeText::ErrorTitle), kt(lang, KnowledgeText::ErrorBody)),
+        _ => (
+            kt(lang, KnowledgeText::ErrorTitle),
+            kt(lang, KnowledgeText::ErrorBody),
+        ),
     }
 }
 
@@ -2195,30 +2217,28 @@ impl KnowledgePage {
         };
         let source = self.controller.source().clone();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            match load {
-                KnowledgeDocumentLoad::List(request) => {
-                    let result = source
-                        .list_documents(&request.kb_id, request.limit, request.offset, None)
-                        .await;
-                    let _ = this.update(cx, |page, cx| {
-                        let effects = page
-                            .controller
+        cx.spawn(async move |this, cx| match load {
+            KnowledgeDocumentLoad::List(request) => {
+                let result = source
+                    .list_documents(request.kb_id.clone(), request.limit, request.offset, None)
+                    .await;
+                let _ = this.update(cx, |page, cx| {
+                    let effects =
+                        page.controller
                             .finish_document_list(request.ticket, &request, result);
-                        page.apply_effects(effects, cx);
-                        cx.notify();
-                    });
-                }
-                KnowledgeDocumentLoad::Search(request) => {
-                    let result = source.search(request.query.clone()).await;
-                    let _ = this.update(cx, |page, cx| {
-                        let effects = page
-                            .controller
+                    page.apply_effects(effects, cx);
+                    cx.notify();
+                });
+            }
+            KnowledgeDocumentLoad::Search(request) => {
+                let result = source.search(request.query.clone()).await;
+                let _ = this.update(cx, |page, cx| {
+                    let effects =
+                        page.controller
                             .finish_document_search(request.ticket, &request, result);
-                        page.apply_effects(effects, cx);
-                        cx.notify();
-                    });
-                }
+                    page.apply_effects(effects, cx);
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -2231,11 +2251,11 @@ impl KnowledgePage {
         let source = self.controller.source().clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = source.get_document(&request.kb_id, &request.doc_id).await;
+            let result = source
+                .get_document(request.kb_id.clone(), request.doc_id.clone())
+                .await;
             let _ = this.update(cx, |page, cx| {
-                let effects = page
-                    .controller
-                    .finish_open_document(request.ticket, result);
+                let effects = page.controller.finish_open_document(request.ticket, result);
                 page.apply_effects(effects, cx);
                 cx.notify();
             });
@@ -2263,7 +2283,9 @@ impl KnowledgePage {
     fn spawn_rename_base(&mut self, plan: KnowledgeRenamePlan, cx: &mut Context<Self>) {
         let source = self.controller.source().clone();
         cx.spawn(async move |this, cx| {
-            let result = source.rename_base(&plan.kb_id, &plan.name).await;
+            let result = source
+                .rename_base(plan.kb_id.clone(), plan.name.clone())
+                .await;
             let _ = this.update(cx, |page, cx| {
                 let effects = page
                     .controller
@@ -2279,9 +2301,11 @@ impl KnowledgePage {
         let source = self.controller.source().clone();
         cx.spawn(async move |this, cx| {
             let result = match &plan.target {
-                KnowledgeDeleteTarget::Base { kb_id, .. } => source.delete_base(kb_id).await,
+                KnowledgeDeleteTarget::Base { kb_id, .. } => {
+                    source.delete_base(kb_id.clone()).await
+                }
                 KnowledgeDeleteTarget::Document { kb_id, doc_id, .. } => {
-                    source.delete_document(kb_id, doc_id).await
+                    source.delete_document(kb_id.clone(), doc_id.clone()).await
                 }
             };
             let _ = this.update(cx, |page, cx| {
@@ -2298,7 +2322,7 @@ impl KnowledgePage {
         cx.spawn(async move |this, cx| {
             let result = match &plan.request {
                 KnowledgeSaveRequest::Create { kb_id, request } => {
-                    source.create_document(kb_id, request.clone()).await
+                    source.create_document(kb_id.clone(), request.clone()).await
                 }
                 KnowledgeSaveRequest::Update {
                     kb_id,
@@ -2306,7 +2330,7 @@ impl KnowledgePage {
                     request,
                 } => {
                     source
-                        .update_document(kb_id, doc_id, request.clone())
+                        .update_document(kb_id.clone(), doc_id.clone(), request.clone())
                         .await
                 }
             };
@@ -2336,7 +2360,8 @@ impl KnowledgePage {
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let texts = knowledge_texts(self.lang);
         if self.inputs.is_none() {
-            let base_name = cx.new(|cx| InputState::new(window, cx).placeholder(texts.new_base_name));
+            let base_name =
+                cx.new(|cx| InputState::new(window, cx).placeholder(texts.new_base_name));
             let subscription = cx.subscribe(
                 &base_name,
                 |this: &mut KnowledgePage, _input, event: &InputEvent, cx| {
@@ -2348,7 +2373,8 @@ impl KnowledgePage {
             self._base_name_subscription = Some(subscription);
             let base_description =
                 cx.new(|cx| InputState::new(window, cx).placeholder(texts.new_base_description));
-            let rename = cx.new(|cx| InputState::new(window, cx).placeholder(texts.rename_placeholder));
+            let rename =
+                cx.new(|cx| InputState::new(window, cx).placeholder(texts.rename_placeholder));
             let subscription = cx.subscribe(
                 &rename,
                 |this: &mut KnowledgePage, _input, event: &InputEvent, cx| {
@@ -2358,7 +2384,8 @@ impl KnowledgePage {
                 },
             );
             self._rename_subscription = Some(subscription);
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder(texts.search_placeholder));
+            let search =
+                cx.new(|cx| InputState::new(window, cx).placeholder(texts.search_placeholder));
             let subscription = cx.subscribe(
                 &search,
                 |this: &mut KnowledgePage, _input, event: &InputEvent, cx| {
@@ -2403,14 +2430,16 @@ impl KnowledgePage {
                     (&inputs.editor_title, texts.title_label),
                 ];
                 for (input, placeholder) in placeholders {
-                    input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                    input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx)
+                    });
                 }
-                inputs
-                    .editor_source
-                    .update(cx, |state, cx| state.set_placeholder(texts.source_label, window, cx));
-                inputs
-                    .editor_tags
-                    .update(cx, |state, cx| state.set_placeholder(texts.tags_label, window, cx));
+                inputs.editor_source.update(cx, |state, cx| {
+                    state.set_placeholder(texts.source_label, window, cx)
+                });
+                inputs.editor_tags.update(cx, |state, cx| {
+                    state.set_placeholder(texts.tags_label, window, cx)
+                });
                 inputs.editor_content.update(cx, |state, cx| {
                     state.set_placeholder(texts.content_label, window, cx)
                 });
@@ -2418,7 +2447,11 @@ impl KnowledgePage {
         }
     }
 
-    fn read_input(&self, select: impl FnOnce(&KnowledgeInputs) -> &InputEntity, cx: &App) -> String {
+    fn read_input(
+        &self,
+        select: impl FnOnce(&KnowledgeInputs) -> &InputEntity,
+        cx: &App,
+    ) -> String {
         self.inputs
             .as_ref()
             .map(|inputs| select(inputs).read(cx).value().to_string())
@@ -2497,9 +2530,9 @@ impl KnowledgePage {
                     .update(cx, |state, cx| state.set_value("", window, cx));
             }
             if let Some(document) = pending_editor_fill {
-                inputs
-                    .editor_title
-                    .update(cx, |state, cx| state.set_value(document.summary.title.clone(), window, cx));
+                inputs.editor_title.update(cx, |state, cx| {
+                    state.set_value(document.summary.title.clone(), window, cx)
+                });
                 inputs.editor_source.update(cx, |state, cx| {
                     state.set_value(
                         document.summary.source.clone().unwrap_or_default(),
@@ -2510,9 +2543,9 @@ impl KnowledgePage {
                 inputs.editor_tags.update(cx, |state, cx| {
                     state.set_value(document.summary.tags.join(", "), window, cx)
                 });
-                inputs
-                    .editor_content
-                    .update(cx, |state, cx| state.set_value(document.content.clone(), window, cx));
+                inputs.editor_content.update(cx, |state, cx| {
+                    state.set_value(document.content.clone(), window, cx)
+                });
             }
             cx.notify();
         });
@@ -2609,11 +2642,12 @@ impl KnowledgePage {
             KnowledgePhase::Ready(document) => document.summary.title.clone(),
             _ => String::new(),
         };
-        self.controller.request_delete(KnowledgeDeleteTarget::Document {
-            kb_id,
-            doc_id,
-            title,
-        });
+        self.controller
+            .request_delete(KnowledgeDeleteTarget::Document {
+                kb_id,
+                doc_id,
+                title,
+            });
         cx.notify();
     }
 
@@ -2639,7 +2673,12 @@ impl KnowledgePage {
         self.start_load_documents(false, cx);
     }
 
-    fn on_load_more_documents_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_load_more_documents_click(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.start_load_documents(true, cx);
     }
 
@@ -2671,10 +2710,10 @@ impl KnowledgePage {
     }
 
     fn on_edit_document_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.start_editor_edit() {
-            if let KnowledgePhase::Ready(document) = self.controller.document().clone() {
-                self.pending_editor_fill = Some(document);
-            }
+        if self.controller.start_editor_edit()
+            && let KnowledgePhase::Ready(document) = self.controller.document().clone()
+        {
+            self.pending_editor_fill = Some(document);
         }
         cx.notify();
     }
@@ -2827,7 +2866,9 @@ impl KnowledgePage {
     ) -> AnyElement {
         let (title, body) = error_copy(lang, error);
         let (icon, icon_color) = match error.kind {
-            KnowledgeErrorKind::Unauthenticated => (IconKind::CircleAlert, palette.accessible.warning),
+            KnowledgeErrorKind::Unauthenticated => {
+                (IconKind::CircleAlert, palette.accessible.warning)
+            }
             KnowledgeErrorKind::Forbidden => (IconKind::CircleAlert, palette.accessible.warning),
             KnowledgeErrorKind::NotFound => (IconKind::Info, palette.label.secondary),
             _ => (IconKind::TriangleAlert, palette.accessible.error),
@@ -2904,7 +2945,10 @@ impl KnowledgePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let texts = knowledge_texts(lang);
-        let inputs = self.inputs.as_ref().expect("inputs are initialized before render");
+        let inputs = self
+            .inputs
+            .as_ref()
+            .expect("inputs are initialized before render");
         let mut column = Self::card(palette)
             .gap(px(DSH_SPACE_10))
             .p(px(DSH_SPACE_12))
@@ -2918,10 +2962,15 @@ impl KnowledgePage {
                     .min_w_0()
                     .child(Self::section_label(texts.bases_title, palette))
                     .child(
-                        IconButton::new("knowledge-refresh", palette, IconKind::Refresh, texts.bases_title)
-                            .size(ButtonSize::Sm)
-                            .disabled(self.controller.is_mutating())
-                            .on_click(cx.listener(Self::on_refresh_click)),
+                        IconButton::new(
+                            "knowledge-refresh",
+                            palette,
+                            IconKind::Refresh,
+                            texts.bases_title,
+                        )
+                        .size(ButtonSize::Sm)
+                        .disabled(self.controller.is_mutating())
+                        .on_click(cx.listener(Self::on_refresh_click)),
                     ),
             )
             .child(
@@ -2990,7 +3039,9 @@ impl KnowledgePage {
                     let is_selected = selected.as_deref() == Some(base.id.as_str());
                     column = column.child(
                         div()
-                            .id(ElementId::Name(format!("knowledge-base-row-{}", base.id).into()))
+                            .id(ElementId::Name(
+                                format!("knowledge-base-row-{}", base.id).into(),
+                            ))
                             .role(Role::Button)
                             .tab_index(0)
                             .track_focus(&focus)
@@ -3018,9 +3069,9 @@ impl KnowledgePage {
                             }))
                             .cursor_pointer()
                             .hover(|style| style.bg(color(palette.interactive.hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.on_select_base(&kb_id, cx)
-                            }))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.on_select_base(&kb_id, cx)),
+                            )
                             .child(
                                 Icon::new(IconKind::BookOpen)
                                     .size(14.0)
@@ -3068,7 +3119,9 @@ impl KnowledgePage {
         );
         let doc_id = summary.id.clone();
         let mut row = div()
-            .id(ElementId::Name(format!("knowledge-doc-row-{}", summary.id).into()))
+            .id(ElementId::Name(
+                format!("knowledge-doc-row-{}", summary.id).into(),
+            ))
             .role(Role::Button)
             .tab_index(0)
             .track_focus(&focus)
@@ -3112,9 +3165,7 @@ impl KnowledgePage {
                     )
                     .child(
                         apply_type(
-                            div()
-                                .flex_none()
-                                .text_color(color(palette.label.tertiary)),
+                            div().flex_none().text_color(color(palette.label.tertiary)),
                             DSH_TYPE_MICRO,
                         )
                         .child(format_bytes(summary.content_bytes)),
@@ -3123,9 +3174,7 @@ impl KnowledgePage {
         let mut meta: Vec<AnyElement> = Vec::new();
         meta.push(
             apply_type(
-                div()
-                    .flex_none()
-                    .text_color(color(palette.label.tertiary)),
+                div().flex_none().text_color(color(palette.label.tertiary)),
                 DSH_TYPE_MICRO,
             )
             .child(summary.format.clone())
@@ -3210,7 +3259,9 @@ impl KnowledgePage {
             palette.label.secondary
         };
         div()
-            .id(ElementId::Name(format!("__chiron_knowledge_chip_{key}").into()))
+            .id(ElementId::Name(
+                format!("__chiron_knowledge_chip_{key}").into(),
+            ))
             .role(Role::Button)
             .tab_index(0)
             .track_focus(&focus)
@@ -3228,9 +3279,7 @@ impl KnowledgePage {
             .cursor_pointer()
             .hover(|style| style.bg(color(palette.interactive.hover)))
             .on_click(on_click)
-            .child(
-                apply_type(div().text_color(color(text_color)), DSH_TYPE_SMALL).child(label),
-            )
+            .child(apply_type(div().text_color(color(text_color)), DSH_TYPE_SMALL).child(label))
             .into_any_element()
     }
 
@@ -3242,7 +3291,10 @@ impl KnowledgePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let texts = knowledge_texts(lang);
-        let inputs = self.inputs.as_ref().expect("inputs are initialized before render");
+        let inputs = self
+            .inputs
+            .as_ref()
+            .expect("inputs are initialized before render");
         let search_active = self.controller.is_search_active();
         let busy = self.controller.is_mutating();
         let mut pane = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_10));
@@ -3496,8 +3548,8 @@ impl KnowledgePage {
         window: &mut Window,
         palette: Palette,
         format: &'static str,
+        label: &'static str,
         current: &str,
-        busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = current == format;
@@ -3508,12 +3560,11 @@ impl KnowledgePage {
         );
         Self::chip(
             format!("knowledge.format.{format}").to_owned(),
-            format,
+            label,
             selected,
             palette,
             focus,
             cx.listener(move |this, _, _, cx| {
-                let _ = busy;
                 this.on_format_click(format, cx);
             }),
         )
@@ -3528,7 +3579,10 @@ impl KnowledgePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let texts = knowledge_texts(lang);
-        let inputs = self.inputs.as_ref().expect("inputs are initialized before render");
+        let inputs = self
+            .inputs
+            .as_ref()
+            .expect("inputs are initialized before render");
         let busy = self.controller.is_mutating();
         let title = match editor.mode {
             KnowledgeEditorMode::Create => texts.editor_create_title,
@@ -3538,16 +3592,16 @@ impl KnowledgePage {
             window,
             palette,
             KNOWLEDGE_FORMAT_MARKDOWN,
+            texts.format_markdown,
             &editor.format,
-            busy,
             cx,
         );
         let format_text = self.render_format_chip(
             window,
             palette,
             "text",
+            texts.format_text,
             &editor.format,
-            busy,
             cx,
         );
         let mut card = Self::card(palette)
@@ -3747,9 +3801,7 @@ impl KnowledgePage {
         );
         meta.push(
             apply_type(
-                div()
-                    .flex_none()
-                    .text_color(color(palette.label.tertiary)),
+                div().flex_none().text_color(color(palette.label.tertiary)),
                 DSH_TYPE_MICRO,
             )
             .child(format_bytes(document.summary.content_bytes))
@@ -3787,9 +3839,7 @@ impl KnowledgePage {
         if let Some(updated) = format_updated(document.summary.updated_at) {
             meta.push(
                 apply_type(
-                    div()
-                        .flex_none()
-                        .text_color(color(palette.label.tertiary)),
+                    div().flex_none().text_color(color(palette.label.tertiary)),
                     DSH_TYPE_MICRO,
                 )
                 .child(format!("{}: {updated}", texts.updated_prefix))
@@ -3868,16 +3918,26 @@ impl KnowledgePage {
                 .child(base.name.clone()),
             )
             .child(
-                IconButton::new("knowledge-rename-base", palette, IconKind::Pen, texts.rename)
-                    .size(ButtonSize::Sm)
-                    .disabled(busy || renaming)
-                    .on_click(cx.listener(Self::on_start_rename_click)),
+                IconButton::new(
+                    "knowledge-rename-base",
+                    palette,
+                    IconKind::Pen,
+                    texts.rename,
+                )
+                .size(ButtonSize::Sm)
+                .disabled(busy || renaming)
+                .on_click(cx.listener(Self::on_start_rename_click)),
             )
             .child(
-                IconButton::new("knowledge-delete-base", palette, IconKind::Trash, texts.delete)
-                    .size(ButtonSize::Sm)
-                    .disabled(busy)
-                    .on_click(cx.listener(Self::on_delete_base_click)),
+                IconButton::new(
+                    "knowledge-delete-base",
+                    palette,
+                    IconKind::Trash,
+                    texts.delete,
+                )
+                .size(ButtonSize::Sm)
+                .disabled(busy)
+                .on_click(cx.listener(Self::on_delete_base_click)),
             );
         if !renaming {
             title_row = title_row.child(div());
@@ -3887,7 +3947,10 @@ impl KnowledgePage {
             column = column.child(Self::small_text(base.description.clone(), palette));
         }
         if renaming {
-            let inputs = self.inputs.as_ref().expect("inputs are initialized before render");
+            let inputs = self
+                .inputs
+                .as_ref()
+                .expect("inputs are initialized before render");
             column = column.child(
                 InputField::new(&inputs.rename, palette)
                     .aria_label(texts.rename_placeholder)
@@ -4040,5 +4103,1185 @@ impl Render for KnowledgePage {
                             .child(div().flex_1().min_w_0().child(right)),
                     ),
             )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试：只用本地最小 fake，不访问网络 / 真实数据
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use chiron_client::{ClientError, KnowledgeSearchHit, TransportErrorKind};
+
+    use super::{
+        KnowledgeBase, KnowledgeBasePage, KnowledgeController, KnowledgeDeleteTarget,
+        KnowledgeDocument, KnowledgeDocumentLoad, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+        KnowledgeEditorInput, KnowledgeEditorMode, KnowledgeEffects, KnowledgeError,
+        KnowledgeErrorKind, KnowledgeEvent, KnowledgeFormError, KnowledgeFuture, KnowledgePhase,
+        KnowledgeSaveRequest, KnowledgeSearchPage, KnowledgeSource, KnowledgeText,
+        KnowledgeValidation, error_copy, form_error_text, knowledge_texts, kt, validation_text,
+    };
+    use crate::i18n::Lang;
+
+    /// 控制器测试只需要一个存在的数据源；所有结果都直接通过 `finish_*` 回填。
+    struct NullSource;
+
+    impl KnowledgeSource for NullSource {
+        fn list_bases(
+            &self,
+            _limit: u32,
+            _offset: u32,
+            _search: Option<String>,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeBasePage, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn create_base(
+            &self,
+            _request: chiron_client::CreateKnowledgeBaseRequest,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeBase, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn rename_base(
+            &self,
+            _kb_id: String,
+            _name: String,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeBase, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn delete_base(&self, _kb_id: String) -> KnowledgeFuture<'_, Result<(), ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn list_documents(
+            &self,
+            _kb_id: String,
+            _limit: u32,
+            _offset: u32,
+            _search: Option<String>,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeDocumentPage, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn create_document(
+            &self,
+            _kb_id: String,
+            _request: chiron_client::CreateKnowledgeDocumentRequest,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn get_document(
+            &self,
+            _kb_id: String,
+            _doc_id: String,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn update_document(
+            &self,
+            _kb_id: String,
+            _doc_id: String,
+            _update: chiron_client::UpdateKnowledgeDocumentRequest,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeDocument, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn delete_document(
+            &self,
+            _kb_id: String,
+            _doc_id: String,
+        ) -> KnowledgeFuture<'_, Result<(), ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+        fn search(
+            &self,
+            _query: chiron_client::KnowledgeSearchQuery,
+        ) -> KnowledgeFuture<'_, Result<KnowledgeSearchPage, ClientError>> {
+            Box::pin(async { Err(ClientError::Unsupported("null source".to_owned())) })
+        }
+    }
+
+    fn controller() -> KnowledgeController {
+        KnowledgeController::new(Arc::new(NullSource))
+    }
+
+    fn base(id: &str, name: &str) -> KnowledgeBase {
+        KnowledgeBase {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: format!("{name} description"),
+            created_at: 1_000,
+            updated_at: 1_000,
+        }
+    }
+
+    fn base_page(items: Vec<KnowledgeBase>, total: u64) -> KnowledgeBasePage {
+        KnowledgeBasePage {
+            items,
+            total,
+            limit: 20,
+            offset: 0,
+        }
+    }
+
+    fn summary(kb_id: &str, id: &str, title: &str, content: &str) -> KnowledgeDocumentSummary {
+        KnowledgeDocumentSummary {
+            id: id.to_owned(),
+            kb_id: kb_id.to_owned(),
+            title: title.to_owned(),
+            source: Some("wiki".to_owned()),
+            tags: vec!["ops".to_owned()],
+            format: "markdown".to_owned(),
+            content_bytes: content.len() as u64,
+            created_at: 1_000,
+            updated_at: 2_000,
+        }
+    }
+
+    fn sample_document(kb_id: &str, id: &str, title: &str, content: &str) -> KnowledgeDocument {
+        KnowledgeDocument {
+            summary: summary(kb_id, id, title, content),
+            content: content.to_owned(),
+        }
+    }
+
+    fn document_page(
+        items: Vec<KnowledgeDocumentSummary>,
+        total: u64,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeDocumentPage {
+        KnowledgeDocumentPage {
+            items,
+            total,
+            limit,
+            offset,
+        }
+    }
+
+    fn http(status: u16) -> ClientError {
+        ClientError::HttpStatus {
+            status,
+            code: Some("code".to_owned()),
+            message: Some("secret server detail".to_owned()),
+        }
+    }
+
+    fn load_bases(
+        controller: &mut KnowledgeController,
+        items: Vec<KnowledgeBase>,
+        total: u64,
+    ) -> KnowledgeEffects {
+        let load = controller
+            .begin_load_bases(false)
+            .expect("base load starts");
+        controller.finish_load_bases(load.ticket, &load, Ok(base_page(items, total)))
+    }
+
+    fn seeded_controller() -> KnowledgeController {
+        let mut controller = controller();
+        let _ = load_bases(&mut controller, vec![base("kb_1", "One")], 1);
+        controller
+    }
+
+    fn load_documents(
+        controller: &mut KnowledgeController,
+        kb_id: &str,
+        items: Vec<KnowledgeDocumentSummary>,
+        total: u64,
+    ) -> KnowledgeEffects {
+        let load = controller
+            .begin_document_load(false)
+            .expect("document load starts");
+        match load {
+            KnowledgeDocumentLoad::List(request) => {
+                assert_eq!(request.kb_id, kb_id);
+                controller.finish_document_list(
+                    request.ticket,
+                    &request,
+                    Ok(document_page(items, total, request.limit, request.offset)),
+                )
+            }
+            KnowledgeDocumentLoad::Search(_) => panic!("expected a plain list load"),
+        }
+    }
+
+    fn open_document(
+        controller: &mut KnowledgeController,
+        document: KnowledgeDocument,
+    ) -> KnowledgeEffects {
+        assert!(controller.select_document(&document.summary.id));
+        let request = controller.begin_open_document().expect("open starts");
+        controller.finish_open_document(request.ticket, Ok(document))
+    }
+
+    #[test]
+    fn client_errors_are_classified_without_echoing_server_text() {
+        let cases = [
+            (
+                ClientError::Config("secret=1".to_owned()),
+                KnowledgeErrorKind::Configuration,
+                None,
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Timeout,
+                    message: "secret".to_owned(),
+                },
+                KnowledgeErrorKind::Timeout,
+                None,
+            ),
+            (
+                ClientError::Transport {
+                    kind: TransportErrorKind::Connect,
+                    message: "secret".to_owned(),
+                },
+                KnowledgeErrorKind::Network,
+                None,
+            ),
+            (http(400), KnowledgeErrorKind::Http, Some(400)),
+            (http(401), KnowledgeErrorKind::Unauthenticated, Some(401)),
+            (http(403), KnowledgeErrorKind::Forbidden, Some(403)),
+            (http(404), KnowledgeErrorKind::NotFound, Some(404)),
+            (http(429), KnowledgeErrorKind::RateLimited, Some(429)),
+            (http(500), KnowledgeErrorKind::Server, Some(500)),
+            (http(503), KnowledgeErrorKind::Server, Some(503)),
+            (
+                ClientError::ResponseTooLarge { limit: 10 },
+                KnowledgeErrorKind::ResponseTooLarge,
+                None,
+            ),
+            (
+                ClientError::InvalidResponse("secret".to_owned()),
+                KnowledgeErrorKind::InvalidResponse,
+                None,
+            ),
+            (
+                ClientError::Unauthenticated("secret".to_owned()),
+                KnowledgeErrorKind::Unauthenticated,
+                None,
+            ),
+            (
+                ClientError::Unsupported("secret".to_owned()),
+                KnowledgeErrorKind::Unsupported,
+                None,
+            ),
+        ];
+        for (error, kind, status) in &cases {
+            let mapped = KnowledgeError::from_client(error);
+            assert_eq!(mapped.kind, *kind, "{error:?}");
+            assert_eq!(mapped.status, *status, "{error:?}");
+            assert!(!format!("{mapped:?}").contains("secret"));
+        }
+        assert!(KnowledgeError::from_client(&http(401)).is_unauthenticated());
+        assert!(!KnowledgeError::from_client(&http(403)).is_unauthenticated());
+
+        for lang in [Lang::ZhCn, Lang::EnUs, Lang::Ar] {
+            for validation in [
+                KnowledgeValidation::BaseName,
+                KnowledgeValidation::BaseDescription,
+                KnowledgeValidation::EditorTitle,
+                KnowledgeValidation::EditorContent,
+                KnowledgeValidation::EditorContentTooLong,
+                KnowledgeValidation::EditorSource,
+                KnowledgeValidation::EditorTags,
+                KnowledgeValidation::Busy,
+            ] {
+                assert!(!validation_text(lang, validation).is_empty());
+            }
+            let (title, body) = error_copy(lang, &KnowledgeError::from_client(&http(401)));
+            assert!(!title.is_empty());
+            assert!(!body.is_empty());
+            let texts = knowledge_texts(lang);
+            assert!(!texts.subtitle.is_empty());
+            assert!(!texts.keyword_hint.is_empty());
+            assert!(!kt(lang, KnowledgeText::Subtitle).is_empty());
+        }
+        let form = KnowledgeFormError::Validation(KnowledgeValidation::BaseName);
+        assert!(!form_error_text(Lang::EnUs, &form).is_empty());
+        let api = KnowledgeFormError::Client(KnowledgeError::from_client(&http(500)));
+        let message = form_error_text(Lang::ZhCn, &api);
+        assert!(!message.is_empty());
+        assert!(!message.contains("secret"));
+    }
+
+    #[test]
+    fn bases_load_select_paginate_and_ignore_stale_results() {
+        let mut controller = controller();
+        assert_eq!(controller.bases(), &KnowledgePhase::Idle);
+        assert!(controller.selected_base().is_none());
+
+        let first = controller.begin_load_bases(false).expect("first load");
+        assert_eq!((first.offset, first.append), (0, false));
+        assert!(controller.bases().is_loading());
+        assert!(controller.begin_load_bases(true).is_none());
+
+        // Starting a replace load invalidates the previous ticket.
+        let second = controller.begin_load_bases(false).expect("second load");
+        let stale = controller.finish_load_bases(
+            first.ticket,
+            &first,
+            Ok(base_page(vec![base("kb_stale", "Stale")], 1)),
+        );
+        assert!(stale.events.is_empty());
+        assert!(controller.bases().is_loading());
+
+        let effects = controller.finish_load_bases(
+            second.ticket,
+            &second,
+            Ok(base_page(
+                vec![base("kb_2", "Second"), base("kb_1", "First")],
+                3,
+            )),
+        );
+        assert!(controller.bases().is_ready());
+        assert_eq!(controller.selected_base(), Some("kb_2"));
+        assert!(effects.reload_documents);
+        assert!(effects.events.contains(&KnowledgeEvent::SelectionChanged {
+            base_id: Some("kb_2".to_owned()),
+            document_id: None,
+        }));
+
+        // Explicit selection resets the document area and rejects unknown ids.
+        assert!(controller.select_base("kb_1"));
+        assert_eq!(controller.selected_base(), Some("kb_1"));
+        assert_eq!(controller.documents(), &KnowledgePhase::Idle);
+        assert!(!controller.select_base("kb_1"));
+        assert!(!controller.select_base("kb_missing"));
+        assert_eq!(controller.selected_base(), Some("kb_1"));
+
+        // Append: offset starts after the loaded items and the merged page keeps the selection.
+        let append = controller.begin_load_bases(true).expect("append allowed");
+        assert_eq!((append.offset, append.append), (2, true));
+        let effects = controller.finish_load_bases(
+            append.ticket,
+            &append,
+            Ok(KnowledgeBasePage {
+                items: vec![base("kb_0", "Zero")],
+                total: 3,
+                limit: 20,
+                offset: 2,
+            }),
+        );
+        let KnowledgePhase::Ready(page) = controller.bases() else {
+            panic!("bases should be ready");
+        };
+        assert_eq!(page.items.len(), 3);
+        assert_eq!(page.items[2].id, "kb_0");
+        assert!(!page.has_more());
+        assert!(!effects.reload_documents);
+        assert_eq!(controller.selected_base(), Some("kb_1"));
+        assert!(controller.begin_load_bases(true).is_none());
+
+        // A replace load that no longer contains the selection auto-selects the first base.
+        let replace = controller.begin_load_bases(false).expect("replace");
+        let effects = controller.finish_load_bases(
+            replace.ticket,
+            &replace,
+            Ok(base_page(vec![base("kb_9", "Nine")], 1)),
+        );
+        assert_eq!(controller.selected_base(), Some("kb_9"));
+        assert!(effects.reload_documents);
+        assert!(!controller.select_base("kb_9"));
+
+        // Failure: replace -> Failed; 401 additionally notifies the host.
+        let failing = controller.begin_load_bases(false).expect("failing load");
+        let effects = controller.finish_load_bases(failing.ticket, &failing, Err(http(500)));
+        assert_eq!(
+            controller.bases().error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Server)
+        );
+        assert!(effects.events.is_empty());
+        let failing = controller.begin_load_bases(false).expect("failing load");
+        let effects = controller.finish_load_bases(failing.ticket, &failing, Err(http(401)));
+        assert_eq!(
+            controller.bases().error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Unauthenticated)
+        );
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+    }
+
+    #[test]
+    fn create_base_validates_then_inserts_selects_and_reports_failures() {
+        let mut controller = controller();
+        let error = controller.begin_create_base("   ", "").unwrap_err();
+        assert_eq!(
+            error,
+            KnowledgeFormError::Validation(KnowledgeValidation::BaseName)
+        );
+        assert!(controller.create_base_error().is_some());
+        assert!(!controller.is_mutating());
+        assert!(matches!(
+            controller.begin_create_base(&"n".repeat(201), ""),
+            Err(KnowledgeFormError::Validation(
+                KnowledgeValidation::BaseName
+            ))
+        ));
+        assert!(matches!(
+            controller.begin_create_base("ok", &"d".repeat(1001)),
+            Err(KnowledgeFormError::Validation(
+                KnowledgeValidation::BaseDescription
+            ))
+        ));
+        assert!(!controller.is_mutating());
+
+        let plan = controller
+            .begin_create_base("  New base  ", "  Team notes  ")
+            .expect("valid base");
+        assert_eq!(plan.request.name, "New base");
+        assert_eq!(plan.request.description.as_deref(), Some("Team notes"));
+        assert!(controller.is_mutating());
+        assert!(matches!(
+            controller.begin_create_base("another", ""),
+            Err(KnowledgeFormError::Validation(KnowledgeValidation::Busy))
+        ));
+
+        let effects = controller.finish_create_base(plan.ticket, Ok(base("kb_new", "New base")));
+        assert!(!controller.is_mutating());
+        assert!(controller.create_base_error().is_none());
+        assert_eq!(controller.selected_base(), Some("kb_new"));
+        assert_eq!(
+            controller
+                .selected_base_record()
+                .map(|base| base.name.as_str()),
+            Some("New base")
+        );
+        let KnowledgePhase::Ready(page) = controller.bases() else {
+            panic!("bases should be ready");
+        };
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.total, 1);
+        assert!(effects.reload_documents);
+        assert!(effects.events.contains(&KnowledgeEvent::SelectionChanged {
+            base_id: Some("kb_new".to_owned()),
+            document_id: None,
+        }));
+
+        // A failed create keeps the selected base and surfaces the classified error.
+        let plan = controller.begin_create_base("Failure", "").expect("valid");
+        let effects = controller.finish_create_base(plan.ticket, Err(http(400)));
+        assert!(!controller.is_mutating());
+        assert!(matches!(
+            controller.create_base_error(),
+            Some(KnowledgeFormError::Client(error)) if error.kind == KnowledgeErrorKind::Http
+        ));
+        assert_eq!(controller.selected_base(), Some("kb_new"));
+        assert!(effects.events.is_empty());
+
+        // Stale tickets are ignored and keep the mutation in flight for the current one.
+        let plan = controller.begin_create_base("Stale", "").expect("valid");
+        let _ = controller.finish_create_base(plan.ticket + 1, Ok(base("kb_stale", "Stale")));
+        assert!(controller.is_mutating());
+        assert_eq!(controller.selected_base(), Some("kb_new"));
+        let _ = controller.finish_create_base(plan.ticket, Ok(base("kb_newer", "Newer")));
+        assert!(!controller.is_mutating());
+        assert_eq!(controller.selected_base(), Some("kb_newer"));
+
+        // 401 notifies the host, and an existing description is optional.
+        let plan = controller.begin_create_base("Auth", "").expect("valid");
+        assert!(plan.request.description.is_none());
+        let effects = controller.finish_create_base(plan.ticket, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+    }
+
+    #[test]
+    fn rename_validates_updates_the_list_and_keeps_the_form_on_failure() {
+        let mut controller = controller();
+        assert!(controller.start_rename().is_none());
+        let _ = load_bases(
+            &mut controller,
+            vec![base("kb_1", "One"), base("kb_2", "Two")],
+            2,
+        );
+        assert_eq!(controller.start_rename().as_deref(), Some("One"));
+        assert!(controller.renaming_base() == Some("kb_1"));
+
+        let error = controller.begin_rename_base("   ").unwrap_err();
+        assert_eq!(
+            error,
+            KnowledgeFormError::Validation(KnowledgeValidation::BaseName)
+        );
+        assert!(controller.rename_error().is_some());
+        assert!(!controller.is_mutating());
+
+        let plan = controller
+            .begin_rename_base("  Renamed  ")
+            .expect("valid rename");
+        assert_eq!(plan.kb_id, "kb_1");
+        assert_eq!(plan.name, "Renamed");
+        assert!(controller.is_mutating());
+        assert!(controller.start_rename().is_none());
+        // A stale finish does not close the form or end the mutation.
+        let _ = controller.finish_rename_base(plan.ticket + 9, &plan, Ok(base("kb_1", "Wrong")));
+        assert!(controller.is_mutating());
+        assert!(controller.renaming_base().is_some());
+        let effects =
+            controller.finish_rename_base(plan.ticket, &plan, Ok(base("kb_1", "Renamed")));
+        assert!(!controller.is_mutating());
+        assert!(controller.renaming_base().is_none());
+        let KnowledgePhase::Ready(page) = controller.bases() else {
+            panic!("bases should be ready");
+        };
+        assert_eq!(page.items[0].name, "Renamed");
+        assert_eq!(page.items[1].name, "Two");
+        assert!(effects.events.is_empty());
+
+        // Failure keeps the form open with a classified error; cancel closes it.
+        assert!(controller.start_rename().is_some());
+        let plan = controller.begin_rename_base("Again").expect("valid");
+        let effects = controller.finish_rename_base(plan.ticket, &plan, Err(http(403)));
+        assert!(controller.renaming_base().is_some());
+        assert!(matches!(
+            controller.rename_error(),
+            Some(KnowledgeFormError::Client(error)) if error.kind == KnowledgeErrorKind::Forbidden
+        ));
+        assert!(controller.cancel_rename());
+        assert!(controller.renaming_base().is_none());
+        assert!(effects.events.is_empty());
+
+        // A 401 is surfaced to the host as well.
+        assert!(controller.start_rename().is_some());
+        let plan = controller.begin_rename_base("Unauthorized").expect("valid");
+        let effects = controller.finish_rename_base(plan.ticket, &plan, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+    }
+
+    #[test]
+    fn document_list_search_pagination_and_failures_are_real_state() {
+        let mut controller = seeded_controller();
+        assert!(controller.selected_base() == Some("kb_1"));
+        assert!(controller.documents_search().is_empty());
+
+        let load = controller
+            .begin_document_load(false)
+            .expect("document list starts");
+        let request = match &load {
+            KnowledgeDocumentLoad::List(request) => request.clone(),
+            _ => panic!("expected list"),
+        };
+        assert_eq!(request.kb_id, "kb_1");
+        assert_eq!(request.limit, 20);
+        assert_eq!(request.offset, 0);
+        assert!(!request.append);
+        assert!(controller.documents().is_loading());
+        let effects = controller.finish_document_list(
+            request.ticket,
+            &request,
+            Ok(document_page(
+                vec![summary("kb_1", "doc_1", "Alpha", "alpha body")],
+                2,
+                20,
+                0,
+            )),
+        );
+        assert!(effects.events.is_empty());
+        let KnowledgePhase::Ready(page) = controller.documents() else {
+            panic!("documents should be ready");
+        };
+        assert_eq!(page.items.len(), 1);
+        assert!(page.has_more());
+
+        // Stale list ticket while a second list is in flight is ignored.
+        let stale = controller.begin_document_load(false).expect("second list");
+        let current = controller.begin_document_load(false).expect("third list");
+        let stale_request = match stale {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => unreachable!(),
+        };
+        let current_request = match current {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => unreachable!(),
+        };
+        let _ = controller.finish_document_list(
+            stale_request.ticket,
+            &stale_request,
+            Ok(document_page(vec![], 0, 20, 0)),
+        );
+        assert!(controller.documents().is_loading());
+        let _ = controller.finish_document_list(
+            current_request.ticket,
+            &current_request,
+            Ok(document_page(
+                vec![summary("kb_1", "doc_1", "Alpha", "alpha body")],
+                2,
+                20,
+                0,
+            )),
+        );
+
+        // Append walks the real page offset and merges without duplicates.
+        let append = match controller.begin_document_load(true).expect("append") {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => panic!("expected list"),
+        };
+        assert_eq!(append.offset, 1);
+        assert!(append.append);
+        let _ = controller.finish_document_list(
+            append.ticket,
+            &append,
+            Ok(document_page(
+                vec![
+                    summary("kb_1", "doc_1", "Alpha", "alpha body"),
+                    summary("kb_1", "doc_2", "Beta", "beta body"),
+                ],
+                2,
+                20,
+                1,
+            )),
+        );
+        let KnowledgePhase::Ready(page) = controller.documents() else {
+            panic!("documents should be ready");
+        };
+        assert_eq!(page.items.len(), 2);
+        assert!(!page.has_more());
+        assert!(controller.begin_document_load(true).is_none());
+
+        // A blank search input still uses the plain list endpoint.
+        assert!(controller.set_documents_search("   "));
+        assert!(!controller.is_search_active());
+        let blank = match controller
+            .begin_document_load(false)
+            .expect("blank search loads list")
+        {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => panic!("expected list for a blank search"),
+        };
+        let _ = controller.finish_document_list(
+            blank.ticket,
+            &blank,
+            Ok(document_page(vec![], 0, 20, 0)),
+        );
+
+        // Non-blank input uses the keyword search endpoint, scoped to the selected base.
+        assert!(controller.set_documents_search("  keyword  "));
+        assert!(controller.is_search_active());
+        let search = match controller
+            .begin_document_load(false)
+            .expect("search starts")
+        {
+            KnowledgeDocumentLoad::Search(request) => request,
+            _ => panic!("expected search"),
+        };
+        assert_eq!(search.query.query, "keyword");
+        assert_eq!(search.query.kb_id.as_deref(), Some("kb_1"));
+        assert_eq!(search.query.limit, 20);
+        assert_eq!(search.query.offset, 0);
+        assert_eq!(
+            controller.search_state().map(|state| state.query.as_str()),
+            Some("keyword")
+        );
+        assert!(
+            controller
+                .search_state()
+                .expect("search state")
+                .phase
+                .is_loading()
+        );
+        assert!(
+            controller.documents().is_ready(),
+            "old list is kept while searching"
+        );
+        let hit_one = KnowledgeSearchHit {
+            document: summary("kb_1", "doc_1", "Alpha", "alpha body"),
+            snippet: "…keyword alpha…".to_owned(),
+        };
+        let hit_two = KnowledgeSearchHit {
+            document: summary("kb_1", "doc_2", "Beta", "beta keyword"),
+            snippet: "…beta keyword…".to_owned(),
+        };
+        let effects = controller.finish_document_search(
+            search.ticket,
+            &search,
+            Ok(KnowledgeSearchPage {
+                items: vec![hit_one.clone()],
+                total: 2,
+                limit: 20,
+                offset: 0,
+                query: "keyword".to_owned(),
+            }),
+        );
+        assert!(effects.events.is_empty());
+        let state = controller.search_state().expect("search state");
+        let KnowledgePhase::Ready(page) = &state.phase else {
+            panic!("search should be ready");
+        };
+        assert_eq!(page.items.len(), 1);
+        assert!(page.has_more());
+        assert_eq!(page.items[0].snippet, "…keyword alpha…");
+
+        // Search pagination is real and append on a finished search yields no next page.
+        let append = match controller.begin_document_load(true).expect("search append") {
+            KnowledgeDocumentLoad::Search(request) => request,
+            _ => panic!("expected search append"),
+        };
+        assert_eq!(append.query.offset, 1);
+        assert!(append.append);
+        let _ = controller.finish_document_search(
+            append.ticket,
+            &append,
+            Ok(KnowledgeSearchPage {
+                items: vec![hit_two],
+                total: 2,
+                limit: 20,
+                offset: 1,
+                query: "keyword".to_owned(),
+            }),
+        );
+        let state = controller.search_state().expect("search state");
+        let KnowledgePhase::Ready(page) = &state.phase else {
+            panic!("search should be ready");
+        };
+        assert_eq!(page.items.len(), 2);
+        assert!(!page.has_more());
+        assert!(controller.begin_document_load(true).is_none());
+
+        // Append failure keeps the loaded results and surfaces a retryable action error.
+        let mut controller_fail = seeded_controller();
+        let _ = load_documents(
+            &mut controller_fail,
+            "kb_1",
+            vec![summary("kb_1", "doc_1", "Alpha", "alpha")],
+            2,
+        );
+        let append = match controller_fail.begin_document_load(true).expect("append") {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => panic!("expected list"),
+        };
+        let effects = controller_fail.finish_document_list(append.ticket, &append, Err(http(500)));
+        assert!(controller_fail.documents().is_ready());
+        assert_eq!(
+            controller_fail.action_error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Server)
+        );
+        assert!(effects.events.is_empty());
+
+        // Replace failure becomes the visible error; 401 notifies the host.
+        let replace = match controller_fail.begin_document_load(false).expect("replace") {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => panic!("expected list"),
+        };
+        let effects =
+            controller_fail.finish_document_list(replace.ticket, &replace, Err(http(401)));
+        assert_eq!(
+            controller_fail.documents().error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Unauthenticated)
+        );
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+
+        // Search failure replaces the search state; clearing the input returns to the list.
+        assert!(controller.set_documents_search("bad"));
+        let search = match controller.begin_document_load(false).expect("search") {
+            KnowledgeDocumentLoad::Search(request) => request,
+            _ => panic!("expected search"),
+        };
+        let effects = controller.finish_document_search(search.ticket, &search, Err(http(500)));
+        assert!(effects.events.is_empty());
+        let state = controller.search_state().expect("search state");
+        assert_eq!(
+            state.phase.error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Server)
+        );
+        assert!(controller.set_documents_search(""));
+        let list = match controller.begin_document_load(false).expect("list again") {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => panic!("expected list"),
+        };
+        let _ = controller.finish_document_list(
+            list.ticket,
+            &list,
+            Ok(document_page(vec![], 0, 20, 0)),
+        );
+        assert!(controller.search_state().is_none());
+        assert!(controller.documents().is_ready());
+    }
+
+    #[test]
+    fn documents_open_and_editors_validate_save_and_report_failures() {
+        let mut controller = controller();
+        assert!(!controller.start_editor_create());
+        assert!(!controller.start_editor_edit());
+        assert!(!controller.select_document("doc_1"));
+        let mut controller = seeded_controller();
+        let document = sample_document("kb_1", "doc_1", "Alpha", "alpha body");
+
+        // Open a real document.
+        assert!(!controller.select_document("   "));
+        assert!(controller.select_document("doc_1"));
+        assert!(controller.document().is_loading());
+        let request = controller.begin_open_document().expect("open starts");
+        assert_eq!(
+            (request.kb_id.as_str(), request.doc_id.as_str()),
+            ("kb_1", "doc_1")
+        );
+        let effects = controller.finish_open_document(request.ticket, Ok(document.clone()));
+        assert!(effects.events.is_empty());
+        assert_eq!(
+            controller.document(),
+            &KnowledgePhase::Ready(document.clone())
+        );
+        assert_eq!(controller.selected_document(), Some("doc_1"));
+        // Stale open results are ignored.
+        let stale = controller.begin_open_document().expect("reopen");
+        assert!(controller.document().is_loading());
+        let _ = controller.finish_open_document(stale.ticket + 5, Ok(document.clone()));
+        assert!(controller.document().is_loading());
+        let _ = controller.finish_open_document(stale.ticket, Err(http(404)));
+        assert_eq!(
+            controller.document().error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::NotFound)
+        );
+        // Re-open and continue with the editor.
+        let reopen = controller.begin_open_document().expect("reopen");
+        let _ = controller.finish_open_document(reopen.ticket, Ok(document.clone()));
+        assert!(controller.start_editor_edit());
+        let editor = controller.editor().cloned().expect("editor");
+        assert_eq!(editor.mode, KnowledgeEditorMode::Edit);
+        assert_eq!(editor.doc_id.as_deref(), Some("doc_1"));
+        assert_eq!(editor.format, "markdown");
+        assert!(controller.set_editor_format("text"));
+        assert!(!controller.set_editor_format("text"));
+        assert!(!controller.set_editor_format("pdf"));
+
+        let invalid_inputs = [
+            (
+                KnowledgeEditorInput {
+                    title: "  ".to_owned(),
+                    content: "body".to_owned(),
+                    ..KnowledgeEditorInput::default()
+                },
+                KnowledgeValidation::EditorTitle,
+            ),
+            (
+                KnowledgeEditorInput {
+                    title: "t".repeat(201),
+                    content: "body".to_owned(),
+                    ..KnowledgeEditorInput::default()
+                },
+                KnowledgeValidation::EditorTitle,
+            ),
+            (
+                KnowledgeEditorInput {
+                    title: "Title".to_owned(),
+                    content: "   ".to_owned(),
+                    ..KnowledgeEditorInput::default()
+                },
+                KnowledgeValidation::EditorContent,
+            ),
+            (
+                KnowledgeEditorInput {
+                    title: "Title".to_owned(),
+                    content: "x".repeat(32 * 1024 + 1),
+                    ..KnowledgeEditorInput::default()
+                },
+                KnowledgeValidation::EditorContentTooLong,
+            ),
+            (
+                KnowledgeEditorInput {
+                    title: "Title".to_owned(),
+                    content: "body".to_owned(),
+                    source: "s".repeat(301),
+                    tags: String::new(),
+                },
+                KnowledgeValidation::EditorSource,
+            ),
+            (
+                KnowledgeEditorInput {
+                    title: "Title".to_owned(),
+                    content: "body".to_owned(),
+                    source: String::new(),
+                    tags: (0..9)
+                        .map(|index| format!("t{index}"))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                },
+                KnowledgeValidation::EditorTags,
+            ),
+            (
+                KnowledgeEditorInput {
+                    title: "Title".to_owned(),
+                    content: "body".to_owned(),
+                    source: String::new(),
+                    tags: "x".repeat(33),
+                },
+                KnowledgeValidation::EditorTags,
+            ),
+        ];
+        for (input, validation) in &invalid_inputs {
+            let error = controller.begin_save_editor(input).unwrap_err();
+            assert_eq!(error, KnowledgeFormError::Validation(*validation));
+            assert_eq!(
+                controller.editor().and_then(|editor| editor.error.clone()),
+                Some(error)
+            );
+            assert!(!controller.is_mutating());
+        }
+
+        let input = KnowledgeEditorInput {
+            title: "  New title  ".to_owned(),
+            content: "new body".to_owned(),
+            source: "  src  ".to_owned(),
+            tags: " a, b , a, , c ".to_owned(),
+        };
+        let plan = controller.begin_save_editor(&input).expect("valid save");
+        assert!(controller.is_mutating());
+        assert_eq!(
+            controller.begin_save_editor(&input).unwrap_err(),
+            KnowledgeFormError::Validation(KnowledgeValidation::Busy)
+        );
+        match &plan.request {
+            KnowledgeSaveRequest::Update {
+                kb_id,
+                doc_id,
+                request,
+            } => {
+                assert_eq!(kb_id, "kb_1");
+                assert_eq!(doc_id, "doc_1");
+                assert_eq!(request.title.as_deref(), Some("New title"));
+                assert_eq!(request.content.as_deref(), Some("new body"));
+                assert_eq!(request.format.as_deref(), Some("text"));
+                assert_eq!(request.source.as_deref(), Some("src"));
+                assert_eq!(
+                    request.tags.as_deref(),
+                    Some(["a".to_owned(), "b".to_owned(), "c".to_owned()].as_slice())
+                );
+                assert!(!request.is_empty());
+            }
+            other => panic!("expected an update, got {other:?}"),
+        }
+
+        let saved = sample_document("kb_1", "doc_1", "New title", "new body");
+        let effects = controller.finish_save_editor(plan.ticket, Ok(saved.clone()));
+        assert!(!controller.is_mutating());
+        assert!(controller.editor().is_none());
+        assert_eq!(controller.document(), &KnowledgePhase::Ready(saved.clone()));
+        assert!(effects.reload_documents);
+        assert!(effects.events.is_empty());
+
+        // Failed save keeps the editor and its error; stale finish is ignored.
+        assert!(controller.start_editor_edit());
+        let plan = controller.begin_save_editor(&input).expect("valid save");
+        let effects = controller.finish_save_editor(plan.ticket, Err(http(500)));
+        assert!(!controller.is_mutating());
+        assert_eq!(
+            controller.editor().and_then(|editor| editor.error.clone()),
+            Some(KnowledgeFormError::Client(KnowledgeError {
+                kind: KnowledgeErrorKind::Server,
+                status: Some(500),
+            }))
+        );
+        assert!(effects.events.is_empty());
+        let stale = controller.finish_save_editor(plan.ticket, Ok(saved.clone()));
+        assert!(!stale.reload_documents);
+        assert!(controller.editor().is_some());
+        assert!(controller.cancel_editor());
+        assert!(controller.editor().is_none());
+
+        // Create flow builds a create request with real defaults and selects the new document.
+        assert!(controller.start_editor_create());
+        let input = KnowledgeEditorInput {
+            title: "Fresh".to_owned(),
+            content: "fresh body".to_owned(),
+            source: "  ".to_owned(),
+            tags: String::new(),
+        };
+        let plan = controller.begin_save_editor(&input).expect("valid create");
+        match &plan.request {
+            KnowledgeSaveRequest::Create { kb_id, request } => {
+                assert_eq!(kb_id, "kb_1");
+                assert_eq!(request.title, "Fresh");
+                assert_eq!(request.content, "fresh body");
+                assert_eq!(request.format, "markdown");
+                assert!(request.source.is_none());
+                assert!(request.tags.is_empty());
+            }
+            other => panic!("expected a create, got {other:?}"),
+        }
+        let created = sample_document("kb_1", "doc_2", "Fresh", "fresh body");
+        let effects = controller.finish_save_editor(plan.ticket, Ok(created.clone()));
+        assert!(controller.editor().is_none());
+        assert_eq!(controller.selected_document(), Some("doc_2"));
+        assert_eq!(controller.document(), &KnowledgePhase::Ready(created));
+        assert!(effects.reload_documents);
+
+        // Leaving the detail does not drop the list; editing needs a ready document.
+        controller.clear_document_selection();
+        assert!(controller.selected_document().is_none());
+        assert_eq!(controller.document(), &KnowledgePhase::Idle);
+        assert!(!controller.start_editor_edit());
+        assert!(controller.select_document("doc_1"));
+        let request = controller.begin_open_document().expect("open");
+        let _ = controller.finish_open_document(request.ticket, Err(http(401)));
+        assert!(!controller.start_editor_edit());
+    }
+
+    #[test]
+    fn delete_confirmation_removes_items_only_after_the_server_succeeds() {
+        let mut controller = controller();
+        let _ = load_bases(
+            &mut controller,
+            vec![base("kb_1", "One"), base("kb_2", "Two")],
+            2,
+        );
+        let _ = load_documents(
+            &mut controller,
+            "kb_1",
+            vec![summary("kb_1", "doc_1", "Alpha", "alpha body")],
+            1,
+        );
+        let initial_doc = sample_document("kb_1", "doc_1", "Alpha", "alpha body");
+        let _ = open_document(&mut controller, initial_doc.clone());
+
+        let target = KnowledgeDeleteTarget::Base {
+            kb_id: "kb_1".to_owned(),
+            name: "One".to_owned(),
+        };
+        assert!(controller.request_delete(target.clone()));
+        assert_eq!(controller.deleting(), Some(&target));
+        assert!(controller.cancel_delete());
+        assert!(controller.deleting().is_none());
+        assert!(!controller.cancel_delete());
+        assert!(controller.request_delete(target.clone()));
+        let plan = controller.begin_delete().expect("delete starts");
+        assert!(controller.is_mutating());
+        assert!(!controller.cancel_delete());
+        assert!(!controller.request_delete(target.clone()));
+        // Failure (500) keeps the confirmation open with an error and changes no local data.
+        let effects = controller.finish_delete(plan.ticket, &plan, Err(http(500)));
+        assert!(!controller.is_mutating());
+        assert!(effects.events.is_empty());
+        assert!(controller.deleting().is_some());
+        assert_eq!(
+            controller.delete_error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Server)
+        );
+        assert!(controller.bases().is_ready());
+        assert!(controller.document().is_ready());
+        assert_eq!(
+            match controller.bases() {
+                KnowledgePhase::Ready(page) => page.total,
+                _ => 0,
+            },
+            2
+        );
+
+        // Retry and succeed: the base disappears, the next base is auto-selected and the
+        // document area is reset (its content is gone on the server).
+        let plan = controller.begin_delete().expect("delete starts");
+        let effects = controller.finish_delete(plan.ticket, &plan, Ok(()));
+        assert!(!controller.is_mutating());
+        assert!(controller.deleting().is_none());
+        assert!(controller.delete_error().is_none());
+        let KnowledgePhase::Ready(page) = controller.bases() else {
+            panic!("bases should be ready");
+        };
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "kb_2");
+        assert_eq!(controller.selected_base(), Some("kb_2"));
+        assert!(controller.documents() == &KnowledgePhase::Idle);
+        assert!(controller.selected_document().is_none());
+        assert!(effects.reload_documents);
+        assert!(effects.events.contains(&KnowledgeEvent::SelectionChanged {
+            base_id: Some("kb_2".to_owned()),
+            document_id: None,
+        }));
+
+        // Deleting a document from an open detail clears the detail and refreshes the list.
+        let _ = load_documents(
+            &mut controller,
+            "kb_2",
+            vec![summary("kb_2", "doc_2", "Beta", "beta body")],
+            1,
+        );
+        let second_doc = sample_document("kb_2", "doc_2", "Beta", "beta body");
+        let _ = open_document(&mut controller, second_doc);
+        let target = KnowledgeDeleteTarget::Document {
+            kb_id: "kb_2".to_owned(),
+            doc_id: "doc_2".to_owned(),
+            title: "Beta".to_owned(),
+        };
+        assert!(controller.request_delete(target));
+        let plan = controller.begin_delete().expect("delete starts");
+        let effects = controller.finish_delete(plan.ticket, &plan, Ok(()));
+        assert!(controller.selected_document().is_none());
+        assert!(controller.document() == &KnowledgePhase::Idle);
+        assert_eq!(controller.selected_base(), Some("kb_2"));
+        assert!(effects.reload_documents);
+        assert!(effects.events.is_empty());
+        assert!(controller.deleting().is_none());
+
+        // Deleting the last base clears the selection and does not request a document load.
+        assert!(controller.request_delete(KnowledgeDeleteTarget::Base {
+            kb_id: "kb_2".to_owned(),
+            name: "Two".to_owned(),
+        }));
+        let plan = controller.begin_delete().expect("delete starts");
+        let effects = controller.finish_delete(plan.ticket, &plan, Ok(()));
+        assert!(controller.selected_base().is_none());
+        assert!(!effects.reload_documents);
+        let KnowledgePhase::Ready(page) = controller.bases() else {
+            panic!("bases should be ready");
+        };
+        assert!(page.items.is_empty());
+        assert_eq!(page.total, 0);
+        assert!(effects.events.contains(&KnowledgeEvent::SelectionChanged {
+            base_id: None,
+            document_id: None,
+        }));
+
+        // 401 on delete notifies the host and leaves the target pending.
+        let _ = load_bases(&mut controller, vec![base("kb_3", "Three")], 1);
+        assert!(controller.request_delete(KnowledgeDeleteTarget::Base {
+            kb_id: "kb_3".to_owned(),
+            name: "Three".to_owned(),
+        }));
+        let plan = controller.begin_delete().expect("delete starts");
+        let effects = controller.finish_delete(plan.ticket, &plan, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        assert!(controller.deleting().is_some());
+        assert_eq!(
+            controller.delete_error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Unauthenticated)
+        );
+        assert!(!controller.is_mutating());
+    }
+
+    #[test]
+    fn unauthenticated_results_from_every_flow_notify_the_host() {
+        let mut controller = seeded_controller();
+        // document list
+        let load = controller.begin_document_load(false).expect("list");
+        let request = match load {
+            KnowledgeDocumentLoad::List(request) => request,
+            _ => panic!("expected list"),
+        };
+        let effects = controller.finish_document_list(request.ticket, &request, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        // open document
+        let _ = controller.select_document("doc_1");
+        let open = controller.begin_open_document().expect("open");
+        let effects = controller.finish_open_document(open.ticket, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        // save
+        assert!(controller.start_editor_create());
+        let plan = controller
+            .begin_save_editor(&KnowledgeEditorInput {
+                title: "T".to_owned(),
+                content: "C".to_owned(),
+                ..KnowledgeEditorInput::default()
+            })
+            .expect("save plan");
+        let effects = controller.finish_save_editor(plan.ticket, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        assert!(controller.editor().is_some());
+        // delete
+        assert!(controller.cancel_editor());
+        assert!(controller.request_delete(KnowledgeDeleteTarget::Base {
+            kb_id: "kb_1".to_owned(),
+            name: "One".to_owned(),
+        }));
+        let plan = controller.begin_delete().expect("delete");
+        let effects = controller.finish_delete(plan.ticket, &plan, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        assert!(controller.deleting().is_some());
     }
 }

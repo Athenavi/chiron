@@ -3,6 +3,7 @@
 //! 业务代码不得再散落魔法值，一律从这里读取。
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::http::HeaderValue;
@@ -98,6 +99,8 @@ pub const DEFAULT_MODELS_PATH: &str = "/v1/models";
 pub const DEFAULT_WORKSPACE_PATH: &str = "/v1/workspace";
 /// 默认知识库 API 根路径（`<path>/bases`、`<path>/bases/{kb_id}/documents`、`<path>/search`）。
 pub const DEFAULT_KNOWLEDGE_PATH: &str = "/v1/knowledge";
+/// 本地 Market 目录索引路径的最大字节数（与 `chiron-gateway::market` 的读取上限一致）。
+pub const MARKET_INDEX_MAX_PATH_BYTES: usize = 4096;
 
 /// 单次模型探活的整体超时（秒）；同时受 `request_timeout` 上限约束。
 pub const MODELS_PROBE_TIMEOUT_SECS: u64 = 10;
@@ -146,6 +149,15 @@ pub const ENV_MODELS_PATH: &str = "CHIRON_GATEWAY_MODELS_PATH";
 pub const ENV_WORKSPACE_PATH: &str = "CHIRON_GATEWAY_WORKSPACE_PATH";
 /// 知识库 API 根路径环境变量。
 pub const ENV_KNOWLEDGE_PATH: &str = "CHIRON_GATEWAY_KNOWLEDGE_PATH";
+/// 部署级本地 Market JSON 索引路径环境变量；必须为绝对路径。
+pub const ENV_MARKET_INDEX: &str = "CHIRON_GATEWAY_MARKET_INDEX";
+/// 媒体字节目录环境变量（`/v1/media` 的真实文件存储）；必须为绝对路径。
+///
+/// 未设置时网关不注入 Media 存储，`/v1/media*` 返回 500（fail-closed）；设置后启动时
+/// 创建/使用该目录。目录只由服务端配置，绝不来自客户端，也不会出现在 API 响应中。
+pub const ENV_MEDIA_ROOT: &str = "CHIRON_GATEWAY_MEDIA_ROOT";
+/// 媒体目录配置的最大字节长度。
+pub const MEDIA_ROOT_MAX_PATH_BYTES: usize = 4096;
 /// 本地免口令引导开关环境变量，取布尔值。
 pub const ENV_LOCAL_BOOTSTRAP: &str = "CHIRON_GATEWAY_LOCAL_BOOTSTRAP";
 /// 口令登录失败阈值环境变量，单位次，必须大于 0。
@@ -446,6 +458,14 @@ pub struct Config {
     /// 知识库 API 根路径（`<path>/bases` 知识库、`<path>/bases/{kb_id}/documents` 文档、
     /// `<path>/search` 关键词检索）。
     pub knowledge_path: String,
+    /// 部署级本地 Market JSON 索引路径；`None` 表示 Market 目录未配置。
+    ///
+    /// 只由服务端配置/环境变量提供，绝不来自客户端；路径本身不会出现在 API 响应中。
+    pub market_index: Option<PathBuf>,
+    /// 服务端媒体字节目录；`None` 表示 Media 存储未配置（`/v1/media*` 返回 500）。
+    ///
+    /// 只由服务端配置/环境变量提供，绝不来自客户端；目录路径不会出现在 API 响应中。
+    pub media_root: Option<PathBuf>,
     /// 是否允许本机免口令铸造本地 owner 会话。
     pub local_bootstrap: bool,
     /// 口令登录在窗口内允许的最大尝试次数；达到后窗口内后续尝试返回 429。
@@ -475,6 +495,8 @@ impl Default for Config {
             models_path: DEFAULT_MODELS_PATH.to_owned(),
             workspace_path: DEFAULT_WORKSPACE_PATH.to_owned(),
             knowledge_path: DEFAULT_KNOWLEDGE_PATH.to_owned(),
+            market_index: None,
+            media_root: None,
             local_bootstrap: DEFAULT_LOCAL_BOOTSTRAP,
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: DEFAULT_LOGIN_RATE_LIMIT_WINDOW,
@@ -573,6 +595,12 @@ impl Config {
         if let Some(raw) = read(&lookup, ENV_KNOWLEDGE_PATH)? {
             config.knowledge_path = normalize_path(&raw);
         }
+        if let Some(raw) = read(&lookup, ENV_MARKET_INDEX)? {
+            config.market_index = Some(parse_market_index_path(&raw)?);
+        }
+        if let Some(raw) = read(&lookup, ENV_MEDIA_ROOT)? {
+            config.media_root = Some(parse_media_root_path(&raw)?);
+        }
         if let Some(raw) = read(&lookup, ENV_LOCAL_BOOTSTRAP)? {
             config.local_bootstrap = parse_bool(ENV_LOCAL_BOOTSTRAP, &raw)?;
         }
@@ -592,6 +620,30 @@ impl Config {
         }
 
         Ok(config)
+    }
+
+    /// 只读取并应用 `CHIRON_GATEWAY_MARKET_INDEX`，保留其它字段原样（供 CLI/桌面在构造
+    /// 各自 `Config` 后接线；未设置时保持 `market_index = None`）。
+    ///
+    /// 本方法只处理 Market 索引这一个部署配置，不会整体应用其它环境变量。
+    pub fn with_market_index_from_env(mut self) -> Result<Self, ConfigError> {
+        if let Some(raw) = read(&|key| std::env::var(key).ok(), ENV_MARKET_INDEX)? {
+            self.market_index = Some(parse_market_index_path(&raw)?);
+        }
+        Ok(self)
+    }
+
+    /// 只读取并应用 `CHIRON_GATEWAY_MEDIA_ROOT`，保留其它字段原样（供 CLI/桌面在构造
+    /// 各自 `Config` 后接线；未设置时保持 `media_root` 不变）。
+    ///
+    /// 与 [`Config::with_market_index_from_env`] 一样，本方法只处理 Media 目录这一个部署
+    /// 配置，不会整体应用其它环境变量。路径必须是绝对路径；未接线时 `AppState` 没有
+    /// Media 存储，`/v1/media*` 返回 500（fail-closed）。
+    pub fn with_media_root_from_env(mut self) -> Result<Self, ConfigError> {
+        if let Some(raw) = read(&|key| std::env::var(key).ok(), ENV_MEDIA_ROOT)? {
+            self.media_root = Some(parse_media_root_path(&raw)?);
+        }
+        Ok(self)
     }
 
     /// 心跳间隔取下限，保证不会因为 0 间隔把 runtime 打满。
@@ -673,6 +725,46 @@ fn parse_positive_usize(key: &'static str, raw: &str) -> Result<usize, ConfigErr
         });
     }
     Ok(value)
+}
+
+/// 解析必须为绝对路径、且长度有界的部署索引路径。
+fn parse_market_index_path(raw: &str) -> Result<PathBuf, ConfigError> {
+    let path = PathBuf::from(raw);
+    if raw.len() > MARKET_INDEX_MAX_PATH_BYTES {
+        return Err(ConfigError::InvalidValue {
+            key: ENV_MARKET_INDEX,
+            value: raw.to_owned(),
+            reason: "path is too long",
+        });
+    }
+    if !path.is_absolute() {
+        return Err(ConfigError::InvalidValue {
+            key: ENV_MARKET_INDEX,
+            value: raw.to_owned(),
+            reason: "expected an absolute path",
+        });
+    }
+    Ok(path)
+}
+
+/// 解析并校验服务端媒体目录：必须是长度有界的绝对路径。
+fn parse_media_root_path(raw: &str) -> Result<PathBuf, ConfigError> {
+    let path = PathBuf::from(raw);
+    if raw.len() > MEDIA_ROOT_MAX_PATH_BYTES {
+        return Err(ConfigError::InvalidValue {
+            key: ENV_MEDIA_ROOT,
+            value: raw.to_owned(),
+            reason: "path is too long",
+        });
+    }
+    if !path.is_absolute() {
+        return Err(ConfigError::InvalidValue {
+            key: ENV_MEDIA_ROOT,
+            value: raw.to_owned(),
+            reason: "expected an absolute path",
+        });
+    }
+    Ok(path)
 }
 
 /// 解析布尔取值，接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感）。
@@ -766,6 +858,7 @@ mod tests {
         assert_eq!(config.notifications_path, DEFAULT_NOTIFICATIONS_PATH);
         assert_eq!(config.models_path, DEFAULT_MODELS_PATH);
         assert_eq!(config.workspace_path, DEFAULT_WORKSPACE_PATH);
+        assert_eq!(config.market_index, None);
         assert_eq!(config.local_bootstrap, DEFAULT_LOCAL_BOOTSTRAP);
         assert_eq!(
             config.login_rate_limit_max_attempts,
@@ -870,6 +963,41 @@ mod tests {
                 "unexpected error for {key}={value}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn market_index_must_be_an_absolute_bounded_path() {
+        let path = std::env::temp_dir().join("chiron-market-index.json");
+        let raw = path.to_string_lossy().into_owned();
+        let config = Config::from_lookup(move |key| (key == ENV_MARKET_INDEX).then(|| raw.clone()))
+            .expect("absolute index path must parse");
+        assert_eq!(config.market_index, Some(path));
+
+        let error = Config::from_lookup(|key| {
+            (key == ENV_MARKET_INDEX).then(|| "relative/market.json".to_owned())
+        })
+        .expect_err("relative path must be rejected");
+        assert!(matches!(
+            error,
+            ConfigError::InvalidValue {
+                key: ENV_MARKET_INDEX,
+                ..
+            }
+        ));
+
+        let long = format!("/{}", "x".repeat(MARKET_INDEX_MAX_PATH_BYTES));
+        let error = Config::from_lookup(move |key| (key == ENV_MARKET_INDEX).then(|| long.clone()))
+            .expect_err("oversized path must be rejected");
+        assert!(matches!(
+            error,
+            ConfigError::InvalidValue {
+                key: ENV_MARKET_INDEX,
+                ..
+            }
+        ));
+
+        let absent = Config::from_lookup(|_| None).expect("unset env keeps default");
+        assert_eq!(absent.market_index, None);
     }
 
     #[test]

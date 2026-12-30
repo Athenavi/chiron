@@ -580,19 +580,21 @@ fn usage_rejects_invalid_ranges_scopes_and_corrupt_rows() {
 fn usage_fails_closed_when_schema_version_is_newer_than_supported() {
     let dir = temp_dir("newer-schema");
     let path = dir.join("chiron.db");
+    // 用「当前支持版本 + 1」而不是写死的版本号：后续迁移（v6 通知、v7 记忆等）增加后仍成立。
+    let newer = SCHEMA_VERSION + 1;
     {
         let raw = Connection::open(&path).expect("create raw database");
-        raw.execute_batch("PRAGMA user_version = 6;")
+        raw.execute_batch(&format!("PRAGMA user_version = {newer};"))
             .expect("set newer schema version");
     }
-    let error = SqliteStore::open(&path).expect_err("schema newer than v5 must be rejected");
+    let error = SqliteStore::open(&path).expect_err("schema newer than supported must be rejected");
     assert!(
         matches!(
             error,
             StoreError::UnsupportedSchema {
-                found: 6,
+                found,
                 supported
-            } if supported == SCHEMA_VERSION
+            } if found == newer && supported == SCHEMA_VERSION
         ),
         "{error:?}"
     );

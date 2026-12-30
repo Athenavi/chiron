@@ -152,7 +152,9 @@ async fn sqlite_gateway_client_memory_round_trip() {
         .await
         .expect("alice login");
     let bob = client_for_base(&base);
-    bob.login("bob@example.com", PASSWORD).await.expect("bob login");
+    bob.login("bob@example.com", PASSWORD)
+        .await
+        .expect("bob login");
     let reader = client_for_base(&base);
     reader
         .login("reader@example.com", PASSWORD)
@@ -160,7 +162,10 @@ async fn sqlite_gateway_client_memory_round_trip() {
         .expect("reader login");
 
     // 初始为空：真实空列表（不是错误）。
-    let empty = alice.list_memories(&MemoryQuery::new()).await.expect("empty list");
+    let empty = alice
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect("empty list");
     assert_eq!(empty.total, 0);
     assert!(empty.items.is_empty());
     assert_eq!(empty.limit, 20);
@@ -175,8 +180,12 @@ async fn sqlite_gateway_client_memory_round_trip() {
     // 创建：用户级偏好 + 会话级摘要。
     let created = alice
         .create_memory(
-            &MemoryCreateRequest::new("Prefers keyword search over vectors", MemoryKind::Preference, MemoryScope::User)
-                .with_tags(["search", "#ui", "ui"]),
+            &MemoryCreateRequest::new(
+                "Prefers keyword search over vectors",
+                MemoryKind::Preference,
+                MemoryScope::User,
+            )
+            .with_tags(["search", "#ui", "ui"]),
         )
         .await
         .expect("create user memory");
@@ -191,18 +200,28 @@ async fn sqlite_gateway_client_memory_round_trip() {
 
     let session_memory = alice
         .create_memory(
-            &MemoryCreateRequest::new("Decision: keep LIKE-based keyword search", MemoryKind::Summary, MemoryScope::Session)
-                .with_session_id(&session.id)
-                .with_tags(["decision"]),
+            &MemoryCreateRequest::new(
+                "Decision: keep LIKE-based keyword search",
+                MemoryKind::Summary,
+                MemoryScope::Session,
+            )
+            .with_session_id(&session.id)
+            .with_tags(["decision"]),
         )
         .await
         .expect("create session memory");
     assert_eq!(session_memory.scope, MemoryScope::Session);
-    assert_eq!(session_memory.session_id.as_deref(), Some(session.id.as_str()));
+    assert_eq!(
+        session_memory.session_id.as_deref(),
+        Some(session.id.as_str())
+    );
     let session_memory_id = session_memory.id.clone();
 
     // 列表 / 过滤 / 关键词 / 分页。
-    let all = alice.list_memories(&MemoryQuery::new()).await.expect("list all");
+    let all = alice
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect("list all");
     assert_eq!(all.total, 2);
     assert_eq!(all.limit, 20);
     assert_eq!(all.offset, 0);
@@ -288,20 +307,33 @@ async fn sqlite_gateway_client_memory_round_trip() {
 
     // 400 校验错误：客户端保持登录；不写入任何内容。
     let invalid = alice
-        .create_memory(&MemoryCreateRequest::new("   ", MemoryKind::Fact, MemoryScope::User))
+        .create_memory(&MemoryCreateRequest::new(
+            "   ",
+            MemoryKind::Fact,
+            MemoryScope::User,
+        ))
         .await
         .expect_err("blank content");
-    assert!(matches!(invalid, ClientError::HttpStatus { status: 400, .. }), "{invalid}");
+    assert!(
+        matches!(invalid, ClientError::HttpStatus { status: 400, .. }),
+        "{invalid}"
+    );
     let invalid_limit = alice
         .list_memories(&MemoryQuery::new().with_pagination(101, 0))
         .await
         .expect_err("limit over max");
-    assert!(matches!(invalid_limit, ClientError::HttpStatus { status: 400, .. }), "{invalid_limit}");
+    assert!(
+        matches!(invalid_limit, ClientError::HttpStatus { status: 400, .. }),
+        "{invalid_limit}"
+    );
     let invalid_update = alice
         .update_memory(&user_memory_id, &MemoryUpdateRequest::new())
         .await
         .expect_err("empty update");
-    assert!(matches!(invalid_update, ClientError::HttpStatus { status: 400, .. }), "{invalid_update}");
+    assert!(
+        matches!(invalid_update, ClientError::HttpStatus { status: 400, .. }),
+        "{invalid_update}"
+    );
     let bad_session = alice
         .create_memory(
             &MemoryCreateRequest::new("x", MemoryKind::Note, MemoryScope::Session)
@@ -309,11 +341,17 @@ async fn sqlite_gateway_client_memory_round_trip() {
         )
         .await
         .expect_err("foreign / missing session");
-    assert!(matches!(bad_session, ClientError::HttpStatus { status: 400, .. }), "{bad_session}");
+    assert!(
+        matches!(bad_session, ClientError::HttpStatus { status: 400, .. }),
+        "{bad_session}"
+    );
     assert!(alice.is_authenticated());
 
     // 跨用户隔离：bob 看不到、读不到、改不到、删不到、purge 不到 alice 的条目。
-    let bob_list = bob.list_memories(&MemoryQuery::new()).await.expect("bob list");
+    let bob_list = bob
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect("bob list");
     assert_eq!(bob_list.total, 0);
     let bob_search = bob
         .list_memories(&MemoryQuery::new().with_search("keyword"))
@@ -322,16 +360,26 @@ async fn sqlite_gateway_client_memory_round_trip() {
     assert_eq!(bob_search.total, 0);
     for error in [
         bob.get_memory(&user_memory_id).await.expect_err("bob get"),
-        bob.update_memory(&user_memory_id, &MemoryUpdateRequest::new().with_content("stolen"))
+        bob.update_memory(
+            &user_memory_id,
+            &MemoryUpdateRequest::new().with_content("stolen"),
+        )
+        .await
+        .expect_err("bob update"),
+        bob.delete_memory(&user_memory_id)
             .await
-            .expect_err("bob update"),
-        bob.delete_memory(&user_memory_id).await.expect_err("bob delete"),
+            .expect_err("bob delete"),
     ] {
-        assert!(matches!(error, ClientError::HttpStatus { status: 404, .. }), "{error}");
+        assert!(
+            matches!(error, ClientError::HttpStatus { status: 404, .. }),
+            "{error}"
+        );
     }
     assert!(bob.is_authenticated());
     assert_eq!(
-        bob.purge_memories(&MemoryPurgeRequest::all()).await.expect("bob purge"),
+        bob.purge_memories(&MemoryPurgeRequest::all())
+            .await
+            .expect("bob purge"),
         0
     );
     let alice_still = alice
@@ -341,13 +389,23 @@ async fn sqlite_gateway_client_memory_round_trip() {
     assert_eq!(alice_still.content, "Prefers SQLite LIKE keyword search");
 
     // readonly：读可以（空），写 403 且令牌保留。
-    let reader_list = reader.list_memories(&MemoryQuery::new()).await.expect("reader list");
+    let reader_list = reader
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect("reader list");
     assert_eq!(reader_list.total, 0);
     let reader_create = reader
-        .create_memory(&MemoryCreateRequest::new("nope", MemoryKind::Fact, MemoryScope::User))
+        .create_memory(&MemoryCreateRequest::new(
+            "nope",
+            MemoryKind::Fact,
+            MemoryScope::User,
+        ))
         .await
         .expect_err("reader create");
-    assert!(matches!(reader_create, ClientError::HttpStatus { status: 403, .. }), "{reader_create}");
+    assert!(
+        matches!(reader_create, ClientError::HttpStatus { status: 403, .. }),
+        "{reader_create}"
+    );
     assert!(reader.is_authenticated());
 
     // purge：先按 kind 删除一条，再全量删除；返回真实删除行数。
@@ -356,15 +414,20 @@ async fn sqlite_gateway_client_memory_round_trip() {
         .await
         .expect("purge notes");
     assert_eq!(purged, 1);
-    let remaining = alice.list_memories(&MemoryQuery::new()).await.expect("remaining");
+    let remaining = alice
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect("remaining");
     assert_eq!(remaining.total, 1);
     assert_eq!(remaining.items[0].id, session_memory_id);
 
     // 为持久化检查再创建一条用户级记忆。
     let persisted = alice
-        .create_memory(
-            &MemoryCreateRequest::new("survives restart", MemoryKind::Fact, MemoryScope::User),
-        )
+        .create_memory(&MemoryCreateRequest::new(
+            "survives restart",
+            MemoryKind::Fact,
+            MemoryScope::User,
+        ))
         .await
         .expect("create persisted");
     let persisted_id = persisted.id.clone();
@@ -465,7 +528,10 @@ async fn memory_requests_encode_urls_and_bodies_and_map_auth_errors() {
     ])
     .await;
     let client = client_for_base(&server.base_url());
-    let user = client.bootstrap_local().await.expect("bootstrap through stub");
+    let user = client
+        .bootstrap_local()
+        .await
+        .expect("bootstrap through stub");
     assert_eq!(user.id, "usr_1");
 
     let query = MemoryQuery::new()
@@ -516,16 +582,33 @@ async fn memory_requests_encode_urls_and_bodies_and_map_auth_errors() {
     assert_eq!(deleted, 3);
 
     // 401 clears the token; the next call fails locally without another request.
-    let unauthorized = client.list_memories(&MemoryQuery::new()).await.expect_err("401");
-    assert!(matches!(unauthorized, ClientError::Unauthenticated(_)), "{unauthorized}");
+    let unauthorized = client
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect_err("401");
+    assert!(
+        matches!(unauthorized, ClientError::Unauthenticated(_)),
+        "{unauthorized}"
+    );
     assert!(!client.is_authenticated());
     let count_before = server.request_count();
-    let after = client.list_memories(&MemoryQuery::new()).await.expect_err("local auth");
+    let after = client
+        .list_memories(&MemoryQuery::new())
+        .await
+        .expect_err("local auth");
     assert!(matches!(after, ClientError::Unauthenticated(_)), "{after}");
-    assert_eq!(server.request_count(), count_before, "no request after local sign-out");
+    assert_eq!(
+        server.request_count(),
+        count_before,
+        "no request after local sign-out"
+    );
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 8, "bootstrap + list/get/create/update/delete/purge + 401");
+    assert_eq!(
+        requests.len(),
+        8,
+        "bootstrap + list/get/create/update/delete/purge + 401"
+    );
     assert_eq!(requests[0].method, "POST");
     assert_eq!(requests[0].target, "/v1/auth/session");
 
@@ -553,7 +636,10 @@ async fn memory_requests_encode_urls_and_bodies_and_map_auth_errors() {
     assert_eq!(create_body["scope"], "session");
     assert_eq!(create_body["sessionId"], "sess_1");
     assert_eq!(create_body["tags"], json!(["a", "b"]));
-    assert!(create_body.get("source").is_none(), "source is server-controlled");
+    assert!(
+        create_body.get("source").is_none(),
+        "source is server-controlled"
+    );
 
     let update = &requests[4];
     assert_eq!(update.method, "PATCH");
@@ -561,7 +647,10 @@ async fn memory_requests_encode_urls_and_bodies_and_map_auth_errors() {
     let update_body = update.body_json();
     assert_eq!(update_body["content"], "second updated");
     assert_eq!(update_body["tags"], json!(["only"]));
-    assert!(update_body.get("kind").is_none(), "absent fields are omitted");
+    assert!(
+        update_body.get("kind").is_none(),
+        "absent fields are omitted"
+    );
     assert!(update_body.get("scope").is_none());
     assert!(update_body.get("sessionId").is_none());
 
@@ -573,12 +662,15 @@ async fn memory_requests_encode_urls_and_bodies_and_map_auth_errors() {
     assert_eq!(purge.method, "POST");
     assert_eq!(purge.target, "/v1/memories/purge");
     let purge_body = purge.body_json();
-    assert_eq!(purge_body, json!({
-        "confirm": true,
-        "kind": "note",
-        "scope": "session",
-        "sessionId": "sess_2"
-    }));
+    assert_eq!(
+        purge_body,
+        json!({
+            "confirm": true,
+            "kind": "note",
+            "scope": "session",
+            "sessionId": "sess_2"
+        })
+    );
 
     let failed = &requests[7];
     assert_eq!(failed.method, "GET");
@@ -604,16 +696,32 @@ async fn memory_error_statuses_map_to_http_status_and_keep_token() {
     client.bootstrap_local().await.expect("bootstrap");
 
     let bad_request = client
-        .create_memory(&MemoryCreateRequest::new("x", MemoryKind::Fact, MemoryScope::User))
+        .create_memory(&MemoryCreateRequest::new(
+            "x",
+            MemoryKind::Fact,
+            MemoryScope::User,
+        ))
         .await
         .expect_err("400");
-    assert!(matches!(bad_request, ClientError::HttpStatus { status: 400, .. }), "{bad_request}");
+    assert!(
+        matches!(bad_request, ClientError::HttpStatus { status: 400, .. }),
+        "{bad_request}"
+    );
     let not_found = client.get_memory("missing").await.expect_err("404");
-    assert!(matches!(not_found, ClientError::HttpStatus { status: 404, .. }), "{not_found}");
+    assert!(
+        matches!(not_found, ClientError::HttpStatus { status: 404, .. }),
+        "{not_found}"
+    );
     let internal = client
         .list_memories(&MemoryQuery::new())
         .await
         .expect_err("500");
-    assert!(matches!(internal, ClientError::HttpStatus { status: 500, .. }), "{internal}");
-    assert!(client.is_authenticated(), "400/404/500 never clear the token");
+    assert!(
+        matches!(internal, ClientError::HttpStatus { status: 500, .. }),
+        "{internal}"
+    );
+    assert!(
+        client.is_authenticated(),
+        "400/404/500 never clear the token"
+    );
 }

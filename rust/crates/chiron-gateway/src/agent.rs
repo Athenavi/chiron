@@ -616,6 +616,21 @@ pub(crate) async fn execute_turn(
     user: &AuthUser,
     session_id: &str,
 ) -> Result<TurnResponse, TurnFailure> {
+    execute_turn_with_instructions(state, user, session_id, None).await
+}
+
+/// 与 [`execute_turn`] 相同，但可额外前置一条**本次回合专用**的 system 指令（Agent Profile）。
+///
+/// `profile_instructions` 只来自当前认证用户自己拥有且已启用的 Agent Profile（由调用方在
+/// 读取/校验后传入），只作为临时 `ProviderMessage::System` 加到本次 Provider 请求开头；
+/// 不写入 `messages` 表、不改变会话历史，也不改变后续回合。为 `None` 时行为与
+/// [`execute_turn`] 完全一致。Skills 上下文仍按原逻辑注入。
+pub(crate) async fn execute_turn_with_instructions(
+    state: &AppState,
+    user: &AuthUser,
+    session_id: &str,
+    profile_instructions: Option<&str>,
+) -> Result<TurnResponse, TurnFailure> {
     let store = state.session_store();
     let history = match store.try_list_agent_messages(user, session_id) {
         MessageOutcome::Ok(list) => list,
@@ -632,6 +647,33 @@ pub(crate) async fn execute_turn(
     let Some(agent) = state.agent().cloned() else {
         return Err(TurnFailure::AgentUnavailable);
     };
+    // 在占用会话 / 创建回合之前构造 Provider 消息并注入 Skills 上下文：技能存储失败时
+    // fail-closed 返回错误，但不会留下一条无人收尾的 running 回合。
+    let mut provider_messages = provider_messages_from_history(&history);
+    // Skills 上下文（真实生效的最小接缝）：按当前认证用户的 `id` + `tenant_id` 读取已启用技能，
+    // 作为一条**临时** System 消息前置到本次 Provider 请求；不写入 `messages` 表，不改变历史。
+    // `history_len` 在插入后取值，因此写回的新消息切片仍然只包含运行时新生成的消息。
+    // 存储不可用/损坏时 fail-closed：不让回合在缺少技能上下文的情况下继续。
+    if let Some(skills) = state.skills_store() {
+        match skills.try_skill_context_for_turn(user) {
+            crate::skills::SkillOutcome::Success(Some(context)) => {
+                provider_messages.insert(0, ProviderMessage::System(context));
+            }
+            crate::skills::SkillOutcome::Success(None) => {}
+            crate::skills::SkillOutcome::Unavailable
+            | crate::skills::SkillOutcome::Invalid
+            | crate::skills::SkillOutcome::NotFound
+            | crate::skills::SkillOutcome::Conflict => {
+                return Err(TurnFailure::StorageUnavailable);
+            }
+        }
+    }
+    // Agent Profile 的系统指令（真实生效的最小接缝）：只针对本次 run 调用，放在最前面，
+    // 作为临时 System 消息交给 Provider；不落库、不覆盖 Skills 上下文，也不影响普通 Chat 回合。
+    if let Some(instructions) = profile_instructions {
+        provider_messages.insert(0, ProviderMessage::System(instructions.to_owned()));
+    }
+    let history_len = provider_messages.len();
     // 原子占用会话（active 登记 + 会话占用）：已有 active 或收尾中的回合时立即 409，不创建
     // 回合、不写消息/事件、不调用 Provider。后续任何提前返回都会 drop 守卫并释放占用。
     let cancel = CancelHandle::new();
@@ -648,8 +690,6 @@ pub(crate) async fn execute_turn(
         MessageOutcome::Unavailable => return Err(TurnFailure::StorageUnavailable),
     }
 
-    let provider_messages = provider_messages_from_history(&history);
-    let history_len = provider_messages.len();
     let failure_turn_id = turn_id.clone();
     let task = TurnTask {
         state: state.clone(),

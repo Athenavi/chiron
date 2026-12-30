@@ -14,13 +14,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
+use chiron_gateway::AppState;
 use chiron_gateway::auth::NewUser;
 use chiron_gateway::config::{
     Config, DEFAULT_KNOWLEDGE_PATH, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FORBIDDEN,
     ERROR_CODE_INTERNAL, ERROR_CODE_NOT_FOUND, ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_NOT_FOUND,
 };
 use chiron_gateway::router::router;
-use chiron_gateway::AppState;
 use chiron_store::SqliteStore;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -75,7 +75,9 @@ fn with_token(mut request: Request<Body>, token: &str) -> Request<Body> {
 }
 
 fn app_from(state: AppState) -> Router {
-    let addr: SocketAddr = LOOPBACK_PEER.parse().expect("peer must be a socket address");
+    let addr: SocketAddr = LOOPBACK_PEER
+        .parse()
+        .expect("peer must be a socket address");
     router(state).layer(MockConnectInfo(addr))
 }
 
@@ -227,7 +229,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // A bogus bearer token is 401, not an anonymous fallback to the local owner.
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases")), "chiron_bogus"),
+        with_token(
+            request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases")),
+            "chiron_bogus",
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
@@ -287,7 +292,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // Only the single valid knowledge base exists after all rejected creates.
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases")), &token),
+        with_token(
+            request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -347,17 +355,17 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["name"], "Field guide");
     assert_eq!(body["data"]["description"], "team notes");
-    let (status, body) = call(
-        &app,
-        with_token(request("GET", &base_uri), &token),
-    )
-    .await;
+    let (status, body) = call(&app, with_token(request("GET", &base_uri), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["name"], "Field guide");
     let (status, body) = call(
         &app,
         with_token(
-            json_request("PATCH", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_missing"), &json!({ "name": "x" })),
+            json_request(
+                "PATCH",
+                &format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_missing"),
+                &json!({ "name": "x" }),
+            ),
             &token,
         ),
     )
@@ -384,7 +392,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert!(doc_id.starts_with("doc_"), "{doc_id}");
     assert_eq!(doc["kbId"], kb_id.as_str());
     assert_eq!(doc["title"], "Rust notes");
-    assert_eq!(doc["content"], "Ownership and the borrow checker.\nSecond line.");
+    assert_eq!(
+        doc["content"],
+        "Ownership and the borrow checker.\nSecond line."
+    );
     assert_eq!(doc["format"], "text");
     assert_eq!(doc["source"], "handbook");
     assert_eq!(doc["tags"], json!(["rust", "notes"]));
@@ -445,7 +456,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     let items = body["data"]["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);
     for item in items {
-        assert!(item.get("content").is_none(), "list must not return full content");
+        assert!(
+            item.get("content").is_none(),
+            "list must not return full content"
+        );
         assert!(item["id"].is_string());
         assert!(item["title"].is_string());
         assert!(item["contentBytes"].is_u64());
@@ -460,7 +474,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert_eq!(body["data"]["items"][0]["id"], second_id.as_str());
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{docs_uri}?limit=1&offset=1")), &token),
+        with_token(
+            request("GET", &format!("{docs_uri}?limit=1&offset=1")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -469,7 +486,13 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert_eq!(body["data"]["offset"], 1);
     assert_eq!(body["data"]["items"].as_array().expect("items").len(), 1);
     // Invalid pagination on every list / search surface is 400.
-    for query in ["limit=0", "limit=101", "limit=abc", "offset=-1", "offset=abc"] {
+    for query in [
+        "limit=0",
+        "limit=101",
+        "limit=abc",
+        "offset=-1",
+        "offset=abc",
+    ] {
         for uri in [
             format!("{DEFAULT_KNOWLEDGE_PATH}/bases?{query}"),
             format!("{docs_uri}?{query}"),
@@ -496,7 +519,11 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     let (status, body) = call(
         &app,
         with_token(
-            json_request("PATCH", &doc_uri_value, &json!({ "title": "  Rust ownership  " })),
+            json_request(
+                "PATCH",
+                &doc_uri_value,
+                &json!({ "title": "  Rust ownership  " }),
+            ),
             &token,
         ),
     )
@@ -522,13 +549,12 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert_eq!(body["data"]["content"], "Updated body");
     assert_eq!(body["data"]["contentBytes"], 12);
     assert_eq!(body["data"]["format"], "markdown");
-    assert!(body["data"]["source"].is_null(), "empty source clears it: {body}");
+    assert!(
+        body["data"]["source"].is_null(),
+        "empty source clears it: {body}"
+    );
     assert_eq!(body["data"]["tags"], json!([]));
-    let (status, body) = call(
-        &app,
-        with_token(request("GET", &doc_uri_value), &token),
-    )
-    .await;
+    let (status, body) = call(&app, with_token(request("GET", &doc_uri_value), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["content"], "Updated body");
     // Invalid updates leave the document untouched.
@@ -548,21 +574,25 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
         assert_error(&body, ERROR_CODE_BAD_REQUEST);
     }
-    let (status, body) = call(
-        &app,
-        with_token(request("GET", &doc_uri_value), &token),
-    )
-    .await;
+    let (status, body) = call(&app, with_token(request("GET", &doc_uri_value), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["title"], "Rust ownership");
     assert_eq!(body["data"]["content"], "Updated body");
     // Unknown ids / bases are 404 on read, update and delete.
     for (method, uri, body_opt) in [
         ("GET", doc_uri(&kb_id, "doc_missing"), None),
-        ("PATCH", doc_uri(&kb_id, "doc_missing"), Some(json!({ "title": "x" }))),
+        (
+            "PATCH",
+            doc_uri(&kb_id, "doc_missing"),
+            Some(json!({ "title": "x" })),
+        ),
         ("DELETE", doc_uri(&kb_id, "doc_missing"), None),
         ("GET", doc_uri("kb_missing", &doc_id), None),
-        ("PATCH", doc_uri("kb_missing", &doc_id), Some(json!({ "title": "x" }))),
+        (
+            "PATCH",
+            doc_uri("kb_missing", &doc_id),
+            Some(json!({ "title": "x" })),
+        ),
         ("DELETE", doc_uri("kb_missing", &doc_id), None),
     ] {
         let req = match body_opt {
@@ -577,7 +607,7 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // Keyword search is real and reports exactly what matched, with real snippets.
     let search_uri = format!("{DEFAULT_KNOWLEDGE_PATH}/search");
     for bad_query in [
-        format!("{search_uri}"),
+        search_uri.to_string(),
         format!("{search_uri}?q="),
         format!("{search_uri}?q=%20%20"),
     ] {
@@ -596,10 +626,22 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     let hit = &body["data"]["items"][0];
     assert_eq!(hit["document"]["id"], doc_id.as_str());
     assert_eq!(hit["document"]["kbId"], kb_id.as_str());
-    assert!(hit["snippet"].as_str().expect("snippet").contains("Updated body"), "{body}");
+    assert!(
+        hit["snippet"]
+            .as_str()
+            .expect("snippet")
+            .contains("Updated body"),
+        "{body}"
+    );
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{search_uri}?q=RUST%20ownership&kb_id={kb_id}")), &token),
+        with_token(
+            request(
+                "GET",
+                &format!("{search_uri}?q=RUST%20ownership&kb_id={kb_id}"),
+            ),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -608,14 +650,20 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // Filtering to a KB that does not exist (for this user) is 404.
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{search_uri}?q=rust&kb_id=kb_missing")), &token),
+        with_token(
+            request("GET", &format!("{search_uri}?q=rust&kb_id=kb_missing")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_error(&body, ERROR_CODE_NOT_FOUND);
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{search_uri}?q=nothing-matches")), &token),
+        with_token(
+            request("GET", &format!("{search_uri}?q=nothing-matches")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -624,13 +672,19 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // Search pagination is real too.
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{search_uri}?q=body&limit=1&offset=0")), &token),
+        with_token(
+            request("GET", &format!("{search_uri}?q=body&limit=1&offset=0")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["limit"], 1);
     // Oversized / too-many-term / NUL queries are 400 on search and lists.
-    let many_terms = (0..9).map(|i| format!("t{i}")).collect::<Vec<_>>().join("%20");
+    let many_terms = (0..9)
+        .map(|i| format!("t{i}"))
+        .collect::<Vec<_>>()
+        .join("%20");
     for query in [
         format!("q={}", "a".repeat(201)),
         format!("q={many_terms}"),
@@ -662,7 +716,13 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     }
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases?limit=2&offset=0")), &token),
+        with_token(
+            request(
+                "GET",
+                &format!("{DEFAULT_KNOWLEDGE_PATH}/bases?limit=2&offset=0"),
+            ),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -671,7 +731,13 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert_eq!(body["data"]["limit"], 2);
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases?limit=2&offset=2")), &token),
+        with_token(
+            request(
+                "GET",
+                &format!("{DEFAULT_KNOWLEDGE_PATH}/bases?limit=2&offset=2"),
+            ),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -679,7 +745,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // The `q` filter on the list is a real keyword match over names / descriptions.
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases?q=guide")), &token),
+        with_token(
+            request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases?q=guide")),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -687,11 +756,7 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     assert_eq!(body["data"]["items"][0]["id"], kb_id.as_str());
 
     // Deleting a document is 204 with no body; the doc disappears from reads and search.
-    let status = call_empty(
-        &app,
-        with_token(request("DELETE", &doc_uri_value), &token),
-    )
-    .await;
+    let status = call_empty(&app, with_token(request("DELETE", &doc_uri_value), &token)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = call(&app, with_token(request("GET", &doc_uri_value), &token)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -702,21 +767,17 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["total"], 0, "{body}");
-    let (status, body) = call(
-        &app,
-        with_token(request("DELETE", &doc_uri_value), &token),
-    )
-    .await;
+    let (status, body) = call(&app, with_token(request("DELETE", &doc_uri_value), &token)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     // Deleting a knowledge base cascades: its documents are gone and ids are 404 again.
-    let status = call_empty(
-        &app,
-        with_token(request("DELETE", &base_uri), &token),
-    )
-    .await;
+    let status = call_empty(&app, with_token(request("DELETE", &base_uri), &token)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    for uri in [base_uri.clone(), docs_uri.clone(), doc_uri(&kb_id, &second_id)] {
+    for uri in [
+        base_uri.clone(),
+        docs_uri.clone(),
+        doc_uri(&kb_id, &second_id),
+    ] {
         let (status, body) = call(&app, with_token(request("GET", &uri), &token)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
         assert_error(&body, ERROR_CODE_NOT_FOUND);
@@ -727,7 +788,10 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["total"], 0, "cascaded documents must not be searchable");
+    assert_eq!(
+        body["data"]["total"], 0,
+        "cascaded documents must not be searchable"
+    );
     let (status, body) = call(&app, with_token(request("DELETE", &base_uri), &token)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
@@ -778,11 +842,17 @@ async fn cross_user_access_is_404_and_readonly_is_403() {
     let bob_kb = body["data"]["id"].as_str().expect("kb id").to_owned();
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases")), &bob),
+        with_token(
+            request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/bases")),
+            &bob,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["total"], 1, "Bob must only see his own knowledge base");
+    assert_eq!(
+        body["data"]["total"], 1,
+        "Bob must only see his own knowledge base"
+    );
     assert_eq!(body["data"]["items"][0]["id"], bob_kb.as_str());
 
     // ... but every attempt to touch Alice's ids is 404, with the same generic body as a
@@ -792,9 +862,17 @@ async fn cross_user_access_is_404_and_readonly_is_403() {
         ("PATCH", kb_uri.clone(), Some(json!({ "name": "stolen" }))),
         ("DELETE", kb_uri.clone(), None),
         ("GET", docs_uri.clone(), None),
-        ("POST", docs_uri.clone(), Some(json!({ "title": "injected", "content": "evil" }))),
+        (
+            "POST",
+            docs_uri.clone(),
+            Some(json!({ "title": "injected", "content": "evil" })),
+        ),
         ("GET", doc_uri_value.clone(), None),
-        ("PATCH", doc_uri_value.clone(), Some(json!({ "title": "stolen" }))),
+        (
+            "PATCH",
+            doc_uri_value.clone(),
+            Some(json!({ "title": "stolen" })),
+        ),
         ("DELETE", doc_uri_value.clone(), None),
     ] {
         let req = match body_opt {
@@ -845,11 +923,27 @@ async fn cross_user_access_is_404_and_readonly_is_403() {
         assert_eq!(body["data"]["total"], 0, "{uri}: {body}");
     }
     for (method, uri, body_opt) in [
-        ("POST", format!("{DEFAULT_KNOWLEDGE_PATH}/bases"), Some(json!({ "name": "reader base" }))),
-        ("PATCH", kb_uri.clone(), Some(json!({ "name": "reader rename" }))),
+        (
+            "POST",
+            format!("{DEFAULT_KNOWLEDGE_PATH}/bases"),
+            Some(json!({ "name": "reader base" })),
+        ),
+        (
+            "PATCH",
+            kb_uri.clone(),
+            Some(json!({ "name": "reader rename" })),
+        ),
         ("DELETE", kb_uri.clone(), None),
-        ("POST", docs_uri.clone(), Some(json!({ "title": "reader", "content": "nope" }))),
-        ("PATCH", doc_uri_value.clone(), Some(json!({ "title": "reader" }))),
+        (
+            "POST",
+            docs_uri.clone(),
+            Some(json!({ "title": "reader", "content": "nope" })),
+        ),
+        (
+            "PATCH",
+            doc_uri_value.clone(),
+            Some(json!({ "title": "reader" })),
+        ),
         ("DELETE", doc_uri_value.clone(), None),
     ] {
         let req = match body_opt {
@@ -897,7 +991,10 @@ async fn cross_user_access_is_404_and_readonly_is_403() {
     }
     let (status, body) = call(
         &app,
-        with_token(request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/search?q=bob%27s")), &alice),
+        with_token(
+            request("GET", &format!("{DEFAULT_KNOWLEDGE_PATH}/search?q=bob%27s")),
+            &alice,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -914,30 +1011,61 @@ async fn routes_fail_closed_without_a_knowledge_store() {
 
     for (method, uri, body_opt) in [
         ("GET", format!("{DEFAULT_KNOWLEDGE_PATH}/bases"), None),
-        ("POST", format!("{DEFAULT_KNOWLEDGE_PATH}/bases"), Some(json!({ "name": "x" }))),
+        (
+            "POST",
+            format!("{DEFAULT_KNOWLEDGE_PATH}/bases"),
+            Some(json!({ "name": "x" })),
+        ),
         ("GET", format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x"), None),
-        ("PATCH", format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x"), Some(json!({ "name": "y" }))),
-        ("DELETE", format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x"), None),
-        ("GET", format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x/documents"), None),
+        (
+            "PATCH",
+            format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x"),
+            Some(json!({ "name": "y" })),
+        ),
+        (
+            "DELETE",
+            format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x"),
+            None,
+        ),
+        (
+            "GET",
+            format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x/documents"),
+            None,
+        ),
         (
             "POST",
             format!("{DEFAULT_KNOWLEDGE_PATH}/bases/kb_x/documents"),
             Some(json!({ "title": "t", "content": "c" })),
         ),
         ("GET", doc_uri("kb_x", "doc_x"), None),
-        ("PATCH", doc_uri("kb_x", "doc_x"), Some(json!({ "title": "y" }))),
+        (
+            "PATCH",
+            doc_uri("kb_x", "doc_x"),
+            Some(json!({ "title": "y" })),
+        ),
         ("DELETE", doc_uri("kb_x", "doc_x"), None),
-        ("GET", format!("{DEFAULT_KNOWLEDGE_PATH}/search?q=alpha"), None),
+        (
+            "GET",
+            format!("{DEFAULT_KNOWLEDGE_PATH}/search?q=alpha"),
+            None,
+        ),
     ] {
         let req = match body_opt {
             Some(body) => with_token(json_request(method, &uri, &body), &token),
             None => with_token(request(method, &uri), &token),
         };
         let (status, body) = call(&app, req).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{method} {uri}: {body}");
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{method} {uri}: {body}"
+        );
         assert_error(&body, ERROR_CODE_INTERNAL);
         let debug = body.to_string();
-        assert!(!debug.contains("sqlite"), "internal details must not leak: {debug}");
+        assert!(
+            !debug.contains("sqlite"),
+            "internal details must not leak: {debug}"
+        );
     }
 
     // Invalid bodies are still rejected as 400 before the missing store is consulted.

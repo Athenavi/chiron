@@ -14,8 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, CreateKnowledgeBaseRequest,
-    CreateKnowledgeDocumentRequest, HttpChironClient, KnowledgeBasePage,
-    KnowledgeDocumentSummary, KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+    CreateKnowledgeDocumentRequest, HttpChironClient, KnowledgeBasePage, KnowledgeDocumentSummary,
+    KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
 };
 use chiron_gateway::AppState;
 use chiron_gateway::config::Config;
@@ -135,10 +135,10 @@ async fn knowledge_builds_urls_and_bodies_and_parses_round_trip_payloads() {
                 "total": 3, "limit": 2, "offset": 1
             })),
         ), // list bases
-        StubResponse::json(201, envelope(base_created.clone())), // create base
-        StubResponse::json(200, envelope(base_created.clone())), // get base
-        StubResponse::json(200, envelope(base_renamed.clone())), // rename base
-        StubResponse::empty(204),                               // delete base
+        StubResponse::json(201, envelope(base_created.clone())),                // create base
+        StubResponse::json(200, envelope(base_created.clone())),                // get base
+        StubResponse::json(200, envelope(base_renamed.clone())),                // rename base
+        StubResponse::empty(204),                                               // delete base
         StubResponse::json(
             200,
             envelope(json!({
@@ -146,12 +146,12 @@ async fn knowledge_builds_urls_and_bodies_and_parses_round_trip_payloads() {
                 "total": 1, "limit": 20, "offset": 0
             })),
         ), // list docs
-        StubResponse::json(201, envelope(created_doc.clone())), // create doc
-        StubResponse::json(200, envelope(document.clone())),    // get doc
-        StubResponse::json(200, envelope(updated_doc.clone())), // update doc
-        StubResponse::empty(204),                               // delete doc
-        StubResponse::json(200, envelope(search_page_json.clone())), // search
-        StubResponse::json(200, envelope(empty_search_page)),   // search no hits
+        StubResponse::json(201, envelope(created_doc.clone())),                 // create doc
+        StubResponse::json(200, envelope(document.clone())),                    // get doc
+        StubResponse::json(200, envelope(updated_doc.clone())),                 // update doc
+        StubResponse::empty(204),                                               // delete doc
+        StubResponse::json(200, envelope(search_page_json.clone())),            // search
+        StubResponse::json(200, envelope(empty_search_page)),                   // search no hits
         StubResponse::json(404, error_body("not_found", "resource not found")), // missing base
         StubResponse::json(400, error_body("bad_request", "knowledge base is invalid")), // invalid rename
         StubResponse::json(401, error_body("unauthorized", "authentication required")), // expired token
@@ -199,10 +199,7 @@ async fn knowledge_builds_urls_and_bodies_and_parses_round_trip_payloads() {
     assert_eq!(created.id, "kb/1 x");
     assert_eq!(created.name, "New base");
 
-    let fetched = client
-        .get_knowledge_base("kb/1 x")
-        .await
-        .expect("get base");
+    let fetched = client.get_knowledge_base("kb/1 x").await.expect("get base");
     assert_eq!(fetched, created);
     let renamed = client
         .rename_knowledge_base("kb/1 x", "Renamed base")
@@ -242,27 +239,33 @@ async fn knowledge_builds_urls_and_bodies_and_parses_round_trip_payloads() {
         .get_knowledge_document("kb/1 x", "doc?#")
         .await
         .expect("get doc");
-    assert_eq!(doc, chiron_client::KnowledgeDocument {
-        summary: KnowledgeDocumentSummary {
-            id: "doc_1".to_owned(),
-            kb_id: "kb/1 x".to_owned(),
-            title: "Runbook".to_owned(),
-            source: Some("wiki".to_owned()),
-            tags: vec!["ops".to_owned(), "runbook".to_owned()],
-            format: "markdown".to_owned(),
-            content_bytes: 5,
-            created_at: 1_700_000_000_000,
-            updated_at: 1_700_000_000_500,
-        },
-        content: "hello".to_owned(),
-    });
+    assert_eq!(
+        doc,
+        chiron_client::KnowledgeDocument {
+            summary: KnowledgeDocumentSummary {
+                id: "doc_1".to_owned(),
+                kb_id: "kb/1 x".to_owned(),
+                title: "Runbook".to_owned(),
+                source: Some("wiki".to_owned()),
+                tags: vec!["ops".to_owned(), "runbook".to_owned()],
+                format: "markdown".to_owned(),
+                content_bytes: 5,
+                created_at: 1_700_000_000_000,
+                updated_at: 1_700_000_000_500,
+            },
+            content: "hello".to_owned(),
+        }
+    );
 
     // An empty update is rejected locally and consumes no server response.
     let local_error = client
         .update_knowledge_document("kb/1 x", "doc?#", &UpdateKnowledgeDocumentRequest::new())
         .await
         .expect_err("empty update must be rejected locally");
-    assert!(matches!(local_error, ClientError::Config(_)), "{local_error:?}");
+    assert!(
+        matches!(local_error, ClientError::Config(_)),
+        "{local_error:?}"
+    );
 
     let update = UpdateKnowledgeDocumentRequest::new()
         .with_title("New title")
@@ -338,17 +341,27 @@ async fn knowledge_builds_urls_and_bodies_and_parses_round_trip_payloads() {
         .list_knowledge_bases(20, 0, None)
         .await
         .expect_err("expired token");
-    assert!(matches!(expired, ClientError::Unauthenticated(_)), "{expired:?}");
+    assert!(
+        matches!(expired, ClientError::Unauthenticated(_)),
+        "{expired:?}"
+    );
     assert!(!client.is_authenticated());
     // Later calls fail locally without contacting the server.
     let no_token = client
         .get_knowledge_base("kb_1")
         .await
         .expect_err("no token");
-    assert!(matches!(no_token, ClientError::Unauthenticated(_)), "{no_token:?}");
+    assert!(
+        matches!(no_token, ClientError::Unauthenticated(_)),
+        "{no_token:?}"
+    );
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 16, "no request was sent for the local failures");
+    assert_eq!(
+        requests.len(),
+        16,
+        "no request was sent for the local failures"
+    );
     assert_eq!(requests[0].method, "POST");
     assert_eq!(requests[0].target, "/v1/auth/session");
     assert_eq!(requests[1].method, "GET");
@@ -466,12 +479,27 @@ async fn malformed_knowledge_payloads_are_rejected_as_invalid_responses() {
     login_stub(&client).await;
 
     for result in [
-        client.get_knowledge_document("kb/1", "doc_1").await.map(|_| ()),
-        client.get_knowledge_document("kb/1", "doc_2").await.map(|_| ()),
-        client.get_knowledge_document("kb/1", "doc_3").await.map(|_| ()),
-        client.get_knowledge_document("kb/1", "doc_4").await.map(|_| ()),
+        client
+            .get_knowledge_document("kb/1", "doc_1")
+            .await
+            .map(|_| ()),
+        client
+            .get_knowledge_document("kb/1", "doc_2")
+            .await
+            .map(|_| ()),
+        client
+            .get_knowledge_document("kb/1", "doc_3")
+            .await
+            .map(|_| ()),
+        client
+            .get_knowledge_document("kb/1", "doc_4")
+            .await
+            .map(|_| ()),
         client.list_knowledge_bases(20, 0, None).await.map(|_| ()),
-        client.list_knowledge_documents("kb/1", 20, 0, None).await.map(|_| ()),
+        client
+            .list_knowledge_documents("kb/1", 20, 0, None)
+            .await
+            .map(|_| ()),
         client
             .search_knowledge(&KnowledgeSearchQuery::new("alpha"))
             .await
@@ -501,8 +529,9 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-async fn spawn_gateway(state: AppState) -> (String, oneshot::Sender<()>, tokio::task::JoinHandle<()>)
-{
+async fn spawn_gateway(
+    state: AppState,
+) -> (String, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind test gateway");
@@ -578,7 +607,10 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
     assert_eq!(second_page.items.len(), 1);
     assert!(second_page.items[0].id != first_page.items[0].id);
     assert_eq!(
-        client.get_knowledge_base(&first.id).await.expect("get base"),
+        client
+            .get_knowledge_base(&first.id)
+            .await
+            .expect("get base"),
         first
     );
 
@@ -601,7 +633,10 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
     assert_eq!(runbook.summary.tags, vec!["ops", "runbook"]);
     assert_eq!(runbook.summary.source.as_deref(), Some("wiki"));
     assert_eq!(runbook.summary.format, "markdown");
-    assert_eq!(runbook.content, "Rotate keys, then restart the gateway.\nUse 100% care.");
+    assert_eq!(
+        runbook.content,
+        "Rotate keys, then restart the gateway.\nUse 100% care."
+    );
     assert_eq!(runbook.summary.content_bytes, runbook.content.len() as u64);
     let other = client
         .create_knowledge_document(
@@ -640,7 +675,10 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
         .expect("search");
     assert_eq!(search.total, 1, "{search:?}");
     assert_eq!(search.items[0].document.id, runbook.summary.id);
-    assert!(search.items[0].snippet.contains("Rotate keys"), "{search:?}");
+    assert!(
+        search.items[0].snippet.contains("Rotate keys"),
+        "{search:?}"
+    );
     let in_first = client
         .search_knowledge(&KnowledgeSearchQuery::new("100%").with_kb_id(&first.id))
         .await
@@ -679,7 +717,10 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
     assert_eq!(updated.summary.format, "text");
     assert_eq!(updated.summary.source.as_deref(), Some("runbook"));
     assert_eq!(updated.summary.tags, vec!["ops"]);
-    assert_eq!(updated.content, "Rotate keys, then restart the gateway. Proofread twice.");
+    assert_eq!(
+        updated.content,
+        "Rotate keys, then restart the gateway. Proofread twice."
+    );
     let reread = client
         .get_knowledge_document(&first.id, &runbook.summary.id)
         .await
@@ -692,7 +733,10 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
     assert_eq!(renamed.name, "Engineering handbook");
     assert_eq!(renamed.description, "Runbooks");
     assert_eq!(
-        client.get_knowledge_base(&first.id).await.expect("get renamed"),
+        client
+            .get_knowledge_base(&first.id)
+            .await
+            .expect("get renamed"),
         renamed
     );
 
@@ -746,10 +790,16 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
         .await
         .expect_err("search in missing base");
     assert!(
-        matches!(missing_kb_search, ClientError::HttpStatus { status: 404, .. }),
+        matches!(
+            missing_kb_search,
+            ClientError::HttpStatus { status: 404, .. }
+        ),
         "{missing_kb_search:?}"
     );
-    assert!(client.is_authenticated(), "4xx responses must not clear the token");
+    assert!(
+        client.is_authenticated(),
+        "4xx responses must not clear the token"
+    );
     // The failed oversized update did not change the stored document.
     assert_eq!(
         client
@@ -776,7 +826,10 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
         .search_knowledge(&KnowledgeSearchQuery::new("proofread"))
         .await
         .expect("search after delete");
-    assert_eq!(after_delete.total, 0, "deleted document must not be searchable");
+    assert_eq!(
+        after_delete.total, 0,
+        "deleted document must not be searchable"
+    );
 
     // Delete the knowledge base: its remaining documents go with it.
     client
@@ -807,7 +860,11 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
     let on_disk = SqliteStore::open(&path).expect("reopen sqlite file");
     let owner = KnowledgeOwner::new(
         owner.id.clone(),
-        owner.tenant_id.expect("tenant").try_into().expect("tenant fits i64"),
+        owner
+            .tenant_id
+            .expect("tenant")
+            .try_into()
+            .expect("tenant fits i64"),
     );
     let bases = on_disk
         .list_knowledge_bases(&owner, 20, 0, None)
