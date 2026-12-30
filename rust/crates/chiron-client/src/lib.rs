@@ -122,9 +122,9 @@ pub use crate::client::{
     ModelProviderList, ModelProviderRecord, ModelsInfo, NOTIFICATION_KIND_TURN_FAILED,
     NOTIFICATION_KIND_TURN_INTERRUPTED, NotificationDeleteResult, NotificationItem,
     NotificationListResponse, NotificationReadResult, NotificationsReadAllResult,
-    PROFILE_NAME_MAX_CHARS, THEME_DARK, THEME_LIGHT, TurnResult, UpdateProfileRequest, UsageDay,
-    UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary, UsageTotals, UserPreferences,
-    subscribe_events_for_session,
+    PROFILE_NAME_MAX_CHARS, THEME_DARK, THEME_LIGHT, TokenPersistence, TurnResult,
+    UpdateProfileRequest, UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageSummary,
+    UsageTotals, UserPreferences, subscribe_events_for_session,
 };
 pub use crate::config::{
     ClientConfig, ClientEndpoint, ClientTransportPolicy, DEFAULT_CONNECT_TIMEOUT,

@@ -27,6 +27,20 @@ use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkil
 use crate::sse::SseEvent;
 use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
+/// Optional encrypted-token persistence used by native desktop clients.
+///
+/// The implementation decides where the token lives (for example Windows DPAPI).
+/// Tokens must never be written to logs, URLs, or the desktop configuration file.
+/// Implementations are expected to bind the storage key to the server base URL.
+pub trait TokenPersistence: Send + Sync {
+    /// Load the previously saved bearer token, if any.
+    fn load(&self) -> Result<Option<String>, ClientError>;
+    /// Save a newly issued or refreshed bearer token.
+    fn save(&self, token: &str) -> Result<(), ClientError>;
+    /// Remove any saved bearer token after logout or a 401.
+    fn clear(&self) -> Result<(), ClientError>;
+}
+
 /// Boxed stream of server-sent events returned by [`ChironClient::subscribe_events`] and
 /// [`ChironClient::subscribe_events_for_session`].
 ///

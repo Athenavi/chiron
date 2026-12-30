@@ -2,6 +2,7 @@ mod agent;
 mod config;
 mod logging;
 mod runtime;
+mod token_store;
 mod ui_runtime;
 
 use std::fs;
@@ -110,41 +111,64 @@ fn main() -> ExitCode {
         );
     }
 
-    let agent = agent::resolve(&loaded.settings.provider_fallback, &paths.data_dir);
-    for warning in &agent.warnings {
-        warn!(%warning, "provider fallback warning");
-    }
-
-    let mut runtime = match ServiceRuntime::start(&paths.data_dir, &loaded.settings, agent.mode) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            error!(
-                %error,
-                data_dir = %paths.data_dir.display(),
-                "failed to start local service"
-            );
-            return fail_after_logging(
-                &paths.data_dir,
-                &format!("failed to start the local service: {error}"),
-            );
-        }
-    };
-
-    let client = match connect_embedded_gateway(
-        &runtime,
-        Duration::from_secs(loaded.settings.request_timeout_secs),
-        &loaded.settings.startup,
-    ) {
-        Ok(client) => client,
-        Err(error) => {
-            error!(%error, "embedded gateway did not become usable");
-            if !runtime.shutdown() {
-                warn!(
-                    timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
-                    "local service exceeded the shutdown timeout during startup failure handling"
-                );
+    let mut local_runtime: Option<ServiceRuntime> = None;
+    let client: Arc<dyn ChironClient> = match loaded.settings.connection.mode {
+        config::ConnectionMode::Local => {
+            let agent = agent::resolve(&loaded.settings.provider_fallback, &paths.data_dir);
+            for warning in &agent.warnings {
+                warn!(%warning, "provider fallback warning");
             }
-            return fail_after_logging(&paths.data_dir, &error);
+            let mut runtime =
+                match ServiceRuntime::start(&paths.data_dir, &loaded.settings, agent.mode) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        error!(
+                            %error,
+                            data_dir = %paths.data_dir.display(),
+                            "failed to start local service"
+                        );
+                        return fail_after_logging(
+                            &paths.data_dir,
+                            &format!("failed to start the local service: {error}"),
+                        );
+                    }
+                };
+            let client = match connect_embedded_gateway(
+                &runtime,
+                Duration::from_secs(loaded.settings.request_timeout_secs),
+                &loaded.settings.startup,
+            ) {
+                Ok(client) => client,
+                Err(error) => {
+                    error!(%error, "embedded gateway did not become usable");
+                    if !runtime.shutdown() {
+                        warn!(
+                            timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+                            "local service exceeded the shutdown timeout during startup failure handling"
+                        );
+                    }
+                    return fail_after_logging(&paths.data_dir, &error);
+                }
+            };
+            local_runtime = Some(runtime);
+            client
+        }
+        config::ConnectionMode::Remote => {
+            let client = match connect_remote_gateway(&loaded.settings, &paths.data_dir) {
+                Ok(client) => client,
+                Err(error) => {
+                    error!(%error, "failed to construct the remote gateway client");
+                    return fail_after_logging(
+                        &paths.data_dir,
+                        &format!("failed to configure the remote gateway: {error}"),
+                    );
+                }
+            };
+            info!(
+                mode = "remote",
+                "remote connection mode selected; embedded local service is not started"
+            );
+            client
         }
     };
 
@@ -152,7 +176,9 @@ fn main() -> ExitCode {
         Ok(ui_runtime) => ui_runtime,
         Err(error) => {
             error!(%error, "failed to create UI network runtime");
-            if !runtime.shutdown() {
+            if let Some(runtime) = local_runtime.as_mut()
+                && !runtime.shutdown()
+            {
                 warn!(
                     timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
                     "local service exceeded the shutdown timeout during UI runtime failure handling"
@@ -201,17 +227,19 @@ fn main() -> ExitCode {
     // 先关闭 UI 网络 runtime，再停止内嵌网关，避免关闭期间还有新的客户端请求。
     drop(ui_runtime);
 
-    let shutdown_complete = runtime.shutdown();
-    if !shutdown_complete {
-        error!(
-            timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
-            log = ?log_file,
-            "local service exceeded the configured shutdown timeout; exiting with failure"
-        );
-        return fail_after_logging(
-            &paths.data_dir,
-            "local service exceeded the configured shutdown timeout",
-        );
+    if let Some(runtime) = local_runtime.as_mut() {
+        let shutdown_complete = runtime.shutdown();
+        if !shutdown_complete {
+            error!(
+                timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+                log = ?log_file,
+                "local service exceeded the configured shutdown timeout; exiting with failure"
+            );
+            return fail_after_logging(
+                &paths.data_dir,
+                "local service exceeded the configured shutdown timeout",
+            );
+        }
     }
     info!("chiron-desktop exited");
     ExitCode::SUCCESS
@@ -311,6 +339,26 @@ fn connect_embedded_gateway(
         request_timeout_secs = request_timeout.as_secs(),
         "embedded gateway client ready"
     );
+    Ok(Arc::new(client))
+}
+
+fn connect_remote_gateway(
+    settings: &DesktopSettings,
+    data_dir: &Path,
+) -> Result<Arc<dyn ChironClient>, ClientError> {
+    let Some(api_url) = settings.connection.api_url.as_deref() else {
+        return Err(ClientError::Config(
+            "connection.api_url is required for remote mode".to_owned(),
+        ));
+    };
+    let config = if settings.connection.allow_insecure {
+        ClientConfig::new_allow_insecure(api_url)?
+    } else {
+        ClientConfig::new(api_url)?
+    };
+    let config = config.with_request_timeout(Duration::from_secs(settings.request_timeout_secs))?;
+    let persistence = Arc::new(token_store::DpapiTokenPersistence::new(data_dir, api_url));
+    let client = HttpChironClient::new_with_persistence(config, Some(persistence))?;
     Ok(Arc::new(client))
 }
 
@@ -522,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn connection_mode_is_explicit_and_remote_is_rejected_in_this_slice() {
+    fn connection_mode_is_explicit_and_remote_is_structurally_supported() {
         let mut settings = DesktopSettings::default();
         assert_eq!(settings.connection.mode, ConnectionMode::Local);
         settings.connection.mode = ConnectionMode::Remote;
@@ -530,10 +578,9 @@ mod tests {
         settings
             .validate()
             .expect("remote slot is structurally valid");
-        assert!(matches!(
-            settings.ensure_runtime_supported(),
-            Err(config::ConfigError::RemoteUnavailable)
-        ));
+        settings
+            .ensure_runtime_supported()
+            .expect("remote mode is supported by the desktop runtime");
     }
 
     #[test]

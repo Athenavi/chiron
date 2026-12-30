@@ -98,10 +98,9 @@ pub enum ConnectionMode {
 
 /// 桌面连接配置槽。
 ///
-/// `Local` 是唯一被当前运行时支持的取值，始终连接内嵌回环网关；因此 local
-/// 模式下 `api_url` 必须为空、`allow_insecure` 必须为 false。`Remote` 可以
-/// 被持久化和结构校验，但当前构建会在启动时以 `RemoteUnavailable` 明确拒绝，
-/// 不会静默忽略或退回本地。
+/// `Local` 连接内嵌回环网关；因此 local 模式下 `api_url` 必须为空、
+/// `allow_insecure` 必须为 false。`Remote` 连接显式配置的服务器 URL；
+/// 非回环明文 HTTP 必须显式设置 `allow_insecure=true`，失败时不会回退本地。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConnectionSettings {
@@ -352,8 +351,6 @@ pub enum ConfigError {
     InvalidLegacyOverrides { keys: String, reason: String },
     #[error("invalid config path: {0}")]
     InvalidPath(&'static str),
-    #[error("remote connection mode is not enabled in this build")]
-    RemoteUnavailable,
     #[error("platform error: {0}")]
     Platform(#[from] PlatformError),
 }
@@ -447,7 +444,7 @@ impl DesktopSettings {
     pub fn ensure_runtime_supported(&self) -> Result<(), ConfigError> {
         match self.connection.mode {
             ConnectionMode::Local => Ok(()),
-            ConnectionMode::Remote => Err(ConfigError::RemoteUnavailable),
+            ConnectionMode::Remote => Ok(()),
         }
     }
 
@@ -1077,10 +1074,10 @@ mod tests {
             loaded.settings.connection.api_url.as_deref(),
             Some("https://gateway.example.test")
         );
-        assert!(matches!(
-            loaded.settings.ensure_runtime_supported(),
-            Err(ConfigError::RemoteUnavailable)
-        ));
+        loaded
+            .settings
+            .ensure_runtime_supported()
+            .expect("remote mode is supported");
     }
 
     #[test]
@@ -1195,10 +1192,9 @@ mod tests {
         ));
         settings.connection.allow_insecure = true;
         settings.validate().unwrap();
-        assert!(matches!(
-            settings.ensure_runtime_supported(),
-            Err(ConfigError::RemoteUnavailable)
-        ));
+        settings
+            .ensure_runtime_supported()
+            .expect("remote mode is supported with explicit insecure opt-in");
 
         settings.connection.api_url = Some("https://gateway.example.test".to_owned());
         assert!(matches!(

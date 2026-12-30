@@ -82,6 +82,18 @@ impl HttpChironClient {
     /// Returns [`ClientError::Config`] if the underlying TLS/HTTP transport cannot be
     /// initialized. No network connection is opened until a method is called.
     pub fn new(config: ClientConfig) -> Result<Self, ClientError> {
+        Self::new_with_persistence(config, None)
+    }
+
+    /// Build a native HTTP client with optional encrypted token persistence.
+    ///
+    /// When supplied, a previously saved token is restored before the first request and
+    /// newly issued tokens are written through the store. A 401 and logout clear it.
+    pub fn new_with_persistence(
+        config: ClientConfig,
+        persistence: Option<std::sync::Arc<dyn crate::TokenPersistence>>,
+    ) -> Result<Self, ClientError> {
+        let auth = AuthState::with_persistence(persistence)?;
         let http = Client::builder()
             .user_agent(concat!("chiron-client/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(config.connect_timeout())
@@ -94,11 +106,7 @@ impl HttpChironClient {
                     error.without_url()
                 ))
             })?;
-        Ok(Self {
-            http,
-            config,
-            auth: AuthState::new(),
-        })
+        Ok(Self { http, config, auth })
     }
 
     /// The configuration this client was created with.

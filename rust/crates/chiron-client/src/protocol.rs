@@ -156,12 +156,47 @@ impl fmt::Debug for Token {
 #[derive(Clone, Default)]
 pub(crate) struct AuthState {
     token: Arc<RwLock<Option<Token>>>,
+    persistence: Option<Arc<dyn crate::TokenPersistence>>,
 }
 
 impl AuthState {
     /// An empty auth state (no token held).
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Build auth state backed by optional encrypted token persistence.
+    pub(crate) fn with_persistence(
+        persistence: Option<Arc<dyn crate::TokenPersistence>>,
+    ) -> Result<Self, ClientError> {
+        let state = Self {
+            persistence,
+            ..Self::default()
+        };
+        if let Some(persistence) = &state.persistence
+            && let Some(raw) = persistence.load()?
+        {
+            if raw.is_empty() {
+                return Err(ClientError::InvalidResponse(
+                    "persisted session token is empty".to_owned(),
+                ));
+            }
+            *state.write() = Some(Token::new(raw));
+        }
+        Ok(state)
+    }
+
+    fn persist_save(&self, token: &Token) {
+        if let Some(persistence) = &self.persistence {
+            let _ = persistence.save(token.as_str());
+        }
+    }
+
+    fn persist_clear(&self) {
+        if let Some(persistence) = &self.persistence {
+            let _ = persistence.clear();
+        }
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Option<Token>> {
@@ -179,12 +214,17 @@ impl AuthState {
 
     /// Replace the held token.
     pub(crate) fn set(&self, token: Token) {
+        self.persist_save(&token);
         *self.write() = Some(token);
     }
 
     /// Remove and return the held token.
     pub(crate) fn take(&self) -> Option<Token> {
-        self.write().take()
+        let taken = self.write().take();
+        if taken.is_some() {
+            self.persist_clear();
+        }
+        taken
     }
 
     /// Drop the stored token only if it is still the token a failed request used.
@@ -192,6 +232,8 @@ impl AuthState {
         let mut guard = self.write();
         if guard.as_ref().is_some_and(|current| current.0 == used.0) {
             *guard = None;
+            drop(guard);
+            self.persist_clear();
         }
     }
 
