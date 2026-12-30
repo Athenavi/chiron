@@ -339,3 +339,10 @@ SQLite 追加 v6–v12；PageHost 16 槽全部接入（Chat 内建）；全 work
   rustdoc/client+web wasm 全通过（[发布 P0+P1](../reports/production-release-update-p0-p1.md)、
   [许可证审查](../reports/production-release-licenses.md)）。桌面更新 UI/调用与 delta、设备桥/CUA、
   真实 Release/安装/升级/回滚/Secrets 与真机验收仍待做。
+- 2026-12-31（V2.270101.1 发布与安装验证）：本地 release profile 构建成功（`chiron-desktop` 46,436,352 B、`chiron-updater`、`chiron-update-tool`）；按项目自签证书签名桌面/更新器/NSIS 安装包，固定证书验签通过；GitHub `release` Environment 已配置加密 Secrets；tag `V2.270101.1`（源码 `f5a156f`）已推送。
+  GitHub Actions 排队约 47 分钟未获 runner，释放 run 已取消；通过本地真实构建产物发布公开 latest Release
+  <https://github.com/Athenavi/chiron/releases/tag/V2.270101.1>（安装器 11,634,408 B、payload 16,544,306 B、
+  签名清单、SHA256SUMS）。从该 Release 重新下载后三资产哈希匹配、签名清单与安装器/安装后 exe 固定证
+  书验签通过；静默安装退出 0，安装版 `--version` 输出 `Chiron 2.270101.1`；旧 Electron 安装与
+  `%APPDATA%\Chiron` 旧数据时间戳未变。证据见 [V2.270101.1 验证记录](../reports/release-v2.270101.1-verification.md)。
+  **该版本未启用 cloud、设备桥/CUA、应用内更新 UI；仍属 Rust 桌面基线发布，不等于生产功能全部完成**。
