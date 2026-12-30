@@ -13,6 +13,9 @@
 - `gpui-kit` 固定 `=1.2.0`；UI 与 wasm 只启用 `gpui-pre`/`component`/`assets`，不启用 `web-threads`。
   `gpui_platform_web 0.3.0` 通过根 `rust/Cargo.toml` 的 `[patch.crates-io]` 使用本地
   `rust/vendor/gpui_platform_web/`（输入镜像修复；升级 gpui-kit/gpui 时须评估上游并重跑回归）。
+- 用户 2026-12-30 追加 **DSH 全量视觉重构**：保留 Chiron 品牌、桌面+Web 同时、全部页面真实实现并
+  完整接线；执行跟踪见 [`dsh-visual-redesign.md`](dsh-visual-redesign.md)。第一波已完成 DSH design
+  token/主题基础与桌面真实启动 Tokio runtime 修复（细节见 §4 第 0 项）。
 - 已完成十八批 M1/M2 垂直切片：可交互 `AppShell`（可注入 client、加载/发送消息、流式回复与 thinking 过程、工具/审批卡含 edit、停止按钮与 Token 用量展示的 Chat）、桌面组合根
   （单实例 + SQLite + 回环网关）、
   SQLite v4 作用域持久化、网关 Argon2id/摘要令牌/RBAC/SSE 鉴权、按用户+租户的会话隔离、
@@ -76,6 +79,13 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 
 ## 4. 未完成事项（按优先级）
 
+0. **DSH 全量视觉重构（用户 2026-12-30 直接命令，当前最高优先）**：保留 Chiron 品牌、桌面+Web
+   同时、全部页面真实实现并完整接线；跟踪与验收门槛见 `docs/dsh-visual-redesign.md`。第一波已完成
+   DSH token/主题基础（`dsh_tokens.rs`/`dsh_theme.rs`：82 静态色、111 语义色、27 排版角色；旧
+   `ChironTheme` 兼容映射；UI 测试 143→163）与桌面启动 Tokio runtime 修复（`ui_runtime.rs`；
+   desktop 测试 22→26；真实启动 hydration 200、无 panic；CUA 截图授权超时，窗口视觉尚未验）。
+   下一波：基础组件/图标、AppFrame/Sidebar/Header、Chat/Composer、全部页面真实接线，再做 Web
+   入口与双端视觉/真机/E2E 验收；不得用占位/假成功冒充“真实实现”。
 1. **网关/安全**：EventBus 已按 tenant/owner/session 过滤；消息、回合、事件仓储已有作用域 API
    （旧 API 仍保留并标 deprecated）；消息/assistant/tool 内部写入与引擎落库、metadata 历史回放已接；
    同会话并发返回 409、启动恢复 running 回合并标记 failed；旧会话迁移后无归属、HTTP 层不可见，
@@ -105,8 +115,8 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    以只读历史工具卡回放（无空气泡/重复工具气泡，无审批按钮）；桌面具备受限工作区工具；已有
    可折叠 thinking 过程卡与
    最终 Token 用量；但无 Markdown/附件；长 assistant 消息换行/流式 thinking 已在最新 release 的
-   Chrome/Edge 验证；直接启动当前 debug 桌面窗口仍有 §4.1 的 Tokio runtime panic（待修），
-   真实桌面窗口视觉/IME 未验收；
+   Chrome/Edge 验证；桌面首次 hydration 的 Tokio runtime panic 已修复并经真实启动日志确认，
+   真实桌面窗口视觉/IME 仍待验收；
    Chat 默认 HTTP 超时 30s，可能短于网关 300s 回合超时；
    桌面在窗口打开前
    最多等待本地服务就绪 10s（不等待外部网络），启动失败仅日志降级、无窗口内错误提示；
@@ -143,7 +153,7 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
    其余均为夹具/示例/真实子文档；.gitignore 的 README 指代同步移除）；其余冗余注释、无引用死代码与
    B2–B7 业务删除仍按 PRD §11 门禁推进。
 
-## 4.1 历史工具回放边界与桌面启动缺口（当前快照）
+## 4.1 历史工具回放边界与桌面启动状态（当前快照）
 
 - 历史工具卡只读：不显示也不发送 Approve / Reject / Edit；待审批中刷新/重启恢复仍未实现
   （网关无列出 pending approval 的 GET 路由，hydration 只恢复已落库消息）。
@@ -157,12 +167,12 @@ go build -mod=mod ./...   # 旧的 vendor/ 是未跟踪的本地残留，不要�
 - 已在 Chrome 153 / Edge 159 验证 READ/WRITE/EDIT 的历史卡（116/116、64/64）；未做真实桌面窗口、
   读屏/IME/高 DPI 人工验收。Token 用量不持久化；并行工具、审批超时/重试、等待审批时取消、
   断流重连/失败恢复仍未实现或未验证。
-- 真实桌面启动缺口：直接运行当前 debug 构建的 `chiron-desktop`（注入真实客户端）时，首次
-  hydration 在 GPUI 主线程调用 `reqwest` 触发 panic
-  `there is no reactor running, must be called from the context of a Tokio 1.x runtime`
-  （`chiron-ui` hydrate → `reqwest::Client::execute_request` → `tokio::time::sleep`；桌面入口未在该线程
-  进入 Tokio runtime）。这是既有组合根问题，不是历史回放改动引入，尚未修复；目前浏览器验收走
-  Web 入口（`chiron-cli serve --web-dir`）。
+- 真实桌面启动：原先首次 hydration 在 GPUI 主线程调用 reqwest 触发
+  `there is no reactor running, must be called from the context of a Tokio 1.x runtime` panic；
+  已由桌面专用 `UiRuntime`（`rust/crates/chiron-desktop/src/ui_runtime.rs`）包住事件循环修复，
+  desktop 单测 22→26，真实 debug 启动 hydration POST/GET 200、窗口标题 Chiron、无 panic、单实例与
+  优雅退出正常。CUA 访问授权超时，**真实窗口截图与窗口内交互/视觉仍未验收**；Windows 以外的桌面
+  事件循环也未验证。
 
 ## 5. 环境注意
 

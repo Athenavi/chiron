@@ -1,27 +1,51 @@
-//! Chiron 品牌主题 token 集合。
+//! Chiron 品牌主题颜色契约（DSH 视觉语汇）。
 //!
-//! PRD §7.8 要求 `Chiron Light` / `Chiron Dark` 作为默认品牌主题（跟随系统明暗），
-//! 并与 gpui-kit 内置主题共存。本模块是主题的**颜色契约**：两套主题字段完全一致，
-//! 色值取自 [`crate::tokens`] 的调色板，并在单元测试中守卫：
+//! PRD §7.8 的 `Chiron Light` / `Chiron Dark` 仍是默认品牌主题（跟随系统明暗），并与
+//! gpui-kit 内置主题共存。经过“DSH 全量视觉重构”后，主题的数值层由
+//! [`crate::dsh_theme::DshTheme`] 提供；本模块的 [`ChironTheme`] 是**兼容层**：
+//!
+//! - 23 个颜色字段与 [`ThemeName`] / [`ThemeMode`] 均保持重构前的公共 API；
+//! - 字段值由 [`compat_theme`] 从 [`crate::dsh_theme::DSH_LIGHT`] /
+//!   [`crate::dsh_theme::DSH_DARK`] 生成，旧 `shell.rs` 不改即可换到 DSH 色板；
+//! - 新代码应直接使用 [`crate::dsh_theme::DshTheme`] / [`crate::dsh_theme::DshPalette`]，
+//!   它们提供分组完整的语义字段（`label` / `border` / `state` / `button` / `interactive` /
+//!   `mask` / `scrollbar` / `markdown` / `accessible`）。
+//!
+//! # 旧字段 → DSH 语义映射
+//!
+//! | 旧字段 | DSH 语义字段 | 说明 |
+//! |---|---|---|
+//! | `bg`、`base` | `bg.base` | 页面/内容底色（`#FFFFFF` / `#151517`） |
+//! | `surface` | `bg.sidebar` | 旧 shell 同时拿它画侧栏与卡片；映射侧栏色可立即得到 DSH 的 `#F9FAFB` / `#1B1B1C` 侧栏对比 |
+//! | `elevated` | `bg.layer_3` | 最高浮层表面 |
+//! | `border`、`border_strong` | `border.l2_opaque`、`border.l4_opaque` | 旧 shell 丢弃 alpha，故取 l2/l4 合成到 `bg.base` 的不透明兼容值；原始半透明边框见 `border.l2` / `border.l4` |
+//! | `text`、`muted`、`disabled` | `label.primary`、`label.secondary`、`label.dimmed` | 主/次/禁用文本 |
+//! | `primary`、`on_primary` | `button.primary_fill`、`label.primary_foreground` | DSH 主按钮是黑白主色，不是业务蓝 |
+//! | `accent`、`focus_ring` | `state.business_primary` | 业务蓝/焦点，浅 `#4176E6` / 深 `#7AAAFF` |
+//! | `success`、`warning`、`danger`、`info` | `accessible.success`、`accessible.warning`、`accessible.error`、`accessible.info` | 为保证旧测试的 AA/非文本门槛，使用可访问文本扩展 |
+//! | `link` | `accessible.link` | DSH 浅色原链接 `#4176E6` 在白底仅 4.23:1；扩展值 `#2563EB` 为 DSH 静态 `blue-600` |
+//! | `selection` | `bg.sidebar_nav_active` | 选中导航/行背景 |
+//! | `hover`、`active` | `interactive.hover_solid`、`button.ghost_active_hover` | **不透明**近似：旧 shell 的 `hex_to_rgb_u32` 丢弃 alpha，直接映射半透明 DSH 值会画成不透明错误颜色；DSH 半透明 hover/active 在新 API 的 `interactive.hover` / `interactive.active` |
+//! | `overlay` | `mask.mask_1` | 带 alpha；旧 shell 用 `hex_to_u32` 读取 |
+//! | `code_bg` | `bg.code` | 代码块背景 |
+//!
+//! 这是刻意的兼容取舍，不代表 DSH 只有这些颜色。完整分组与数值见
+//! [`crate::dsh_theme::DshPalette`]；DSH 原值中不满足 AA 的项与 Chiron 的可访问近似见
+//! [`crate::dsh_theme`] 模块文档的偏离表。
+//!
+//! # 单元测试守卫
 //!
 //! - 字段齐全（Light / Dark 使用同一结构体，编译期强制）；
 //! - 所有色值为合法十六进制令牌；
 //! - 正文文本对比度（WCAG AA 正文 4.5:1，本主题实测 ≥ 7:1）；
 //! - 次要文本 ≥ 4.5:1；主色上的文本 ≥ 4.5:1；
-//! - 语义色/强调色/焦点环对背景 ≥ 3:1（WCAG 非文本对比要求；danger 等语义色既作
-//!   图标也作小面积填充，故按非文本口径校验）。
+//! - 语义色/强调色/焦点环对背景 ≥ 3:1（WCAG 非文本对比要求；兼容层映射到可访问扩展色）；
+//! - 旧字段与新语义映射逐项一致（[`compat_theme`]）。
 //!
 //! 语法高亮与终端 ANSI 色板将在后续批次通过 `SyntaxPalette` 追加。
 
-use crate::tokens::{
-    self, COLOR_AMBER_400, COLOR_AMBER_700, COLOR_BRAND_100, COLOR_BRAND_500, COLOR_BRAND_600,
-    COLOR_BRAND_700, COLOR_BRAND_800, COLOR_CODE_BG_DARK, COLOR_CODE_BG_LIGHT, COLOR_GREEN_400,
-    COLOR_GREEN_700, COLOR_NEUTRAL_0, COLOR_NEUTRAL_50, COLOR_NEUTRAL_100, COLOR_NEUTRAL_200,
-    COLOR_NEUTRAL_300, COLOR_NEUTRAL_400, COLOR_NEUTRAL_500, COLOR_NEUTRAL_600, COLOR_NEUTRAL_700,
-    COLOR_NEUTRAL_800, COLOR_NEUTRAL_850, COLOR_NEUTRAL_900, COLOR_NEUTRAL_950, COLOR_OVERLAY_DARK,
-    COLOR_OVERLAY_LIGHT, COLOR_RED_400, COLOR_RED_600, COLOR_SKY_400, COLOR_SKY_700,
-    COLOR_TEAL_400, COLOR_TEAL_600, COLOR_TEXT_ON_DARK, TokenError,
-};
+use crate::dsh_theme::{DSH_DARK, DSH_LIGHT, DshTheme};
+use crate::tokens::{self, TokenError};
 use serde::{Deserialize, Serialize};
 
 /// 主题颜色字段数量（[`ChironTheme::colors`] 的数组长度）。
@@ -108,58 +132,61 @@ pub const GPUI_KIT_THEME_FAMILIES: &[&str] = &[
     "GitHub",
 ];
 
-/// Chiron 品牌主题的一套完整颜色 token（全部为 `#RRGGBB` / `#RRGGBBAA` 十六进制令牌）。
+/// 兼容层主题的一套完整颜色 token（全部为 `#RRGGBB` / `#RRGGBBAA` 十六进制令牌）。
+///
+/// 字段值与 [`crate::dsh_theme::DshTheme`] 的映射见模块文档。新代码请优先使用
+/// `DshTheme::palette` 的分组语义色，而不是这个 23 字段的旧契约。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChironTheme {
     /// 主题名。
     pub name: ThemeName,
     /// 明暗模式。
     pub mode: ThemeMode,
-    /// 窗口/应用最外层背景。
+    /// 窗口/应用最外层背景（DSH：`bg.base`）。
     pub bg: &'static str,
-    /// 基础内容区背景。
+    /// 基础内容区背景（DSH：`bg.base`）。
     pub base: &'static str,
-    /// 卡片/面板表面。
+    /// 卡片/面板表面（DSH：`bg.sidebar`；旧 shell 用它画侧栏）。
     pub surface: &'static str,
-    /// 浮层/弹窗/菜单表面。
+    /// 浮层/弹窗/菜单表面（DSH：`bg.layer_3`）。
     pub elevated: &'static str,
-    /// 默认边框。
+    /// 默认边框（DSH：`border.l2_opaque`，`border.l2` 在页面底色上的不透明合成近似）。
     pub border: &'static str,
-    /// 强调边框（分隔、聚焦区域边界）。
+    /// 强调边框（DSH：`border.l4_opaque`，`border.l4` 在页面底色上的不透明合成近似）。
     pub border_strong: &'static str,
-    /// 主文本。
+    /// 主文本（DSH：`label.primary`）。
     pub text: &'static str,
-    /// 次要/说明文本。
+    /// 次要/说明文本（DSH：`label.secondary`）。
     pub muted: &'static str,
-    /// 主色（主按钮、活动指示）。
+    /// 主色（主按钮、活动指示；DSH：`button.primary_fill`）。
     pub primary: &'static str,
-    /// 主色之上的文本/图标色。
+    /// 主色之上的文本/图标色（DSH：`label.primary_foreground`）。
     pub on_primary: &'static str,
-    /// 强调色（品牌渐变、图表主系列）。
+    /// 强调色（DSH：`state.business_primary`）。
     pub accent: &'static str,
-    /// 成功态。
+    /// 成功态（DSH：`accessible.success`）。
     pub success: &'static str,
-    /// 警告态。
+    /// 警告态（DSH：`accessible.warning`）。
     pub warning: &'static str,
-    /// 危险/破坏性操作态。
+    /// 危险/破坏性操作态（DSH：`accessible.error`）。
     pub danger: &'static str,
-    /// 信息态。
+    /// 信息态（DSH：`accessible.info`）。
     pub info: &'static str,
-    /// 文本选区/选中行背景。
+    /// 文本选区/选中行背景（DSH：`bg.sidebar_nav_active`）。
     pub selection: &'static str,
-    /// 焦点环。
+    /// 焦点环（DSH：`state.business_primary`）。
     pub focus_ring: &'static str,
-    /// 悬停背景。
+    /// 悬停背景（DSH：`interactive.hover_solid`，不透明）。
     pub hover: &'static str,
-    /// 按下/激活背景。
+    /// 按下/激活背景（DSH：`button.ghost_active_hover`，不透明）。
     pub active: &'static str,
-    /// 禁用态前景。
+    /// 禁用态前景（DSH：`label.dimmed`）。
     pub disabled: &'static str,
-    /// 模态遮罩（含 alpha）。
+    /// 模态遮罩（含 alpha；DSH：`mask.mask_1`）。
     pub overlay: &'static str,
-    /// 链接色。
+    /// 链接色（DSH：`accessible.link`）。
     pub link: &'static str,
-    /// 代码块/内联代码背景。
+    /// 代码块背景（DSH：`bg.code`）。
     pub code_bg: &'static str,
 }
 
@@ -212,63 +239,53 @@ impl ChironTheme {
     }
 }
 
-/// Chiron 浅色品牌主题。
-pub const CHIRON_LIGHT: ChironTheme = ChironTheme {
-    name: ThemeName::ChironLight,
-    mode: ThemeMode::Light,
-    bg: COLOR_NEUTRAL_50,
-    base: COLOR_NEUTRAL_0,
-    surface: COLOR_NEUTRAL_0,
-    elevated: COLOR_NEUTRAL_0,
-    border: COLOR_NEUTRAL_200,
-    border_strong: COLOR_NEUTRAL_300,
-    text: COLOR_NEUTRAL_900,
-    muted: COLOR_NEUTRAL_500,
-    primary: COLOR_BRAND_700,
-    on_primary: COLOR_NEUTRAL_0,
-    accent: COLOR_TEAL_600,
-    success: COLOR_GREEN_700,
-    warning: COLOR_AMBER_700,
-    danger: COLOR_RED_600,
-    info: COLOR_SKY_700,
-    selection: COLOR_BRAND_100,
-    focus_ring: COLOR_BRAND_600,
-    hover: COLOR_NEUTRAL_100,
-    active: COLOR_NEUTRAL_200,
-    disabled: COLOR_NEUTRAL_400,
-    overlay: COLOR_OVERLAY_LIGHT,
-    link: COLOR_BRAND_600,
-    code_bg: COLOR_CODE_BG_LIGHT,
-};
+/// 把一套 DSH 语义主题按兼容表转换为旧的 23 字段 [`ChironTheme`]。
+///
+/// 这是旧字段映射的唯一实现；[`CHIRON_LIGHT`] / [`CHIRON_DARK`] 与 [`theme_for`] 都由它
+/// 生成，测试逐项校验映射。映射说明见模块文档。
+pub const fn compat_theme(dsh: &DshTheme) -> ChironTheme {
+    let palette = &dsh.palette;
+    ChironTheme {
+        name: dsh.name,
+        mode: dsh.mode,
+        bg: palette.bg.base,
+        base: palette.bg.base,
+        surface: palette.bg.sidebar,
+        elevated: palette.bg.layer_3,
+        border: palette.border.l2_opaque,
+        border_strong: palette.border.l4_opaque,
+        text: palette.label.primary,
+        muted: palette.label.secondary,
+        primary: palette.button.primary_fill,
+        on_primary: palette.label.primary_foreground,
+        accent: palette.state.business_primary,
+        success: palette.accessible.success,
+        warning: palette.accessible.warning,
+        danger: palette.accessible.error,
+        info: palette.accessible.info,
+        selection: palette.bg.sidebar_nav_active,
+        focus_ring: palette.state.business_primary,
+        hover: palette.interactive.hover_solid,
+        active: palette.button.ghost_active_hover,
+        disabled: palette.label.dimmed,
+        overlay: palette.mask.mask_1,
+        link: palette.accessible.link,
+        code_bg: palette.bg.code,
+    }
+}
 
-/// Chiron 深色品牌主题。
-pub const CHIRON_DARK: ChironTheme = ChironTheme {
-    name: ThemeName::ChironDark,
-    mode: ThemeMode::Dark,
-    bg: COLOR_NEUTRAL_950,
-    base: COLOR_NEUTRAL_900,
-    surface: COLOR_NEUTRAL_850,
-    elevated: COLOR_NEUTRAL_800,
-    border: COLOR_NEUTRAL_700,
-    border_strong: COLOR_NEUTRAL_600,
-    text: COLOR_TEXT_ON_DARK,
-    muted: COLOR_NEUTRAL_400,
-    primary: COLOR_BRAND_500,
-    on_primary: COLOR_NEUTRAL_950,
-    accent: COLOR_TEAL_400,
-    success: COLOR_GREEN_400,
-    warning: COLOR_AMBER_400,
-    danger: COLOR_RED_400,
-    info: COLOR_SKY_400,
-    selection: COLOR_BRAND_800,
-    focus_ring: COLOR_SKY_400,
-    hover: COLOR_NEUTRAL_800,
-    active: COLOR_NEUTRAL_700,
-    disabled: COLOR_NEUTRAL_600,
-    overlay: COLOR_OVERLAY_DARK,
-    link: COLOR_SKY_400,
-    code_bg: COLOR_CODE_BG_DARK,
-};
+impl DshTheme {
+    /// 按兼容表转成旧的 [`ChironTheme`]（等价于 [`compat_theme`]）。
+    pub const fn compat(&self) -> ChironTheme {
+        compat_theme(self)
+    }
+}
+
+/// Chiron 浅色品牌主题（兼容层；数值来自 [`DSH_LIGHT`]）。
+pub const CHIRON_LIGHT: ChironTheme = compat_theme(&DSH_LIGHT);
+
+/// Chiron 深色品牌主题（兼容层；数值来自 [`DSH_DARK`]）。
+pub const CHIRON_DARK: ChironTheme = compat_theme(&DSH_DARK);
 
 /// 返回 Chiron 浅色品牌主题。
 pub const fn chiron_light() -> ChironTheme {
@@ -498,5 +515,31 @@ mod tests {
         let overlay = ChironTheme::rgba(theme.overlay).expect("遮罩色合法");
         assert!(overlay[3] < 0xFF, "遮罩应带透明度");
         assert_eq!(ChironTheme::rgba("nope"), Err(TokenError::MissingHash));
+    }
+
+    #[test]
+    fn compatibility_theme_is_derived_from_dsh_theme() {
+        for name in ThemeName::ALL {
+            let dsh = crate::dsh_theme::dsh_theme_for(*name);
+            let legacy = theme_for(*name);
+            assert_eq!(legacy, compat_theme(&dsh));
+            assert_eq!(legacy, dsh.compat());
+            assert_eq!(legacy.name, dsh.name);
+            assert_eq!(legacy.mode, dsh.mode);
+            assert_eq!(legacy.bg, dsh.palette.bg.base);
+            assert_eq!(legacy.base, dsh.palette.bg.base);
+            assert_eq!(legacy.surface, dsh.palette.bg.sidebar);
+            assert_eq!(legacy.text, dsh.palette.label.primary);
+            assert_eq!(legacy.muted, dsh.palette.label.secondary);
+            assert_eq!(legacy.primary, dsh.palette.button.primary_fill);
+            assert_eq!(legacy.on_primary, dsh.palette.label.primary_foreground);
+            assert_eq!(legacy.success, dsh.palette.accessible.success);
+            assert_eq!(legacy.link, dsh.palette.accessible.link);
+            assert_eq!(legacy.overlay, dsh.palette.mask.mask_1);
+            assert_eq!(legacy.code_bg, dsh.palette.bg.code);
+            assert_eq!(legacy.colors().len(), COLOR_FIELD_COUNT);
+        }
+        assert_eq!(CHIRON_LIGHT, DSH_LIGHT.compat());
+        assert_eq!(CHIRON_DARK, DSH_DARK.compat());
     }
 }

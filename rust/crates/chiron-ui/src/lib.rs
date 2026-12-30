@@ -4,7 +4,12 @@
 //!
 //! - [`tokens`]：颜色、间距、圆角、字号阶梯、行高、动效、z-index 层级、断点与尺寸等设计令牌。
 //!   纯 Rust 数据层，不依赖 `gpui` / `gpui-kit`。
-//! - [`theme`]：Chiron 品牌主题（Light / Dark）颜色契约、主题名解析与对比度守卫。
+//! - [`dsh_tokens`]：DSH 视觉重构的静态色阶、排版角色、DSH 圆角、动效时长/曲线、阴影/
+//!   elevation 参数、GPUI 差异清单与主布局尺寸（DSH 只读参考 commit `c66d0951`）。
+//! - [`dsh_theme`]：DSH 分组语义主题 [`DshTheme`] / [`DshPalette`]（bg / label / border /
+//!   state / button / interactive / mask / scrollbar / markdown / accessible）。
+//! - [`theme`]：Chiron 品牌主题（Light / Dark）的**兼容颜色契约**。23 个旧字段保留，值由
+//!   [`compat_theme`] 从 DSH 主题映射；新代码应优先使用 [`DshTheme`]。
 //! - [`i18n`]：`zh-CN` / `en-US` / `ar` 三语核心文案表、`Lang` 判定与 RTL 标志。
 //! - [`shell`]：可交互应用壳（导航、主题/语言切换、RTL、命令面板与页面骨架）。
 //! - [`chat`]：Chat 页的会话/用户/消息加载、发送、自动回复状态机、会话级 SSE 流式草稿、
@@ -14,8 +19,19 @@
 //! 旧前端的 `check-z-index-tokens`、`check-theme-token-contract`、`check-motion-tokens`、
 //! `check-font-size-ratchet`、`check-i18n-*`、`check-rtl-logical` 等设计守卫脚本，
 //! 在本 crate 中以单元测试形式固化（见各模块的 `mod tests`）。
+//!
+//! # DSH 视觉重构（第一波基础）
+//!
+//! [`tokens`]、[`theme`] 是重构前的公共 API，**值/字段保持不变**以兼容既有调用方；
+//! [`dsh_tokens`]、[`dsh_theme`] 是新的设计系统层，供后续 Shell / Sidebar / Header /
+//! Chat 与基础组件迁移使用。DSH 只是设计值参考，不是本仓库依赖；本 crate 不引入 React、
+//! Node、DSH 鲸鱼/字标或 Montserrat 品牌字体，也不声称与 DSH 像素级一致。
+//! 不能映射到 GPUI 的 CSS 效果（模糊、superellipse、anchor、0.5px box-shadow 发丝线、
+//! keyframe/mask 动画、字体回退栈等）记录在 [`dsh_tokens::DSH_GPUI_GAPS`]。
 
 pub mod chat;
+pub mod dsh_theme;
+pub mod dsh_tokens;
 pub mod i18n;
 pub mod shell;
 pub mod theme;
@@ -28,9 +44,15 @@ pub use chat::{
     MessagePhase, ReplyFailure, SendRequest, TokenUsage, ToolApprovalState, ToolCallCard,
     ToolCallStatus, TurnRequest, history_rows,
 };
+pub use dsh_theme::{
+    DSH_DARK, DSH_LIGHT, DshPalette, DshTheme, dsh_dark, dsh_light, dsh_theme_for,
+};
+pub use dsh_tokens::{DshElevationKind, DshShadowLayer, DshTypeStyle};
 pub use i18n::{Lang, Msg, tr, tr_key};
 pub use shell::{AppShell, NAV_ITEMS};
-pub use theme::{ChironTheme, ThemeMode, ThemeName, chiron_dark, chiron_light, theme_for};
+pub use theme::{
+    ChironTheme, ThemeMode, ThemeName, chiron_dark, chiron_light, compat_theme, theme_for,
+};
 
 /// 初始化 chiron-ui。
 ///

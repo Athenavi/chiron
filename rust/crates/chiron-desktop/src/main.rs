@@ -1,6 +1,7 @@
 mod agent;
 mod config;
 mod runtime;
+mod ui_runtime;
 
 use std::fs;
 use std::path::Path;
@@ -17,6 +18,7 @@ use config::{APP_NAME, Config};
 use gpui_kit::{AppContext, QuitMode, TaskExt, TitlebarOptions, WindowOptions};
 use runtime::{ServiceInfo, ServiceRuntime, ServiceStatus};
 use tracing::{error, info, warn};
+use ui_runtime::UiRuntime;
 
 const INSTANCE_NAME: &str = "chiron-desktop";
 const SERVICE_READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -73,6 +75,16 @@ fn main() -> ExitCode {
         }
     };
 
+    // GPUI 的 `cx.spawn` 在 UI 主线程轮询；reqwest 与 Tokio 定时器需要该线程始终处于
+    // runtime context 中。让事件循环运行在此 runtime 内，而不是临时 `block_on` 网络调用。
+    let ui_runtime = match UiRuntime::new() {
+        Ok(ui_runtime) => ui_runtime,
+        Err(error) => {
+            error!(%error, "failed to create UI network runtime");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let mut runtime = match ServiceRuntime::start(&data_dir) {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -97,34 +109,38 @@ fn main() -> ExitCode {
         "chiron-desktop starting"
     );
 
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            chiron_ui::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(APP_NAME.into()),
-                        ..TitlebarOptions::default()
-                    }),
-                    ..WindowOptions::default()
-                },
-                cx,
-                move |_, cx| {
-                    let shell = match client {
-                        Some(client) => {
-                            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client)
-                        }
-                        // 服务启动失败或客户端无法构造时保留原有的纯 shell 行为。
-                        None => AppShell::new(ThemeName::ChironDark, Lang::ZhCn),
-                    };
-                    cx.new(|_| shell)
-                },
-            )
-            .detach_and_log_err(cx);
-        });
+    ui_runtime.run(|| {
+        gpui_kit::application()
+            .with_assets(gpui_kit::assets::Assets)
+            .with_quit_mode(QuitMode::LastWindowClosed)
+            .run(move |cx| {
+                gpui_kit::init(cx);
+                chiron_ui::init(cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some(APP_NAME.into()),
+                            ..TitlebarOptions::default()
+                        }),
+                        ..WindowOptions::default()
+                    },
+                    cx,
+                    move |_, cx| {
+                        let shell = match client {
+                            Some(client) => {
+                                AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client)
+                            }
+                            // 服务启动失败或客户端无法构造时保留原有的纯 shell 行为。
+                            None => AppShell::new(ThemeName::ChironDark, Lang::ZhCn),
+                        };
+                        cx.new(|_| shell)
+                    },
+                )
+                .detach_and_log_err(cx);
+            });
+    });
+    // 先关闭 UI 网络 runtime，再停止内嵌网关，避免关闭期间还有新的客户端请求。
+    drop(ui_runtime);
 
     runtime.shutdown();
     info!("chiron-desktop exited");

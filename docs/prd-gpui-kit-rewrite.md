@@ -238,7 +238,7 @@
   `py_compile`、编码守卫与 16 项 CI 门禁通过；另修复两份 report 历史日志的 UTF-8 BOM。
   B1 第二批清理了剩余项目级 README 引用（实际仅 `SkillsView.vue` 1 行注释需要更新，其余均为示例
   文件名/夹具/真实存在子文档；`.gitignore` 中残留 README 指代同步去掉），编码与门禁复检通过。
-- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 700 passed / 0 failed；
+- **当前验证**：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 724 passed / 0 failed；
   `cargo test --manifest-path vendor/gpui_platform_web/Cargo.toml --target-dir target` 22 passed /
   0 failed；
   `cargo clippy --workspace --all-targets -- -D warnings` 通过；
@@ -247,6 +247,15 @@
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 通过；
   `scripts/extract_contracts.py --check` 与 `scripts/check_ci_gates.py` 通过；
   旧栈合并代码也已用 `go build -mod=mod ./...` 验证。
+- **DSH 全量视觉重构（用户 2026-12-30 追加命令，进行中）**：保留 Chiron 品牌、桌面+Web 同时、
+  全部页面真实实现并完整接线；执行跟踪与验收门槛见 `docs/dsh-visual-redesign.md`。第一波已完成
+  DSH 静态色阶/语义主题/排版/圆角/间距/阴影/动效/布局 token（`dsh_tokens.rs`、`dsh_theme.rs`；
+  111 个语义色、27 个排版角色）；旧 `ChironTheme` 23 字段与 `ThemeName` 兼容保留并由 DSH 主题
+  映射派生（可访问性偏离见模块文档）；UI 测试 143→163。同步修复 `chiron-desktop` 首次 hydration
+  的 Tokio runtime panic：新增 `ui_runtime.rs` 专用 runtime 包住 GPUI 事件循环，desktop 测试
+  22→26；真实 debug 启动的 hydration `POST /v1/auth/session`/`GET /v1/sessions` 均 200、窗口标题
+  Chiron、无 panic（真实窗口截图因 CUA 授权超时未取得）。基础组件、AppFrame/Shell、Chat 渲染、
+  全部页面真实接线与最终视觉/桌面验收尚未完成。
 - **尚未达到 M1/M2 出口**：Chat 已支持 text 增量、工具/审批/停止、edit 参数编辑与桌面受限工作区
   工具、thinking 过程展示与最终 Token 用量，但尚无生产级更多工具（shell/Git/网络等未做）、Markdown/附件；
   thinking 不落库；长消息换行/流式 thinking 已在最新 release 的 Chrome/Edge 验证，但尚未在真实桌面
@@ -267,9 +276,6 @@
   但仅实现 serve/migrate/health
   （无 start/stop/status/import-legacy；根内符号链接视为可信部署内容），
   非回环部署受本地引导闸门限制；Firefox/Safari、真实窗口/IME/高 DPI 人工验收、旧栈分批删除仍未完成。
-  真实桌面窗口直接启动验收还发现：当前 debug `chiron-desktop` 注入真实客户端后，首次 hydration 在
-  GPUI 主线程调用 reqwest 触发 `there is no reactor running, must be called from the context of a
-  Tokio 1.x runtime` panic（未进入 Tokio runtime）；该既有组合根缺陷尚未修复，本轮浏览器验收走 Web 入口。
   登录失败限流仅在进程内、每个 AppState 一份，多实例/重启不共享且无全局 IP 限流；同一 NAT/反代出口
   共享 identifier 桶，取不到 peer 时退化为 identifier-only，随机 identifier 仍可触发 Argon2 CPU
   成本；旧 bcrypt 兼容已支持 `$2a$`/`$2b$`/`$2y$`，升级是尽力写入（失败保留旧摘要、下次重试；SQLite
@@ -733,6 +739,11 @@ Sheet、Popover、HoverCard、Tooltip、Notification（每项可设 timeout / cl
 - 状态保存：窗口位置/尺寸/最大化、Dock 布局、标签、分栏比例、主题/语言/字号、滚动位置（按会话）。
 
 ### 7.8 主题、排版、动效、无障碍与 i18n/RTL
+
+> **2026-12-30 用户追加 DSH 全量视觉重构**：`Chiron Light` / `Chiron Dark` 的视觉 token 已改为由
+> DSH 语义主题派生；本节旧的 zcode-skin 调校、Geist 字体与视觉/布局数值若与本次命令冲突，以
+> `docs/dsh-visual-redesign.md` 的 DSH 参照与实现为准；功能、安全与数据契约仍按本 PRD。后续阶段
+> 仍在进行，不代表全量重构完成。
 
 - 主题：`Chiron Light`、`Chiron Dark` 作为默认品牌主题（从旧 `zcode-skin.css` tokens 映射并重新调校），
   系统跟随；可在设置中切换 gpui-kit 30+ 主题；每个主题包含编辑器语法高亮与终端 ANSI 色板。

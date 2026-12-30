@@ -165,7 +165,7 @@ impl ServiceRuntime {
 
     /// 与 [`ServiceRuntime::start`] 相同，但允许测试显式指定工作区根目录，避免依赖进程环境
     /// 或写入真实 appdata 下的工作区。
-    fn start_with_agent_and_workspace(
+    pub(crate) fn start_with_agent_and_workspace(
         data_dir: impl AsRef<Path>,
         agent_mode: AgentMode,
         workspace_override: Option<PathBuf>,
