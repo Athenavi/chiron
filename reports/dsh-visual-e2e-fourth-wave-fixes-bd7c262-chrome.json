@@ -1,0 +1,3270 @@
+{
+  "browser": "chrome",
+  "baseUrl": "http://127.0.0.1:17789",
+  "runtimeInfo": {
+    "browser": "chrome",
+    "baseUrl": "http://127.0.0.1:17789",
+    "cliPort": 17789,
+    "stubPort": 17787,
+    "cliPid": 3012,
+    "stubPid": 13564,
+    "runtimeDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime",
+    "dataDir": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\data",
+    "workspace": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\workspace",
+    "mediaRoot": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\media",
+    "marketIndex": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\market\\index.json",
+    "samplePng": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\sample-regression.png",
+    "configPath": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\config.json",
+    "cliStdout": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\cli.stdout.log",
+    "cliStderr": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\cli.stderr.log",
+    "seedResult": "C:\\Users\\athenavi\\AppData\\Local\\Temp\\chiron-dsh-fourth-wave-fixes\\chrome\\runtime\\seed-result.json"
+  },
+  "startedAt": "2026-12-30T16:42:32.128Z",
+  "browserVersion": "Chrome/153.0.8010.53",
+  "viewport": {
+    "width": 1418,
+    "height": 802,
+    "dpr": 1,
+    "url": "http://127.0.0.1:17789/",
+    "title": "Chiron Web"
+  },
+  "requests": [
+    {
+      "requestId": "CAB216844CA022D8CC4452D12624C5A6",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/",
+      "pathname": "/",
+      "query": "",
+      "resourceType": "Document",
+      "startedAt": "2026-12-30T16:42:32.324Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "text/html"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 4089,
+      "mimeType": "text/html",
+      "responseAt": "2026-12-30T16:42:32.338Z",
+      "finishedAt": "2026-12-30T16:42:32.414Z"
+    },
+    {
+      "requestId": "7836.2",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/chiron_web.js",
+      "pathname": "/chiron_web.js",
+      "query": "",
+      "resourceType": "Script",
+      "startedAt": "2026-12-30T16:42:32.382Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "text/javascript"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 178979,
+      "mimeType": "text/javascript",
+      "responseAt": "2026-12-30T16:42:32.439Z",
+      "finishedAt": "2026-12-30T16:42:32.442Z"
+    },
+    {
+      "requestId": "7836.3",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/chiron_web_bg.wasm",
+      "pathname": "/chiron_web_bg.wasm",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:32.454Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/wasm"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 33211443,
+      "mimeType": "application/wasm",
+      "responseAt": "2026-12-30T16:42:32.475Z",
+      "finishedAt": "2026-12-30T16:42:33.605Z"
+    },
+    {
+      "requestId": "7836.4",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:35.866Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:35.895Z",
+      "finishedAt": "2026-12-30T16:42:35.901Z"
+    },
+    {
+      "requestId": "7836.5",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:35.871Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:35.896Z",
+      "finishedAt": "2026-12-30T16:42:35.903Z"
+    },
+    {
+      "requestId": "7836.6",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:35.920Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 505,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:35.934Z",
+      "finishedAt": "2026-12-30T16:42:35.937Z"
+    },
+    {
+      "requestId": "7836.7",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions?limit=20&offset=0",
+      "pathname": "/v1/sessions",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:35.923Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 504,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:35.934Z",
+      "finishedAt": "2026-12-30T16:42:35.940Z"
+    },
+    {
+      "requestId": "7836.8",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/usage?from=1798044154883&to=1798648954883",
+      "pathname": "/v1/usage",
+      "query": "?from=1798044154883&to=1798648954883",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:35.926Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 541,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:35.950Z",
+      "finishedAt": "2026-12-30T16:42:35.957Z"
+    },
+    {
+      "requestId": "7836.9",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions/sess_4f0101aa2c45ba61ca4b64d7def2b321/messages",
+      "pathname": "/v1/sessions/sess_4f0101aa2c45ba61ca4b64d7def2b321/messages",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:35.958Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 46,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:35.964Z",
+      "finishedAt": "2026-12-30T16:42:35.966Z"
+    },
+    {
+      "requestId": "7836.10",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:40.902Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 66,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:40.918Z",
+      "finishedAt": "2026-12-30T16:42:40.919Z"
+    },
+    {
+      "requestId": "7836.11",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:40.931Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:41.108Z",
+      "finishedAt": "2026-12-30T16:42:41.110Z"
+    },
+    {
+      "requestId": "7836.12",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/workspace/tree?path=.&depth=1&limit=100",
+      "pathname": "/v1/workspace/tree",
+      "query": "?path=.&depth=1&limit=100",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:41.596Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 304,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:41.612Z",
+      "finishedAt": "2026-12-30T16:42:41.613Z"
+    },
+    {
+      "requestId": "7836.13",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/workspace/file?path=README.md",
+      "pathname": "/v1/workspace/file",
+      "query": "?path=README.md",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:42.799Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 267,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:42.813Z",
+      "finishedAt": "2026-12-30T16:42:42.815Z"
+    },
+    {
+      "requestId": "7836.14",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/knowledge/bases?limit=20&offset=0",
+      "pathname": "/v1/knowledge/bases",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:44.158Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 256,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:44.164Z",
+      "finishedAt": "2026-12-30T16:42:44.166Z"
+    },
+    {
+      "requestId": "7836.15",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/knowledge/bases/kb_01a2c7d479f90000/documents?limit=20&offset=0",
+      "pathname": "/v1/knowledge/bases/kb_01a2c7d479f90000/documents",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:44.178Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 516,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:44.264Z",
+      "finishedAt": "2026-12-30T16:42:44.265Z"
+    },
+    {
+      "requestId": "7836.16",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:45.783Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:45.795Z",
+      "finishedAt": "2026-12-30T16:42:45.797Z"
+    },
+    {
+      "requestId": "7836.17",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/memories?limit=20&offset=0",
+      "pathname": "/v1/memories",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:45.804Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 576,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:45.809Z",
+      "finishedAt": "2026-12-30T16:42:45.810Z"
+    },
+    {
+      "requestId": "7836.18",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/skills?limit=20&offset=0",
+      "pathname": "/v1/skills",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:47.408Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 688,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:47.415Z",
+      "finishedAt": "2026-12-30T16:42:47.418Z"
+    },
+    {
+      "requestId": "7836.19",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/agents?limit=20&offset=0",
+      "pathname": "/v1/agents",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:49.043Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 410,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:49.057Z",
+      "finishedAt": "2026-12-30T16:42:49.059Z"
+    },
+    {
+      "requestId": "7836.20",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/plugins",
+      "pathname": "/v1/plugins",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:50.614Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 1997,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:50.626Z",
+      "finishedAt": "2026-12-30T16:42:50.628Z"
+    },
+    {
+      "requestId": "7836.21",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/market/catalog?limit=20&offset=0",
+      "pathname": "/v1/market/catalog",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:52.304Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 893,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:52.312Z",
+      "finishedAt": "2026-12-30T16:42:52.313Z"
+    },
+    {
+      "requestId": "7836.22",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/media?limit=20&offset=0",
+      "pathname": "/v1/media",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:54.036Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 272,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:54.052Z",
+      "finishedAt": "2026-12-30T16:42:54.054Z"
+    },
+    {
+      "requestId": "7836.23",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/models/providers",
+      "pathname": "/v1/models/providers",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:55.498Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 323,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:55.504Z",
+      "finishedAt": "2026-12-30T16:42:55.505Z"
+    },
+    {
+      "requestId": "7836.24",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/notifications?limit=20&offset=0",
+      "pathname": "/v1/notifications",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:57.067Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 686,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:57.074Z",
+      "finishedAt": "2026-12-30T16:42:57.076Z"
+    },
+    {
+      "requestId": "7836.25",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/usage",
+      "pathname": "/v1/usage",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:42:58.720Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 523,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:42:58.729Z",
+      "finishedAt": "2026-12-30T16:42:58.730Z"
+    },
+    {
+      "requestId": "7836.26",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:00.222Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:00.227Z",
+      "finishedAt": "2026-12-30T16:43:00.229Z"
+    },
+    {
+      "requestId": "7836.27",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:00.343Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 66,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:00.352Z",
+      "finishedAt": "2026-12-30T16:43:00.353Z"
+    },
+    {
+      "requestId": "7836.28",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/admin/users?limit=50&offset=0",
+      "pathname": "/v1/admin/users",
+      "query": "?limit=50&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:03.436Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 238,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:03.444Z",
+      "finishedAt": "2026-12-30T16:43:03.445Z"
+    },
+    {
+      "requestId": "7836.29",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/admin/audit?limit=50&offset=0",
+      "pathname": "/v1/admin/audit",
+      "query": "?limit=50&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:05.318Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 68,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:05.324Z",
+      "finishedAt": "2026-12-30T16:43:05.325Z"
+    },
+    {
+      "requestId": "7836.30",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/agents/agent_01a2c7d47a4b0007/run",
+      "pathname": "/v1/agents/agent_01a2c7d47a4b0007/run",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:11.485Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 926,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:13.621Z",
+      "finishedAt": "2026-12-30T16:43:13.623Z"
+    },
+    {
+      "requestId": "7836.31",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:13.692Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 662,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:13.698Z",
+      "finishedAt": "2026-12-30T16:43:13.698Z"
+    },
+    {
+      "requestId": "7836.32",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:19.583Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 911,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:19.591Z",
+      "finishedAt": "2026-12-30T16:43:19.592Z"
+    },
+    {
+      "requestId": "7836.33",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:21.843Z",
+      "response": {
+        "status": 201,
+        "statusText": "Created",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 278,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:21.850Z",
+      "finishedAt": "2026-12-30T16:43:21.851Z"
+    },
+    {
+      "requestId": "7836.34",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/events?session_id=sess_f485af2283ff6ab8f36412dfe153f77b",
+      "pathname": "/v1/events",
+      "query": "?session_id=sess_f485af2283ff6ab8f36412dfe153f77b",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:21.862Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "text/event-stream"
+      },
+      "outcome": null,
+      "errorText": null,
+      "dataBytes": 104,
+      "mimeType": "text/event-stream",
+      "responseAt": "2026-12-30T16:43:21.878Z"
+    },
+    {
+      "requestId": "7836.35",
+      "method": "PUT",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:49.614Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 67,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:49.629Z",
+      "finishedAt": "2026-12-30T16:43:49.630Z"
+    },
+    {
+      "requestId": "7836.36",
+      "method": "PUT",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:50.640Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 67,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:50.654Z",
+      "finishedAt": "2026-12-30T16:43:50.654Z"
+    },
+    {
+      "requestId": "7A2C76530C389B8DBD7A140E2BB41E0C",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/",
+      "pathname": "/",
+      "query": "",
+      "resourceType": "Document",
+      "startedAt": "2026-12-30T16:43:54.115Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "text/html"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 4089,
+      "mimeType": "text/html",
+      "responseAt": "2026-12-30T16:43:54.132Z",
+      "finishedAt": "2026-12-30T16:43:54.231Z"
+    },
+    {
+      "requestId": "7836.38",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/chiron_web.js",
+      "pathname": "/chiron_web.js",
+      "query": "",
+      "resourceType": "Script",
+      "startedAt": "2026-12-30T16:43:54.231Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "text/javascript"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 178979,
+      "mimeType": "text/javascript",
+      "responseAt": "2026-12-30T16:43:54.258Z",
+      "finishedAt": "2026-12-30T16:43:54.261Z"
+    },
+    {
+      "requestId": "7836.39",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/chiron_web_bg.wasm",
+      "pathname": "/chiron_web_bg.wasm",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:54.259Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/wasm"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 33211443,
+      "mimeType": "application/wasm",
+      "responseAt": "2026-12-30T16:43:54.272Z",
+      "finishedAt": "2026-12-30T16:43:54.691Z"
+    },
+    {
+      "requestId": "7836.40",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.626Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.641Z",
+      "finishedAt": "2026-12-30T16:43:55.644Z"
+    },
+    {
+      "requestId": "7836.41",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.628Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.643Z",
+      "finishedAt": "2026-12-30T16:43:55.644Z"
+    },
+    {
+      "requestId": "7836.42",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.645Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 662,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.657Z",
+      "finishedAt": "2026-12-30T16:43:55.658Z"
+    },
+    {
+      "requestId": "7836.43",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions?limit=20&offset=0",
+      "pathname": "/v1/sessions",
+      "query": "?limit=20&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.647Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 661,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.663Z",
+      "finishedAt": "2026-12-30T16:43:55.665Z"
+    },
+    {
+      "requestId": "7836.44",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/usage?from=1798044235501&to=1798649035501",
+      "pathname": "/v1/usage",
+      "query": "?from=1798044235501&to=1798649035501",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.648Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 541,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.666Z",
+      "finishedAt": "2026-12-30T16:43:55.668Z"
+    },
+    {
+      "requestId": "7836.45",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.659Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 1166,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.671Z",
+      "finishedAt": "2026-12-30T16:43:55.671Z"
+    },
+    {
+      "requestId": "7836.46",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.837Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 67,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.849Z",
+      "finishedAt": "2026-12-30T16:43:55.850Z"
+    },
+    {
+      "requestId": "7836.47",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:55.850Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:55.894Z",
+      "finishedAt": "2026-12-30T16:43:55.896Z"
+    },
+    {
+      "requestId": "7836.48",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:59.055Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:59.068Z",
+      "finishedAt": "2026-12-30T16:43:59.069Z"
+    },
+    {
+      "requestId": "7836.49",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:43:59.109Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 67,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:43:59.121Z",
+      "finishedAt": "2026-12-30T16:43:59.122Z"
+    },
+    {
+      "requestId": "7836.50",
+      "method": "DELETE",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:00.614Z",
+      "response": {
+        "status": 204,
+        "statusText": "No Content",
+        "mimeType": ""
+      },
+      "outcome": "failed",
+      "errorText": "net::ERR_ABORTED",
+      "dataBytes": 0,
+      "mimeType": "",
+      "responseAt": "2026-12-30T16:44:00.626Z",
+      "finishedAt": "2026-12-30T16:44:00.627Z"
+    },
+    {
+      "requestId": "7836.51",
+      "method": "POST",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:02.561Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:44:02.573Z",
+      "finishedAt": "2026-12-30T16:44:02.574Z"
+    },
+    {
+      "requestId": "7836.52",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:02.592Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:44:02.603Z",
+      "finishedAt": "2026-12-30T16:44:02.604Z"
+    },
+    {
+      "requestId": "7836.53",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/preferences",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:02.593Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 67,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:44:02.608Z",
+      "finishedAt": "2026-12-30T16:44:02.610Z"
+    },
+    {
+      "requestId": "7836.54",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions?limit=100&offset=0",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:02.605Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 662,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:44:02.619Z",
+      "finishedAt": "2026-12-30T16:44:02.622Z"
+    },
+    {
+      "requestId": "7836.55",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:02.610Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 302,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:44:02.621Z",
+      "finishedAt": "2026-12-30T16:44:02.624Z"
+    },
+    {
+      "requestId": "7836.56",
+      "method": "GET",
+      "url": "http://127.0.0.1:17789/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "resourceType": "Fetch",
+      "startedAt": "2026-12-30T16:44:02.624Z",
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "mimeType": "application/json"
+      },
+      "outcome": "finished",
+      "errorText": null,
+      "dataBytes": 1166,
+      "mimeType": "application/json",
+      "responseAt": "2026-12-30T16:44:02.654Z",
+      "finishedAt": "2026-12-30T16:44:02.655Z"
+    }
+  ],
+  "responseBodies": [
+    {
+      "requestId": "7836.6",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 3,
+        "total": 3,
+        "itemTitles": [
+          "Blank Draft",
+          "Release Notes Draft",
+          "Q4 Roadmap Review"
+        ],
+        "itemIds": [
+          "sess_4f0101aa2c45ba61ca4b64d7def2b321",
+          "sess_da9cafefb75504a7f3efde9784f92a5e",
+          "sess_869f9b321effa1b11c4e9fa5ceed9c72"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"sess_4f0101aa2c45ba61ca4b64d7def2b321\",\"title\":\"Blank Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"title\":\"Release Notes Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_869f9b321effa1b11c4e9fa5ceed9c72\",\"title\":\"Q4 Roadmap Review\",\"created_at\":\"2026-12-30T16:42:00Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"}],\"total\":3,\"limit\":100,\"offset"
+    },
+    {
+      "requestId": "7836.7",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 3,
+        "total": 3,
+        "itemTitles": [
+          "Blank Draft",
+          "Release Notes Draft",
+          "Q4 Roadmap Review"
+        ],
+        "itemIds": [
+          "sess_4f0101aa2c45ba61ca4b64d7def2b321",
+          "sess_da9cafefb75504a7f3efde9784f92a5e",
+          "sess_869f9b321effa1b11c4e9fa5ceed9c72"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"sess_4f0101aa2c45ba61ca4b64d7def2b321\",\"title\":\"Blank Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"title\":\"Release Notes Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_869f9b321effa1b11c4e9fa5ceed9c72\",\"title\":\"Q4 Roadmap Review\",\"created_at\":\"2026-12-30T16:42:00Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"}],\"total\":3,\"limit\":20,\"offset\""
+    },
+    {
+      "requestId": "7836.8",
+      "method": "GET",
+      "pathname": "/v1/usage",
+      "query": "?from=1798044154883&to=1798648954883",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "from",
+          "to",
+          "total",
+          "days",
+          "byStatus",
+          "byModel"
+        ]
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"from\":1798044154883,\"to\":1798648954883,\"total\":{\"turns\":3,\"inputTokens\":42,\"outputTokens\":18,\"turnsMissingTokens\":0},\"days\":[{\"date\":\"2026-12-30\",\"turns\":3,\"inputTokens\":42,\"outputTokens\":18,\"turnsMissingTokens\":0}],\"byStatus\":[{\"status\":\"completed\",\"turns\":1,\"inputTokens\":42,\"outputTokens\":18,\"turnsMissingTokens\":0},{\"status\":\"failed\",\"turns\":2,\"inputTokens\":0,\"outputTokens\":0,\"turnsMissingTokens\":0}],\"byModel\":[{\"model\":\"chiron-e2e-model\",\"turns\":3,\"inputTokens\":42,\"ou"
+    },
+    {
+      "requestId": "7836.9",
+      "method": "GET",
+      "pathname": "/v1/sessions/sess_4f0101aa2c45ba61ca4b64d7def2b321/messages",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total"
+        ],
+        "itemCount": 0,
+        "total": 0,
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[],\"total\":0}}"
+    },
+    {
+      "requestId": "7836.10",
+      "method": "GET",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-dark",
+        "language": "zh-CN"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-dark\",\"language\":\"zh-CN\"}}"
+    },
+    {
+      "requestId": "7836.12",
+      "method": "GET",
+      "pathname": "/v1/workspace/tree",
+      "query": "?path=.&depth=1&limit=100",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "path",
+          "depth",
+          "limit",
+          "entries",
+          "truncated"
+        ]
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"path\":\".\",\"depth\":1,\"limit\":100,\"entries\":[{\"name\":\"README.md\",\"path\":\"README.md\",\"type\":\"file\",\"size\":177},{\"name\":\"config\",\"path\":\"config\",\"type\":\"directory\"},{\"name\":\"notes\",\"path\":\"notes\",\"type\":\"directory\"},{\"name\":\"src\",\"path\":\"src\",\"type\":\"directory\"}],\"truncated\":false}}"
+    },
+    {
+      "requestId": "7836.13",
+      "method": "GET",
+      "pathname": "/v1/workspace/file",
+      "query": "?path=README.md",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "path",
+          "content",
+          "bytes",
+          "limit"
+        ]
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"path\":\"README.md\",\"content\":\"# Chiron bd7c262 Regression Workbench\\n\\nTemporary real workspace for the fourth-wave fix recheck.\\n\\n- Read-only tree and file preview.\\n- Browser E2E only; no real assets touched.\\n\",\"bytes\":177,\"limit\":524288}}"
+    },
+    {
+      "requestId": "7836.14",
+      "method": "GET",
+      "pathname": "/v1/knowledge/bases",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 1,
+        "total": 1,
+        "itemIds": [
+          "kb_01a2c7d479f90000"
+        ],
+        "itemNames": [
+          "DSH 第四波修复回归知识库"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"kb_01a2c7d479f90000\",\"name\":\"DSH 第四波修复回归知识库\",\"description\":\"bd7c262 本地浏览器回归的真实知识库\",\"createdAt\":1798648920569,\"updatedAt\":1798648920569}],\"total\":1,\"limit\":20,\"offset\":0}}"
+    },
+    {
+      "requestId": "7836.15",
+      "method": "GET",
+      "pathname": "/v1/knowledge/bases/kb_01a2c7d479f90000/documents",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 2,
+        "total": 2,
+        "itemTitles": [
+          "验收清单",
+          "Release Checklist"
+        ],
+        "itemIds": [
+          "doc_01a2c7d47a130002",
+          "doc_01a2c7d47a060001"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"doc_01a2c7d47a130002\",\"kbId\":\"kb_01a2c7d479f90000\",\"title\":\"验收清单\",\"source\":null,\"tags\":[\"markdown\",\"fourth-wave-fixes\"],\"format\":\"markdown\",\"contentBytes\":66,\"createdAt\":1798648920595,\"updatedAt\":1798648920595},{\"id\":\"doc_01a2c7d47a060001\",\"kbId\":\"kb_01a2c7d479f90000\",\"title\":\"Release Checklist\",\"source\":null,\"tags\":[\"regression\",\"release\"],\"format\":\"markdown\",\"contentBytes\":77,\"createdAt\":1798648920582,\"updatedAt\":1798648920582}],\"total\":2,\"limit\":20,\"off"
+    },
+    {
+      "requestId": "7836.17",
+      "method": "GET",
+      "pathname": "/v1/memories",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 2,
+        "total": 2,
+        "itemIds": [
+          "01a2c7d47a2a0004",
+          "01a2c7d47a1f0003"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"01a2c7d47a2a0004\",\"content\":\"事实：bd7c262 回归必须核对真实 SSE 与网络错误。\",\"kind\":\"fact\",\"scope\":\"user\",\"sessionId\":null,\"tags\":[\"visual\",\"fourth-wave-fixes\"],\"source\":\"manual\",\"createdAt\":1798648920618,\"updatedAt\":1798648920618},{\"id\":\"01a2c7d47a1f0003\",\"content\":\"偏好：修复验收必须同时在暗色与浅色主题下截图。\",\"kind\":\"preference\",\"scope\":\"user\",\"sessionId\":null,\"tags\":[\"ui\",\"theme\"],\"source\":\"manual\",\"createdAt\":1798648920607,\"updatedAt\":1798648920607}],\"total\":2,\"limit\":20,\"offset\":0}}"
+    },
+    {
+      "requestId": "7836.18",
+      "method": "GET",
+      "pathname": "/v1/skills",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 2,
+        "total": 2,
+        "itemIds": [
+          "skill_01a2c7d47a400006",
+          "skill_01a2c7d47a350005"
+        ],
+        "itemNames": [
+          "修复回归审查",
+          "发布检查清单"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"skill_01a2c7d47a400006\",\"name\":\"修复回归审查\",\"description\":\"检查第四波修复并保留失败证据\",\"instructions\":\"逐项复核修复与回归，不伪造成功。\",\"source\":\"manual\",\"tags\":[\"regression\",\"fourth-wave-fixes\"],\"enabled\":false,\"createdAt\":1798648920640,\"updatedAt\":1798648920640},{\"id\":\"skill_01a2c7d47a350005\",\"name\":\"发布检查清单\",\"description\":\"发布前核对构建与证据\",\"instructions\":\"发布前确认构建哈希、测试结果与截图证据齐全。\",\"source\":\"manual\",\"tags\":[\"release\",\"checklist\"],\"enabled\":false,\"createdAt\":1798648920629,\"updatedAt\":179864892"
+    },
+    {
+      "requestId": "7836.19",
+      "method": "GET",
+      "pathname": "/v1/agents",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 1,
+        "total": 1,
+        "itemIds": [
+          "agent_01a2c7d47a4b0007"
+        ],
+        "itemNames": [
+          "第四波修复验收代理"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"agent_01a2c7d47a4b0007\",\"name\":\"第四波修复验收代理\",\"description\":\"用于 bd7c262 Agents→Chat 刷新回归\",\"instructions\":\"验证真实运行，返回 Markdown 总结。\",\"model\":\"chiron-e2e-model\",\"tools\":[\"list_files\",\"read_file\"],\"visibility\":\"private\",\"enabled\":true,\"createdAt\":1798648920651,\"updatedAt\":1798648920651}],\"total\":1,\"limit\":20,\"offset\":0}}"
+    },
+    {
+      "requestId": "7836.20",
+      "method": "GET",
+      "pathname": "/v1/plugins",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "agentConfigured",
+          "tools",
+          "provider",
+          "reason",
+          "capabilities"
+        ]
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"agentConfigured\":true,\"tools\":[{\"name\":\"list_files\",\"description\":\"List files and directories inside the local workspace. Paths are relative to the workspace root and cannot leave it. Returns at most `limit` entries (default 100, max 500), up to `depth` levels (default 1, max 3) and caps the JSON result at 32 KiB. Each entry has name, workspace-relative path, type (file, directory, symlink, other) and, for files, size in bytes. Use \\\".\\\" for the workspace root. Symlinks "
+    },
+    {
+      "requestId": "7836.21",
+      "method": "GET",
+      "pathname": "/v1/market/catalog",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 3,
+        "total": 3,
+        "itemIds": [
+          "code-review",
+          "release-helper",
+          "markdown-lint"
+        ],
+        "itemNames": [
+          "Code Review",
+          "Release Helper",
+          "Markdown Lint"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"code-review\",\"name\":\"Code Review\",\"description\":\"Review a change for correctness and missing tests.\",\"version\":\"1.0.0\",\"kind\":\"skill\",\"tags\":[\"review\",\"fourth-wave-fixes\"],\"instructions\":\"Review the requested change for correctness, regressions, and missing tests. Cite exact files and lines in the final summary.\",\"checksum\":\"sha256:165a6f0a5155c6fb4248edaca8dd62ef0e564a677e075c172012bf0a8b08f19a\",\"installable\":true},{\"id\":\"release-helper\",\"name\":\"Release H"
+    },
+    {
+      "requestId": "7836.22",
+      "method": "GET",
+      "pathname": "/v1/media",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 1,
+        "total": 1,
+        "itemIds": [
+          "media_01a2c7d48337000a"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"media_01a2c7d48337000a\",\"filename\":\"regression-welcome.txt\",\"mediaType\":\"text/plain\",\"size\":35,\"sha256\":\"5ef2ec0dadac3d2d8c83ae31ff28cd75f89029a9233bed8c4938fe552029bbc5\",\"createdAt\":1798648922935}],\"total\":1,\"limit\":20,\"offset\":0}}"
+    },
+    {
+      "requestId": "7836.23",
+      "method": "GET",
+      "pathname": "/v1/models/providers",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "canManage",
+          "effectiveSource",
+          "effectiveProviderId",
+          "legacyProvider",
+          "items"
+        ],
+        "itemCount": 0,
+        "total": null,
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"canManage\":true,\"effectiveSource\":\"environment\",\"effectiveProviderId\":null,\"legacyProvider\":{\"providerType\":\"openai_compatible\",\"protocol\":\"openai_chat_completions\",\"model\":\"chiron-e2e-model\",\"credentialsConfigured\":true,\"endpointOrigin\":\"http://127.0.0.1:17787\",\"probeSupported\":true},\"items\":[]}}"
+    },
+    {
+      "requestId": "7836.24",
+      "method": "GET",
+      "pathname": "/v1/notifications",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "unread",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 2,
+        "total": 2,
+        "itemIds": [
+          "01a2c7d483220009",
+          "01a2c7d482fc0008"
+        ],
+        "unread": 2,
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"01a2c7d483220009\",\"kind\":\"turn_failed\",\"sessionId\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"turnId\":\"turn_8b69882048068e2758d096101f21f2d5\",\"detail\":\"provider endpoint returned an error status: status 500: local stub synthetic failure for regression test\",\"readAt\":null,\"createdAt\":1798648922913},{\"id\":\"01a2c7d482fc0008\",\"kind\":\"turn_failed\",\"sessionId\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"turnId\":\"turn_ca1aa4020ecaf7379f4ad102fce514e4\",\"detail\":\"provid"
+    },
+    {
+      "requestId": "7836.25",
+      "method": "GET",
+      "pathname": "/v1/usage",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "from",
+          "to",
+          "total",
+          "days",
+          "byStatus",
+          "byModel"
+        ]
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"from\":null,\"to\":null,\"total\":{\"turns\":3,\"inputTokens\":42,\"outputTokens\":18,\"turnsMissingTokens\":0},\"days\":[{\"date\":\"2026-12-30\",\"turns\":3,\"inputTokens\":42,\"outputTokens\":18,\"turnsMissingTokens\":0}],\"byStatus\":[{\"status\":\"completed\",\"turns\":1,\"inputTokens\":42,\"outputTokens\":18,\"turnsMissingTokens\":0},{\"status\":\"failed\",\"turns\":2,\"inputTokens\":0,\"outputTokens\":0,\"turnsMissingTokens\":0}],\"byModel\":[{\"model\":\"chiron-e2e-model\",\"turns\":3,\"inputTokens\":42,\"outputTokens\":18,\"tu"
+    },
+    {
+      "requestId": "7836.27",
+      "method": "GET",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-dark",
+        "language": "zh-CN"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-dark\",\"language\":\"zh-CN\"}}"
+    },
+    {
+      "requestId": "7836.28",
+      "method": "GET",
+      "pathname": "/v1/admin/users",
+      "query": "?limit=50&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 1,
+        "total": 1,
+        "itemIds": [
+          "usr_6db26347455d2b675bfba3ded7d80b94"
+        ],
+        "itemNames": [
+          "Local"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"usr_6db26347455d2b675bfba3ded7d80b94\",\"username\":\"\",\"name\":\"Local\",\"email\":\"owner@chiron.local\",\"role\":\"owner\",\"createdAt\":1798648920487,\"updatedAt\":1798648920487}],\"total\":1,\"limit\":50,\"offset\":0}}"
+    },
+    {
+      "requestId": "7836.29",
+      "method": "GET",
+      "pathname": "/v1/admin/audit",
+      "query": "?limit=50&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 0,
+        "total": 0,
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[],\"total\":0,\"limit\":50,\"offset\":0}}"
+    },
+    {
+      "requestId": "7836.30",
+      "method": "POST",
+      "pathname": "/v1/agents/agent_01a2c7d47a4b0007/run",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "sessionId",
+          "agentId",
+          "agentName",
+          "turn"
+        ],
+        "sessionId": "sess_f485af2283ff6ab8f36412dfe153f77b",
+        "agentName": "第四波修复验收代理",
+        "agentId": "agent_01a2c7d47a4b0007",
+        "turn": {
+          "status": "completed",
+          "usage": null,
+          "error": null,
+          "messageCount": 1
+        }
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"sessionId\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"agentId\":\"agent_01a2c7d47a4b0007\",\"agentName\":\"第四波修复验收代理\",\"turn\":{\"turn_id\":\"turn_72a3419000dcc73e8b62c14108f51410\",\"status\":\"completed\",\"messages\":[{\"id\":\"msg_b2778fe9abf8da9c508bc2a12ffaabd6\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":2,\"role\":\"assistant\",\"content\":\"# 第四波修复回归回复\\n\\n这是 **粗体**、*斜体*、[链接文字](https://example.invalid/docs) 与 `inline_code` 示例。\\n\\n- 第一项：标题\\n- 第二项：列表与粗体\\n- 第三项：代码块\\n\\n```rust\\nfn "
+    },
+    {
+      "requestId": "7836.31",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 4,
+        "total": 4,
+        "itemTitles": [
+          "第四波修复验收代理",
+          "Blank Draft",
+          "Release Notes Draft",
+          "Q4 Roadmap Review"
+        ],
+        "itemIds": [
+          "sess_f485af2283ff6ab8f36412dfe153f77b",
+          "sess_4f0101aa2c45ba61ca4b64d7def2b321",
+          "sess_da9cafefb75504a7f3efde9784f92a5e",
+          "sess_869f9b321effa1b11c4e9fa5ceed9c72"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"title\":\"第四波修复验收代理\",\"created_at\":\"2026-12-30T16:43:11Z\",\"updated_at\":\"2026-12-30T16:43:13Z\"},{\"id\":\"sess_4f0101aa2c45ba61ca4b64d7def2b321\",\"title\":\"Blank Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"title\":\"Release Notes Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_869f9b321effa1b11c4e9fa5ce"
+    },
+    {
+      "requestId": "7836.32",
+      "method": "GET",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total"
+        ],
+        "itemCount": 2,
+        "total": 2,
+        "itemIds": [
+          "msg_2e9437a2ba3d94a684d62047905a5d68",
+          "msg_b2778fe9abf8da9c508bc2a12ffaabd6"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"msg_2e9437a2ba3d94a684d62047905a5d68\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":1,\"role\":\"user\",\"content\":\"请用 Markdown 总结第四波修复验收代理的运行结果。\",\"created_at\":\"2026-12-30T16:43:11Z\"},{\"id\":\"msg_b2778fe9abf8da9c508bc2a12ffaabd6\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":2,\"role\":\"assistant\",\"content\":\"# 第四波修复回归回复\\n\\n这是 **粗体**、*斜体*、[链接文字](https://example.invalid/docs) 与 `inline_code` 示例。\\n\\n- 第一项：标题\\n- 第二项：列表与粗体\\n- 第三项：代码块\\n\\n```rus"
+    },
+    {
+      "requestId": "7836.33",
+      "method": "POST",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "status": 201,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "id",
+          "session_id",
+          "seq",
+          "role",
+          "content",
+          "created_at"
+        ],
+        "session_id": "sess_f485af2283ff6ab8f36412dfe153f77b",
+        "id": "msg_fc2366397424d72b887f87eae3a46528",
+        "role": "user"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"id\":\"msg_fc2366397424d72b887f87eae3a46528\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":3,\"role\":\"user\",\"content\":\"请返回含表格与 inline code 的 Markdown，用于暗色主题可读性检查。\",\"created_at\":\"2026-12-30T16:43:21Z\"}}"
+    },
+    {
+      "requestId": "7836.35",
+      "method": "PUT",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-light",
+        "language": "zh-CN"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-light\",\"language\":\"zh-CN\"}}"
+    },
+    {
+      "requestId": "7836.36",
+      "method": "PUT",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-light",
+        "language": "en-US"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-light\",\"language\":\"en-US\"}}"
+    },
+    {
+      "requestId": "7836.42",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 4,
+        "total": 4,
+        "itemTitles": [
+          "第四波修复验收代理",
+          "Blank Draft",
+          "Release Notes Draft",
+          "Q4 Roadmap Review"
+        ],
+        "itemIds": [
+          "sess_f485af2283ff6ab8f36412dfe153f77b",
+          "sess_4f0101aa2c45ba61ca4b64d7def2b321",
+          "sess_da9cafefb75504a7f3efde9784f92a5e",
+          "sess_869f9b321effa1b11c4e9fa5ceed9c72"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"title\":\"第四波修复验收代理\",\"created_at\":\"2026-12-30T16:43:11Z\",\"updated_at\":\"2026-12-30T16:43:21Z\"},{\"id\":\"sess_4f0101aa2c45ba61ca4b64d7def2b321\",\"title\":\"Blank Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"title\":\"Release Notes Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_869f9b321effa1b11c4e9fa5ce"
+    },
+    {
+      "requestId": "7836.43",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "query": "?limit=20&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 4,
+        "total": 4,
+        "itemTitles": [
+          "第四波修复验收代理",
+          "Blank Draft",
+          "Release Notes Draft",
+          "Q4 Roadmap Review"
+        ],
+        "itemIds": [
+          "sess_f485af2283ff6ab8f36412dfe153f77b",
+          "sess_4f0101aa2c45ba61ca4b64d7def2b321",
+          "sess_da9cafefb75504a7f3efde9784f92a5e",
+          "sess_869f9b321effa1b11c4e9fa5ceed9c72"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"title\":\"第四波修复验收代理\",\"created_at\":\"2026-12-30T16:43:11Z\",\"updated_at\":\"2026-12-30T16:43:21Z\"},{\"id\":\"sess_4f0101aa2c45ba61ca4b64d7def2b321\",\"title\":\"Blank Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"title\":\"Release Notes Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_869f9b321effa1b11c4e9fa5ce"
+    },
+    {
+      "requestId": "7836.44",
+      "method": "GET",
+      "pathname": "/v1/usage",
+      "query": "?from=1798044235501&to=1798649035501",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "from",
+          "to",
+          "total",
+          "days",
+          "byStatus",
+          "byModel"
+        ]
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"from\":1798044235501,\"to\":1798649035501,\"total\":{\"turns\":4,\"inputTokens\":84,\"outputTokens\":36,\"turnsMissingTokens\":0},\"days\":[{\"date\":\"2026-12-30\",\"turns\":4,\"inputTokens\":84,\"outputTokens\":36,\"turnsMissingTokens\":0}],\"byStatus\":[{\"status\":\"completed\",\"turns\":2,\"inputTokens\":84,\"outputTokens\":36,\"turnsMissingTokens\":0},{\"status\":\"failed\",\"turns\":2,\"inputTokens\":0,\"outputTokens\":0,\"turnsMissingTokens\":0}],\"byModel\":[{\"model\":\"chiron-e2e-model\",\"turns\":4,\"inputTokens\":84,\"ou"
+    },
+    {
+      "requestId": "7836.45",
+      "method": "GET",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total"
+        ],
+        "itemCount": 3,
+        "total": 3,
+        "itemIds": [
+          "msg_2e9437a2ba3d94a684d62047905a5d68",
+          "msg_b2778fe9abf8da9c508bc2a12ffaabd6",
+          "msg_fc2366397424d72b887f87eae3a46528"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"msg_2e9437a2ba3d94a684d62047905a5d68\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":1,\"role\":\"user\",\"content\":\"请用 Markdown 总结第四波修复验收代理的运行结果。\",\"created_at\":\"2026-12-30T16:43:11Z\"},{\"id\":\"msg_b2778fe9abf8da9c508bc2a12ffaabd6\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":2,\"role\":\"assistant\",\"content\":\"# 第四波修复回归回复\\n\\n这是 **粗体**、*斜体*、[链接文字](https://example.invalid/docs) 与 `inline_code` 示例。\\n\\n- 第一项：标题\\n- 第二项：列表与粗体\\n- 第三项：代码块\\n\\n```rus"
+    },
+    {
+      "requestId": "7836.46",
+      "method": "GET",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-light",
+        "language": "en-US"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-light\",\"language\":\"en-US\"}}"
+    },
+    {
+      "requestId": "7836.49",
+      "method": "GET",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-light",
+        "language": "en-US"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-light\",\"language\":\"en-US\"}}"
+    },
+    {
+      "requestId": "7836.53",
+      "method": "GET",
+      "pathname": "/v1/preferences",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-light",
+        "language": "en-US"
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"theme\":\"chiron-light\",\"language\":\"en-US\"}}"
+    },
+    {
+      "requestId": "7836.54",
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "query": "?limit=100&offset=0",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "itemCount": 4,
+        "total": 4,
+        "itemTitles": [
+          "第四波修复验收代理",
+          "Blank Draft",
+          "Release Notes Draft",
+          "Q4 Roadmap Review"
+        ],
+        "itemIds": [
+          "sess_f485af2283ff6ab8f36412dfe153f77b",
+          "sess_4f0101aa2c45ba61ca4b64d7def2b321",
+          "sess_da9cafefb75504a7f3efde9784f92a5e",
+          "sess_869f9b321effa1b11c4e9fa5ceed9c72"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"title\":\"第四波修复验收代理\",\"created_at\":\"2026-12-30T16:43:11Z\",\"updated_at\":\"2026-12-30T16:43:21Z\"},{\"id\":\"sess_4f0101aa2c45ba61ca4b64d7def2b321\",\"title\":\"Blank Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_da9cafefb75504a7f3efde9784f92a5e\",\"title\":\"Release Notes Draft\",\"created_at\":\"2026-12-30T16:42:02Z\",\"updated_at\":\"2026-12-30T16:42:02Z\"},{\"id\":\"sess_869f9b321effa1b11c4e9fa5ce"
+    },
+    {
+      "requestId": "7836.56",
+      "method": "GET",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "query": "",
+      "status": 200,
+      "summary": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "items",
+          "total"
+        ],
+        "itemCount": 3,
+        "total": 3,
+        "itemIds": [
+          "msg_2e9437a2ba3d94a684d62047905a5d68",
+          "msg_b2778fe9abf8da9c508bc2a12ffaabd6",
+          "msg_fc2366397424d72b887f87eae3a46528"
+        ],
+        "itemsIsArray": true
+      },
+      "bodyPreview": "{\"success\":true,\"data\":{\"items\":[{\"id\":\"msg_2e9437a2ba3d94a684d62047905a5d68\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":1,\"role\":\"user\",\"content\":\"请用 Markdown 总结第四波修复验收代理的运行结果。\",\"created_at\":\"2026-12-30T16:43:11Z\"},{\"id\":\"msg_b2778fe9abf8da9c508bc2a12ffaabd6\",\"session_id\":\"sess_f485af2283ff6ab8f36412dfe153f77b\",\"seq\":2,\"role\":\"assistant\",\"content\":\"# 第四波修复回归回复\\n\\n这是 **粗体**、*斜体*、[链接文字](https://example.invalid/docs) 与 `inline_code` 示例。\\n\\n- 第一项：标题\\n- 第二项：列表与粗体\\n- 第三项：代码块\\n\\n```rus"
+    }
+  ],
+  "screenshots": {
+    "01-home": {
+      "file": "01-home.png",
+      "bytes": 82798,
+      "width": 1418,
+      "height": 802,
+      "sha256": "8e4a3c4fb4d8286ca61413753f1b0dbb1e6d04e900f78872ab823b8255d5c715",
+      "at": "2026-12-30T16:42:41.106Z"
+    },
+    "02-workbench": {
+      "file": "02-workbench.png",
+      "bytes": 68826,
+      "width": 1418,
+      "height": 802,
+      "sha256": "cdc2462ce98cf0e656e2181647e4e2041b8a559f78720d1eaaced8eb1f318b5d",
+      "at": "2026-12-30T16:42:42.739Z"
+    },
+    "03-workbench-readme-preview": {
+      "file": "03-workbench-readme-preview.png",
+      "bytes": 73336,
+      "width": 1418,
+      "height": 802,
+      "sha256": "2278ff8658f70cbcfc76da4e2efc0a563d2da92fb71dab3e197e223e34348025",
+      "at": "2026-12-30T16:42:43.709Z"
+    },
+    "04-knowledge": {
+      "file": "04-knowledge.png",
+      "bytes": 98050,
+      "width": 1418,
+      "height": 802,
+      "sha256": "b6c1e58fd02ad0e6d85d118ade508ddf0c8a154325134921ed7222a1bfce1d14",
+      "at": "2026-12-30T16:42:45.312Z"
+    },
+    "05-memory": {
+      "file": "05-memory.png",
+      "bytes": 108754,
+      "width": 1418,
+      "height": 802,
+      "sha256": "f06120a550e742c7523e0dbf7d5bcc35c5651175de2503e738557845f8065908",
+      "at": "2026-12-30T16:42:46.932Z"
+    },
+    "06-skills": {
+      "file": "06-skills.png",
+      "bytes": 120023,
+      "width": 1418,
+      "height": 802,
+      "sha256": "86808d0d5ec2fbaabc79abda02d59ccba3c3d2ebf16354262dae8dc504a5a2bc",
+      "at": "2026-12-30T16:42:48.569Z"
+    },
+    "07-agents": {
+      "file": "07-agents.png",
+      "bytes": 121496,
+      "width": 1418,
+      "height": 802,
+      "sha256": "634b98045f87849d13eea773121f8c85e29620de3821c124e7a6e707d0fc4378",
+      "at": "2026-12-30T16:42:50.192Z"
+    },
+    "08-plugins": {
+      "file": "08-plugins.png",
+      "bytes": 152565,
+      "width": 1418,
+      "height": 802,
+      "sha256": "05550ed39ba596e7fb8dafc43d8452a1f8c78792a49753d795e1ef227d9b7a90",
+      "at": "2026-12-30T16:42:51.875Z"
+    },
+    "09-market": {
+      "file": "09-market.png",
+      "bytes": 102690,
+      "width": 1418,
+      "height": 802,
+      "sha256": "0efdccc0892a9fe7e2c7437c1d2b074e8c5c5af77bd1bf9405a0d45cfdb7690e",
+      "at": "2026-12-30T16:42:53.473Z"
+    },
+    "10-media": {
+      "file": "10-media.png",
+      "bytes": 125275,
+      "width": 1418,
+      "height": 802,
+      "sha256": "e881cc9e448b057d881f14e620e45f1eac16932d7715e9d48e3c0055a1ca3449",
+      "at": "2026-12-30T16:42:55.092Z"
+    },
+    "11-models": {
+      "file": "11-models.png",
+      "bytes": 88681,
+      "width": 1418,
+      "height": 802,
+      "sha256": "c7deb91290cf009b4eb58bcb117a72158ccf39cd81dde5924259ab5b40b86bf7",
+      "at": "2026-12-30T16:42:56.677Z"
+    },
+    "12-notifications": {
+      "file": "12-notifications.png",
+      "bytes": 96138,
+      "width": 1418,
+      "height": 802,
+      "sha256": "501cdd56812fd197f77d37fe5790c4d32ee67f7d81791891c049384b8327a873",
+      "at": "2026-12-30T16:42:58.262Z"
+    },
+    "13-billing": {
+      "file": "13-billing.png",
+      "bytes": 104953,
+      "width": 1418,
+      "height": 802,
+      "sha256": "24bae4f7283f6d7c9a1b5b9955830a5b1e53cb6edd6af4547f94b5a604b30b90",
+      "at": "2026-12-30T16:42:59.855Z"
+    },
+    "14-profile": {
+      "file": "14-profile.png",
+      "bytes": 79240,
+      "width": 1418,
+      "height": 802,
+      "sha256": "a2e2a91fbdc091d3659fb3dbf11ec0c3325c257984e925d56d0571997f915dd5",
+      "at": "2026-12-30T16:43:01.444Z"
+    },
+    "15-settings-dark-zh": {
+      "file": "15-settings-dark-zh.png",
+      "bytes": 72682,
+      "width": 1418,
+      "height": 802,
+      "sha256": "02390bba1c9a2ed624fbda06b486a8e324eeaf68b87b725794221a12acfa6fa4",
+      "at": "2026-12-30T16:43:03.028Z"
+    },
+    "16-admin-users": {
+      "file": "16-admin-users.png",
+      "bytes": 99273,
+      "width": 1418,
+      "height": 802,
+      "sha256": "ac85f7977a64ad48586550863c3b21b9d55719643eaee5febb199f0ba9a92801",
+      "at": "2026-12-30T16:43:05.257Z"
+    },
+    "17-admin-audit": {
+      "file": "17-admin-audit.png",
+      "bytes": 89205,
+      "width": 1418,
+      "height": 802,
+      "sha256": "1867fdb7b49157618359511787094ad1e03fe5c96ba21c44b752e6917f9a4e9f",
+      "at": "2026-12-30T16:43:06.090Z"
+    },
+    "18-chat-initial": {
+      "file": "18-chat-initial.png",
+      "bytes": 57267,
+      "width": 1418,
+      "height": 802,
+      "sha256": "e820e6009a27a974097d58ceaf49034421767d05222746a9a0ef718fbdd7dd13",
+      "at": "2026-12-30T16:43:08.397Z"
+    },
+    "19-chat-draft-before-refresh": {
+      "file": "19-chat-draft-before-refresh.png",
+      "bytes": 61860,
+      "width": 1418,
+      "height": 802,
+      "sha256": "6990365f7b9159f728448e18f0b0596c15dc8cce7a7f7c8ccee66151ce6c705e",
+      "at": "2026-12-30T16:43:09.003Z"
+    },
+    "20-agent-run-panel": {
+      "file": "20-agent-run-panel.png",
+      "bytes": 152677,
+      "width": 1418,
+      "height": 802,
+      "sha256": "42ebbfb111c15d341723772f7b4673d7d85c7b2575a28676f0a82abe2bbbc642",
+      "at": "2026-12-30T16:43:11.253Z"
+    },
+    "21-agent-run-result": {
+      "file": "21-agent-run-result.png",
+      "bytes": 156080,
+      "width": 1418,
+      "height": 802,
+      "sha256": "56a37d1463046df644aee8b7fcf214b6c50cb413c334e74947196d953d245d2a",
+      "at": "2026-12-30T16:43:14.948Z"
+    },
+    "22-chat-after-agent-refresh": {
+      "file": "22-chat-after-agent-refresh.png",
+      "bytes": 65092,
+      "width": 1418,
+      "height": 802,
+      "sha256": "b1366a1e5c0db0790b690bf8a90c0f9ef467c9c0e0081f13aeca81b55be04fad",
+      "at": "2026-12-30T16:43:18.621Z"
+    },
+    "23-chat-agent-session-loaded": {
+      "file": "23-chat-agent-session-loaded.png",
+      "bytes": 99267,
+      "width": 1418,
+      "height": 802,
+      "sha256": "34a9af1b967f6ef0c675bd26b7f5e6d6a27c2183304f242467b8f2732d7f4ba4",
+      "at": "2026-12-30T16:43:20.861Z"
+    },
+    "24-chat-markdown-dark-table": {
+      "file": "24-chat-markdown-dark-table.png",
+      "bytes": 105720,
+      "width": 1418,
+      "height": 802,
+      "sha256": "0fc26c5d8ab90345c1046613107870995eb5dfbd3bbe78ce8b080f0bab15ec5c",
+      "at": "2026-12-30T16:43:48.181Z"
+    },
+    "25-settings-light-saved": {
+      "file": "25-settings-light-saved.png",
+      "bytes": 74287,
+      "width": 1418,
+      "height": 802,
+      "sha256": "897770bc5e57ef911a1ffaa5878170068865bf090d431be5bd15df1ccc9a1645",
+      "at": "2026-12-30T16:43:50.600Z"
+    },
+    "26-settings-light-en": {
+      "file": "26-settings-light-en.png",
+      "bytes": 72622,
+      "width": 1418,
+      "height": 802,
+      "sha256": "03e23dbc473d06a9e0447f8ddd23744ef1cf390010f456b842175b3044f50761",
+      "at": "2026-12-30T16:43:51.801Z"
+    },
+    "27-chat-light-table": {
+      "file": "27-chat-light-table.png",
+      "bytes": 100609,
+      "width": 1418,
+      "height": 802,
+      "sha256": "bc17c481acce3afbe4465693c6c1dfe7aefebe2070c76c65c5360d71d5382d03",
+      "at": "2026-12-30T16:43:54.093Z"
+    },
+    "28-home-after-reload-prefs": {
+      "file": "28-home-after-reload-prefs.png",
+      "bytes": 92506,
+      "width": 1418,
+      "height": 802,
+      "sha256": "e1b70c682915338c592678d3779d178a6e14d5fa80ce7e8911cb94d56ab8bf50",
+      "at": "2026-12-30T16:43:57.130Z"
+    },
+    "29-settings-after-reload": {
+      "file": "29-settings-after-reload.png",
+      "bytes": 70812,
+      "width": 1418,
+      "height": 802,
+      "sha256": "e3f54c4b9f73901da957e314ad8f7b81e6e2c0e7fb800f3606fabd0ed75909ba",
+      "at": "2026-12-30T16:43:58.716Z"
+    },
+    "30-login-page-after-logout": {
+      "file": "30-login-page-after-logout.png",
+      "bytes": 31599,
+      "width": 1418,
+      "height": 802,
+      "sha256": "42c2094ce2df2240cbddb822d43b5861f5e812929e0b96da0492773910f5ee26",
+      "at": "2026-12-30T16:44:02.531Z"
+    },
+    "31-after-local-owner-login": {
+      "file": "31-after-local-owner-login.png",
+      "bytes": 106515,
+      "width": 1418,
+      "height": 802,
+      "sha256": "491bb9033a9e3f5da9786859008d6fdc84d9b4bda2684ac2a53dbee3953b6457",
+      "at": "2026-12-30T16:44:04.877Z"
+    }
+  },
+  "actions": [
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:41.107Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_workbench",
+      "at": "2026-12-30T16:42:41.417Z",
+      "x": 140,
+      "y": 192
+    },
+    {
+      "name": "workbench_open_readme",
+      "at": "2026-12-30T16:42:42.739Z",
+      "x": 360,
+      "y": 221
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:43.709Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_knowledge",
+      "at": "2026-12-30T16:42:44.004Z",
+      "x": 140,
+      "y": 224
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:45.313Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_memory",
+      "at": "2026-12-30T16:42:45.606Z",
+      "x": 140,
+      "y": 257
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:46.933Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_skills",
+      "at": "2026-12-30T16:42:47.237Z",
+      "x": 140,
+      "y": 325
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:48.570Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_agents",
+      "at": "2026-12-30T16:42:48.862Z",
+      "x": 140,
+      "y": 357
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:50.192Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_plugins",
+      "at": "2026-12-30T16:42:50.487Z",
+      "x": 140,
+      "y": 391
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:51.875Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_market",
+      "at": "2026-12-30T16:42:52.163Z",
+      "x": 140,
+      "y": 424
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:53.474Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_media",
+      "at": "2026-12-30T16:42:53.772Z",
+      "x": 140,
+      "y": 457
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:55.092Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_models",
+      "at": "2026-12-30T16:42:55.385Z",
+      "x": 140,
+      "y": 490
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:56.677Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_notifications",
+      "at": "2026-12-30T16:42:56.976Z",
+      "x": 140,
+      "y": 557
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:58.262Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_billing",
+      "at": "2026-12-30T16:42:58.549Z",
+      "x": 140,
+      "y": 590
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:42:59.856Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_profile",
+      "at": "2026-12-30T16:43:00.151Z",
+      "x": 140,
+      "y": 622
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:01.445Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_settings",
+      "at": "2026-12-30T16:43:01.740Z",
+      "x": 140,
+      "y": 656
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:03.028Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_admin",
+      "at": "2026-12-30T16:43:03.316Z",
+      "x": 140,
+      "y": 689
+    },
+    {
+      "name": "admin_tab_users",
+      "at": "2026-12-30T16:43:04.409Z",
+      "x": 422,
+      "y": 218
+    },
+    {
+      "name": "admin_tab_audit",
+      "at": "2026-12-30T16:43:05.257Z",
+      "x": 496,
+      "y": 218
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:06.090Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_chat",
+      "at": "2026-12-30T16:43:06.392Z",
+      "x": 140,
+      "y": 159
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:07.480Z",
+      "x": 140,
+      "y": 300,
+      "deltaY": -2000
+    },
+    {
+      "name": "draft_before_agent_refresh:focus",
+      "at": "2026-12-30T16:43:08.398Z",
+      "x": 849,
+      "y": 740
+    },
+    {
+      "name": "draft_before_agent_refresh:selectAll",
+      "at": "2026-12-30T16:43:08.437Z"
+    },
+    {
+      "name": "draft_before_agent_refresh:type",
+      "at": "2026-12-30T16:43:08.482Z",
+      "text": "未发送草稿：验证 Agents 刷新不丢失当前选中与输入。",
+      "chars": 29
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:09.003Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_agents",
+      "at": "2026-12-30T16:43:09.300Z",
+      "x": 140,
+      "y": 357
+    },
+    {
+      "name": "agent_open_run_panel",
+      "at": "2026-12-30T16:43:10.393Z",
+      "x": 1076,
+      "y": 395
+    },
+    {
+      "name": "agent_run_message:focus",
+      "at": "2026-12-30T16:43:11.253Z",
+      "x": 800,
+      "y": 445
+    },
+    {
+      "name": "agent_run_message:selectAll",
+      "at": "2026-12-30T16:43:11.293Z"
+    },
+    {
+      "name": "agent_run_message:type",
+      "at": "2026-12-30T16:43:11.335Z",
+      "text": "请用 Markdown 总结第四波修复验收代理的运行结果。",
+      "chars": 29
+    },
+    {
+      "name": "agent_run_submit",
+      "at": "2026-12-30T16:43:11.365Z",
+      "x": 439,
+      "y": 534
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:16.155Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_chat",
+      "at": "2026-12-30T16:43:16.454Z",
+      "x": 140,
+      "y": 159
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:17.549Z",
+      "x": 140,
+      "y": 300,
+      "deltaY": -2000
+    },
+    {
+      "name": "chat_open_agent_created_session",
+      "at": "2026-12-30T16:43:19.535Z",
+      "x": 110,
+      "y": 162
+    },
+    {
+      "name": "chat_markdown_message:focus",
+      "at": "2026-12-30T16:43:21.667Z",
+      "x": 849,
+      "y": 740
+    },
+    {
+      "name": "chat_markdown_message:selectAll",
+      "at": "2026-12-30T16:43:21.715Z"
+    },
+    {
+      "name": "chat_markdown_message:type",
+      "at": "2026-12-30T16:43:21.761Z",
+      "text": "请返回含表格与 inline code 的 Markdown，用于暗色主题可读性检查。",
+      "chars": 43
+    },
+    {
+      "name": "chat_send_enter",
+      "at": "2026-12-30T16:43:21.787Z"
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:48.181Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_settings",
+      "at": "2026-12-30T16:43:48.471Z",
+      "x": 140,
+      "y": 656
+    },
+    {
+      "name": "settings_theme_light",
+      "at": "2026-12-30T16:43:49.572Z",
+      "x": 680,
+      "y": 310
+    },
+    {
+      "name": "settings_language_english",
+      "at": "2026-12-30T16:43:50.600Z",
+      "x": 849,
+      "y": 558
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:51.801Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_chat",
+      "at": "2026-12-30T16:43:52.095Z",
+      "x": 140,
+      "y": 159
+    },
+    {
+      "name": "reload_page",
+      "at": "2026-12-30T16:43:54.094Z"
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:57.130Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_settings",
+      "at": "2026-12-30T16:43:57.425Z",
+      "x": 140,
+      "y": 656
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:43:58.717Z",
+      "x": 140,
+      "y": 600,
+      "deltaY": 2000
+    },
+    {
+      "name": "nav_profile",
+      "at": "2026-12-30T16:43:59.011Z",
+      "x": 140,
+      "y": 622
+    },
+    {
+      "name": "wheel",
+      "at": "2026-12-30T16:44:00.099Z",
+      "x": 849,
+      "y": 400,
+      "deltaY": -3000
+    },
+    {
+      "name": "profile_logout",
+      "at": "2026-12-30T16:44:00.568Z",
+      "x": 1123,
+      "y": 547
+    },
+    {
+      "name": "login_local_owner",
+      "at": "2026-12-30T16:44:02.531Z",
+      "x": 709,
+      "y": 553
+    }
+  ],
+  "expectations": [
+    {
+      "name": "workbench README GET 200",
+      "pass": true,
+      "method": "GET",
+      "pathname": "/v1/workspace/file",
+      "status": 200,
+      "requestId": "7836.13",
+      "at": "2026-12-30T16:42:42.799Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "Agent run POST 200",
+      "pass": true,
+      "method": "POST",
+      "pathname": "/v1/agents/agent_01a2c7d47a4b0007/run",
+      "status": 200,
+      "requestId": "7836.30",
+      "at": "2026-12-30T16:43:11.485Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "Agent refresh GET /v1/sessions 200",
+      "pass": true,
+      "method": "GET",
+      "pathname": "/v1/sessions",
+      "status": 200,
+      "requestId": "7836.31",
+      "at": "2026-12-30T16:43:13.692Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "Agent refresh GET /v1/sessions exactly once (no loop)",
+      "pass": true,
+      "count": 1,
+      "requests": [
+        {
+          "requestId": "7836.31",
+          "startedAt": "2026-12-30T16:43:13.692Z",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "Agent run response carries a real sessionId",
+      "pass": true,
+      "sessionId": "sess_f485af2283ff6ab8f36412dfe153f77b"
+    },
+    {
+      "name": "switching to Chat after refresh does not repeat GET /v1/sessions",
+      "pass": true,
+      "count": 0
+    },
+    {
+      "name": "no repeated /v1/sessions loop after returning to Chat",
+      "pass": true,
+      "count": 1
+    },
+    {
+      "name": "new Agent session messages GET 200",
+      "pass": true,
+      "method": "GET",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "status": 200,
+      "requestId": "7836.32",
+      "at": "2026-12-30T16:43:19.583Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "selecting the new Agent session does not add /v1/sessions requests",
+      "pass": true,
+      "count": 0
+    },
+    {
+      "name": "still exactly one /v1/sessions after opening Agent session",
+      "pass": true,
+      "count": 1
+    },
+    {
+      "name": "chat message POST 201",
+      "pass": true,
+      "method": "POST",
+      "pathname": "/v1/sessions/sess_f485af2283ff6ab8f36412dfe153f77b/messages",
+      "status": 201,
+      "requestId": "7836.33",
+      "at": "2026-12-30T16:43:21.843Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "chat SSE GET /v1/events 200",
+      "pass": true,
+      "method": "GET",
+      "pathname": "/v1/events",
+      "status": 200,
+      "requestId": "7836.34",
+      "at": "2026-12-30T16:43:21.862Z",
+      "outcome": "pending"
+    },
+    {
+      "name": "chat turn POST 200",
+      "pass": false,
+      "error": "timeout waiting for chat turn POST 200"
+    },
+    {
+      "name": "preferences theme PUT 200",
+      "pass": true,
+      "method": "PUT",
+      "pathname": "/v1/preferences",
+      "status": 200,
+      "requestId": "7836.35",
+      "at": "2026-12-30T16:43:49.614Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "preferences language PUT 200",
+      "pass": true,
+      "method": "PUT",
+      "pathname": "/v1/preferences",
+      "status": 200,
+      "requestId": "7836.36",
+      "at": "2026-12-30T16:43:50.640Z",
+      "outcome": "finished"
+    },
+    {
+      "name": "GET /v1/preferences after reload persisted chiron-light + en-US",
+      "pass": true,
+      "lastPrefs": {
+        "parentKeys": [
+          "success",
+          "data"
+        ],
+        "dataKeys": [
+          "theme",
+          "language"
+        ],
+        "theme": "chiron-light",
+        "language": "en-US"
+      }
+    },
+    {
+      "name": "logout DELETE /v1/auth/session 204",
+      "pass": true,
+      "method": "DELETE",
+      "pathname": "/v1/auth/session",
+      "status": 204,
+      "requestId": "7836.50",
+      "at": "2026-12-30T16:44:00.614Z",
+      "outcome": "failed"
+    },
+    {
+      "name": "LoginPage local owner POST /v1/auth/session 200",
+      "pass": true,
+      "method": "POST",
+      "pathname": "/v1/auth/session",
+      "status": 200,
+      "requestId": "7836.51",
+      "at": "2026-12-30T16:44:02.561Z",
+      "outcome": "finished"
+    }
+  ],
+  "consoleEvents": [
+    {
+      "at": "2026-12-30T16:42:33.607Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+    },
+    {
+      "at": "2026-12-30T16:42:33.620Z",
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:17789/"
+    },
+    {
+      "at": "2026-12-30T16:42:34.513Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_sha"
+    },
+    {
+      "at": "2026-12-30T16:42:34.514Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+    },
+    {
+      "at": "2026-12-30T16:42:34.640Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:42:34.641Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:42:34.642Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:42:34.643Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:42:34.643Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:43:21.901Z",
+      "type": "error",
+      "text": "panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/time/unsupported.rs:35:9:\ntime not implemented on this platform\n\nStack:\n\nError\n    at __wbg_new_bb74001155cb8ca8 (http://127.0.0.1:17789/chiron_web.js:1727:25)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::Error>::new::__wbg_new_bb74001155cb8ca8 externref shim (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[33231]:0x146eaf5)\n    at chiron_web.wasm.console_error_panic_hook[7a50766172393c1e]::hook (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[10358]:0x1079a2f)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::hook as core[6a51abefd5362b2]::ops::function::Fn<(&std[99852f0363dbaf25]::panic::PanicHookInfo,)>>::call (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[36866]:0x147c0af)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[17311]:0x12c5802)\n    at chiron_web.w"
+    },
+    {
+      "at": "2026-12-30T16:43:54.692Z",
+      "type": "info",
+      "text": "[INFO] chiron_web: [chiron-web] Chiron: wasm 入口启动，准备加载 Chiron AppShell"
+    },
+    {
+      "at": "2026-12-30T16:43:54.692Z",
+      "type": "info",
+      "text": "[INFO] chiron_web::web: [chiron-web] same-origin browser client ready: base_url=http://127.0.0.1:17789/"
+    },
+    {
+      "at": "2026-12-30T16:43:55.467Z",
+      "type": "info",
+      "text": "[INFO] gpui_renderer_wgpu::wgpu_context: Browser graphics initialized: requested=WebGpu, selected=BrowserWebGpu, adapter=\"\", limits=Limits { max_texture_dimension_1d: 16384, max_texture_dimension_2d: 16384, max_texture_dimension_3d: 2048, max_texture_array_layers: 256, max_bind_groups: 4, max_bind_groups_plus_vertex_buffers: 24, max_bindings_per_bind_group: 1000, max_dynamic_uniform_buffers_per_pipeline_layout: 8, max_dynamic_storage_buffers_per_pipeline_layout: 4, max_sampled_textures_per_shader_stage: 16, max_samplers_per_shader_stage: 16, max_storage_buffers_per_shader_stage: 8, max_storage_buffers_in_vertex_stage: 8, max_storage_buffers_in_fragment_stage: 8, max_storage_textures_per_shader_stage: 4, max_storage_textures_in_vertex_stage: 4, max_storage_textures_in_fragment_stage: 4, max_uniform_buffers_per_shader_stage: 12, max_binding_array_elements_per_shader_stage: 0, max_binding_array_acceleration_structure_elements_per_shader_stage: 0, max_binding_array_sampler_elements_per_sha"
+    },
+    {
+      "at": "2026-12-30T16:43:55.468Z",
+      "type": "info",
+      "text": "[INFO] gpui_platform_web::platform: Browser graphics initialized successfully with BrowserWebGpu"
+    },
+    {
+      "at": "2026-12-30T16:43:55.475Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"DejaVu Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:43:55.476Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:43:55.477Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Noto Sans Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:43:55.478Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Liberation Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    },
+    {
+      "at": "2026-12-30T16:43:55.479Z",
+      "type": "warning",
+      "text": "[WARN] gpui::text_system: failed to load font Font { family: \"Ubuntu Mono\", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters"
+    }
+  ],
+  "exceptions": [
+    {
+      "at": "2026-12-30T16:43:21.903Z",
+      "text": "RuntimeError: unreachable\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_abort (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[37135]:0x147c81d)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::__rust_start_panic (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[36982]:0x147c482)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_panic (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[35031]:0x14767d4)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[17311]:0x12c585c)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_handler::{closure#0} (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[22673]:0x13bccb3)\n    at chiron_web.wasm.std[99852f0363dbaf25]::sys::backtrace::__rust_end_short_backtrace::<std[99852f0363dbaf25]::panicking::panic_handler::{closure#0}, !> (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[36639]:0x147b813)\n    at chiron_web.wasm.__rustc[488137f9e312a25f]::rust_begin_unwind (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[29869]:0x1454e0a)\n    at chiron_web.wasm.core[6a51abefd5362b2]::panicking::panic_fmt (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[27891]:0x14398ed)\n    at chiron_web.wasm.<std[99852f0363dbaf25]::time::SystemTime>::now (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[35035]:0x1476828)\n    at chiron_web.wasm.<chiron_client[c8a29cfa3e478405]::wasm::HttpChironClient as chiro"
+    }
+  ],
+  "logEntries": [
+    {
+      "at": "2026-12-30T16:42:34.306Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:17789/chiron_web.js"
+    },
+    {
+      "at": "2026-12-30T16:43:55.279Z",
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://127.0.0.1:17789/chiron_web.js"
+    }
+  ],
+  "dialogs": [],
+  "checks": {
+    "consoleEventTypes": {
+      "info": 8,
+      "warning": 10,
+      "error": 1
+    },
+    "consoleErrorCount": 1,
+    "exceptionCount": 1,
+    "logLevelCounts": {
+      "warning": 2
+    },
+    "httpErrorCount": 0,
+    "unexpectedHttpErrorCount": 0,
+    "unauthorized401Count": 0,
+    "unauthorizedAuthGet401Count": 0,
+    "loadingFailureCount": 1,
+    "expectedLoadingFailureCount": 1,
+    "unexpectedLoadingFailureCount": 0,
+    "screenshots": 31,
+    "requestCount": 56,
+    "apiRequestCount": 50,
+    "responseBodiesCaptured": 36,
+    "expectationsPassed": 17,
+    "expectationsFailed": 1,
+    "hookWindowErrors": 0,
+    "hookUnhandledRejections": 0,
+    "fatalError": null
+  },
+  "probes": {
+    "title": "Chiron Web",
+    "url": "http://127.0.0.1:17789/",
+    "viewport": {
+      "w": 1418,
+      "h": 802
+    },
+    "canvas": 1,
+    "status": {
+      "state": "loaded",
+      "hidden": true
+    },
+    "active": {
+      "tag": "TEXTAREA"
+    },
+    "fileInputs": 0,
+    "localKeys": [],
+    "sessionKeys": [],
+    "cookie": 0,
+    "windowHook": {
+      "errors": [],
+      "rejections": []
+    }
+  },
+  "cleanup": {
+    "browserClosedByUs": true,
+    "browserExitCode": 0,
+    "profileRemoved": true
+  },
+  "errors": [],
+  "stubRequests": [
+    {
+      "requestId": 1,
+      "at": "2026-12-30T16:42:00.692Z",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "model": "chiron-e2e-model",
+      "stream": true,
+      "messageCount": 1,
+      "roles": [
+        "user"
+      ],
+      "lastUserPreview": "请说明第四波修复验收的要点，并返回 Markdown。",
+      "toolsPresent": true,
+      "toolNames": [
+        "list_files",
+        "read_file",
+        "write_file"
+      ],
+      "mode": "normal",
+      "bodyBytes": 2746,
+      "authorizationPresent": true,
+      "authorizationBearerOk": true,
+      "bodyContainsExpectedKey": false
+    },
+    {
+      "requestId": 2,
+      "at": "2026-12-30T16:42:02.862Z",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "model": "chiron-e2e-model",
+      "stream": true,
+      "messageCount": 1,
+      "roles": [
+        "user"
+      ],
+      "lastUserPreview": "请生成发布说明并触发失败回合 1 [fail]",
+      "toolsPresent": true,
+      "toolNames": [
+        "list_files",
+        "read_file",
+        "write_file"
+      ],
+      "mode": "fail",
+      "bodyBytes": 2734,
+      "authorizationPresent": true,
+      "authorizationBearerOk": true,
+      "bodyContainsExpectedKey": false
+    },
+    {
+      "requestId": 3,
+      "at": "2026-12-30T16:42:02.904Z",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "model": "chiron-e2e-model",
+      "stream": true,
+      "messageCount": 2,
+      "roles": [
+        "user",
+        "user"
+      ],
+      "lastUserPreview": "请生成发布说明并触发失败回合 2 [fail]",
+      "toolsPresent": true,
+      "toolNames": [
+        "list_files",
+        "read_file",
+        "write_file"
+      ],
+      "mode": "fail",
+      "bodyBytes": 2814,
+      "authorizationPresent": true,
+      "authorizationBearerOk": true,
+      "bodyContainsExpectedKey": false
+    },
+    {
+      "requestId": 4,
+      "at": "2026-12-30T16:43:11.503Z",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "model": "chiron-e2e-model",
+      "stream": true,
+      "messageCount": 2,
+      "roles": [
+        "system",
+        "user"
+      ],
+      "lastUserPreview": "请用 Markdown 总结第四波修复验收代理的运行结果。",
+      "toolsPresent": true,
+      "toolNames": [
+        "list_files",
+        "read_file",
+        "write_file"
+      ],
+      "mode": "normal",
+      "bodyBytes": 2827,
+      "authorizationPresent": true,
+      "authorizationBearerOk": true,
+      "bodyContainsExpectedKey": false
+    }
+  ],
+  "httpErrors": [],
+  "loadingFailures": [
+    {
+      "requestId": "7836.50",
+      "method": "DELETE",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "status": 204,
+      "errorText": "net::ERR_ABORTED",
+      "canceled": true,
+      "failedAt": "2026-12-30T16:44:00.627Z"
+    }
+  ],
+  "expectedLoadingFailures": [
+    {
+      "requestId": "7836.50",
+      "method": "DELETE",
+      "url": "http://127.0.0.1:17789/v1/auth/session",
+      "pathname": "/v1/auth/session",
+      "status": 204,
+      "errorText": "net::ERR_ABORTED",
+      "canceled": true,
+      "failedAt": "2026-12-30T16:44:00.627Z"
+    }
+  ],
+  "unexpectedLoadingFailures": [],
+  "consoleErrors": [
+    {
+      "at": "2026-12-30T16:43:21.901Z",
+      "type": "error",
+      "text": "panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/time/unsupported.rs:35:9:\ntime not implemented on this platform\n\nStack:\n\nError\n    at __wbg_new_bb74001155cb8ca8 (http://127.0.0.1:17789/chiron_web.js:1727:25)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::Error>::new::__wbg_new_bb74001155cb8ca8 externref shim (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[33231]:0x146eaf5)\n    at chiron_web.wasm.console_error_panic_hook[7a50766172393c1e]::hook (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[10358]:0x1079a2f)\n    at chiron_web.wasm.<console_error_panic_hook[7a50766172393c1e]::hook as core[6a51abefd5362b2]::ops::function::Fn<(&std[99852f0363dbaf25]::panic::PanicHookInfo,)>>::call (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[36866]:0x147c0af)\n    at chiron_web.wasm.std[99852f0363dbaf25]::panicking::panic_with_hook (http://127.0.0.1:17789/chiron_web_bg.wasm:wasm-function[17311]:0x12c5802)\n    at chiron_web.w"
+    }
+  ],
+  "sse": [
+    {
+      "requestId": "7836.34",
+      "status": 200,
+      "mimeType": "text/event-stream",
+      "outcome": null,
+      "errorText": null,
+      "dataBytes": 104,
+      "startedAt": "2026-12-30T16:43:21.862Z"
+    }
+  ],
+  "finishedAt": "2026-12-30T16:44:06.817Z",
+  "evidenceRound": "bd7c262-preliminary-blocked",
+  "testedCommit": "bd7c2628eafccdffbd9fc60b786830d0d4eebff0c039524c2ea0ca1ec4055709",
+  "parentCommit": "3108086254cd55454ee5160202451470bd9e2a728194215a76f826f588538698",
+  "build": {
+    "version": "bd7c262",
+    "wasm": {
+      "bytes": 33211443,
+      "sha256": "d3e617c79ca4a0b31d9f2630b979d3c962eb24f0babe22861edba7d776e68cae"
+    },
+    "js": {
+      "bytes": 178979,
+      "sha256": "3b374b183251874d987f84257581f6c90da1de9b9da69366268f22b32cef45ab"
+    },
+    "indexHtml": {
+      "bytes": 4089,
+      "sha256": "674ab73ea5523dfe8b04637070ce5d6454c846321dfe3f1ae9e908f086ae71b7"
+    },
+    "cli": {
+      "bytes": 19300864,
+      "sha256": "373c573c4ff326368e3f71288e2378809c36b34829013cc529054570a26b923f",
+      "version": "chiron-cli 0.1.0"
+    },
+    "cargoReleaseLog": "1m 48s",
+    "cargoDevLog": "1m 16s"
+  },
+  "blocker": {
+    "id": "wasm-sse-jitter-systemtime-panic",
+    "title": "Chat send traps wasm via sse_jitter_seed() SystemTime::now(); no turn POST / no model request",
+    "status": "open at bd7c262; root fixing",
+    "rootCauseSource": "rust/crates/chiron-client/src/config.rs:684 sse_jitter_seed(); called by wasm.rs:1968; stack shows std::time::SystemTime::now and HttpChironClient",
+    "leadConfirmed": true,
+    "chromeOnlyPreliminary": true,
+    "edgeRun": "not started — paused by lead after confirmed blocker; pending hotfix"
+  }
+}
