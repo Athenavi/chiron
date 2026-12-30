@@ -12,6 +12,7 @@
 - **已定稿证据（第三波）**：全 workspace `1177 passed / 0 failed / 18 ignored`（77 suites），UI 379 passed；`ca7f142`/`f5699d3` 修复 wasm 时钟后，Chrome 153/Edge 159 在 `f5699d3` 各 16/16 页、9/9 动作通过，证据见 [DSH 浏览器验收报告](../reports/dsh-visual-e2e.md)。这些数字**不是第四波结果**。
 - **第四波状态**：代码与 Rust 门禁已收口：全 workspace **1249 passed / 0 failed / 17 ignored（81 个测试结果套件）**，UI **410 passed**；fmt、全 workspace clippy、rustdoc、client+web wasm 全部通过。第四波最终 Chrome/Edge E2E 与真实桌面验收仍待完成。M1/M2 均未出口，性能基线未冻结。
 - **旧栈**：Electron/Vue/Go/Python/PageIndex/desktop-local/Alembic 仍在仓库；B1 仅部分文档引用清理，B2–B6 未达 [PRD](prd-gpui-kit-rewrite.md) §11 门禁，**未删除**。PRD 已完成重写精简。
+- **配置审计与生产设计（2026-12-30）**：6 条配置审计汇总见 [config-audit/README.md](../reports/config-audit/README.md)（发现环境变量静默失效、Provider 两套来源、密钥仅 env、`settings` 表无类型等 P0）；生产首发设计见 [远程连接与 CUA](../reports/production-remote-cua-design.md) 和 [发布与增量更新](../reports/production-release-update-design.md)。这些是审计/设计结论，实施尚未开始；配置统一与云端/CUA/更新链是 `V2.270101.1` 的待办。
 
 ## 2. 环境、启动与关键路径
 
@@ -89,3 +90,5 @@ go build -mod=mod ./...   # 根 vendor/ 未入库，勿提交；B5 删除 Go 后
 3. **桌面验收**：取得 CUA/人工授权后做真实窗口截图、点击、IME/高 DPI/RTL；在无授权前保持“未验收”标记。真机能力清单见 PRD §7.7。
 4. **补齐缺口**：按跟踪文档 §4.1 推进各页 parity；再处理审批恢复/并行工具/断流、附件、真实外部 LLM、团队 Postgres/完整 RBAC/2FA/KMS、安装器/更新链。M1/M2 出口要求见 PRD §12。
 5. **旧栈退役**：B2–B6 只能在 [PRD](prd-gpui-kit-rewrite.md) §11 的替代、灰度、回滚与 CI 门禁全部满足后分批删除；当前保持保留。
+
+6. **配置重构与生产版**：先按 [config-audit/README.md](../reports/config-audit/README.md) 实施 P0/P1（统一有效配置、移除静默 env、类型化设置 API、DPAPI/KMS 凭据引用、客户端限额与超时对齐），再依据 [远程/CUA](../reports/production-remote-cua-design.md) 与 [发布/增量更新](../reports/production-release-update-design.md) 落地 `V2.270101.1`；远程后端等决定仍需用户确认。
