@@ -91,8 +91,8 @@ where
         record.default_model.clone(),
         ApiKey::new(api_key.clone()),
     );
-    let provider = OpenAiCompatibleProvider::new(config)
-        .map_err(|_| ProviderBuildError::InvalidConfig)?;
+    let provider =
+        OpenAiCompatibleProvider::new(config).map_err(|_| ProviderBuildError::InvalidConfig)?;
     let redacted_secrets = if api_key.is_empty() {
         Vec::new()
     } else {
@@ -152,8 +152,8 @@ mod tests {
     #[tokio::test]
     async fn env_reference_is_resolved_without_storing_the_key_in_the_record() {
         let record = record(Some("TEST_PROVIDER_KEY"), "http://127.0.0.1:9/v1");
-        let missing = build_provider_with_lookup(&record, |_| None)
-            .expect_err("missing env must fail");
+        let missing =
+            build_provider_with_lookup(&record, |_| None).expect_err("missing env must fail");
         assert_eq!(missing, ProviderBuildError::CredentialUnavailable);
 
         let built = build_provider_with_lookup(&record, |name| {
@@ -177,19 +177,15 @@ mod tests {
 
     #[tokio::test]
     async fn keyless_and_invalid_config_are_classified() {
-        let keyless = build_provider_with_lookup(
-            &record(None, "http://127.0.0.1:9/v1"),
-            |_| panic!("keyless provider must not read any environment variable"),
-        )
+        let keyless = build_provider_with_lookup(&record(None, "http://127.0.0.1:9/v1"), |_| {
+            panic!("keyless provider must not read any environment variable")
+        })
         .expect("keyless provider");
         assert!(keyless.redacted_secrets.is_empty());
         assert!(!keyless.provider.info().credentials_configured);
 
-        let invalid = build_provider_with_lookup(
-            &record(None, "ftp://example.test/v1"),
-            |_| None,
-        )
-        .expect_err("unsupported scheme must fail");
+        let invalid = build_provider_with_lookup(&record(None, "ftp://example.test/v1"), |_| None)
+            .expect_err("unsupported scheme must fail");
         assert_eq!(invalid, ProviderBuildError::InvalidConfig);
 
         let with_credentials = build_provider_with_lookup(

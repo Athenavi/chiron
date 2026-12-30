@@ -10,8 +10,12 @@ fn create_list_update_default_delete_round_trip() {
     let store = SqliteStore::open_in_memory().expect("open store");
     let first = store
         .create_provider(
-            NewProvider::new("  Primary  ", " http://127.0.0.1:8080/v1 ", [" m-a ", "m-b", "m-a", ""])
-                .with_api_key_env("PRIMARY_API_KEY"),
+            NewProvider::new(
+                "  Primary  ",
+                " http://127.0.0.1:8080/v1 ",
+                [" m-a ", "m-b", "m-a", ""],
+            )
+            .with_api_key_env("PRIMARY_API_KEY"),
         )
         .expect("create first provider");
     assert!(first.id.starts_with("prov_"));
@@ -133,7 +137,12 @@ fn create_list_update_default_delete_round_trip() {
             .expect("update missing")
             .is_none()
     );
-    assert!(store.set_default_provider("prov_missing").unwrap().is_none());
+    assert!(
+        store
+            .set_default_provider("prov_missing")
+            .unwrap()
+            .is_none()
+    );
 
     // 删除默认 Provider 后没有默认；重复删除返回 false。
     assert!(store.delete_provider(&first.id).expect("delete default"));
@@ -173,11 +182,7 @@ fn invalid_inputs_and_conflicts_are_rejected_without_overwriting() {
     for name in invalid_name {
         assert!(
             matches!(
-                store.create_provider(NewProvider::new(
-                    name,
-                    "http://127.0.0.1:8082/v1",
-                    ["m"]
-                )),
+                store.create_provider(NewProvider::new(name, "http://127.0.0.1:8082/v1", ["m"])),
                 Err(StoreError::InvalidInput(_))
             ),
             "invalid provider name must be rejected"
@@ -194,11 +199,7 @@ fn invalid_inputs_and_conflicts_are_rejected_without_overwriting() {
     for base_url in invalid_urls {
         assert!(
             matches!(
-                store.create_provider(NewProvider::new(
-                    "Valid Name",
-                    &base_url,
-                    ["m"]
-                )),
+                store.create_provider(NewProvider::new("Valid Name", &base_url, ["m"])),
                 Err(StoreError::InvalidInput(_))
             ),
             "invalid base URL must be rejected: {base_url:?}"
@@ -216,8 +217,8 @@ fn invalid_inputs_and_conflicts_are_rejected_without_overwriting() {
         too_long_env.as_str(),
     ];
     for env in invalid_envs {
-        let new = NewProvider::new("Valid Name", "http://127.0.0.1:8082/v1", ["m"])
-            .with_api_key_env(env);
+        let new =
+            NewProvider::new("Valid Name", "http://127.0.0.1:8082/v1", ["m"]).with_api_key_env(env);
         assert!(
             matches!(store.create_provider(new), Err(StoreError::InvalidInput(_))),
             "non-env credential reference must be rejected: {env:?}"

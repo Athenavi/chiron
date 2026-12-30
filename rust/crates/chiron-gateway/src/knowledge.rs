@@ -58,7 +58,7 @@ pub use chiron_store::{
 /// 一次知识库存储操作的结果分类。
 ///
 /// 与 [`Result`] 分开是因为路由需要区分“未找到（404）”“输入非法（400）”和“存储不可用 /
-/// 数据损坏（500）”，而 401 / 403 已由 [`require_permission`] 在调用存储前处理。
+/// 数据损坏（500）”，而 401 / 403 已由 `require_permission` 在调用存储前处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KnowledgeOutcome<T> {
     /// 操作成功，附带结果。

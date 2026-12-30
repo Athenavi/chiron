@@ -1,6 +1,6 @@
 //! Models 只读配置、部署级 Provider 注册表 CRUD 与真实探活路由。
 //!
-//! 路由由 [`crate::router`] 注册：
+//! 路由由 [`mod@crate::router`] 注册：
 //! - `GET <models_path>`：返回当前注入 Provider 的安全只读描述，需要 `chat:read`；
 //! - `POST <models_path>/probe`：对已注入（旧环境变量）Provider 做一次最小真实探活，需要
 //!   `admin:write`；
@@ -23,7 +23,7 @@
 //! - 探活有整体超时（[`crate::config::MODELS_PROBE_TIMEOUT`] 与 `request_timeout` 取小），
 //!   同一时间全进程只允许一个探活请求，并发请求返回 429 `probe_in_progress`；
 //! - 运行时会话/Agent 回合使用注册表中启用中的默认 Provider（见
-//!   [`crate::provider_registry::resolve_turn_provider`]），没有默认时回退旧环境变量 Provider；
+//!   `crate::provider_registry::resolve_turn_provider`），没有默认时回退旧环境变量 Provider；
 //! - 仍不提供密钥录入/密钥池、模型目录自动发现或会话级模型选择；这些能力尚未实现。
 
 use std::sync::Arc;
@@ -41,18 +41,17 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::config::{
     ERROR_CODE_INTERNAL, ERROR_CODE_INVALID_MODEL_PROVIDER, ERROR_CODE_MODEL_PROVIDER_CONFLICT,
-    ERROR_CODE_MODEL_PROVIDER_STORE_UNAVAILABLE, ERROR_CODE_NOT_FOUND, ERROR_CODE_PROBE_IN_PROGRESS,
-    ERROR_CODE_PROVIDER_UNAVAILABLE, ERROR_MESSAGE_INTERNAL, ERROR_MESSAGE_INVALID_MODEL_PROVIDER,
-    ERROR_MESSAGE_MODEL_PROVIDER_CONFLICT, ERROR_MESSAGE_MODEL_PROVIDER_NOT_FOUND,
-    ERROR_MESSAGE_MODEL_PROVIDER_STORE_UNAVAILABLE, ERROR_MESSAGE_PROBE_IN_PROGRESS,
-    ERROR_MESSAGE_PROVIDER_UNAVAILABLE, MODELS_PROBE_TIMEOUT, MODELS_REASON_NOT_CONFIGURED,
+    ERROR_CODE_MODEL_PROVIDER_STORE_UNAVAILABLE, ERROR_CODE_NOT_FOUND,
+    ERROR_CODE_PROBE_IN_PROGRESS, ERROR_CODE_PROVIDER_UNAVAILABLE, ERROR_MESSAGE_INTERNAL,
+    ERROR_MESSAGE_INVALID_MODEL_PROVIDER, ERROR_MESSAGE_MODEL_PROVIDER_CONFLICT,
+    ERROR_MESSAGE_MODEL_PROVIDER_NOT_FOUND, ERROR_MESSAGE_MODEL_PROVIDER_STORE_UNAVAILABLE,
+    ERROR_MESSAGE_PROBE_IN_PROGRESS, ERROR_MESSAGE_PROVIDER_UNAVAILABLE, MODELS_PROBE_TIMEOUT,
+    MODELS_REASON_NOT_CONFIGURED,
 };
 use crate::error::error_response;
 use crate::provider_registry::{ProviderBuildError, build_provider, credential_configured};
 use crate::rbac;
-use crate::router::{
-    parse_required_body, read_json_body, require_permission, success_json,
-};
+use crate::router::{parse_required_body, read_json_body, require_permission, success_json};
 
 /// 全进程探活闸门：同一时刻最多一个真实上游探活请求。
 #[derive(Default)]
@@ -388,10 +387,7 @@ fn validate_provider_base_url(base_url: &str) -> bool {
         .is_ok()
 }
 
-fn provider_kind(
-    raw: Option<&str>,
-    default: ProviderKind,
-) -> Result<ProviderKind, Response> {
+fn provider_kind(raw: Option<&str>, default: ProviderKind) -> Result<ProviderKind, Response> {
     match raw {
         None => Ok(default),
         Some(raw) => ProviderKind::parse(raw.trim()).ok_or_else(invalid_provider),
@@ -415,10 +411,7 @@ fn new_provider_from_request(request: ProviderRequest) -> Result<NewProvider, Re
 }
 
 /// 读取当前用户 + 角色可管理的 Provider 列表与运行时来源。
-pub(crate) async fn list_providers(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub(crate) async fn list_providers(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_permission(&state, &headers, rbac::PERM_CHAT_READ) {
         Ok(user) => user,
         Err(response) => return response,
@@ -435,7 +428,9 @@ pub(crate) async fn list_providers(
         .iter()
         .find(|record| record.is_default && record.enabled)
         .map(|record| record.id.clone());
-    let legacy_provider = state.agent().map(|agent| ProviderView::from(agent.provider_info()));
+    let legacy_provider = state
+        .agent()
+        .map(|agent| ProviderView::from(agent.provider_info()));
     let effective_source = if default_id.is_some() {
         "registry"
     } else if legacy_provider.is_some() {
@@ -482,7 +477,10 @@ pub(crate) async fn create_provider(
         Err(response) => return response,
     };
     match store.create_provider(new) {
-        Ok(record) => success_json(StatusCode::CREATED, ProviderRecordView::from_record(&record)),
+        Ok(record) => success_json(
+            StatusCode::CREATED,
+            ProviderRecordView::from_record(&record),
+        ),
         Err(error) => store_error(error),
     }
 }
@@ -501,9 +499,7 @@ pub(crate) async fn get_provider(
         Err(response) => return response,
     };
     match store.get_provider(&id) {
-        Ok(Some(record)) => {
-            success_json(StatusCode::OK, ProviderRecordView::from_record(&record))
-        }
+        Ok(Some(record)) => success_json(StatusCode::OK, ProviderRecordView::from_record(&record)),
         Ok(None) => provider_not_found(),
         Err(error) => store_error(error),
     }
@@ -553,9 +549,7 @@ pub(crate) async fn update_provider(
         enabled: payload.enabled.unwrap_or(existing.enabled),
     };
     match store.update_provider(&id, update) {
-        Ok(Some(record)) => {
-            success_json(StatusCode::OK, ProviderRecordView::from_record(&record))
-        }
+        Ok(Some(record)) => success_json(StatusCode::OK, ProviderRecordView::from_record(&record)),
         Ok(None) => provider_not_found(),
         Err(error) => store_error(error),
     }
@@ -595,9 +589,7 @@ pub(crate) async fn set_default_provider(
         Err(response) => return response,
     };
     match store.set_default_provider(&id) {
-        Ok(Some(record)) => {
-            success_json(StatusCode::OK, ProviderRecordView::from_record(&record))
-        }
+        Ok(Some(record)) => success_json(StatusCode::OK, ProviderRecordView::from_record(&record)),
         Ok(None) => provider_not_found(),
         Err(error) => store_error(error),
     }

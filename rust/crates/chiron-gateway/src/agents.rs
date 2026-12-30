@@ -79,7 +79,7 @@ pub const ERROR_MESSAGE_INVALID_AGENT_RUN: &str = "agent run message is invalid"
 /// 一次 Agent 存储操作的结果分类。
 ///
 /// 与 [`Result`] 分开是因为路由需要区分“未找到（404）”“输入非法（400）”“冲突（409）”与
-/// “存储未注入 / 失败（500）”；401 / 403 已由 [`require_permission`] 在调用存储前处理。
+/// “存储未注入 / 失败（500）”；401 / 403 已由 `require_permission` 在调用存储前处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentOutcome<T> {
     /// 操作成功，附带结果。

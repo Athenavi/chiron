@@ -85,12 +85,6 @@ pub use memory::{
     MemoryKind, MemoryLevel, MemoryOwner, MemoryPage, MemoryPurge, MemoryQuery, MemoryRecord,
     MemoryUpdate, NewMemory,
 };
-pub use models::{
-    NewProvider, PROVIDER_API_KEY_ENV_MAX_CHARS, PROVIDER_BASE_URL_MAX_CHARS,
-    PROVIDER_KIND_OPENAI_COMPATIBLE, PROVIDER_MODELS_JSON_MAX_BYTES, PROVIDER_MODELS_MAX_COUNT,
-    PROVIDER_MODEL_MAX_CHARS, PROVIDER_NAME_MAX_CHARS, ProviderKind, ProviderRecord,
-    ProviderUpdate,
-};
 pub use migrations::SCHEMA_VERSION;
 pub use model::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, AuthToken, DEFAULT_LANGUAGE, DEFAULT_THEME,
@@ -101,6 +95,12 @@ pub use model::{
     PreferenceScope, PreferencesRecord, RunEvent, Session, SessionScope, Setting, Turn,
     TurnOutcome, TurnStatus, UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket,
     UsageSummary, UsageTotals, User, UserPreferences, UserUpdate,
+};
+pub use models::{
+    NewProvider, PROVIDER_API_KEY_ENV_MAX_CHARS, PROVIDER_BASE_URL_MAX_CHARS,
+    PROVIDER_KIND_OPENAI_COMPATIBLE, PROVIDER_MODEL_MAX_CHARS, PROVIDER_MODELS_JSON_MAX_BYTES,
+    PROVIDER_MODELS_MAX_COUNT, PROVIDER_NAME_MAX_CHARS, ProviderKind, ProviderRecord,
+    ProviderUpdate,
 };
 pub use plugins::{TOOL_PREFERENCE_NAME_MAX_CHARS, ToolPreference, ToolPreferenceOwner};
 pub use skills::{

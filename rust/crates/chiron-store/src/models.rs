@@ -221,8 +221,8 @@ impl SqliteStore {
                 now
             ],
         )?;
-        let record =
-            query_provider(&tx, &id)?.ok_or_else(|| StoreError::not_found("model provider", &id))?;
+        let record = query_provider(&tx, &id)?
+            .ok_or_else(|| StoreError::not_found("model provider", &id))?;
         tx.commit()?;
         Ok(record)
     }

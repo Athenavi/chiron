@@ -4,8 +4,8 @@
 //! - 登出调用真实 `logout()`；失败后重新读取会话，按客户端真实本地状态决定是否结束；
 //! - 偏好仅为 `get_preferences()` 的只读展示，不提供保存；
 //! - 显示名更新与改密调用真实 `update_profile` / `change_password`；成功后刷新页面内的
-//!   真实 `AuthUser`。Shell 顶部/聊天的同步由 Shell owner 通过实体观察或事件挂钩完成；
-//!   本页不伪造 Shell 状态。
+//!   真实 `AuthUser`，并发出 `ProfileEvent::ProfileUpdated { user }` 供 Shell 同步当前用户
+//!   与 Chat 用户缓存。
 //! - 2FA / Windows Hello / API key 仍无后端，页面明确标注且不提供控件。
 //!
 //! 本模块不引用 `AppShell` 或 `shell::*` 的私有状态，可在桌面与 wasm 复用。
@@ -17,13 +17,16 @@
 //! let profile = cx.new(|cx| ProfilePage::new(client.clone(), theme_name, lang));
 //! let _profile_subscription = cx.subscribe(
 //!     &profile,
-//!     |_shell: &mut AppShell, _page, event: &ProfileEvent, cx| {
+//!     |shell: &mut AppShell, _page, event: &ProfileEvent, cx| {
 //!         match event {
 //!             ProfileEvent::LoggedOut { .. } | ProfileEvent::Unauthenticated => {
 //!                 // 本地会话已不存在：清理 shell 的认证 UI 并展示登录页。
 //!             }
 //!             ProfileEvent::LogoutFailed { .. } => {
 //!                 // 会话仍然有效：留在 Profile，页面自己显示失败原因。
+//!             }
+//!             ProfileEvent::ProfileUpdated { user } => {
+//!                 // 真实用户已更新：同步 shell 当前用户与 Chat 用户缓存；不切页。
 //!             }
 //!         }
 //!         cx.notify();
@@ -36,10 +39,10 @@
 //! // if changed { cx.notify(); }
 //! ```
 //!
-//! 显示名/改密成功后**不新增** `ProfileEvent` 变体（避免破坏既有 Shell `match`）。Shell
-//! owner 需要在创建实体时用 `cx.observe(&page, ...)` 读取 `page.read(cx).user()`，把真实
-//! 更新后的用户同步到 `auth_user` 与 Chat 用户缓存；只依赖既有 `ProfileEvent` 时，顶部/
-//! 会话侧栏的名称仍会保持旧值。
+//! 显示名/改密成功后发出 `ProfileEvent::ProfileUpdated { user }`；`shell::page_host` 在
+//! `handle_profile_event` 中用真实 `AuthUser` 同步 `auth_user` 与 `ChatState` 的用户缓存，
+//! 后续 hydration 不会用旧的 `chat.user()` 回退侧栏/账户显示。本页仍不直接依赖
+//! `AppShell` 或 `shell::*` 的私有状态。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -4137,8 +4140,13 @@ mod tests {
         );
 
         let updated = renamed(user(), "Ada Byron");
-        let events = controller.finish_name_update(ticket, Ok(updated));
-        assert!(events.is_empty());
+        let events = controller.finish_name_update(ticket, Ok(updated.clone()));
+        assert_eq!(
+            events,
+            vec![ProfileEvent::ProfileUpdated {
+                user: updated.clone()
+            }]
+        );
         assert_eq!(controller.name_update_phase(), &NameUpdatePhase::Succeeded);
         assert_eq!(
             controller.user().map(|user| user.name.as_str()),
@@ -4308,8 +4316,13 @@ mod tests {
         assert!(controller.begin_logout().is_none());
 
         let changed = credentials_updated(renamed(user(), "Ada Byron"));
-        let events = controller.finish_password_change(ticket, Ok(changed));
-        assert!(events.is_empty());
+        let events = controller.finish_password_change(ticket, Ok(changed.clone()));
+        assert_eq!(
+            events,
+            vec![ProfileEvent::ProfileUpdated {
+                user: changed.clone()
+            }]
+        );
         assert_eq!(
             controller.password_change_phase(),
             &PasswordChangePhase::Succeeded { first_set: false }
@@ -4399,11 +4412,9 @@ mod tests {
         let ticket = controller
             .begin_password_change("Old-Pass1!", "New-Pass2@", "New-Pass2@")
             .expect("valid password update");
-        assert!(
-            controller
-                .finish_password_change(ticket, Ok(credentials_updated(user())))
-                .is_empty()
-        );
+        let changed = credentials_updated(user());
+        let events = controller.finish_password_change(ticket, Ok(changed.clone()));
+        assert_eq!(events, vec![ProfileEvent::ProfileUpdated { user: changed }]);
         assert_eq!(controller.preferences(), &PreferencesPhase::NotLoaded);
 
         // A stale preferences response carrying an old token must not sign the user out.
@@ -4430,11 +4441,9 @@ mod tests {
         let ticket = controller
             .begin_password_change("", "First-Pass1!", "First-Pass1!")
             .expect("a passwordless account may set its first password");
-        assert!(
-            controller
-                .finish_password_change(ticket, Ok(credentials_updated(user())))
-                .is_empty()
-        );
+        let changed = credentials_updated(user());
+        let events = controller.finish_password_change(ticket, Ok(changed.clone()));
+        assert_eq!(events, vec![ProfileEvent::ProfileUpdated { user: changed }]);
         assert_eq!(
             controller.password_change_phase(),
             &PasswordChangePhase::Succeeded { first_set: true }

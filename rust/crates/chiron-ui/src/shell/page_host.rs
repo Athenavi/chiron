@@ -795,6 +795,14 @@ impl AppShell {
         self.open_or_refresh_chat_session(session_id, cx);
     }
 
+    /// 把 Profile 成功更新后的真实用户同步到 Shell 当前用户与 Chat 用户缓存。
+    ///
+    /// 不改变登录态、页面槽位、选中导航或在途 Chat 动作；仅更新用户缓存。
+    fn apply_profile_updated(&mut self, user: AuthUser) {
+        self.auth_user = Some(user.clone());
+        self.chat.update_user(user);
+    }
+
     fn handle_profile_event(&mut self, event: &ProfileEvent, cx: &mut Context<Self>) {
         match event {
             ProfileEvent::LoggedOut { .. } | ProfileEvent::Unauthenticated => {
@@ -802,6 +810,11 @@ impl AppShell {
             }
             ProfileEvent::LogoutFailed { .. } => {
                 // 会话仍有效：留在 Profile，由页面继续显示真实失败原因。
+                cx.notify();
+            }
+            ProfileEvent::ProfileUpdated { user } => {
+                // 显示名/口令更新成功：同步 Shell 与 Chat 的真实用户，不切页、不改登录态。
+                self.apply_profile_updated(user.clone());
                 cx.notify();
             }
         }
@@ -907,11 +920,13 @@ mod tests {
     };
 
     use super::PageHost;
-    use crate::i18n::Msg;
+    use crate::i18n::{Lang, Msg};
     use crate::pages::market::{MarketController, MarketFailure, MarketFuture, MarketSource};
     use crate::pages::skills::{
         SkillController, SkillDataSource, SkillFailure, SkillFuture, SkillLoad,
     };
+    use crate::shell::AppShell;
+    use crate::theme::ThemeName;
 
     /// 真实 Skills/Market 数据源共用的最小 fake 后端：记录调用并持有当前列表。
     struct FakeSkillsBackend {
@@ -1170,5 +1185,50 @@ mod tests {
         // 同一 render 的后续 ensure_active_page 或下一次无事件 render 不得再次请求。
         assert!(!host.take_stale_skills_refresh(Msg::NavSkills));
         assert_eq!(backend.skill_list_calls(), 2, "no render refresh loop");
+    }
+
+    #[test]
+    fn profile_updated_syncs_auth_user_and_chat_user_without_changing_page() {
+        let mut shell = AppShell::new(ThemeName::ChironDark, Lang::EnUs);
+        let old = AuthUser {
+            id: "user-42".to_owned(),
+            name: "Ada Old".to_owned(),
+            nickname: Some("Ada Old".to_owned()),
+            ..AuthUser::default()
+        };
+        shell.chat.update_user(old.clone());
+
+        let updated = AuthUser {
+            id: "user-42".to_owned(),
+            email: "ada@example.com".to_owned(),
+            name: "Ada New".to_owned(),
+            nickname: Some("Ada New".to_owned()),
+            role: "owner".to_owned(),
+            ..AuthUser::default()
+        };
+        shell.apply_profile_updated(updated.clone());
+
+        assert_eq!(shell.auth_user(), Some(&updated));
+        assert_eq!(
+            shell.chat_state().user(),
+            Some(&updated),
+            "Chat's cached user must be replaced so later hydration cannot restore the old name"
+        );
+        assert_ne!(shell.chat_state().user(), Some(&old));
+        assert_eq!(
+            shell.active(),
+            Msg::NavHome,
+            "a profile update must not switch the active page"
+        );
+
+        // 口令修改成功后同样会发 ProfileUpdated；再次应用真实用户时两处缓存一起更新。
+        let changed = AuthUser {
+            must_change_password: Some(false),
+            password_set: Some(true),
+            ..updated.clone()
+        };
+        shell.apply_profile_updated(changed.clone());
+        assert_eq!(shell.auth_user(), Some(&changed));
+        assert_eq!(shell.chat_state().user(), Some(&changed));
     }
 }

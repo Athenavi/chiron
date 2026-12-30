@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use chiron_client::{ChironClient, ClientConfig, ClientError, HttpChironClient};
 use chiron_platform::PlatformError;
-use chiron_platform::single_instance::{self, SingleInstanceGuard};
+use chiron_platform::single_instance;
 use chiron_ui::shell::AppShell;
 use chiron_ui::{Lang, ThemeName};
 use config::{APP_NAME, Config};
@@ -59,12 +59,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let _instance_guard = match acquire_instance(&data_dir) {
-        Ok(Some(guard)) => guard,
-        Ok(None) => {
-            log_running_instance(&data_dir);
-            return ExitCode::SUCCESS;
-        }
+    let acquisition = match acquire_instance(&data_dir) {
+        Ok(acquisition) => acquisition,
         Err(error) => {
             error!(
                 %error,
@@ -72,6 +68,44 @@ fn main() -> ExitCode {
                 "failed to acquire single-instance lock"
             );
             return ExitCode::FAILURE;
+        }
+    };
+    if let Some(recovered) = acquisition.recovered_stale() {
+        match &recovered.info {
+            Some(info) => info!(
+                path = %recovered.path.display(),
+                previous_pid = info.pid,
+                lock_created_unix_secs = info.created_unix_secs,
+                reason = recovered.reason.as_str(),
+                "removed stale single-instance lock"
+            ),
+            None => info!(
+                path = %recovered.path.display(),
+                reason = recovered.reason.as_str(),
+                "removed unreadable stale single-instance lock"
+            ),
+        }
+    }
+    if let Some(retained) = acquisition.retained() {
+        match &retained.info {
+            Some(info) => warn!(
+                path = %retained.path.display(),
+                pid = info.pid,
+                reason = retained.reason.as_str(),
+                "single-instance lock retained"
+            ),
+            None => warn!(
+                path = %retained.path.display(),
+                reason = retained.reason.as_str(),
+                "single-instance lock retained"
+            ),
+        }
+    }
+    let _instance_guard = match acquisition.into_guard() {
+        Some(guard) => guard,
+        None => {
+            log_running_instance(&data_dir);
+            return ExitCode::SUCCESS;
         }
     };
 
@@ -194,8 +228,8 @@ fn build_gateway_client(
     HttpChironClient::new(config)
 }
 
-fn acquire_instance(data_dir: &Path) -> Result<Option<SingleInstanceGuard>, PlatformError> {
-    single_instance::acquire_in(
+fn acquire_instance(data_dir: &Path) -> Result<single_instance::LockAcquisition, PlatformError> {
+    single_instance::acquire_in_recovering_stale(
         &data_dir.join(single_instance::LOCK_DIR_NAME),
         INSTANCE_NAME,
     )
@@ -270,17 +304,73 @@ mod tests {
 
         let guard = acquire_instance(&data_dir)
             .expect("acquire instance lock")
+            .into_guard()
             .expect("first instance should own the lock");
         assert!(guard.path().starts_with(dir.path()));
-        assert!(
-            acquire_instance(&data_dir)
-                .expect("second acquire")
-                .is_none()
+        let second = acquire_instance(&data_dir).expect("second acquire");
+        assert!(second.guard().is_none());
+        assert!(second.recovered_stale().is_none());
+        assert_eq!(
+            second.retained().map(|lock| lock.reason),
+            Some(single_instance::RetainedLockReason::LiveOwner)
         );
 
         let lock_path = guard.path().to_path_buf();
         drop(guard);
         assert!(!lock_path.exists());
-        assert!(acquire_instance(&data_dir).expect("reacquire").is_some());
+        assert!(
+            acquire_instance(&data_dir)
+                .expect("reacquire")
+                .guard()
+                .is_some()
+        );
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn instance_lock_recovers_stale_dead_pid_but_keeps_live_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join(config::DEFAULT_CONFIG_FILE_NAME);
+        fs::write(&config_path, b"{}").expect("write temp config");
+        let data_dir = Config::data_dir_for(&config_path).expect("derive data dir");
+        let lock_dir = data_dir.join(single_instance::LOCK_DIR_NAME);
+        fs::create_dir_all(&lock_dir).expect("create lock dir");
+
+        let stale = single_instance::LockInfo {
+            // On Windows OpenProcess reports ERROR_INVALID_PARAMETER; on Linux /proc has no
+            // such PID. Neither platform can allocate this PID to a live process.
+            pid: u32::MAX,
+            created_unix_secs: 1,
+            name: INSTANCE_NAME.to_owned(),
+        };
+        let lock_path =
+            single_instance::lock_file_path(&lock_dir, INSTANCE_NAME).expect("resolve lock path");
+        fs::write(
+            &lock_path,
+            serde_json::to_vec(&stale).expect("serialize stale lock"),
+        )
+        .expect("write stale lock");
+
+        let acquisition = acquire_instance(&data_dir).expect("recover stale lock");
+        let recovered = acquisition
+            .recovered_stale()
+            .expect("dead PID lock must be reported as recovered");
+        assert_eq!(
+            recovered.reason,
+            single_instance::StaleLockReason::OwnerDead
+        );
+        assert_eq!(recovered.info.as_ref().map(|info| info.pid), Some(u32::MAX));
+        let guard = acquisition
+            .into_guard()
+            .expect("stale lock must be replaced");
+        assert_eq!(guard.info().pid, std::process::id());
+        assert!(
+            acquire_instance(&data_dir)
+                .expect("second acquire")
+                .guard()
+                .is_none()
+        );
+        drop(guard);
+        assert!(!lock_path.exists());
     }
 }

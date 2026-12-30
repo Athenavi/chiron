@@ -133,7 +133,7 @@ pub struct AgentProfile {
     pub model: Option<String>,
     /// 已保存的工具名列表（trim、去空、去重后最多 32 个）。
     ///
-    /// 当前尚未接入运行链路：网关的回合工具集来自进程级 [`chiron_engine::ToolRegistry`]，
+    /// 当前尚未接入运行链路：网关的回合工具集来自进程级 `chiron_engine::ToolRegistry`，
     /// 不会按此字段过滤或授权工具。
     pub tools: Vec<String>,
     /// 可见性；当前恒为 private。

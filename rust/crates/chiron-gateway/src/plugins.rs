@@ -1,7 +1,7 @@
 //! Plugins 页面的运行时工具清单与**按用户隔离的工具启停**。
 //!
 //! 能力：
-//! - `GET /v1/plugins`（`chat:read`）：返回注入的 [`AgentService`] 工具注册表里实际注册的
+//! - `GET /v1/plugins`（`chat:read`）：返回注入的 [`crate::AgentService`] 工具注册表里实际注册的
 //!   工具（名称、模型可见描述、是否启用）以及 Provider 的安全只读描述与注入能力布尔。
 //!   工具启停偏好按已认证用户的 `id` + `tenant_id` 从持久化存储读取并合并；没有偏好行时
 //!   默认启用。工具的参数 schema、默认值、审批要求与实现细节永不进入响应。
@@ -9,7 +9,7 @@
 //!   只更新**当前用户自己**对已注册工具的偏好，并返回合并后的最新清单。未知工具 404 且
 //!   不写任何偏好；未注入 Agent / 偏好存储 503；存储失败 500；非法请求 400。
 //!   资源永远按当前 [`AuthUser`] 的作用域读写，请求无法指定其他用户或租户。
-//! - Provider 描述复用 [`AgentService::provider_info`]（经 [`crate::models::ProviderView`]），
+//! - Provider 描述复用 [`crate::AgentService::provider_info`]（经 [`crate::models::ProviderView`]），
 //!   不含 API key / Authorization 头 / 带路径或 query 的端点。
 //! - `capabilities` 按 [`AppState`] 实际注入的 store/资源返回布尔；其中
 //!   `toolPreferences` 表示工具偏好存储是否可用（仅 presence，不是健康检查）。

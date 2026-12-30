@@ -1,6 +1,6 @@
 //! 受鉴权的工作区只读路由（文件树与文本预览）。
 //!
-//! 路由由 [`crate::router`] 注册在 `workspace_path` 下：
+//! 路由由 [`mod@crate::router`] 注册在 `workspace_path` 下：
 //! - `GET <workspace_path>/tree?path=&depth=&limit=`：列出工作区相对目录；
 //! - `GET <workspace_path>/file?path=`：读取 UTF-8 文本文件。
 //!

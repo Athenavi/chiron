@@ -2864,17 +2864,17 @@ mod tests {
         };
         assert!(columns.iter().any(|name| name == "api_key_env"));
         assert!(
-            !columns.iter().any(|name| name == "api_key" || name == "secret"),
+            !columns
+                .iter()
+                .any(|name| name == "api_key" || name == "secret"),
             "model_providers must not have a plaintext secret column: {columns:?}"
         );
 
         // v13 及更早的数据全部保留。
         let email: String = conn
-            .query_row(
-                "SELECT email FROM users WHERE id = 'owner14'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT email FROM users WHERE id = 'owner14'", [], |row| {
+                row.get(0)
+            })
             .expect("old user survives");
         assert_eq!(email, "owner14@example.com");
         let title: String = conn

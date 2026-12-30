@@ -15,13 +15,13 @@ use axum::http::{HeaderValue, Request, StatusCode, header};
 use chiron_engine::{
     ApiKey, MockProvider, MockStep, OpenAiCompatibleConfig, OpenAiCompatibleProvider, Provider,
 };
-use chiron_gateway::config::{
-    Config, ERROR_CODE_FORBIDDEN, ERROR_CODE_INVALID_MODEL_PROVIDER, ERROR_CODE_MODEL_PROVIDER_CONFLICT,
-    ERROR_CODE_PROBE_IN_PROGRESS, ERROR_CODE_PROVIDER_UNAVAILABLE, ERROR_CODE_UNAUTHORIZED,
-    ERROR_MESSAGE_PROBE_IN_PROGRESS, ERROR_MESSAGE_PROVIDER_UNAVAILABLE, ERROR_MESSAGE_UNAUTHORIZED,
-    MODELS_REASON_NOT_CONFIGURED,
-};
 use chiron_gateway::auth::NewUser;
+use chiron_gateway::config::{
+    Config, ERROR_CODE_FORBIDDEN, ERROR_CODE_INVALID_MODEL_PROVIDER,
+    ERROR_CODE_MODEL_PROVIDER_CONFLICT, ERROR_CODE_PROBE_IN_PROGRESS,
+    ERROR_CODE_PROVIDER_UNAVAILABLE, ERROR_CODE_UNAUTHORIZED, ERROR_MESSAGE_PROBE_IN_PROGRESS,
+    ERROR_MESSAGE_PROVIDER_UNAVAILABLE, ERROR_MESSAGE_UNAUTHORIZED, MODELS_REASON_NOT_CONFIGURED,
+};
 use chiron_gateway::router::router;
 use chiron_gateway::{AgentService, AppState};
 use chiron_store::SqliteStore;
@@ -334,12 +334,7 @@ async fn create_provider(app: &Router, token: &str, body: &Value) -> (StatusCode
     status_json(response).await
 }
 
-async fn update_provider(
-    app: &Router,
-    token: &str,
-    id: &str,
-    body: &Value,
-) -> (StatusCode, Value) {
+async fn update_provider(app: &Router, token: &str, id: &str, body: &Value) -> (StatusCode, Value) {
     let response = app
         .clone()
         .oneshot(with_token(
@@ -367,7 +362,11 @@ async fn set_default_provider(app: &Router, token: &str, id: &str) -> (StatusCod
     let response = app
         .clone()
         .oneshot(with_token(
-            json_request("POST", &format!("/v1/models/providers/{id}/default"), &json!({})),
+            json_request(
+                "POST",
+                &format!("/v1/models/providers/{id}/default"),
+                &json!({}),
+            ),
             token,
         ))
         .await
@@ -379,7 +378,11 @@ async fn probe_provider(app: &Router, token: &str, id: &str) -> (StatusCode, Val
     let response = app
         .clone()
         .oneshot(with_token(
-            json_request("POST", &format!("/v1/models/providers/{id}/probe"), &json!({})),
+            json_request(
+                "POST",
+                &format!("/v1/models/providers/{id}/probe"),
+                &json!({}),
+            ),
             token,
         ))
         .await
@@ -398,10 +401,7 @@ async fn create_session(app: &Router, token: &str, title: &str) -> String {
         .expect("request must not fail");
     let (status, body) = status_json(response).await;
     assert_eq!(status, StatusCode::CREATED);
-    body["data"]["id"]
-        .as_str()
-        .expect("session id")
-        .to_owned()
+    body["data"]["id"].as_str().expect("session id").to_owned()
 }
 
 async fn append_user_message(app: &Router, token: &str, session_id: &str, content: &str) {
@@ -425,7 +425,11 @@ async fn run_turn(app: &Router, token: &str, session_id: &str) -> (StatusCode, V
     let response = app
         .clone()
         .oneshot(with_token(
-            json_request("POST", &format!("/v1/sessions/{session_id}/turns"), &json!({})),
+            json_request(
+                "POST",
+                &format!("/v1/sessions/{session_id}/turns"),
+                &json!({}),
+            ),
             token,
         ))
         .await
@@ -796,8 +800,9 @@ const MISSING_ENV_NAME: &str = "CHIRON_TEST_UNSET_PROVIDER_KEY_14";
 #[tokio::test]
 async fn provider_registry_crud_requires_admin_and_never_stores_plaintext_secrets() {
     let (dir, state, _store) = sqlite_state(Config::default());
-    let state =
-        state.with_agent(AgentService::new(Arc::new(MockProvider::new(Vec::<MockStep>::new()))));
+    let state = state.with_agent(AgentService::new(Arc::new(MockProvider::new(Vec::<
+        MockStep,
+    >::new()))));
     state
         .auth_store()
         .create_user(NewUser::with_password(
@@ -912,10 +917,7 @@ async fn provider_registry_crud_requires_admin_and_never_stores_plaintext_secret
     });
     let (status, body) = create_provider(&app, &owner, &secondary_body).await;
     assert_eq!(status, StatusCode::CREATED);
-    let secondary_id = body["data"]["id"]
-        .as_str()
-        .expect("provider id")
-        .to_owned();
+    let secondary_id = body["data"]["id"].as_str().expect("provider id").to_owned();
 
     for (status, _) in [
         update_provider(&app, &member, &primary_id, &primary_body).await,
@@ -947,17 +949,16 @@ async fn provider_registry_crud_requires_admin_and_never_stores_plaintext_secret
     let (_, body) = provider_list(&app, &owner).await;
     let items = body["data"]["items"].as_array().expect("items");
     assert!(
-        items
-            .iter()
-            .any(|item| item["id"] == primary_id && item["enabled"] == true && item["isDefault"] == true),
+        items.iter().any(|item| item["id"] == primary_id
+            && item["enabled"] == true
+            && item["isDefault"] == true),
         "rejected update must not disable the default provider"
     );
 
     // 非默认 Provider 可以禁用；禁用后不能设默认。
     let mut disable_secondary = secondary_body.clone();
     disable_secondary["enabled"] = json!(false);
-    let (status, body) =
-        update_provider(&app, &owner, &secondary_id, &disable_secondary).await;
+    let (status, body) = update_provider(&app, &owner, &secondary_id, &disable_secondary).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"]["enabled"], false);
     let (status, body) = set_default_provider(&app, &owner, &secondary_id).await;
@@ -990,18 +991,29 @@ async fn provider_registry_crud_requires_admin_and_never_stores_plaintext_secret
     assert!(!raw_dump.contains("query-secret"));
 
     // 删除默认 Provider 后回退旧环境变量 Provider；再删返回 404。
-    assert_eq!(delete_provider(&app, &owner, &primary_id).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        delete_provider(&app, &owner, &primary_id).await,
+        StatusCode::NO_CONTENT
+    );
     let (status, body) = provider_list(&app, &owner).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"]["effectiveSource"], "environment");
     assert_eq!(body["data"]["effectiveProviderId"], Value::Null);
-    assert!(body["data"]["items"]
-        .as_array()
-        .expect("items")
-        .iter()
-        .all(|item| item["id"] != primary_id));
-    assert_eq!(delete_provider(&app, &owner, &primary_id).await, StatusCode::NOT_FOUND);
-    assert_eq!(delete_provider(&app, &owner, &secondary_id).await, StatusCode::NO_CONTENT);
+    assert!(
+        body["data"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| item["id"] != primary_id)
+    );
+    assert_eq!(
+        delete_provider(&app, &owner, &primary_id).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        delete_provider(&app, &owner, &secondary_id).await,
+        StatusCode::NO_CONTENT
+    );
 }
 
 #[tokio::test]
@@ -1071,7 +1083,11 @@ async fn registered_provider_probe_uses_real_upstream_and_classifies_missing_env
     assert_eq!(body["data"]["code"], "credential_unavailable");
     assert_eq!(body["data"]["httpStatus"], Value::Null);
     assert_eq!(body["data"]["model"], "m-env");
-    assert_eq!(stub.requests().len(), 0, "missing env must not call upstream");
+    assert_eq!(
+        stub.requests().len(),
+        0,
+        "missing env must not call upstream"
+    );
 
     // keyless Provider 真实探活到 stub，模型来自记录；不发送 Authorization 头。
     let (status, body) = probe_provider(&app, &token, &keyless_id).await;
@@ -1209,7 +1225,11 @@ async fn switching_default_provider_changes_the_next_chat_turn_without_restart()
     assert_eq!(status, StatusCode::OK, "turn failed: {body}");
     assert_eq!(body["data"]["status"], "completed");
     assert_eq!(legacy_stub.requests().len(), 2);
-    assert_eq!(alpha_stub.requests().len(), 1, "Alpha must not be called again");
+    assert_eq!(
+        alpha_stub.requests().len(),
+        1,
+        "Alpha must not be called again"
+    );
     assert_eq!(beta_stub.requests().len(), 1);
     let beta_body: Value =
         serde_json::from_slice(&beta_stub.requests()[0].body).expect("beta request JSON");

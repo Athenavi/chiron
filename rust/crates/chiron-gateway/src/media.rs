@@ -74,7 +74,7 @@ pub const MEDIA_UPLOAD_BODY_MAX_BYTES: usize = MEDIA_UPLOAD_MAX_BASE64_BYTES + 8
 /// 一次媒体存储操作的结果分类。
 ///
 /// 与 [`Result`] 分开是因为路由需要区分“未找到（404）”“输入非法（400）”“过大（413）”
-/// 与“存储未注入 / 失败（500）”；401 / 403 已由 [`require_permission`] 在调用存储前处理。
+/// 与“存储未注入 / 失败（500）”；401 / 403 已由 `require_permission` 在调用存储前处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaOutcome<T> {
     /// 操作成功，附带结果。
@@ -683,7 +683,9 @@ mod tests {
     fn base64_upload_ceiling_matches_the_media_byte_limit() {
         assert_eq!(MEDIA_UPLOAD_MAX_BASE64_BYTES, 699_052);
         assert_eq!(MEDIA_UPLOAD_BODY_MAX_BYTES, 699_052 + 8 * 1024);
-        assert!(MEDIA_UPLOAD_BODY_MAX_BYTES > MEDIA_UPLOAD_MAX_BASE64_BYTES);
+        const {
+            assert!(MEDIA_UPLOAD_BODY_MAX_BYTES > MEDIA_UPLOAD_MAX_BASE64_BYTES);
+        }
         let max = vec![b'a'; MEDIA_MAX_BYTES];
         assert_eq!(base64_encode(&max).len(), MEDIA_UPLOAD_MAX_BASE64_BYTES);
         const {

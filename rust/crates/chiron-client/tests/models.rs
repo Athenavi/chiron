@@ -6,8 +6,9 @@
 mod support;
 
 use chiron_client::{
-    ChironClient, ClientConfig, ClientError, HttpChironClient, ModelProbeResult, ModelProbeStatus,
-    MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE, ModelProviderInfo, ModelProviderInput, ModelsInfo,
+    ChironClient, ClientConfig, ClientError, HttpChironClient,
+    MODEL_PROVIDER_KIND_OPENAI_COMPATIBLE, ModelProbeResult, ModelProbeStatus, ModelProviderInfo,
+    ModelProviderInput, ModelsInfo,
 };
 use serde_json::{Value, json};
 use support::{StubResponse, StubServer};
@@ -499,12 +500,7 @@ fn provider_input() -> ModelProviderInput {
     .with_default_model("m2")
 }
 
-fn provider_record_json(
-    id: &str,
-    name: &str,
-    is_default: bool,
-    enabled: bool,
-) -> Value {
+fn provider_record_json(id: &str, name: &str, is_default: bool, enabled: bool) -> Value {
     json!({
         "id": id,
         "name": name,
@@ -587,7 +583,10 @@ async fn provider_registry_round_trip_uses_expected_endpoints_and_secret_free_dt
     assert_eq!(list.items[0].id, "prov_1");
     assert!(list.items[0].is_default);
     assert!(!list.items[0].credential_configured);
-    assert_eq!(list.items[0].api_key_env.as_deref(), Some("CHIRON_TEST_PROVIDER_KEY"));
+    assert_eq!(
+        list.items[0].api_key_env.as_deref(),
+        Some("CHIRON_TEST_PROVIDER_KEY")
+    );
     assert_eq!(
         list.legacy_provider
             .as_ref()
@@ -597,7 +596,10 @@ async fn provider_registry_round_trip_uses_expected_endpoints_and_secret_free_dt
     assert_no_leak(&list);
 
     let input = provider_input();
-    let created = client.create_provider(&input).await.expect("create provider");
+    let created = client
+        .create_provider(&input)
+        .await
+        .expect("create provider");
     assert_eq!(created.id, "prov_3");
     assert_eq!(created.name, "Gamma");
     assert_no_leak(&created);
@@ -616,7 +618,10 @@ async fn provider_registry_round_trip_uses_expected_endpoints_and_secret_free_dt
     assert!(default.is_default);
     assert_no_leak(&default);
 
-    let probe = client.probe_provider("prov_2").await.expect("probe provider");
+    let probe = client
+        .probe_provider("prov_2")
+        .await
+        .expect("probe provider");
     assert_eq!(probe.status, ModelProbeStatus::Ok);
     assert_eq!(probe.model.as_deref(), Some("m2"));
     assert_no_leak(&probe);
@@ -657,7 +662,10 @@ async fn provider_registry_round_trip_uses_expected_endpoints_and_secret_free_dt
     assert_eq!(requests[6].target, "/v1/models/providers/prov_2");
     let expected_auth = format!("Bearer {TOKEN}");
     for request in requests.iter().skip(1) {
-        assert_eq!(request.header("authorization"), Some(expected_auth.as_str()));
+        assert_eq!(
+            request.header("authorization"),
+            Some(expected_auth.as_str())
+        );
     }
 }
 
@@ -700,7 +708,10 @@ async fn provider_registry_rejects_bad_payloads_and_maps_api_errors() {
         ),
         StubResponse::json(
             400,
-            error_body("invalid_model_provider", "model provider configuration is invalid"),
+            error_body(
+                "invalid_model_provider",
+                "model provider configuration is invalid",
+            ),
         ),
         StubResponse::json(401, error_body("unauthorized", "authentication required")),
     ])

@@ -12,6 +12,8 @@
 //!   `ChironClient::install_market_skill()`（`POST /v1/market/items/{id}/install`），把
 //!   校验通过的纯数据指令写进**当前认证用户**的 Skills（初始停用）。安装成功 / 失败均来自
 //!   真实响应，重名 409 不覆盖；不会假报安装成功。
+//! - 安装成功会发出 [`MarketEvent::SkillsChanged`]；宿主应使已缓存的 Skills 页失效，并在
+//!   下次显示时重新读取真实 `/v1/skills`，避免把安装前的旧列表继续展示给用户。
 //! - **未实现**：远程 HTTP 索引 / 来源管理、插件 / Agent / 代码安装、下载 / 升级 / 卸载、
 //!   信任签名与管理后台。页面明确写明这些限制，不提供相应按钮。
 //!
@@ -236,11 +238,24 @@ pub enum MarketLoad {
     Failed(MarketFailure),
 }
 
-/// 页面发往宿主的唯一事件。
+/// 页面发往宿主的事件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarketEvent {
     /// 目录读取或安装收到 401；Shell 应切到登录流程。
     Unauthenticated,
+    /// 一个纯数据技能已真实安装到当前用户的 Skills；宿主应使已缓存的 Skills 页失效。
+    ///
+    /// 宿主不需要在此事件内立即发网络请求；更推荐标记缓存失效，并在 Skills 页下次激活时
+    /// 调用其 `refresh`，避免隐藏页请求或在 render 中循环刷新。
+    SkillsChanged,
+}
+
+/// 真实落库结果是否应通知宿主刷新 Skills 缓存；失败 / 401 / 过期响应不会改变已安装记录。
+fn skills_changed_event(
+    previous_skill_id: Option<&str>,
+    current_skill_id: Option<&str>,
+) -> Option<MarketEvent> {
+    (previous_skill_id != current_skill_id).then_some(MarketEvent::SkillsChanged)
 }
 
 /// 无 GPUI 依赖的 Market 状态机。
@@ -1048,7 +1063,20 @@ impl MarketPage {
                 .await
                 .map_err(|error| MarketFailure::from_client_error(&error));
             let _ = this.update(cx, |page, cx| {
+                // 控制器只会在本次 epoch 被接受时把 installed_skill 从 None 更新为真实落库
+                // 记录；失败、401 或过期响应都不会改变它，因此不能伪造安装成功事件。
+                let previous_installed = page
+                    .controller
+                    .installed_skill()
+                    .map(|skill| skill.id.clone());
                 if let Some(event) = page.controller.apply_install(epoch, &id, result) {
+                    cx.emit(event);
+                } else if let Some(event) = skills_changed_event(
+                    previous_installed.as_deref(),
+                    page.controller
+                        .installed_skill()
+                        .map(|skill| skill.id.as_str()),
+                ) {
                     cx.emit(event);
                 }
                 cx.notify();
@@ -2207,7 +2235,7 @@ mod tests {
     use super::{
         MARKET_PAGE_LIMIT, MarketController, MarketEvent, MarketFailure, MarketFuture, MarketLoad,
         MarketPage, MarketSource, MarketText, failure_body, failure_title, kind_icon, kind_text,
-        market_text,
+        market_text, skills_changed_event,
     };
     use crate::dsh_theme::dsh_theme_for;
     use crate::i18n::Lang;
@@ -2632,7 +2660,16 @@ mod tests {
         source.push_install(Ok(installed_skill("skill_new", "Entry skill-one", false)));
         let result = block_on(source.install_skill(id.clone()))
             .map_err(|error| MarketFailure::from_client_error(&error));
+        let previous_installed = controller.installed_skill().map(|skill| skill.id.clone());
         assert_eq!(controller.apply_install(epoch, &id, result), None);
+        assert_eq!(
+            skills_changed_event(
+                previous_installed.as_deref(),
+                controller.installed_skill().map(|skill| skill.id.as_str()),
+            ),
+            Some(MarketEvent::SkillsChanged),
+            "real install success must produce the cross-page cache event"
+        );
         assert_eq!(controller.installed_entry_id(), Some("skill-one"));
         let installed = controller.installed_skill().expect("real installed skill");
         assert_eq!(installed.id, "skill_new");
@@ -2654,6 +2691,14 @@ mod tests {
         let result = block_on(conflict_source.install_skill(id.clone()))
             .map_err(|error| MarketFailure::from_client_error(&error));
         assert_eq!(conflicting.apply_install(epoch, &id, result), None);
+        assert_eq!(
+            skills_changed_event(
+                None,
+                conflicting.installed_skill().map(|skill| skill.id.as_str())
+            ),
+            None,
+            "a conflict must not claim Skills changed"
+        );
         assert_eq!(conflicting.install_error(), Some(MarketFailure::Conflict));
         assert!(conflicting.installed_skill().is_none());
         assert_eq!(conflicting.installed_entry_id(), None);

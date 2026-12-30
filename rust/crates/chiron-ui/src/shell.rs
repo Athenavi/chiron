@@ -352,7 +352,7 @@ impl AppShell {
     }
 
     /// 当前 Chat 页的用户/会话加载状态；未注入 client 时为
-    /// [`ChatPhase::Static`]。
+    /// [`crate::chat::ChatPhase::Static`]。
     pub fn chat_state(&self) -> &ChatState {
         &self.chat
     }

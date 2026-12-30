@@ -1159,9 +1159,9 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
-    "wasm-bindgen",
-    "wasm-bindgen-futures",
-    "web-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -1190,6 +1190,15 @@ impl ChatState {
         self.user.as_ref()
     }
 
+    /// 用真实的新版用户替换已缓存的登录用户。
+    ///
+    /// 只更新用户缓存；会话列表、选中项、消息、草稿与在途 Chat 动作保持不变。用于
+    /// Profile 页成功修改显示名/口令后，由 Shell 同步 `auth_user` 与 Chat 用户，避免后续
+    /// hydration/刷新用旧用户覆盖 Shell 的账户显示。
+    pub fn update_user(&mut self, user: AuthUser) {
+        self.user = Some(user);
+    }
+
     /// 当前会话列表（保持服务端返回顺序）。
     pub fn sessions(&self) -> &[SessionSummary] {
         &self.sessions

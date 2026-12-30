@@ -42,17 +42,15 @@ use gpui_kit::prelude::{
 };
 use gpui_kit::*;
 
-use crate::components::{
-    apply_type, color, Badge, BadgeTone, Button, ButtonSize, InputField,
-};
+use crate::components::{Badge, BadgeTone, Button, ButtonSize, InputField, apply_type, color};
 use crate::dsh_theme::{DshPalette as Palette, DshTheme, dsh_theme_for};
 use crate::dsh_tokens::{
     DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_SPACE_4, DSH_SPACE_6, DSH_SPACE_8,
-    DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_24, DSH_SPACE_32,
-    DSH_TYPE_BASE_16_STRONG, DSH_TYPE_CODE_SMALL, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG,
-    DSH_TYPE_MICRO, DSH_TYPE_SMALL, DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
+    DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_24, DSH_SPACE_32, DSH_TYPE_BASE_16_STRONG,
+    DSH_TYPE_CODE_SMALL, DSH_TYPE_CONTROL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_MICRO, DSH_TYPE_SMALL,
+    DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_L,
 };
-use crate::i18n::{tr, Lang, Msg};
+use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
 use crate::theme::ThemeName;
 
@@ -95,7 +93,8 @@ pub trait ModelsSource: Send + Sync {
         id: String,
     ) -> ModelsFuture<'_, Result<ModelProviderRecord, ClientError>>;
     /// 对指定 Provider 做真实探活（owner/admin）。
-    fn probe_provider(&self, id: String) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>>;
+    fn probe_provider(&self, id: String)
+    -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>>;
 }
 
 /// 用真实 `ChironClient` 实现 [`ModelsSource`]。
@@ -146,7 +145,10 @@ impl ModelsSource for ClientModelsSource {
         Box::pin(async move { client.set_default_provider(&id).await })
     }
 
-    fn probe_provider(&self, id: String) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>> {
+    fn probe_provider(
+        &self,
+        id: String,
+    ) -> ModelsFuture<'_, Result<ModelProbeResult, ClientError>> {
         let client = self.client.clone();
         Box::pin(async move { client.probe_provider(&id).await })
     }
@@ -497,9 +499,7 @@ impl ModelsController {
 
     /// 当前是否允许管理动作（owner/admin）。
     pub fn can_manage(&self) -> bool {
-        self.list
-            .as_ref()
-            .is_some_and(|list| list.can_manage)
+        self.list.as_ref().is_some_and(|list| list.can_manage)
     }
 
     /// 正在进行中的动作。
@@ -533,10 +533,7 @@ impl ModelsController {
     }
 
     /// 指定 Provider 最近一次探活结果（含网关错误）。
-    pub fn probe_result(
-        &self,
-        id: &str,
-    ) -> Option<&Result<ModelProbeResult, ModelsError>> {
+    pub fn probe_result(&self, id: &str) -> Option<&Result<ModelProbeResult, ModelsError>> {
         self.probes.get(id)
     }
 
@@ -756,8 +753,10 @@ impl ModelsController {
             Ok(outcome) => {
                 let matches = matches!(
                     (&action, &outcome),
-                    (ModelsAction::Create | ModelsAction::Update(_), ModelsActionOutcome::Saved)
-                        | (ModelsAction::Delete(_), ModelsActionOutcome::Deleted)
+                    (
+                        ModelsAction::Create | ModelsAction::Update(_),
+                        ModelsActionOutcome::Saved
+                    ) | (ModelsAction::Delete(_), ModelsActionOutcome::Deleted)
                         | (ModelsAction::SetDefault(_), ModelsActionOutcome::Saved)
                         | (ModelsAction::Probe(_), ModelsActionOutcome::Probed(_))
                 );
@@ -891,133 +890,480 @@ enum ModelsTextKey {
 #[cfg(test)]
 impl ModelsTextKey {
     const ALL: &'static [ModelsTextKey] = &[
-        Self::Subtitle, Self::CurrentEffective, Self::EffectiveRegistry, Self::EffectiveEnvironment,
-        Self::EffectiveNone, Self::PermissionNotice, Self::AddProvider, Self::Refresh,
-        Self::LoadingBody, Self::EmptyTitle, Self::EmptyBody, Self::ErrorTitle,
-        Self::AuthRequiredTitle, Self::AuthRequiredBody, Self::ScopeNote, Self::FormTitleAdd,
-        Self::FormTitleEdit, Self::NameLabel, Self::BaseUrlLabel, Self::ApiKeyEnvLabel,
-        Self::ApiKeyEnvHelp, Self::ModelsLabel, Self::ModelsHelp, Self::DefaultModelLabel,
-        Self::EnabledLabel, Self::EnableAction, Self::DisableAction, Self::SaveProvider,
-        Self::Saving, Self::FormNameRequired, Self::FormNameTooLong, Self::FormBaseUrlInvalid,
-        Self::FormApiKeyEnvInvalid, Self::FormModelsInvalid, Self::FormDefaultModelInvalid,
-        Self::KindLabel, Self::CredentialLabel, Self::CredentialSet, Self::CredentialUnset,
-        Self::CredentialNone, Self::BadgeDefault, Self::BadgeDisabled,
-        Self::BadgeCredentialMissing, Self::SetDefault, Self::ProbeAction, Self::Probing,
-        Self::EditAction, Self::DeleteAction, Self::ConfirmDelete, Self::CancelDelete,
-        Self::ProbeOk, Self::ProbeFailed, Self::ProbeUnsupported, Self::ProbeUnsupportedBody,
-        Self::ProbeError, Self::Latency, Self::ProbeFailureAuth, Self::ProbeFailureNotFound,
-        Self::ProbeFailureRateOrServer, Self::ProbeFailureTimeoutOrTransport,
-        Self::ProbeFailureInvalid, Self::ProbeFailureCredential, Self::ProbeFailureOther,
-        Self::ErrConfiguration, Self::ErrNetwork, Self::ErrTimeout, Self::ErrForbidden,
-        Self::ErrNotFound, Self::ErrConflict, Self::ErrValidation, Self::ErrRateLimited,
-        Self::ErrProviderUnavailable, Self::ErrServer, Self::ErrHttp,
-        Self::ErrResponseTooLarge, Self::ErrInvalidResponse, Self::ErrUnsupported,
+        Self::Subtitle,
+        Self::CurrentEffective,
+        Self::EffectiveRegistry,
+        Self::EffectiveEnvironment,
+        Self::EffectiveNone,
+        Self::PermissionNotice,
+        Self::AddProvider,
+        Self::Refresh,
+        Self::LoadingBody,
+        Self::EmptyTitle,
+        Self::EmptyBody,
+        Self::ErrorTitle,
+        Self::AuthRequiredTitle,
+        Self::AuthRequiredBody,
+        Self::ScopeNote,
+        Self::FormTitleAdd,
+        Self::FormTitleEdit,
+        Self::NameLabel,
+        Self::BaseUrlLabel,
+        Self::ApiKeyEnvLabel,
+        Self::ApiKeyEnvHelp,
+        Self::ModelsLabel,
+        Self::ModelsHelp,
+        Self::DefaultModelLabel,
+        Self::EnabledLabel,
+        Self::EnableAction,
+        Self::DisableAction,
+        Self::SaveProvider,
+        Self::Saving,
+        Self::FormNameRequired,
+        Self::FormNameTooLong,
+        Self::FormBaseUrlInvalid,
+        Self::FormApiKeyEnvInvalid,
+        Self::FormModelsInvalid,
+        Self::FormDefaultModelInvalid,
+        Self::KindLabel,
+        Self::CredentialLabel,
+        Self::CredentialSet,
+        Self::CredentialUnset,
+        Self::CredentialNone,
+        Self::BadgeDefault,
+        Self::BadgeDisabled,
+        Self::BadgeCredentialMissing,
+        Self::SetDefault,
+        Self::ProbeAction,
+        Self::Probing,
+        Self::EditAction,
+        Self::DeleteAction,
+        Self::ConfirmDelete,
+        Self::CancelDelete,
+        Self::ProbeOk,
+        Self::ProbeFailed,
+        Self::ProbeUnsupported,
+        Self::ProbeUnsupportedBody,
+        Self::ProbeError,
+        Self::Latency,
+        Self::ProbeFailureAuth,
+        Self::ProbeFailureNotFound,
+        Self::ProbeFailureRateOrServer,
+        Self::ProbeFailureTimeoutOrTransport,
+        Self::ProbeFailureInvalid,
+        Self::ProbeFailureCredential,
+        Self::ProbeFailureOther,
+        Self::ErrConfiguration,
+        Self::ErrNetwork,
+        Self::ErrTimeout,
+        Self::ErrForbidden,
+        Self::ErrNotFound,
+        Self::ErrConflict,
+        Self::ErrValidation,
+        Self::ErrRateLimited,
+        Self::ErrProviderUnavailable,
+        Self::ErrServer,
+        Self::ErrHttp,
+        Self::ErrResponseTooLarge,
+        Self::ErrInvalidResponse,
+        Self::ErrUnsupported,
     ];
 }
 
 /// (key, zh-CN, en-US, ar)。所有键必须三语非空（测试守卫）。
 const MODELS_TEXT: &[(ModelsTextKey, &str, &str, &str)] = &[
-    (ModelsTextKey::Subtitle,
-     "管理部署级 OpenAI-compatible Provider，并选择下一回合使用的默认 Provider。",
-     "Manage deployment-level OpenAI-compatible providers and choose the default provider for upcoming turns.",
-     "أدر مزوّدي OpenAI المتوافقين على مستوى النشر واختر المزوّد الافتراضي للأدوار القادمة."),
-    (ModelsTextKey::CurrentEffective, "当前生效", "Active now", "المستخدم حاليًا"),
-    (ModelsTextKey::EffectiveRegistry, "注册表默认 Provider", "Registry default provider", "المزوّد الافتراضي من السجل"),
-    (ModelsTextKey::EffectiveEnvironment, "旧环境变量 Provider（回退）", "Legacy environment provider (fallback)", "مزوّد متغيرات البيئة القديم (احتياطي)"),
-    (ModelsTextKey::EffectiveNone, "未配置 Provider", "No provider configured", "لا يوجد مزوّد مُهيّأ"),
-    (ModelsTextKey::PermissionNotice,
-     "仅 owner/admin 可以新增、编辑、删除、设默认或测试连接；当前账号为只读。",
-     "Only owners/admins can add, edit, delete, set the default, or test connections; this account is read-only.",
-     "يمكن للمالك/المدير فقط إضافة المزوّدين أو تعديلهم أو حذفهم أو تعيين الافتراضي أو اختبار الاتصال؛ هذا الحساب للقراءة فقط."),
-    (ModelsTextKey::AddProvider, "新增 Provider", "Add provider", "إضافة مزوّد"),
+    (
+        ModelsTextKey::Subtitle,
+        "管理部署级 OpenAI-compatible Provider，并选择下一回合使用的默认 Provider。",
+        "Manage deployment-level OpenAI-compatible providers and choose the default provider for upcoming turns.",
+        "أدر مزوّدي OpenAI المتوافقين على مستوى النشر واختر المزوّد الافتراضي للأدوار القادمة.",
+    ),
+    (
+        ModelsTextKey::CurrentEffective,
+        "当前生效",
+        "Active now",
+        "المستخدم حاليًا",
+    ),
+    (
+        ModelsTextKey::EffectiveRegistry,
+        "注册表默认 Provider",
+        "Registry default provider",
+        "المزوّد الافتراضي من السجل",
+    ),
+    (
+        ModelsTextKey::EffectiveEnvironment,
+        "旧环境变量 Provider（回退）",
+        "Legacy environment provider (fallback)",
+        "مزوّد متغيرات البيئة القديم (احتياطي)",
+    ),
+    (
+        ModelsTextKey::EffectiveNone,
+        "未配置 Provider",
+        "No provider configured",
+        "لا يوجد مزوّد مُهيّأ",
+    ),
+    (
+        ModelsTextKey::PermissionNotice,
+        "仅 owner/admin 可以新增、编辑、删除、设默认或测试连接；当前账号为只读。",
+        "Only owners/admins can add, edit, delete, set the default, or test connections; this account is read-only.",
+        "يمكن للمالك/المدير فقط إضافة المزوّدين أو تعديلهم أو حذفهم أو تعيين الافتراضي أو اختبار الاتصال؛ هذا الحساب للقراءة فقط.",
+    ),
+    (
+        ModelsTextKey::AddProvider,
+        "新增 Provider",
+        "Add provider",
+        "إضافة مزوّد",
+    ),
     (ModelsTextKey::Refresh, "刷新", "Refresh", "تحديث"),
-    (ModelsTextKey::LoadingBody, "正在读取 Provider 注册表与当前生效状态。", "Loading the provider registry and active routing state.", "جارٍ تحميل سجل المزوّدين وحالة التوجيه النشطة."),
-    (ModelsTextKey::EmptyTitle, "尚未添加 Provider", "No providers yet", "لا يوجد مزوّدون بعد"),
-    (ModelsTextKey::EmptyBody,
-     "添加一个 OpenAI-compatible Provider 后可在本页设为默认；未设置默认时，运行时继续回退到旧环境变量 Provider。",
-     "Add an OpenAI-compatible provider and set it as default here. Without a default, runtime turns keep using the legacy environment provider.",
-     "أضف مزوّدًا متوافقًا مع OpenAI وعيّنه افتراضيًا هنا. دون افتراضي، تستمر الأدوار في استخدام مزوّد متغيرات البيئة القديم."),
-    (ModelsTextKey::ErrorTitle, "加载失败", "Failed to load", "تعذّر التحميل"),
-    (ModelsTextKey::AuthRequiredTitle, "需要登录", "Sign in required", "يلزم تسجيل الدخول"),
-    (ModelsTextKey::AuthRequiredBody, "请先登录；登录后返回本页并重试。", "Sign in first, then return to this page and retry.", "سجّل الدخول أولًا ثم عُد إلى هذه الصفحة وأعد المحاولة."),
-    (ModelsTextKey::ScopeNote,
-     "凭据只接受环境变量名引用，不保存、不显示明文 API key；服务端修改环境变量后需要重启网关才能在探活/运行时生效。注册表是部署级的；会话级模型选择与密钥池尚未实现。",
-     "Credentials are referenced only by environment-variable name; plaintext API keys are never stored or displayed. Changing the server environment requires a gateway restart to affect probes/runtime. The registry is deployment-wide; per-session model selection and a key pool are not implemented yet.",
-     "تُشار إلى بيانات الاعتماد باسم متغير بيئة فقط؛ لا يُخزَّن مفتاح API النصي ولا يُعرض. يتطلب تغيير بيئة الخادم إعادة تشغيل البوابة ليسري على الاختبار والتشغيل. السجل على مستوى النشر؛ اختيار النموذج لكل جلسة ومجموعة المفاتيح غير منفَّذين بعد."),
-    (ModelsTextKey::FormTitleAdd, "新增 Provider", "Add provider", "إضافة مزوّد"),
-    (ModelsTextKey::FormTitleEdit, "编辑 Provider", "Edit provider", "تعديل المزوّد"),
+    (
+        ModelsTextKey::LoadingBody,
+        "正在读取 Provider 注册表与当前生效状态。",
+        "Loading the provider registry and active routing state.",
+        "جارٍ تحميل سجل المزوّدين وحالة التوجيه النشطة.",
+    ),
+    (
+        ModelsTextKey::EmptyTitle,
+        "尚未添加 Provider",
+        "No providers yet",
+        "لا يوجد مزوّدون بعد",
+    ),
+    (
+        ModelsTextKey::EmptyBody,
+        "添加一个 OpenAI-compatible Provider 后可在本页设为默认；未设置默认时，运行时继续回退到旧环境变量 Provider。",
+        "Add an OpenAI-compatible provider and set it as default here. Without a default, runtime turns keep using the legacy environment provider.",
+        "أضف مزوّدًا متوافقًا مع OpenAI وعيّنه افتراضيًا هنا. دون افتراضي، تستمر الأدوار في استخدام مزوّد متغيرات البيئة القديم.",
+    ),
+    (
+        ModelsTextKey::ErrorTitle,
+        "加载失败",
+        "Failed to load",
+        "تعذّر التحميل",
+    ),
+    (
+        ModelsTextKey::AuthRequiredTitle,
+        "需要登录",
+        "Sign in required",
+        "يلزم تسجيل الدخول",
+    ),
+    (
+        ModelsTextKey::AuthRequiredBody,
+        "请先登录；登录后返回本页并重试。",
+        "Sign in first, then return to this page and retry.",
+        "سجّل الدخول أولًا ثم عُد إلى هذه الصفحة وأعد المحاولة.",
+    ),
+    (
+        ModelsTextKey::ScopeNote,
+        "凭据只接受环境变量名引用，不保存、不显示明文 API key；服务端修改环境变量后需要重启网关才能在探活/运行时生效。注册表是部署级的；会话级模型选择与密钥池尚未实现。",
+        "Credentials are referenced only by environment-variable name; plaintext API keys are never stored or displayed. Changing the server environment requires a gateway restart to affect probes/runtime. The registry is deployment-wide; per-session model selection and a key pool are not implemented yet.",
+        "تُشار إلى بيانات الاعتماد باسم متغير بيئة فقط؛ لا يُخزَّن مفتاح API النصي ولا يُعرض. يتطلب تغيير بيئة الخادم إعادة تشغيل البوابة ليسري على الاختبار والتشغيل. السجل على مستوى النشر؛ اختيار النموذج لكل جلسة ومجموعة المفاتيح غير منفَّذين بعد.",
+    ),
+    (
+        ModelsTextKey::FormTitleAdd,
+        "新增 Provider",
+        "Add provider",
+        "إضافة مزوّد",
+    ),
+    (
+        ModelsTextKey::FormTitleEdit,
+        "编辑 Provider",
+        "Edit provider",
+        "تعديل المزوّد",
+    ),
     (ModelsTextKey::NameLabel, "名称", "Name", "الاسم"),
-    (ModelsTextKey::BaseUrlLabel, "Base URL", "Base URL", "عنوان Base URL"),
-    (ModelsTextKey::ApiKeyEnvLabel, "API key 环境变量名（可选）", "API key environment variable (optional)", "متغير بيئة مفتاح API (اختياري)"),
-    (ModelsTextKey::ApiKeyEnvHelp,
-     "只填写环境变量名（例如 CHIRON_OPENAI_API_KEY），不要粘贴密钥；留空表示无密钥端点。",
-     "Enter an environment variable name (for example CHIRON_OPENAI_API_KEY), never the key itself. Leave blank for a keyless endpoint.",
-     "أدخل اسم متغير بيئة (مثل CHIRON_OPENAI_API_KEY) وليس المفتاح نفسه. اتركه فارغًا لنقطة نهاية بلا مفتاح."),
-    (ModelsTextKey::ModelsLabel, "模型（逗号或换行分隔）", "Models (comma or newline separated)", "النماذج (مفصولة بفواصل أو أسطر)"),
-    (ModelsTextKey::ModelsHelp, "至少一个模型名；默认模型必须是其中之一。", "At least one model name; the default model must be one of them.", "اسم نموذج واحد على الأقل؛ يجب أن يكون النموذج الافتراضي أحدها."),
-    (ModelsTextKey::DefaultModelLabel, "默认模型（可选）", "Default model (optional)", "النموذج الافتراضي (اختياري)"),
+    (
+        ModelsTextKey::BaseUrlLabel,
+        "Base URL",
+        "Base URL",
+        "عنوان Base URL",
+    ),
+    (
+        ModelsTextKey::ApiKeyEnvLabel,
+        "API key 环境变量名（可选）",
+        "API key environment variable (optional)",
+        "متغير بيئة مفتاح API (اختياري)",
+    ),
+    (
+        ModelsTextKey::ApiKeyEnvHelp,
+        "只填写环境变量名（例如 CHIRON_OPENAI_API_KEY），不要粘贴密钥；留空表示无密钥端点。",
+        "Enter an environment variable name (for example CHIRON_OPENAI_API_KEY), never the key itself. Leave blank for a keyless endpoint.",
+        "أدخل اسم متغير بيئة (مثل CHIRON_OPENAI_API_KEY) وليس المفتاح نفسه. اتركه فارغًا لنقطة نهاية بلا مفتاح.",
+    ),
+    (
+        ModelsTextKey::ModelsLabel,
+        "模型（逗号或换行分隔）",
+        "Models (comma or newline separated)",
+        "النماذج (مفصولة بفواصل أو أسطر)",
+    ),
+    (
+        ModelsTextKey::ModelsHelp,
+        "至少一个模型名；默认模型必须是其中之一。",
+        "At least one model name; the default model must be one of them.",
+        "اسم نموذج واحد على الأقل؛ يجب أن يكون النموذج الافتراضي أحدها.",
+    ),
+    (
+        ModelsTextKey::DefaultModelLabel,
+        "默认模型（可选）",
+        "Default model (optional)",
+        "النموذج الافتراضي (اختياري)",
+    ),
     (ModelsTextKey::EnabledLabel, "启用", "Enabled", "مُفعَّل"),
     (ModelsTextKey::EnableAction, "启用", "Enable", "تفعيل"),
     (ModelsTextKey::DisableAction, "停用", "Disable", "تعطيل"),
-    (ModelsTextKey::SaveProvider, "保存 Provider", "Save provider", "حفظ المزوّد"),
+    (
+        ModelsTextKey::SaveProvider,
+        "保存 Provider",
+        "Save provider",
+        "حفظ المزوّد",
+    ),
     (ModelsTextKey::Saving, "保存中…", "Saving…", "جارٍ الحفظ…"),
-    (ModelsTextKey::FormNameRequired, "名称不能为空。", "Name is required.", "الاسم مطلوب."),
-    (ModelsTextKey::FormNameTooLong, "名称最多 100 个字符。", "Name must be at most 100 characters.", "يجب ألا يتجاوز الاسم 100 حرف."),
-    (ModelsTextKey::FormBaseUrlInvalid,
-     "Base URL 必须是以 http:// 或 https:// 开头、无空白/凭据/query 的有效地址。",
-     "Base URL must be a valid http:// or https:// URL without whitespace, credentials, or a query.",
-     "يجب أن يكون Base URL عنوانًا صالحًا يبدأ بـ http:// أو https:// دون مسافات أو بيانات اعتماد أو استعلام."),
-    (ModelsTextKey::FormApiKeyEnvInvalid,
-     "凭据引用必须是大写环境变量名（A-Z、0-9、_），不能是 API key 明文。",
-     "Credential reference must be an uppercase environment variable name (A-Z, 0-9, _), not a plaintext API key.",
-     "يجب أن تكون إشارة بيانات الاعتماد اسم متغير بيئة بالأحرف الكبيرة (A-Z و0-9 و_) وليس مفتاح API نصيًا."),
-    (ModelsTextKey::FormModelsInvalid,
-     "模型列表无效：至少 1 个、最多 32 个，每个最多 200 字符。",
-     "Invalid model list: at least 1 and at most 32 models, each at most 200 characters.",
-     "قائمة النماذج غير صالحة: نموذج واحد على الأقل و32 كحد أقصى، وكل اسم حتى 200 حرف."),
-    (ModelsTextKey::FormDefaultModelInvalid, "默认模型必须是模型列表中的一项。", "The default model must be one of the listed models.", "يجب أن يكون النموذج الافتراضي أحد النماذج المذكورة."),
+    (
+        ModelsTextKey::FormNameRequired,
+        "名称不能为空。",
+        "Name is required.",
+        "الاسم مطلوب.",
+    ),
+    (
+        ModelsTextKey::FormNameTooLong,
+        "名称最多 100 个字符。",
+        "Name must be at most 100 characters.",
+        "يجب ألا يتجاوز الاسم 100 حرف.",
+    ),
+    (
+        ModelsTextKey::FormBaseUrlInvalid,
+        "Base URL 必须是以 http:// 或 https:// 开头、无空白/凭据/query 的有效地址。",
+        "Base URL must be a valid http:// or https:// URL without whitespace, credentials, or a query.",
+        "يجب أن يكون Base URL عنوانًا صالحًا يبدأ بـ http:// أو https:// دون مسافات أو بيانات اعتماد أو استعلام.",
+    ),
+    (
+        ModelsTextKey::FormApiKeyEnvInvalid,
+        "凭据引用必须是大写环境变量名（A-Z、0-9、_），不能是 API key 明文。",
+        "Credential reference must be an uppercase environment variable name (A-Z, 0-9, _), not a plaintext API key.",
+        "يجب أن تكون إشارة بيانات الاعتماد اسم متغير بيئة بالأحرف الكبيرة (A-Z و0-9 و_) وليس مفتاح API نصيًا.",
+    ),
+    (
+        ModelsTextKey::FormModelsInvalid,
+        "模型列表无效：至少 1 个、最多 32 个，每个最多 200 字符。",
+        "Invalid model list: at least 1 and at most 32 models, each at most 200 characters.",
+        "قائمة النماذج غير صالحة: نموذج واحد على الأقل و32 كحد أقصى، وكل اسم حتى 200 حرف.",
+    ),
+    (
+        ModelsTextKey::FormDefaultModelInvalid,
+        "默认模型必须是模型列表中的一项。",
+        "The default model must be one of the listed models.",
+        "يجب أن يكون النموذج الافتراضي أحد النماذج المذكورة.",
+    ),
     (ModelsTextKey::KindLabel, "类型", "Kind", "النوع"),
-    (ModelsTextKey::CredentialLabel, "凭据", "Credential", "بيانات الاعتماد"),
+    (
+        ModelsTextKey::CredentialLabel,
+        "凭据",
+        "Credential",
+        "بيانات الاعتماد",
+    ),
     (ModelsTextKey::CredentialSet, "已设置", "set", "مُهيّأة"),
-    (ModelsTextKey::CredentialUnset, "未设置", "not set", "غير مُهيّأة"),
-    (ModelsTextKey::CredentialNone, "未引用环境变量（无密钥）", "No environment reference (keyless)", "لا إشارة إلى متغير بيئة (بلا مفتاح)"),
+    (
+        ModelsTextKey::CredentialUnset,
+        "未设置",
+        "not set",
+        "غير مُهيّأة",
+    ),
+    (
+        ModelsTextKey::CredentialNone,
+        "未引用环境变量（无密钥）",
+        "No environment reference (keyless)",
+        "لا إشارة إلى متغير بيئة (بلا مفتاح)",
+    ),
     (ModelsTextKey::BadgeDefault, "默认", "Default", "افتراضي"),
     (ModelsTextKey::BadgeDisabled, "已停用", "Disabled", "معطّل"),
-    (ModelsTextKey::BadgeCredentialMissing, "凭据未设置", "Credential not set", "بيانات الاعتماد غير مُهيّأة"),
-    (ModelsTextKey::SetDefault, "设为默认", "Set default", "تعيين كافتراضي"),
-    (ModelsTextKey::ProbeAction, "测试连接", "Test connection", "اختبار الاتصال"),
-    (ModelsTextKey::Probing, "测试中…", "Testing…", "جارٍ الاختبار…"),
+    (
+        ModelsTextKey::BadgeCredentialMissing,
+        "凭据未设置",
+        "Credential not set",
+        "بيانات الاعتماد غير مُهيّأة",
+    ),
+    (
+        ModelsTextKey::SetDefault,
+        "设为默认",
+        "Set default",
+        "تعيين كافتراضي",
+    ),
+    (
+        ModelsTextKey::ProbeAction,
+        "测试连接",
+        "Test connection",
+        "اختبار الاتصال",
+    ),
+    (
+        ModelsTextKey::Probing,
+        "测试中…",
+        "Testing…",
+        "جارٍ الاختبار…",
+    ),
     (ModelsTextKey::EditAction, "编辑", "Edit", "تعديل"),
     (ModelsTextKey::DeleteAction, "删除", "Delete", "حذف"),
-    (ModelsTextKey::ConfirmDelete, "确认删除", "Confirm delete", "تأكيد الحذف"),
+    (
+        ModelsTextKey::ConfirmDelete,
+        "确认删除",
+        "Confirm delete",
+        "تأكيد الحذف",
+    ),
     (ModelsTextKey::CancelDelete, "取消删除", "Cancel", "إلغاء"),
-    (ModelsTextKey::ProbeOk, "连接正常", "Connected", "الاتصال ناجح"),
-    (ModelsTextKey::ProbeFailed, "连接失败", "Connection failed", "فشل الاتصال"),
-    (ModelsTextKey::ProbeUnsupported, "不支持测试", "Probe unsupported", "الاختبار غير مدعوم"),
-    (ModelsTextKey::ProbeUnsupportedBody, "该 Provider 不支持安全探活；仅展示真实配置。", "This provider does not support a safe probe; only its real configuration is shown.", "هذا المزوّد لا يدعم اختبارًا آمنًا؛ يُعرض إعداده الحقيقي فقط."),
-    (ModelsTextKey::ProbeError, "测试请求失败", "Probe request failed", "فشل طلب الاختبار"),
+    (
+        ModelsTextKey::ProbeOk,
+        "连接正常",
+        "Connected",
+        "الاتصال ناجح",
+    ),
+    (
+        ModelsTextKey::ProbeFailed,
+        "连接失败",
+        "Connection failed",
+        "فشل الاتصال",
+    ),
+    (
+        ModelsTextKey::ProbeUnsupported,
+        "不支持测试",
+        "Probe unsupported",
+        "الاختبار غير مدعوم",
+    ),
+    (
+        ModelsTextKey::ProbeUnsupportedBody,
+        "该 Provider 不支持安全探活；仅展示真实配置。",
+        "This provider does not support a safe probe; only its real configuration is shown.",
+        "هذا المزوّد لا يدعم اختبارًا آمنًا؛ يُعرض إعداده الحقيقي فقط.",
+    ),
+    (
+        ModelsTextKey::ProbeError,
+        "测试请求失败",
+        "Probe request failed",
+        "فشل طلب الاختبار",
+    ),
     (ModelsTextKey::Latency, "耗时", "Latency", "زمن الاستجابة"),
-    (ModelsTextKey::ProbeFailureAuth, "上游拒绝了凭据或权限。", "The upstream rejected the credential or permissions.", "رفض المزوّد بيانات الاعتماد أو الصلاحيات."),
-    (ModelsTextKey::ProbeFailureNotFound, "上游端点或模型不存在，或请求被拒绝（检查 Base URL 与模型名）。", "The upstream endpoint or model was not found, or the request was rejected (check the base URL and model).", "لم يُعثر على نقطة النهاية أو النموذج، أو رُفض الطلب (تحقق من Base URL والنموذج)."),
-    (ModelsTextKey::ProbeFailureRateOrServer, "上游限流或服务出错，请稍后重试。", "The upstream rate-limited the request or failed; try again later.", "قيّد المزوّد الطلبات أو فشل؛ أعد المحاولة لاحقًا."),
-    (ModelsTextKey::ProbeFailureTimeoutOrTransport, "无法连接上游或等待超时。", "Could not reach the upstream or it timed out.", "تعذّر الوصول إلى المزوّد أو انتهت المهلة."),
-    (ModelsTextKey::ProbeFailureInvalid, "上游响应无效、流错误或 Provider 配置无效。", "The upstream response was invalid, the stream failed, or the provider configuration is invalid.", "استجابة المزوّد غير صالحة أو فشل البث أو الإعداد غير صالح."),
-    (ModelsTextKey::ProbeFailureCredential, "环境变量中未找到该 Provider 的凭据。", "The provider credential environment variable is missing or empty.", "متغير بيئة بيانات اعتماد المزوّد مفقود أو فارغ."),
-    (ModelsTextKey::ProbeFailureOther, "连接测试失败。", "The connectivity test failed.", "فشل اختبار الاتصال."),
-    (ModelsTextKey::ErrConfiguration, "客户端配置无效。", "The client configuration is invalid.", "إعداد العميل غير صالح."),
-    (ModelsTextKey::ErrNetwork, "无法连接网关。", "Could not reach the gateway.", "تعذّر الوصول إلى البوابة."),
-    (ModelsTextKey::ErrTimeout, "请求超时。", "The request timed out.", "انتهت مهلة الطلب."),
-    (ModelsTextKey::ErrForbidden, "当前账号没有执行该操作的权限（管理 Provider 需要 owner/admin）。", "This account is not allowed to perform this action (provider management requires an owner/admin).", "هذا الحساب غير مسموح له بتنفيذ هذا الإجراء (إدارة المزوّدين تتطلب مالكًا/مديرًا)."),
-    (ModelsTextKey::ErrNotFound, "资源或接口不存在（可能已被删除，或当前网关版本不支持）。", "The resource or endpoint does not exist (it may have been deleted, or this gateway version does not support it).", "المورد أو نقطة النهاية غير موجودة (ربما حُذفت أو أن إصدار البوابة لا يدعمها)."),
-    (ModelsTextKey::ErrConflict, "与已有配置冲突（名称重复，或默认/停用约束未满足）。", "The action conflicts with the existing configuration (duplicate name or default/disabled constraint).", "يتعارض الإجراء مع الإعداد الحالي (اسم مكرر أو قيد افتراضي/معطّل)."),
-    (ModelsTextKey::ErrValidation, "提交的 Provider 配置未通过校验。", "The submitted provider configuration failed validation.", "فشل التحقق من إعداد المزوّد المُرسل."),
-    (ModelsTextKey::ErrRateLimited, "请求过于频繁，或已有测试正在进行。", "Too many requests, or another probe is already running.", "طلبات كثيرة جدًا أو يوجد اختبار قيد التنفيذ."),
-    (ModelsTextKey::ErrProviderUnavailable, "网关没有可用的模型注册表或 Provider 服务。", "The gateway has no available model provider registry/service.", "لا توجد خدمة سجل مزوّدين متاحة في البوابة."),
-    (ModelsTextKey::ErrServer, "网关内部错误。", "The gateway returned an internal error.", "أعادت البوابة خطأً داخليًا."),
-    (ModelsTextKey::ErrHttp, "请求失败。", "The request failed.", "فشل الطلب."),
-    (ModelsTextKey::ErrResponseTooLarge, "网关响应过大。", "The gateway response is too large.", "استجابة البوابة كبيرة جدًا."),
-    (ModelsTextKey::ErrInvalidResponse, "网关返回了无法识别的响应。", "The gateway returned an unrecognized response.", "أعادت البوابة استجابة غير معروفة."),
-    (ModelsTextKey::ErrUnsupported, "当前客户端不支持该操作。", "This client does not support the operation.", "هذا العميل لا يدعم الإجراء."),
+    (
+        ModelsTextKey::ProbeFailureAuth,
+        "上游拒绝了凭据或权限。",
+        "The upstream rejected the credential or permissions.",
+        "رفض المزوّد بيانات الاعتماد أو الصلاحيات.",
+    ),
+    (
+        ModelsTextKey::ProbeFailureNotFound,
+        "上游端点或模型不存在，或请求被拒绝（检查 Base URL 与模型名）。",
+        "The upstream endpoint or model was not found, or the request was rejected (check the base URL and model).",
+        "لم يُعثر على نقطة النهاية أو النموذج، أو رُفض الطلب (تحقق من Base URL والنموذج).",
+    ),
+    (
+        ModelsTextKey::ProbeFailureRateOrServer,
+        "上游限流或服务出错，请稍后重试。",
+        "The upstream rate-limited the request or failed; try again later.",
+        "قيّد المزوّد الطلبات أو فشل؛ أعد المحاولة لاحقًا.",
+    ),
+    (
+        ModelsTextKey::ProbeFailureTimeoutOrTransport,
+        "无法连接上游或等待超时。",
+        "Could not reach the upstream or it timed out.",
+        "تعذّر الوصول إلى المزوّد أو انتهت المهلة.",
+    ),
+    (
+        ModelsTextKey::ProbeFailureInvalid,
+        "上游响应无效、流错误或 Provider 配置无效。",
+        "The upstream response was invalid, the stream failed, or the provider configuration is invalid.",
+        "استجابة المزوّد غير صالحة أو فشل البث أو الإعداد غير صالح.",
+    ),
+    (
+        ModelsTextKey::ProbeFailureCredential,
+        "环境变量中未找到该 Provider 的凭据。",
+        "The provider credential environment variable is missing or empty.",
+        "متغير بيئة بيانات اعتماد المزوّد مفقود أو فارغ.",
+    ),
+    (
+        ModelsTextKey::ProbeFailureOther,
+        "连接测试失败。",
+        "The connectivity test failed.",
+        "فشل اختبار الاتصال.",
+    ),
+    (
+        ModelsTextKey::ErrConfiguration,
+        "客户端配置无效。",
+        "The client configuration is invalid.",
+        "إعداد العميل غير صالح.",
+    ),
+    (
+        ModelsTextKey::ErrNetwork,
+        "无法连接网关。",
+        "Could not reach the gateway.",
+        "تعذّر الوصول إلى البوابة.",
+    ),
+    (
+        ModelsTextKey::ErrTimeout,
+        "请求超时。",
+        "The request timed out.",
+        "انتهت مهلة الطلب.",
+    ),
+    (
+        ModelsTextKey::ErrForbidden,
+        "当前账号没有执行该操作的权限（管理 Provider 需要 owner/admin）。",
+        "This account is not allowed to perform this action (provider management requires an owner/admin).",
+        "هذا الحساب غير مسموح له بتنفيذ هذا الإجراء (إدارة المزوّدين تتطلب مالكًا/مديرًا).",
+    ),
+    (
+        ModelsTextKey::ErrNotFound,
+        "资源或接口不存在（可能已被删除，或当前网关版本不支持）。",
+        "The resource or endpoint does not exist (it may have been deleted, or this gateway version does not support it).",
+        "المورد أو نقطة النهاية غير موجودة (ربما حُذفت أو أن إصدار البوابة لا يدعمها).",
+    ),
+    (
+        ModelsTextKey::ErrConflict,
+        "与已有配置冲突（名称重复，或默认/停用约束未满足）。",
+        "The action conflicts with the existing configuration (duplicate name or default/disabled constraint).",
+        "يتعارض الإجراء مع الإعداد الحالي (اسم مكرر أو قيد افتراضي/معطّل).",
+    ),
+    (
+        ModelsTextKey::ErrValidation,
+        "提交的 Provider 配置未通过校验。",
+        "The submitted provider configuration failed validation.",
+        "فشل التحقق من إعداد المزوّد المُرسل.",
+    ),
+    (
+        ModelsTextKey::ErrRateLimited,
+        "请求过于频繁，或已有测试正在进行。",
+        "Too many requests, or another probe is already running.",
+        "طلبات كثيرة جدًا أو يوجد اختبار قيد التنفيذ.",
+    ),
+    (
+        ModelsTextKey::ErrProviderUnavailable,
+        "网关没有可用的模型注册表或 Provider 服务。",
+        "The gateway has no available model provider registry/service.",
+        "لا توجد خدمة سجل مزوّدين متاحة في البوابة.",
+    ),
+    (
+        ModelsTextKey::ErrServer,
+        "网关内部错误。",
+        "The gateway returned an internal error.",
+        "أعادت البوابة خطأً داخليًا.",
+    ),
+    (
+        ModelsTextKey::ErrHttp,
+        "请求失败。",
+        "The request failed.",
+        "فشل الطلب.",
+    ),
+    (
+        ModelsTextKey::ErrResponseTooLarge,
+        "网关响应过大。",
+        "The gateway response is too large.",
+        "استجابة البوابة كبيرة جدًا.",
+    ),
+    (
+        ModelsTextKey::ErrInvalidResponse,
+        "网关返回了无法识别的响应。",
+        "The gateway returned an unrecognized response.",
+        "أعادت البوابة استجابة غير معروفة.",
+    ),
+    (
+        ModelsTextKey::ErrUnsupported,
+        "当前客户端不支持该操作。",
+        "This client does not support the operation.",
+        "هذا العميل لا يدعم الإجراء.",
+    ),
 ];
 
 fn text(lang: Lang, key: ModelsTextKey) -> &'static str {
@@ -1072,7 +1418,9 @@ fn probe_failure_text(lang: Lang, result: &ModelProbeResult) -> String {
     let key = match result.code.as_str() {
         "upstream_unauthorized" | "upstream_forbidden" => ModelsTextKey::ProbeFailureAuth,
         "upstream_not_found" | "upstream_bad_request" => ModelsTextKey::ProbeFailureNotFound,
-        "upstream_rate_limited" | "upstream_server_error" => ModelsTextKey::ProbeFailureRateOrServer,
+        "upstream_rate_limited" | "upstream_server_error" => {
+            ModelsTextKey::ProbeFailureRateOrServer
+        }
         "timeout" | "transport" => ModelsTextKey::ProbeFailureTimeoutOrTransport,
         "invalid_response" | "stream_error" | "invalid_config" => {
             ModelsTextKey::ProbeFailureInvalid
@@ -1241,7 +1589,10 @@ impl ModelsPage {
                 return;
             }
         };
-        let editor_id = self.controller.editor().and_then(|editor| editor.id.clone());
+        let editor_id = self
+            .controller
+            .editor()
+            .and_then(|editor| editor.id.clone());
         let Some(epoch) = self.controller.begin_save(input.clone()) else {
             return;
         };
@@ -1388,7 +1739,8 @@ impl ModelsPage {
         ];
         if self.name_input.is_none() {
             let placeholder = text(self.lang, labels[0]);
-            self.name_input = Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+            self.name_input =
+                Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
         }
         if self.base_url_input.is_none() {
             let placeholder = text(self.lang, labels[1]);
@@ -1420,7 +1772,9 @@ impl ModelsPage {
             ] {
                 if let Some(input) = input {
                     let placeholder = text(self.lang, key);
-                    input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                    input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx)
+                    });
                 }
             }
             self.input_lang = Some(self.lang);
@@ -1448,7 +1802,12 @@ impl ModelsPage {
         self.form_enabled = true;
     }
 
-    fn fill_editor_inputs(&mut self, record: &ModelProviderRecord, window: &mut Window, cx: &mut Context<Self>) {
+    fn fill_editor_inputs(
+        &mut self,
+        record: &ModelProviderRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         Self::set_input_value(&self.name_input, &record.name, window, cx);
         Self::set_input_value(&self.base_url_input, &record.base_url, window, cx);
         Self::set_input_value(
@@ -1458,12 +1817,7 @@ impl ModelsPage {
             cx,
         );
         Self::set_input_value(&self.models_input, &record.models.join(", "), window, cx);
-        Self::set_input_value(
-            &self.default_model_input,
-            &record.default_model,
-            window,
-            cx,
-        );
+        Self::set_input_value(&self.default_model_input, &record.default_model, window, cx);
         self.form_enabled = record.enabled;
     }
 
@@ -1597,11 +1951,7 @@ impl ModelsPage {
             .gap(px(DSH_SPACE_8))
             .px(px(MODELS_CARD_PADDING))
             .py(px(DSH_SPACE_10))
-            .child(
-                Icon::new(icon)
-                    .size(14.0)
-                    .color(color(icon_color)),
-            )
+            .child(Icon::new(icon).size(14.0).color(color(icon_color)))
             .child(
                 apply_type(
                     div()
@@ -1961,9 +2311,7 @@ impl ModelsPage {
                         .on_click(cx.listener(Self::on_save_click)),
                 ),
         );
-        Self::card(palette)
-            .child(form)
-            .into_any_element()
+        Self::card(palette).child(form).into_any_element()
     }
 
     fn info_row(
@@ -2130,20 +2478,15 @@ impl ModelsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let default_badge = item.is_default.then(|| {
-            Badge::new(palette, text(lang, ModelsTextKey::BadgeDefault))
-                .tone(BadgeTone::Success)
+            Badge::new(palette, text(lang, ModelsTextKey::BadgeDefault)).tone(BadgeTone::Success)
         });
         let disabled_badge = (!item.enabled).then(|| {
-            Badge::new(palette, text(lang, ModelsTextKey::BadgeDisabled))
-                .tone(BadgeTone::Outline)
+            Badge::new(palette, text(lang, ModelsTextKey::BadgeDisabled)).tone(BadgeTone::Outline)
         });
-        let credential_missing = (item.api_key_env.is_some() && !item.credential_configured)
-            .then(|| {
-                Badge::new(
-                    palette,
-                    text(lang, ModelsTextKey::BadgeCredentialMissing),
-                )
-                .tone(BadgeTone::Warning)
+        let credential_missing =
+            (item.api_key_env.is_some() && !item.credential_configured).then(|| {
+                Badge::new(palette, text(lang, ModelsTextKey::BadgeCredentialMissing))
+                    .tone(BadgeTone::Warning)
             });
         let mut badges = div()
             .flex_row_dir(cx)
@@ -2344,7 +2687,13 @@ impl ModelsPage {
         card.into_any_element()
     }
 
-    fn effective_notice(&self, palette: Palette, lang: Lang, list: &ModelProviderList, cx: &mut Context<Self>) -> AnyElement {
+    fn effective_notice(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        list: &ModelProviderList,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let value = match list.effective_source.as_str() {
             "registry" => list
                 .effective_provider_id
@@ -2431,30 +2780,26 @@ impl ModelsPage {
                     .gap(px(DSH_SPACE_16))
                     .child(self.effective_notice(palette, lang, &list, cx));
                 if !list.can_manage {
-                    stack = stack.child(
-                        Self::card(palette)
-                            .id("models-permission-notice")
-                            .child(Self::notice_row(
-                                palette,
-                                IconKind::Info,
-                                palette.accessible.warning,
-                                text(lang, ModelsTextKey::PermissionNotice),
-                                cx,
-                            )),
-                    );
+                    stack = stack.child(Self::card(palette).id("models-permission-notice").child(
+                        Self::notice_row(
+                            palette,
+                            IconKind::Info,
+                            palette.accessible.warning,
+                            text(lang, ModelsTextKey::PermissionNotice),
+                            cx,
+                        ),
+                    ));
                 }
                 if let Some(error) = self.controller.action_error() {
-                    stack = stack.child(
-                        Self::card(palette)
-                            .id("models-action-error")
-                            .child(Self::notice_row(
-                                palette,
-                                IconKind::CircleAlert,
-                                palette.accessible.error,
-                                error_text(lang, error),
-                                cx,
-                            )),
-                    );
+                    stack = stack.child(Self::card(palette).id("models-action-error").child(
+                        Self::notice_row(
+                            palette,
+                            IconKind::CircleAlert,
+                            palette.accessible.error,
+                            error_text(lang, error),
+                            cx,
+                        ),
+                    ));
                 }
                 if self.controller.editor().is_some() {
                     stack = stack.child(self.editor_card(palette, lang, cx));
@@ -2643,10 +2988,7 @@ mod tests {
             })
         }
 
-        fn delete_provider(
-            &self,
-            id: String,
-        ) -> ModelsFuture<'_, Result<(), ClientError>> {
+        fn delete_provider(&self, id: String) -> ModelsFuture<'_, Result<(), ClientError>> {
             Box::pin(async move {
                 let mut state = self.state.lock().expect("fake state");
                 state.calls.push(format!("delete_provider:{id}"));
@@ -2699,7 +3041,12 @@ mod tests {
             can_manage,
             effective_source: source.to_owned(),
             effective_provider_id: (source == "registry")
-                .then(|| items.iter().find(|item| item.is_default).map(|item| item.id.clone()))
+                .then(|| {
+                    items
+                        .iter()
+                        .find(|item| item.is_default)
+                        .map(|item| item.id.clone())
+                })
                 .flatten(),
             legacy_provider: None,
             items,
@@ -2771,7 +3118,10 @@ mod tests {
         assert!(!controller.can_manage());
 
         let first = controller.begin_load().expect("first load");
-        assert!(controller.begin_load().is_none(), "loading is single flight");
+        assert!(
+            controller.begin_load().is_none(),
+            "loading is single flight"
+        );
         let result = load_result(&source);
         assert!(controller.apply_load(first, result).is_none());
         assert_eq!(controller.load(), ModelsLoad::Ready);
@@ -2782,15 +3132,13 @@ mod tests {
 
         let second = controller.begin_load().expect("refresh starts");
         // 旧 epoch 的结果必须被忽略（此时仍为 Loading）。
-        assert!(controller
-            .apply_load(first, Ok(list(true, "registry", vec![])))
-            .is_none());
+        assert!(
+            controller
+                .apply_load(first, Ok(list(true, "registry", vec![])))
+                .is_none()
+        );
         assert_eq!(controller.load(), ModelsLoad::Loading);
-        source
-            .state
-            .lock()
-            .expect("fake state")
-            .list = Err(ClientError::HttpStatus {
+        source.state.lock().expect("fake state").list = Err(ClientError::HttpStatus {
             status: 403,
             code: None,
             message: Some("server text".to_owned()),
@@ -2861,13 +3209,12 @@ mod tests {
             vec![record("prov_1", true, true), record("prov_2", false, true)],
         )));
         let mut controller = ready_controller(&source);
-        assert_eq!(
-            block_on(source.get_providers()).unwrap().items.len(),
-            2
-        );
+        assert_eq!(block_on(source.get_providers()).unwrap().items.len(), 2);
 
         assert!(controller.open_create());
-        let epoch = controller.begin_save(provider_input()).expect("save starts");
+        let epoch = controller
+            .begin_save(provider_input())
+            .expect("save starts");
         assert!(controller.is_busy());
         assert!(!controller.open_create(), "no second editor while busy");
         assert!(controller.begin_save(provider_input()).is_none());
@@ -2880,7 +3227,9 @@ mod tests {
         assert!(controller.action_error().is_none());
 
         assert!(controller.open_edit("prov_1"));
-        let epoch = controller.begin_save(provider_input()).expect("update starts");
+        let epoch = controller
+            .begin_save(provider_input())
+            .expect("update starts");
         assert!(matches!(
             controller.busy(),
             Some(super::ModelsAction::Update(id)) if id == "prov_1"
@@ -2931,10 +3280,7 @@ mod tests {
             controller.busy(),
             Some(super::ModelsAction::Probe(id)) if id == "prov_1"
         ));
-        let effect = controller.apply_action(
-            epoch,
-            Ok(ModelsActionOutcome::Probed(ok_probe())),
-        );
+        let effect = controller.apply_action(epoch, Ok(ModelsActionOutcome::Probed(ok_probe())));
         assert!(!effect.reload);
         assert!(controller.action_error().is_none());
         assert!(matches!(
@@ -2943,11 +3289,12 @@ mod tests {
         ));
 
         let epoch = controller.begin_probe("prov_1").expect("probe restarts");
-        assert!(controller.probe_result("prov_1").is_none(), "old result cleared");
-        let effect = controller.apply_action(
-            epoch,
-            Ok(ModelsActionOutcome::Probed(failed_probe())),
+        assert!(
+            controller.probe_result("prov_1").is_none(),
+            "old result cleared"
         );
+        let effect =
+            controller.apply_action(epoch, Ok(ModelsActionOutcome::Probed(failed_probe())));
         assert!(!effect.reload);
         assert!(matches!(
             controller.probe_result("prov_1"),
@@ -2973,7 +3320,9 @@ mod tests {
         ));
 
         // 非探活动作错误保存在 action_error，并保留列表。
-        let epoch = controller.begin_set_default("prov_2").expect("default starts");
+        let epoch = controller
+            .begin_set_default("prov_2")
+            .expect("default starts");
         let effect = controller.apply_action(
             epoch,
             Err(ModelsError {
@@ -2994,7 +3343,9 @@ mod tests {
 
         // 401 清空列表、编辑器与探活结果，并发事件。
         assert!(controller.open_edit("prov_2"));
-        let epoch = controller.begin_save(provider_input()).expect("save starts");
+        let epoch = controller
+            .begin_save(provider_input())
+            .expect("save starts");
         let effect = controller.apply_action(
             epoch,
             Err(ModelsError {
@@ -3056,7 +3407,13 @@ mod tests {
                 "{base_url}"
             );
         }
-        for env in ["sk-live-secret-0123456789", "lowercase", "1START", "HAS-DASH", "HAS SPACE"] {
+        for env in [
+            "sk-live-secret-0123456789",
+            "lowercase",
+            "1START",
+            "HAS-DASH",
+            "HAS SPACE",
+        ] {
             assert_eq!(
                 build_provider_input("P", "http://127.0.0.1/v1", env, "m", "", true),
                 Err(ProviderFormProblem::ApiKeyEnvInvalid),
@@ -3188,16 +3545,21 @@ mod tests {
             assert_eq!(classified.kind, kind);
             assert_eq!(classified.status, status);
             let rendered = error_text(Lang::EnUs, classified);
-            assert!(!rendered.contains("secret"), "server text leaked: {rendered}");
+            assert!(
+                !rendered.contains("secret"),
+                "server text leaked: {rendered}"
+            );
         }
-        assert!(error_text(
-            Lang::EnUs,
-            ModelsError {
-                kind: ModelsErrorKind::Conflict,
-                status: Some(409),
-            }
-        )
-        .contains("HTTP 409"));
+        assert!(
+            error_text(
+                Lang::EnUs,
+                ModelsError {
+                    kind: ModelsErrorKind::Conflict,
+                    status: Some(409),
+                }
+            )
+            .contains("HTTP 409")
+        );
 
         let mut failed = failed_probe();
         failed.code = "upstream_unauthorized".to_owned();
