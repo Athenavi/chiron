@@ -773,11 +773,7 @@ async fn auth_validation_crud_pagination_search_and_errors_over_http() {
     // Deleting a knowledge base cascades: its documents are gone and ids are 404 again.
     let status = call_empty(&app, with_token(request("DELETE", &base_uri), &token)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    for uri in [
-        base_uri.clone(),
-        docs_uri.clone(),
-        doc_uri(&kb_id, &second_id),
-    ] {
+    for uri in [base_uri.clone(), docs_uri, doc_uri(&kb_id, &second_id)] {
         let (status, body) = call(&app, with_token(request("GET", &uri), &token)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
         assert_error(&body, ERROR_CODE_NOT_FOUND);
@@ -936,7 +932,7 @@ async fn cross_user_access_is_404_and_readonly_is_403() {
         ("DELETE", kb_uri.clone(), None),
         (
             "POST",
-            docs_uri.clone(),
+            docs_uri,
             Some(json!({ "title": "reader", "content": "nope" })),
         ),
         (

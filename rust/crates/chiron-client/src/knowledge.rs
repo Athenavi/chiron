@@ -240,7 +240,7 @@ impl KnowledgeSearchPage {
 }
 
 /// Chunk-level retrieval mode accepted by `POST /v1/knowledge/search`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KnowledgeSearchMode {
     /// Case-insensitive substring matching with SQLite `LIKE`.
@@ -248,6 +248,7 @@ pub enum KnowledgeSearchMode {
     /// FTS5 when the SQLite build and query support it, otherwise `LIKE`.
     Chunk,
     /// FTS5 and `LIKE` candidates merged with reciprocal-rank fusion (or `LIKE` only).
+    #[default]
     Hybrid,
 }
 
@@ -272,12 +273,6 @@ impl KnowledgeSearchMode {
             KNOWLEDGE_SEARCH_MODE_HYBRID => Some(Self::Hybrid),
             _ => None,
         }
-    }
-}
-
-impl Default for KnowledgeSearchMode {
-    fn default() -> Self {
-        Self::Hybrid
     }
 }
 

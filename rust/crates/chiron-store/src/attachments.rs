@@ -433,15 +433,13 @@ impl AttachmentVault {
                      WHERE tenant_id = ?1 AND user_id = ?2 AND session_id = ?3",
                 )
                 .map_err(database_error)?;
-            let rows = stmt
-                .query_map(
-                    params![scope.tenant_id(), scope.owner_id(), session_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .map_err(database_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(database_error)?;
-            rows
+            stmt.query_map(
+                params![scope.tenant_id(), scope.owner_id(), session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(database_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(database_error)?
         };
         let deleted = tx
             .execute(

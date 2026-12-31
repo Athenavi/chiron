@@ -1281,7 +1281,7 @@ fn local_bootstrap_session(state: &AppState, peer: Option<IpAddr>) -> Response {
     };
     // 本地 owner 免密旁路不得绕过第二因素：即使该开关在启用 2FA 后被重新打开，
     // 已启用 2FA 的账号也不能通过这里拿到会话（fail-closed，返回 403）。
-    if let Some(response) = crate::two_factor::local_bootstrap_two_factor_response(&state, &user) {
+    if let Some(response) = crate::two_factor::local_bootstrap_two_factor_response(state, &user) {
         return response;
     }
     issue_session(state, user)

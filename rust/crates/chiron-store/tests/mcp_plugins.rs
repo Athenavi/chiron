@@ -39,7 +39,12 @@ fn input(id: &str) -> McpServerInput {
 fn schema_v19_is_idempotent_and_starts_with_no_servers() {
     let store = SqliteStore::open_in_memory().expect("open in-memory store");
     assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
-    assert!(SCHEMA_VERSION >= 19);
+    const {
+        assert!(
+            SCHEMA_VERSION >= 19,
+            "this test requires the v19 MCP plugins migration to be present"
+        )
+    };
     store.migrate().expect("migrate again");
     assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
     assert!(
@@ -94,13 +99,12 @@ fn crud_is_tenant_scoped_and_audited_without_secrets() {
         store.update_mcp_server(2, "admin-2", &updated),
         Err(StoreError::NotFound { .. })
     ));
-    assert_eq!(
-        store
+    assert!(
+        !store
             .get_mcp_server(1, "zeta")
             .expect("get")
             .expect("record")
-            .enabled,
-        false
+            .enabled
     );
 
     // 审计事件只含元数据：不含 argv / 环境变量名或值。
@@ -157,7 +161,8 @@ fn crud_is_tenant_scoped_and_audited_without_secrets() {
 #[test]
 fn invalid_configuration_is_rejected_without_writes() {
     let store = SqliteStore::open_in_memory().expect("open in-memory store");
-    let cases: Vec<(&str, Box<dyn Fn(&mut McpServerInput)>)> = vec![
+    type Mutation = Box<dyn Fn(&mut McpServerInput)>;
+    let cases: Vec<(&str, Mutation)> = vec![
         (
             "relative program",
             Box::new(|input| input.program = "server.exe".to_owned()),

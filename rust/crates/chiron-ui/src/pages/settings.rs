@@ -7040,7 +7040,7 @@ mod tests {
         // 变为 local 后重启生效；重启后 local 不显示服务器信息。
         assert!(!model.on_connection_saved(&local_connection()));
         assert_eq!(model.state(), &ServerMetaState::RestartRequired);
-        let mut restarted = ServerMetaModel::new(Some(local_connection()), None);
+        let restarted = ServerMetaModel::new(Some(local_connection()), None);
         assert_eq!(restarted.state(), &ServerMetaState::Disabled);
     }
 

@@ -102,10 +102,10 @@ impl DriverPackageManifest {
         if platform != CUA_DRIVER_PLATFORM {
             return Err(manifest_invalid());
         }
-        if let Some(output) = object.get("versionOutput") {
-            if output.as_str() != Some(CUA_DRIVER_VERSION_OUTPUT) {
-                return Err(manifest_invalid());
-            }
+        if let Some(output) = object.get("versionOutput")
+            && output.as_str() != Some(CUA_DRIVER_VERSION_OUTPUT)
+        {
+            return Err(manifest_invalid());
         }
         let entries = object
             .get("files")

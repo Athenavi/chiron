@@ -90,12 +90,11 @@ const ROUND_CONSTANTS: [u32; 64] = [
 /// 计算 `data` 的 SHA-256，返回 32 字节原始摘要。
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = INITIAL_STATE;
-    let mut chunks = data.chunks_exact(64);
-    for chunk in &mut chunks {
+    let (blocks, remainder) = data.as_chunks::<64>();
+    for chunk in blocks {
         compress(&mut state, chunk);
     }
 
-    let remainder = chunks.remainder();
     let mut tail = [0u8; 128];
     tail[..remainder.len()].copy_from_slice(remainder);
     tail[remainder.len()] = 0x80;
@@ -129,8 +128,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 fn compress(state: &mut [u32; 8], block: &[u8]) {
     debug_assert_eq!(block.len(), 64);
     let mut schedule = [0u32; 64];
-    for (index, word) in block.chunks_exact(4).enumerate() {
-        schedule[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+    for (index, word) in block.as_chunks::<4>().0.iter().enumerate() {
+        schedule[index] = u32::from_be_bytes(*word);
     }
     for index in 16..64 {
         let s0 = schedule[index - 15].rotate_right(7)

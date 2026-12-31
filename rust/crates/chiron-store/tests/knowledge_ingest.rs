@@ -1473,7 +1473,12 @@ fn v20_migration_creates_ingest_tables_preserves_v19_data_and_is_idempotent() {
 
     let store = SqliteStore::open(db.path()).expect("reopen");
     assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
-    assert!(SCHEMA_VERSION >= 20);
+    const {
+        assert!(
+            SCHEMA_VERSION >= 20,
+            "this test requires the v20 knowledge ingest migration to be present"
+        )
+    };
     // 旧的 KB / 文档数据与 v19 时完全一致
     let base = store
         .get_knowledge_base(&alice, &kb.id)

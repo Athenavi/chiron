@@ -46,6 +46,8 @@ pub(crate) enum TicketMode {
 enum Command {
     Text(Value),
     Close(u16),
+    /// Test helper path for dropping a connection without a close handshake.
+    #[allow(dead_code)]
     Abrupt,
 }
 
@@ -114,11 +116,13 @@ impl FakeBridgeState {
     }
 
     /// Make the next `count` accepted connections close with `code` right after `ready`.
+    #[allow(dead_code)]
     pub(crate) fn set_close_immediately(&self, count: usize, code: u16) {
         self.inner.close_immediately.store(count, Ordering::SeqCst);
         self.inner.close_code.store(code, Ordering::SeqCst);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn set_heartbeat_ms(&self, heartbeat_ms: u64) {
         self.inner
             .heartbeat_ms
@@ -153,6 +157,7 @@ impl FakeBridgeState {
         self.inner.readys.lock().unwrap().clone()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn inbound(&self) -> Vec<Value> {
         self.inner.inbound.lock().unwrap().clone()
     }
@@ -183,10 +188,12 @@ impl FakeBridgeState {
         self.inner.max_active_connections.load(Ordering::SeqCst)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn closed_connections(&self) -> usize {
         self.inner.closed_connections.load(Ordering::SeqCst)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn has_active_connection(&self) -> bool {
         self.inner.active.lock().unwrap().is_some()
     }
@@ -207,6 +214,7 @@ impl FakeBridgeState {
     }
 
     /// Drop the TCP connection without a WebSocket close handshake.
+    #[allow(dead_code)]
     pub(crate) fn close_abruptly(&self) -> bool {
         let guard = self.inner.active.lock().unwrap();
         guard

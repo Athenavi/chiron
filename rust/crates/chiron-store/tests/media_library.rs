@@ -638,7 +638,7 @@ fn shares_store_only_hashes_and_are_expiring_read_only_and_revocable() {
         Err(MediaError::Invalid(_))
     ));
     assert!(matches!(
-        vault.create_share(&alice(), &media_id, &"zz", 60_000),
+        vault.create_share(&alice(), &media_id, "zz", 60_000),
         Err(MediaError::Invalid(_))
     ));
     assert!(matches!(

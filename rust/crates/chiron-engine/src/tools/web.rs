@@ -133,7 +133,7 @@ impl WebFetchTool {
             return Err(ToolError::new("url must not be empty"));
         }
         let timeout_ms = optional_u64(&arguments, "timeout_ms")?
-            .unwrap_or_else(|| self.config.timeout.as_millis() as u64);
+            .unwrap_or(self.config.timeout.as_millis() as u64);
         if timeout_ms == 0 || timeout_ms > WEB_FETCH_MAX_TIMEOUT_MS {
             return Err(ToolError::new(format!(
                 "timeout_ms must be between 1 and {WEB_FETCH_MAX_TIMEOUT_MS}"

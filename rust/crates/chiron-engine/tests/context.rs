@@ -1375,10 +1375,10 @@ async fn read_http_body(stream: &mut TcpStream) -> Option<String> {
     let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
     let mut content_length = 0usize;
     for line in head.lines() {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse::<usize>().unwrap_or(0);
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            content_length = value.trim().parse::<usize>().unwrap_or(0);
         }
     }
     while buffer.len() < header_end + content_length {

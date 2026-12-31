@@ -412,10 +412,9 @@ mod tests {
                 .store
                 .find_turn_approval_for(&fixture.store_scope(), SESSION_ID, call_id)
                 .expect("find approval")
+                && record.status == expected_status
             {
-                if record.status == expected_status {
-                    return record;
-                }
+                return record;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,

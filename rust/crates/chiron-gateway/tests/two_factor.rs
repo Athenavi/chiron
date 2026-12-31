@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -161,7 +161,7 @@ fn now_secs() -> u64 {
 /// 生成相对当前时间步 `offset` 的 TOTP（用于“当前/上一/已过期”验证码）。
 fn code_at_offset(secret: &str, offset: i64) -> String {
     let step = (now_secs() / TOTP_STEP_SECONDS) as i64;
-    let target = i64::try_from(step + offset).expect("step fits");
+    let target = step + offset;
     totp_code(secret, (target.max(0) as u64) * TOTP_STEP_SECONDS).expect("valid secret")
 }
 
@@ -292,7 +292,7 @@ fn normalized_recovery(code: &str) -> String {
         .to_ascii_uppercase()
 }
 
-fn assert_database_has_no_plaintext(path: &PathBuf, secret: &str, codes: &[String]) {
+fn assert_database_has_no_plaintext(path: &Path, secret: &str, codes: &[String]) {
     {
         let conn = Connection::open(path).expect("open sqlite for inspection");
         // 2FA 状态只保存密文 BLOB；提取出的字节中不得出现 base32 密钥明文。

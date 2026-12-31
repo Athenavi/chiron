@@ -58,8 +58,7 @@ use crate::knowledge::{
     KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage, KnowledgeChunk,
     KnowledgeChunkPage, KnowledgeChunkSearchHit, KnowledgeChunkSearchPage,
     KnowledgeChunkSearchQuery, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
-    KnowledgeIngestJob, KnowledgeSearchMode, KnowledgeSearchPage, KnowledgeSearchQuery,
-    UpdateKnowledgeDocumentRequest,
+    KnowledgeIngestJob, KnowledgeSearchPage, KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
 };
 use crate::market::{
     MARKET_CHECKSUM_HEX_CHARS, MARKET_CHECKSUM_PREFIX, MARKET_DESCRIPTION_MAX_CHARS,
@@ -3412,10 +3411,7 @@ fn validate_knowledge_chunk(chunk: &KnowledgeChunk) -> bool {
     let char_end = u64::from(chunk.char_offset) + u64::from(chunk.char_count);
     let byte_end = u64::from(chunk.byte_offset) + u64::from(chunk.byte_count);
     let document_limit = KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64;
-    if char_end > document_limit || byte_end > document_limit {
-        return false;
-    }
-    true
+    char_end <= document_limit && byte_end <= document_limit
 }
 
 fn validate_knowledge_page_shape(limit: u32, total: u64, offset: u32, item_count: usize) -> bool {
@@ -3649,8 +3645,8 @@ fn is_git_oid(head: &str) -> bool {
 
 /// Whether `status` is consistent with the gateway's read-only Git status contract.
 fn validate_workspace_git_status(status: &WorkspaceGitStatus) -> bool {
-    let branch_ok = status.branch.as_deref().map_or(true, is_git_branch_name);
-    let head_ok = status.head.as_deref().map_or(true, is_git_oid);
+    let branch_ok = status.branch.as_deref().is_none_or(is_git_branch_name);
+    let head_ok = status.head.as_deref().is_none_or(is_git_oid);
     let flags_ok = status.detached == status.branch.is_none();
     let clean_ok = status.clean == (status.entries.is_empty() && !status.truncated);
     if !branch_ok || !head_ok || !flags_ok || !clean_ok {
@@ -3672,7 +3668,7 @@ fn validate_workspace_git_status(status: &WorkspaceGitStatus) -> bool {
             && entry
                 .orig_path
                 .as_deref()
-                .map_or(true, is_workspace_relative_path)
+                .is_none_or(is_workspace_relative_path)
             && entry.untracked == untracked_pair
             && entry.conflicted == unmerged_pair
     })

@@ -169,6 +169,7 @@ impl NewTurnApproval {
 
 /// [`SqliteStore::decide_turn_approval_for`] 的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ApprovalDecisionOutcome {
     /// 决定已成功写入；记录已转为 `running`（approve/edit）或 `completed`（reject）。
     Decided(TurnApprovalRecord),
@@ -383,7 +384,6 @@ impl SqliteStore {
         }
         if record.expires_at <= now {
             expire_waiting_record(&tx, &record.id, now)?;
-            let expired = select_approval_by_id(&tx, &record.id)?.unwrap_or(record);
             tx.commit()?;
             return Ok(ApprovalDecisionOutcome::Expired);
         }

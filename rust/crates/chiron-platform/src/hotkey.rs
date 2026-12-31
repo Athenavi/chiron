@@ -330,17 +330,16 @@ fn parse_modifier(token: &str) -> Option<Modifiers> {
 fn parse_key(token: &str) -> Option<KeyCode> {
     let upper = token.to_ascii_uppercase();
     let mut chars = upper.chars();
-    if let (Some(first), None) = (chars.next(), chars.next()) {
-        if first.is_ascii_uppercase() || first.is_ascii_digit() {
-            return Some(KeyCode::Char(first));
-        }
+    if let (Some(first), None) = (chars.next(), chars.next())
+        && (first.is_ascii_uppercase() || first.is_ascii_digit())
+    {
+        return Some(KeyCode::Char(first));
     }
-    if let Some(number) = upper.strip_prefix('F') {
-        if let Ok(number) = number.parse::<u8>() {
-            if (1..=24).contains(&number) {
-                return Some(KeyCode::Function(number));
-            }
-        }
+    if let Some(number) = upper.strip_prefix('F')
+        && let Ok(number) = number.parse::<u8>()
+        && (1..=24).contains(&number)
+    {
+        return Some(KeyCode::Function(number));
     }
     let key = match upper.as_str() {
         "SPACE" | "SPACEBAR" => NamedKey::Space,
@@ -743,10 +742,11 @@ mod windows_backend {
             if result == 0 || result == -1 {
                 break;
             }
-            if message.message == WM_HOTKEY && message.wParam as i32 == id {
-                if events.send(HotkeyEvent { id, hotkey }).is_err() {
-                    break;
-                }
+            if message.message == WM_HOTKEY
+                && message.wParam as i32 == id
+                && events.send(HotkeyEvent { id, hotkey }).is_err()
+            {
+                break;
             }
         }
         // `_registration` drops here, on the creating thread, releasing the OS hotkey.

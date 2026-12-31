@@ -941,7 +941,7 @@ async fn provider_registry_crud_requires_admin_and_never_stores_plaintext_secret
     assert_eq!(body["data"]["items"][0]["isDefault"], true);
 
     // 默认 Provider 不能禁用（409）。
-    let mut disable_primary = primary_body.clone();
+    let mut disable_primary = primary_body;
     disable_primary["enabled"] = json!(false);
     let (status, body) = update_provider(&app, &owner, &primary_id, &disable_primary).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -956,7 +956,7 @@ async fn provider_registry_crud_requires_admin_and_never_stores_plaintext_secret
     );
 
     // 非默认 Provider 可以禁用；禁用后不能设默认。
-    let mut disable_secondary = secondary_body.clone();
+    let mut disable_secondary = secondary_body;
     disable_secondary["enabled"] = json!(false);
     let (status, body) = update_provider(&app, &owner, &secondary_id, &disable_secondary).await;
     assert_eq!(status, StatusCode::OK);

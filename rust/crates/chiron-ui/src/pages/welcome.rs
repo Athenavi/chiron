@@ -23,7 +23,7 @@ use crate::dsh_tokens::{
     DSH_TYPE_H1, DSH_TYPE_SMALL,
 };
 use crate::i18n::{Lang, Msg, tr};
-use crate::icons::{Icon, IconKind};
+use crate::icons::IconKind;
 
 use super::schema_mismatch::{ServerMetaProbe, probe_detail, probe_status_label};
 use super::startup_center::ConnectionView;
@@ -373,14 +373,13 @@ mod tests {
     fn retry_enablement_follows_real_probe_state() {
         assert!(state(true, ServerMetaProbe::Loading).probe_in_flight());
         assert!(
-            state(
+            !state(
                 false,
                 ServerMetaProbe::Unavailable {
                     message: "unreachable".to_owned()
                 }
             )
             .probe_refreshing
-                == false
         );
         let refreshing = WelcomeState {
             probe_refreshing: true,

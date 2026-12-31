@@ -99,8 +99,7 @@ pub const ERROR_MESSAGE_INVALID_MCP_SERVER: &str = "MCP server configuration is 
 pub const ERROR_CODE_MCP_SERVER_CONFLICT: &str = "mcp_server_conflict";
 /// 重复 id / 超出数量上限时的文案。
 pub const ERROR_MESSAGE_MCP_SERVER_CONFLICT: &str = "an MCP server with this id already exists";
-/// 不存在的错误文案复用 `not_found`。
-
+// 不存在的错误文案复用 `not_found`。
 /// 单个回合的 MCP 审计缓冲上限；超过后不再记录，避免异常输入导致无界内存。
 const MAX_TURN_MCP_AUDIT_EVENTS: usize = 4096;
 

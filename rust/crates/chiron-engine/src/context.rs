@@ -448,7 +448,7 @@ pub fn apply_context_policy(messages: &[ProviderMessage], policy: &ContextPolicy
         first_dropped.map(|first| selected.iter().filter(|&&index| index < first).count());
     let placeholder = if policy.summary_placeholder && dropped_messages > 0 {
         let text = summary_placeholder_text(dropped_messages, dropped_groups);
-        let placeholder_fits = budget.map_or(true, |budget| {
+        let placeholder_fits = budget.is_none_or(|budget| {
             retained_context_bytes(&working, &dropped).saturating_add(estimated_message_bytes(
                 &ProviderMessage::System(text.clone()),
             )) <= budget
@@ -462,11 +462,11 @@ pub fn apply_context_policy(messages: &[ProviderMessage], policy: &ContextPolicy
     let mut truncated_final: BTreeSet<usize> = BTreeSet::new();
     let mut summaries_added = 0usize;
     for (position, &index) in selected.iter().enumerate() {
-        if placeholder_position == Some(position) {
-            if let Some(text) = &placeholder {
-                final_messages.push(ProviderMessage::System(text.clone()));
-                summaries_added += 1;
-            }
+        if placeholder_position == Some(position)
+            && let Some(text) = &placeholder
+        {
+            final_messages.push(ProviderMessage::System(text.clone()));
+            summaries_added += 1;
         }
         let final_index = final_messages.len();
         if truncated_working.contains(&index) {
@@ -474,11 +474,11 @@ pub fn apply_context_policy(messages: &[ProviderMessage], policy: &ContextPolicy
         }
         final_messages.push(working[index].clone());
     }
-    if let Some(text) = &placeholder {
-        if placeholder_position.map_or(true, |position| position >= selected.len()) {
-            final_messages.push(ProviderMessage::System(text.clone()));
-            summaries_added += 1;
-        }
+    if let Some(text) = &placeholder
+        && placeholder_position.is_none_or(|position| position >= selected.len())
+    {
+        final_messages.push(ProviderMessage::System(text.clone()));
+        summaries_added += 1;
     }
 
     // 保护内容仍超预算时，继续缩短保留的工具结果（从最新到最旧），直到预算满足或所有

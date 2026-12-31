@@ -49,10 +49,11 @@ pub const MCP_ENV_NAME_MAX_CHARS: usize = 128;
 /// Only [`McpApprovalPolicy::RequireForAll`] exists: the gateway normalizes the historical
 /// `allow_annotated_read_only` value on write and treats historical rows as
 /// `require_for_all`, so every MCP call requires explicit approval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 pub enum McpApprovalPolicy {
     /// Every MCP tool call requires approval, regardless of server annotations.
     #[serde(rename = "require_for_all")]
+    #[default]
     RequireForAll,
 }
 
@@ -62,12 +63,6 @@ impl McpApprovalPolicy {
     /// Wire value, always `require_for_all`.
     pub const fn as_str(self) -> &'static str {
         MCP_APPROVAL_REQUIRE_FOR_ALL
-    }
-}
-
-impl Default for McpApprovalPolicy {
-    fn default() -> Self {
-        Self::RequireForAll
     }
 }
 
@@ -486,10 +481,10 @@ fn validate_status(status: &McpServerStatus) -> Result<(), ClientError> {
     if !is_valid_mcp_server_id(&status.id) {
         return Err(invalid_mcp("status id is not a valid MCP server id"));
     }
-    if let Some(error) = &status.error {
-        if error.trim().is_empty() {
-            return Err(invalid_mcp("status error must be omitted instead of blank"));
-        }
+    if let Some(error) = &status.error
+        && error.trim().is_empty()
+    {
+        return Err(invalid_mcp("status error must be omitted instead of blank"));
     }
     Ok(())
 }
@@ -498,10 +493,10 @@ fn validate_tools(tools: &McpServerTools) -> Result<(), ClientError> {
     if !is_valid_mcp_server_id(&tools.id) {
         return Err(invalid_mcp("tools id is not a valid MCP server id"));
     }
-    if let Some(error) = &tools.error {
-        if error.trim().is_empty() {
-            return Err(invalid_mcp("tools error must be omitted instead of blank"));
-        }
+    if let Some(error) = &tools.error
+        && error.trim().is_empty()
+    {
+        return Err(invalid_mcp("tools error must be omitted instead of blank"));
     }
     let mut seen = HashSet::new();
     for tool in &tools.tools {

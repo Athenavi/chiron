@@ -483,7 +483,7 @@ async fn user_list_is_tenant_scoped_searchable_paginated_and_never_exposes_secre
         .iter()
         .map(|u| u["id"].as_str().unwrap())
         .collect();
-    let mut ids_sorted = ids.clone();
+    let mut ids_sorted = ids;
     ids_sorted.sort_unstable();
     let mut expected_t2 = vec![t2_owner_id.as_str(), t2_member_id.as_str()];
     expected_t2.sort_unstable();

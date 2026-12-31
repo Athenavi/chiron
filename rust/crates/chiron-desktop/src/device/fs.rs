@@ -109,15 +109,14 @@ impl SensitivePaths {
             if let Some(dir) = canonical("ProgramData") {
                 paths.dirs.push((dir, "sensitive_program_data"));
             }
-            if let Some(profile) = canonical("USERPROFILE").or_else(|| canonical("HOME")) {
-                // Only treat `<something>/<user>` profiles as having a per-user container;
-                // never let a drive root or a top-level directory become a blanket rejector.
-                if let Some(users_dir) = profile.parent()
-                    && users_dir.parent().is_some()
-                {
-                    paths.users_dir = Some(users_dir.to_path_buf());
-                    paths.profile = Some(profile);
-                }
+            // Only treat `<something>/<user>` profiles as having a per-user container;
+            // never let a drive root or a top-level directory become a blanket rejector.
+            if let Some(profile) = canonical("USERPROFILE").or_else(|| canonical("HOME"))
+                && let Some(users_dir) = profile.parent()
+                && users_dir.parent().is_some()
+            {
+                paths.users_dir = Some(users_dir.to_path_buf());
+                paths.profile = Some(profile);
             }
             paths
         }
@@ -192,6 +191,7 @@ impl WorkspaceFs {
     }
 
     /// A workspace that is not authorized (sensitive/invalid root); every request fails closed.
+    #[cfg(test)]
     pub(crate) fn unavailable() -> Self {
         Self { root: None }
     }

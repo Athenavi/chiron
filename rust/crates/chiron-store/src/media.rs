@@ -1074,7 +1074,7 @@ impl MediaVault {
                             break;
                         }
                     }
-                    let candidate = match chosen {
+                    match chosen {
                         Some(candidate) => candidate,
                         None => {
                             // 极端兜底：带随机序号，仍限制在合法展示文件名长度内。
@@ -1094,8 +1094,7 @@ impl MediaVault {
                                 ));
                             }
                         }
-                    };
-                    candidate
+                    }
                 }
             }
         };
@@ -2270,10 +2269,10 @@ fn media_from_row(row: &Row<'_>) -> rusqlite::Result<MediaAsset> {
     if created_at < 0 {
         return Err(corrupt(6, "media created_at is negative"));
     }
-    if let Some(folder_id) = &folder_id {
-        if validate_id(folder_id, "folder id").is_err() {
-            return Err(corrupt(7, "media folder id is invalid"));
-        }
+    if let Some(folder_id) = &folder_id
+        && validate_id(folder_id, "folder id").is_err()
+    {
+        return Err(corrupt(7, "media folder id is invalid"));
     }
     Ok(MediaAsset {
         id,

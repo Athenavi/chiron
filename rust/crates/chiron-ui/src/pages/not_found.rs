@@ -5,9 +5,7 @@
 //! “返回首页”和“打开命令面板”两个真实动作，不假装路由存在。
 
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
-use gpui_kit::prelude::{
-    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
-};
+use gpui_kit::prelude::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 
 use crate::components::{Button, ButtonSize, apply_type, color};

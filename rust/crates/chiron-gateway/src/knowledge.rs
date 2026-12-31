@@ -206,6 +206,10 @@ pub trait KnowledgeStore: Send + Sync {
     ) -> KnowledgeOutcome<KnowledgeChunkPage>;
 
     /// chunk 级真实检索（LIKE / FTS5 / hybrid）；kb_id 或 doc_id 不属于当前用户时返回 `NotFound`。
+    ///
+    /// 参数与 [`chiron_store::SqliteStore::search_knowledge_chunks`] 一一对应；为保持公开 trait
+    /// 的扁平签名不变（避免破坏调用方与实现），此处局部豁免参数数量 lint。
+    #[allow(clippy::too_many_arguments)]
     fn try_search_chunks(
         &self,
         user: &AuthUser,

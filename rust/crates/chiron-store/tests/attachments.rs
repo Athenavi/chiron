@@ -108,7 +108,12 @@ fn fixture(label: &str) -> Fixture {
         store.schema_version().expect("schema version"),
         SCHEMA_VERSION
     );
-    assert!(SCHEMA_VERSION >= 19);
+    const {
+        assert!(
+            SCHEMA_VERSION >= 19,
+            "this test requires the v19 attachments migration to be present"
+        )
+    };
     let vault = AttachmentVault::open(Arc::clone(&store), &root).expect("open attachment vault");
     Fixture {
         _dir: dir,
@@ -448,7 +453,7 @@ fn scope_and_session_isolation_never_leaks_rows_or_files() {
         "msg_iso",
         "text\n\nctx",
         Some(&metadata),
-        &[row.id.clone()],
+        std::slice::from_ref(&row.id),
     );
     assert!(
         matches!(result, Err(AttachmentError::NotFound)),
@@ -467,7 +472,7 @@ fn scope_and_session_isolation_never_leaks_rows_or_files() {
             "msg_iso",
             "text\n\nctx",
             Some(&metadata),
-            &[row.id.clone()],
+            std::slice::from_ref(&row.id),
         ),
         Err(AttachmentError::NotFound)
     ));
@@ -537,7 +542,7 @@ fn message_binding_is_atomic_and_attachments_are_immutable() {
         "msg_bind_2",
         "second",
         Some(&metadata_b),
-        &[b.id.clone()],
+        std::slice::from_ref(&b.id),
     );
     assert!(matches!(result, Err(AttachmentError::Bound)), "{result:?}");
     assert_eq!(
@@ -666,7 +671,7 @@ fn bind_to_latest_user_message_appends_context_and_refuses_to_retouch() {
     let result = f.vault.bind_to_latest_user_message(
         &alice(),
         &session,
-        &[a.id.clone()],
+        std::slice::from_ref(&a.id),
         "\n\nCONTEXT-A",
         Some(&metadata_a),
     );
@@ -696,7 +701,7 @@ fn bind_to_latest_user_message_appends_context_and_refuses_to_retouch() {
         .bind_to_latest_user_message(
             &alice(),
             &session,
-            &[a.id.clone()],
+            std::slice::from_ref(&a.id),
             "\n\nCONTEXT-A",
             Some(&metadata_a),
         )
@@ -740,7 +745,7 @@ fn bind_to_latest_user_message_appends_context_and_refuses_to_retouch() {
     let result = f.vault.bind_to_latest_user_message(
         &alice(),
         &session,
-        &[b.id.clone()],
+        std::slice::from_ref(&b.id),
         "\n\nCONTEXT-B",
         Some(&metadata_b),
     );
@@ -777,7 +782,7 @@ fn bind_to_latest_user_message_appends_context_and_refuses_to_retouch() {
         f.vault.bind_to_latest_user_message(
             &alice(),
             &session,
-            &[a.id.clone()],
+            std::slice::from_ref(&a.id),
             "\n\nX",
             Some(&metadata_a),
         ),
@@ -788,7 +793,7 @@ fn bind_to_latest_user_message_appends_context_and_refuses_to_retouch() {
         .bind_to_latest_user_message(
             &alice(),
             &session,
-            &[b.id.clone()],
+            std::slice::from_ref(&b.id),
             "\n\nCONTEXT-B",
             Some(&metadata_b),
         )

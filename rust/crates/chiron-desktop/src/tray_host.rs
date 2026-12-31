@@ -218,10 +218,12 @@ mod windows_tray {
     thread_local! {
         /// 窗口过程只把事件放入这个线程本地队列；真正的 `TrayService` 调用在主循环里完成，
         /// 这样 `TrackPopupMenuEx` 的模态循环里收到的命令不会重入 `&mut TrayService`。
-        static TRAY_QUEUE: RefCell<TrayQueue> = RefCell::new(TrayQueue {
-            taskbar_created: 0,
-            commands: VecDeque::new(),
-        });
+        static TRAY_QUEUE: RefCell<TrayQueue> = const {
+            RefCell::new(TrayQueue {
+                taskbar_created: 0,
+                commands: VecDeque::new(),
+            })
+        };
     }
 
     pub(super) fn spawn(main_window: Arc<AtomicIsize>) -> Result<TrayHandle, String> {

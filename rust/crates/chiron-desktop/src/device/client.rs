@@ -34,9 +34,10 @@ use super::protocol::{
     DEVICE_HEARTBEAT_MAX_MS, DEVICE_HEARTBEAT_MIN_MS, DEVICE_MAX_MESSAGE_BYTES,
     DEVICE_READY_TIMEOUT, DEVICE_TICKET_PATH, DEVICE_WS_SUBPROTOCOL, DeviceBridgeError,
     DeviceCancelFrame, DeviceHelloFrame, DeviceReadyFrame, DeviceRequestFrame, DeviceResponseFrame,
-    OP_CUA_CALL, OP_CUA_LIST, OP_FS_LIST, OP_FS_READ, TicketEnvelope, WORKSPACE_ROOT_ID,
-    WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_READY_TIMEOUT, WS_CLOSE_REPLACED,
-    WS_CLOSE_TOKEN_REVOKED, arguments_sha256, canonical_json_string, sha256_hex,
+    ERROR_DEVICE_KEY_MISMATCH, ERROR_DEVICE_REVOKED, OP_CUA_CALL, OP_CUA_LIST, OP_FS_LIST,
+    OP_FS_READ, TicketEnvelope, WORKSPACE_ROOT_ID, WS_CLOSE_DEVICE_REVOKED,
+    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_READY_TIMEOUT, WS_CLOSE_REPLACED, WS_CLOSE_TOKEN_REVOKED,
+    arguments_sha256, canonical_json_string, sha256_hex,
 };
 use super::{BridgePhase, BridgeStatus, DeviceBridgeConfig};
 
@@ -63,10 +64,6 @@ impl Reporter {
 
     fn publish(&self) {
         let _ = self.tx.send_replace(self.status.clone());
-    }
-
-    fn common(&self) -> (&Option<String>, &Option<String>) {
-        (&self.status.audience, &self.status.device_id)
     }
 
     pub(super) fn set_audience(&mut self, audience: &str) {
@@ -293,6 +290,7 @@ impl Backoff {
         self.failures = 0;
     }
 
+    #[cfg(test)]
     pub(super) fn failures(&self) -> u32 {
         self.failures
     }
@@ -884,11 +882,11 @@ async fn connect_once(
 
 fn ticket_failure(status: StatusCode, code: Option<&str>) -> ConnectEnd {
     match code {
-        Some("device_revoked") => {
-            return ConnectEnd::terminal(BridgePhase::Revoked, "device_revoked");
+        Some(ERROR_DEVICE_REVOKED) => {
+            return ConnectEnd::terminal(BridgePhase::Revoked, ERROR_DEVICE_REVOKED);
         }
-        Some("device_key_mismatch") => {
-            return ConnectEnd::terminal(BridgePhase::Unauthorized, "device_key_mismatch");
+        Some(ERROR_DEVICE_KEY_MISMATCH) => {
+            return ConnectEnd::terminal(BridgePhase::Unauthorized, ERROR_DEVICE_KEY_MISMATCH);
         }
         _ => {}
     }
@@ -1069,7 +1067,6 @@ struct OperationContext {
     cua_lock: Arc<AsyncMutex<()>>,
     fs_semaphore: Arc<Semaphore>,
     out_tx: mpsc::UnboundedSender<TaskOutcome>,
-    max_outbound_bytes: usize,
 }
 
 struct TaskOutcome {
@@ -1078,6 +1075,7 @@ struct TaskOutcome {
     outcome: Result<Value, DeviceOpError>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_connection(
     config: &DeviceBridgeConfig,
     mut socket: WsSocket,
@@ -1105,7 +1103,6 @@ async fn run_connection(
         cua_lock: Arc::new(AsyncMutex::new(())),
         fs_semaphore: Arc::new(Semaphore::new(8)),
         out_tx: out_tx.clone(),
-        max_outbound_bytes,
     };
     let mut ping_tick = tokio::time::interval(heartbeat);
     ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

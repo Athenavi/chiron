@@ -556,6 +556,21 @@ mod tests {
 
     use super::*;
 
+    /// v23 重建后读取 v22 `memories` 行的列：内容、种类、作用域、会话、标签、来源、
+    /// 创建时间、更新时间、`superseded_by`、`content_hash`。
+    type V22MemoryColumns = (
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+    );
+
     #[test]
     fn applies_latest_and_is_idempotent() {
         let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
@@ -4057,18 +4072,8 @@ mod tests {
         );
 
         // 旧行逐一保留：内容 / 种类 / 作用域 / 会话 / 标签 / 来源 / 时间戳不变，新列为 NULL。
-        let (content, kind, scope, session_id, tags, source, created, updated, superseded, hash): (
-            String,
-            String,
-            String,
-            Option<String>,
-            String,
-            String,
-            i64,
-            i64,
-            Option<String>,
-            Option<String>,
-        ) = conn
+        let (content, kind, scope, session_id, tags, source, created, updated, superseded, hash):
+            V22MemoryColumns = conn
             .query_row(
                 "SELECT content, kind, scope, session_id, tags, source, created_at, updated_at,
                         superseded_by, content_hash

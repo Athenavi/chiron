@@ -8,9 +8,7 @@ use std::sync::Arc;
 
 use chiron_client::MessageAttachment;
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
-use gpui_kit::prelude::{
-    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
-};
+use gpui_kit::prelude::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 
 use crate::chat::chat_attachments::{

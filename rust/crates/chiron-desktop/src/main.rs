@@ -735,6 +735,7 @@ mod tests {
     use config::ConnectionMode;
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn version_flag_text_uses_the_workspace_version() {
         assert_eq!(
             version_text(),
@@ -744,6 +745,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn default_window_size_fits_the_centered_bounds_and_common_displays() {
         assert!(DEFAULT_WINDOW_WIDTH <= 1440.0);
         assert!(DEFAULT_WINDOW_HEIGHT <= 900.0);
@@ -877,6 +879,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn connection_mode_is_explicit_and_remote_is_structurally_supported() {
         let mut settings = DesktopSettings::default();
         assert_eq!(settings.connection.mode, ConnectionMode::Local);
@@ -978,6 +981,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn desktop_connection_source_reads_and_persists_real_config_v2() {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = desktop_paths(&dir);

@@ -163,6 +163,7 @@ fn chunk_page_json(items: Vec<Value>, total: u64, limit: u32, offset: u32) -> Va
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn chunk_search_hit_json(
     chunk_id: &str,
     doc_id: &str,

@@ -207,7 +207,7 @@ impl AttachmentStore for SqliteAttachmentStore {
         outcome_from_result(
             self.vault
                 .create(&scope, session_id, new)
-                .map(|row| AttachmentRecord::from(row)),
+                .map(AttachmentRecord::from),
         )
     }
 

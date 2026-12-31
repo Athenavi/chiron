@@ -1345,15 +1345,13 @@ impl AppShell {
         let expanded = self
             .chat_attachment_previews
             .toggle_expanded(&session_id, &attachment_id);
-        if expanded {
-            if let Some(client) = self.client.clone() {
-                if let Some(ticket) = self
-                    .chat_attachment_previews
-                    .begin_load(&session_id, &attachment_id)
-                {
-                    self.spawn_attachment_content(client, ticket, cx);
-                }
-            }
+        if expanded
+            && let Some(client) = self.client.clone()
+            && let Some(ticket) = self
+                .chat_attachment_previews
+                .begin_load(&session_id, &attachment_id)
+        {
+            self.spawn_attachment_content(client, ticket, cx);
         }
         cx.notify();
     }

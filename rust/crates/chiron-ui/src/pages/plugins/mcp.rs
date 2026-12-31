@@ -44,12 +44,10 @@ use super::{PluginsEvent, PluginsFuture, PluginsPage};
 use crate::components::{
     Badge, BadgeTone, Button, ButtonSize, IconButton, InputField, TextareaField, apply_type, color,
 };
-use crate::dsh_theme::DshPalette;
 use crate::dsh_tokens::{
     DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_SPACE_2, DSH_SPACE_4, DSH_SPACE_6,
-    DSH_SPACE_8, DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_20, DSH_SPACE_24,
-    DSH_TYPE_CONTROL_STRONG, DSH_TYPE_MICRO, DSH_TYPE_SMALL, DSH_TYPE_SMALL_STRONG,
-    DSH_TYPE_TITLE_M,
+    DSH_SPACE_8, DSH_SPACE_10, DSH_SPACE_12, DSH_SPACE_16, DSH_SPACE_20, DSH_TYPE_CONTROL_STRONG,
+    DSH_TYPE_MICRO, DSH_TYPE_SMALL, DSH_TYPE_SMALL_STRONG, DSH_TYPE_TITLE_M,
 };
 use crate::i18n::Lang;
 use crate::icons::{Icon, IconKind};
@@ -334,10 +332,7 @@ fn split_lines(raw: &str) -> Vec<String> {
 }
 
 fn is_blocked_script(program: &str) -> bool {
-    let file = program
-        .rsplit(|ch| ch == '/' || ch == '\\')
-        .next()
-        .unwrap_or(program);
+    let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let Some((_, extension)) = file.rsplit_once('.') else {
         return false;
     };
@@ -1615,10 +1610,9 @@ impl McpView {
                     .auto_grow(2, 8)
             }));
         }
-        for index in 0..NUMERIC_FIELDS.len() {
-            if self.numeric_inputs[index].is_none() {
-                self.numeric_inputs[index] =
-                    Some(cx.new(|cx| InputState::new(window, cx).placeholder(t.default_hint)));
+        for input in self.numeric_inputs.iter_mut().take(NUMERIC_FIELDS.len()) {
+            if input.is_none() {
+                *input = Some(cx.new(|cx| InputState::new(window, cx).placeholder(t.default_hint)));
             }
         }
         if self.input_lang != Some(lang) {
@@ -1634,12 +1628,10 @@ impl McpView {
                 }
             }
             let numeric_placeholder = t.default_hint;
-            for input in &self.numeric_inputs {
-                if let Some(input) = input {
-                    input.update(cx, |state, cx| {
-                        state.set_placeholder(numeric_placeholder, window, cx)
-                    });
-                }
+            for input in self.numeric_inputs.iter().flatten() {
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(numeric_placeholder, window, cx)
+                });
             }
             let textareas: [(&Option<Entity<TextareaState>>, &'static str); 4] = [
                 (&self.args_input, t.args_placeholder),
@@ -2834,24 +2826,23 @@ impl PluginsPage {
                 .child(format!("{}: {env_line}", t.env_label)),
             );
 
-        if let Some(status) = status {
-            if let Some(error) = status
+        if let Some(status) = status
+            && let Some(error) = status
                 .error
                 .as_deref()
                 .filter(|error| !error.trim().is_empty())
-            {
-                card = card.child(
-                    apply_type(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_color(color(palette.accessible.warning)),
-                        DSH_TYPE_SMALL,
-                    )
-                    .child(format!("{}: {error}", t.error_label)),
-                );
-            }
+        {
+            card = card.child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.accessible.warning)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(format!("{}: {error}", t.error_label)),
+            );
         }
 
         // 操作行：健康检查 / 发现工具 / 编辑 / 删除（二次确认）。
@@ -3216,6 +3207,8 @@ mod tests {
             self.creates.lock().expect("creates lock").push_back(result);
         }
 
+        // 测试辅助：脚本化全量更新结果；当前用例未走更新分支，保留给后续交互用例。
+        #[allow(dead_code)]
         fn push_update(&self, result: Result<McpServer, ClientError>) {
             self.updates.lock().expect("updates lock").push_back(result);
         }
@@ -3235,6 +3228,8 @@ mod tests {
             self.healths.lock().expect("healths lock").push_back(result);
         }
 
+        // 测试辅助：脚本化工具发现结果；当前用例未走发现工具分支，保留给后续交互用例。
+        #[allow(dead_code)]
         fn push_tools(&self, result: Result<McpServerTools, ClientError>) {
             self.tools.lock().expect("tools lock").push_back(result);
         }

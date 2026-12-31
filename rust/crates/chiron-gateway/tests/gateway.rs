@@ -1226,7 +1226,7 @@ async fn password_login_rate_limit_is_scoped_by_normalized_identifier_and_peer()
     ));
     let state = AppState::new(config).with_auth_store(auth.clone());
     let app_ip1 = app_from(state.clone(), "203.0.113.7:41000");
-    let app_ip2 = app_from(state.clone(), "203.0.113.8:42000");
+    let app_ip2 = app_from(state, "203.0.113.8:42000");
 
     for identifier in ["alice@example.com", " ALICE@Example.com "] {
         let response = password_login_response(&app_ip1, identifier, "wrong").await;
@@ -1943,10 +1943,7 @@ async fn messages_append_in_seq_order_and_read_back() {
     let body = read_json(response).await;
     assert_eq!(body["success"], true);
     assert_eq!(body["data"]["total"], 2);
-    assert_eq!(
-        body["data"]["items"],
-        json!([first.clone(), second.clone()])
-    );
+    assert_eq!(body["data"]["items"], json!([first, second.clone()]));
 
     // 追加消息刷新会话 updated_at（与最后一条消息同一时刻）。
     let response = app

@@ -353,7 +353,7 @@ async fn context_policy_setting_is_validated_hot_and_survives_restart() {
         "keep_recent_turns": 1,
         "overflow_behavior": "send"
     });
-    let (status, body) = put_setting(&app, &owner, "context_policy", value.clone(), 0).await;
+    let (status, body) = put_setting(&app, &owner, "context_policy", value, 0).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let view = &body["data"];
     assert_eq!(view["effective"]["max_total_bytes"], 4096);

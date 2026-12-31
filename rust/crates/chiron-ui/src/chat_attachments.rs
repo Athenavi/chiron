@@ -1382,14 +1382,17 @@ mod tests {
     fn user_message_text_strips_only_the_rendered_attachment_context() {
         let attachment = message_attachment("att_1", "text/plain", 5);
         let rendered = "hello\n\n[chiron:attachment-context begin]\n<<<CHIRON_ATTACHMENT_BEGIN id=att_1>>>\nsecret\n<<<CHIRON_ATTACHMENT_END id=att_1>>>\n[chiron:attachment-context end]";
-        assert_eq!(user_message_text(rendered, &[attachment.clone()]), "hello");
+        assert_eq!(
+            user_message_text(rendered, std::slice::from_ref(&attachment)),
+            "hello"
+        );
         assert_eq!(
             user_message_text(rendered, &[]),
             rendered,
             "messages without attachments keep their content verbatim"
         );
         assert_eq!(
-            user_message_text("plain text", &[attachment.clone()]),
+            user_message_text("plain text", std::slice::from_ref(&attachment)),
             "plain text"
         );
         assert_eq!(

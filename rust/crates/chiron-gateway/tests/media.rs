@@ -1013,7 +1013,7 @@ async fn missing_or_corrupt_files_fail_closed_and_delete_cleans_up() {
     let id = body["data"]["id"].as_str().expect("id").to_owned();
     let files = media_files(&live.media_root);
     assert_eq!(files.len(), 1);
-    let mut tampered = original.clone();
+    let mut tampered = original;
     tampered[0] ^= 0xFF;
     std::fs::write(&files[0], tampered).expect("tamper blob");
     let (status, body) = call(

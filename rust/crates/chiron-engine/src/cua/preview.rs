@@ -601,18 +601,17 @@ fn looks_like_url_path_or_email(token: &str) -> bool {
     {
         return true;
     }
-    if let Some((local, domain)) = token.split_once('@') {
-        if !local.is_empty()
-            && domain.contains('.')
-            && domain.split('.').all(|label| {
-                !label.is_empty()
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            })
-        {
-            return true;
-        }
+    if let Some((local, domain)) = token.split_once('@')
+        && !local.is_empty()
+        && domain.contains('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    {
+        return true;
     }
     token.contains('.')
         && token.split('.').all(|label| {

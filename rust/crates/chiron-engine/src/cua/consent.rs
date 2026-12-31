@@ -1099,12 +1099,16 @@ mod tests {
 
     #[test]
     fn cua_policy_validation_rejects_inconsistent_defaults() {
-        let mut policy = CuaPolicy::default();
-        policy.default_scope = ConsentScope::Permanent;
+        let policy = CuaPolicy {
+            default_scope: ConsentScope::Permanent,
+            ..CuaPolicy::default()
+        };
         assert!(policy.validate().is_err());
 
-        let mut policy = CuaPolicy::default();
-        policy.approval_timeout = std::time::Duration::ZERO;
+        let policy = CuaPolicy {
+            approval_timeout: std::time::Duration::ZERO,
+            ..CuaPolicy::default()
+        };
         assert!(policy.validate().is_err());
     }
 }

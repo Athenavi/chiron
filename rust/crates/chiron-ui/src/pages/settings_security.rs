@@ -1230,8 +1230,6 @@ mod tests {
         stored: Value,
         default: Value,
         source: &str,
-        requires_restart: bool,
-        restart_pending: bool,
         revision: u64,
     ) -> RuntimeSettingView {
         RuntimeSettingView {
@@ -1240,8 +1238,8 @@ mod tests {
             stored,
             default,
             source: source.to_owned(),
-            requires_restart,
-            restart_pending,
+            requires_restart: false,
+            restart_pending: false,
             revision,
             updated_at: None,
         }
@@ -1378,8 +1376,6 @@ mod tests {
             json!(true),
             json!(true),
             "config",
-            false,
-            false,
             3,
         ))
         .expect("the real GET shape parses");
@@ -1402,8 +1398,6 @@ mod tests {
                 json!(true),
                 json!(true),
                 "default",
-                false,
-                false,
                 0,
             ))
             .is_none()
@@ -1415,8 +1409,6 @@ mod tests {
                 json!(true),
                 json!(true),
                 "default",
-                false,
-                false,
                 0,
             ))
             .is_none()
@@ -1428,8 +1420,6 @@ mod tests {
                 json!(1),
                 json!(true),
                 "default",
-                false,
-                false,
                 0,
             ))
             .is_none()
@@ -1441,8 +1431,6 @@ mod tests {
                 json!(true),
                 json!(true),
                 "environment",
-                false,
-                false,
                 0,
             ))
             .is_none()
@@ -1460,8 +1448,6 @@ mod tests {
                     json!("sensitive-value"),
                     json!(""),
                     "database",
-                    false,
-                    false,
                     9,
                 ),
                 setting(
@@ -1470,8 +1456,6 @@ mod tests {
                     json!(false),
                     json!(true),
                     "database",
-                    false,
-                    false,
                     5,
                 ),
                 setting(
@@ -1480,8 +1464,6 @@ mod tests {
                     json!(["https://example.test"]),
                     json!([]),
                     "database",
-                    false,
-                    false,
                     2,
                 ),
             ],

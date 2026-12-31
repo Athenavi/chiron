@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use chiron_store::{
     MEMORY_CANDIDATE_PAGE_DEFAULT_LIMIT, MEMORY_CANDIDATE_PAGE_MAX_LIMIT,
     MEMORY_CANDIDATE_REJECT_REASON_MAX_CHARS, MEMORY_EXPORT_DEFAULT_LIMIT, MEMORY_EXPORT_MAX_LIMIT,

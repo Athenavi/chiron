@@ -38,9 +38,6 @@ use chiron_client::{
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::prelude::{
-    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
-};
 use gpui_kit::*;
 
 use crate::components::{Button, ButtonSize, InputField, Pill, apply_type, color};
@@ -1844,6 +1841,8 @@ impl DownloadedMedia {
 
 /// 下载阶段。
 #[derive(Debug, Clone, PartialEq, Eq)]
+// 状态枚举被页面与测试直接构造/解构，保持现有形状；每个控制器只持有一个实例。
+#[allow(clippy::large_enum_variant)]
 pub enum DownloadPhase {
     /// 未请求。
     Idle,
@@ -6184,7 +6183,7 @@ impl MediaPage {
                     .label(library_text(lang, LT::DownloadCopyBase64))
                     .accessibility_id("media.download.copy-base64")
                     .on_click(cx.listener(Self::on_copy_download_base64_click));
-                let mut actions = div()
+                let actions = div()
                     .flex_row_dir(cx)
                     .items_center()
                     .flex_wrap()

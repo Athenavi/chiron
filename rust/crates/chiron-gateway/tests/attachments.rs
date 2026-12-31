@@ -772,12 +772,9 @@ async fn end_to_end_attachments_reach_the_model_as_delimited_user_data_and_repla
     assert_eq!(history["data"]["items"][2]["role"], "assistant");
     assert_eq!(
         attachment_ids(first_history),
-        vec![plain_id.clone(), json_id.clone()]
+        vec![plain_id.clone(), json_id]
     );
-    assert_eq!(
-        attachment_ids(second_history),
-        vec![markdown_id.clone(), image_id.clone()]
-    );
+    assert_eq!(attachment_ids(second_history), vec![markdown_id, image_id]);
     assert_eq!(second_history["role"], "user");
     let first_content = first_history["content"]
         .as_str()

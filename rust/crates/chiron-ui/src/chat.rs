@@ -2700,6 +2700,7 @@ pub(crate) async fn load_messages(
 }
 
 /// 发送一条用户消息；只调用 `send_message`，不生成或伪造任何助手回复。
+#[cfg(test)]
 pub(crate) async fn send_message(
     client: &dyn ChironClient,
     session_id: &str,
@@ -8238,11 +8239,10 @@ mod tests {
             state.begin_attachment_upload("fake.json", "application/json", b"{oops".to_vec()),
             Err(AttachmentProblem::UnsupportedType)
         );
-        assert_eq!(
+        assert!(
             state
                 .begin_attachment_upload("x.txt", "text/plain", b"ok".to_vec())
-                .is_ok(),
-            true
+                .is_ok()
         );
         assert_eq!(state.attachment_problem(), None, "成功的添加会清除提示");
 

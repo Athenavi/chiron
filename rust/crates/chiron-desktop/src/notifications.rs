@@ -153,21 +153,25 @@ impl NotificationPoller {
     }
 
     /// 当前未读数。
+    #[cfg(test)]
     pub fn unread(&self) -> u32 {
         self.unread
     }
 
     /// 当前跟踪的用户 id。
+    #[cfg(test)]
     pub fn user_id(&self) -> Option<&str> {
         self.user_id.as_deref()
     }
 
     /// 是否已经为当前用户建立过基线。
+    #[cfg(test)]
     pub fn is_baseline_done(&self) -> bool {
         self.baseline_done
     }
 
     /// 当前已见通知 id 的数量。
+    #[cfg(test)]
     pub fn seen_count(&self) -> usize {
         self.seen.len()
     }
@@ -550,7 +554,7 @@ mod windows_identity {
 
     fn set_value(key: HKEY, name: &str, value: &[u16]) -> Result<(), PlatformError> {
         let name = wide(name);
-        let bytes = value.len() * std::mem::size_of::<u16>();
+        let bytes = std::mem::size_of_val(value);
         // SAFETY: `name` is NUL-terminated and alive for the call; `value` is a NUL-terminated
         // UTF-16 buffer of `bytes` bytes owned by the caller.
         let status = unsafe {

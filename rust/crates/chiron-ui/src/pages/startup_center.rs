@@ -6,9 +6,7 @@
 //! “检查更新”入口跳转到现有 Settings 页的真实更新区域（由桌面宿主注入更新源后生效）。
 
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
-use gpui_kit::prelude::{
-    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
-};
+use gpui_kit::prelude::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 
 use crate::components::{Button, ButtonSize, apply_type, color};

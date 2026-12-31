@@ -4796,7 +4796,7 @@ async fn startup_recovers_stale_running_turns_and_allows_new_turns() {
         },
         Arc::clone(&store),
     )
-    .with_agent(AgentService::new(mock.clone()).with_model("recovered-model"));
+    .with_agent(AgentService::new(mock).with_model("recovered-model"));
     let app = app_for(&state);
 
     let turns = store
@@ -4828,10 +4828,10 @@ async fn startup_recovers_stale_running_turns_and_allows_new_turns() {
     );
 
     // 重复构造幂等：已恢复行不被再次改写；普通作用域查询仍隔离。
-    let stale_snapshot = stale.clone();
+    let stale_snapshot = stale;
     let _replayed = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
     assert_eq!(
-        store
+        &store
             .get_turn_for(&scope, &session_id, "turn_stale")
             .expect("stale turn after replayed startup"),
         stale_snapshot

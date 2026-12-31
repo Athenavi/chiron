@@ -20,9 +20,9 @@ mod protocol;
 #[cfg(test)]
 mod test_support;
 
-pub(crate) use cua::{
-    CUA_OPT_IN_ENV, CuaExecutor, RealCuaExecutor, RealCuaOptions, RealCuaPrompt, cua_opt_in,
-};
+#[cfg(test)]
+pub(crate) use cua::RealCuaOptions;
+pub(crate) use cua::{CUA_OPT_IN_ENV, CuaExecutor, RealCuaExecutor, cua_opt_in};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -199,6 +199,10 @@ pub(crate) struct DeviceBridgeConfig {
     /// Watched for edits after startup; a change stops the bridge until restart.
     pub(crate) config_path: Option<PathBuf>,
     /// Directory containing the desktop executable (bundled cua-driver location).
+    ///
+    /// Reserved for bridge diagnostics/logging: the CUA executor is constructed from this
+    /// root before the bridge starts, so the bridge thread itself does not read it yet.
+    #[allow(dead_code)]
     pub(crate) cua_install_root: PathBuf,
     pub(crate) cua: Arc<dyn CuaExecutor>,
     pub(crate) token_source: TokenSource,
@@ -317,6 +321,7 @@ impl DeviceBridgeHandle {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn status(&self) -> BridgeStatus {
         self.status.borrow().clone()
     }

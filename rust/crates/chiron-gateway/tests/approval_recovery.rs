@@ -330,10 +330,10 @@ async fn wait_for_status(
 ) -> TurnApprovalRecord {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
-        if let Some(record) = setup.approval(call_id) {
-            if record.status == expected {
-                return record;
-            }
+        if let Some(record) = setup.approval(call_id)
+            && record.status == expected
+        {
+            return record;
         }
         assert!(
             tokio::time::Instant::now() < deadline,

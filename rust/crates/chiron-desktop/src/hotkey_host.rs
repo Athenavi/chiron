@@ -203,7 +203,7 @@ pub(crate) fn spawn_event_poller(
                         // the UI thread; the Win32 call above already did the immediate work.
                         let _ = main_window_handle
                             .update(cx, |_, window, _| window.activate_window());
-                        let _ = shell.update(cx, |shell, cx| {
+                        shell.update(cx, |shell, cx| {
                             shell.select(Msg::NavChat);
                             cx.notify();
                         });
@@ -290,6 +290,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn hotkey_ids_are_distinct_and_positive() {
         assert!(FOCUS_CHAT_HOTKEY_ID > 0);
         assert!(QUICK_ASK_HOTKEY_ID > 0);

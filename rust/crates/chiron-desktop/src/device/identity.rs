@@ -121,10 +121,13 @@ impl DeviceIdentity {
         &self.key_id
     }
 
+    #[cfg(test)]
     pub(crate) fn public_key_spki(&self) -> &[u8; 44] {
         &self.public_key_spki
     }
 
+    /// Reserved for status/diagnostics that need the identity's bound audience.
+    #[allow(dead_code)]
     pub(crate) fn audience(&self) -> &str {
         &self.audience
     }

@@ -578,10 +578,7 @@ pub(crate) fn ensure_knowledge_fts(conn: &Connection) -> bool {
             "INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts) VALUES('rebuild');",
         );
     }
-    if conn.execute_batch("RELEASE knowledge_fts_init;").is_err() {
-        return false;
-    }
-    true
+    conn.execute_batch("RELEASE knowledge_fts_init;").is_ok()
 }
 
 /// FTS5 索引是否就绪；表或任一同步触发器缺失时尝试补齐（必要时重建索引）。
@@ -930,6 +927,7 @@ impl SqliteStore {
     ///   `search_knowledge_documents` 仍覆盖全部文档）；
     /// - 没有命中返回 `Ok(Some(空页))`（`total = 0`）；输入 / 分页非法返回 `InvalidInput`；
     ///   存储或数据损坏按错误返回（fail-closed）。
+    #[allow(clippy::too_many_arguments)]
     pub fn search_knowledge_chunks(
         &self,
         owner: &KnowledgeOwner,
@@ -1191,7 +1189,7 @@ fn fts_search_page(
     let rows = query_rows(conn, &sql, &args, chunk_search_row_from_row)?;
     let count_sql = format!("SELECT COUNT(*){FTS_JOIN} WHERE knowledge_chunks_fts MATCH ?{filter}");
     let mut count_args = vec![Value::Text(match_expression)];
-    count_args.extend(scope_args.drain(..));
+    count_args.append(&mut scope_args);
     let total: i64 = conn.query_row(&count_sql, params_from_iter(count_args.iter()), |row| {
         row.get(0)
     })?;
@@ -1235,7 +1233,7 @@ fn fts_hybrid_candidates(
          LIMIT ?"
     );
     let mut args = vec![Value::Text(fts_match_expression(terms))];
-    args.extend(scope_args.drain(..));
+    args.append(&mut scope_args);
     args.push(Value::Integer(KNOWLEDGE_HYBRID_CANDIDATE_LIMIT as i64));
     query_rows(conn, &sql, &args, chunk_search_row_from_row)
 }
@@ -1356,15 +1354,14 @@ fn ingest_error_message(error: &StoreError) -> String {
         })
         .collect();
     let trimmed = sanitized.trim();
-    let text = if trimmed.is_empty() {
+    if trimmed.is_empty() {
         "ingest failed".to_owned()
     } else {
         trimmed
             .chars()
             .take(KNOWLEDGE_INGEST_ERROR_MAX_CHARS)
             .collect()
-    };
-    text
+    }
 }
 
 fn count_u64(value: i64) -> StoreResult<u64> {

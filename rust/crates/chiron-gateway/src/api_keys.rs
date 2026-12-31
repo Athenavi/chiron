@@ -157,13 +157,27 @@ pub fn normalize_api_key_name(raw: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
+/// 请求的 scopes 非法：空数组、空字符串、未知 scope 或非白名单权限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidRequestedScopes;
+
+impl fmt::Display for InvalidRequestedScopes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("requested scopes are invalid")
+    }
+}
+
+impl std::error::Error for InvalidRequestedScopes {}
+
 /// 校验并规范化请求的 scopes：缺省为只读 `chat:read`，去重后按白名单固定顺序返回。
 ///
 /// 空数组、空字符串、未知 scope 或非白名单权限一律拒绝。
-pub fn normalize_requested_scopes(scopes: Option<Vec<String>>) -> Result<Vec<String>, ()> {
+pub fn normalize_requested_scopes(
+    scopes: Option<Vec<String>>,
+) -> Result<Vec<String>, InvalidRequestedScopes> {
     let requested = match scopes {
         None => vec![API_KEY_DEFAULT_SCOPE.to_owned()],
-        Some(scopes) if scopes.is_empty() => return Err(()),
+        Some(scopes) if scopes.is_empty() => return Err(InvalidRequestedScopes),
         Some(scopes) => scopes,
     };
     let mut normalized: Vec<&str> = Vec::new();
@@ -174,18 +188,18 @@ pub fn normalize_requested_scopes(scopes: Option<Vec<String>>) -> Result<Vec<Str
             .copied()
             .find(|allowed| *allowed == scope)
         else {
-            return Err(());
+            return Err(InvalidRequestedScopes);
         };
         if !normalized.contains(&allowed) {
             normalized.push(allowed);
         }
     }
     if normalized.is_empty() {
-        return Err(());
+        return Err(InvalidRequestedScopes);
     }
     let mut ordered = Vec::with_capacity(normalized.len());
     for allowed in API_KEY_ALLOWED_PERMISSIONS {
-        if normalized.iter().any(|scope| *scope == allowed) {
+        if normalized.contains(&allowed) {
             ordered.push(allowed.to_owned());
         }
     }
@@ -296,10 +310,7 @@ impl ApiKeyStore for SqliteApiKeyStore {
             return ApiKeyOutcome::Invalid;
         }
         for scope in &new.scopes {
-            if !API_KEY_ALLOWED_PERMISSIONS
-                .iter()
-                .any(|allowed| *allowed == scope.as_str())
-            {
+            if !API_KEY_ALLOWED_PERMISSIONS.contains(&scope.as_str()) {
                 return ApiKeyOutcome::Invalid;
             }
             if !rbac::can(&live.role, scope) {
@@ -570,7 +581,7 @@ pub(crate) async fn create_api_key(
     };
     let scopes = match normalize_requested_scopes(payload.scopes) {
         Ok(scopes) => scopes,
-        Err(()) => return bad_request(ERROR_MESSAGE_INVALID_API_KEY_SCOPES),
+        Err(InvalidRequestedScopes) => return bad_request(ERROR_MESSAGE_INVALID_API_KEY_SCOPES),
     };
     if scopes.iter().any(|scope| !rbac::can(&user.role, scope)) {
         return forbidden(ERROR_MESSAGE_API_KEY_SCOPE_FORBIDDEN);

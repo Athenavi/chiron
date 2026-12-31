@@ -37,6 +37,9 @@ fn fast_tuning() -> DeviceBridgeTuning {
 
 struct TestBridge {
     server: FakeBridgeServer,
+    /// Owns the temp directory; keeping it alive is what preserves `data_dir` and the
+    /// workspace for the running bridge.
+    #[allow(dead_code)]
     dir: tempfile::TempDir,
     token: Arc<Mutex<Option<String>>>,
     handle: DeviceBridgeHandle,
@@ -676,10 +679,7 @@ fn ticket_401_stops_retrying_until_a_new_session_token_arrives() {
     assert_eq!(bridge.server.state.ticket_attempts(), 1);
     assert_eq!(bridge.server.state.connections(), 0);
     let status = bridge.handle.status();
-    assert_eq!(
-        status.last_error.as_deref(),
-        Some("device_ticket_unauthorized")
-    );
+    assert_eq!(status.last_error, Some("device_ticket_unauthorized"));
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(
         bridge.server.state.ticket_attempts(),
@@ -710,10 +710,7 @@ fn device_revocation_and_token_revocation_close_codes_stop_reconnect_until_relog
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(bridge.server.state.ticket_attempts(), 1);
     assert_eq!(bridge.server.state.connections(), 1);
-    assert_eq!(
-        bridge.handle.status().last_error.as_deref(),
-        Some("device_revoked")
-    );
+    assert_eq!(bridge.handle.status().last_error, Some("device_revoked"));
 
     // Re-login is allowed to try again (the server will reject a truly revoked device again).
     bridge.relogin(TEST_TOKEN_TWO);
@@ -734,7 +731,7 @@ fn device_revocation_and_token_revocation_close_codes_stop_reconnect_until_relog
     assert_eq!(bridge.server.state.ticket_attempts(), 2);
     assert_eq!(bridge.server.state.connections(), 2);
     assert_eq!(
-        bridge.handle.status().last_error.as_deref(),
+        bridge.handle.status().last_error,
         Some("device_session_token_revoked")
     );
 
@@ -1075,7 +1072,7 @@ fn default_configuration_does_not_connect_or_create_the_workspace() {
         Duration::from_secs(5),
         || {
             bridge.phase() == BridgePhase::Stopped
-                && bridge.handle.status().last_error.as_deref() == Some("device_fs_not_opted_in")
+                && bridge.handle.status().last_error == Some("device_fs_not_opted_in")
         },
         "bridge disabled without the explicit opt-in",
     );
@@ -1143,6 +1140,7 @@ fn a_cua_only_connection_without_the_fs_opt_in_exposes_no_files() {
 }
 
 #[test]
+#[allow(clippy::field_reassign_with_default)]
 fn local_mode_configuration_never_constructs_a_remote_bridge() {
     use crate::config::{ConfigPaths, ConnectionMode, DesktopSettings};
 

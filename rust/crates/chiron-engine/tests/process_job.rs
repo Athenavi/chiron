@@ -116,12 +116,11 @@ async fn wait_for_path(path: &Path, timeout: Duration) -> bool {
 async fn wait_for_pid(path: &Path, timeout: Duration) -> u32 {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                if pid != 0 {
-                    return pid;
-                }
-            }
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+            && pid != 0
+        {
+            return pid;
         }
         assert!(
             Instant::now() < deadline,

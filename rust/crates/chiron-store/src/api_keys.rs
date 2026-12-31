@@ -645,7 +645,12 @@ mod tests {
     fn migration_is_latest_and_creates_api_keys_without_seeding_rows() {
         let mut conn = rusqlite::Connection::open_in_memory().expect("open sqlite");
         assert_eq!(apply(&mut conn).expect("apply"), SCHEMA_VERSION);
-        assert!(SCHEMA_VERSION >= 19);
+        const {
+            assert!(
+                SCHEMA_VERSION >= 19,
+                "this test requires the v19 api_keys migration to be present"
+            )
+        };
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM api_keys", [], |row| row.get(0))
             .expect("count api_keys");

@@ -16,7 +16,7 @@ use chiron_engine::Provider;
 use chiron_engine::workspace::Workspace;
 use chiron_engine::{MockProvider, MockStep};
 use chiron_gateway::AppState;
-use chiron_gateway::auth::{AuthStore, NewUser};
+use chiron_gateway::auth::NewUser;
 use chiron_gateway::config::{
     Config, ERROR_CODE_FORBIDDEN, ERROR_CODE_INTERNAL, ERROR_CODE_UNAUTHORIZED,
 };

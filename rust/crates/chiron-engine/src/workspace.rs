@@ -2712,8 +2712,7 @@ impl Workspace {
 
 /// 敏感名称比较前的小写化：忽略大小写，并按 Windows 文件系统语义忽略末尾的点/空格。
 fn normalize_sensitive_component(name: &str) -> String {
-    name.trim_end_matches(|character| matches!(character, ' ' | '.'))
-        .to_ascii_lowercase()
+    name.trim_end_matches([' ', '.']).to_ascii_lowercase()
 }
 
 /// 判断名称是否为敏感目录（目录段在任意深度都生效）。
@@ -2947,13 +2946,13 @@ fn parse_git_log(stdout: &[u8]) -> Result<Vec<GitCommit>, WorkspaceAccessError> 
     if parts.last() == Some(&"") {
         parts.pop();
     }
-    if parts.len() % 6 != 0 {
+    if !parts.len().is_multiple_of(6) {
         return Err(WorkspaceAccessError::Io(
             "git log output is malformed".to_owned(),
         ));
     }
     let mut commits = Vec::with_capacity(parts.len() / 6);
-    for chunk in parts.chunks_exact(6) {
+    for chunk in parts.as_chunks::<6>().0 {
         commits.push(GitCommit {
             hash: chunk[0].to_owned(),
             short_hash: chunk[1].to_owned(),

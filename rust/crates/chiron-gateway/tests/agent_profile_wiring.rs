@@ -504,12 +504,12 @@ async fn seed_history(
         let outcome = match *role {
             "user" => state
                 .session_store()
-                .try_append_user_message(user, &session_id, *content),
+                .try_append_user_message(user, &session_id, content),
             "assistant" => state.session_store().try_append_agent_message(
                 user,
                 &session_id,
                 AgentMessageRole::Assistant,
-                *content,
+                content,
             ),
             other => panic!("unsupported seeded role: {other}"),
         };

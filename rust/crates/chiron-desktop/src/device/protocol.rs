@@ -48,7 +48,11 @@ pub(crate) const WS_CLOSE_DEVICE_REVOKED: u16 = 4403;
 pub(crate) const WS_CLOSE_READY_TIMEOUT: u16 = 4408;
 pub(crate) const WS_CLOSE_REPLACED: u16 = 4409;
 
+/// Server error-code mirrors kept for wire compatibility; the desktop currently classifies
+/// ticket failures by HTTP status and only consumes the revoked/key-mismatch codes.
+#[allow(dead_code)]
 pub(crate) const ERROR_DEVICE_PROOF_INVALID: &str = "device_proof_invalid";
+#[allow(dead_code)]
 pub(crate) const ERROR_DEVICE_TICKET_INVALID: &str = "device_ticket_invalid";
 pub(crate) const ERROR_DEVICE_REVOKED: &str = "device_revoked";
 pub(crate) const ERROR_DEVICE_KEY_MISMATCH: &str = "device_key_mismatch";
@@ -265,8 +269,12 @@ pub(crate) struct DeviceHelloFrame {
     pub heartbeat_ms: u64,
     pub max_message_bytes: u64,
     #[serde(default)]
+    #[allow(dead_code)]
+    /// Accepted for wire compatibility; no local policy uses the server's revision yet.
     pub policy_revision: Option<Value>,
     #[serde(default)]
+    #[allow(dead_code)]
+    /// Informational server capability labels; dispatch is decided from local capabilities.
     pub capabilities: Vec<String>,
 }
 
@@ -366,7 +374,10 @@ pub(crate) struct TicketEnvelope {
     pub success: bool,
     #[serde(default)]
     pub data: Option<DeviceTicketResponseV2>,
+    /// Present in error envelopes, but HTTP status/`success` already drive local failure
+    /// classification; retained so the envelope still deserializes strict server replies.
     #[serde(default)]
+    #[allow(dead_code)]
     pub code: Option<String>,
 }
 

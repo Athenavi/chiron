@@ -779,6 +779,8 @@ pub struct MediaDetail {
 
 /// 详情阶段。
 #[derive(Debug, Clone, PartialEq, Eq)]
+// 公开 API：调用方与测试直接构造/解构 `Ready`，保持现有形状；控制器只持有一个实例。
+#[allow(clippy::large_enum_variant)]
 pub enum MediaDetailPhase {
     /// 未打开详情。
     Closed,

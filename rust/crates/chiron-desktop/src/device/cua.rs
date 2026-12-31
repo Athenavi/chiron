@@ -29,6 +29,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -174,18 +175,16 @@ pub(crate) trait CuaExecutor: Send + Sync {
 
 /// Where the consent prompt comes from. Production uses the native Windows dialog; tests inject a
 /// scripted prompt (and say whether it counts as a usable local UI).
+#[derive(Default)]
 pub(crate) enum RealCuaPrompt {
+    #[default]
     Native,
+    /// Test/dev injection hook; production always uses `Native`.
+    #[allow(dead_code)]
     Injected {
         prompt: Arc<dyn ConsentPrompt>,
         ui_available: bool,
     },
-}
-
-impl Default for RealCuaPrompt {
-    fn default() -> Self {
-        Self::Native
-    }
 }
 
 /// Construction inputs for [`RealCuaExecutor`]. Production uses `Default` (env opt-in, package
@@ -533,6 +532,8 @@ pub(crate) struct RecordedFakeCall {
     pub(crate) arguments_sha256: String,
     pub(crate) project_id: Option<String>,
     pub(crate) audience: String,
+    /// Recorded for future scope assertions; current tests only inspect `audience`/`user`.
+    #[allow(dead_code)]
     pub(crate) device_id: String,
     pub(crate) user: String,
 }
@@ -553,6 +554,8 @@ impl FakeCuaExecutor {
         }
     }
 
+    /// Test helper for the local-consent gate; not every test needs the deny/blocked paths.
+    #[allow(dead_code)]
     pub(crate) fn deny(&self) {
         *self.decision.lock().unwrap() = FakeDecision::Deny;
     }
@@ -565,6 +568,7 @@ impl FakeCuaExecutor {
         *self.decision.lock().unwrap() = FakeDecision::Block;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn release_blocked(&self, permits: usize) {
         self.gate.add_permits(permits);
     }
@@ -753,6 +757,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::field_reassign_with_default)]
     fn remote_settings() -> crate::config::DesktopSettings {
         let mut settings = crate::config::DesktopSettings::default();
         settings.connection.mode = crate::config::ConnectionMode::Remote;

@@ -1271,12 +1271,12 @@ impl CuaHost {
                 "install_root must be an absolute path",
             ));
         }
-        if let Some(driver_root) = &config.driver_root {
-            if !driver_root.is_absolute() {
-                return Err(CuaError::invalid_configuration(
-                    "driver_root must be an absolute path",
-                ));
-            }
+        if let Some(driver_root) = &config.driver_root
+            && !driver_root.is_absolute()
+        {
+            return Err(CuaError::invalid_configuration(
+                "driver_root must be an absolute path",
+            ));
         }
         if config.request_timeout.is_zero()
             || config.call_timeout.is_zero()

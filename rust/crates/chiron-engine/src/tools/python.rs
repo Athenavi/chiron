@@ -118,17 +118,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
+        if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
             return false;
         }
     }
-    true
+    metadata.is_file()
 }
 
 /// 把候选名解析为真实文件：绝对路径直接检查；裸名字在父进程 PATH 中查找（Windows 额外支持 PATHEXT）。

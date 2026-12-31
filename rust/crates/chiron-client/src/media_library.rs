@@ -614,11 +614,6 @@ pub(crate) fn parse_share_created(value: Value) -> Result<MediaShareCreated, Cli
     Ok(created)
 }
 
-/// Parse an asset's share list (`{items, total}`); identical to [`parse_shares`].
-pub(crate) fn parse_media_shares(value: Value) -> Result<Vec<MediaShare>, ClientError> {
-    parse_shares(value)
-}
-
 /// Parse `GET /v1/media/{id}/properties` strictly; tags, folder path and hashes are validated.
 pub(crate) fn parse_properties(value: Value) -> Result<MediaProperties, ClientError> {
     let payload = unwrap_envelope(value)?;

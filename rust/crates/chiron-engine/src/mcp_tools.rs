@@ -1222,12 +1222,15 @@ impl ToolsetInner {
         self: &Arc<Self>,
         slot: &Arc<ServerSlot>,
         generation: u64,
-        client: McpClient,
-        tool: String,
-        arguments: Map<String, Value>,
         cancel: &CancelHandle,
-        meta: CallMeta,
+        request: CallRequest,
     ) -> Result<McpCallResult, McpToolError> {
+        let CallRequest {
+            client,
+            tool,
+            arguments,
+            meta,
+        } = request;
         let inner_cancel = CancelHandle::new();
         let task_cancel = inner_cancel.clone();
         let task = tokio::spawn(async move {
@@ -1321,6 +1324,14 @@ struct CallMeta {
     capability: String,
     arguments_hash: String,
     started: Instant,
+}
+
+/// 一次 `tools/call` 的请求载荷，避免调用入口参数过多。
+struct CallRequest {
+    client: McpClient,
+    tool: String,
+    arguments: Map<String, Value>,
+    meta: CallMeta,
 }
 
 /// 调用任务与工具集状态之间的清理守卫：正常路径 `disarm`；future 被丢弃时取消并收尾。
@@ -1490,9 +1501,7 @@ impl McpToolset {
                     }
                 }
                 Err(error) => {
-                    if let Err(halt) = inner.precheck().await {
-                        return Err(halt);
-                    }
+                    inner.precheck().await?;
                     listing.unavailable.push(McpServerIssue {
                         server: config.id.clone(),
                         error,
@@ -1744,11 +1753,13 @@ impl McpToolset {
             .invoke_call(
                 &slot,
                 generation,
-                client,
-                tool_name,
-                arguments,
                 &context.cancel,
-                meta,
+                CallRequest {
+                    client,
+                    tool: tool_name,
+                    arguments,
+                    meta,
+                },
             )
             .await?;
         Ok(McpToolCallResult::from_mcp(

@@ -1417,7 +1417,7 @@ fn workspace_search_requires_read_auth_and_hides_sensitive_matches() {
         }
 
         // 越界路径与敏感路径：400 invalid_workspace_path，响应不回显路径或敏感内容。
-        let absolute = encode_query_value(&root.join("README.md").to_string_lossy().into_owned());
+        let absolute = encode_query_value(&root.join("README.md").to_string_lossy());
         let sensitive_uris = [
             "/v1/workspace/search?query=needle&path=.env".to_owned(),
             "/v1/workspace/search?query=needle&path=.git".to_owned(),

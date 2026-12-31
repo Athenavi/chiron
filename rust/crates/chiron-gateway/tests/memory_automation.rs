@@ -707,7 +707,7 @@ async fn consolidate_merges_dedupes_and_keeps_sources_over_http() {
     )
     .await;
     let third_id = memory_id(&third);
-    let (_, unrelated) = create_memory(
+    let (_, _unrelated) = create_memory(
         &app,
         &token,
         &json!({ "content": "unrelated fact", "kind": "fact" }),
@@ -1263,7 +1263,7 @@ async fn export_import_roundtrip_validation_and_limits_over_http() {
         ),
         (
             "unknown field",
-            json!({ "items": [valid.clone(), { "content": "bad", "force": true }] }),
+            json!({ "items": [valid, { "content": "bad", "force": true }] }),
         ),
         (
             "too many items",
@@ -1516,7 +1516,10 @@ async fn retention_confirmation_scopes_and_delete_over_http() {
         assert_eq!(status, StatusCode::OK, "{preview}");
         assert_eq!(preview["data"]["dryRun"], true);
         assert_eq!(preview["data"]["memories"], 2);
-        assert!(preview["data"]["candidates"].as_u64().expect("candidates") >= 0);
+        assert!(
+            preview["data"]["candidates"].as_u64().is_some(),
+            "candidates must be a non-negative integer"
+        );
     }
     assert_eq!(
         call(&app, with_token(request("GET", MEMORIES), &alice))

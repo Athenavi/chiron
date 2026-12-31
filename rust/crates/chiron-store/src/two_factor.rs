@@ -961,7 +961,7 @@ mod tests {
     fn migration_creates_tables_without_seeding_rows() {
         let store = SqliteStore::open_in_memory().expect("open sqlite");
         assert!(store.schema_version().expect("schema version") >= 19);
-        let mut conn = store.lock().expect("lock");
+        let conn = store.lock().expect("lock");
         let tables: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
@@ -1398,7 +1398,7 @@ mod tests {
                 .enabled
         );
 
-        let mut conn = store.lock().expect("lock");
+        let conn = store.lock().expect("lock");
         for sql in [
             // carol 属于租户 2，不能写入租户 1 的状态。
             "INSERT INTO user_two_factor
@@ -1541,7 +1541,7 @@ mod tests {
         );
 
         // 直接 SQL 写入的半启用/无密钥/非法哈希行被 schema 拒绝。
-        let mut conn = store.lock().expect("lock");
+        let conn = store.lock().expect("lock");
         for sql in [
             "INSERT INTO user_two_factor
                  (tenant_id, user_id, enabled, secret_enc, last_used_step, enabled_at,

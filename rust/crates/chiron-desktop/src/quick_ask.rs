@@ -23,9 +23,7 @@ use chiron_client::{
     TurnResult,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::{
-    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
-};
+use gpui_kit::prelude::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 
 /// 复用的 Chat 会话标题。用户在 Chat 中可以继续同一个会话。
@@ -79,7 +77,8 @@ impl QuickAskSubmission {
         &self.prompt
     }
 
-    /// 提交时的状态代数。
+    /// 提交时的状态代数（测试用于断言过期提交被丢弃）。
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }

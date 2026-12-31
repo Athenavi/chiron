@@ -3128,7 +3128,7 @@ mod tests {
         assert_eq!(controller.phase(), LoginPhase::SecondFactorRequired);
 
         // Wrong code: the real source call is made and its failure stays on the code step.
-        *source.second_factor_result.borrow_mut() = Err(http_error(401, TWO_FACTOR_INVALID_CODE));
+        source.set_second_factor_result(Err(http_error(401, TWO_FACTOR_INVALID_CODE)));
         let attempt = controller
             .begin_second_factor(" 123456 ")
             .expect("non-empty code starts verification");
@@ -3154,7 +3154,7 @@ mod tests {
         assert!(controller.current_user().is_none());
 
         // Recovery-code retry: a late result from the first attempt is stale.
-        *source.second_factor_result.borrow_mut() = Ok(user());
+        source.set_second_factor_result(Ok(user()));
         let retry = controller
             .begin_second_factor("ABCD-EFGH-JKLM")
             .expect("recovery code starts verification");

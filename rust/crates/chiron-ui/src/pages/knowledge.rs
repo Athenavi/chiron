@@ -2626,14 +2626,6 @@ struct KnowledgeTexts {
     next_page: &'static str,
     empty_chunk_search: &'static str,
     empty_chunk_search_body: &'static str,
-    bad_request_title: &'static str,
-    bad_request_body: &'static str,
-    unsupported_media_title: &'static str,
-    unsupported_media_body: &'static str,
-    response_too_large_title: &'static str,
-    response_too_large_body: &'static str,
-    unsupported_title: &'static str,
-    unsupported_body: &'static str,
     stale_chunks_note: &'static str,
 }
 
@@ -2705,14 +2697,6 @@ fn knowledge_texts(lang: Lang) -> KnowledgeTexts {
         next_page: kt(lang, NextPage),
         empty_chunk_search: kt(lang, EmptyChunkSearch),
         empty_chunk_search_body: kt(lang, EmptyChunkSearchBody),
-        bad_request_title: kt(lang, BadRequestTitle),
-        bad_request_body: kt(lang, BadRequestBody),
-        unsupported_media_title: kt(lang, UnsupportedMediaTitle),
-        unsupported_media_body: kt(lang, UnsupportedMediaBody),
-        response_too_large_title: kt(lang, ResponseTooLargeTitle),
-        response_too_large_body: kt(lang, ResponseTooLargeBody),
-        unsupported_title: kt(lang, UnsupportedTitle),
-        unsupported_body: kt(lang, UnsupportedBody),
         stale_chunks_note: kt(lang, StaleChunksNote),
     }
 }
@@ -2805,6 +2789,13 @@ fn format_updated(timestamp_ms: i64) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 type InputEntity = Entity<InputState>;
+
+/// 搜索模式 chip 的渲染参数：标识、文案与目标模式。
+struct SearchModeChip {
+    key: &'static str,
+    label: &'static str,
+    mode: Option<KnowledgeSearchMode>,
+}
 
 struct KnowledgeInputs {
     base_name: InputEntity,
@@ -4311,36 +4302,44 @@ impl KnowledgePage {
                 .child(self.render_search_mode_chip(
                     window,
                     palette,
-                    "documents",
-                    texts.search_mode_documents,
-                    None,
+                    SearchModeChip {
+                        key: "documents",
+                        label: texts.search_mode_documents,
+                        mode: None,
+                    },
                     search_mode,
                     cx,
                 ))
                 .child(self.render_search_mode_chip(
                     window,
                     palette,
-                    "keyword",
-                    KnowledgeSearchMode::Keyword.as_str(),
-                    Some(KnowledgeSearchMode::Keyword),
+                    SearchModeChip {
+                        key: "keyword",
+                        label: KnowledgeSearchMode::Keyword.as_str(),
+                        mode: Some(KnowledgeSearchMode::Keyword),
+                    },
                     search_mode,
                     cx,
                 ))
                 .child(self.render_search_mode_chip(
                     window,
                     palette,
-                    "chunk",
-                    KnowledgeSearchMode::Chunk.as_str(),
-                    Some(KnowledgeSearchMode::Chunk),
+                    SearchModeChip {
+                        key: "chunk",
+                        label: KnowledgeSearchMode::Chunk.as_str(),
+                        mode: Some(KnowledgeSearchMode::Chunk),
+                    },
                     search_mode,
                     cx,
                 ))
                 .child(self.render_search_mode_chip(
                     window,
                     palette,
-                    "hybrid",
-                    KnowledgeSearchMode::Hybrid.as_str(),
-                    Some(KnowledgeSearchMode::Hybrid),
+                    SearchModeChip {
+                        key: "hybrid",
+                        label: KnowledgeSearchMode::Hybrid.as_str(),
+                        mode: Some(KnowledgeSearchMode::Hybrid),
+                    },
                     search_mode,
                     cx,
                 )),
@@ -4655,12 +4654,11 @@ impl KnowledgePage {
         &self,
         window: &mut Window,
         palette: Palette,
-        key: &'static str,
-        label: &'static str,
-        mode: Option<KnowledgeSearchMode>,
+        chip: SearchModeChip,
         current: Option<KnowledgeSearchMode>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let SearchModeChip { key, label, mode } = chip;
         let focus = keyed_focus_handle(
             window,
             cx,
@@ -5489,8 +5487,8 @@ mod tests {
 
     use chiron_client::{
         ClientError, KnowledgeChunk, KnowledgeChunkPage, KnowledgeChunkSearchHit,
-        KnowledgeChunkSearchPage, KnowledgeChunkSearchQuery, KnowledgeIngestJob,
-        KnowledgeSearchHit, KnowledgeSearchMode, TransportErrorKind,
+        KnowledgeChunkSearchPage, KnowledgeIngestJob, KnowledgeSearchHit, KnowledgeSearchMode,
+        TransportErrorKind,
     };
 
     use super::{

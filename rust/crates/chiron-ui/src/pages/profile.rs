@@ -5341,18 +5341,18 @@ impl ProfilePage {
                         );
                     }
 
-                    if let Some(inputs) = self.inputs.as_ref() {
-                        if requires_password {
-                            let password = InputField::new(&inputs.two_factor_password, palette)
-                                .disabled(account_busy)
-                                .aria_label(text(lang, ProfileText::TwoFactorPasswordLabel))
-                                .accessibility_id("profile-two-factor-password");
-                            section = section.child(Self::form_field(
-                                palette,
-                                text(lang, ProfileText::TwoFactorPasswordLabel),
-                                password,
-                            ));
-                        }
+                    if let Some(inputs) = self.inputs.as_ref()
+                        && requires_password
+                    {
+                        let password = InputField::new(&inputs.two_factor_password, palette)
+                            .disabled(account_busy)
+                            .aria_label(text(lang, ProfileText::TwoFactorPasswordLabel))
+                            .accessibility_id("profile-two-factor-password");
+                        section = section.child(Self::form_field(
+                            palette,
+                            text(lang, ProfileText::TwoFactorPasswordLabel),
+                            password,
+                        ));
                     }
                     section = section.child(
                         apply_type(
@@ -6500,10 +6500,12 @@ mod tests {
             self.state.lock().expect("fake state").preference_calls
         }
 
+        #[allow(dead_code, reason = "2FA 错误路径测试夹具，保留备用")]
         fn set_two_factor_status(&self, result: Result<TwoFactorStatus, ClientError>) {
             self.state.lock().expect("fake state").two_factor_status = result;
         }
 
+        #[allow(dead_code, reason = "2FA 错误路径测试夹具，保留备用")]
         fn set_two_factor_enable_result(
             &self,
             result: Result<TwoFactorRecoveryCodes, ClientError>,
@@ -6511,6 +6513,7 @@ mod tests {
             self.state.lock().expect("fake state").two_factor_enable = result;
         }
 
+        #[allow(dead_code, reason = "2FA 错误路径测试夹具，保留备用")]
         fn set_two_factor_regenerate_result(
             &self,
             result: Result<TwoFactorRecoveryCodes, ClientError>,
@@ -6518,10 +6521,12 @@ mod tests {
             self.state.lock().expect("fake state").two_factor_regenerate = result;
         }
 
+        #[allow(dead_code, reason = "2FA 错误路径测试夹具，保留备用")]
         fn set_two_factor_disable_result(&self, result: Result<TwoFactorStatus, ClientError>) {
             self.state.lock().expect("fake state").two_factor_disable = result;
         }
 
+        #[allow(dead_code, reason = "2FA 错误路径测试夹具，保留备用")]
         fn two_factor_setup_calls(&self) -> u32 {
             self.state
                 .lock()

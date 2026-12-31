@@ -143,15 +143,15 @@ pub(crate) async fn ingest_document(
             return unsupported_media_type();
         }
     }
-    if let Some(filename) = payload.filename.as_deref() {
-        if is_unsupported_binary_filename(filename) {
-            return unsupported_media_type();
-        }
+    if let Some(filename) = payload.filename.as_deref()
+        && is_unsupported_binary_filename(filename)
+    {
+        return unsupported_media_type();
     }
-    if let Some(content) = payload.content.as_deref() {
-        if looks_like_binary_document(content) {
-            return unsupported_media_type();
-        }
+    if let Some(content) = payload.content.as_deref()
+        && looks_like_binary_document(content)
+    {
+        return unsupported_media_type();
     }
 
     let IngestKnowledgeDocumentRequest {
