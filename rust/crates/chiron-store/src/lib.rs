@@ -36,6 +36,7 @@
 
 mod agents;
 mod audit;
+mod devices;
 mod error;
 mod knowledge;
 mod media;
@@ -63,6 +64,10 @@ pub use audit::{
     ROLE_LEGACY_USER, ROLE_MEMBER, ROLE_OWNER, ROLE_READONLY, RoleChangeOutcome, SettingCasOutcome,
     is_admin_role, is_assignable_role, sanitize_audit_details, validate_admin_user_pagination,
     validate_audit_pagination,
+};
+pub use devices::{
+    DEVICE_ALGORITHM_ED25519, DEVICE_ID_MAX_CHARS, DEVICE_KEY_ID_CHARS, DEVICE_NONCE_HASH_CHARS,
+    DEVICE_PUBLIC_KEY_MAX_CHARS, DeviceBindOutcome, DeviceRecord, DeviceRevokeOutcome,
 };
 pub use error::{StoreError, StoreResult};
 pub use knowledge::{

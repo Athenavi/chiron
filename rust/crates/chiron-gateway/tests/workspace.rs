@@ -1,4 +1,4 @@
-//! `/v1/workspace/*` 集成测试：鉴权顺序、真实文件树/预览、路径逃逸、符号链接逃逸、
+//! `/v1/workspace/*` 集成测试：鉴权顺序、真实文件树/预览/保存、路径逃逸、符号链接逃逸、
 //! 大小/文本限制、未配置工作区与角色权限。测试只使用临时工作区，不接触真实数据。
 
 use std::fs;
@@ -11,13 +11,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderValue, Request, StatusCode, header};
-use chiron_engine::workspace::{READ_FILE_MAX_BYTES, Workspace};
+use chiron_engine::workspace::{READ_FILE_MAX_BYTES, WRITE_FILE_MAX_BYTES, Workspace};
 use chiron_gateway::AppState;
 use chiron_gateway::auth::NewUser;
 use chiron_gateway::config::{
     Config, ERROR_CODE_BAD_REQUEST, ERROR_CODE_FILE_NOT_TEXT, ERROR_CODE_FILE_TOO_LARGE,
-    ERROR_CODE_INVALID_WORKSPACE_PATH, ERROR_CODE_NOT_FOUND, ERROR_CODE_WORKSPACE_UNAVAILABLE,
-    ROLE_READONLY,
+    ERROR_CODE_INVALID_WORKSPACE_PATH, ERROR_CODE_NOT_FOUND, ERROR_CODE_PAYLOAD_TOO_LARGE,
+    ERROR_CODE_WORKSPACE_UNAVAILABLE, ROLE_READONLY,
 };
 use chiron_gateway::router::router;
 use http_body_util::BodyExt;
@@ -120,6 +120,50 @@ async fn get(app: &Router, token: Option<&str>, uri: &str) -> (StatusCode, Value
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let value: Value = serde_json::from_slice(&bytes).expect("body is JSON");
     (status, value, text)
+}
+
+/// Send a raw JSON body with `PUT`; `body` is used verbatim so tests can also send invalid UTF-8.
+async fn put_bytes(
+    app: &Router,
+    token: Option<&str>,
+    uri: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Value, String) {
+    let mut request = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .expect("request builds");
+    if let Some(token) = token {
+        request = with_token(request, token);
+    }
+    let response = app.clone().oneshot(request).await.expect("request");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body collectable")
+        .to_bytes();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value: Value = serde_json::from_slice(&bytes).expect("body is JSON");
+    (status, value, text)
+}
+
+async fn put_json(
+    app: &Router,
+    token: Option<&str>,
+    uri: &str,
+    content: &str,
+) -> (StatusCode, Value, String) {
+    put_bytes(
+        app,
+        token,
+        uri,
+        serde_json::to_vec(&serde_json::json!({ "content": content })).expect("encode body"),
+    )
+    .await
 }
 
 /// 直接通过认证存储创建用户并签发令牌，避免每个路由用例都做一次口令哈希。
@@ -405,13 +449,264 @@ fn workspace_tree_and_preview_are_real_and_bounded() {
             "# Chiron fixture\n"
         );
 
-        // 当前切片是只读 API：不存在可用的写入路由（UI 也不提供保存按钮）。
-        let write = app
-            .clone()
-            .oneshot(with_token(request("PUT", "/v1/workspace/file"), alice))
-            .await
-            .expect("write attempt");
-        assert_eq!(write.status(), StatusCode::METHOD_NOT_ALLOWED);
+        // 写入必须携带完整请求体；空体或缺少 content 不是成功的保存。
+        let (status, body, _) = put_bytes(
+            &app,
+            Some(alice),
+            "/v1/workspace/file?path=README.md",
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], ERROR_CODE_BAD_REQUEST);
+    });
+}
+
+#[test]
+fn workspace_write_requires_chat_write_and_a_configured_workspace() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let (_tree, root, workspace) = fixture("write-auth");
+        let state = AppState::new(Config::default()).with_workspace(workspace);
+        let tokens = add_users(&state);
+        let owner = state
+            .auth_store()
+            .create_user(user("owner-write@example.com", "owner"))
+            .expect("create owner");
+        let owner_token = state.auth_store().issue_token(&owner);
+        let admin = state
+            .auth_store()
+            .create_user(user("admin-write@example.com", "admin"))
+            .expect("create admin");
+        let admin_token = state.auth_store().issue_token(&admin);
+        let app = router_for(state);
+        let uri = "/v1/workspace/file?path=README.md";
+        let original = fs::read_to_string(root.join("README.md")).expect("read original");
+
+        // 未认证 / 坏令牌：401，且不修改文件。
+        for token in [None, Some("not-a-real-token")] {
+            let (status, body, text) = put_json(&app, token, uri, "should not be written").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(body["code"], "unauthorized");
+            assert!(!text.contains("should not be written"));
+        }
+
+        // 缺少 chat:write 的 guest 与只读账号：403。
+        for token in [tokens.guest.as_str(), tokens.reader.as_str()] {
+            let (status, body, _) = put_json(&app, Some(token), uri, "forbidden write").await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["code"], "forbidden");
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read unchanged"),
+            original,
+            "401/403 writes must not change the workspace"
+        );
+
+        // owner / admin / member 都拥有 chat:write，写入真实落盘。
+        for (label, token) in [
+            ("owner", owner_token.as_str()),
+            ("admin", admin_token.as_str()),
+            ("member", tokens.alice.as_str()),
+        ] {
+            let content = format!("# saved by {label}\n");
+            let (status, body, _) = put_json(&app, Some(token), uri, &content).await;
+            assert_eq!(status, StatusCode::OK, "{label}");
+            assert_eq!(body["success"], true, "{label}");
+            assert_eq!(body["data"]["path"], "README.md", "{label}");
+            assert_eq!(body["data"]["content"], content, "{label}");
+            assert_eq!(body["data"]["bytes"], content.len(), "{label}");
+            assert_eq!(
+                fs::read_to_string(root.join("README.md")).expect("read saved"),
+                content,
+                "{label}"
+            );
+        }
+
+        // 未配置工作区：已认证且有 chat:write 也返回 503；未认证仍先 401。
+        let bare = AppState::new(Config::default());
+        let bare_tokens = add_users(&bare);
+        let bare_app = router_for(bare);
+        let (status, body, _) = put_json(
+            &bare_app,
+            Some(bare_tokens.alice.as_str()),
+            uri,
+            "no workspace",
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], ERROR_CODE_WORKSPACE_UNAVAILABLE);
+        let (status, body, _) = put_json(&bare_app, None, uri, "no token").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["code"], "unauthorized");
+    });
+}
+
+#[test]
+fn workspace_write_is_real_atomic_text_and_bounded() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let (_tree, root, workspace) = fixture("write");
+        let host_root = workspace.root().to_string_lossy().into_owned();
+        // 提高网关请求体上限，直接验证引擎的 256 KiB 写入上限，而不是只验证 64 KiB 的默认层。
+        let state = AppState::new(Config {
+            max_body_bytes: 512 * 1024,
+            ..Config::default()
+        })
+        .with_workspace(workspace.clone());
+        let tokens = add_users(&state);
+        let app = router_for(state);
+        let alice = tokens.alice.as_str();
+        let uri = "/v1/workspace/file?path=README.md";
+
+        // 成功写入：返回重新读取的真实文件，磁盘上的内容也真实改变。
+        let updated = "# 更新\nline 2\n";
+        let (status, body, text) = put_json(&app, Some(alice), uri, updated).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["success"], true);
+        assert_eq!(body["data"]["path"], "README.md");
+        assert_eq!(body["data"]["content"], updated);
+        assert_eq!(body["data"]["bytes"], updated.len());
+        assert_eq!(body["data"]["limit"], READ_FILE_MAX_BYTES);
+        assert!(!text.contains(&host_root), "host root must not leak");
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read saved README"),
+            updated
+        );
+        let leftover = fs::read_dir(&root)
+            .expect("read workspace root")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".README.md.tmp-")
+            })
+            .count();
+        assert_eq!(leftover, 0, "atomic write must clean its temporary file");
+        let (status, body, _) = get(&app, Some(alice), "/v1/workspace/file?path=README.md").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["content"], updated);
+
+        // 请求体契约：未知字段、缺少 content、非法 UTF-8 都是 400，且不改文件。
+        let (status, body, _) = put_bytes(
+            &app,
+            Some(alice),
+            uri,
+            br#"{"content":"x","path":"../escape.txt"}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], ERROR_CODE_BAD_REQUEST);
+        let (status, body, _) = put_bytes(&app, Some(alice), uri, br#"{}"#.to_vec()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], ERROR_CODE_BAD_REQUEST);
+        let (status, body, _) = put_bytes(&app, Some(alice), uri, vec![0xff, 0xfe]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], ERROR_CODE_BAD_REQUEST);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read README"),
+            updated
+        );
+
+        // 目标不存在 / 非文本目标 / 内容含 NUL：都不是成功写入。
+        let (status, body, _) = put_json(
+            &app,
+            Some(alice),
+            "/v1/workspace/file?path=missing.md",
+            "new file",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], ERROR_CODE_NOT_FOUND);
+        let (status, body, _) = put_json(
+            &app,
+            Some(alice),
+            "/v1/workspace/file?path=binary.dat",
+            "text over binary",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(body["code"], ERROR_CODE_FILE_NOT_TEXT);
+        assert_eq!(
+            fs::read(root.join("binary.dat")).expect("read binary fixture"),
+            b"abc\0def"
+        );
+        let (status, body, _) = put_json(&app, Some(alice), uri, "a\0b").await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(body["code"], ERROR_CODE_FILE_NOT_TEXT);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read README"),
+            updated
+        );
+        let (status, body, _) =
+            put_json(&app, Some(alice), "/v1/workspace/file?path=src", "x").await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(body["code"], ERROR_CODE_FILE_NOT_TEXT);
+
+        // 超过引擎写入上限（256 KiB）：413 file_too_large，原文件保持原样。
+        let oversized = "x".repeat(WRITE_FILE_MAX_BYTES + 1);
+        let (status, body, _) = put_json(&app, Some(alice), uri, &oversized).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["code"], ERROR_CODE_FILE_TOO_LARGE);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read README"),
+            updated
+        );
+
+        // 恰好上限：真实写入并完整重新读取。
+        fs::write(root.join("exact.txt"), "old").expect("write exact fixture");
+        let exact = "z".repeat(WRITE_FILE_MAX_BYTES);
+        let (status, body, _) = put_json(
+            &app,
+            Some(alice),
+            "/v1/workspace/file?path=exact.txt",
+            &exact,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["bytes"], WRITE_FILE_MAX_BYTES);
+        assert_eq!(body["data"]["content"], exact);
+        assert_eq!(
+            fs::read(root.join("exact.txt")).expect("read exact file"),
+            exact.as_bytes()
+        );
+
+        // 默认 64 KiB 请求体上限仍先拦截：超过时是通用的 payload_too_large。
+        let default_state = AppState::new(Config::default()).with_workspace(workspace);
+        let default_tokens = add_users(&default_state);
+        let default_app = router_for(default_state);
+        let (status, body, _) = put_json(
+            &default_app,
+            Some(default_tokens.alice.as_str()),
+            "/v1/workspace/file?path=exact.txt",
+            &"y".repeat(64 * 1024),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["code"], ERROR_CODE_PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            fs::read(root.join("exact.txt")).expect("read exact file"),
+            exact.as_bytes()
+        );
+
+        // 允许用空内容清空一个文本文件，返回的仍是真实空文件。
+        let (status, body, _) = put_json(&app, Some(alice), uri, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["content"], "");
+        assert_eq!(body["data"]["bytes"], 0);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read emptied README"),
+            ""
+        );
     });
 }
 
@@ -512,5 +807,140 @@ fn workspace_api_does_not_follow_links_out_of_the_configured_root() {
         let (status, body, _) = get(&app, Some(alice), "/v1/workspace/file?path=README.md").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"]["content"], "# Chiron fixture\n");
+    });
+}
+
+#[test]
+fn workspace_write_never_follows_links_or_escapes_the_root() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let (tree, root, workspace) = fixture("write-links");
+        let outside = tree.path().join("outside");
+        fs::create_dir_all(&outside).expect("create outside dir");
+        let outside_file = outside.join("secret.txt");
+        fs::write(&outside_file, "OUTSIDE-SECRET-MARKER").expect("write secret");
+
+        let file_link = root.join("escape-file.txt");
+        let file_linked = create_file_link(&outside_file, &file_link);
+        let internal_link = root.join("internal-link.txt");
+        let internal_linked = create_file_link(&root.join("README.md"), &internal_link);
+        let dir_link = root.join("escape-dir");
+        let dir_linked = create_dir_link(&outside, &dir_link);
+
+        let state = AppState::new(Config::default()).with_workspace(workspace);
+        let tokens = add_users(&state);
+        let app = router_for(state);
+        let alice = tokens.alice.as_str();
+        let original_readme = fs::read_to_string(root.join("README.md")).expect("read README");
+
+        // 相对逃逸、绝对路径、NUL 与 Windows 保留名：一律 400，不触碰工作区外文件。
+        let absolute = root.join("README.md").to_string_lossy().into_owned();
+        for path in [
+            "../outside.txt".to_owned(),
+            "src/../../outside/secret.txt".to_owned(),
+            "..\\outside.txt".to_owned(),
+            absolute,
+            "a\0b".to_owned(),
+            "CON".to_owned(),
+            "src/COM1.txt".to_owned(),
+        ] {
+            let uri = format!("/v1/workspace/file?path={}", encode_query_value(&path));
+            let (status, body, text) = put_json(&app, Some(alice), &uri, "escaped write").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path:?}");
+            assert_eq!(body["code"], ERROR_CODE_INVALID_WORKSPACE_PATH, "{path:?}");
+            assert!(!text.contains("escaped write"), "{path:?}");
+            assert!(!text.contains("OUTSIDE-SECRET-MARKER"), "{path:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(&outside_file).expect("read secret"),
+            "OUTSIDE-SECRET-MARKER"
+        );
+        assert!(!outside.join("outside.txt").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read README"),
+            original_readme
+        );
+
+        // 工作区内的链接（即使指向工作区内）也拒绝作为写入目标。
+        if file_linked {
+            let (status, body, text) = put_json(
+                &app,
+                Some(alice),
+                "/v1/workspace/file?path=escape-file.txt",
+                "pwned",
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["code"], ERROR_CODE_INVALID_WORKSPACE_PATH);
+            assert!(!text.contains("OUTSIDE-SECRET-MARKER"));
+            assert_eq!(
+                fs::read_to_string(&outside_file).expect("read secret"),
+                "OUTSIDE-SECRET-MARKER"
+            );
+            assert!(
+                fs::symlink_metadata(&file_link)
+                    .expect("file link metadata")
+                    .file_type()
+                    .is_symlink(),
+                "the link itself must not be replaced"
+            );
+        }
+        if internal_linked {
+            let (status, body, _) = put_json(
+                &app,
+                Some(alice),
+                "/v1/workspace/file?path=internal-link.txt",
+                "through internal link",
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["code"], ERROR_CODE_INVALID_WORKSPACE_PATH);
+            assert_eq!(
+                fs::read_to_string(root.join("README.md")).expect("read README"),
+                original_readme,
+                "writes must not go through an internal symlink either"
+            );
+        }
+        if dir_linked {
+            let (status, body, text) = put_json(
+                &app,
+                Some(alice),
+                "/v1/workspace/file?path=escape-dir%2Fsecret.txt",
+                "pwned",
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["code"], ERROR_CODE_INVALID_WORKSPACE_PATH);
+            assert!(!text.contains("OUTSIDE-SECRET-MARKER"));
+            assert_eq!(
+                fs::read_to_string(&outside_file).expect("read secret"),
+                "OUTSIDE-SECRET-MARKER"
+            );
+        }
+
+        if !file_linked && !dir_linked && !internal_linked {
+            eprintln!(
+                "skipping link write assertions: this host cannot create symlinks or junctions"
+            );
+        }
+
+        // 普通工作区文件仍可正常保存。
+        let (status, body, _) = put_json(
+            &app,
+            Some(alice),
+            "/v1/workspace/file?path=README.md",
+            "# still editable\n",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["content"], "# still editable\n");
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).expect("read README"),
+            "# still editable\n"
+        );
     });
 }

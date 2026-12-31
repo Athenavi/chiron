@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -46,6 +46,10 @@ const MIGRATION_V13: &str = include_str!("schema_v13.sql");
 
 /// 版本 14：部署级模型 Provider 注册表（`model_providers`）。
 const MIGRATION_V14: &str = include_str!("schema_v14.sql");
+
+/// 版本 15：按 (tenant_id, user_id) 隔离的设备身份绑定与证明 nonce 防重放
+/// （`devices` / `device_proof_nonces`）。
+const MIGRATION_V15: &str = include_str!("schema_v15.sql");
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -150,8 +154,11 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 14 {
         apply_v14(conn)?;
     }
+    if current < 15 {
+        apply_v15(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 14, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 15, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -299,6 +306,15 @@ fn apply_v13(conn: &mut Connection) -> StoreResult<()> {
 /// 运行时默认 Provider 由管理员通过网关显式设置，否则继续使用旧的环境变量 Provider。
 fn apply_v14(conn: &mut Connection) -> StoreResult<()> {
     apply_script(conn, MIGRATION_V14, "PRAGMA user_version = 14;")
+}
+
+/// 应用版本 15：新建设备身份绑定表与设备证明 nonce 防重放表。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v14 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。迁移不写入任何设备或 nonce 行，也不保存私钥或
+/// 明文票据；设备绑定由服务端在首次 Ed25519 证明成功时通过存储 API 写入。
+fn apply_v15(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V15, "PRAGMA user_version = 15;")
 }
 
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
@@ -2675,11 +2691,18 @@ mod tests {
         conn
     }
 
+    /// 依次应用 v1..v14，得到立即前一个版本（v14）的数据库。
+    fn open_v14_for_devices() -> Connection {
+        let mut conn = open_v13_for_model_providers();
+        apply_v14(&mut conn).expect("apply v14");
+        conn
+    }
+
     #[test]
     fn v12_to_v13_adds_tool_preferences_without_touching_existing_data() {
         let mut conn = open_v12_for_tool_preferences();
         assert_eq!(current_version(&conn).expect("v12 version"), 12);
-        assert_eq!(SCHEMA_VERSION, 14, "v14 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 15, "v15 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -2814,7 +2837,7 @@ mod tests {
     fn v13_to_v14_adds_model_providers_without_touching_existing_data() {
         let mut conn = open_v13_for_model_providers();
         assert_eq!(current_version(&conn).expect("v13 version"), 13);
-        assert_eq!(SCHEMA_VERSION, 14, "v14 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 15, "v15 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -2833,7 +2856,10 @@ mod tests {
             apply(&mut conn).expect("upgrade v13 -> v14"),
             SCHEMA_VERSION
         );
-        assert_eq!(current_version(&conn).expect("v14 version"), 14);
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
 
         // 新表存在且迁移本身不写入任何 Provider 行。
         let table: i64 = conn
@@ -2983,5 +3009,173 @@ mod tests {
             )
             .expect("count kept sessions");
         assert_eq!(sessions, 1, "replaying v14 must keep v13 sessions");
+    }
+
+    #[test]
+    fn v14_to_v15_adds_device_identity_tables_without_touching_existing_data() {
+        let mut conn = open_v14_for_devices();
+        assert_eq!(current_version(&conn).expect("v14 version"), 14);
+        assert_eq!(SCHEMA_VERSION, 15, "v15 must be the latest schema version");
+
+        conn.execute_batch(
+            "INSERT INTO users
+                 (id, email, username, name, role, tenant_id, password_hash, created_at, updated_at)
+             VALUES ('owner15', 'owner15@example.com', 'owner15', 'Owner', 'owner', 1,
+                     '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('sess_v14', 'kept v14 session', 'm', 3, 4, 0, 'owner15', 1);
+             INSERT INTO model_providers
+                 (id, name, name_key, kind, base_url, api_key_env, models, default_model,
+                  enabled, is_default, created_at, updated_at)
+             VALUES ('prov_v15', 'Provider 15', 'provider 15', 'openai_compatible',
+                     'http://127.0.0.1:9/v1', NULL, '[\"m\"]', 'm', 1, 0, 10, 10);",
+        )
+        .expect("seed v14 data");
+
+        assert_eq!(
+            apply(&mut conn).expect("upgrade v14 -> v15"),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+
+        // 新表存在且迁移本身不写入任何设备 / nonce 行。
+        for table in ["devices", "device_proof_nonces"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(exists, 1, "{table} must exist");
+            let rows: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count rows");
+            assert_eq!(rows, 0, "migration must not insert rows into {table}");
+        }
+
+        // 表结构不包含私钥或明文票据列。
+        let device_columns: Vec<String> = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(devices)")
+                .expect("table_info devices");
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("device column names");
+            names
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("collect device columns")
+        };
+        for forbidden in ["private_key", "secret", "ticket", "token"] {
+            assert!(
+                !device_columns.iter().any(|name| name.contains(forbidden)),
+                "devices must not store {forbidden}: {device_columns:?}"
+            );
+        }
+        assert!(device_columns.iter().any(|name| name == "public_key"));
+        assert!(device_columns.iter().any(|name| name == "key_id"));
+
+        // 合法设备行可写入。
+        conn.execute_batch(
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner15', 'device_v15', 'ed25519', '0123456789abcdef0123456789abcdef',
+                     'MCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                     10, 10, 10, NULL, NULL);
+             INSERT INTO device_proof_nonces (nonce_hash, expires_at)
+             VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 100);",
+        )
+        .expect("valid v15 rows");
+
+        // v15 约束：非法作用域 / 算法 / key_id / 撤销一致性 / 空公钥 / 重复主键均被拒绝。
+        for sql in [
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (0, 'owner15', 'd1', 'ed25519', '0123456789abcdef0123456789abcdef', 'cA==',
+                     1, 1, 1, NULL, NULL)",
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, '   ', 'd2', 'ed25519', '0123456789abcdef0123456789abcdef', 'cA==',
+                     1, 1, 1, NULL, NULL)",
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner15', 'd3', 'rsa', '0123456789abcdef0123456789abcdef', 'cA==',
+                     1, 1, 1, NULL, NULL)",
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner15', 'd4', 'ed25519', 'short', 'cA==', 1, 1, 1, NULL, NULL)",
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner15', 'd5', 'ed25519', '0123456789abcdef0123456789abcdef', '   ',
+                     1, 1, 1, NULL, NULL)",
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner15', 'd6', 'ed25519', '0123456789abcdef0123456789abcdef', 'cA==',
+                     1, 1, 1, 5, NULL)",
+            "INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner15', 'device_v15', 'ed25519', '0123456789abcdef0123456789abcdef',
+                     'cA==', 1, 1, 1, NULL, NULL)",
+            "INSERT INTO device_proof_nonces (nonce_hash, expires_at)
+             VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 200)",
+            "INSERT INTO device_proof_nonces (nonce_hash, expires_at) VALUES ('short', 10)",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "v15 constraint must reject: {sql}"
+            );
+        }
+
+        // 旧数据全部保留。
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id = 'sess_v14'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old session survives");
+        assert_eq!(title, "kept v14 session");
+        let provider: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM model_providers WHERE id = 'prov_v15'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old provider survives");
+        assert_eq!(provider, 1);
+
+        // 重复应用无害；版本号丢失后从 v14 重放仍保留旧数据与设备行。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 14;")
+            .expect("rewind version to 14");
+        assert_eq!(apply(&mut conn).expect("replay from v14"), SCHEMA_VERSION);
+        let devices: i64 = conn
+            .query_row("SELECT COUNT(*) FROM devices", [], |row| row.get(0))
+            .expect("count kept devices");
+        assert_eq!(devices, 1, "replaying v15 must keep device rows");
+        let sessions: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE id = 'sess_v14'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count kept sessions");
+        assert_eq!(sessions, 1, "replaying v15 must keep v14 sessions");
     }
 }

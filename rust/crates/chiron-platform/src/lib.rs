@@ -5,14 +5,19 @@
 //! - [`paths`]：应用数据目录解析、`safe_join` 路径守卫、原子写入与损坏文件备份；
 //! - [`url_policy`]：出站 base URL 校验与云元数据地址阻断（SSRF 基础防线）；
 //! - [`secret`]：敏感数据保护接口，Windows 上由 DPAPI 实现；
-//! - [`single_instance`]：基于独占 lock 文件的单实例守卫。
+//! - [`single_instance`]：基于独占 lock 文件的单实例守卫；
+//! - [`tray`]：Windows 托盘图标、未读角标、tooltip、原生菜单与回调事件解码；
+//! - [`notify`]：Windows 原生 toast 投递、通知去重与未读计数纯逻辑。
 //!
 //! 非 Windows 平台保留可编译的 stub：路径、URL 与单实例逻辑与平台无关，
-//! 仅 [`secret::DpapiSecretStore`] 在非 Windows 上返回明确错误。
+//! 仅 [`secret::DpapiSecretStore`]、[`tray::TrayService`] 与 [`notify::NativeNotifier`]
+//! 在非 Windows 上返回明确错误。
 
+pub mod notify;
 pub mod paths;
 pub mod secret;
 pub mod single_instance;
+pub mod tray;
 pub mod url_policy;
 
 /// 平台层统一错误类型。
@@ -67,6 +72,26 @@ pub enum PlatformError {
     /// 当前平台不支持该能力。
     #[error("{0} is not supported on this platform")]
     Unsupported(&'static str),
+    /// 托盘配置或参数非法（tooltip、菜单、图标源、回调消息等）。
+    #[error("invalid tray configuration: {0}")]
+    InvalidTrayConfig(String),
+    /// 在创建托盘服务的 UI 线程之外调用了托盘方法。
+    #[error("tray service must be used on the UI thread that created it")]
+    TrayThreadMismatch,
+    /// 通知内容或参数非法。
+    #[error("invalid notification: {0}")]
+    InvalidNotification(String),
+    /// 系统通知当前不可用（被用户/组策略禁用，或应用未注册 AUMID）。
+    #[error("notifications are unavailable: {0}")]
+    NotificationsUnavailable(String),
+    /// Windows Runtime（WinRT）调用失败，携带操作名与 HRESULT。
+    #[error("{operation} failed with Windows Runtime HRESULT 0x{code:08X}")]
+    WindowsRuntime {
+        /// 失败的 WinRT 操作名。
+        operation: &'static str,
+        /// HRESULT。
+        code: i32,
+    },
     /// Windows API 调用失败，携带操作名与错误码。
     #[error("{operation} failed with Windows error code {code}")]
     Os {

@@ -12,9 +12,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, thread};
 
-use chiron_client::{ChironClient, ClientConfig, ClientError, HttpChironClient};
+use chiron_client::{ChironClient, ClientConfig, ClientError, HttpChironClient, ServerMeta};
 use chiron_platform::PlatformError;
 use chiron_platform::single_instance;
+use chiron_ui::pages::settings::{
+    ConnectionMode as UiConnectionMode, ConnectionSettings as UiConnectionSettings,
+    ConnectionSettingsSource,
+};
 use chiron_ui::shell::AppShell;
 use chiron_ui::{Lang, ThemeName};
 use config::{APP_NAME, ConfigPaths, DesktopSettings, LoadedDesktopConfig, StartupSettings};
@@ -24,6 +28,58 @@ use tracing::{error, info, warn};
 use ui_runtime::UiRuntime;
 
 const INSTANCE_NAME: &str = "chiron-desktop";
+
+/// Real desktop `config.json` connection editor used by the Settings page.
+///
+/// Reads and atomically rewrites the v2 file on the host. Only the `connection` slot is
+/// changed; the rest of the user's configuration is preserved and validated before writing.
+struct DesktopConnectionSettingsSource {
+    paths: ConfigPaths,
+}
+
+impl ConnectionSettingsSource for DesktopConnectionSettingsSource {
+    fn load(&self) -> Result<UiConnectionSettings, String> {
+        let loaded = load_desktop_settings(&self.paths)?;
+        Ok(connection_from_config(&loaded.settings.connection))
+    }
+
+    fn save(&self, settings: &UiConnectionSettings) -> Result<UiConnectionSettings, String> {
+        let mut loaded = load_desktop_settings(&self.paths)?;
+        loaded.settings.connection = connection_to_config(settings);
+        loaded
+            .settings
+            .save_to(&loaded.paths.config_path)
+            .map_err(|error| format!("failed to save desktop configuration: {error}"))?;
+        Ok(settings.clone())
+    }
+}
+
+fn load_desktop_settings(paths: &ConfigPaths) -> Result<LoadedDesktopConfig, String> {
+    DesktopSettings::load_from_path(paths, |_| None)
+        .map_err(|error| format!("failed to load desktop configuration: {error}"))
+}
+
+fn connection_from_config(connection: &config::ConnectionSettings) -> UiConnectionSettings {
+    UiConnectionSettings {
+        mode: match connection.mode {
+            config::ConnectionMode::Local => UiConnectionMode::Local,
+            config::ConnectionMode::Remote => UiConnectionMode::Remote,
+        },
+        api_url: connection.api_url.clone(),
+        allow_insecure: connection.allow_insecure,
+    }
+}
+
+fn connection_to_config(connection: &UiConnectionSettings) -> config::ConnectionSettings {
+    config::ConnectionSettings {
+        mode: match connection.mode {
+            UiConnectionMode::Local => config::ConnectionMode::Local,
+            UiConnectionMode::Remote => config::ConnectionMode::Remote,
+        },
+        api_url: connection.api_url.clone(),
+        allow_insecure: connection.allow_insecure,
+    }
+}
 
 fn main() -> ExitCode {
     if let Some(code) = handle_version_flag() {
@@ -164,8 +220,20 @@ fn main() -> ExitCode {
                     );
                 }
             };
+            let meta = match probe_remote_gateway(&client) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    error!(%error, "remote gateway is not reachable or not protocol-compatible");
+                    return fail_after_logging(&paths.data_dir, &error);
+                }
+            };
             info!(
                 mode = "remote",
+                server_name = %meta.server_name,
+                server_version = %meta.server_version,
+                protocol_version = meta.protocol_version,
+                contract = %meta.contract,
+                contract_version = meta.contract_version,
                 "remote connection mode selected; embedded local service is not started"
             );
             client
@@ -199,6 +267,14 @@ fn main() -> ExitCode {
         "chiron-desktop starting"
     );
 
+    let allow_local_owner = matches!(
+        loaded.settings.connection.mode,
+        config::ConnectionMode::Local
+    );
+    let connection_source: Arc<dyn ConnectionSettingsSource> =
+        Arc::new(DesktopConnectionSettingsSource {
+            paths: loaded.paths.clone(),
+        });
     ui_runtime.run(|| {
         gpui_kit::application()
             .with_assets(gpui_kit::assets::Assets)
@@ -216,8 +292,10 @@ fn main() -> ExitCode {
                     },
                     cx,
                     move |_, cx| {
-                        let shell =
+                        let mut shell =
                             AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client);
+                        shell.set_local_owner_login_enabled(allow_local_owner);
+                        shell.set_connection_settings_source(connection_source);
                         cx.new(|_| shell)
                     },
                 )
@@ -360,6 +438,25 @@ fn connect_remote_gateway(
     let persistence = Arc::new(token_store::DpapiTokenPersistence::new(data_dir, api_url));
     let client = HttpChironClient::new_with_persistence(config, Some(persistence))?;
     Ok(Arc::new(client))
+}
+
+/// Verify a remote server's unauthenticated discovery document before the UI starts.
+///
+/// A reachable server that is not `chiron-server` protocol v1 is rejected just like an
+/// unreachable one; startup must not fall through to a login page pairing this client with
+/// an incompatible server.
+fn probe_remote_gateway(client: &Arc<dyn ChironClient>) -> Result<ServerMeta, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("failed to create the remote probe runtime: {error}"))?;
+    let meta = runtime
+        .block_on(client.server_meta())
+        .map_err(|error| format!("failed to read the remote gateway /v1/meta document: {error}"))?;
+    if let Some(error) = meta.compatibility_error() {
+        return Err(format!("remote gateway is incompatible: {error}"));
+    }
+    Ok(meta)
 }
 
 /// 仅在就绪等待超时时重试；明确的启动失败/停止立即返回，避免掩盖真实错误。
@@ -663,5 +760,166 @@ mod tests {
         );
         drop(guard);
         assert!(!lock_path.exists());
+    }
+
+    fn desktop_paths(dir: &tempfile::TempDir) -> ConfigPaths {
+        ConfigPaths::from_config_path(dir.path().join(config::DEFAULT_CONFIG_FILE_NAME))
+            .expect("absolute temp config path")
+    }
+
+    #[test]
+    fn desktop_connection_source_reads_and_persists_real_config_v2() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = desktop_paths(&dir);
+        let mut settings = DesktopSettings::default();
+        settings.startup.retry_attempts = 7;
+        settings.logging.level = config::LogLevel::Debug;
+        settings
+            .save_to(&paths.config_path)
+            .expect("seed v2 config");
+
+        let source = DesktopConnectionSettingsSource {
+            paths: paths.clone(),
+        };
+        let initial = source.load().expect("load local defaults");
+        assert_eq!(initial.mode, UiConnectionMode::Local);
+        assert_eq!(initial.api_url, None);
+        assert!(!initial.allow_insecure);
+
+        let requested = UiConnectionSettings {
+            mode: UiConnectionMode::Remote,
+            api_url: Some("https://gateway.example.test".to_owned()),
+            allow_insecure: false,
+        };
+        let saved = source.save(&requested).expect("save remote connection");
+        assert_eq!(saved, requested);
+
+        let raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&paths.config_path).expect("read saved config"),
+        )
+        .expect("saved config JSON");
+        assert_eq!(raw["version"], 2);
+        assert_eq!(raw["connection"]["mode"], "remote");
+        assert_eq!(raw["connection"]["api_url"], "https://gateway.example.test");
+        assert_eq!(raw["connection"]["allow_insecure"], false);
+        assert_eq!(raw["startup"]["retry_attempts"], 7);
+        assert_eq!(raw["logging"]["level"], "debug");
+
+        let reloaded = source.load().expect("reload remote connection");
+        assert_eq!(reloaded, requested);
+    }
+
+    #[test]
+    fn desktop_connection_source_rejects_invalid_connection_without_touching_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = desktop_paths(&dir);
+        DesktopSettings::default()
+            .save_to(&paths.config_path)
+            .expect("seed v2 config");
+        let before = fs::read(&paths.config_path).expect("read seed config");
+        let source = DesktopConnectionSettingsSource {
+            paths: paths.clone(),
+        };
+
+        let plaintext = UiConnectionSettings {
+            mode: UiConnectionMode::Remote,
+            api_url: Some("http://gateway.example.test".to_owned()),
+            allow_insecure: false,
+        };
+        let error = source.save(&plaintext).expect_err("plaintext needs opt-in");
+        assert!(error.contains("connection.api_url"), "{error}");
+        assert_eq!(
+            fs::read(&paths.config_path).expect("config still readable"),
+            before,
+            "a rejected save must not touch config.json"
+        );
+
+        let local_with_url = UiConnectionSettings {
+            mode: UiConnectionMode::Local,
+            api_url: Some("https://gateway.example.test".to_owned()),
+            allow_insecure: false,
+        };
+        assert!(source.save(&local_with_url).is_err());
+        let missing_url = UiConnectionSettings {
+            mode: UiConnectionMode::Remote,
+            api_url: None,
+            allow_insecure: false,
+        };
+        assert!(source.save(&missing_url).is_err());
+        assert_eq!(
+            fs::read(&paths.config_path).expect("config still readable"),
+            before
+        );
+    }
+
+    fn meta_server(body: String) -> (String, tokio::runtime::Runtime) {
+        let app = axum::Router::new().route(
+            "/v1/meta",
+            axum::routing::get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }),
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("meta test runtime");
+        let listener = runtime
+            .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
+            .expect("bind meta test listener");
+        let base = format!("http://{}", listener.local_addr().expect("listener addr"));
+        runtime.spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (base, runtime)
+    }
+
+    fn client_for(base: &str, timeout: Duration) -> Arc<dyn ChironClient> {
+        let config = ClientConfig::new(base)
+            .expect("loopback client config")
+            .with_request_timeout(timeout)
+            .expect("request timeout");
+        Arc::new(HttpChironClient::new(config).expect("HTTP client"))
+    }
+
+    #[test]
+    fn remote_meta_probe_accepts_only_the_expected_server_protocol() {
+        let good = r#"{"success":true,"data":{"server_name":"chiron-server","server_version":"2.270101.1","protocol_version":1,"contract":"chiron","contract_version":7,"features":{"auth_password":true,"cua_remote":false},"auth":{"required":true,"login_methods":["password"],"local_owner_bootstrap":false},"bootstrap":{"local_owner_bootstrap":false,"administrator_initialization":"operator_cli"}}}"#;
+        let (base, runtime) = meta_server(good.to_owned());
+        let meta = probe_remote_gateway(&client_for(&base, Duration::from_secs(2)))
+            .expect("reference protocol is accepted");
+        assert_eq!(meta.server_version, "2.270101.1");
+        assert!(meta.features.auth_password);
+        assert!(!meta.features.cua_remote);
+        drop(runtime);
+
+        let wrong_protocol = good.replace("\"protocol_version\":1", "\"protocol_version\":2");
+        let (base, runtime) = meta_server(wrong_protocol);
+        let error = probe_remote_gateway(&client_for(&base, Duration::from_secs(2)))
+            .expect_err("protocol mismatch must fail startup");
+        assert!(error.contains("incompatible"), "{error}");
+        drop(runtime);
+
+        let wrong_server = good.replace("chiron-server", "some-other-server");
+        let (base, runtime) = meta_server(wrong_server);
+        let error = probe_remote_gateway(&client_for(&base, Duration::from_secs(2)))
+            .expect_err("unknown server name must fail startup");
+        assert!(error.contains("incompatible"), "{error}");
+        drop(runtime);
+    }
+
+    #[test]
+    fn remote_meta_probe_reports_an_unreachable_server_as_a_startup_error() {
+        // Accepts the TCP connection but never answers, so the probe must time out and report
+        // a real error instead of letting the UI hang on a login page.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind silent listener");
+        let base = format!("http://{}", listener.local_addr().expect("listener addr"));
+        let error = probe_remote_gateway(&client_for(&base, Duration::from_secs(1)))
+            .expect_err("silent server must fail the probe");
+        assert!(error.contains("/v1/meta"), "{error}");
+        drop(listener);
     }
 }

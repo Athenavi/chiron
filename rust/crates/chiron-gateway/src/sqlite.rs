@@ -290,6 +290,22 @@ impl AuthStore for SqliteAuthStore {
             .map(auth_user_from_store)
     }
 
+    fn is_token_digest_active(&self, token_digest: &str) -> bool {
+        if token_digest.trim().is_empty() {
+            return false;
+        }
+        let now = chiron_store::now_ms();
+        let Ok(Some(record)) = self.store.find_valid_token(token_digest, now) else {
+            return false;
+        };
+        // 与 resolve_token 一样，令牌必须仍能解析到存在的用户；删除用户后旧令牌立即失效。
+        self.store
+            .get_user(&record.user_id)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     fn revoke_token(&self, token: &str) -> bool {
         if token.trim().is_empty() {
             return false;
@@ -1454,6 +1470,26 @@ impl SkillStore for SqliteSkillStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_token_digest_tracks_revocation_and_unknown_digests() {
+        let store = Arc::new(SqliteStore::open_in_memory().expect("in-memory store"));
+        let auth = SqliteAuthStore::new(store);
+        let user = auth
+            .create_user(NewUser::with_password(
+                "digest@example.test",
+                "Chiron-Digest-Test-1!",
+            ))
+            .expect("create user");
+        let token = auth.try_issue_token(&user).expect("issue token");
+        let digest = token_digest(&token);
+        assert!(auth.is_token_digest_active(&digest));
+        assert!(!auth.is_token_digest_active(""));
+        assert!(!auth.is_token_digest_active(&token));
+        assert!(!auth.is_token_digest_active(&"0".repeat(64)));
+        assert!(auth.revoke_token(&token));
+        assert!(!auth.is_token_digest_active(&digest));
+    }
 
     #[test]
     fn milliseconds_map_to_rfc3339_seconds() {

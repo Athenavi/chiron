@@ -248,7 +248,10 @@ impl AppShell {
         };
         let theme = self.dsh.name;
         let lang = self.lang;
-        let page = cx.new(|cx| SettingsPage::new(Some(client), theme, lang, cx));
+        let connection_source = self.connection_settings_source.clone();
+        let page = cx.new(|cx| {
+            SettingsPage::new_with_connection(Some(client), theme, lang, connection_source, cx)
+        });
         let subscription = cx.subscribe(
             &page,
             |shell: &mut AppShell, _page, event: &SettingsEvent, cx| {
@@ -495,7 +498,9 @@ impl AppShell {
         let client = self.client.clone()?;
         let theme = self.dsh;
         let lang = self.lang;
-        let page = cx.new(|_| LoginPage::new(client, theme, lang));
+        let disable_local_owner = self.disable_local_owner_login;
+        let page =
+            cx.new(|_| LoginPage::with_client_options(client, theme, lang, !disable_local_owner));
         let subscription = cx.subscribe(
             &page,
             |shell: &mut AppShell, _page, event: &LoginEvent, cx| {

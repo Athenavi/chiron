@@ -49,6 +49,7 @@ use crate::protocol::{
     parse_session, parse_session_list, parse_skill, parse_skill_page, parse_turn_result,
     parse_usage, parse_workspace_file, parse_workspace_tree, sanitize_server_message,
 };
+use crate::runtime_settings;
 use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
@@ -330,6 +331,17 @@ impl ChironClient for HttpChironClient {
             RequestAuth::Token(&token),
         )
         .await
+    }
+
+    async fn server_meta(&self) -> Result<crate::ServerMeta, ClientError> {
+        let value = self
+            .fetch_json(
+                Method::GET,
+                protocol::server_meta_endpoint(&self.config),
+                RequestAuth::None,
+            )
+            .await?;
+        protocol::parse_server_meta(value)
     }
 
     async fn update_profile(
@@ -624,6 +636,24 @@ impl ChironClient for HttpChironClient {
                 Method::GET,
                 protocol::workspace_file_endpoint(&self.config, path),
                 RequestAuth::Stored,
+            )
+            .await?;
+        parse_workspace_file(value)
+    }
+
+    async fn write_workspace_file(
+        &self,
+        path: &str,
+        content: &str,
+    ) -> Result<WorkspaceFile, ClientError> {
+        let body = crate::workspace::workspace_write_body(content)?;
+        let value = self
+            .send_json(
+                Method::PUT,
+                crate::workspace::workspace_write_endpoint(&self.config, path),
+                RequestAuth::Stored,
+                body,
+                &[],
             )
             .await?;
         parse_workspace_file(value)
@@ -1191,6 +1221,43 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         protocol::parse_admin_audit_page(value)
+    }
+
+    async fn get_runtime_settings(
+        &self,
+    ) -> Result<crate::runtime_settings::RuntimeSettingsView, ClientError> {
+        let value = self
+            .fetch_json(
+                Method::GET,
+                runtime_settings::runtime_settings_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        runtime_settings::parse_runtime_settings(value)
+    }
+
+    async fn update_runtime_setting(
+        &self,
+        key: &str,
+        value: Value,
+        expected_revision: u64,
+    ) -> Result<crate::runtime_settings::RuntimeSettingView, ClientError> {
+        if key.trim().is_empty() {
+            return Err(ClientError::Config(
+                "runtime setting key must not be empty".to_owned(),
+            ));
+        }
+        let body = runtime_settings::update_runtime_setting_body(value, expected_revision)?;
+        let value = self
+            .send_json(
+                Method::PUT,
+                runtime_settings::runtime_setting_endpoint(&self.config, key),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        runtime_settings::parse_runtime_setting(value)
     }
 
     async fn run_agent(&self, id: &str, message: &str) -> Result<AgentRunResult, ClientError> {

@@ -56,17 +56,20 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chiron_client::{
-    AuthUser, ChironClient, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN,
+    AuthUser, ChironClient, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, ServerMeta,
     UserPreferences,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
 use gpui_kit::*;
 
 use crate::VERSION;
-use crate::components::{Button, ButtonSize, apply_type, color, focus_ring};
+use crate::components::{
+    Button, ButtonSize, ButtonVariant, InputField, apply_type, color, focus_ring,
+};
 use crate::dsh_theme::{DshPalette, dsh_theme_for};
 use crate::dsh_tokens::{
     DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_SPACE_4, DSH_SPACE_6, DSH_SPACE_8,
@@ -109,6 +112,16 @@ pub trait SettingsDataSource: Send + Sync {
     ) -> SettingsFuture<'a, Result<UserPreferences, ClientError>>;
     /// 对应 `ChironClient::current_session`（`GET /v1/auth/session`），仅用于可选账户区块。
     fn current_user<'a>(&'a self) -> SettingsFuture<'a, Result<AuthUser, ClientError>>;
+
+    /// 对应 `ChironClient::server_meta`（未认证的 `GET /v1/meta`）。默认实现声明不可用，
+    /// 仅供真实客户端适配器覆盖；设置页不会因此显示伪造的服务器信息。
+    fn server_meta<'a>(&'a self) -> SettingsFuture<'a, Result<ServerMeta, ClientError>> {
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "server metadata is not available from this settings source".to_owned(),
+            ))
+        })
+    }
 }
 
 struct ClientSettingsSource(Arc<dyn ChironClient>);
@@ -127,6 +140,139 @@ impl SettingsDataSource for ClientSettingsSource {
 
     fn current_user<'a>(&'a self) -> SettingsFuture<'a, Result<AuthUser, ClientError>> {
         Box::pin(async move { self.0.current_session().await })
+    }
+
+    fn server_meta<'a>(&'a self) -> SettingsFuture<'a, Result<ServerMeta, ClientError>> {
+        Box::pin(async move { self.0.server_meta().await })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 桌面连接设置（config.json v2 的连接槽）
+// ---------------------------------------------------------------------------
+
+/// 连接模式；与桌面配置的 `connection.mode` 一一对应。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectionMode {
+    /// 使用内嵌回环网关。
+    #[default]
+    Local,
+    /// 显式连接远程服务器。
+    Remote,
+}
+
+impl ConnectionMode {
+    /// 两种模式的展示顺序。
+    pub const ALL: [Self; 2] = [Self::Local, Self::Remote];
+
+    /// 稳定的配置/无障碍标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+        }
+    }
+}
+
+/// 桌面 `config.json` v2 的 `connection` 槽。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConnectionSettings {
+    /// local 或 remote。
+    pub mode: ConnectionMode,
+    /// remote 模式下必填的服务器基址；local 模式下必须为 `None`。
+    pub api_url: Option<String>,
+    /// 仅 remote 模式的明文 HTTP 显式选择；HTTPS/local 必须为 `false`。
+    pub allow_insecure: bool,
+}
+
+impl ConnectionSettings {
+    /// 构造一组连接值。
+    pub fn new(mode: ConnectionMode, api_url: Option<String>, allow_insecure: bool) -> Self {
+        Self {
+            mode,
+            api_url,
+            allow_insecure,
+        }
+    }
+}
+
+/// 宿主提供的连接配置读写接口。
+///
+/// 桌面端用真实 `config.json` v2 实现；浏览器壳没有该文件，因此不注入本接口，页面也
+/// 不显示连接设置，而不是渲染一个假开关。保存只更新 `connection` 槽，不改动用户的其他
+/// 桌面配置；下次启动时生效。
+pub trait ConnectionSettingsSource: Send + Sync {
+    /// 读取当前生效的连接配置。
+    fn load(&self) -> Result<ConnectionSettings, String>;
+    /// 校验并持久化连接配置，返回实际写入的值。
+    fn save(&self, settings: &ConnectionSettings) -> Result<ConnectionSettings, String>;
+}
+
+/// 连接设置保存后的用户可见状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionNotice {
+    /// 已真实写入 `config.json`。
+    Saved,
+    /// 宿主拒绝或写入失败，文本已由宿主给出（不含凭据）。
+    Error(String),
+}
+
+/// 连接设置的可编辑草稿；已保存值只有在宿主确认后才会更新。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConnectionEditor {
+    draft: ConnectionSettings,
+    saved: ConnectionSettings,
+    notice: Option<ConnectionNotice>,
+}
+
+impl ConnectionEditor {
+    fn from_saved(saved: ConnectionSettings) -> Self {
+        Self {
+            draft: saved.clone(),
+            saved,
+            notice: None,
+        }
+    }
+
+    fn set_mode(&mut self, mode: ConnectionMode) {
+        self.draft.mode = mode;
+        self.notice = None;
+    }
+
+    fn set_allow_insecure(&mut self, allow: bool) {
+        self.draft.allow_insecure = allow;
+        self.notice = None;
+    }
+
+    /// 把当前草稿与 URL 输入变成真实提交值：local 模式绝不携带远程字段。
+    fn target(&self, raw_url: &str) -> ConnectionSettings {
+        let api_url = match self.draft.mode {
+            ConnectionMode::Local => None,
+            ConnectionMode::Remote => {
+                let trimmed = raw_url.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+        };
+        ConnectionSettings {
+            mode: self.draft.mode,
+            api_url,
+            allow_insecure: self.draft.mode == ConnectionMode::Remote && self.draft.allow_insecure,
+        }
+    }
+
+    fn apply_save(&mut self, result: Result<ConnectionSettings, String>) {
+        match result {
+            Ok(saved) => {
+                self.draft = saved.clone();
+                self.saved = saved;
+                self.notice = Some(ConnectionNotice::Saved);
+            }
+            Err(error) => self.notice = Some(ConnectionNotice::Error(error)),
+        }
+    }
+
+    fn saved(&self) -> &ConnectionSettings {
+        &self.saved
     }
 }
 
@@ -863,6 +1009,19 @@ pub struct SettingsPage {
     source: Option<Arc<dyn SettingsDataSource>>,
     theme_focus: [FocusHandle; 2],
     language_focus: [FocusHandle; 3],
+    connection_source: Option<Arc<dyn ConnectionSettingsSource>>,
+    connection: Option<ConnectionEditor>,
+    connection_load_error: Option<String>,
+    connection_url_input: Option<Entity<InputState>>,
+    server_meta: ServerMetaState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ServerMetaState {
+    Disabled,
+    Loading,
+    Loaded(ServerMeta),
+    Failed(SettingsError),
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -882,6 +1041,21 @@ impl SettingsPage {
         Self::with_source(source, theme, lang, cx)
     }
 
+    /// 桌面构造：偏好来源与连接配置来源均由宿主注入。
+    ///
+    /// `connection_source` 为 `None` 时不显示连接设置（浏览器壳没有桌面 config.json）。
+    pub fn new_with_connection(
+        client: Option<Arc<dyn ChironClient>>,
+        theme: ThemeName,
+        lang: Lang,
+        connection_source: Option<Arc<dyn ConnectionSettingsSource>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let source = client
+            .map(|client| Arc::new(ClientSettingsSource(client)) as Arc<dyn SettingsDataSource>);
+        Self::with_sources(source, connection_source, theme, lang, cx)
+    }
+
     /// 可注入数据源的构造（Shell 嵌入/测试替身用）；行为同 [`Self::new`]。
     pub fn with_source(
         source: Option<Arc<dyn SettingsDataSource>>,
@@ -889,13 +1063,46 @@ impl SettingsPage {
         lang: Lang,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_sources(source, None, theme, lang, cx)
+    }
+
+    fn with_sources(
+        source: Option<Arc<dyn SettingsDataSource>>,
+        connection_source: Option<Arc<dyn ConnectionSettingsSource>>,
+        theme: ThemeName,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (connection, connection_load_error) = match connection_source.as_ref() {
+            Some(connection_source) => match connection_source.load() {
+                Ok(settings) => (Some(ConnectionEditor::from_saved(settings)), None),
+                Err(error) => (None, Some(error)),
+            },
+            None => (None, None),
+        };
+        let server_meta = if connection
+            .as_ref()
+            .is_some_and(|editor| editor.saved().mode == ConnectionMode::Remote)
+        {
+            ServerMetaState::Loading
+        } else {
+            ServerMetaState::Disabled
+        };
         let mut page = Self {
             state: SettingsState::new(theme, lang),
             source,
             theme_focus: [cx.focus_handle(), cx.focus_handle()],
             language_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            connection_source,
+            connection,
+            connection_load_error,
+            connection_url_input: None,
+            server_meta,
         };
         page.reload(cx);
+        if page.server_meta == ServerMetaState::Loading {
+            page.start_server_meta_load(cx);
+        }
         page
     }
 
@@ -957,6 +1164,95 @@ impl SettingsPage {
     ) {
         let effect = self.state.apply_load(token, result);
         self.handle_effect(effect, cx);
+    }
+
+    /// 首次渲染时创建 URL 输入框（仅注入了连接配置来源的桌面宿主）。
+    fn ensure_connection_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connection_url_input.is_some() {
+            return;
+        }
+        let Some(editor) = self.connection.as_ref() else {
+            return;
+        };
+        let value = editor.draft.api_url.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://chiron.example.com")
+                .default_value(value)
+        });
+        self.connection_url_input = Some(input);
+    }
+
+    fn reload_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.connection_source.clone() else {
+            return;
+        };
+        match source.load() {
+            Ok(settings) => {
+                let remote = settings.mode == ConnectionMode::Remote;
+                let value = settings.api_url.clone().unwrap_or_default();
+                self.connection = Some(ConnectionEditor::from_saved(settings));
+                self.connection_load_error = None;
+                if let Some(input) = self.connection_url_input.as_ref() {
+                    input.update(cx, |state, cx| state.set_value(value, window, cx));
+                }
+                if remote {
+                    self.start_server_meta_load(cx);
+                } else {
+                    self.server_meta = ServerMetaState::Disabled;
+                }
+            }
+            Err(error) => {
+                self.connection = None;
+                self.connection_load_error = Some(error);
+                self.server_meta = ServerMetaState::Disabled;
+            }
+        }
+        cx.notify();
+    }
+
+    /// 提交当前连接草稿；成功值以宿主返回值为准，失败保留草稿并显示错误。
+    fn save_connection(&mut self, raw_url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.connection_source.clone() else {
+            return;
+        };
+        let Some(editor) = self.connection.as_mut() else {
+            return;
+        };
+        let target = editor.target(raw_url);
+        let result = source.save(&target);
+        editor.apply_save(result);
+        if let Some(input) = self.connection_url_input.as_ref() {
+            let value = editor.draft.api_url.clone().unwrap_or_default();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn start_server_meta_load(&mut self, cx: &mut Context<Self>) {
+        self.server_meta = ServerMetaState::Loading;
+        let Some(source) = self.source.clone() else {
+            self.server_meta = ServerMetaState::Failed(SettingsError::unavailable(
+                "no settings client is configured",
+            ));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = source.server_meta().await;
+            let _ = this.update(cx, |page, cx| {
+                page.server_meta = match result {
+                    Ok(meta) => match meta.compatibility_error() {
+                        Some(error) => {
+                            ServerMetaState::Failed(SettingsError::invalid_response(error))
+                        }
+                        None => ServerMetaState::Loaded(meta),
+                    },
+                    Err(error) => ServerMetaState::Failed(SettingsError::from(error)),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn choose_theme(&mut self, theme: ThemeName, cx: &mut Context<Self>) {
@@ -1097,6 +1393,10 @@ impl SettingsPage {
             .when_some(status, |this, status| this.child(status))
             .child(self.theme_section(palette, lang, cx))
             .child(self.language_section(palette, lang, cx))
+            .when_some(
+                self.connection_section(palette, lang, cx),
+                |this, section| this.child(section),
+            )
             .child(self.about_section(palette, lang))
             .when_some(account, |this, account| this.child(account))
             .child(self.unsupported_section(palette, lang))
@@ -1220,6 +1520,335 @@ impl SettingsPage {
                 T::LanguageDescription,
                 body,
             )))
+    }
+
+    fn connection_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.connection_source.as_ref()?;
+        let mut section = div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(group_heading(palette, lang, T::ConnectionSection));
+
+        if let Some(error) = &self.connection_load_error {
+            let card = settings_card(palette)
+                .child(
+                    apply_type(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(color(palette.accessible.error)),
+                        DSH_TYPE_CONTROL_STRONG,
+                    )
+                    .child(text(lang, T::ConnectionLoadErrorTitle)),
+                )
+                .child(
+                    apply_type(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.secondary)),
+                        DSH_TYPE_SMALL,
+                    )
+                    .child(error.clone()),
+                )
+                .child(
+                    Button::outline("settings-connection-retry", palette)
+                        .label(text(lang, T::ConnectionRetry))
+                        .size(ButtonSize::Sm)
+                        .accessibility_id("settings-connection-retry")
+                        .on_click(cx.listener(
+                            |this: &mut SettingsPage,
+                             _event: &ClickEvent,
+                             window: &mut Window,
+                             cx: &mut Context<SettingsPage>| {
+                                this.reload_connection(window, cx);
+                            },
+                        )),
+                );
+            return Some(section.child(card).into_any_element());
+        }
+
+        let editor = self.connection.as_ref()?;
+        let draft = &editor.draft;
+        let saved_remote = editor.saved().mode == ConnectionMode::Remote;
+
+        let mode_buttons: Vec<AnyElement> = ConnectionMode::ALL
+            .iter()
+            .map(|mode| {
+                let mode = *mode;
+                let selected = draft.mode == mode;
+                let label = match mode {
+                    ConnectionMode::Local => text(lang, T::ModeLocal),
+                    ConnectionMode::Remote => text(lang, T::ModeRemote),
+                };
+                let id = format!("settings-connection-mode-{}", mode.id());
+                let mut button = Button::new(id.clone(), palette)
+                    .variant(if selected {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Outline
+                    })
+                    .label(label)
+                    .size(ButtonSize::Sm)
+                    .accessibility_id(id)
+                    .aria_label(label)
+                    .on_click(cx.listener(
+                        move |this: &mut SettingsPage,
+                              _event: &ClickEvent,
+                              _window: &mut Window,
+                              cx: &mut Context<SettingsPage>| {
+                            if let Some(editor) = this.connection.as_mut() {
+                                editor.set_mode(mode);
+                            }
+                            cx.notify();
+                        },
+                    ));
+                if selected {
+                    button = button.icon(IconKind::Check);
+                }
+                button.into_any_element()
+            })
+            .collect();
+
+        let mut card = settings_card(palette).child(setting_row(
+            palette,
+            lang,
+            T::ConnectionModeRow,
+            T::ConnectionModeDescription,
+            div()
+                .flex_row_dir(cx)
+                .flex_wrap()
+                .gap(px(DSH_SPACE_8))
+                .children(mode_buttons),
+        ));
+
+        if draft.mode == ConnectionMode::Remote {
+            if let Some(input) = self.connection_url_input.as_ref() {
+                card = card.child(setting_row(
+                    palette,
+                    lang,
+                    T::ApiUrlRow,
+                    T::ApiUrlDescription,
+                    InputField::new(input, palette)
+                        .aria_label(text(lang, T::ApiUrlRow))
+                        .accessibility_id("settings-connection-api-url"),
+                ));
+            }
+            let allow_label = if draft.allow_insecure {
+                text(lang, T::AllowInsecureOn)
+            } else {
+                text(lang, T::AllowInsecureOff)
+            };
+            card = card.child(setting_row(
+                palette,
+                lang,
+                T::AllowInsecureRow,
+                T::AllowInsecureDescription,
+                Button::outline("settings-connection-allow-insecure", palette)
+                    .label(allow_label)
+                    .size(ButtonSize::Sm)
+                    .accessibility_id("settings-connection-allow-insecure")
+                    .aria_label(text(lang, T::AllowInsecureRow))
+                    .when(draft.allow_insecure, |button| button.icon(IconKind::Check))
+                    .on_click(cx.listener(
+                        |this: &mut SettingsPage,
+                         _event: &ClickEvent,
+                         _window: &mut Window,
+                         cx: &mut Context<SettingsPage>| {
+                            if let Some(editor) = this.connection.as_mut() {
+                                editor.set_allow_insecure(!editor.draft.allow_insecure);
+                            }
+                            cx.notify();
+                        },
+                    )),
+            ));
+        }
+
+        card = card.child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(text(lang, T::ConnectionRestartNote)),
+        );
+
+        if draft.mode != editor.saved().mode
+            || draft.api_url != editor.saved().api_url
+            || draft.allow_insecure != editor.saved().allow_insecure
+        {
+            card = card.child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, T::UnsavedChanges)),
+            );
+        }
+
+        match &editor.notice {
+            Some(ConnectionNotice::Saved) => {
+                card = card.child(status_line(
+                    lang,
+                    cx,
+                    IconKind::Check,
+                    T::ConnectionSaved,
+                    palette.accessible.success,
+                ));
+            }
+            Some(ConnectionNotice::Error(error)) => {
+                card = card.child(
+                    div()
+                        .v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(DSH_SPACE_4))
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.accessible.error)),
+                                DSH_TYPE_SMALL_STRONG,
+                            )
+                            .child(text(lang, T::ConnectionSaveFailed)),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(error.clone()),
+                        ),
+                );
+            }
+            None => {}
+        }
+
+        card = card.child(
+            Button::primary("settings-connection-save", palette)
+                .label(text(lang, T::SaveConnection))
+                .size(ButtonSize::Sm)
+                .accessibility_id("settings-connection-save")
+                .on_click(cx.listener(
+                    |this: &mut SettingsPage,
+                     _event: &ClickEvent,
+                     window: &mut Window,
+                     cx: &mut Context<SettingsPage>| {
+                        let raw_url = this
+                            .connection_url_input
+                            .as_ref()
+                            .map(|input| input.read(cx).value().to_string())
+                            .unwrap_or_default();
+                        this.save_connection(&raw_url, window, cx);
+                    },
+                )),
+        );
+
+        if saved_remote {
+            let mut server_info = div()
+                .v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(DSH_SPACE_6))
+                .pt(px(DSH_SPACE_12))
+                .border_t(px(DSH_HAIRLINE_WIDTH))
+                .border_color(color(palette.border.l2))
+                .child(
+                    apply_type(
+                        div().text_color(color(palette.label.primary)),
+                        DSH_TYPE_SMALL_STRONG,
+                    )
+                    .child(text(lang, T::ServerInfoTitle)),
+                );
+            match &self.server_meta {
+                ServerMetaState::Disabled | ServerMetaState::Loading => {
+                    server_info = server_info.child(status_line(
+                        lang,
+                        cx,
+                        IconKind::Spinner,
+                        T::ServerInfoLoading,
+                        palette.label.secondary,
+                    ));
+                }
+                ServerMetaState::Loaded(meta) => {
+                    let version = format!(
+                        "{} {} · protocol {} · {} v{}",
+                        meta.server_name,
+                        meta.server_version,
+                        meta.protocol_version,
+                        meta.contract,
+                        meta.contract_version
+                    );
+                    server_info = server_info
+                        .child(info_line(palette, lang, cx, T::ServerInfoVersion, version))
+                        .child(info_line(
+                            palette,
+                            lang,
+                            cx,
+                            T::ServerInfoEnabled,
+                            join_features(meta.features.enabled()),
+                        ))
+                        .child(info_line(
+                            palette,
+                            lang,
+                            cx,
+                            T::ServerInfoUnavailable,
+                            join_features(meta.features.unavailable()),
+                        ));
+                }
+                ServerMetaState::Failed(error) => {
+                    server_info = server_info.child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.error)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(format!(
+                            "{}: {}",
+                            text(lang, T::ServerInfoLoadFailed),
+                            error_reason(lang, error.kind())
+                        )),
+                    );
+                    server_info = server_info.child(
+                        Button::outline("settings-server-info-retry", palette)
+                            .label(text(lang, T::ServerInfoRetry))
+                            .size(ButtonSize::Sm)
+                            .accessibility_id("settings-server-info-retry")
+                            .on_click(cx.listener(
+                                |this: &mut SettingsPage,
+                                 _event: &ClickEvent,
+                                 _window: &mut Window,
+                                 cx: &mut Context<SettingsPage>| {
+                                    this.start_server_meta_load(cx);
+                                    cx.notify();
+                                },
+                            )),
+                    );
+                }
+            }
+            card = card.child(server_info);
+        }
+
+        section = section.child(card);
+        Some(section.into_any_element())
     }
 
     fn theme_tile(
@@ -1565,10 +2194,11 @@ impl SettingsPage {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 页面自身的配色/文案只跟随**已确认**的主题/语言；保存进行中的乐观值只影响选项选中态。
         let palette = dsh_theme_for(self.state.theme()).palette;
         let lang = self.state.language();
+        self.ensure_connection_input(window, cx);
         let content = self.render_content(palette, lang, cx);
         div()
             .id("settings-page")
@@ -1667,6 +2297,42 @@ fn status_line(
             .child(text(lang, key)),
         )
         .into_any_element()
+}
+
+fn info_line(palette: DshPalette, lang: Lang, cx: &App, label: T, value: String) -> AnyElement {
+    div()
+        .flex_row_dir(cx)
+        .items_start()
+        .gap(px(DSH_SPACE_8))
+        .w_full()
+        .min_w_0()
+        .child(
+            apply_type(
+                div().flex_none().text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(text(lang, label)),
+        )
+        .child(
+            apply_type(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.primary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(value),
+        )
+        .into_any_element()
+}
+
+fn join_features(features: Vec<&'static str>) -> String {
+    if features.is_empty() {
+        "—".to_owned()
+    } else {
+        features.join(", ")
+    }
 }
 
 fn error_banner(
@@ -1835,6 +2501,31 @@ enum T {
     AboutSection,
     VersionLabel,
     VersionDescription,
+    ConnectionSection,
+    ConnectionModeRow,
+    ConnectionModeDescription,
+    ModeLocal,
+    ModeRemote,
+    ApiUrlRow,
+    ApiUrlDescription,
+    AllowInsecureRow,
+    AllowInsecureDescription,
+    AllowInsecureOn,
+    AllowInsecureOff,
+    SaveConnection,
+    ConnectionRestartNote,
+    UnsavedChanges,
+    ConnectionSaved,
+    ConnectionSaveFailed,
+    ConnectionLoadErrorTitle,
+    ConnectionRetry,
+    ServerInfoTitle,
+    ServerInfoLoading,
+    ServerInfoVersion,
+    ServerInfoEnabled,
+    ServerInfoUnavailable,
+    ServerInfoLoadFailed,
+    ServerInfoRetry,
 }
 
 impl T {
@@ -1872,6 +2563,31 @@ impl T {
         Self::AboutSection,
         Self::VersionLabel,
         Self::VersionDescription,
+        Self::ConnectionSection,
+        Self::ConnectionModeRow,
+        Self::ConnectionModeDescription,
+        Self::ModeLocal,
+        Self::ModeRemote,
+        Self::ApiUrlRow,
+        Self::ApiUrlDescription,
+        Self::AllowInsecureRow,
+        Self::AllowInsecureDescription,
+        Self::AllowInsecureOn,
+        Self::AllowInsecureOff,
+        Self::SaveConnection,
+        Self::ConnectionRestartNote,
+        Self::UnsavedChanges,
+        Self::ConnectionSaved,
+        Self::ConnectionSaveFailed,
+        Self::ConnectionLoadErrorTitle,
+        Self::ConnectionRetry,
+        Self::ServerInfoTitle,
+        Self::ServerInfoLoading,
+        Self::ServerInfoVersion,
+        Self::ServerInfoEnabled,
+        Self::ServerInfoUnavailable,
+        Self::ServerInfoLoadFailed,
+        Self::ServerInfoRetry,
     ];
 }
 
@@ -2034,6 +2750,141 @@ const TEXT: &[(T, [&str; 3])] = &[
             "إصدار Chiron Desktop المثبّت حاليًا.",
         ],
     ),
+    (T::ConnectionSection, ["连接", "Connection", "الاتصال"]),
+    (
+        T::ConnectionModeRow,
+        ["连接模式", "Connection mode", "وضع الاتصال"],
+    ),
+    (
+        T::ConnectionModeDescription,
+        [
+            "本地模式使用内嵌网关；远程模式连接到指定服务器，不启动内嵌网关或数据库。保存后需要重启 Chiron。",
+            "Local uses the embedded gateway; remote connects to the configured server without starting the embedded gateway or database. Restart Chiron after saving.",
+            "يستخدم الوضع المحلي البوابة المدمجة؛ يتصل الوضع البعيد بالخادم المحدد دون تشغيل البوابة أو قاعدة البيانات المدمجة. أعد تشغيل Chiron بعد الحفظ.",
+        ],
+    ),
+    (T::ModeLocal, ["本地", "Local", "محلي"]),
+    (T::ModeRemote, ["远程", "Remote", "بعيد"]),
+    (T::ApiUrlRow, ["服务器地址", "Server URL", "عنوان الخادم"]),
+    (
+        T::ApiUrlDescription,
+        [
+            "远程模式必填，例如 https://chiron.example.com；不要把用户名或密码写进 URL。",
+            "Required for remote mode, for example https://chiron.example.com. Never put credentials in the URL.",
+            "مطلوب في الوضع البعيد، مثل https://chiron.example.com. لا تضع بيانات الدخول في العنوان.",
+        ],
+    ),
+    (
+        T::AllowInsecureRow,
+        [
+            "允许不安全的 HTTP",
+            "Allow insecure HTTP",
+            "السماح بـ HTTP غير الآمن",
+        ],
+    ),
+    (
+        T::AllowInsecureDescription,
+        [
+            "仅用于明确接受的远程明文 HTTP；HTTPS 和本地模式必须关闭。生产环境请使用 HTTPS。",
+            "Only for explicitly accepted remote plaintext HTTP; it must stay off for HTTPS and local mode. Use HTTPS in production.",
+            "فقط لـ HTTP النصي البعيد المقبول صراحةً؛ يجب إيقافه مع HTTPS والوضع المحلي. استخدم HTTPS في الإنتاج.",
+        ],
+    ),
+    (
+        T::AllowInsecureOn,
+        [
+            "已允许（仅明文 HTTP）",
+            "Allowed (plain HTTP only)",
+            "مسموح (HTTP فقط)",
+        ],
+    ),
+    (T::AllowInsecureOff, ["未允许", "Not allowed", "غير مسموح"]),
+    (
+        T::SaveConnection,
+        ["保存连接设置", "Save connection", "حفظ الاتصال"],
+    ),
+    (
+        T::ConnectionRestartNote,
+        [
+            "保存会写入桌面 config.json 的连接设置；重启 Chiron 后生效。",
+            "Saving writes the connection settings to desktop config.json; restart Chiron to apply them.",
+            "يحفظ الإعداد في connection داخل config.json لسطح المكتب؛ أعد تشغيل Chiron للتطبيق.",
+        ],
+    ),
+    (
+        T::UnsavedChanges,
+        [
+            "有尚未保存的更改。",
+            "You have unsaved changes.",
+            "لديك تغييرات غير محفوظة.",
+        ],
+    ),
+    (
+        T::ConnectionSaved,
+        [
+            "已写入桌面 config.json；重启后生效。",
+            "Saved to desktop config.json; restart to apply.",
+            "تم الحفظ في config.json لسطح المكتب؛ أعد التشغيل للتطبيق.",
+        ],
+    ),
+    (
+        T::ConnectionSaveFailed,
+        [
+            "保存连接设置失败：",
+            "Couldn't save connection settings: ",
+            "تعذّر حفظ إعدادات الاتصال: ",
+        ],
+    ),
+    (
+        T::ConnectionLoadErrorTitle,
+        [
+            "无法读取连接设置",
+            "Couldn't load connection settings",
+            "تعذّر تحميل إعدادات الاتصال",
+        ],
+    ),
+    (T::ConnectionRetry, ["重试", "Retry", "إعادة المحاولة"]),
+    (
+        T::ServerInfoTitle,
+        [
+            "服务器信息（来自 /v1/meta）",
+            "Server information (from /v1/meta)",
+            "معلومات الخادم (من /v1/meta)",
+        ],
+    ),
+    (
+        T::ServerInfoLoading,
+        [
+            "正在读取服务器信息…",
+            "Loading server information...",
+            "جارٍ تحميل معلومات الخادم...",
+        ],
+    ),
+    (
+        T::ServerInfoVersion,
+        ["服务器与协议", "Server and protocol", "الخادم والبروتوكول"],
+    ),
+    (
+        T::ServerInfoEnabled,
+        ["可用能力", "Available capabilities", "القدرات المتاحة"],
+    ),
+    (
+        T::ServerInfoUnavailable,
+        [
+            "不可用能力",
+            "Unavailable capabilities",
+            "القدرات غير المتاحة",
+        ],
+    ),
+    (
+        T::ServerInfoLoadFailed,
+        [
+            "无法读取服务器信息",
+            "Couldn't load server information",
+            "تعذّر تحميل معلومات الخادم",
+        ],
+    ),
+    (T::ServerInfoRetry, ["重试读取", "Retry", "إعادة المحاولة"]),
 ];
 
 fn text(lang: Lang, key: T) -> &'static str {
@@ -2057,10 +2908,11 @@ mod tests {
     // 只做选择性导入：`use super::*` 会把父模块的 `gpui_kit::*`（含 `test` 宏）带进来，
     // 导致 `#[test]` 被解析成 gpui-kit 的宏并触发递归展开。测试不需要任何 GPUI 项。
     use super::{
+        ConnectionEditor, ConnectionMode, ConnectionNotice, ConnectionSettings,
         SettingsAccountState, SettingsDataSource, SettingsEffect, SettingsError, SettingsErrorKind,
         SettingsFuture, SettingsLoadPhase, SettingsRequestOutcome, SettingsState, SettingsValues,
-        T, error_reason, language_index, native_language_name, text, theme_icon, theme_index,
-        theme_label,
+        T, error_reason, join_features, language_index, native_language_name, text, theme_icon,
+        theme_index, theme_label,
     };
     use crate::i18n::Lang;
     use crate::icons::IconKind;
@@ -2840,5 +3692,83 @@ mod tests {
         }
         assert_eq!(crate::VERSION, env!("CARGO_PKG_VERSION"));
         assert_eq!(crate::VERSION, "2.270101.1");
+    }
+
+    #[test]
+    fn connection_target_omits_remote_fields_in_local_mode() {
+        let mut editor = ConnectionEditor::from_saved(ConnectionSettings::new(
+            ConnectionMode::Remote,
+            Some("https://gateway.example.test".to_owned()),
+            true,
+        ));
+        editor.set_mode(ConnectionMode::Local);
+        let local = editor.target("https://leftover.example.test");
+        assert_eq!(local.mode, ConnectionMode::Local);
+        assert_eq!(local.api_url, None);
+        assert!(!local.allow_insecure);
+
+        editor.set_mode(ConnectionMode::Remote);
+        editor.set_allow_insecure(true);
+        let remote = editor.target("  https://gateway.example.test  ");
+        assert_eq!(remote.mode, ConnectionMode::Remote);
+        assert_eq!(
+            remote.api_url.as_deref(),
+            Some("https://gateway.example.test")
+        );
+        assert!(remote.allow_insecure);
+        assert_eq!(editor.target("   ").api_url, None);
+    }
+
+    #[test]
+    fn connection_editor_only_adopts_values_after_successful_host_save() {
+        let mut editor = ConnectionEditor::from_saved(ConnectionSettings::new(
+            ConnectionMode::Local,
+            None,
+            false,
+        ));
+        editor.set_mode(ConnectionMode::Remote);
+        editor.set_allow_insecure(true);
+        let target = editor.target("http://gateway.example.test");
+        assert_eq!(
+            target.api_url.as_deref(),
+            Some("http://gateway.example.test")
+        );
+        editor.apply_save(Err("plaintext rejected".to_owned()));
+        assert_eq!(editor.saved().mode, ConnectionMode::Local);
+        assert_eq!(editor.saved().api_url, None);
+        // The URL stays in the input; the draft records only edits that can be persisted.
+        assert_eq!(editor.draft.mode, ConnectionMode::Remote);
+        assert!(editor.draft.allow_insecure);
+        assert_eq!(editor.draft.api_url, None);
+        assert_eq!(
+            editor.notice,
+            Some(ConnectionNotice::Error("plaintext rejected".to_owned()))
+        );
+
+        let saved = ConnectionSettings::new(
+            ConnectionMode::Remote,
+            Some("https://normalized.example.test".to_owned()),
+            false,
+        );
+        editor.apply_save(Ok(saved.clone()));
+        assert_eq!(editor.saved(), &saved);
+        assert_eq!(editor.draft, saved);
+        assert_eq!(editor.notice, Some(ConnectionNotice::Saved));
+    }
+
+    #[test]
+    fn server_feature_lists_do_not_hide_missing_capabilities() {
+        assert_eq!(join_features(Vec::new()), "—");
+        assert_eq!(join_features(vec!["sessions", "turns"]), "sessions, turns");
+        for lang in Lang::ALL {
+            for key in [
+                T::ConnectionSection,
+                T::SaveConnection,
+                T::ServerInfoTitle,
+                T::ServerInfoUnavailable,
+            ] {
+                assert!(!text(*lang, key).trim().is_empty(), "{key:?} in {lang:?}");
+            }
+        }
     }
 }

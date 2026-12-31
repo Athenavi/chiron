@@ -9,10 +9,15 @@
 //! - **Audit**：真实 `ChironClient::list_admin_audit`（`GET /v1/admin/audit?limit&offset=`）
 //!   的分页列表（时间、操作者、动作、目标、脱敏详情）。每次成功修改角色后把审计标记为过期，
 //!   再次进入 Audit 分区会自动重新读取。
+//! - **Settings**：真实 `ChironClient::get_runtime_settings` / `update_runtime_setting`
+//!   的 10 个白名单运行时设置。每项按服务端返回展示 effective / stored / default / source /
+//!   requiresRestart / restartPending / revision，并按值类型（bool / int / string / list）
+//!   编辑；保存携带期望 revision（CAS），只用服务端成功响应更新视图，保留真实 400 / 403 /
+//!   409 与 401 状态。成功写入同时把 Audit 标记为过期。
 //! - **门禁**：权限由 gateway 服务端真实校验。member / readonly 得到 403 时本页只显示
 //!   “没有管理权限”状态，不显示搜索、角色按钮或任何可操作假控件；401 时页面发出
 //!   [`AdminEvent::Unauthenticated`] 事件，由 Shell 切换到登录流程（本页不内嵌登录表单）。
-//! - **未实现项**：Monitor / Queue / Cache / Diagnostics / 全局 Settings / Shares / Personas /
+//! - **未实现项**：Monitor / Queue / Cache / Diagnostics / Shares / Personas /
 //!   DataStores / 备份导出 / 用户删除禁用邀请重置口令等只在页面底部以静态说明明确标注
 //!   “尚未实现”，不渲染假图表、假指标或假按钮。Provider/模型由 Models 页管理、用量与
 //!   账单位于 Billing 页，本页不重复宣称它们未实现。
@@ -43,6 +48,7 @@
 //!
 //! 页面不引用 `AppShell` 或 `shell::*` 的私有字段；桌面与 wasm 共用。
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -50,7 +56,8 @@ use std::sync::Arc;
 use chiron_client::{
     ADMIN_ASSIGNABLE_ROLES, ADMIN_ROLE_ADMIN, ADMIN_ROLE_LEGACY_USER, ADMIN_ROLE_MEMBER,
     ADMIN_ROLE_OWNER, ADMIN_ROLE_READONLY, AdminUser, AdminUserPage, AdminUserQuery, AuditPage,
-    AuditQuery, ChironClient, ClientError, TransportErrorKind,
+    AuditQuery, ChironClient, ClientError, RuntimeSettingView, RuntimeSettingsView,
+    TransportErrorKind,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -89,9 +96,9 @@ pub type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 pub type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// Admin 页面的最小数据源：只暴露 gateway 已真实提供的三个能力。
+/// Admin 页面的最小数据源：只暴露 gateway 已真实提供的能力。
 ///
-/// 故意没有删除用户、聊天指标、诊断或设置等方法——这些后端能力尚不存在，页面不能伪装。
+/// 故意没有删除用户、聊天指标、诊断等方法——这些后端能力尚不存在，页面不能伪装。
 pub trait AdminSource: Send + Sync {
     /// `GET /v1/admin/users`：当前租户的安全用户分页。
     fn list_users(
@@ -106,6 +113,15 @@ pub trait AdminSource: Send + Sync {
     ) -> AdminFuture<'_, Result<AdminUser, ClientError>>;
     /// `GET /v1/admin/audit`：当前租户的审计分页。
     fn list_audit(&self, query: AuditQuery) -> AdminFuture<'_, Result<AuditPage, ClientError>>;
+    /// `GET /v1/admin/settings`：全部白名单运行时设置的当前视图。
+    fn get_runtime_settings(&self) -> AdminFuture<'_, Result<RuntimeSettingsView, ClientError>>;
+    /// `PUT /v1/admin/settings/{key}`：以 CAS 更新一个类型化设置。
+    fn update_runtime_setting(
+        &self,
+        key: String,
+        value: serde_json::Value,
+        expected_revision: u64,
+    ) -> AdminFuture<'_, Result<RuntimeSettingView, ClientError>>;
 }
 
 /// 用真实 [`ChironClient`] 实现 [`AdminSource`]。
@@ -138,6 +154,23 @@ impl AdminSource for ClientAdminSource {
 
     fn list_audit(&self, query: AuditQuery) -> AdminFuture<'_, Result<AuditPage, ClientError>> {
         Box::pin(async move { self.client.list_admin_audit(&query).await })
+    }
+
+    fn get_runtime_settings(&self) -> AdminFuture<'_, Result<RuntimeSettingsView, ClientError>> {
+        Box::pin(async move { self.client.get_runtime_settings().await })
+    }
+
+    fn update_runtime_setting(
+        &self,
+        key: String,
+        value: serde_json::Value,
+        expected_revision: u64,
+    ) -> AdminFuture<'_, Result<RuntimeSettingView, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .update_runtime_setting(&key, value, expected_revision)
+                .await
+        })
     }
 }
 
@@ -180,6 +213,8 @@ pub enum AdminErrorKind {
     InvalidResponse,
     /// 当前客户端不支持该操作。
     Unsupported,
+    /// 本地输入不能解析为该设置的 JSON 类型（尚未发出请求）。
+    InvalidDraft,
 }
 
 /// 脱敏后的错误；不保存 `ClientError` 的原始消息或错误码文本。
@@ -249,17 +284,24 @@ pub enum AdminSection {
     Users,
     /// 当前租户审计列表与分页。
     Audit,
+    /// 白名单运行时设置与 CAS 更新。
+    Settings,
 }
 
 impl AdminSection {
     /// 已实现的分区（顺序即 Tab 顺序）。
-    pub const ALL: [AdminSection; 2] = [AdminSection::Users, AdminSection::Audit];
+    pub const ALL: [AdminSection; 3] = [
+        AdminSection::Users,
+        AdminSection::Audit,
+        AdminSection::Settings,
+    ];
 
     /// 分区 Tab 的文案 key。
     pub fn label_key(self) -> AdminTextKey {
         match self {
             AdminSection::Users => AdminTextKey::TabUsers,
             AdminSection::Audit => AdminTextKey::TabAudit,
+            AdminSection::Settings => AdminTextKey::TabSettings,
         }
     }
 }
@@ -316,6 +358,104 @@ pub struct RoleChangeReceipt {
     pub previous_role: String,
 }
 
+/// 一个运行时设置的类型化编辑方式，由服务端返回的 `stored` 值推断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingEditorKind {
+    Bool,
+    Integer,
+    String,
+    List,
+    Json,
+}
+
+fn setting_editor_kind(setting: &RuntimeSettingView) -> SettingEditorKind {
+    match &setting.stored {
+        serde_json::Value::Bool(_) => SettingEditorKind::Bool,
+        serde_json::Value::Number(_) => SettingEditorKind::Integer,
+        serde_json::Value::String(_) => SettingEditorKind::String,
+        serde_json::Value::Array(items) if items.iter().all(|item| item.is_string()) => {
+            SettingEditorKind::List
+        }
+        _ => SettingEditorKind::Json,
+    }
+}
+
+/// 把真实设置值转换成编辑草稿文本；列表使用逗号分隔，其他 JSON 使用紧凑序列化。
+fn setting_value_draft(value: &serde_json::Value, kind: SettingEditorKind) -> String {
+    match kind {
+        SettingEditorKind::Bool => value
+            .as_bool()
+            .map(|value| if value { "true" } else { "false" }.to_owned())
+            .unwrap_or_else(|| setting_display(value)),
+        SettingEditorKind::Integer => value
+            .as_number()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| setting_display(value)),
+        SettingEditorKind::String => value
+            .as_str()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| setting_display(value)),
+        SettingEditorKind::List => value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| setting_display(value)),
+        SettingEditorKind::Json => setting_display(value),
+    }
+}
+
+/// 把编辑草稿解析为真实 JSON 值；无法解析时返回 `None`，绝不构造猜测值。
+fn setting_draft_value(kind: SettingEditorKind, draft: &str) -> Option<serde_json::Value> {
+    match kind {
+        SettingEditorKind::Bool => match draft.trim() {
+            "true" => Some(serde_json::Value::Bool(true)),
+            "false" => Some(serde_json::Value::Bool(false)),
+            _ => None,
+        },
+        SettingEditorKind::Integer => {
+            let trimmed = draft.trim();
+            if let Ok(value) = trimmed.parse::<u64>() {
+                Some(serde_json::json!(value))
+            } else {
+                trimmed
+                    .parse::<i64>()
+                    .ok()
+                    .map(|value| serde_json::json!(value))
+            }
+        }
+        SettingEditorKind::String => Some(serde_json::Value::String(draft.to_owned())),
+        SettingEditorKind::List => Some(serde_json::Value::Array(
+            draft
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(|item| serde_json::Value::String(item.to_owned()))
+                .collect(),
+        )),
+        SettingEditorKind::Json => serde_json::from_str(draft).ok(),
+    }
+}
+
+fn setting_display(value: &serde_json::Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
+}
+
+/// 一次成功运行时设置保存的回执，来自服务端返回的新视图。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeSettingSaveReceipt {
+    /// 被更新的设置键。
+    pub key: String,
+    /// 服务端返回的更新后视图（包含新 revision / effective / stored / pending 状态）。
+    pub view: RuntimeSettingView,
+    /// 保存前本页展示的值。
+    pub previous_value: serde_json::Value,
+}
+
 // ---------------------------------------------------------------------------
 // 无窗口状态控制器
 // ---------------------------------------------------------------------------
@@ -334,6 +474,13 @@ pub struct AdminController {
     role_change: AdminPhase<RoleChangeReceipt>,
     pending_role: Option<String>,
     role_epoch: u64,
+    settings: AdminPhase<RuntimeSettingsView>,
+    settings_epoch: u64,
+    settings_generation: u64,
+    setting_save: AdminPhase<RuntimeSettingSaveReceipt>,
+    pending_setting: Option<(String, serde_json::Value, u64)>,
+    setting_epoch: u64,
+    setting_drafts: BTreeMap<String, String>,
 }
 
 impl AdminController {
@@ -352,6 +499,13 @@ impl AdminController {
             role_change: AdminPhase::Idle,
             pending_role: None,
             role_epoch: 0,
+            settings: AdminPhase::Idle,
+            settings_epoch: 0,
+            settings_generation: 0,
+            setting_save: AdminPhase::Idle,
+            pending_setting: None,
+            setting_epoch: 0,
+            setting_drafts: BTreeMap::new(),
         }
     }
 
@@ -651,6 +805,220 @@ impl AdminController {
             }
         }
     }
+
+    /// 运行时设置加载阶段。
+    pub fn settings_phase(&self) -> &AdminPhase<RuntimeSettingsView> {
+        &self.settings
+    }
+
+    /// 已加载的运行时设置（仅 Ready 时）。
+    pub fn settings_view(&self) -> Option<&RuntimeSettingsView> {
+        self.settings.ready()
+    }
+
+    /// 成功读取或保存后递增，供页面同步输入框中的服务端值。
+    pub fn settings_generation(&self) -> u64 {
+        self.settings_generation
+    }
+
+    /// 最近一次设置保存的阶段（空闲 / 提交中 / 真实响应 / 失败）。
+    pub fn setting_save(&self) -> &AdminPhase<RuntimeSettingSaveReceipt> {
+        &self.setting_save
+    }
+
+    /// 是否有设置保存正在提交。
+    pub fn setting_save_pending(&self) -> bool {
+        self.setting_save.is_loading()
+    }
+
+    /// 当前编辑草稿（真实服务端 stored 值或用户尚未保存的输入）。
+    pub fn setting_draft(&self, key: &str) -> Option<&str> {
+        self.setting_drafts.get(key).map(String::as_str)
+    }
+
+    /// 更新本地编辑草稿；不会发出请求，也不会伪造保存成功。
+    pub fn set_setting_draft(&mut self, key: &str, draft: &str) -> bool {
+        if self.setting_save_pending()
+            || !self
+                .settings_view()
+                .is_some_and(|view| view.settings.iter().any(|setting| setting.key == key))
+            || self
+                .setting_drafts
+                .get(key)
+                .is_some_and(|current| current == draft)
+        {
+            return false;
+        }
+        self.setting_drafts.insert(key.to_owned(), draft.to_owned());
+        true
+    }
+
+    /// 丢弃最近一次保存反馈；提交中不会清除。
+    pub fn clear_setting_feedback(&mut self) {
+        if !self.setting_save_pending() {
+            self.setting_save = AdminPhase::Idle;
+            self.pending_setting = None;
+        }
+    }
+
+    /// 开始读取运行时设置；加载或保存进行中时返回 `None`。
+    pub fn begin_settings_load(&mut self) -> Option<u64> {
+        if self.settings.is_loading() || self.setting_save_pending() {
+            return None;
+        }
+        self.settings_epoch = self.settings_epoch.wrapping_add(1);
+        self.settings = AdminPhase::Loading;
+        self.setting_save = AdminPhase::Idle;
+        self.pending_setting = None;
+        self.setting_drafts.clear();
+        Some(self.settings_epoch)
+    }
+
+    /// 收回运行时设置读取结果；成功时以服务端 stored 值重建全部草稿，401 返回事件。
+    pub fn apply_settings_load(
+        &mut self,
+        epoch: u64,
+        result: Result<RuntimeSettingsView, AdminError>,
+    ) -> Option<AdminEvent> {
+        if epoch != self.settings_epoch || !self.settings.is_loading() {
+            return None;
+        }
+        match result {
+            Ok(view) => {
+                self.setting_drafts = view
+                    .settings
+                    .iter()
+                    .map(|setting| {
+                        (
+                            setting.key.clone(),
+                            setting_value_draft(&setting.stored, setting_editor_kind(setting)),
+                        )
+                    })
+                    .collect();
+                self.settings = AdminPhase::Ready(view);
+                self.setting_save = AdminPhase::Idle;
+                self.pending_setting = None;
+                self.settings_generation = self.settings_generation.wrapping_add(1);
+                None
+            }
+            Err(error) => {
+                let unauthenticated = error.is_unauthenticated();
+                self.setting_drafts.clear();
+                self.settings = AdminPhase::Failed(error);
+                unauthenticated.then_some(AdminEvent::Unauthenticated)
+            }
+        }
+    }
+
+    /// 开始一次运行时设置保存；无变化、草稿非法、保存中或服务端拒绝写权限时返回 `None`。
+    ///
+    /// 服务端 `expectedRevision` 始终来自当前真实视图；成功响应通过
+    /// [`Self::apply_setting_save`] 以服务端新视图为准。
+    pub fn begin_setting_save(&mut self, key: &str) -> Option<u64> {
+        if self.setting_save_pending() || self.settings.is_loading() {
+            return None;
+        }
+        if self
+            .setting_save
+            .failure()
+            .is_some_and(AdminError::is_forbidden)
+        {
+            return None;
+        }
+        let setting = self
+            .settings_view()?
+            .settings
+            .iter()
+            .find(|setting| setting.key == key)?
+            .clone();
+        let draft = self.setting_drafts.get(key)?.clone();
+        let Some(value) = setting_draft_value(setting_editor_kind(&setting), &draft) else {
+            self.pending_setting = None;
+            self.setting_save = AdminPhase::Failed(AdminError {
+                kind: AdminErrorKind::InvalidDraft,
+                status: None,
+            });
+            return None;
+        };
+        if value == setting.stored {
+            return None;
+        }
+        self.setting_epoch = self.setting_epoch.wrapping_add(1);
+        self.pending_setting = Some((key.to_owned(), value, setting.revision));
+        self.setting_save = AdminPhase::Loading;
+        Some(self.setting_epoch)
+    }
+
+    /// 正在提交的设置请求的键、值与 expectRevision（用于真实 client 调用与测试）。
+    pub fn setting_save_request(&self) -> Option<(&str, &serde_json::Value, u64)> {
+        self.pending_setting
+            .as_ref()
+            .map(|(key, value, revision)| (key.as_str(), value, *revision))
+    }
+
+    /// 收回运行时设置保存结果；成功时只用服务端视图替换对应项并标记审计过期。
+    pub fn apply_setting_save(
+        &mut self,
+        epoch: u64,
+        result: Result<RuntimeSettingView, AdminError>,
+    ) -> Option<AdminEvent> {
+        if epoch != self.setting_epoch || !self.setting_save_pending() {
+            return None;
+        }
+        let Some((pending_key, _, _)) = self.pending_setting.take() else {
+            self.setting_save = AdminPhase::Failed(AdminError {
+                kind: AdminErrorKind::InvalidResponse,
+                status: None,
+            });
+            return None;
+        };
+        match result {
+            Ok(view) => {
+                if view.key != pending_key {
+                    self.setting_save = AdminPhase::Failed(AdminError {
+                        kind: AdminErrorKind::InvalidResponse,
+                        status: None,
+                    });
+                    return None;
+                }
+                let kind = setting_editor_kind(&view);
+                let previous = match &mut self.settings {
+                    AdminPhase::Ready(snapshot) => snapshot
+                        .settings
+                        .iter_mut()
+                        .find(|setting| setting.key == pending_key)
+                        .map(|existing| {
+                            let previous = existing.stored.clone();
+                            *existing = view.clone();
+                            previous
+                        }),
+                    _ => None,
+                };
+                let Some(previous_value) = previous else {
+                    self.setting_save = AdminPhase::Failed(AdminError {
+                        kind: AdminErrorKind::InvalidResponse,
+                        status: None,
+                    });
+                    return None;
+                };
+                self.setting_drafts
+                    .insert(pending_key.clone(), setting_value_draft(&view.stored, kind));
+                self.settings_generation = self.settings_generation.wrapping_add(1);
+                self.setting_save = AdminPhase::Ready(RuntimeSettingSaveReceipt {
+                    key: pending_key,
+                    view,
+                    previous_value,
+                });
+                self.audit_stale = true;
+                None
+            }
+            Err(error) => {
+                let unauthenticated = error.is_unauthenticated();
+                self.setting_save = AdminPhase::Failed(error);
+                unauthenticated.then_some(AdminEvent::Unauthenticated)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +1034,8 @@ pub enum AdminTextKey {
     TabUsers,
     /// Audit 分区 Tab。
     TabAudit,
+    /// Settings 分区 Tab。
+    TabSettings,
     /// 搜索框占位符。
     SearchPlaceholder,
     /// 搜索按钮 / 无障碍标签。
@@ -714,6 +1084,50 @@ pub enum AdminTextKey {
     AuditDetails,
     /// 审计覆盖范围说明。
     AuditCoverage,
+    /// 运行时设置分区说明。
+    SettingsIntro,
+    /// 重启生效语义说明。
+    SettingsRestartHint,
+    /// 运行时设置为空。
+    SettingsEmpty,
+    /// 生效值标签。
+    SettingsEffective,
+    /// 已存储值标签。
+    SettingsStored,
+    /// 默认值标签。
+    SettingsDefault,
+    /// 值来源标签。
+    SettingsSource,
+    /// revision 标签。
+    SettingsRevision,
+    /// 需要重启徽标。
+    SettingsRestartRequired,
+    /// 等待重启徽标。
+    SettingsRestartPending,
+    /// 热更新徽标。
+    SettingsHotReload,
+    /// 保存设置。
+    SettingsSave,
+    /// 保存中。
+    SettingsSaving,
+    /// 保存并立即生效。
+    SettingsSavedApplied,
+    /// 保存后等待重启。
+    SettingsSavedPending,
+    /// 列表输入提示。
+    SettingsListHint,
+    /// JSON 输入提示。
+    SettingsJsonHint,
+    /// 编辑值占位符 / 无障碍标签。
+    SettingsEditValue,
+    /// 本地草稿非法标题。
+    SettingsInvalidDraftTitle,
+    /// 本地草稿非法正文。
+    SettingsInvalidDraftBody,
+    /// 保存遇到 revision 冲突的说明。
+    SettingsConflictBody,
+    /// 保存被 403 拒绝时的说明。
+    SettingsWriteDeniedBody,
     /// 上一页。
     Previous,
     /// 下一页。
@@ -784,6 +1198,7 @@ impl AdminTextKey {
         Self::Subtitle,
         Self::TabUsers,
         Self::TabAudit,
+        Self::TabSettings,
         Self::SearchPlaceholder,
         Self::SearchLabel,
         Self::ClearSearch,
@@ -808,6 +1223,28 @@ impl AdminTextKey {
         Self::AuditTime,
         Self::AuditDetails,
         Self::AuditCoverage,
+        Self::SettingsIntro,
+        Self::SettingsRestartHint,
+        Self::SettingsEmpty,
+        Self::SettingsEffective,
+        Self::SettingsStored,
+        Self::SettingsDefault,
+        Self::SettingsSource,
+        Self::SettingsRevision,
+        Self::SettingsRestartRequired,
+        Self::SettingsRestartPending,
+        Self::SettingsHotReload,
+        Self::SettingsSave,
+        Self::SettingsSaving,
+        Self::SettingsSavedApplied,
+        Self::SettingsSavedPending,
+        Self::SettingsListHint,
+        Self::SettingsJsonHint,
+        Self::SettingsEditValue,
+        Self::SettingsInvalidDraftTitle,
+        Self::SettingsInvalidDraftBody,
+        Self::SettingsConflictBody,
+        Self::SettingsWriteDeniedBody,
         Self::Previous,
         Self::Next,
         Self::PageNumber,
@@ -846,12 +1283,13 @@ impl AdminTextKey {
 const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
     (
         AdminTextKey::Subtitle,
-        "管理当前租户的用户与角色，并查看真实审计记录。",
-        "Manage users and roles in the current tenant and inspect the real audit log.",
-        "أدر المستخدمين والأدوار في المستأجر الحالي واطّلع على سجل التدقيق الحقيقي.",
+        "管理当前租户的用户、角色与运行时设置，并查看真实审计记录。",
+        "Manage users, roles, runtime settings, and inspect the real audit log in the current tenant.",
+        "أدر المستخدمين والأدوار وإعدادات التشغيل في المستأجر الحالي واطّلع على سجل التدقيق الحقيقي.",
     ),
     (AdminTextKey::TabUsers, "用户", "Users", "المستخدمون"),
     (AdminTextKey::TabAudit, "审计", "Audit", "التدقيق"),
+    (AdminTextKey::TabSettings, "设置", "Settings", "الإعدادات"),
     (
         AdminTextKey::SearchPlaceholder,
         "按用户名、姓名、邮箱或角色搜索",
@@ -932,9 +1370,126 @@ const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
     (AdminTextKey::AuditDetails, "详情", "Details", "التفاصيل"),
     (
         AdminTextKey::AuditCoverage,
-        "当前审计仅记录管理写操作（修改用户角色）。登录、审批与文件操作尚未接入审计。",
-        "Audit currently records admin writes only (user role changes). Login, approvals, and file operations are not audited yet.",
-        "يسجّل التدقيق حاليًا عمليات الكتابة الإدارية فقط (تغيير أدوار المستخدمين). لم يتم بعد تدقيق تسجيل الدخول والموافقات وعمليات الملفات.",
+        "当前审计记录管理写操作（修改用户角色、运行时设置）。登录、审批与文件操作尚未接入审计。",
+        "Audit currently records admin writes (user role changes and runtime settings). Login, approvals, and file operations are not audited yet.",
+        "يسجّل التدقيق حاليًا عمليات الكتابة الإدارية (تغيير أدوار المستخدمين وإعدادات التشغيل). لم يتم بعد تدقيق تسجيل الدخول والموافقات وعمليات الملفات.",
+    ),
+    (
+        AdminTextKey::SettingsIntro,
+        "此处只读取和修改网关真实返回的运行时设置。读取和写入分别由服务端 admin:read / admin:write 权限校验；保存使用 revision 乐观锁，成功后以服务端响应为准并记录审计。",
+        "This section reads and updates only runtime settings returned by the gateway. The server enforces admin:read and admin:write; saves use revision-based optimistic locking, and the server response is authoritative and audited.",
+        "يقرأ هذا القسم إعدادات التشغيل التي تعيدها البوابة ويعدّلها فقط. يفرض الخادم صلاحيتي admin:read وadmin:write، وتستخدم عمليات الحفظ قفلًا تفاؤليًا عبر revision، وتكون استجابة الخادم مرجعية ومسجّلة في التدقيق.",
+    ),
+    (
+        AdminTextKey::SettingsRestartHint,
+        "requiresRestart 项保存后，effective 仍是当前进程值，stored 是新值，并显示 restartPending；重启网关后才会以 stored 生效。其他设置立即生效。",
+        "After saving a requiresRestart setting, effective remains the current process value while stored holds the new value and restartPending is shown; it takes effect only after a gateway restart. Other settings apply immediately.",
+        "بعد حفظ إعداد requiresRestart يبقى effective قيمة العملية الحالية بينما يحمل stored القيمة الجديدة وتظهر restartPending؛ ولا يسري إلا بعد إعادة تشغيل البوابة. أما الإعدادات الأخرى فتسري فورًا.",
+    ),
+    (
+        AdminTextKey::SettingsEmpty,
+        "服务端没有返回任何运行时设置。",
+        "The server returned no runtime settings.",
+        "لم يعِد الخادم أي إعدادات تشغيل.",
+    ),
+    (
+        AdminTextKey::SettingsEffective,
+        "生效值",
+        "Effective",
+        "القيمة الفعلية",
+    ),
+    (AdminTextKey::SettingsStored, "已存储", "Stored", "المخزنة"),
+    (
+        AdminTextKey::SettingsDefault,
+        "默认值",
+        "Default",
+        "الافتراضية",
+    ),
+    (AdminTextKey::SettingsSource, "来源", "Source", "المصدر"),
+    (
+        AdminTextKey::SettingsRevision,
+        "修订号",
+        "Revision",
+        "المراجعة",
+    ),
+    (
+        AdminTextKey::SettingsRestartRequired,
+        "需重启",
+        "Restart required",
+        "يتطلب إعادة تشغيل",
+    ),
+    (
+        AdminTextKey::SettingsRestartPending,
+        "等待重启",
+        "Restart pending",
+        "إعادة التشغيل معلّقة",
+    ),
+    (
+        AdminTextKey::SettingsHotReload,
+        "热更新",
+        "Hot reload",
+        "تحميل فوري",
+    ),
+    (AdminTextKey::SettingsSave, "保存", "Save", "حفظ"),
+    (
+        AdminTextKey::SettingsSaving,
+        "正在保存",
+        "Saving",
+        "جارٍ الحفظ",
+    ),
+    (
+        AdminTextKey::SettingsSavedApplied,
+        "已保存并立即生效",
+        "Saved and applied immediately",
+        "تم الحفظ والتطبيق فورًا",
+    ),
+    (
+        AdminTextKey::SettingsSavedPending,
+        "已保存，重启网关后生效",
+        "Saved; takes effect after a gateway restart",
+        "تم الحفظ؛ يسري بعد إعادة تشغيل البوابة",
+    ),
+    (
+        AdminTextKey::SettingsListHint,
+        "列表：用逗号分隔多个字符串。",
+        "List: separate multiple strings with commas.",
+        "قائمة: افصل بين السلاسل بفواصل.",
+    ),
+    (
+        AdminTextKey::SettingsJsonHint,
+        "输入合法的 JSON 值。",
+        "Enter a valid JSON value.",
+        "أدخل قيمة JSON صالحة.",
+    ),
+    (
+        AdminTextKey::SettingsEditValue,
+        "输入新的值",
+        "Enter a new value",
+        "أدخل قيمة جديدة",
+    ),
+    (
+        AdminTextKey::SettingsInvalidDraftTitle,
+        "设置值格式无效",
+        "Invalid setting value",
+        "قيمة الإعداد غير صالحة",
+    ),
+    (
+        AdminTextKey::SettingsInvalidDraftBody,
+        "请输入与该设置类型匹配的整数值、true/false、逗号分隔列表或合法 JSON；未发送请求。",
+        "Enter an integer, true/false, comma-separated list, or valid JSON matching this setting's type; no request was sent.",
+        "أدخل عددًا صحيحًا أو true/false أو قائمة مفصولة بفواصل أو JSON صالحًا يطابق نوع هذا الإعداد؛ لم يُرسل أي طلب.",
+    ),
+    (
+        AdminTextKey::SettingsConflictBody,
+        "该设置已被其他人更新（revision 冲突）。本次未覆盖任何值；请刷新后按最新 revision 重试。",
+        "Another writer updated this setting (revision conflict). Nothing was overwritten; refresh and retry with the latest revision.",
+        "حدّث كاتب آخر هذا الإعداد (تعارض في المراجعة). لم تُستبدل أي قيمة؛ حدّث الصفحة ثم أعد المحاولة بأحدث مراجعة.",
+    ),
+    (
+        AdminTextKey::SettingsWriteDeniedBody,
+        "服务端拒绝对此设置写入（需要 admin:write，通常仅 owner/admin）；页面已停止提交，不会伪造保存。",
+        "The server denied writing this setting (admin:write is required, normally owner/admin). The page stopped submitting and does not fake a save.",
+        "رفض الخادم كتابة هذا الإعداد (يلزم admin:write، وعادةً للمالك أو المدير فقط). أوقفت الصفحة الإرسال ولا تعرض حفظًا وهميًا.",
     ),
     (AdminTextKey::Previous, "上一页", "Previous", "السابق"),
     (AdminTextKey::Next, "下一页", "Next", "التالي"),
@@ -1103,9 +1658,9 @@ const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
     ),
     (
         AdminTextKey::UnimplementedBody,
-        "本页不提供以下功能的图表或按钮：Monitor 指标（overview / performance）、Queue、Cache、Diagnostics、全局 Settings、Shares / Personas、DataStores、备份 / 导出 / 保留策略，以及用户删除 / 禁用 / 邀请 / 重置口令 / 强制下线。模型服务商与模型在「模型」页面管理，用量与账单位于「计费」页面。",
-        "This page provides no charts or buttons for: Monitor (overview / performance), Queue, Cache, Diagnostics, global Settings, Shares / Personas, DataStores, backup / export / retention, or user delete / disable / invite / password reset / force logout. Model providers and models are managed on the Models page, and usage and billing appear on the Billing page.",
-        "لا توفّر هذه الصفحة رسومًا بيانية أو أزرارًا لما يلي: مقاييس Monitor (النظرة العامة / الأداء)، والطابور، والتخزين المؤقت، والتشخيصات، والإعدادات العامة، والمشاركات / الشخصيات، ومخازن البيانات، والنسخ الاحتياطي / التصدير / الاحتفاظ، وحذف المستخدم / تعطيله / دعوته / إعادة تعيين كلمة مروره / إخراجه القسري. تُدار مزوّدات النماذج والنماذج في صفحة النماذج، ويظهر الاستخدام والفوترة في صفحة الفوترة.",
+        "本页不提供以下功能的图表或按钮：Monitor 指标（overview / performance）、Queue、Cache、Diagnostics、Shares / Personas、DataStores、备份 / 导出 / 保留策略，以及用户删除 / 禁用 / 邀请 / 重置口令 / 强制下线。运行时设置位于「设置」分区；模型服务商与模型在「模型」页面管理，用量与账单位于「计费」页面。",
+        "This page provides no charts or buttons for: Monitor (overview / performance), Queue, Cache, Diagnostics, Shares / Personas, DataStores, backup / export / retention, or user delete / disable / invite / password reset / force logout. Runtime settings are in the Settings tab; model providers and models are managed on the Models page, and usage and billing appear on the Billing page.",
+        "لا توفّر هذه الصفحة رسومًا بيانية أو أزرارًا لما يلي: مقاييس Monitor (النظرة العامة / الأداء)، والطابور، والتخزين المؤقت، والتشخيصات، والمشاركات / الشخصيات، ومخازن البيانات، والنسخ الاحتياطي / التصدير / الاحتفاظ، وحذف المستخدم / تعطيله / دعوته / إعادة تعيين كلمة مروره / إخراجه القسري. توجد إعدادات التشغيل في تبويب الإعدادات؛ وتُدار مزوّدات النماذج والنماذج في صفحة النماذج، ويظهر الاستخدام والفوترة في صفحة الفوترة.",
     ),
 ];
 
@@ -1135,6 +1690,7 @@ fn error_body_key(kind: AdminErrorKind) -> AdminTextKey {
         AdminErrorKind::InvalidResponse => AdminTextKey::ErrorInvalidResponseBody,
         AdminErrorKind::Configuration => AdminTextKey::ErrorConfigurationBody,
         AdminErrorKind::Unsupported => AdminTextKey::ErrorUnsupportedBody,
+        AdminErrorKind::InvalidDraft => AdminTextKey::SettingsInvalidDraftBody,
         AdminErrorKind::ResponseTooLarge => AdminTextKey::ErrorResponseTooLargeBody,
         AdminErrorKind::Http => AdminTextKey::ErrorOtherBody,
     }
@@ -1153,6 +1709,7 @@ fn error_title_key(kind: AdminErrorKind) -> AdminTextKey {
         AdminErrorKind::InvalidResponse => AdminTextKey::ErrorInvalidResponseTitle,
         AdminErrorKind::Configuration => AdminTextKey::ErrorConfigurationTitle,
         AdminErrorKind::Unsupported => AdminTextKey::ErrorUnsupportedTitle,
+        AdminErrorKind::InvalidDraft => AdminTextKey::SettingsInvalidDraftTitle,
         AdminErrorKind::ResponseTooLarge => AdminTextKey::ErrorResponseTooLargeTitle,
         AdminErrorKind::Http => AdminTextKey::ErrorOtherTitle,
     }
@@ -1169,6 +1726,32 @@ pub fn error_body(lang: Lang, error: &AdminError) -> String {
     match error.status {
         Some(status) => format!("{body} (HTTP {status})"),
         None => body.to_owned(),
+    }
+}
+
+fn setting_error_title(lang: Lang, error: &AdminError) -> &'static str {
+    if error.kind == AdminErrorKind::InvalidDraft {
+        text(lang, AdminTextKey::SettingsInvalidDraftTitle)
+    } else {
+        error_title(lang, error)
+    }
+}
+
+fn setting_error_body(lang: Lang, error: &AdminError) -> String {
+    match error.kind {
+        AdminErrorKind::Conflict => match error.status {
+            Some(status) => format!(
+                "{} (HTTP {status})",
+                text(lang, AdminTextKey::SettingsConflictBody)
+            ),
+            None => text(lang, AdminTextKey::SettingsConflictBody).to_owned(),
+        },
+        AdminErrorKind::Forbidden => format!(
+            "{} {}",
+            text(lang, AdminTextKey::SettingsWriteDeniedBody),
+            error_body(lang, error)
+        ),
+        _ => error_body(lang, error),
     }
 }
 
@@ -1258,7 +1841,8 @@ fn compact_details(value: &serde_json::Value) -> String {
 /// 可独立挂载的 Admin 页面实体。
 ///
 /// 用 `cx.new(|_| AdminPage::new(client, theme, lang))` 创建；首次渲染自动加载用户列表，
-/// 进入 Audit 分区时加载审计。所有写操作只来自真实角色按钮点击或宿主调用 [`AdminPage::change_role`]。
+/// 进入 Audit / Settings 分区时加载对应数据。写操作只来自真实按钮点击或宿主调用
+/// [`AdminPage::change_role`] / [`AdminPage::save_setting`]。
 pub struct AdminPage {
     controller: AdminController,
     theme: DshTheme,
@@ -1266,6 +1850,10 @@ pub struct AdminPage {
     search_input: Option<Entity<InputState>>,
     input_lang: Option<Lang>,
     _search_subscription: Option<Subscription>,
+    setting_inputs: BTreeMap<String, Entity<InputState>>,
+    setting_input_lang: Option<Lang>,
+    setting_subscriptions: Vec<Subscription>,
+    synced_settings_generation: u64,
 }
 
 impl EventEmitter<AdminEvent> for AdminPage {}
@@ -1285,6 +1873,10 @@ impl AdminPage {
             search_input: None,
             input_lang: None,
             _search_subscription: None,
+            setting_inputs: BTreeMap::new(),
+            setting_input_lang: None,
+            setting_subscriptions: Vec::new(),
+            synced_settings_generation: 0,
         }
     }
 
@@ -1342,6 +1934,11 @@ impl AdminPage {
                     self.refresh_audit(cx);
                 }
             }
+            AdminSection::Settings => {
+                if matches!(self.controller.settings_phase(), AdminPhase::Idle) {
+                    self.refresh_settings(cx);
+                }
+            }
         }
     }
 
@@ -1350,6 +1947,7 @@ impl AdminPage {
         match self.controller.section() {
             AdminSection::Users => self.refresh_users(cx),
             AdminSection::Audit => self.refresh_audit(cx),
+            AdminSection::Settings => self.refresh_settings(cx),
         }
     }
 
@@ -1401,7 +1999,30 @@ impl AdminPage {
         true
     }
 
-    /// 切换分区；进入 Audit 时若尚无数据或已被写操作标记过期则自动读取。
+    /// 重新读取全部运行时设置；加载或保存进行中时返回 `false`。
+    pub fn refresh_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(epoch) = self.controller.begin_settings_load() else {
+            return false;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .get_runtime_settings()
+                .await
+                .map_err(|error| AdminError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                if let Some(event) = page.controller.apply_settings_load(epoch, result) {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// 切换分区；进入 Audit / Settings 时按真实状态按需读取。
     pub fn select_section(&mut self, section: AdminSection, cx: &mut Context<Self>) {
         if self.controller.select_section(section) {
             cx.notify();
@@ -1438,6 +2059,117 @@ impl AdminPage {
         })
         .detach();
         true
+    }
+
+    /// 提交当前草稿的真实 CAS 保存；无变化、草稿非法、正在提交或最近保存被 403
+    /// 拒绝时返回 `false`（草稿非法会显示本地错误，不发送请求）。
+    pub fn save_setting(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(epoch) = self.controller.begin_setting_save(key) else {
+            cx.notify();
+            return false;
+        };
+        let Some((pending_key, value, expected_revision)) = self
+            .controller
+            .setting_save_request()
+            .map(|(key, value, revision)| (key.to_owned(), value.clone(), revision))
+        else {
+            return false;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .update_runtime_setting(pending_key.clone(), value, expected_revision)
+                .await
+                .map_err(|error| AdminError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                if let Some(event) = page.controller.apply_setting_save(epoch, result) {
+                    cx.emit(event);
+                }
+                if page.controller.section() == AdminSection::Audit
+                    && page.controller.audit_is_stale()
+                {
+                    page.refresh_audit(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// 在服务端读取 / 保存成功后，把真实 stored 值同步到对应的 InputState。
+    fn sync_setting_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.controller.settings_generation();
+        let lang_changed = self.setting_input_lang != Some(self.lang);
+        if self.synced_settings_generation == generation && !lang_changed {
+            return;
+        }
+        let Some(view) = self.controller.settings_view() else {
+            return;
+        };
+        let lang = self.lang;
+        let entries: Vec<(String, SettingEditorKind, String)> = view
+            .settings
+            .iter()
+            .filter_map(|setting| {
+                let kind = setting_editor_kind(setting);
+                if kind == SettingEditorKind::Bool {
+                    return None;
+                }
+                Some((
+                    setting.key.clone(),
+                    kind,
+                    self.controller
+                        .setting_draft(&setting.key)
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| setting_value_draft(&setting.stored, kind)),
+                ))
+            })
+            .collect();
+        for (key, _kind, draft) in entries {
+            let placeholder = text(lang, AdminTextKey::SettingsEditValue);
+            if let Some(input) = self.setting_inputs.get(&key).cloned() {
+                let desired = draft.clone();
+                input.update(cx, |state, cx| {
+                    if state.value() != desired {
+                        state.set_value(desired, window, cx);
+                    }
+                    if lang_changed {
+                        state.set_placeholder(placeholder, window, cx);
+                    }
+                });
+            } else {
+                let value = draft.clone();
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(value)
+                });
+                let key_for_subscription = key.clone();
+                let subscription = cx.subscribe(
+                    &input,
+                    move |this: &mut AdminPage,
+                          state: Entity<InputState>,
+                          event: &InputEvent,
+                          cx: &mut Context<AdminPage>| {
+                        if matches!(event, InputEvent::Change) {
+                            let value = state.read(cx).value().to_string();
+                            if this
+                                .controller
+                                .set_setting_draft(&key_for_subscription, &value)
+                            {
+                                cx.notify();
+                            }
+                        }
+                    },
+                );
+                self.setting_subscriptions.push(subscription);
+                self.setting_inputs.insert(key, input);
+            }
+        }
+        self.synced_settings_generation = generation;
+        self.setting_input_lang = Some(lang);
     }
 
     fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1503,6 +2235,15 @@ impl AdminPage {
         self.select_section(AdminSection::Audit, cx);
     }
 
+    fn on_section_settings_click(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_section(AdminSection::Settings, cx);
+    }
+
     fn on_refresh_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.refresh(cx);
     }
@@ -1510,6 +2251,41 @@ impl AdminPage {
     fn on_dismiss_feedback(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.controller.clear_role_feedback();
         cx.notify();
+    }
+
+    fn on_setting_dismiss_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.controller.clear_setting_feedback();
+        cx.notify();
+    }
+
+    fn on_setting_bool_click(
+        &mut self,
+        key: String,
+        value: bool,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .controller
+            .set_setting_draft(&key, if value { "true" } else { "false" })
+        {
+            cx.notify();
+        }
+    }
+
+    fn on_setting_save_click(
+        &mut self,
+        key: String,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.setting_inputs.get(&key) {
+            let value = input.read(cx).value().to_string();
+            self.controller.set_setting_draft(&key, &value);
+        }
+        self.save_setting(&key, cx);
     }
 
     fn on_users_prev_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1747,6 +2523,15 @@ impl AdminPage {
                     .disabled(active == AdminSection::Audit)
                     .accessibility_id("admin-tab-audit")
                     .on_click(cx.listener(Self::on_section_audit_click)),
+            )
+            .child(
+                Button::outline("admin-tab-settings", palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Settings)
+                    .label(text(lang, AdminSection::Settings.label_key()))
+                    .disabled(active == AdminSection::Settings)
+                    .accessibility_id("admin-tab-settings")
+                    .on_click(cx.listener(Self::on_section_settings_click)),
             )
             .child(
                 Button::ghost("admin-refresh", palette)
@@ -2342,6 +3127,461 @@ impl AdminPage {
             .into_any_element()
     }
 
+    // ------------------------------------------------------------------ Settings
+
+    fn settings_view(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        // 403：服务端明确拒绝 admin:read。只显示真实无权限状态，不渲染编辑控件。
+        if let Some(error) = self.controller.settings_phase().failure()
+            && error.is_forbidden()
+        {
+            return Self::error_card(
+                palette,
+                lang,
+                "admin-settings-forbidden",
+                error,
+                Some(Self::retry_action(
+                    palette,
+                    lang,
+                    "admin-settings-forbidden-retry",
+                    cx,
+                )),
+            );
+        }
+
+        let intro = Self::card(palette)
+            .id("admin-settings-intro")
+            .accessibility_id("admin-settings-intro")
+            .p(px(DSH_SPACE_12))
+            .gap(px(DSH_SPACE_6))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_start()
+                    .gap(px(DSH_SPACE_6))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconKind::Info)
+                            .size(14.0)
+                            .color(color(palette.label.tertiary)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(lang, AdminTextKey::SettingsIntro)),
+                    ),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO,
+                )
+                .child(text(lang, AdminTextKey::SettingsRestartHint)),
+            );
+
+        let save_feedback: Option<AnyElement> = match self.controller.setting_save() {
+            AdminPhase::Idle => None,
+            AdminPhase::Loading => {
+                let key = self
+                    .controller
+                    .setting_save_request()
+                    .map(|(key, _, _)| key.to_owned())
+                    .unwrap_or_default();
+                Some(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap(px(DSH_SPACE_8))
+                        .child(
+                            Icon::new(IconKind::Spinner)
+                                .size(14.0)
+                                .color(color(palette.label.tertiary)),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(format!(
+                                "{}: {key}",
+                                text(lang, AdminTextKey::SettingsSaving)
+                            )),
+                        )
+                        .into_any_element(),
+                )
+            }
+            AdminPhase::Ready(receipt) => {
+                let outcome = if receipt.view.restart_pending {
+                    text(lang, AdminTextKey::SettingsSavedPending)
+                } else {
+                    text(lang, AdminTextKey::SettingsSavedApplied)
+                };
+                Some(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(DSH_SPACE_8))
+                        .child(
+                            Icon::new(IconKind::CircleCheck)
+                                .size(16.0)
+                                .color(color(palette.accessible.success)),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.primary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(format!(
+                                "{}: {} — {outcome}",
+                                text(lang, AdminTextKey::SettingsSave),
+                                receipt.key
+                            )),
+                        )
+                        .child(
+                            Button::ghost("admin-setting-dismiss", palette)
+                                .size(ButtonSize::Sm)
+                                .icon(IconKind::Close)
+                                .aria_label(text(lang, AdminTextKey::ClearSearch))
+                                .accessibility_id("admin-setting-dismiss")
+                                .on_click(cx.listener(Self::on_setting_dismiss_click)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            AdminPhase::Failed(error) => {
+                let dismiss = Button::ghost("admin-setting-error-dismiss", palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Close)
+                    .aria_label(text(lang, AdminTextKey::ClearSearch))
+                    .accessibility_id("admin-setting-error-dismiss")
+                    .on_click(cx.listener(Self::on_setting_dismiss_click))
+                    .into_any_element();
+                Some(Self::state_card(
+                    palette,
+                    "admin-setting-error",
+                    Self::error_icon(error),
+                    palette.accessible.error,
+                    setting_error_title(lang, error),
+                    setting_error_body(lang, error),
+                    Some(dismiss),
+                ))
+            }
+        };
+
+        let body: AnyElement = match self.controller.settings_phase() {
+            AdminPhase::Idle | AdminPhase::Loading => Self::loading_card(palette, lang),
+            AdminPhase::Failed(error) => Self::error_card(
+                palette,
+                lang,
+                "admin-settings-error",
+                error,
+                Some(Self::retry_action(
+                    palette,
+                    lang,
+                    "admin-settings-retry",
+                    cx,
+                )),
+            ),
+            AdminPhase::Ready(view) => {
+                if view.settings.is_empty() {
+                    Self::state_card(
+                        palette,
+                        "admin-settings-empty",
+                        IconKind::Settings,
+                        palette.label.tertiary,
+                        text(lang, AdminTextKey::SettingsEmpty),
+                        String::new(),
+                        None,
+                    )
+                } else {
+                    let busy = self.controller.setting_save_pending();
+                    let write_denied = self
+                        .controller
+                        .setting_save()
+                        .failure()
+                        .is_some_and(AdminError::is_forbidden);
+                    let mut list = Self::card(palette)
+                        .id("admin-settings-list")
+                        .accessibility_id("admin-settings-list");
+                    for (index, setting) in view.settings.iter().enumerate() {
+                        if index > 0 {
+                            list = list.child(Self::divider(palette));
+                        }
+                        list = list.child(self.runtime_setting_row(
+                            palette,
+                            lang,
+                            setting,
+                            busy,
+                            write_denied,
+                            cx,
+                        ));
+                    }
+                    list.into_any_element()
+                }
+            }
+        };
+
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(intro)
+            .when_some(save_feedback, |this, feedback| this.child(feedback))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn runtime_setting_row(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        setting: &RuntimeSettingView,
+        busy: bool,
+        write_denied: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = setting.key.clone();
+        let kind = setting_editor_kind(setting);
+        let draft = self
+            .controller
+            .setting_draft(&key)
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| setting_value_draft(&setting.stored, kind));
+        let dirty = draft != setting_value_draft(&setting.stored, kind);
+
+        let badges = div()
+            .flex_row_dir(cx)
+            .items_center()
+            .flex_wrap()
+            .gap(px(DSH_SPACE_6))
+            .when(!setting.requires_restart, |this| {
+                this.child(
+                    Badge::new(palette, text(lang, AdminTextKey::SettingsHotReload))
+                        .tone(BadgeTone::Info),
+                )
+            })
+            .when(setting.requires_restart, |this| {
+                this.child(
+                    Badge::new(palette, text(lang, AdminTextKey::SettingsRestartRequired))
+                        .tone(BadgeTone::Warning),
+                )
+            })
+            .when(setting.restart_pending, |this| {
+                this.child(
+                    Badge::new(palette, text(lang, AdminTextKey::SettingsRestartPending))
+                        .tone(BadgeTone::Danger),
+                )
+            });
+
+        let header = div()
+            .flex_row_dir(cx)
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(DSH_SPACE_8))
+            .w_full()
+            .min_w_0()
+            .child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.primary)),
+                    DSH_TYPE_CODE_SMALL,
+                )
+                .child(key.clone()),
+            )
+            .child(badges);
+
+        let mut facts = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_2));
+        for (label, value) in [
+            (AdminTextKey::SettingsEffective, &setting.effective),
+            (AdminTextKey::SettingsStored, &setting.stored),
+            (AdminTextKey::SettingsDefault, &setting.default),
+        ] {
+            facts = facts.child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_start()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_6))
+                    .min_w_0()
+                    .child(
+                        apply_type(
+                            div().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(format!("{}:", text(lang, label))),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_CODE_SMALL,
+                        )
+                        .child(setting_display(value)),
+                    ),
+            );
+        }
+        facts = facts.child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary)),
+                DSH_TYPE_MICRO,
+            )
+            .child(format!(
+                "{}: {} · {}: {}",
+                text(lang, AdminTextKey::SettingsSource),
+                setting.source,
+                text(lang, AdminTextKey::SettingsRevision),
+                setting.revision
+            )),
+        );
+
+        let mut card = Self::card(palette)
+            .id(format!("admin-setting-{}", setting.key))
+            .accessibility_id(format!("admin-setting-{}", setting.key))
+            .p(px(DSH_SPACE_12))
+            .gap(px(DSH_SPACE_8))
+            .child(header)
+            .child(facts);
+
+        if !write_denied {
+            let editor: AnyElement = if kind == SettingEditorKind::Bool {
+                let mut choices = div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_6));
+                for choice in [true, false] {
+                    let label = if choice { "true" } else { "false" };
+                    let selected = draft.trim() == label;
+                    let key_for_click = key.clone();
+                    choices = choices.child(
+                        Button::outline(format!("admin-setting-{}-{label}", setting.key), palette)
+                            .size(ButtonSize::Sm)
+                            .label(label)
+                            .disabled(busy || selected)
+                            .aria_label(format!(
+                                "{}: {} = {label}",
+                                text(lang, AdminTextKey::SettingsEditValue),
+                                setting.key
+                            ))
+                            .accessibility_id(format!("admin-setting-{}-{label}", setting.key))
+                            .on_click(cx.listener(
+                                move |this: &mut AdminPage,
+                                      event: &ClickEvent,
+                                      window: &mut Window,
+                                      cx: &mut Context<AdminPage>| {
+                                    this.on_setting_bool_click(
+                                        key_for_click.clone(),
+                                        choice,
+                                        event,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                    );
+                }
+                choices.into_any_element()
+            } else if let Some(input) = self.setting_inputs.get(&key) {
+                let mut field = div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_2))
+                    .child(
+                        InputField::new(input, palette)
+                            .disabled(busy)
+                            .aria_label(format!(
+                                "{}: {}",
+                                text(lang, AdminTextKey::SettingsEditValue),
+                                setting.key
+                            ))
+                            .accessibility_id(format!("admin-setting-input-{}", setting.key)),
+                    );
+                if kind == SettingEditorKind::List {
+                    field = field.child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.tertiary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(text(lang, AdminTextKey::SettingsListHint)),
+                    );
+                } else if kind == SettingEditorKind::Json {
+                    field = field.child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.tertiary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(text(lang, AdminTextKey::SettingsJsonHint)),
+                    );
+                }
+                field.into_any_element()
+            } else {
+                div().into_any_element()
+            };
+
+            let key_for_save = key.clone();
+            let save = Button::outline(format!("admin-setting-{}-save", setting.key), palette)
+                .size(ButtonSize::Sm)
+                .icon(IconKind::Check)
+                .label(text(lang, AdminTextKey::SettingsSave))
+                .disabled(busy || !dirty)
+                .aria_label(format!(
+                    "{}: {}",
+                    text(lang, AdminTextKey::SettingsSave),
+                    setting.key
+                ))
+                .accessibility_id(format!("admin-setting-{}-save", setting.key))
+                .on_click(cx.listener(
+                    move |this: &mut AdminPage,
+                          event: &ClickEvent,
+                          _window: &mut Window,
+                          cx: &mut Context<AdminPage>| {
+                        this.on_setting_save_click(key_for_save.clone(), event, _window, cx);
+                    },
+                ));
+            card = card.child(editor).child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_6))
+                    .child(save),
+            );
+        }
+
+        card.into_any_element()
+    }
+
     // ------------------------------------------------------------------ 未实现说明
 
     fn unimplemented_card(
@@ -2390,6 +3630,7 @@ impl AdminPage {
         let section: AnyElement = match self.controller.section() {
             AdminSection::Users => self.users_view(palette, lang, cx),
             AdminSection::Audit => self.audit_view(palette, lang, cx),
+            AdminSection::Settings => self.settings_view(palette, lang, cx),
         };
         div()
             .v_flex()
@@ -2406,12 +3647,16 @@ fn active_loading(section: AdminSection, controller: &AdminController) -> bool {
     match section {
         AdminSection::Users => controller.users_phase().is_loading(),
         AdminSection::Audit => controller.audit_phase().is_loading(),
+        AdminSection::Settings => {
+            controller.settings_phase().is_loading() || controller.setting_save_pending()
+        }
     }
 }
 
 impl Render for AdminPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search_input(window, cx);
+        self.sync_setting_inputs(window, cx);
         self.ensure_section_loaded(cx);
         let palette = self.theme.palette;
         let lang = self.lang;
@@ -2456,7 +3701,7 @@ mod tests {
 
     use chiron_client::{
         AdminUser, AdminUserPage, AdminUserQuery, AuditEvent, AuditPage, AuditQuery, ClientError,
-        TransportErrorKind,
+        RuntimeSettingView, RuntimeSettingsView, TransportErrorKind,
     };
 
     // 不 `use super::*`：gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏并导致递归。
@@ -2464,8 +3709,9 @@ mod tests {
         ADMIN_ASSIGNABLE_ROLES, ADMIN_ROLE_ADMIN, ADMIN_ROLE_LEGACY_USER, ADMIN_ROLE_MEMBER,
         ADMIN_ROLE_OWNER, ADMIN_ROLE_READONLY, ADMIN_TEXT, AdminController, AdminError,
         AdminErrorKind, AdminEvent, AdminFuture, AdminPage, AdminPhase, AdminSection, AdminSource,
-        AdminTextKey, RoleChangeReceipt, error_body, error_title, format_timestamp, page_info,
-        role_label, role_tone, text,
+        AdminTextKey, RoleChangeReceipt, RuntimeSettingSaveReceipt, SettingEditorKind, error_body,
+        error_title, format_timestamp, page_info, role_label, role_tone, setting_draft_value,
+        setting_editor_kind, setting_error_body, setting_error_title, setting_value_draft, text,
     };
     use crate::components::BadgeTone;
     use crate::dsh_theme::dsh_theme_for;
@@ -2477,12 +3723,17 @@ mod tests {
         users: Option<Result<AdminUserPage, ClientError>>,
         role: Option<Result<AdminUser, ClientError>>,
         audit: Option<Result<AuditPage, ClientError>>,
+        settings: Option<Result<RuntimeSettingsView, ClientError>>,
+        setting_update: Option<Result<RuntimeSettingView, ClientError>>,
         users_calls: u32,
         role_calls: u32,
         audit_calls: u32,
+        settings_calls: u32,
+        setting_update_calls: u32,
         last_users_query: Option<AdminUserQuery>,
         last_role_request: Option<(String, String)>,
         last_audit_query: Option<AuditQuery>,
+        last_setting_update: Option<(String, serde_json::Value, u64)>,
     }
 
     struct FakeSource {
@@ -2517,6 +3768,14 @@ mod tests {
             self.state.lock().expect("fake state").audit = Some(result);
         }
 
+        fn set_settings(&self, result: Result<RuntimeSettingsView, ClientError>) {
+            self.state.lock().expect("fake state").settings = Some(result);
+        }
+
+        fn set_setting_update(&self, result: Result<RuntimeSettingView, ClientError>) {
+            self.state.lock().expect("fake state").setting_update = Some(result);
+        }
+
         fn stats(&self) -> (u32, u32, u32) {
             let state = self.state.lock().expect("fake state");
             (state.users_calls, state.role_calls, state.audit_calls)
@@ -2543,6 +3802,19 @@ mod tests {
                 .lock()
                 .expect("fake state")
                 .last_audit_query
+                .clone()
+        }
+
+        fn setting_stats(&self) -> (u32, u32) {
+            let state = self.state.lock().expect("fake state");
+            (state.settings_calls, state.setting_update_calls)
+        }
+
+        fn last_setting_update(&self) -> Option<(String, serde_json::Value, u64)> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .last_setting_update
                 .clone()
         }
     }
@@ -2579,6 +3851,36 @@ mod tests {
                 state.audit_calls += 1;
                 state.last_audit_query = Some(query);
                 state.audit.clone().expect("fake audit result must be set")
+            })
+        }
+
+        fn get_runtime_settings(
+            &self,
+        ) -> AdminFuture<'_, Result<RuntimeSettingsView, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.settings_calls += 1;
+                state
+                    .settings
+                    .clone()
+                    .expect("fake settings result must be set")
+            })
+        }
+
+        fn update_runtime_setting(
+            &self,
+            key: String,
+            value: serde_json::Value,
+            expected_revision: u64,
+        ) -> AdminFuture<'_, Result<RuntimeSettingView, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.setting_update_calls += 1;
+                state.last_setting_update = Some((key, value, expected_revision));
+                state
+                    .setting_update
+                    .clone()
+                    .expect("fake setting update result must be set")
             })
         }
     }
@@ -2686,6 +3988,165 @@ mod tests {
         let result = block_on_ready(source.change_user_role(user_id.to_owned(), role.to_owned()))
             .map_err(|error| AdminError::from_client(&error));
         controller.apply_role_change(epoch, result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn runtime_setting(
+        key: &str,
+        effective: serde_json::Value,
+        stored: serde_json::Value,
+        default: serde_json::Value,
+        source: &str,
+        requires_restart: bool,
+        restart_pending: bool,
+        revision: u64,
+    ) -> RuntimeSettingView {
+        RuntimeSettingView {
+            key: key.to_owned(),
+            effective,
+            stored,
+            default,
+            source: source.to_owned(),
+            requires_restart,
+            restart_pending,
+            revision,
+            updated_at: (revision > 0).then_some(1_700_000_000_123),
+        }
+    }
+
+    fn ten_runtime_settings() -> RuntimeSettingsView {
+        RuntimeSettingsView {
+            schema_version: 1,
+            settings: vec![
+                runtime_setting(
+                    "local_bootstrap",
+                    serde_json::json!(true),
+                    serde_json::json!(true),
+                    serde_json::json!(true),
+                    "default",
+                    false,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "max_body_bytes",
+                    serde_json::json!(65536),
+                    serde_json::json!(131072),
+                    serde_json::json!(65536),
+                    "database",
+                    true,
+                    true,
+                    2,
+                ),
+                runtime_setting(
+                    "media_upload_body_max_bytes",
+                    serde_json::json!(33554432),
+                    serde_json::json!(33554432),
+                    serde_json::json!(33554432),
+                    "default",
+                    true,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "request_timeout_secs",
+                    serde_json::json!(15),
+                    serde_json::json!(15),
+                    serde_json::json!(15),
+                    "default",
+                    true,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "turn_timeout_secs",
+                    serde_json::json!(330),
+                    serde_json::json!(330),
+                    serde_json::json!(330),
+                    "default",
+                    false,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "sse_heartbeat_secs",
+                    serde_json::json!(15),
+                    serde_json::json!(15),
+                    serde_json::json!(15),
+                    "default",
+                    false,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "cors_origins",
+                    serde_json::json!(["https://app.example.test"]),
+                    serde_json::json!(["https://app.example.test"]),
+                    serde_json::json!([]),
+                    "config",
+                    true,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "login_rate_limit_max_attempts",
+                    serde_json::json!(5),
+                    serde_json::json!(5),
+                    serde_json::json!(5),
+                    "default",
+                    false,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "login_rate_limit_window_secs",
+                    serde_json::json!(300),
+                    serde_json::json!(300),
+                    serde_json::json!(300),
+                    "default",
+                    false,
+                    false,
+                    0,
+                ),
+                runtime_setting(
+                    "login_rate_limit_max_keys",
+                    serde_json::json!(10000),
+                    serde_json::json!(10000),
+                    serde_json::json!(10000),
+                    "default",
+                    false,
+                    false,
+                    0,
+                ),
+            ],
+        }
+    }
+
+    fn load_settings(
+        controller: &mut AdminController,
+        source: &Arc<FakeSource>,
+    ) -> Option<AdminEvent> {
+        let epoch = controller
+            .begin_settings_load()
+            .expect("begin settings load");
+        let result = block_on_ready(source.get_runtime_settings())
+            .map_err(|error| AdminError::from_client(&error));
+        controller.apply_settings_load(epoch, result)
+    }
+
+    fn save_setting(
+        controller: &mut AdminController,
+        source: &Arc<FakeSource>,
+        key: &str,
+    ) -> Option<AdminEvent> {
+        let epoch = controller.begin_setting_save(key)?;
+        let (key, value, expected_revision) = controller
+            .setting_save_request()
+            .map(|(key, value, revision)| (key.to_owned(), value.clone(), revision))
+            .expect("pending setting request");
+        let result = block_on_ready(source.update_runtime_setting(key, value, expected_revision))
+            .map_err(|error| AdminError::from_client(&error));
+        controller.apply_setting_save(epoch, result)
     }
 
     #[test]
@@ -3219,13 +4680,463 @@ mod tests {
         assert_eq!(page_info(Lang::EnUs, 0, 0, 0, 2), "Page 1 / 1 · 0–0 / 0");
         assert_eq!(page_info(Lang::Ar, 0, 2, 5, 2), "صفحة 1 / 3 · 1–2 / 5");
 
-        assert_eq!(AdminSection::ALL.len(), 2);
+        assert_eq!(AdminSection::ALL.len(), 3);
         assert_eq!(AdminSection::Users.label_key(), AdminTextKey::TabUsers);
         assert_eq!(AdminSection::Audit.label_key(), AdminTextKey::TabAudit);
+        assert_eq!(
+            AdminSection::Settings.label_key(),
+            AdminTextKey::TabSettings
+        );
         assert_ne!(
             AdminSection::Users.label_key(),
             AdminSection::Audit.label_key()
         );
+    }
+
+    #[test]
+    fn runtime_settings_load_all_ten_keys_into_typed_drafts_and_map_auth_errors() {
+        let source = Arc::new(FakeSource::new(
+            Ok(empty_page()),
+            Ok(user("u", "member")),
+            Ok(empty_audit()),
+        ));
+        source.set_settings(Ok(ten_runtime_settings()));
+        let mut controller = AdminController::new(source.clone());
+        assert!(controller.select_section(AdminSection::Settings));
+        assert_eq!(controller.settings_phase(), &AdminPhase::Idle);
+        assert!(load_settings(&mut controller, &source).is_none());
+
+        let view = controller.settings_view().expect("settings ready");
+        assert_eq!(view.schema_version, 1);
+        assert_eq!(view.settings.len(), 10);
+        assert_eq!(
+            view.settings
+                .iter()
+                .map(|setting| setting.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "local_bootstrap",
+                "max_body_bytes",
+                "media_upload_body_max_bytes",
+                "request_timeout_secs",
+                "turn_timeout_secs",
+                "sse_heartbeat_secs",
+                "cors_origins",
+                "login_rate_limit_max_attempts",
+                "login_rate_limit_window_secs",
+                "login_rate_limit_max_keys",
+            ]
+        );
+        let max_body = &view.settings[1];
+        assert_eq!(max_body.effective, serde_json::json!(65536));
+        assert_eq!(max_body.stored, serde_json::json!(131072));
+        assert_eq!(max_body.default, serde_json::json!(65536));
+        assert_eq!(max_body.source, "database");
+        assert!(max_body.requires_restart);
+        assert!(max_body.restart_pending);
+        assert_eq!(max_body.revision, 2);
+        assert_eq!(controller.setting_draft("local_bootstrap"), Some("true"));
+        assert_eq!(controller.setting_draft("turn_timeout_secs"), Some("330"));
+        assert_eq!(controller.setting_draft("max_body_bytes"), Some("131072"));
+        assert_eq!(
+            controller.setting_draft("cors_origins"),
+            Some("https://app.example.test")
+        );
+        assert_eq!(source.setting_stats(), (1, 0));
+
+        // A real 403 is a forbidden read state; no settings or drafts are invented.
+        source.set_settings(Err(http_error(403, "forbidden")));
+        assert!(load_settings(&mut controller, &source).is_none());
+        let error = controller
+            .settings_phase()
+            .failure()
+            .expect("forbidden settings");
+        assert_eq!(error.kind, AdminErrorKind::Forbidden);
+        assert_eq!(error.status, Some(403));
+        assert!(controller.settings_view().is_none());
+        assert!(controller.setting_draft("local_bootstrap").is_none());
+
+        // A 401 emits the auth event and leaves no ready data.
+        source.set_settings(Err(ClientError::Unauthenticated("expired".to_owned())));
+        assert_eq!(
+            load_settings(&mut controller, &source),
+            Some(AdminEvent::Unauthenticated)
+        );
+        assert!(
+            controller
+                .settings_phase()
+                .failure()
+                .expect("auth failure")
+                .is_unauthenticated()
+        );
+        assert!(controller.settings_view().is_none());
+    }
+
+    #[test]
+    fn runtime_setting_saves_use_typed_values_expected_revision_and_server_response() {
+        let source = Arc::new(FakeSource::new(
+            Ok(empty_page()),
+            Ok(user("u", "member")),
+            Ok(empty_audit()),
+        ));
+        source.set_settings(Ok(ten_runtime_settings()));
+        let mut controller = AdminController::new(source.clone());
+        assert!(load_settings(&mut controller, &source).is_none());
+        assert!(!controller.audit_is_stale());
+
+        // bool: false is sent as a JSON boolean with the observed revision (0).
+        source.set_setting_update(Ok(runtime_setting(
+            "local_bootstrap",
+            serde_json::json!(false),
+            serde_json::json!(false),
+            serde_json::json!(true),
+            "database",
+            false,
+            false,
+            1,
+        )));
+        assert!(controller.set_setting_draft("local_bootstrap", "false"));
+        assert!(save_setting(&mut controller, &source, "local_bootstrap").is_none());
+        assert_eq!(
+            source.last_setting_update(),
+            Some(("local_bootstrap".to_owned(), serde_json::json!(false), 0))
+        );
+        let receipt = match controller.setting_save() {
+            AdminPhase::Ready(receipt) => receipt.clone(),
+            other => panic!("expected ready receipt, got {other:?}"),
+        };
+        let RuntimeSettingSaveReceipt {
+            key,
+            view,
+            previous_value,
+        } = receipt;
+        assert_eq!(key, "local_bootstrap");
+        assert_eq!(previous_value, serde_json::json!(true));
+        assert_eq!(view.revision, 1);
+        assert_eq!(view.stored, serde_json::json!(false));
+        assert_eq!(
+            controller
+                .settings_view()
+                .expect("settings")
+                .settings
+                .iter()
+                .find(|setting| setting.key == "local_bootstrap")
+                .expect("local setting")
+                .revision,
+            1
+        );
+        assert_eq!(controller.setting_draft("local_bootstrap"), Some("false"));
+        assert!(controller.audit_is_stale());
+
+        // Invalid integer drafts fail locally and never call the source.
+        let before = source.setting_stats();
+        assert!(controller.set_setting_draft("turn_timeout_secs", "not-an-int"));
+        assert!(controller.begin_setting_save("turn_timeout_secs").is_none());
+        assert_eq!(
+            controller
+                .setting_save()
+                .failure()
+                .expect("invalid draft")
+                .kind,
+            AdminErrorKind::InvalidDraft
+        );
+        assert_eq!(source.setting_stats(), before);
+        controller.clear_setting_feedback();
+
+        // Integer: the draft becomes a JSON number, with no client-side range rewrite.
+        source.set_setting_update(Ok(runtime_setting(
+            "turn_timeout_secs",
+            serde_json::json!(600),
+            serde_json::json!(600),
+            serde_json::json!(330),
+            "database",
+            false,
+            false,
+            1,
+        )));
+        assert!(controller.set_setting_draft("turn_timeout_secs", "600"));
+        assert!(save_setting(&mut controller, &source, "turn_timeout_secs").is_none());
+        assert_eq!(
+            source.last_setting_update(),
+            Some(("turn_timeout_secs".to_owned(), serde_json::json!(600), 0))
+        );
+        assert_eq!(controller.setting_draft("turn_timeout_secs"), Some("600"));
+
+        // List: comma-separated origins become a JSON string array; the server marks it
+        // restart-pending and the page renders that exact response.
+        source.set_setting_update(Ok(runtime_setting(
+            "cors_origins",
+            serde_json::json!(["https://app.example.test"]),
+            serde_json::json!(["https://a.example", "https://b.example"]),
+            serde_json::json!([]),
+            "database",
+            true,
+            true,
+            1,
+        )));
+        assert!(
+            controller.set_setting_draft("cors_origins", "https://a.example, https://b.example")
+        );
+        assert!(save_setting(&mut controller, &source, "cors_origins").is_none());
+        assert_eq!(
+            source.last_setting_update(),
+            Some((
+                "cors_origins".to_owned(),
+                serde_json::json!(["https://a.example", "https://b.example"]),
+                0
+            ))
+        );
+        match controller.setting_save() {
+            AdminPhase::Ready(receipt) => {
+                assert_eq!(receipt.key, "cors_origins");
+                assert!(receipt.view.requires_restart);
+                assert!(receipt.view.restart_pending);
+                assert_eq!(
+                    receipt.view.stored,
+                    serde_json::json!(["https://a.example", "https://b.example"])
+                );
+            }
+            other => panic!("expected ready receipt, got {other:?}"),
+        }
+        assert_eq!(
+            controller.setting_draft("cors_origins"),
+            Some("https://a.example, https://b.example")
+        );
+
+        // Saving an unchanged draft is a local no-op (no fake revision increment).
+        let before = source.setting_stats();
+        assert!(controller.begin_setting_save("cors_origins").is_none());
+        assert_eq!(source.setting_stats(), before);
+    }
+
+    #[test]
+    fn runtime_setting_conflicts_and_permission_failures_preserve_state_and_draft() {
+        let source = Arc::new(FakeSource::new(
+            Ok(empty_page()),
+            Ok(user("u", "member")),
+            Ok(empty_audit()),
+        ));
+        source.set_settings(Ok(ten_runtime_settings()));
+        let mut controller = AdminController::new(source.clone());
+        assert!(load_settings(&mut controller, &source).is_none());
+
+        // 409: expectedRevision is the real stored revision (2); failure changes nothing.
+        assert!(controller.set_setting_draft("max_body_bytes", "262144"));
+        source.set_setting_update(Err(http_error(409, "setting_conflict")));
+        assert!(save_setting(&mut controller, &source, "max_body_bytes").is_none());
+        assert_eq!(
+            source.last_setting_update(),
+            Some(("max_body_bytes".to_owned(), serde_json::json!(262144), 2))
+        );
+        let error = *controller
+            .setting_save()
+            .failure()
+            .expect("setting conflict");
+        assert_eq!(error.kind, AdminErrorKind::Conflict);
+        assert_eq!(error.status, Some(409));
+        let conflict_body = setting_error_body(Lang::EnUs, &error);
+        assert!(conflict_body.contains("HTTP 409"), "{conflict_body}");
+        assert!(
+            conflict_body.contains("revision conflict"),
+            "{conflict_body}"
+        );
+        let max_body = controller
+            .settings_view()
+            .expect("settings")
+            .settings
+            .iter()
+            .find(|setting| setting.key == "max_body_bytes")
+            .expect("max body");
+        assert_eq!(max_body.stored, serde_json::json!(131072));
+        assert_eq!(max_body.revision, 2);
+        assert_eq!(
+            controller.setting_draft("max_body_bytes"),
+            Some("262144"),
+            "the unsaved draft is preserved"
+        );
+        assert!(
+            !controller.audit_is_stale(),
+            "failed write must not touch audit state"
+        );
+
+        // 403 from admin:write keeps read data but stops further submissions until refresh.
+        assert!(controller.set_setting_draft("turn_timeout_secs", "600"));
+        source.set_setting_update(Err(http_error(403, "forbidden")));
+        assert!(save_setting(&mut controller, &source, "turn_timeout_secs").is_none());
+        let error = *controller
+            .setting_save()
+            .failure()
+            .expect("write forbidden");
+        assert_eq!(error.kind, AdminErrorKind::Forbidden);
+        assert_eq!(error.status, Some(403));
+        let denied_body = setting_error_body(Lang::EnUs, &error);
+        assert!(denied_body.contains("admin:write"), "{denied_body}");
+        assert!(denied_body.contains("HTTP 403"), "{denied_body}");
+        let before = source.setting_stats();
+        assert!(controller.begin_setting_save("turn_timeout_secs").is_none());
+        assert_eq!(source.setting_stats(), before);
+        assert_eq!(controller.setting_draft("turn_timeout_secs"), Some("600"));
+
+        // Dismissing the 403 lets a later real 401 surface as the shell event.
+        controller.clear_setting_feedback();
+        source.set_setting_update(Err(ClientError::Unauthenticated("expired".to_owned())));
+        assert_eq!(
+            save_setting(&mut controller, &source, "turn_timeout_secs"),
+            Some(AdminEvent::Unauthenticated)
+        );
+        assert!(
+            controller
+                .setting_save()
+                .failure()
+                .expect("auth failure")
+                .is_unauthenticated()
+        );
+        assert!(
+            controller
+                .settings_view()
+                .expect("settings remain")
+                .settings
+                .iter()
+                .any(|setting| setting.key == "turn_timeout_secs")
+        );
+    }
+
+    #[test]
+    fn runtime_setting_editors_and_formatting_cover_bool_int_string_list_and_json() {
+        let bool_setting = runtime_setting(
+            "local_bootstrap",
+            serde_json::json!(true),
+            serde_json::json!(true),
+            serde_json::json!(true),
+            "default",
+            false,
+            false,
+            0,
+        );
+        assert_eq!(setting_editor_kind(&bool_setting), SettingEditorKind::Bool);
+        assert_eq!(
+            setting_value_draft(&bool_setting.stored, SettingEditorKind::Bool),
+            "true"
+        );
+        assert_eq!(
+            setting_draft_value(SettingEditorKind::Bool, "false"),
+            Some(serde_json::json!(false))
+        );
+        assert_eq!(setting_draft_value(SettingEditorKind::Bool, "yes"), None);
+
+        let int_setting = runtime_setting(
+            "turn_timeout_secs",
+            serde_json::json!(330),
+            serde_json::json!(330),
+            serde_json::json!(330),
+            "default",
+            false,
+            false,
+            0,
+        );
+        assert_eq!(
+            setting_editor_kind(&int_setting),
+            SettingEditorKind::Integer
+        );
+        assert_eq!(
+            setting_value_draft(&int_setting.stored, SettingEditorKind::Integer),
+            "330"
+        );
+        assert_eq!(
+            setting_draft_value(SettingEditorKind::Integer, " 600 "),
+            Some(serde_json::json!(600))
+        );
+        assert_eq!(
+            setting_draft_value(SettingEditorKind::Integer, "-1"),
+            Some(serde_json::json!(-1))
+        );
+        assert_eq!(setting_draft_value(SettingEditorKind::Integer, "1.5"), None);
+
+        let string_setting = runtime_setting(
+            "operator_note",
+            serde_json::json!("hello"),
+            serde_json::json!("hello"),
+            serde_json::json!(""),
+            "config",
+            false,
+            false,
+            0,
+        );
+        assert_eq!(
+            setting_editor_kind(&string_setting),
+            SettingEditorKind::String
+        );
+        assert_eq!(
+            setting_value_draft(&string_setting.stored, SettingEditorKind::String),
+            "hello"
+        );
+        assert_eq!(
+            setting_draft_value(SettingEditorKind::String, "  hello, world  "),
+            Some(serde_json::json!("  hello, world  "))
+        );
+
+        let list_setting = runtime_setting(
+            "cors_origins",
+            serde_json::json!(["https://a.example"]),
+            serde_json::json!(["https://a.example"]),
+            serde_json::json!([]),
+            "config",
+            true,
+            false,
+            0,
+        );
+        assert_eq!(setting_editor_kind(&list_setting), SettingEditorKind::List);
+        assert_eq!(
+            setting_value_draft(&list_setting.stored, SettingEditorKind::List),
+            "https://a.example"
+        );
+        assert_eq!(
+            setting_draft_value(
+                SettingEditorKind::List,
+                " https://a.example, , https://b.example "
+            ),
+            Some(serde_json::json!([
+                "https://a.example",
+                "https://b.example"
+            ]))
+        );
+        assert_eq!(
+            setting_draft_value(SettingEditorKind::List, "   "),
+            Some(serde_json::json!([]))
+        );
+
+        let json_setting = runtime_setting(
+            "future_struct",
+            serde_json::json!({"enabled": true}),
+            serde_json::json!({"enabled": true}),
+            serde_json::json!({}),
+            "config",
+            false,
+            false,
+            0,
+        );
+        assert_eq!(setting_editor_kind(&json_setting), SettingEditorKind::Json);
+        assert_eq!(
+            setting_value_draft(&json_setting.stored, SettingEditorKind::Json),
+            r#"{"enabled":true}"#
+        );
+        assert_eq!(
+            setting_draft_value(SettingEditorKind::Json, r#"{"enabled":false}"#),
+            Some(serde_json::json!({"enabled": false}))
+        );
+        assert_eq!(setting_draft_value(SettingEditorKind::Json, "{"), None);
+
+        let invalid = AdminError {
+            kind: AdminErrorKind::InvalidDraft,
+            status: None,
+        };
+        for lang in Lang::ALL {
+            assert_eq!(
+                setting_error_title(*lang, &invalid),
+                text(*lang, AdminTextKey::SettingsInvalidDraftTitle)
+            );
+            assert!(!setting_error_body(*lang, &invalid).trim().is_empty());
+        }
     }
 
     #[test]
@@ -3239,6 +5150,7 @@ mod tests {
         let mut page = AdminPage::with_source(dynamic, ThemeName::ChironLight, Lang::EnUs);
         assert_eq!(page.controller().users_phase(), &AdminPhase::Idle);
         assert_eq!(page.controller().audit_phase(), &AdminPhase::Idle);
+        assert_eq!(page.controller().settings_phase(), &AdminPhase::Idle);
         assert_eq!(page.controller().section(), AdminSection::Users);
         assert_eq!(page.theme_name(), ThemeName::ChironLight);
         assert_eq!(page.dsh_theme(), dsh_theme_for(ThemeName::ChironLight));

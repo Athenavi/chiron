@@ -61,6 +61,7 @@ use crate::memory::{
     MemoryCreateRequest, MemoryItem, MemoryKind, MemoryListResponse, MemoryPurgeRequest,
     MemoryQuery, MemoryScope, MemoryUpdateRequest,
 };
+use crate::server_meta::ServerMeta;
 use crate::skills::{
     CreateSkillRequest, SKILL_DESCRIPTION_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_BYTES,
     SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS,
@@ -70,6 +71,8 @@ use crate::workspace::{WorkspaceFile, WorkspaceTree};
 
 /// Path of the auth session endpoint.
 pub(crate) const AUTH_SESSION_PATH: [&str; 3] = ["v1", "auth", "session"];
+/// Path of the unauthenticated server discovery endpoint.
+pub(crate) const SERVER_META_PATH: [&str; 2] = ["v1", "meta"];
 /// Path of the current user's profile endpoint.
 pub(crate) const AUTH_PROFILE_PATH: [&str; 3] = ["v1", "auth", "profile"];
 /// Path of the current user's password endpoint.
@@ -334,6 +337,11 @@ impl RequestAuth<'_> {
 /// Endpoint URL for auth session operations (`/v1/auth/session`).
 pub(crate) fn auth_endpoint(config: &ClientConfig) -> Url {
     config.endpoint_url(&AUTH_SESSION_PATH)
+}
+
+/// Endpoint URL for unauthenticated server discovery (`/v1/meta`).
+pub(crate) fn server_meta_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint_url(&SERVER_META_PATH)
 }
 
 /// Endpoint URL for the current user's profile (`/v1/auth/profile`).
@@ -1282,6 +1290,16 @@ pub(crate) fn respond_approval_body(
 pub(crate) fn parse_json_body(bytes: &[u8]) -> Result<Value, ClientError> {
     serde_json::from_slice(bytes)
         .map_err(|_| ClientError::InvalidResponse("response body is not valid JSON".to_owned()))
+}
+
+/// Parse a `GET /v1/meta` response into the discovery DTO.
+pub(crate) fn parse_server_meta(value: Value) -> Result<ServerMeta, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    serde_json::from_value(payload).map_err(|_| {
+        ClientError::InvalidResponse(
+            "server metadata response does not match the protocol".to_owned(),
+        )
+    })
 }
 
 /// Whether `value` can be placed verbatim in an HTTP header value.

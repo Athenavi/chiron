@@ -37,13 +37,14 @@
 //! counts are reported as missing and never estimated. It contains no price, currency, budget,
 //! or cost fields.
 //!
-//! `GET /v1/workspace/tree` and `GET /v1/workspace/file` (via
-//! [`ChironClient::list_workspace`] / [`ChironClient::read_workspace_file`]) read the
-//! deployment-configured workspace: directory listings and UTF-8 text previews with
-//! workspace-relative paths only. The gateway requires authentication, enforces path and
-//! symlink guards, size limits, and rejects binary content; a deployment without a
-//! configured workspace answers 503 `workspace_unavailable`. The workspace is a shared
-//! deployment resource, not a per-user project selector.
+//! `GET /v1/workspace/tree` and `GET`/`PUT /v1/workspace/file` (via
+//! [`ChironClient::list_workspace`] / [`ChironClient::read_workspace_file`] /
+//! [`ChironClient::write_workspace_file`]) read and edit the deployment-configured
+//! workspace: directory listings and UTF-8 text previews/writes with workspace-relative
+//! paths only. The gateway requires authentication (writes additionally require
+//! `chat:write`), enforces path and symlink guards, size limits, and rejects binary content;
+//! a deployment without a configured workspace answers 503 `workspace_unavailable`. The
+//! workspace is a shared deployment resource, not a per-user project selector.
 //!
 //! Security properties of the transport:
 //!
@@ -88,6 +89,8 @@ mod media;
 mod memory;
 mod plugins;
 mod protocol;
+mod runtime_settings;
+mod server_meta;
 mod skills;
 mod sse;
 mod workspace;
@@ -161,6 +164,14 @@ pub use crate::memory::{
     MemoryPurgeRequest, MemoryQuery, MemoryScope, MemoryUpdateRequest,
 };
 pub use crate::plugins::{PluginsInfo, RuntimeCapabilities, RuntimeToolInfo};
+pub use crate::runtime_settings::{
+    RUNTIME_SETTINGS_SCHEMA_VERSION, RuntimeSettingView, RuntimeSettingsView,
+    UpdateRuntimeSettingRequest,
+};
+pub use crate::server_meta::{
+    SERVER_NAME, SERVER_PROTOCOL_VERSION, ServerAuthInfo, ServerBootstrapInfo, ServerFeatures,
+    ServerMeta,
+};
 pub use crate::skills::{
     CreateSkillRequest, SKILL_DEFAULT_PAGE_LIMIT, SKILL_DESCRIPTION_MAX_CHARS,
     SKILL_INSTRUCTIONS_MAX_BYTES, SKILL_MAX_ENABLED, SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT,
@@ -170,7 +181,8 @@ pub use crate::skills::{
 pub use crate::sse::SseEvent;
 pub use crate::workspace::{
     WORKSPACE_TREE_DEFAULT_DEPTH, WORKSPACE_TREE_DEFAULT_LIMIT, WORKSPACE_TREE_MAX_DEPTH,
-    WORKSPACE_TREE_MAX_LIMIT, WorkspaceEntry, WorkspaceEntryKind, WorkspaceFile, WorkspaceTree,
+    WORKSPACE_TREE_MAX_LIMIT, WORKSPACE_WRITE_MAX_BYTES, WorkspaceEntry, WorkspaceEntryKind,
+    WorkspaceFile, WorkspaceTree, WorkspaceWriteRequest,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

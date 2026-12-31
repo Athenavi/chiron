@@ -1204,8 +1204,10 @@ mod tests {
         assert_eq!(
             disabled_tools,
             vec![
+                workspace::EDIT_FILE_TOOL,
                 workspace::LIST_FILES_TOOL,
                 workspace::READ_FILE_TOOL,
+                workspace::SEARCH_FILES_TOOL,
                 workspace::WRITE_FILE_TOOL,
             ],
             "database-provider agents must still receive the workspace tools"
@@ -1223,8 +1225,10 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                workspace::EDIT_FILE_TOOL,
                 workspace::LIST_FILES_TOOL,
                 workspace::READ_FILE_TOOL,
+                workspace::SEARCH_FILES_TOOL,
                 workspace::WRITE_FILE_TOOL,
             ],
             "enabled agent must hold exactly the workspace tools"

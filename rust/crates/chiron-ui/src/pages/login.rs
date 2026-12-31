@@ -56,7 +56,7 @@
 
 use std::sync::Arc;
 
-use chiron_client::{AuthUser, ChironClient, ClientError, TransportErrorKind};
+use chiron_client::{AuthUser, ChironClient, ClientError, ServerMeta, TransportErrorKind};
 use futures_util::future::LocalBoxFuture;
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -107,6 +107,16 @@ pub trait LoginSource: 'static {
 
     /// 本地是否持有令牌（只读检查，不代表服务端仍认可它）。
     fn is_authenticated(&self) -> bool;
+
+    /// 未认证的服务器发现文档（`GET /v1/meta`）；仅远程登录页展示，默认实现声明不可用，
+    /// 避免测试替身或旧宿主被误认为支持该接口。
+    fn server_meta<'a>(&'a self) -> LocalBoxFuture<'a, Result<ServerMeta, ClientError>> {
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "server metadata is not available from this login source".to_owned(),
+            ))
+        })
+    }
 }
 
 /// 把真实 [`ChironClient`] 适配为 [`LoginSource`]。
@@ -135,6 +145,10 @@ impl LoginSource for ChironLoginSource {
 
     fn is_authenticated(&self) -> bool {
         self.0.is_authenticated()
+    }
+
+    fn server_meta<'a>(&'a self) -> LocalBoxFuture<'a, Result<ServerMeta, ClientError>> {
+        Box::pin(async move { self.0.server_meta().await })
     }
 }
 
@@ -568,6 +582,17 @@ pub struct LoginPage {
     pending_clear: Option<ClearFields>,
     session_check_started: bool,
     password_visible: bool,
+    local_owner_enabled: bool,
+    server_meta: LoginServerMetaState,
+    server_meta_started: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginServerMetaState {
+    Disabled,
+    Loading,
+    Loaded(ServerMeta),
+    Failed,
 }
 
 struct LoginInputs {
@@ -591,8 +616,32 @@ impl LoginPage {
         Self::with_source(Arc::new(ChironLoginSource(client)), theme, lang)
     }
 
+    /// Create a login page for a real client, optionally hiding local-owner bootstrap.
+    pub fn with_client_options(
+        client: Arc<dyn ChironClient>,
+        theme: DshTheme,
+        lang: Lang,
+        local_owner_enabled: bool,
+    ) -> Self {
+        Self::with_source_options(
+            Arc::new(ChironLoginSource(client)),
+            theme,
+            lang,
+            local_owner_enabled,
+        )
+    }
+
     /// 使用任意 [`LoginSource`] 创建登录页（供其它宿主或测试注入）。
     pub fn with_source(source: Arc<dyn LoginSource>, theme: DshTheme, lang: Lang) -> Self {
+        Self::with_source_options(source, theme, lang, true)
+    }
+
+    fn with_source_options(
+        source: Arc<dyn LoginSource>,
+        theme: DshTheme,
+        lang: Lang,
+        local_owner_enabled: bool,
+    ) -> Self {
         Self {
             source,
             controller: LoginController::new(),
@@ -602,6 +651,13 @@ impl LoginPage {
             pending_clear: None,
             session_check_started: false,
             password_visible: false,
+            local_owner_enabled,
+            server_meta: if local_owner_enabled {
+                LoginServerMetaState::Disabled
+            } else {
+                LoginServerMetaState::Loading
+            },
+            server_meta_started: false,
         }
     }
 
@@ -780,6 +836,32 @@ impl LoginPage {
                     }
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// 远程登录页首次渲染时读取真实 `/v1/meta`；失败或协议不匹配不会伪造能力。
+    fn ensure_server_meta(&mut self, cx: &mut Context<Self>) {
+        if self.server_meta_started {
+            return;
+        }
+        self.server_meta_started = true;
+        if self.server_meta != LoginServerMetaState::Loading {
+            return;
+        }
+        cx.notify();
+        let source = self.source.clone();
+        cx.spawn(async move |this, cx| {
+            let result = source.server_meta().await;
+            let _ = this.update(cx, |page, cx| {
+                page.server_meta = match result {
+                    Ok(meta) if meta.compatibility_error().is_none() => {
+                        LoginServerMetaState::Loaded(meta)
+                    }
+                    Ok(_) | Err(_) => LoginServerMetaState::Failed,
+                };
+                cx.notify();
             });
         })
         .detach();
@@ -1044,47 +1126,155 @@ impl LoginPage {
                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
         );
 
-        let local_label = if bootstrapping_local {
-            login_text(lang, LoginText::LocalSigningIn)
-        } else {
-            login_text(lang, LoginText::LocalSignIn)
-        };
-        card.child(
-            div()
-                .v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(DSH_SPACE_8))
-                .child(
+        if self.local_owner_enabled {
+            let local_label = if bootstrapping_local {
+                login_text(lang, LoginText::LocalSigningIn)
+            } else {
+                login_text(lang, LoginText::LocalSignIn)
+            };
+            card = card.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(DSH_HAIRLINE_WIDTH))
+                            .bg(color(palette.border.l2)),
+                    )
+                    .child(
+                        Button::outline("login-local-owner", palette)
+                            .label(local_label)
+                            .icon(if bootstrapping_local {
+                                IconKind::Spinner
+                            } else {
+                                IconKind::HardDrive
+                            })
+                            .size(ButtonSize::Md)
+                            .accessibility_id("login-local-owner")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_local(cx))),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_center()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(login_text(lang, LoginText::LocalSignInNote)),
+                    ),
+            );
+        }
+        card
+    }
+
+    /// 远程登录页下方展示真实服务器版本与能力；local 模式或加载中不伪造内容。
+    fn server_meta_card(&self, cx: &App) -> Option<AnyElement> {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let mut card = login_card(palette).gap(px(DSH_SPACE_12));
+        match &self.server_meta {
+            LoginServerMetaState::Disabled => return None,
+            LoginServerMetaState::Loading => {
+                card = card.child(
                     div()
-                        .w_full()
-                        .h(px(DSH_HAIRLINE_WIDTH))
-                        .bg(color(palette.border.l2)),
-                )
-                .child(
-                    Button::outline("login-local-owner", palette)
-                        .label(local_label)
-                        .icon(if bootstrapping_local {
-                            IconKind::Spinner
-                        } else {
-                            IconKind::HardDrive
-                        })
-                        .size(ButtonSize::Md)
-                        .accessibility_id("login-local-owner")
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_local(cx))),
-                )
-                .child(
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap(px(DSH_SPACE_8))
+                        .child(
+                            Icon::new(IconKind::Spinner)
+                                .size(14.0)
+                                .color(color(palette.label.secondary)),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(login_text(lang, LoginText::ServerInfoLoading)),
+                        ),
+                );
+            }
+            LoginServerMetaState::Failed => {
+                card = card.child(
                     apply_type(
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_center()
-                            .text_color(color(palette.label.secondary)),
+                            .text_color(color(palette.accessible.error)),
                         DSH_TYPE_SMALL,
                     )
-                    .child(login_text(lang, LoginText::LocalSignInNote)),
-                ),
+                    .child(login_text(lang, LoginText::ServerInfoLoadFailed)),
+                );
+            }
+            LoginServerMetaState::Loaded(meta) => {
+                let version = format!(
+                    "{} {} · protocol {} · {} v{}",
+                    meta.server_name,
+                    meta.server_version,
+                    meta.protocol_version,
+                    meta.contract,
+                    meta.contract_version
+                );
+                let login_methods = if meta.auth.login_methods.is_empty() {
+                    "—".to_owned()
+                } else {
+                    meta.auth.login_methods.join(", ")
+                };
+                card = card
+                    .child(
+                        apply_type(
+                            div().min_w_0().text_color(color(palette.label.primary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(login_text(lang, LoginText::ServerInfoTitle)),
+                    )
+                    .child(server_meta_line(palette, version))
+                    .child(server_meta_line(
+                        palette,
+                        format!(
+                            "{}: {}",
+                            login_text(lang, LoginText::ServerInfoAvailable),
+                            join_meta_features(meta.features.enabled())
+                        ),
+                    ))
+                    .child(server_meta_line(
+                        palette,
+                        format!(
+                            "{}: {}",
+                            login_text(lang, LoginText::ServerInfoUnavailable),
+                            join_meta_features(meta.features.unavailable())
+                        ),
+                    ))
+                    .child(server_meta_line(
+                        palette,
+                        format!(
+                            "{}: {}",
+                            login_text(lang, LoginText::ServerInfoAuth),
+                            login_methods
+                        ),
+                    ));
+            }
+        }
+        Some(
+            div()
+                .id("login-server-info")
+                .accessibility_id("login-server-info")
+                .flex()
+                .justify_center()
+                .w_full()
+                .min_w_0()
+                .mt(px(DSH_SPACE_12))
+                .child(card)
+                .into_any_element(),
         )
     }
 
@@ -1235,6 +1425,7 @@ impl Render for LoginPage {
         self.sync_placeholders(window, cx);
         self.flush_pending_clear(window, cx);
         self.ensure_session_check(cx);
+        self.ensure_server_meta(cx);
 
         let palette = self.dsh.palette;
         let content = match self.controller.phase() {
@@ -1246,6 +1437,7 @@ impl Render for LoginPage {
                 self.form_card(cx).into_any_element()
             }
         };
+        let server_meta = self.server_meta_card(cx);
 
         // 顶部/底部等分弹性占位：内容矮时卡片垂直居中；视口过矮时占位收缩、整页可滚动。
         div()
@@ -1261,6 +1453,7 @@ impl Render for LoginPage {
             .py(px(DSH_SPACE_32))
             .child(div().flex_1().w_full())
             .child(content)
+            .when_some(server_meta, |this, server_meta| this.child(server_meta))
             .child(div().flex_1().w_full())
     }
 }
@@ -1366,6 +1559,26 @@ fn error_alert(palette: DshPalette, cx: &App, message: String) -> AnyElement {
         .into_any_element()
 }
 
+fn server_meta_line(palette: DshPalette, text: String) -> AnyElement {
+    apply_type(
+        div()
+            .min_w_0()
+            .whitespace_normal()
+            .text_color(color(palette.label.secondary)),
+        DSH_TYPE_SMALL,
+    )
+    .child(text)
+    .into_any_element()
+}
+
+fn join_meta_features(features: Vec<&'static str>) -> String {
+    if features.is_empty() {
+        "—".to_owned()
+    } else {
+        features.join(", ")
+    }
+}
+
 /// 把失败类别渲染为当前语言的可读消息。错误正文不会进入这里。
 fn error_text(lang: Lang, failure: LoginFailure) -> String {
     let message = login_text(lang, failure.kind.text_key());
@@ -1434,6 +1647,12 @@ enum LoginText {
     LocalSignIn,
     LocalSigningIn,
     LocalSignInNote,
+    ServerInfoTitle,
+    ServerInfoLoading,
+    ServerInfoLoadFailed,
+    ServerInfoAvailable,
+    ServerInfoUnavailable,
+    ServerInfoAuth,
 }
 
 impl LoginText {
@@ -1463,6 +1682,12 @@ impl LoginText {
         Self::LocalSignIn,
         Self::LocalSigningIn,
         Self::LocalSignInNote,
+        Self::ServerInfoTitle,
+        Self::ServerInfoLoading,
+        Self::ServerInfoLoadFailed,
+        Self::ServerInfoAvailable,
+        Self::ServerInfoUnavailable,
+        Self::ServerInfoAuth,
     ];
 }
 
@@ -1546,6 +1771,24 @@ fn login_text(lang: Lang, key: LoginText) -> &'static str {
             "Only works when the Chiron server is on this machine (loopback). It fails if the server has disabled local sign-in.",
             "يعمل فقط عندما يكون خادم Chiron على هذا الجهاز (عنوان الاسترجاع المحلي). سيفشل إذا عطّل الخادم تسجيل الدخول المحلي.",
         ],
+        LoginText::ServerInfoTitle => ["服务器信息", "Server information", "معلومات الخادم"],
+        LoginText::ServerInfoLoading => [
+            "正在读取服务器信息…",
+            "Loading server information...",
+            "جارٍ تحميل معلومات الخادم...",
+        ],
+        LoginText::ServerInfoLoadFailed => [
+            "无法读取服务器信息：服务器不可达或协议不兼容。",
+            "Couldn't load server information: the server is unreachable or incompatible.",
+            "تعذّر تحميل معلومات الخادم: الخادم غير قابل للوصول أو غير متوافق.",
+        ],
+        LoginText::ServerInfoAvailable => ["可用能力", "Available capabilities", "القدرات المتاحة"],
+        LoginText::ServerInfoUnavailable => [
+            "不可用能力",
+            "Unavailable capabilities",
+            "القدرات غير المتاحة",
+        ],
+        LoginText::ServerInfoAuth => ["登录方式", "Sign-in methods", "طرق تسجيل الدخول"],
     };
     values[lang_index(lang)]
 }
@@ -1563,14 +1806,15 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::pin::pin;
+    use std::sync::Arc;
     use std::task::{Context as TaskContext, Poll, Waker};
 
     use chiron_client::{AuthUser, ClientError, TransportErrorKind};
 
     use super::{
         LOGIN_CARD_MAX_WIDTH, LoginApply, LoginController, LoginFailure, LoginFailureKind,
-        LoginPhase, LoginSource, LoginText, account_display_name, error_text, lang_index,
-        login_card_style, login_text,
+        LoginPage, LoginPhase, LoginServerMetaState, LoginSource, LoginText, account_display_name,
+        error_text, lang_index, login_card_style, login_text,
     };
     use crate::dsh_theme::{DSH_DARK, DSH_LIGHT};
     use crate::dsh_tokens::{DSH_HAIRLINE_WIDTH, DSH_RADIUS_PANEL, DshElevationKind};
@@ -1978,7 +2222,7 @@ mod tests {
 
     #[test]
     fn login_copy_is_present_in_all_three_languages() {
-        assert_eq!(LoginText::ALL.len(), 24);
+        assert_eq!(LoginText::ALL.len(), 30);
         for key in LoginText::ALL {
             let mut seen = std::collections::HashSet::new();
             for lang in Lang::ALL {
@@ -2262,5 +2506,23 @@ mod tests {
                 "local failure copy lacks password fallback for {lang:?}: {unavailable}"
             );
         }
+    }
+
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn remote_login_options_hide_local_owner_and_request_server_metadata() {
+        let page = LoginPage::with_source_options(
+            Arc::new(FakeSource::new()),
+            DSH_DARK,
+            Lang::ZhCn,
+            false,
+        );
+        assert!(!page.local_owner_enabled);
+        assert_eq!(page.server_meta, LoginServerMetaState::Loading);
+
+        let page = LoginPage::with_source(Arc::new(FakeSource::new()), DSH_DARK, Lang::ZhCn);
+        assert!(page.local_owner_enabled);
+        assert_eq!(page.server_meta, LoginServerMetaState::Disabled);
+        assert_eq!(page.phase(), LoginPhase::Idle);
     }
 }

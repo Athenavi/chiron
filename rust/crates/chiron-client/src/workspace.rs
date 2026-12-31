@@ -1,11 +1,17 @@
-//! DTOs for the authenticated workspace tree / preview API.
+//! DTOs and wire helpers for the authenticated workspace tree / preview / edit API.
 //!
-//! The gateway exposes a read-only view of the deployment-configured workspace:
+//! The gateway exposes the deployment-configured workspace:
 //! `GET /v1/workspace/tree` (directory listing) and `GET /v1/workspace/file` (UTF-8 text
-//! preview). All paths are workspace-relative; the gateway rejects absolute paths, `..`,
-//! symlink escapes, oversized files, and binary/non-UTF-8 content. The client sends the path
-//! only as a query value; the server is the authority on what is inside the workspace.
+//! preview). `PUT /v1/workspace/file?path=` atomically replaces an existing text file with
+//! the JSON body `{"content":"..."}` and returns the file re-read after the write. All paths
+//! are workspace-relative; the gateway rejects absolute paths, `..`, symlink escapes,
+//! oversized files, and binary/non-UTF-8 content. The client sends the path only as a query
+//! value; the server is the authority on what is inside the workspace.
 
+use url::Url;
+
+use crate::config::ClientConfig;
+use crate::error::ClientError;
 use serde::{Deserialize, Serialize};
 
 /// Default maximum depth accepted by the gateway tree endpoint.
@@ -16,6 +22,8 @@ pub const WORKSPACE_TREE_MAX_DEPTH: u32 = 3;
 pub const WORKSPACE_TREE_DEFAULT_LIMIT: u32 = 100;
 /// Maximum number of entries accepted by the gateway tree endpoint.
 pub const WORKSPACE_TREE_MAX_LIMIT: u32 = 500;
+/// Maximum number of content bytes the gateway accepts for one workspace write.
+pub const WORKSPACE_WRITE_MAX_BYTES: usize = 256 * 1024;
 
 /// Kind of a workspace tree entry, as reported by the gateway.
 ///
@@ -88,4 +96,29 @@ pub struct WorkspaceFile {
     /// Maximum number of bytes the gateway is allowed to return.
     #[serde(default)]
     pub limit: usize,
+}
+
+/// Request body for `PUT /v1/workspace/file?path=`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceWriteRequest {
+    /// Complete replacement content for the existing UTF-8 text file.
+    pub content: String,
+}
+
+/// Endpoint URL for an atomic workspace text write (`/v1/workspace/file?path=`).
+///
+/// The relative path is appended as a single percent-encoded query value, so it can neither
+/// add path segments nor inject additional query parameters.
+pub(crate) fn workspace_write_endpoint(config: &ClientConfig, path: &str) -> Url {
+    let mut url = config.endpoint_url(&["v1", "workspace", "file"]);
+    url.query_pairs_mut().append_pair("path", path);
+    url
+}
+
+/// Serialize the JSON body for `PUT /v1/workspace/file`.
+pub(crate) fn workspace_write_body(content: &str) -> Result<Vec<u8>, ClientError> {
+    serde_json::to_vec(&WorkspaceWriteRequest {
+        content: content.to_owned(),
+    })
+    .map_err(|_| ClientError::Config("failed to encode the workspace write request".to_owned()))
 }

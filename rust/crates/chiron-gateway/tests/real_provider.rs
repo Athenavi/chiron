@@ -1231,7 +1231,12 @@ async fn real_openai_provider_approval_flow_streams_over_sse_and_persists_tool_h
     );
     assert_eq!(
         payloads[3]["data"],
-        json!({"id": TOOL_CALL_ID, "name": TOOL_NAME, "content": TOOL_RESULT}),
+        json!({
+            "id": TOOL_CALL_ID,
+            "name": TOOL_NAME,
+            "content": TOOL_RESULT,
+            "bytes": TOOL_RESULT.len(),
+        }),
         "tool_result payload"
     );
     assert!(payloads[3]["data"].get("error").is_none());
@@ -1416,6 +1421,7 @@ async fn real_openai_provider_rejected_tool_result_is_replayed_and_persisted_as_
             "id": TOOL_CALL_ID,
             "name": TOOL_NAME,
             "content": denial.as_str(),
+            "bytes": denial.len(),
             "error": true,
         }),
         "rejected tool must be recorded as an errored tool_result"

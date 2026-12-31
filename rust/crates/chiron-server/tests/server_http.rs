@@ -181,6 +181,8 @@ async fn health_meta_and_contract_are_live_and_truthful_without_an_agent() {
         "messages",
         "events_sse",
         "client_config",
+        "device_bridge_v2",
+        "device_management",
     ] {
         assert_eq!(features[expected_true], true, "{expected_true}");
     }
@@ -189,9 +191,7 @@ async fn health_meta_and_contract_are_live_and_truthful_without_an_agent() {
         "approvals",
         "tools",
         "workspace_api",
-        "device_bridge_v2",
         "cua_remote",
-        "device_management",
         "postgres",
         "multi_tenant",
         "team",
@@ -290,7 +290,8 @@ async fn client_config_requires_a_real_bearer_and_never_claims_unimplemented_fea
     assert_eq!(data["auth"]["local_owner_bootstrap"], false);
 
     assert_eq!(data["features"]["turns"], false);
-    assert_eq!(data["features"]["device_bridge_v2"], false);
+    assert_eq!(data["features"]["device_bridge_v2"], true);
+    assert_eq!(data["features"]["device_management"], true);
     assert_eq!(data["features"]["cua_remote"], false);
     assert_eq!(data["features"]["postgres"], false);
     assert_eq!(data["features"]["team"], false);
@@ -299,9 +300,9 @@ async fn client_config_requires_a_real_bearer_and_never_claims_unimplemented_fea
     assert_eq!(data["cua"]["enabled"], false);
     assert_eq!(data["cua"]["allowed_tools"], json!([]));
     assert_eq!(data["cua"]["allowed_scopes"], json!([]));
-    assert_eq!(data["device_bridge"]["enabled"], false);
+    assert_eq!(data["device_bridge"]["enabled"], true);
     assert_eq!(data["device_bridge"]["writes_enabled"], false);
-    assert_eq!(data["device_bridge"]["protocol_version"], Value::Null);
+    assert_eq!(data["device_bridge"]["protocol_version"], 2);
 
     assert_eq!(data["transport"]["tls_termination"], "reverse_proxy");
     assert_eq!(data["transport"]["public_url"], Value::Null);
@@ -402,7 +403,7 @@ async fn local_owner_bootstrap_is_unreachable_even_with_a_persisted_override() {
 }
 
 #[tokio::test]
-async fn device_bridge_and_device_management_are_explicit_501_stubs() {
+async fn device_bridge_routes_are_live_and_reject_invalid_requests() {
     let server = TestServer::start(false).await;
     let token = server.login_token().await;
 
@@ -422,10 +423,10 @@ async fn device_bridge_and_device_management_are_explicit_501_stubs() {
         .json(&json!({ "bridge_version": 2, "probe": true }))
         .send()
         .await
-        .expect("ticket stub");
-    assert_eq!(ticket.status(), StatusCode::NOT_IMPLEMENTED);
-    let ticket_body: Value = ticket.json().await.expect("ticket stub json");
-    assert_eq!(ticket_body["code"], "not_implemented");
+        .expect("invalid ticket request");
+    assert_eq!(ticket.status(), StatusCode::BAD_REQUEST);
+    let ticket_body: Value = ticket.json().await.expect("ticket error json");
+    assert_eq!(ticket_body["code"], "bad_request");
     assert!(ticket_body.get("ticket").is_none());
     assert!(ticket_body.get("data").is_none());
 
@@ -435,8 +436,11 @@ async fn device_bridge_and_device_management_are_explicit_501_stubs() {
         .bearer_auth(&token)
         .send()
         .await
-        .expect("devices stub");
-    assert_eq!(devices.status(), StatusCode::NOT_IMPLEMENTED);
+        .expect("devices list");
+    assert_eq!(devices.status(), StatusCode::OK);
+    let devices_body: Value = devices.json().await.expect("devices json");
+    assert_eq!(devices_body["success"], true);
+    assert_eq!(devices_body["data"]["devices"], json!([]));
 
     let delete = server
         .client
@@ -444,10 +448,10 @@ async fn device_bridge_and_device_management_are_explicit_501_stubs() {
         .bearer_auth(&token)
         .send()
         .await
-        .expect("device delete stub");
-    assert_eq!(delete.status(), StatusCode::NOT_IMPLEMENTED);
+        .expect("device delete missing");
+    assert_eq!(delete.status(), StatusCode::NOT_FOUND);
 
-    // A WebSocket-upgrade request gets an HTTP 501, never a 101 switching-protocols response.
+    // A session token is not a device ticket: the upgrade is rejected with 401 and never 101.
     let ws = server
         .client
         .get(format!("{}/ws/device-fs", server.base_url))
@@ -456,10 +460,13 @@ async fn device_bridge_and_device_management_are_explicit_501_stubs() {
         .header("connection", "Upgrade")
         .header("sec-websocket-version", "13")
         .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-protocol", "chiron-device.v2")
         .send()
         .await
-        .expect("websocket stub");
-    assert_eq!(ws.status(), StatusCode::NOT_IMPLEMENTED);
+        .expect("websocket handshake");
+    assert_eq!(ws.status(), StatusCode::UNAUTHORIZED);
+    let ws_body: Value = ws.json().await.expect("websocket error json");
+    assert_eq!(ws_body["code"], "device_ticket_invalid");
 
     server.stop().await;
 }

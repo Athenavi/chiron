@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_client::{
-    ChironClient, ClientConfig, ClientError, HttpChironClient, WorkspaceEntry, WorkspaceEntryKind,
-    WorkspaceFile, WorkspaceTree,
+    ChironClient, ClientConfig, ClientError, HttpChironClient, WORKSPACE_WRITE_MAX_BYTES,
+    WorkspaceEntry, WorkspaceEntryKind, WorkspaceFile, WorkspaceTree,
 };
 use chiron_engine::workspace::{READ_FILE_MAX_BYTES, Workspace};
 use chiron_gateway::AppState;
@@ -275,6 +275,137 @@ async fn workspace_maps_errors_and_a_401_clears_the_token() {
     );
 }
 
+#[tokio::test]
+async fn workspace_write_builds_encoded_url_and_body_and_parses_saved_file() {
+    let saved = json!({
+        "path": "docs/指南 1.md",
+        "content": "# 新内容\n",
+        "bytes": "# 新内容\n".len(),
+        "limit": READ_FILE_MAX_BYTES
+    });
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN, OWNER_EMAIL, "owner")),
+        StubResponse::json(200, envelope(saved)),
+    ])
+    .await;
+    let client = client_for(&server);
+    client.bootstrap_local().await.expect("bootstrap");
+
+    let file = client
+        .write_workspace_file("docs/指南 1.md", "# 新内容\n")
+        .await
+        .expect("workspace write");
+    assert_eq!(
+        file,
+        WorkspaceFile {
+            path: "docs/指南 1.md".to_owned(),
+            content: "# 新内容\n".to_owned(),
+            bytes: "# 新内容\n".len(),
+            limit: READ_FILE_MAX_BYTES,
+        }
+    );
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let write = &requests[1];
+    assert_eq!(write.method, "PUT");
+    assert_eq!(
+        write.target,
+        "/v1/workspace/file?path=docs%2F%E6%8C%87%E5%8D%97+1.md"
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(write.header("authorization"), Some(bearer.as_str()));
+    assert_eq!(
+        write.header("content-type"),
+        Some("application/json"),
+        "the write carries a JSON body"
+    );
+    assert_eq!(write.body_json(), json!({ "content": "# 新内容\n" }));
+    assert!(!write.target.contains(TOKEN));
+    assert!(!write.body_text().contains(TOKEN));
+}
+
+#[tokio::test]
+async fn workspace_write_maps_errors_and_a_401_clears_the_token() {
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN, OWNER_EMAIL, "owner")),
+        StubResponse::json(
+            400,
+            error_body("invalid_workspace_path", "invalid workspace path"),
+        ),
+        StubResponse::json(403, error_body("forbidden", "insufficient permissions")),
+        StubResponse::json(404, error_body("not_found", "resource not found")),
+        StubResponse::json(
+            413,
+            error_body("file_too_large", "file exceeds the configured size limit"),
+        ),
+        StubResponse::json(
+            415,
+            error_body("file_not_text", "file is not readable UTF-8 text"),
+        ),
+        StubResponse::json(
+            503,
+            error_body("workspace_unavailable", "workspace is not configured"),
+        ),
+        StubResponse::json(500, error_body("internal_error", "internal server error")),
+        StubResponse::json(401, error_body("unauthorized", "authentication required")),
+    ])
+    .await;
+    let client = client_for(&server);
+    client.bootstrap_local().await.expect("bootstrap");
+
+    for (status, code) in [
+        (400, "invalid_workspace_path"),
+        (403, "forbidden"),
+        (404, "not_found"),
+        (413, "file_too_large"),
+        (415, "file_not_text"),
+        (503, "workspace_unavailable"),
+        (500, "internal_error"),
+    ] {
+        let error = client
+            .write_workspace_file("README.md", "new content")
+            .await
+            .expect_err("scripted write error");
+        assert!(
+            matches!(
+                &error,
+                ClientError::HttpStatus {
+                    status: got,
+                    code: Some(got_code),
+                    ..
+                } if *got == status && got_code == code
+            ),
+            "expected HTTP {status} {code}, got {error}"
+        );
+        assert!(
+            client.is_authenticated(),
+            "HTTP {status} must keep the token"
+        );
+    }
+
+    let unauthorized = client
+        .write_workspace_file("README.md", "new content")
+        .await
+        .expect_err("401");
+    assert!(
+        matches!(unauthorized, ClientError::Unauthenticated(_)),
+        "{unauthorized}"
+    );
+    assert!(!client.is_authenticated());
+    let before = server.request_count();
+    let local = client
+        .write_workspace_file("README.md", "new content")
+        .await
+        .expect_err("signed out");
+    assert!(matches!(local, ClientError::Unauthenticated(_)), "{local}");
+    assert_eq!(
+        server.request_count(),
+        before,
+        "a signed-out client must not contact the gateway"
+    );
+}
+
 /// 带清理的临时目录树。
 struct TempTree {
     path: PathBuf,
@@ -338,7 +469,13 @@ async fn workspace_client_round_trip_real_gateway_and_workspace() {
     let workspace = Arc::new(Workspace::open_existing(&root).expect("open workspace fixture"));
     let host_root = workspace.root().to_string_lossy().into_owned();
 
-    let state = AppState::new(Default::default()).with_workspace(workspace);
+    // Allow a 256 KiB+ JSON body through the generic body limiter so the engine's write
+    // limit is what rejects the oversized content (and returns a structured 413).
+    let state = AppState::new(chiron_gateway::config::Config {
+        max_body_bytes: 512 * 1024,
+        ..Default::default()
+    })
+    .with_workspace(workspace);
     // 一个没有 chat:read 的账号，用于验证经真实 HTTP 的 403。
     state
         .auth_store()
@@ -398,6 +535,51 @@ async fn workspace_client_round_trip_real_gateway_and_workspace() {
         .await
         .expect("read unicode path");
     assert_eq!(unicode.content, "# 指南\n");
+
+    // 真实写入往返：PUT 成功响应是保存后重新读取的文件，随后 GET 与磁盘一致。
+    let updated = "# Chiron updated\n";
+    let saved = client
+        .write_workspace_file("README.md", updated)
+        .await
+        .expect("write README");
+    assert_eq!(
+        saved,
+        WorkspaceFile {
+            path: "README.md".to_owned(),
+            content: updated.to_owned(),
+            bytes: updated.len(),
+            limit: READ_FILE_MAX_BYTES,
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).expect("read saved README"),
+        updated
+    );
+    let reread = client
+        .read_workspace_file("README.md")
+        .await
+        .expect("reread saved README");
+    assert_eq!(reread, saved);
+
+    let nested_saved = client
+        .write_workspace_file("src/main.rs", "fn main() { let _ = 1; }\n")
+        .await
+        .expect("write nested file");
+    assert_eq!(nested_saved.path, "src/main.rs");
+    assert_eq!(nested_saved.content, "fn main() { let _ = 1; }\n");
+    assert_eq!(
+        fs::read_to_string(root.join("src").join("main.rs")).expect("read saved main"),
+        "fn main() { let _ = 1; }\n"
+    );
+    let unicode_saved = client
+        .write_workspace_file("docs/指南 1.md", "# 指南新版\n")
+        .await
+        .expect("write unicode path");
+    assert_eq!(unicode_saved.content, "# 指南新版\n");
+    assert_eq!(
+        fs::read_to_string(root.join("docs").join("指南 1.md")).expect("read saved unicode"),
+        "# 指南新版\n"
+    );
 
     // 安全与错误语义经真实 HTTP：逃逸、绝对路径、不存在、过大、非文本、预览目录。
     let escape = client
@@ -493,6 +675,61 @@ async fn workspace_client_round_trip_real_gateway_and_workspace() {
         "{bad_query}"
     );
 
+    // 真实写入错误：路径逃逸/绝对路径 400、不存在 404、非文本目标 415、过大 413。
+    let absolute_write = root.join("README.md").to_string_lossy().into_owned();
+    for (path, expected) in [
+        ("../outside.txt", 400),
+        (absolute_write.as_str(), 400),
+        ("missing.md", 404),
+        ("binary.dat", 415),
+    ] {
+        let error = client
+            .write_workspace_file(path, "must not be saved")
+            .await
+            .expect_err("write must fail");
+        assert!(
+            matches!(&error, ClientError::HttpStatus { status, .. } if *status == expected),
+            "{path}: expected HTTP {expected}, got {error}"
+        );
+        assert!(client.is_authenticated(), "write errors keep the token");
+    }
+    let nul_error = client
+        .write_workspace_file("README.md", "a\0b")
+        .await
+        .expect_err("NUL content");
+    assert!(
+        matches!(
+            &nul_error,
+            ClientError::HttpStatus {
+                status: 415,
+                code: Some(code),
+                ..
+            } if code == "file_not_text"
+        ),
+        "{nul_error}"
+    );
+    let oversized = "x".repeat(WORKSPACE_WRITE_MAX_BYTES + 1);
+    let oversized_error = client
+        .write_workspace_file("README.md", &oversized)
+        .await
+        .expect_err("oversized content");
+    assert!(
+        matches!(
+            &oversized_error,
+            ClientError::HttpStatus {
+                status: 413,
+                code: Some(code),
+                ..
+            } if code == "file_too_large"
+        ),
+        "{oversized_error}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).expect("read README after failures"),
+        updated,
+        "failed writes must not change the real file"
+    );
+
     // 真实 403：guest 登录后无 chat:read。
     let guest = client_for_base(&base);
     guest
@@ -515,6 +752,26 @@ async fn workspace_client_round_trip_real_gateway_and_workspace() {
         "{forbidden}"
     );
     assert!(guest.is_authenticated(), "403 keeps the token");
+    let forbidden_write = guest
+        .write_workspace_file("README.md", "guest write")
+        .await
+        .expect_err("guest cannot write");
+    assert!(
+        matches!(
+            &forbidden_write,
+            ClientError::HttpStatus {
+                status: 403,
+                code: Some(code),
+                ..
+            } if code == "forbidden"
+        ),
+        "{forbidden_write}"
+    );
+    assert!(guest.is_authenticated(), "403 write keeps the token");
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).expect("read README after forbidden write"),
+        updated
+    );
 
     // 登出后本地拒绝，不再发请求。
     client.logout().await.expect("logout");
@@ -564,11 +821,26 @@ async fn workspace_client_round_trip_real_gateway_and_workspace() {
         ),
         "{unavailable}"
     );
+    let unavailable_write = bare
+        .write_workspace_file("README.md", "new content")
+        .await
+        .expect_err("no workspace write");
+    assert!(
+        matches!(
+            &unavailable_write,
+            ClientError::HttpStatus {
+                status: 503,
+                code: Some(code),
+                ..
+            } if code == "workspace_unavailable"
+        ),
+        "{unavailable_write}"
+    );
     stop_gateway(bare_stop, bare_server).await;
 
-    // 读取没有改动工作区原始文件。
+    // 读写往返后磁盘上保留最后一次成功保存的真实内容。
     assert_eq!(
         fs::read_to_string(root.join("README.md")).expect("read original"),
-        "# Chiron\n"
+        updated
     );
 }

@@ -23,6 +23,7 @@ use crate::memory::{
     MemoryUpdateRequest,
 };
 use crate::plugins::PluginsInfo;
+use crate::runtime_settings::{RuntimeSettingView, RuntimeSettingsView};
 use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::SseEvent;
 use crate::workspace::{WorkspaceFile, WorkspaceTree};
@@ -1141,6 +1142,31 @@ pub trait ChironClient: Send + Sync {
         ))
     }
 
+    /// Atomically replace an existing UTF-8 text file in the deployment-configured workspace:
+    /// `PUT /v1/workspace/file?path=` with the JSON body `{"content":"..."}`.
+    ///
+    /// `path` is a workspace-relative path sent only as a percent-encoded query value. The
+    /// gateway requires `chat:write`, rejects absolute paths, `..`, symlink/junction writes
+    /// (400), missing files (404), content over its write limit (413), binary targets or
+    /// content containing NUL (415), and a missing workspace configuration (503). A 401
+    /// drops the stored token and returns [`ClientError::Unauthenticated`]; the other
+    /// failures map to [`ClientError::HttpStatus`] and keep the token. The successful
+    /// response is the file re-read by the gateway after the atomic write, so its `content`
+    /// and `bytes` are authoritative.
+    ///
+    /// Implementations that do not support workspace writes inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn write_workspace_file(
+        &self,
+        path: &str,
+        content: &str,
+    ) -> Result<WorkspaceFile, ClientError> {
+        let _ = (path, content);
+        Err(ClientError::Unsupported(
+            "workspace editing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// List the signed-in user's system notifications: `GET /v1/notifications` with `limit`,
     /// `offset`, and an optional `unread=true` filter.
     ///
@@ -2024,6 +2050,18 @@ pub trait ChironClient: Send + Sync {
         session_id: &str,
     ) -> Result<EventStream, ClientError>;
 
+    /// Read the standalone server's unauthenticated discovery document: `GET /v1/meta`.
+    ///
+    /// The returned [`ServerMeta`](crate::ServerMeta) is the server's truthful capability
+    /// advertisement; hosts should reject a response whose [`ServerMeta::compatibility_error`]
+    /// is set instead of guessing support from a successful HTTP status. Implementations that
+    /// do not speak this endpoint inherit [`ClientError::Unsupported`].
+    async fn server_meta(&self) -> Result<crate::ServerMeta, ClientError> {
+        Err(ClientError::Unsupported(
+            "server metadata is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// Whether this client currently holds a session token.
     ///
     /// This is a local check only; it does not prove that the token is still valid on the
@@ -2086,6 +2124,40 @@ pub trait ChironClient: Send + Sync {
         let _ = query;
         Err(ClientError::Unsupported(
             "admin audit listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read all typed runtime settings: `GET /v1/admin/settings`.
+    ///
+    /// The gateway owns the key whitelist and returns each key's effective, stored, default,
+    /// source, restart, pending, and revision fields. It requires `admin:read` (owner/admin);
+    /// a 401 drops the stored token and returns [`ClientError::Unauthenticated`], while a 403
+    /// stays [`ClientError::HttpStatus`]. Implementations that do not support this endpoint
+    /// inherit [`ClientError::Unsupported`].
+    async fn get_runtime_settings(&self) -> Result<RuntimeSettingsView, ClientError> {
+        Err(ClientError::Unsupported(
+            "runtime settings reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Update one typed runtime setting: `PUT /v1/admin/settings/{key}` with
+    /// `{"value": ..., "expectedRevision": ...}`.
+    ///
+    /// The gateway validates the key and typed value (400), enforces compare-and-swap against
+    /// `expected_revision` (409), and requires `admin:write` (403). A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`]; other HTTP failures preserve the
+    /// token and surface as [`ClientError::HttpStatus`] with their real status. The returned
+    /// view is the gateway's post-update state. Implementations that do not support this
+    /// endpoint inherit [`ClientError::Unsupported`].
+    async fn update_runtime_setting(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+        expected_revision: u64,
+    ) -> Result<RuntimeSettingView, ClientError> {
+        let _ = (key, value, expected_revision);
+        Err(ClientError::Unsupported(
+            "runtime setting updates are not supported by this client implementation".to_owned(),
         ))
     }
 }

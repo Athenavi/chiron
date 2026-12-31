@@ -304,7 +304,7 @@ pub fn router(state: AppState) -> Router {
         .route(&workspace_tree_path, get(crate::workspace::list_workspace))
         .route(
             &workspace_file_path,
-            get(crate::workspace::read_workspace_file),
+            get(crate::workspace::read_workspace_file).put(crate::workspace::write_workspace_file),
         )
         .route(
             &knowledge_bases_path,

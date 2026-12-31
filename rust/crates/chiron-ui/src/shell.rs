@@ -21,6 +21,7 @@ use crate::chat::{
 };
 use crate::dsh_theme::{DshTheme, dsh_theme_for};
 use crate::i18n::{Lang, Msg, tr};
+use crate::pages::settings::ConnectionSettingsSource;
 use crate::theme::{ChironTheme, ThemeName, theme_for};
 #[cfg(test)]
 use crate::tokens::{LINE_HEIGHT_NORMAL, hex_to_rgb_u32, hex_to_u32};
@@ -158,6 +159,10 @@ pub struct AppShell {
     palette_selected: usize,
     focus_handle: Option<FocusHandle>,
     client: Option<Arc<dyn ChironClient>>,
+    /// Remote deployments have no local-owner bootstrap endpoint.
+    disable_local_owner_login: bool,
+    /// Desktop-only config.json connection editor; web leaves this unset.
+    connection_settings_source: Option<Arc<dyn ConnectionSettingsSource>>,
     chat: ChatState,
     hydration_started: bool,
     /// 当前 hydration 的代号；登出/新登录后旧请求结果必须被丢弃。
@@ -225,6 +230,8 @@ impl AppShell {
             palette_selected: 0,
             focus_handle: None,
             client: None,
+            disable_local_owner_login: false,
+            connection_settings_source: None,
             chat: ChatState::new(),
             hydration_started: false,
             hydration_serial: 0,
@@ -260,6 +267,20 @@ impl AppShell {
             chat: ChatState::loading(),
             ..Self::new(theme, lang)
         }
+    }
+
+    /// Configure whether the login page may offer loopback local-owner bootstrap.
+    ///
+    /// Remote connections must pass `false`; local desktop and web keep `true`.
+    pub fn set_local_owner_login_enabled(&mut self, enabled: bool) {
+        self.disable_local_owner_login = !enabled;
+    }
+
+    /// Inject the desktop host's real `config.json` connection settings source.
+    ///
+    /// Without a source the Settings page does not render connection controls.
+    pub fn set_connection_settings_source(&mut self, source: Arc<dyn ConnectionSettingsSource>) {
+        self.connection_settings_source = Some(source);
     }
 
     /// 当前主题。
@@ -1313,6 +1334,7 @@ mod tests {
     use super::{AppShell, NAV_ITEMS, chat, color_rgba, color_u32};
     use crate::chat::{ChatPhase, HydrationOutcome};
     use crate::i18n::{Lang, Msg};
+    use crate::pages::settings::{ConnectionMode, ConnectionSettings, ConnectionSettingsSource};
     use crate::theme::ThemeName;
 
     struct StubClient;
@@ -1848,5 +1870,47 @@ mod tests {
         assert!(shell.pages.media.is_none());
         // 登录实体不由该清理函数丢弃，登录页自身的 SignedOut 事件可继续使用它。
         assert!(shell.pages.login.is_none());
+    }
+
+    struct StubConnectionSource;
+
+    impl ConnectionSettingsSource for StubConnectionSource {
+        fn load(&self) -> Result<ConnectionSettings, String> {
+            Ok(ConnectionSettings::new(ConnectionMode::Local, None, false))
+        }
+
+        fn save(&self, settings: &ConnectionSettings) -> Result<ConnectionSettings, String> {
+            Ok(settings.clone())
+        }
+    }
+
+    #[test]
+    fn login_local_owner_visibility_defaults_on_and_can_be_disabled_for_remote() {
+        let mut shell = AppShell::new(ThemeName::ChironDark, Lang::ZhCn);
+        assert!(!shell.disable_local_owner_login);
+
+        shell.set_local_owner_login_enabled(false);
+        assert!(shell.disable_local_owner_login);
+
+        shell.set_local_owner_login_enabled(true);
+        assert!(!shell.disable_local_owner_login);
+    }
+
+    #[test]
+    fn desktop_connection_source_is_optional_and_injected_by_the_host() {
+        let mut shell =
+            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, Arc::new(StubClient));
+        assert!(shell.connection_settings_source.is_none());
+        shell.set_connection_settings_source(Arc::new(StubConnectionSource));
+        assert!(shell.connection_settings_source.is_some());
+        let loaded = shell
+            .connection_settings_source
+            .as_ref()
+            .expect("injected source")
+            .load()
+            .expect("local defaults");
+        assert_eq!(loaded.mode, ConnectionMode::Local);
+        assert_eq!(loaded.api_url, None);
+        assert!(!loaded.allow_insecure);
     }
 }

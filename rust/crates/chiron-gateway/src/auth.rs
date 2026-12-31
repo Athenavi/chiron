@@ -257,6 +257,15 @@ pub trait AuthStore: Send + Sync {
     }
     /// 解析令牌对应的用户；令牌无效或已吊销返回 `None`。
     fn resolve_token(&self, token: &str) -> Option<AuthUser>;
+    /// 判断一个已签发会话令牌的摘要（SHA-256 十六进制）当前是否仍然有效。
+    ///
+    /// 设备桥票据只保存会话令牌摘要；长连接在握手与心跳时需要确认对应会话尚未被登出、
+    /// 改密、过期或删除。默认返回 `false`（fail-closed）：未实现该查询的自定义存储不能
+    /// 让设备连接假定令牌长期有效。摘要不是令牌本身，不能用于登录或恢复令牌。
+    fn is_token_digest_active(&self, token_digest: &str) -> bool {
+        let _ = token_digest;
+        false
+    }
     /// 吊销令牌；返回它此前是否存在。
     fn revoke_token(&self, token: &str) -> bool;
     /// 更新当前用户自己的显示名，并同步 `name` 与 `nickname`。
@@ -449,6 +458,10 @@ impl AuthStore for InMemoryAuthStore {
         let inner = self.read_lock();
         let user_id = inner.tokens.get(&token_digest(token))?;
         inner.users.get(user_id).map(|stored| stored.user.clone())
+    }
+
+    fn is_token_digest_active(&self, token_digest: &str) -> bool {
+        self.read_lock().tokens.contains_key(token_digest)
     }
 
     fn revoke_token(&self, token: &str) -> bool {
@@ -900,10 +913,13 @@ mod tests {
         }
         assert_eq!(store.resolve_token(&token), Some(user.clone()));
         assert!(store.resolve_token("chiron_unknown").is_none());
+        assert!(store.is_token_digest_active(&token_digest(&token)));
+        assert!(!store.is_token_digest_active("not-a-token-digest"));
 
         assert!(store.revoke_token(&token));
         assert!(!store.revoke_token(&token));
         assert!(store.resolve_token(&token).is_none());
+        assert!(!store.is_token_digest_active(&token_digest(&token)));
         assert!(store.read_lock().tokens.is_empty());
     }
 

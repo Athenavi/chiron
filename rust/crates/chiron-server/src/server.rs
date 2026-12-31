@@ -30,6 +30,7 @@ use crate::config::{
     AgentResolution, CONFIG_SCHEMA_VERSION, ServerConfig, ServerConfigError,
     resolve_agent_with_lookup,
 };
+use crate::device::{DeviceBridgeOptions, DeviceService, canonical_audience};
 use crate::http::{self, ServerInfo, ServerState};
 
 /// SQLite file name inside the configured data directory.
@@ -46,6 +47,9 @@ pub enum ServerError {
     /// Typed configuration was invalid.
     #[error(transparent)]
     Config(#[from] ServerConfigError),
+    /// Runtime options (for example device-bridge timings) were outside their safe bounds.
+    #[error("invalid server options: {0}")]
+    Options(&'static str),
     /// Embedded contract bundle failed to load or validate.
     #[error("contract validation failed: {0}")]
     Contract(String),
@@ -106,6 +110,17 @@ pub enum ServerError {
     },
 }
 
+/// Optional runtime tuning for advanced embedders and tests.
+///
+/// Production callers should use [`ServerOptions::default()`]. Every field is validated at
+/// startup against hard safety bounds; there is no environment-variable override.
+#[derive(Debug, Clone, Default)]
+pub struct ServerOptions {
+    /// Device-bridge ticket lifetime, proof clock window, heartbeat, read timeout, and
+    /// ready timeout. Defaults match the production design (60 s / 300 s / 30 s / 90 s / 10 s).
+    pub device_bridge: DeviceBridgeOptions,
+}
+
 /// Result of creating the initial administrator. Never contains a password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminInitReport {
@@ -136,7 +151,20 @@ impl Server {
     /// gateway config, any persisted override that would enable it is neutralized, and the
     /// router's outer guard independently rejects credential-less login attempts.
     pub async fn bind(config: ServerConfig) -> Result<Self, ServerError> {
+        Self::bind_with_options(config, ServerOptions::default()).await
+    }
+
+    /// Like [`Server::bind`], with explicit runtime options. Options are validated before the
+    /// listener is bound; invalid options never start a server.
+    pub async fn bind_with_options(
+        config: ServerConfig,
+        options: ServerOptions,
+    ) -> Result<Self, ServerError> {
         config.validate()?;
+        options
+            .device_bridge
+            .validate()
+            .map_err(ServerError::Options)?;
 
         let bundle = ContractBundle::load().map_err(ServerError::Contract)?;
         bundle.validate().map_err(ServerError::Contract)?;
@@ -195,16 +223,30 @@ impl Server {
         let agent = build_agent_service(&agent_resolution);
         let state = state.with_agent(agent);
 
+        // The proof audience is the canonical API base URL: the configured public URL when
+        // present, otherwise the actual loopback listener address (http://127.0.0.1:<port>).
+        let raw_audience = config
+            .network
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{local_addr}"));
+        let audience = canonical_audience(&raw_audience).ok_or(ServerError::Options(
+            "the server audience (network.public_url or loopback listener) is not a canonical http(s) base URL",
+        ))?;
         let info = ServerInfo {
             contract,
             contract_version,
             protocol_version: SERVER_PROTOCOL_VERSION,
             tls_termination: config.network.tls_termination,
             public_url: config.network.public_url.clone(),
+            audience,
         };
+        let device_service = Arc::new(DeviceService::new(options.device_bridge));
         let server_state = ServerState {
             app: state,
             info: Arc::new(info),
+            store,
+            devices: device_service,
         };
 
         info!(

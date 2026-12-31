@@ -1,19 +1,20 @@
-//! Workbench 页面：部署配置工作区的真实文件树与只读文本预览。
+//! Workbench 页面：部署配置工作区的真实文件树、文本预览与文本保存。
 //!
 //! # 范围与真实链路
 //!
-//! 页面通过 [`WorkbenchSource`] 读取数据；[`ClientWorkbenchSource`] 是生产适配器，直接把
-//! `ChironClient::list_workspace` / `ChironClient::read_workspace_file` 映射到网关的
-//! `GET /v1/workspace/tree` 与 `GET /v1/workspace/file`。页面本身不访问文件系统，也不接受
-//! 任何本机绝对路径：用户只能点击服务端返回的工作区相对路径，越界、符号链接逃逸、过大、
-//! 二进制/非 UTF-8、未配置工作区、未认证与无权限都以真实失败状态呈现。
+//! 页面通过 [`WorkbenchSource`] 读写数据；[`ClientWorkbenchSource`] 是生产适配器，直接把
+//! `ChironClient::list_workspace` / `read_workspace_file` / `write_workspace_file` 映射到
+//! 网关的 `GET /v1/workspace/tree` 与 `GET`/`PUT /v1/workspace/file`。页面本身不访问文件
+//! 系统，也不接受任何本机绝对路径：用户只能点击服务端返回的工作区相对路径，越界、符号
+//! 链接逃逸、过大、二进制/非 UTF-8、未配置工作区、未认证与无权限都以真实失败状态呈现。
 //!
 //! 已实现：真实懒加载目录树（展开/折叠/选中）、文本文件预览（`CodeBlock`，超长内容在块内
 //! 纵向滚动）、加载/空/错误/重试状态、列表截断提示、文件大小与路径显示、刷新、复制
-//! （`CodeBlock` 默认写剪贴板）。
+//! （`CodeBlock` 默认写剪贴板）、对不超过 256 KiB 的文本文件进入编辑、保存真实内容（忙碌
+//! /失败/重试/防重复，成功后使用服务端重新读取的文件）、取消编辑。
 //!
-//! 未实现（界面明确标注，不提供可用假按钮）：编辑/保存本页暂不开放；搜索、Git、终端没有
-//! 后端能力。网关当前只有只读的工作区 API，因此本页不渲染这些动作。
+//! 未实现（界面明确标注）：审批、冲突检测、协作与版本历史；搜索、Git、终端没有后端能力。
+//! 新建/删除/重命名文件也不在本切片范围内。
 //!
 //! # Shell 接入
 //!
@@ -42,16 +43,18 @@ use std::sync::Arc;
 
 use chiron_client::{
     ChironClient, ClientError, WORKSPACE_TREE_DEFAULT_DEPTH, WORKSPACE_TREE_DEFAULT_LIMIT,
-    WorkspaceEntry, WorkspaceEntryKind, WorkspaceFile, WorkspaceTree,
+    WORKSPACE_WRITE_MAX_BYTES, WorkspaceEntry, WorkspaceEntryKind, WorkspaceFile, WorkspaceTree,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
 use gpui_kit::*;
 
 use crate::components::{
-    Button, ButtonSize, CodeBlock, apply_type, color, focus_key, focus_ring, keyed_focus_handle,
+    Button, ButtonSize, CodeBlock, TextareaField, apply_type, color, focus_key, focus_ring,
+    keyed_focus_handle,
 };
 use crate::dsh_theme::{DshPalette, DshTheme};
 use crate::dsh_tokens::{
@@ -90,6 +93,14 @@ struct WorkbenchStrings {
     retry: &'static str,
     truncated: &'static str,
     read_only: &'static str,
+    editable: &'static str,
+    edit: &'static str,
+    save: &'static str,
+    saving: &'static str,
+    cancel: &'static str,
+    editing: &'static str,
+    saved: &'static str,
+    edit_limit_hint: &'static str,
     copy: &'static str,
     text: &'static str,
     not_connected: &'static str,
@@ -116,114 +127,138 @@ struct WorkbenchStrings {
 
 const STRINGS_ZH: WorkbenchStrings = WorkbenchStrings {
     title: "工作台",
-    subtitle: "浏览并预览当前部署配置的工作区，只读。",
+    subtitle: "浏览、预览并编辑当前部署配置的工作区。",
     files: "文件",
     preview: "预览",
     loading: "加载中…",
     empty_workspace: "这个工作区是空的",
     empty_folder: "空文件夹",
     select_file: "选择一个文件进行预览",
-    select_hint: "路径只能位于已配置的工作区内。仅支持文本文件；预览上限 512 KiB。",
+    select_hint: "路径只能位于已配置的工作区内。仅支持文本文件；预览上限 512 KiB，可编辑上限 256 KiB。",
     refresh: "刷新",
     retry: "重试",
     truncated: "还有更多条目未显示（列表已截断）。",
     read_only: "只读预览",
+    editable: "可编辑文本",
+    edit: "编辑",
+    save: "保存",
+    saving: "保存中…",
+    cancel: "取消",
+    editing: "编辑中",
+    saved: "已保存",
+    edit_limit_hint: "仅可编辑不超过 256 KiB 的 UTF-8 文本文件。",
     copy: "复制",
     text: "文本",
     not_connected: "未连接",
     not_connected_hint: "登录后可浏览当前部署配置的工作区。",
-    later_hint: "编辑、保存、搜索、Git 与终端暂未开放。",
+    later_hint: "审批、冲突检测、协作与版本历史暂未开放；搜索、Git 与终端仍不可用。",
     folder: "文件夹",
     file: "文件",
     link: "链接",
     other: "其他",
     error_unauthenticated: "登录已过期，请重新登录。",
-    error_forbidden: "当前账号没有读取工作区的权限。",
+    error_forbidden: "当前账号没有工作区读写权限。",
     error_not_found: "目标不存在，可能已被移动或删除。",
     error_invalid_path: "路径不合法，或尝试访问工作区之外的位置。",
-    error_too_large: "文件超过预览大小上限。",
-    error_not_text: "文件不是可读取的 UTF-8 文本。",
+    error_too_large: "文件超过大小上限，或保存请求过大。",
+    error_not_text: "文件不是可保存的 UTF-8 文本（或包含 NUL 字节）。",
     error_unavailable: "当前部署没有配置工作区。",
     error_bad_request: "工作区请求参数不合法。",
     error_transport: "无法连接到网关。",
-    error_server: "服务器读取工作区失败。",
-    error_unsupported: "当前客户端不支持工作区。",
+    error_server: "服务器处理工作区请求失败。",
+    error_unsupported: "当前客户端不支持此工作区操作。",
     error_invalid_response: "网关返回了无法识别的响应。",
     error_other: "操作未能完成。",
 };
 
 const STRINGS_EN: WorkbenchStrings = WorkbenchStrings {
     title: "Workbench",
-    subtitle: "Browse and preview the deployment-configured workspace. Read-only.",
+    subtitle: "Browse, preview and edit the deployment-configured workspace.",
     files: "Files",
     preview: "Preview",
     loading: "Loading…",
     empty_workspace: "This workspace is empty",
     empty_folder: "Empty folder",
     select_file: "Select a file to preview",
-    select_hint: "Paths stay inside the configured workspace. Text files only; previews are capped at 512 KiB.",
+    select_hint: "Paths stay inside the configured workspace. Text files only; previews are capped at 512 KiB and edits at 256 KiB.",
     refresh: "Refresh",
     retry: "Retry",
     truncated: "More entries are available than shown (list truncated).",
     read_only: "Read-only preview",
+    editable: "Editable text",
+    edit: "Edit",
+    save: "Save",
+    saving: "Saving…",
+    cancel: "Cancel",
+    editing: "Editing",
+    saved: "Saved",
+    edit_limit_hint: "Only UTF-8 text files up to 256 KiB can be edited.",
     copy: "Copy",
     text: "Text",
     not_connected: "Not connected",
     not_connected_hint: "Sign in to browse the workspace configured for this deployment.",
-    later_hint: "Editing, saving, search, Git and terminal are not available yet.",
+    later_hint: "Approvals, conflict detection, collaboration and version history are not available yet; search, Git and terminal are still unavailable.",
     folder: "Folder",
     file: "File",
     link: "Link",
     other: "Item",
     error_unauthenticated: "Your session has expired. Sign in again.",
-    error_forbidden: "This account is not allowed to read the workspace.",
+    error_forbidden: "This account is not allowed to read or edit the workspace.",
     error_not_found: "The item does not exist; it may have been moved or removed.",
     error_invalid_path: "The path is invalid or points outside the workspace.",
-    error_too_large: "The file exceeds the preview size limit.",
-    error_not_text: "The file is not readable UTF-8 text.",
+    error_too_large: "The file exceeds the size limit, or the save request is too large.",
+    error_not_text: "The file is not savable UTF-8 text (or contains NUL bytes).",
     error_unavailable: "This deployment has no configured workspace.",
     error_bad_request: "The workspace request is invalid.",
     error_transport: "Could not reach the gateway.",
-    error_server: "The server failed to read the workspace.",
-    error_unsupported: "This client does not support workspaces.",
+    error_server: "The server failed to process the workspace request.",
+    error_unsupported: "This client does not support this workspace operation.",
     error_invalid_response: "The gateway returned an unrecognized response.",
     error_other: "The operation could not be completed.",
 };
 
 const STRINGS_AR: WorkbenchStrings = WorkbenchStrings {
     title: "مساحة العمل",
-    subtitle: "تصفّح وعاين ملفات مساحة العمل التي يحددها هذا النشر. للقراءة فقط.",
+    subtitle: "تصفّح وعاين وحرّر ملفات مساحة العمل التي يحددها هذا النشر.",
     files: "الملفات",
     preview: "معاينة",
     loading: "جارٍ التحميل…",
     empty_workspace: "مساحة العمل فارغة",
     empty_folder: "مجلد فارغ",
     select_file: "اختر ملفًا لمعاينته",
-    select_hint: "تبقى المسارات داخل مساحة العمل المكوّنة. الملفات النصية فقط؛ حد المعاينة ٥١٢ كيلوبايت.",
+    select_hint: "تبقى المسارات داخل مساحة العمل المكوّنة. الملفات النصية فقط؛ حد المعاينة ٥١٢ كيلوبايت والتحرير ٢٥٦ كيلوبايت.",
     refresh: "تحديث",
     retry: "إعادة المحاولة",
     truncated: "هناك عناصر إضافية غير معروضة (تم قص القائمة).",
     read_only: "معاينة للقراءة فقط",
+    editable: "نص قابل للتحرير",
+    edit: "تحرير",
+    save: "حفظ",
+    saving: "جارٍ الحفظ…",
+    cancel: "إلغاء",
+    editing: "قيد التحرير",
+    saved: "تم الحفظ",
+    edit_limit_hint: "يمكن تحرير الملفات النصية UTF-8 التي لا يتجاوز حجمها ٢٥٦ كيلوبايت فقط.",
     copy: "نسخ",
     text: "نص",
     not_connected: "غير متصل",
     not_connected_hint: "سجّل الدخول لتصفح مساحة العمل المكوّنة لهذا النشر.",
-    later_hint: "التحرير والحفظ والبحث وGit والطرفية غير متاحة بعد.",
+    later_hint: "الموافقات وكشف التعارض والتعاون وسجل الإصدارات غير متاحة بعد؛ والبحث وGit والطرفية ما زالت غير متاحة.",
     folder: "مجلد",
     file: "ملف",
     link: "رابط",
     other: "عنصر",
     error_unauthenticated: "انتهت الجلسة. سجّل الدخول مرة أخرى.",
-    error_forbidden: "ليست لديك صلاحية قراءة مساحة العمل.",
+    error_forbidden: "ليست لديك صلاحية قراءة مساحة العمل أو تحريرها.",
     error_not_found: "العنصر غير موجود، ربما نُقل أو حُذف.",
     error_invalid_path: "المسار غير صالح أو يتجاوز حدود مساحة العمل.",
-    error_too_large: "يتجاوز الملف حد حجم المعاينة.",
-    error_not_text: "الملف ليس نصًا UTF-8 يمكن قراءته.",
+    error_too_large: "يتجاوز الملف حد الحجم، أو طلب الحفظ أكبر من المسموح.",
+    error_not_text: "الملف ليس نص UTF-8 قابلًا للحفظ (أو يحتوي على بايتات NUL).",
     error_unavailable: "لم تُكوَّن مساحة عمل لهذا النشر.",
     error_bad_request: "معاملات طلب مساحة العمل غير صالحة.",
     error_transport: "تعذر الاتصال بالبوابة.",
-    error_server: "فشل الخادم في قراءة مساحة العمل.",
-    error_unsupported: "هذا العميل لا يدعم مساحة العمل.",
+    error_server: "فشل الخادم في معالجة طلب مساحة العمل.",
+    error_unsupported: "هذا العميل لا يدعم عملية مساحة العمل هذه.",
     error_invalid_response: "أعادت البوابة استجابة غير صالحة.",
     error_other: "تعذر إتمام العملية.",
 };
@@ -324,7 +359,7 @@ impl WorkbenchError {
 // 数据源抽象
 // ---------------------------------------------------------------------------
 
-/// 工作区页面依赖的只读数据源。
+/// 工作区页面依赖的数据源。
 ///
 /// 生产实现是 [`ClientWorkbenchSource`]；测试可用最小 fake 替换，而无需实现完整
 /// `ChironClient`。该 trait 不暴露任何本机文件系统能力。
@@ -342,6 +377,23 @@ pub trait WorkbenchSource: 'static {
         &'a self,
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<WorkspaceFile, ClientError>> + 'a>>;
+
+    /// 原子替换一个已存在的 UTF-8 文本文件，并返回服务端重新读取的文件。
+    ///
+    /// 默认实现如实返回 [`ClientError::Unsupported`]，供只读实现继承；真实生产适配器与
+    /// 支持保存的测试实现会覆盖它。
+    fn write_workspace_file<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceFile, ClientError>> + 'a>> {
+        let _ = (path, content);
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "workspace editing is not supported by this workbench source".to_owned(),
+            ))
+        })
+    }
 }
 
 /// 用真实 `ChironClient` 实现 [`WorkbenchSource`] 的适配器。
@@ -371,6 +423,14 @@ impl WorkbenchSource for ClientWorkbenchSource {
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<WorkspaceFile, ClientError>> + 'a>> {
         Box::pin(async move { self.client.read_workspace_file(path).await })
+    }
+
+    fn write_workspace_file<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceFile, ClientError>> + 'a>> {
+        Box::pin(async move { self.client.write_workspace_file(path, content).await })
     }
 }
 
@@ -456,18 +516,77 @@ impl PreviewRequest {
     }
 }
 
-/// Workbench 控制器状态：目录懒加载树 + 选中文件预览 + 请求代数守卫。
+/// 文本编辑/保存状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditState {
+    /// 未进入编辑，预览保持只读。
+    Closed,
+    /// 正在编辑，`content` 是尚未保存的草稿。
+    Editing {
+        /// 被编辑的工作区相对路径。
+        path: String,
+        /// 当前草稿内容。
+        content: String,
+    },
+    /// 保存请求已发出，等待真实响应；此时重复保存、取消和切换文件都会被拒绝。
+    Saving {
+        /// 正在保存的工作区相对路径。
+        path: String,
+        /// 已提交保存的内容。
+        content: String,
+    },
+    /// 保存失败；草稿保留，可继续修改或再次保存。
+    Failed {
+        /// 被保存的工作区相对路径。
+        path: String,
+        /// 失败时保留的草稿内容。
+        content: String,
+        /// 可本地化的失败原因。
+        error: WorkbenchError,
+    },
+}
+
+/// 一次保存请求；`generation` 用于丢弃取消/刷新前的过期响应。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveRequest {
+    generation: u64,
+    path: String,
+    content: String,
+}
+
+impl SaveRequest {
+    /// 被保存的工作区相对文件路径。
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// 提交保存的完整内容。
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+}
+
+/// 只对不超过写入上限的 UTF-8 文本文件开放编辑。
+fn can_edit_file(file: &WorkspaceFile) -> bool {
+    file.content.len() <= WORKSPACE_WRITE_MAX_BYTES && !file.content.contains('\0')
+}
+
+/// Workbench 控制器状态：目录懒加载树 + 选中文件预览 + 编辑/保存状态 + 请求代数守卫。
 pub struct WorkbenchState {
     lang: Lang,
     source: Option<Arc<dyn WorkbenchSource>>,
     started: bool,
     tree_generation: u64,
     preview_generation: u64,
+    save_generation: u64,
     /// key：`""` 为根，其余为工作区相对目录路径。
     dirs: BTreeMap<String, DirState>,
     expanded: BTreeSet<String>,
     selected: Option<String>,
     preview: PreviewState,
+    edit: EditState,
+    /// 最近一次成功保存的路径；下一次编辑、取消、切换或刷新时清除。
+    save_notice: Option<String>,
 }
 
 impl WorkbenchState {
@@ -479,10 +598,13 @@ impl WorkbenchState {
             started: false,
             tree_generation: 0,
             preview_generation: 0,
+            save_generation: 0,
             dirs: BTreeMap::new(),
             expanded: BTreeSet::new(),
             selected: None,
             preview: PreviewState::None,
+            edit: EditState::Closed,
+            save_notice: None,
         }
     }
 
@@ -536,17 +658,57 @@ impl WorkbenchState {
         &self.preview
     }
 
+    /// 当前编辑/保存状态。
+    pub fn edit_state(&self) -> &EditState {
+        &self.edit
+    }
+
+    /// 正在编辑或保存中的草稿内容；未处于编辑流程时返回 `None`。
+    pub fn edit_content(&self) -> Option<&str> {
+        match &self.edit {
+            EditState::Editing { content, .. }
+            | EditState::Saving { content, .. }
+            | EditState::Failed { content, .. } => Some(content),
+            EditState::Closed => None,
+        }
+    }
+
+    /// 是否正在等待保存响应（用于禁用重复保存/取消/切换/刷新）。
+    pub fn is_saving(&self) -> bool {
+        matches!(self.edit, EditState::Saving { .. })
+    }
+
+    /// 当前预览的文本文件是否满足编辑条件（不超过 256 KiB、无 NUL）。
+    pub fn can_edit_current(&self) -> bool {
+        match &self.preview {
+            PreviewState::Ready(file) => can_edit_file(file),
+            _ => false,
+        }
+    }
+
+    /// 最近一次成功保存的工作区相对路径；下一次编辑/取消/切换/刷新时清除。
+    pub fn last_saved(&self) -> Option<&str> {
+        self.save_notice.as_deref()
+    }
+
     /// 刷新：清空树、展开、选中与预览，并为根目录发出新的加载请求。
     ///
-    /// 没有数据源时返回 `None` 且不改状态。旧请求的 generation 会因此失效。
+    /// 没有数据源、或当前正在保存时返回 `None` 且不改状态。旧请求的 generation 会因此
+    /// 失效；未保存的编辑草稿随刷新丢弃。
     pub fn refresh(&mut self) -> Option<TreeRequest> {
         self.source.as_ref()?;
+        if self.is_saving() {
+            return None;
+        }
         self.tree_generation = self.tree_generation.wrapping_add(1);
         self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.save_generation = self.save_generation.wrapping_add(1);
         self.dirs.clear();
         self.expanded.clear();
         self.selected = None;
         self.preview = PreviewState::None;
+        self.edit = EditState::Closed;
+        self.save_notice = None;
         self.dirs.insert(String::new(), DirState::Loading);
         Some(TreeRequest {
             generation: self.tree_generation,
@@ -594,10 +756,11 @@ impl WorkbenchState {
 
     /// 选中一个文件并准备预览；已选中且已加载/加载中的同一文件不重复请求。
     ///
-    /// 目录与无法识别的条目不会成为预览目标（调用方只对文件/符号链接调用）。
+    /// 目录与无法识别的条目不会成为预览目标（调用方只对文件/符号链接调用）。保存请求
+    /// 进行中拒绝切换；其他情况下切换会丢弃未保存的草稿与保存提示。
     pub fn select_file(&mut self, path: &str) -> Option<PreviewRequest> {
         self.source.as_ref()?;
-        if path.is_empty() {
+        if path.is_empty() || self.is_saving() {
             return None;
         }
         let already_loaded = self.selected.as_deref() == Some(path)
@@ -609,12 +772,17 @@ impl WorkbenchState {
             return None;
         }
         self.selected = Some(path.to_owned());
+        self.edit = EditState::Closed;
+        self.save_notice = None;
         Some(self.load_preview(path))
     }
 
     /// 仅当预览处于失败态时重新读取同一文件。
     pub fn retry_preview(&mut self) -> Option<PreviewRequest> {
         self.source.as_ref()?;
+        if self.is_saving() {
+            return None;
+        }
         let PreviewState::Failed { path, .. } = &self.preview else {
             return None;
         };
@@ -631,6 +799,164 @@ impl WorkbenchState {
             generation: self.preview_generation,
             path: path.to_owned(),
         }
+    }
+
+    /// 进入编辑态：只有已加载、不超过 256 KiB 的文本预览才能开始。
+    ///
+    /// 已在编辑、保存中或失败重试状态时返回 `false`，不会重置当前草稿。
+    pub fn begin_edit(&mut self) -> bool {
+        if !matches!(self.edit, EditState::Closed) {
+            return false;
+        }
+        let PreviewState::Ready(file) = &self.preview else {
+            return false;
+        };
+        if !can_edit_file(file) {
+            return false;
+        }
+        self.edit = EditState::Editing {
+            path: file.path.clone(),
+            content: file.content.clone(),
+        };
+        self.save_notice = None;
+        true
+    }
+
+    /// 更新草稿；保存中或未进入编辑时忽略并返回 `false`。
+    ///
+    /// 失败后的第一次编辑会回到 `Editing` 并清除旧错误，草稿不丢失。
+    pub fn set_draft(&mut self, content: &str) -> bool {
+        let previous = std::mem::replace(&mut self.edit, EditState::Closed);
+        match previous {
+            EditState::Editing {
+                path,
+                content: current,
+            } => {
+                if current == content {
+                    self.edit = EditState::Editing {
+                        path,
+                        content: current,
+                    };
+                    false
+                } else {
+                    self.edit = EditState::Editing {
+                        path,
+                        content: content.to_owned(),
+                    };
+                    true
+                }
+            }
+            EditState::Failed { path, .. } => {
+                self.edit = EditState::Editing {
+                    path,
+                    content: content.to_owned(),
+                };
+                true
+            }
+            other => {
+                self.edit = other;
+                false
+            }
+        }
+    }
+
+    /// 取消编辑并丢弃草稿；保存中或未进入编辑时返回 `false`。
+    pub fn cancel_edit(&mut self) -> bool {
+        match self.edit {
+            EditState::Editing { .. } | EditState::Failed { .. } => {
+                self.edit = EditState::Closed;
+                self.save_notice = None;
+                true
+            }
+            EditState::Closed | EditState::Saving { .. } => false,
+        }
+    }
+
+    /// 开始一次保存并返回请求；保存中重复调用返回 `None`（防重复）。
+    ///
+    /// 草稿超过写入上限或含 NUL 时不会发出请求，而是转入带本地化错误的 `Failed`。
+    pub fn begin_save(&mut self) -> Option<SaveRequest> {
+        let (path, content) = match &self.edit {
+            EditState::Editing { path, content } | EditState::Failed { path, content, .. } => {
+                (path.clone(), content.clone())
+            }
+            EditState::Closed | EditState::Saving { .. } => return None,
+        };
+        if self.selected.as_deref() != Some(path.as_str()) {
+            return None;
+        }
+        if content.len() > WORKSPACE_WRITE_MAX_BYTES {
+            self.edit = EditState::Failed {
+                path,
+                content,
+                error: WorkbenchError::TooLarge,
+            };
+            return None;
+        }
+        if content.contains('\0') {
+            self.edit = EditState::Failed {
+                path,
+                content,
+                error: WorkbenchError::NotText,
+            };
+            return None;
+        }
+        self.save_generation = self.save_generation.wrapping_add(1);
+        self.edit = EditState::Saving {
+            path: path.clone(),
+            content: content.clone(),
+        };
+        Some(SaveRequest {
+            generation: self.save_generation,
+            path,
+            content,
+        })
+    }
+
+    /// 应用保存结果；请求代数过期、状态/路径/内容不符时丢弃并返回 `false`。
+    ///
+    /// 成功时使用服务端返回的（保存后重新读取的）真实文件替换预览，并关闭编辑态；
+    /// 失败时保留草稿与错误，供用户修改或重试。
+    pub fn apply_save(
+        &mut self,
+        request: &SaveRequest,
+        result: Result<WorkspaceFile, ClientError>,
+    ) -> bool {
+        if request.generation != self.save_generation {
+            return false;
+        }
+        let EditState::Saving { path, content } = &self.edit else {
+            return false;
+        };
+        if path != &request.path || content != &request.content {
+            return false;
+        }
+        match result {
+            Ok(file) => {
+                if file.path != request.path {
+                    self.edit = EditState::Failed {
+                        path: request.path.clone(),
+                        content: request.content.clone(),
+                        error: WorkbenchError::InvalidResponse,
+                    };
+                    return true;
+                }
+                self.edit = EditState::Closed;
+                self.save_notice = Some(request.path.clone());
+                self.selected = Some(request.path.clone());
+                self.preview = PreviewState::Ready(file);
+                // 任何更早发出的预览响应都不能覆盖刚保存的真实内容。
+                self.preview_generation = self.preview_generation.wrapping_add(1);
+            }
+            Err(error) => {
+                self.edit = EditState::Failed {
+                    path: request.path.clone(),
+                    content: request.content.clone(),
+                    error: WorkbenchError::classify(&error),
+                };
+            }
+        }
+        true
     }
 
     /// 应用目录请求结果；generation 与当前刷新代数不符时丢弃并返回 `false`。
@@ -685,6 +1011,8 @@ impl WorkbenchState {
 pub struct WorkbenchPage {
     state: WorkbenchState,
     palette: DshPalette,
+    editor: Option<Entity<TextareaState>>,
+    _editor_subscription: Option<Subscription>,
 }
 
 impl WorkbenchPage {
@@ -697,6 +1025,8 @@ impl WorkbenchPage {
         Self {
             state: WorkbenchState::new(lang, source),
             palette: theme.palette,
+            editor: None,
+            _editor_subscription: None,
         }
     }
 
@@ -709,6 +1039,8 @@ impl WorkbenchPage {
         Self {
             state: WorkbenchState::new(lang, source),
             palette,
+            editor: None,
+            _editor_subscription: None,
         }
     }
 
@@ -796,6 +1128,80 @@ impl WorkbenchPage {
         .detach();
     }
 
+    fn spawn_save(&mut self, request: SaveRequest, cx: &mut Context<Self>) {
+        let Some(source) = self.state.source() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .write_workspace_file(&request.path, &request.content)
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                if page.state.apply_save(&request, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 懒创建真实多行输入状态，并把文本变化同步进控制器草稿。
+    fn ensure_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(12, 24));
+        let subscription = cx.subscribe(
+            &input,
+            |this: &mut WorkbenchPage, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    if this.state.set_draft(&value) {
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        self.editor = Some(input);
+        self._editor_subscription = Some(subscription);
+    }
+
+    fn on_edit_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.begin_edit() {
+            return;
+        }
+        self.ensure_editor(window, cx);
+        let content = self.state.edit_content().unwrap_or_default().to_owned();
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |state, cx| {
+                state.set_value(content, window, cx);
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn on_cancel_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.cancel_edit() {
+            cx.notify();
+        }
+    }
+
+    fn on_save_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // 以真实 Textarea 当前值为准，避免输入事件尚未同步时保存旧草稿。
+        let value = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string());
+        if let Some(value) = value {
+            self.state.set_draft(&value);
+        }
+        if let Some(request) = self.state.begin_save() {
+            self.spawn_save(request, cx);
+        }
+        cx.notify();
+    }
+
     fn on_row_click(&mut self, path: &str, directory: bool, cx: &mut Context<Self>) {
         if directory {
             let request = self.state.toggle_directory(path);
@@ -828,6 +1234,12 @@ impl WorkbenchPage {
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let s = strings(self.state.lang());
+        let status = match self.state.edit_state() {
+            EditState::Saving { .. } => s.saving,
+            EditState::Editing { .. } | EditState::Failed { .. } => s.editing,
+            EditState::Closed if self.state.can_edit_current() => s.editable,
+            EditState::Closed => s.read_only,
+        };
         div()
             .id("workbench-header")
             .flex_row_dir(cx)
@@ -898,7 +1310,7 @@ impl WorkbenchPage {
                                     div().text_color(color(palette.label.secondary)),
                                     DSH_TYPE_MICRO_STRONG,
                                 )
-                                .child(s.read_only),
+                                .child(status),
                             ),
                     )
                     .child(
@@ -906,14 +1318,14 @@ impl WorkbenchPage {
                             .label(s.refresh)
                             .icon(IconKind::Refresh)
                             .size(ButtonSize::Sm)
-                            .disabled(!self.state.has_source())
+                            .disabled(!self.state.has_source() || self.state.is_saving())
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reload(cx))),
                     ),
             )
             .into_any_element()
     }
 
-    fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let narrow = window.viewport_size().width.as_f32() < NARROW_LAYOUT_WIDTH;
         let tree = self.tree_pane(window, cx);
         let preview = self.preview_pane(window, cx);
@@ -1270,63 +1682,34 @@ impl WorkbenchPage {
         row.into_any_element()
     }
 
-    fn preview_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let lang = self.state.lang();
         let s = strings(lang);
+        let editing = matches!(
+            self.state.edit_state(),
+            EditState::Editing { .. } | EditState::Saving { .. } | EditState::Failed { .. }
+        );
         let content: AnyElement =
-            match self.state.preview() {
-                PreviewState::None => self.preview_empty(palette, s),
-                PreviewState::Loading { path } => div()
-                    .v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.0))
-                    .p(px(24.0))
-                    .child(
-                        apply_type(
-                            div().text_color(color(palette.label.secondary)),
-                            DSH_TYPE_SMALL,
-                        )
-                        .child(s.loading),
-                    )
-                    .child(
-                        apply_type(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(color(palette.label.tertiary)),
-                            DSH_TYPE_MICRO,
-                        )
-                        .child(path.clone()),
-                    )
-                    .into_any_element(),
-                PreviewState::Failed { path, error } => {
-                    let path = path.clone();
-                    div()
+            if editing && matches!(self.state.preview(), PreviewState::Ready(_)) {
+                self.editor_pane(window, cx)
+            } else {
+                match self.state.preview() {
+                    PreviewState::None => self.preview_empty(palette, s),
+                    PreviewState::Loading { path } => div()
                         .v_flex()
                         .flex_1()
                         .min_h_0()
                         .items_center()
                         .justify_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .p(px(24.0))
                         .child(
-                            Icon::new(IconKind::CircleAlert)
-                                .size(22.0)
-                                .color(color(palette.accessible.error)),
-                        )
-                        .child(
                             apply_type(
-                                div()
-                                    .text_center()
-                                    .whitespace_normal()
-                                    .text_color(color(palette.label.primary)),
-                                DSH_TYPE_CONTROL_STRONG,
+                                div().text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
                             )
-                            .child(error.message(lang)),
+                            .child(s.loading),
                         )
                         .child(
                             apply_type(
@@ -1336,20 +1719,60 @@ impl WorkbenchPage {
                                     .text_color(color(palette.label.tertiary)),
                                 DSH_TYPE_MICRO,
                             )
-                            .child(path),
+                            .child(path.clone()),
                         )
-                        .child(
-                            Button::outline("workbench-preview-retry", palette)
-                                .label(s.retry)
-                                .icon(IconKind::Refresh)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.on_retry_preview(cx)
-                                })),
-                        )
-                        .into_any_element()
+                        .into_any_element(),
+                    PreviewState::Failed { path, error } => {
+                        let path = path.clone();
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.0))
+                            .p(px(24.0))
+                            .child(
+                                Icon::new(IconKind::CircleAlert)
+                                    .size(22.0)
+                                    .color(color(palette.accessible.error)),
+                            )
+                            .child(
+                                apply_type(
+                                    div()
+                                        .text_center()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.primary)),
+                                    DSH_TYPE_CONTROL_STRONG,
+                                )
+                                .child(error.message(lang)),
+                            )
+                            .child(
+                                apply_type(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(color(palette.label.tertiary)),
+                                    DSH_TYPE_MICRO,
+                                )
+                                .child(path),
+                            )
+                            .child(
+                                Button::outline("workbench-preview-retry", palette)
+                                    .label(s.retry)
+                                    .icon(IconKind::Refresh)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.on_retry_preview(cx)
+                                    })),
+                            )
+                            .into_any_element()
+                    }
+                    PreviewState::Ready(file) => {
+                        let file = file.clone();
+                        self.preview_file(palette, s, &file, window, cx)
+                    }
                 }
-                PreviewState::Ready(file) => self.preview_file(palette, s, file, window, cx),
             };
         div()
             .id("workbench-preview-pane")
@@ -1453,8 +1876,133 @@ impl WorkbenchPage {
             .into_any_element()
     }
 
+    fn editor_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let lang = self.state.lang();
+        let s = strings(lang);
+        let (path, content, saving, error) = match self.state.edit_state() {
+            EditState::Editing { path, content } => (path.clone(), content.clone(), false, None),
+            EditState::Saving { path, content } => (path.clone(), content.clone(), true, None),
+            EditState::Failed {
+                path,
+                content,
+                error,
+            } => (path.clone(), content.clone(), false, Some(*error)),
+            EditState::Closed => return self.preview_empty(palette, s),
+        };
+        let created = self.editor.is_none();
+        self.ensure_editor(window, cx);
+        if created && let Some(editor) = &self.editor {
+            let value = content.clone();
+            editor.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        let name = path
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path.as_str())
+            .to_owned();
+        let max_height = (window.viewport_size().height.as_f32() - 260.0).clamp(160.0, 1600.0);
+        div()
+            .id("workbench-editor")
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(8.0))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div().flex_none().child(
+                            Icon::new(IconKind::FileText)
+                                .size(16.0)
+                                .color(color(palette.label.secondary)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                apply_type(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(color(palette.label.primary)),
+                                    DSH_TYPE_CONTROL_STRONG,
+                                )
+                                .child(name),
+                            )
+                            .child(
+                                apply_type(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(color(palette.label.tertiary)),
+                                    DSH_TYPE_MICRO,
+                                )
+                                .child(path.clone()),
+                            ),
+                    )
+                    .child(
+                        apply_type(
+                            div().flex_none().text_color(color(palette.label.secondary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(format_bytes(content.len() as u64)),
+                    )
+                    .child(
+                        Button::primary("workbench-save", palette)
+                            .label(if saving { s.saving } else { s.save })
+                            .icon(IconKind::Check)
+                            .size(ButtonSize::Sm)
+                            .disabled(saving)
+                            .accessibility_id("workbench.save")
+                            .on_click(cx.listener(Self::on_save_click)),
+                    )
+                    .child(
+                        Button::ghost("workbench-cancel", palette)
+                            .label(s.cancel)
+                            .size(ButtonSize::Sm)
+                            .disabled(saving)
+                            .accessibility_id("workbench.cancel")
+                            .on_click(cx.listener(Self::on_cancel_click)),
+                    ),
+            )
+            .when_some(error, |this, error| {
+                this.child(
+                    div().id("workbench-save-error").w_full().min_w_0().child(
+                        apply_type(
+                            div()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.error)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(error.message(lang)),
+                    ),
+                )
+            })
+            .when_some(self.editor.as_ref(), |this, editor| {
+                this.child(
+                    TextareaField::new(editor, palette)
+                        .min_height(max_height)
+                        .disabled(saving)
+                        .aria_label(s.edit)
+                        .accessibility_id("workbench.editor"),
+                )
+            })
+            .into_any_element()
+    }
+
     fn preview_file(
-        &self,
+        &mut self,
         palette: DshPalette,
         s: &'static WorkbenchStrings,
         file: &WorkspaceFile,
@@ -1475,6 +2023,16 @@ impl WorkbenchPage {
             .copy_label(s.copy)
             .max_height(max_height)
             .wrap(true);
+        let editable = can_edit_file(file);
+        let saved = self.state.last_saved() == Some(file.path.as_str());
+        let edit_button = editable.then(|| {
+            Button::outline("workbench-edit", palette)
+                .label(s.edit)
+                .size(ButtonSize::Sm)
+                .accessibility_id("workbench.edit")
+                .on_click(cx.listener(Self::on_edit_click))
+                .into_any_element()
+        });
         div()
             .v_flex()
             .flex_1()
@@ -1528,8 +2086,33 @@ impl WorkbenchPage {
                             DSH_TYPE_MICRO,
                         )
                         .child(format_bytes(file.bytes as u64)),
-                    ),
+                    )
+                    .when(saved, |this| {
+                        this.child(
+                            apply_type(
+                                div()
+                                    .flex_none()
+                                    .text_color(color(palette.accessible.success)),
+                                DSH_TYPE_MICRO_STRONG,
+                            )
+                            .child(s.saved),
+                        )
+                    })
+                    .when_some(edit_button, |this, button| this.child(button)),
             )
+            .when(!editable, |this| {
+                this.child(
+                    apply_type(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(color(palette.label.tertiary)),
+                        DSH_TYPE_MICRO,
+                    )
+                    .child(s.edit_limit_hint),
+                )
+            })
             .child(div().flex_1().min_h_0().min_w_0().w_full().child(code))
             .into_any_element()
     }
@@ -1615,12 +2198,13 @@ mod tests {
     use std::task::{Context as TaskContext, Poll, Waker};
 
     use chiron_client::{
-        ChironClient, ClientError, WorkspaceEntry, WorkspaceEntryKind, WorkspaceFile, WorkspaceTree,
+        ChironClient, ClientError, WORKSPACE_WRITE_MAX_BYTES, WorkspaceEntry, WorkspaceEntryKind,
+        WorkspaceFile, WorkspaceTree,
     };
 
     use super::{
-        DirState, PreviewRequest, PreviewState, WorkbenchError, WorkbenchPage, WorkbenchSource,
-        WorkbenchState, format_bytes, strings,
+        DirState, EditState, PreviewRequest, PreviewState, WorkbenchError, WorkbenchPage,
+        WorkbenchSource, WorkbenchState, format_bytes, strings,
     };
     use crate::dsh_theme::{DSH_DARK, DSH_LIGHT};
     use crate::i18n::Lang;
@@ -1635,8 +2219,10 @@ mod tests {
     struct FakeShared {
         tree: Result<WorkspaceTree, ClientError>,
         file: Result<WorkspaceFile, ClientError>,
+        write: Result<WorkspaceFile, ClientError>,
         tree_calls: Vec<(String, u32, u32)>,
         file_calls: Vec<String>,
+        write_calls: Vec<(String, String)>,
     }
 
     impl FakeSource {
@@ -1648,8 +2234,12 @@ mod tests {
                 shared: Arc::new(Mutex::new(FakeShared {
                     tree,
                     file,
+                    write: Err(ClientError::Unsupported(
+                        "workspace editing is not configured for this fake".to_owned(),
+                    )),
                     tree_calls: Vec::new(),
                     file_calls: Vec::new(),
+                    write_calls: Vec::new(),
                 })),
             }
         }
@@ -1664,6 +2254,14 @@ mod tests {
 
         fn file_calls(&self) -> Vec<String> {
             self.shared().file_calls.clone()
+        }
+
+        fn set_write(&self, result: Result<WorkspaceFile, ClientError>) {
+            self.shared().write = result;
+        }
+
+        fn write_calls(&self) -> Vec<(String, String)> {
+            self.shared().write_calls.clone()
         }
     }
 
@@ -1690,6 +2288,19 @@ mod tests {
             let mut shared = self.shared();
             shared.file_calls.push(path.to_owned());
             let result = shared.file.clone();
+            Box::pin(async move { result })
+        }
+
+        fn write_workspace_file<'a>(
+            &'a self,
+            path: &'a str,
+            content: &'a str,
+        ) -> SourceFuture<'a, Result<WorkspaceFile, ClientError>> {
+            let mut shared = self.shared();
+            shared
+                .write_calls
+                .push((path.to_owned(), content.to_owned()));
+            let result = shared.write.clone();
             Box::pin(async move { result })
         }
     }
@@ -2069,6 +2680,238 @@ mod tests {
         assert_eq!(format_bytes(100 * 1024), "100 KB");
         assert_eq!(format_bytes(512 * 1024), "512 KB");
         assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    fn ready_for_edit(source: &FakeSource, path: &str, content: &str) -> WorkbenchState {
+        let source: Arc<dyn WorkbenchSource> = Arc::new(source.clone());
+        let mut state = WorkbenchState::new(Lang::EnUs, Some(source));
+        let request = state.select_file(path).expect("preview request");
+        assert!(state.apply_preview(&request, Ok(workspace_file(path, content))));
+        state
+    }
+
+    #[test]
+    fn edit_save_success_uses_the_real_response_and_blocks_duplicate_save() {
+        let source = FakeSource::new(
+            Ok(root_tree()),
+            Ok(workspace_file("README.md", "# Chiron\n")),
+        );
+        source.set_write(Ok(workspace_file("README.md", "# Saved by server\n")));
+        let mut state = ready_for_edit(&source, "README.md", "# Chiron\n");
+
+        assert!(state.can_edit_current());
+        assert_eq!(state.edit_state(), &EditState::Closed);
+        assert!(state.begin_edit());
+        assert_eq!(
+            state.edit_state(),
+            &EditState::Editing {
+                path: "README.md".to_owned(),
+                content: "# Chiron\n".to_owned(),
+            }
+        );
+        assert!(!state.begin_edit(), "already editing");
+        assert!(state.set_draft("# Saved by server\n"));
+        assert!(!state.set_draft("# Saved by server\n"), "unchanged draft");
+
+        let request = state.begin_save().expect("save request");
+        assert_eq!(request.path(), "README.md");
+        assert_eq!(request.content(), "# Saved by server\n");
+        assert!(state.is_saving());
+        assert!(
+            state.begin_save().is_none(),
+            "saving twice must not emit a duplicate request"
+        );
+        assert!(state.refresh().is_none(), "refresh is blocked while saving");
+        assert!(
+            state.select_file("src/main.rs").is_none(),
+            "switching files is blocked while saving"
+        );
+        assert!(!state.cancel_edit(), "cancel is blocked while saving");
+        assert_eq!(
+            state.edit_state(),
+            &EditState::Saving {
+                path: "README.md".to_owned(),
+                content: "# Saved by server\n".to_owned(),
+            }
+        );
+
+        // 页面真正调用的就是数据源的写方法；成功响应里的服务端文件成为新预览。
+        let result = block_on(source.write_workspace_file("README.md", "# Saved by server\n"));
+        assert!(state.apply_save(&request, result));
+        assert_eq!(
+            source.write_calls(),
+            [("README.md".to_owned(), "# Saved by server\n".to_owned())]
+        );
+        assert_eq!(
+            state.preview(),
+            &PreviewState::Ready(workspace_file("README.md", "# Saved by server\n"))
+        );
+        assert_eq!(state.edit_state(), &EditState::Closed);
+        assert_eq!(state.last_saved(), Some("README.md"));
+        assert_eq!(state.selected(), Some("README.md"));
+
+        // 重复/过期的保存响应不能覆盖已经完成的真实结果。
+        assert!(!state.apply_save(
+            &request,
+            Ok(workspace_file("README.md", "stale server content"))
+        ));
+        assert_eq!(
+            state.preview(),
+            &PreviewState::Ready(workspace_file("README.md", "# Saved by server\n"))
+        );
+
+        // 再次编辑会清除“已保存”提示；取消只丢弃草稿，预览保持服务端内容。
+        assert!(state.begin_edit());
+        assert_eq!(state.last_saved(), None);
+        assert!(state.set_draft("discard me"));
+        assert!(state.cancel_edit());
+        assert_eq!(state.edit_state(), &EditState::Closed);
+        assert_eq!(
+            state.preview(),
+            &PreviewState::Ready(workspace_file("README.md", "# Saved by server\n"))
+        );
+    }
+
+    #[test]
+    fn edit_save_failures_keep_the_draft_and_allow_retry_or_unsupported() {
+        let source = FakeSource::new(
+            Ok(root_tree()),
+            Ok(workspace_file("README.md", "# Original\n")),
+        );
+        let mut state = ready_for_edit(&source, "README.md", "# Original\n");
+        assert!(state.begin_edit());
+        assert!(state.set_draft("first draft\n"));
+
+        let first = state.begin_save().expect("first save");
+        assert!(state.apply_save(&first, Err(http_error(403, "forbidden"))));
+        assert_eq!(
+            state.edit_state(),
+            &EditState::Failed {
+                path: "README.md".to_owned(),
+                content: "first draft\n".to_owned(),
+                error: WorkbenchError::Forbidden,
+            }
+        );
+        assert_eq!(
+            state.preview(),
+            &PreviewState::Ready(workspace_file("README.md", "# Original\n")),
+            "a failed save leaves the last real preview intact"
+        );
+        assert_eq!(state.edit_content(), Some("first draft\n"));
+
+        // 失败后继续输入会回到 Editing 并清除旧错误，草稿不丢失。
+        assert!(state.set_draft("second draft\n"));
+        assert_eq!(
+            state.edit_state(),
+            &EditState::Editing {
+                path: "README.md".to_owned(),
+                content: "second draft\n".to_owned(),
+            }
+        );
+        let second = state.begin_save().expect("retry save");
+        assert!(state.apply_save(
+            &second,
+            Err(ClientError::HttpStatus {
+                status: 413,
+                code: Some("payload_too_large".to_owned()),
+                message: None,
+            })
+        ));
+        assert_eq!(
+            state.edit_state(),
+            &EditState::Failed {
+                path: "README.md".to_owned(),
+                content: "second draft\n".to_owned(),
+                error: WorkbenchError::TooLarge,
+            }
+        );
+
+        // 未实现的数据源如实呈现 Unsupported，而不是显示成功。
+        let unsupported = state.begin_save().expect("third save");
+        assert!(state.apply_save(
+            &unsupported,
+            Err(ClientError::Unsupported("not implemented".to_owned()))
+        ));
+        assert_eq!(
+            state.edit_state(),
+            &EditState::Failed {
+                path: "README.md".to_owned(),
+                content: "second draft\n".to_owned(),
+                error: WorkbenchError::Unsupported,
+            }
+        );
+
+        // 真正成功后关闭编辑态并使用服务端重新读取的文件。
+        let final_request = state.begin_save().expect("final save");
+        assert!(state.apply_save(
+            &final_request,
+            Ok(workspace_file("README.md", "second draft\n"))
+        ));
+        assert_eq!(state.edit_state(), &EditState::Closed);
+        assert_eq!(state.last_saved(), Some("README.md"));
+        assert_eq!(
+            state.preview(),
+            &PreviewState::Ready(workspace_file("README.md", "second draft\n"))
+        );
+        assert!(
+            !state.apply_save(
+                &unsupported,
+                Ok(workspace_file("README.md", "stale success"))
+            ),
+            "an older save generation is stale"
+        );
+    }
+
+    #[test]
+    fn edit_is_unavailable_for_oversized_or_binary_text_and_enforces_the_limit_before_sending() {
+        let oversized = "x".repeat(WORKSPACE_WRITE_MAX_BYTES + 1);
+        let source = FakeSource::new(Ok(root_tree()), Ok(workspace_file("big.txt", &oversized)));
+        let mut state = ready_for_edit(&source, "big.txt", &oversized);
+        assert!(!state.can_edit_current());
+        assert!(!state.begin_edit(), "files over 256 KiB are read-only");
+        assert_eq!(state.edit_state(), &EditState::Closed);
+        assert!(state.begin_save().is_none());
+        assert!(source.write_calls().is_empty());
+
+        let binary = FakeSource::new(
+            Ok(root_tree()),
+            Ok(workspace_file("binary.txt", "abc\0def")),
+        );
+        let mut binary_state = ready_for_edit(&binary, "binary.txt", "abc\0def");
+        assert!(!binary_state.can_edit_current());
+        assert!(!binary_state.begin_edit(), "NUL content is not editable");
+
+        let editable_source = FakeSource::new(
+            Ok(root_tree()),
+            Ok(workspace_file("README.md", "# Small\n")),
+        );
+        let mut editable_state = ready_for_edit(&editable_source, "README.md", "# Small\n");
+        assert!(editable_state.begin_edit());
+        assert!(editable_state.set_draft(&"y".repeat(WORKSPACE_WRITE_MAX_BYTES + 1)));
+        assert!(
+            editable_state.begin_save().is_none(),
+            "oversized drafts must not be sent"
+        );
+        assert_eq!(
+            editable_state.edit_state(),
+            &EditState::Failed {
+                path: "README.md".to_owned(),
+                content: "y".repeat(WORKSPACE_WRITE_MAX_BYTES + 1),
+                error: WorkbenchError::TooLarge,
+            }
+        );
+        assert!(editable_source.write_calls().is_empty());
+
+        // 只读数据源的默认写实现返回 Unsupported，不伪造成功。
+        let unsupported = block_on(WorkbenchSource::write_workspace_file(
+            &UnsupportedClient,
+            "README.md",
+            "new content",
+        ));
+        assert!(
+            matches!(unsupported, Err(ClientError::Unsupported(_))),
+            "{unsupported:?}"
+        );
     }
 
     #[test]

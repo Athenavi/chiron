@@ -17,6 +17,9 @@
 //!   OpenAI-compatible Chat Completions 流式 Provider（SSE 思考/文本增量、工具调用分片
 //!   拼装、用量与错误映射，Bearer 鉴权密钥不进入 Debug/错误文案）。
 //! - [`tool`]：[`Tool`] / [`ToolDefinition`] / [`ToolRegistry`]：注册、定义与执行。
+//! - [`mcp`]：[`mcp::McpClient`] / [`mcp::McpClientConfig`]：受控的 MCP stdio JSON-RPC 客户端
+//!   （显式可执行路径、最小环境、initialize / `tools/list` / `tools/call`、超时/取消、帧与
+//!   输出上限、子进程退出/杀进程清理）。只做 stdio，不做 HTTP/OAuth，也不自动注册工具。
 //! - [`workspace`]：[`workspace::Workspace`] / [`workspace::WorkspaceError`] 与
 //!   `list_files` / `read_file` / `search_files` / `write_file` / `edit_file` 受限工作区工具
 //!   （桌面与 CLI 共用；`write_file` 与 `edit_file` 需要审批，只读工具免审批，不提供 shell、
@@ -50,6 +53,7 @@ pub mod config;
 pub mod error;
 pub mod error_payload;
 pub mod event;
+pub mod mcp;
 pub mod openai;
 pub mod provider;
 pub mod runtime;
@@ -63,6 +67,11 @@ pub use client::{CancelHandle, SseClient, SseClientConfig, SseClientError, SseEv
 pub use error::EngineError;
 pub use error_payload::ErrorPayload;
 pub use event::{EventType, RunEvent, ensure_event_size};
+pub use mcp::{
+    MCP_PROTOCOL_VERSION, MCP_SUPPORTED_PROTOCOL_VERSIONS, McpCallResult, McpClient,
+    McpClientConfig, McpContent, McpError, McpServerCapabilities, McpServerInfo, McpTool,
+    McpToolAnnotations,
+};
 pub use openai::{ApiKey, OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 pub use provider::{
     MockProvider, MockStep, Provider, ProviderError, ProviderEvent, ProviderFuture, ProviderInfo,
