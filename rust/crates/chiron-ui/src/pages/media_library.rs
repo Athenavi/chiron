@@ -6183,7 +6183,10 @@ impl MediaPage {
                     .label(library_text(lang, LT::DownloadCopyBase64))
                     .accessibility_id("media.download.copy-base64")
                     .on_click(cx.listener(Self::on_copy_download_base64_click));
-                let actions = div()
+                // Only the wasm build appends the browser-download button, so `mut` is
+                // required there but unused on native targets.
+                #[allow(unused_mut)]
+                let mut actions = div()
                     .flex_row_dir(cx)
                     .items_center()
                     .flex_wrap()

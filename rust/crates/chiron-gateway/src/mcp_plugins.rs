@@ -24,7 +24,7 @@
 //!
 //! # 回合接线
 //!
-//! [`prepare_turn_mcp`] 按当前租户启用中的 server 配置、当前用户角色（`tools:execute`）与
+//! `prepare_turn_mcp` 按当前租户启用中的 server 配置、当前用户角色（`tools:execute`）与
 //! 工具启停偏好构造 `McpServerCatalog` 与 **显式** 的 `McpAllowlist::servers([...])`
 //! （绝不使用 `all()`）。用户停用的 `mcp:<server>/<tool>` 会被加入该 server 的
 //! `disabled_tools`；`use_mcp` 本身被停用时不注册 provider。`McpToolProvider` 以

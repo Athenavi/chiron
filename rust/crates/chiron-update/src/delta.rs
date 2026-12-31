@@ -1,7 +1,7 @@
 //! Deterministic content-defined `chrdelta-v1` patches.
 //!
 //! Format (little-endian):
-//! `CHRDLT01` | format=1 u32 | compression=1 (zstd) | reserved[3] |
+//! `CHRDLT01` | format=1 u32 | compression=1 (zstd) | `reserved[3]` |
 //! chunk_min u32 | chunk_avg u32 | chunk_max u32 | base_version str |
 //! target_version str | base_tree_sha256 str | target_tree_sha256 str |
 //! file_op_count u32 | operations...

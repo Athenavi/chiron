@@ -670,7 +670,7 @@ impl DeviceHubError {
 
 /// Process-local device-bridge state: in-memory ticket table and connection hub.
 ///
-/// Cloned via `Arc` in [`crate::http::ServerState`] (public API is [`crate::Server`]); the
+/// Cloned via `Arc` in `crate::http::ServerState` (public API is [`crate::Server`]); the
 /// maps are protected by short-lived `std::sync::Mutex` critical sections and never held
 /// across `.await`.
 pub struct DeviceService {

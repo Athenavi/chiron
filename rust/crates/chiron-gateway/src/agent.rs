@@ -263,7 +263,7 @@ impl AgentService {
     /// 消费/清理、属于其他作用域或等待者已退出时返回 `false`。
     ///
     /// 安全约束：本方法只交付进程内票据，不读写 SQLite。配有持久存储的回合，决定必须先由
-    /// [`approvals_recovery::decide_persisted_approval`] 原子消费 `waiting_approval` 成功
+    /// `approvals_recovery::decide_persisted_approval` 原子消费 `waiting_approval` 成功
     /// （`ApprovalDecisionOutcome::Decided`）后才能调用这里；store 返回 `NotFound` / `Expired`
     /// 时调用方不得回退到本方法，否则可能把已持久拒绝或已终结的审批重新批准给等待中的工具，
     /// 造成“持久拒绝但工具已执行”或双重决定。

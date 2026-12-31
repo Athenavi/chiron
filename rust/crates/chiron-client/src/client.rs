@@ -3035,7 +3035,7 @@ pub trait ChironClient: Send + Sync {
     /// Read the standalone server's unauthenticated discovery document: `GET /v1/meta`.
     ///
     /// The returned [`ServerMeta`](crate::ServerMeta) is the server's truthful capability
-    /// advertisement; hosts should reject a response whose [`ServerMeta::compatibility_error`]
+    /// advertisement; hosts should reject a response whose `ServerMeta::compatibility_error`
     /// is set instead of guessing support from a successful HTTP status. Implementations that
     /// do not speak this endpoint inherit [`ClientError::Unsupported`].
     async fn server_meta(&self) -> Result<crate::ServerMeta, ClientError> {
@@ -3176,7 +3176,7 @@ pub trait ChironClient: Send + Sync {
     /// duplicates and order and never offers administrative permissions. Invalid local
     /// input fails with [`ClientError::Config`] before any request.
     ///
-    /// Success returns the only plaintext copy of the new key in [`CreatedApiKey::key`].
+    /// Success returns the only plaintext copy of the new key in `CreatedApiKey::key`.
     /// Callers must show it once and then drop it; the client does not log or persist it,
     /// and the type's `Debug` output redacts it. Read-only callers can never retrieve it
     /// again. The server may answer 400 (bad input or active-key limit), 403 (requested
