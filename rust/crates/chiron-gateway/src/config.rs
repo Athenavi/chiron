@@ -439,7 +439,7 @@ pub const ARGON2_OUTPUT_LEN: usize = 32;
 pub const PASSWORD_SALT_BYTES: usize = 16;
 /// 是否默认允许本机免口令铸造本地 owner 会话。
 ///
-/// 默认为真：本网关的宿主是桌面端本地进程（`docs/prd-gpui-kit-rewrite.md`），
+/// 默认为真：本网关的宿主是桌面端本地进程，
 /// 免口令仍受“来源必须是 loopback”这道硬闸门约束，可用环境变量关闭。
 pub const DEFAULT_LOCAL_BOOTSTRAP: bool = true;
 /// 默认口令登录失败阈值：窗口内允许的最大口令尝试次数。

@@ -741,7 +741,7 @@ mod tests {
             version_text(),
             format!("Chiron {}", env!("CARGO_PKG_VERSION"))
         );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "2.270101.2");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "2.270101.2");
     }
 
     #[test]
