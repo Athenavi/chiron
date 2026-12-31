@@ -601,7 +601,7 @@ mod tests {
     fn brand_icon_is_selected_without_consulting_the_fallback() {
         let candidates = tray_icon_candidates();
         let mut attempted = Vec::new();
-        let selected = select_available_icon(&candidates, |source| {
+        let selected = select_available_icon(&candidates, |source| -> Result<&str, &str> {
             attempted.push(source.clone());
             Ok::<_, &'static str>("brand tray service")
         });
@@ -615,7 +615,7 @@ mod tests {
     fn missing_brand_icon_falls_back_to_the_stock_application_icon() {
         let candidates = tray_icon_candidates();
         let mut attempted = Vec::new();
-        let selected = select_available_icon(&candidates, |source| {
+        let selected = select_available_icon(&candidates, |source| -> Result<&str, &str> {
             attempted.push(source.clone());
             if matches!(source, TrayIconSource::Resource(_)) {
                 // 模拟 exe 缺少图标资源 / LoadImageW 失败。
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn all_candidates_failing_returns_the_last_error_for_diagnostics() {
         let candidates = tray_icon_candidates();
-        let selected = select_available_icon(&candidates, |source| {
+        let selected = select_available_icon(&candidates, |source| -> Result<&str, &str> {
             if matches!(source, TrayIconSource::Resource(_)) {
                 Err("missing resource")
             } else {

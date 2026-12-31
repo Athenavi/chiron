@@ -27,9 +27,9 @@
     "duplicate_url_endpoint_pairs": 75,
     "by_status": {
       "done": 16,
-      "partial": 64,
+      "partial": 88,
       "retired": 0,
-      "pending": 442
+      "pending": 418
     },
     "by_work_package": {
       "P0-1": 46,
@@ -151,14 +151,19 @@
         "path": "/media/s/{assetID}",
         "source_path": "/media/s/{assetID}"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /media/s/{token}（原 /media/s/{assetID}）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/media_complete.rs"
+      ],
       "retirement": null,
-      "notes": "未找到真实的 Rust 等价实现与验收测试；当前未做。"
+      "notes": "公开文件读取已由同路径 /media/s/{token} 承担：随机分享 token 仅返回一次、库内只存 SHA-256、过期/撤销与归属校验、公开只读，网关集成测试覆盖；旧 /media/s/{assetID} 的 HMAC+query 短时签名 URL 形态与寻址未保留，故 partial。"
     },
     {
       "id": "http:GET:/metrics@internal/api/routes_public.go:40",
@@ -288,7 +293,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/api-keys@internal/api/routes_admin.go:192",
@@ -309,7 +314,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/api-keys@internal/api/admin.go:133",
@@ -330,7 +335,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/api-keys@internal/api/routes_admin.go:193",
@@ -351,7 +356,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/api-keys/{id}@internal/api/admin.go:135",
@@ -372,7 +377,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/api-keys/{id}@internal/api/routes_admin.go:198",
@@ -393,7 +398,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/api-keys/{id}@internal/api/admin.go:134",
@@ -414,7 +419,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/api-keys/{id}@internal/api/routes_admin.go:194",
@@ -435,7 +440,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/api-keys/{id}/weight@internal/api/routes_admin.go:197",
@@ -456,7 +461,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/audit-logs@internal/api/admin.go:54",
@@ -527,7 +532,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/audit-logs/export.csv@internal/api/routes_admin.go:69",
@@ -548,7 +553,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/billing/backfill-provider@internal/api/routes_admin.go:96",
@@ -569,7 +574,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/billing/model-prices/import@internal/api/routes_admin.go:94",
@@ -590,7 +595,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/billing/price-coverage@internal/api/routes_admin.go:83",
@@ -611,7 +616,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/billing/price-sources@internal/api/routes_admin.go:87",
@@ -632,7 +637,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/cache/stats@internal/api/admin.go:103",
@@ -653,7 +658,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/cache/stats@internal/api/routes_admin.go:162",
@@ -674,7 +679,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/checkpoints/gc@internal/api/routes_admin.go:102",
@@ -695,7 +700,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components@internal/api/degraded_handler.go:210",
@@ -716,7 +721,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components@internal/api/routes_system.go:71",
@@ -737,7 +742,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components/events@internal/api/degraded_handler.go:211",
@@ -758,7 +763,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components/events@internal/api/routes_system.go:72",
@@ -779,7 +784,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components/{id}/config@internal/api/degraded_handler.go:213",
@@ -800,7 +805,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components/{id}/config@internal/api/routes_system.go:74",
@@ -821,7 +826,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/components/{id}/config@internal/api/degraded_handler.go:214",
@@ -842,7 +847,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/components/{id}/config@internal/api/routes_system.go:75",
@@ -863,7 +868,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components/{id}/logs@internal/api/degraded_handler.go:215",
@@ -884,7 +889,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/components/{id}/logs@internal/api/routes_system.go:76",
@@ -905,7 +910,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/components/{id}/{action}@internal/api/degraded_handler.go:212",
@@ -926,7 +931,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/components/{id}/{action}@internal/api/routes_system.go:73",
@@ -947,7 +952,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/database/configs@internal/api/admin_ops.go:25",
@@ -968,7 +973,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/database/configs@internal/api/routes_admin.go:143",
@@ -989,7 +994,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/database/optimize/{action}@internal/api/admin_ops.go:28",
@@ -1010,7 +1015,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/database/optimize/{action}@internal/api/routes_admin.go:145",
@@ -1031,7 +1036,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/database/query@internal/api/admin_ops.go:27",
@@ -1052,7 +1057,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/database/query@internal/api/routes_admin.go:144",
@@ -1073,7 +1078,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/database/status@internal/api/admin_ops.go:26",
@@ -1087,14 +1092,20 @@
         "path": "/v1/admin/database/status",
         "source_path": "/database/status"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/database/status",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/database/status 已真实接线：真实存储健康/计数、与 monitor/summary 共用计数、故障 fail-closed，测试覆盖；旧 PostgreSQL 连接/表/查询/优化等 admin_ops 语义未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/database/status@internal/api/routes_admin.go:142",
@@ -1108,14 +1119,20 @@
         "path": "/v1/admin/database/status",
         "source_path": "/v1/admin/database/status"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/database/status",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/database/status 已真实接线：真实存储健康/计数、与 monitor/summary 共用计数、故障 fail-closed，测试覆盖；旧 PostgreSQL 连接/表/查询/优化等 admin_ops 语义未等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/admin/deps/install@internal/api/deps_admin.go:649",
@@ -1136,7 +1153,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/deps/jobs@internal/api/deps_admin.go:646",
@@ -1157,7 +1174,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/deps/jobs/{id}@internal/api/deps_admin.go:647",
@@ -1178,7 +1195,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/deps/list@internal/api/deps_admin.go:644",
@@ -1199,7 +1216,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/deps/search@internal/api/deps_admin.go:645",
@@ -1220,7 +1237,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/deps/snapshots@internal/api/deps_admin.go:648",
@@ -1241,7 +1258,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/deps/snapshots@internal/api/deps_admin.go:651",
@@ -1262,7 +1279,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/deps/snapshots/{id}/restore@internal/api/deps_admin.go:652",
@@ -1283,7 +1300,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/deps/uninstall@internal/api/deps_admin.go:650",
@@ -1304,7 +1321,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/diagnostics@internal/api/admin.go:79",
@@ -1318,14 +1335,20 @@
         "path": "/v1/admin/diagnostics",
         "source_path": "/diagnostics"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/diagnostics",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/diagnostics 已真实接线：真实租户计数/存储/能力诊断，管理员鉴权、跨租户隔离、500 不泄漏，集成测试覆盖；旧 diagnostics 的扩展/全字段语义未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/diagnostics@internal/api/routes_admin.go:58",
@@ -1339,14 +1362,20 @@
         "path": "/v1/admin/diagnostics",
         "source_path": "/v1/admin/diagnostics"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/diagnostics",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/diagnostics 已真实接线：真实租户计数/存储/能力诊断，管理员鉴权、跨租户隔离、500 不泄漏，集成测试覆盖；旧 diagnostics 的扩展/全字段语义未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/diagnostics/extensions@internal/api/admin.go:86",
@@ -1367,7 +1396,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/diagnostics/extensions@internal/api/routes_admin.go:76",
@@ -1388,7 +1417,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/diagnostics/summary@internal/api/admin.go:82",
@@ -1402,14 +1431,20 @@
         "path": "/v1/admin/diagnostics/summary",
         "source_path": "/diagnostics/summary"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/diagnostics/summary",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/diagnostics/summary 已真实接线：与 diagnostics 共用真实计数摘要、重启待生效设置计数（不暴露值），测试覆盖；旧摘要字段/扩展语义未逐项等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/diagnostics/summary@internal/api/routes_admin.go:73",
@@ -1423,14 +1458,20 @@
         "path": "/v1/admin/diagnostics/summary",
         "source_path": "/v1/admin/diagnostics/summary"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/diagnostics/summary",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/diagnostics/summary 已真实接线：与 diagnostics 共用真实计数摘要、重启待生效设置计数（不暴露值），测试覆盖；旧摘要字段/扩展语义未逐项等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/engines@internal/api/admin.go:110",
@@ -1451,7 +1492,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/engines@internal/api/routes_admin.go:60",
@@ -1472,7 +1513,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/export@internal/api/admin.go:116",
@@ -1493,7 +1534,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/export@internal/api/routes_admin.go:66",
@@ -1514,7 +1555,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/gateway/breakers@internal/api/admin.go:126",
@@ -1535,7 +1576,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/gateway/breakers@internal/api/routes_admin.go:188",
@@ -1556,7 +1597,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/gateway/reset-breaker@internal/api/admin.go:127",
@@ -1577,7 +1618,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/gateway/reset-breaker@internal/api/routes_admin.go:189",
@@ -1598,7 +1639,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/kb@internal/api/routes_admin.go:103",
@@ -1619,7 +1660,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/kms/rotate@internal/api/routes_admin.go:204",
@@ -1640,7 +1681,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/kms/status@internal/api/routes_admin.go:203",
@@ -1661,7 +1702,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/knowledge@internal/api/admin.go:148",
@@ -1682,7 +1723,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/knowledge@internal/api/routes_admin.go:236",
@@ -1703,7 +1744,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/knowledge@internal/api/admin.go:149",
@@ -1724,7 +1765,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/knowledge@internal/api/routes_admin.go:237",
@@ -1745,7 +1786,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/knowledge/test@internal/api/admin.go:151",
@@ -1766,7 +1807,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/knowledge/test@internal/api/routes_admin.go:239",
@@ -1787,7 +1828,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/llm-providers@internal/api/routes_admin.go:207",
@@ -1858,7 +1899,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/mail@internal/api/admin.go:112",
@@ -1879,7 +1920,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/mail@internal/api/routes_admin.go:62",
@@ -1900,7 +1941,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/mail@internal/api/admin.go:113",
@@ -1921,7 +1962,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/mail@internal/api/routes_admin.go:63",
@@ -1942,7 +1983,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/mail/test@internal/api/admin.go:114",
@@ -1963,7 +2004,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/mail/test@internal/api/routes_admin.go:64",
@@ -1984,7 +2025,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/maintenance@internal/api/admin.go:89",
@@ -2005,7 +2046,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/maintenance@internal/api/routes_admin.go:99",
@@ -2026,7 +2067,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/metrics@internal/api/admin.go:53",
@@ -2047,7 +2088,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/metrics@internal/api/routes_admin.go:42",
@@ -2068,7 +2109,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/model-prices/{model}@internal/api/routes_admin.go:91",
@@ -2089,7 +2130,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/models@internal/api/admin_ops.go:35",
@@ -2110,7 +2151,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/models@internal/api/routes_admin.go:214",
@@ -2131,7 +2172,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/models@internal/api/admin_ops.go:36",
@@ -2152,7 +2193,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/models@internal/api/routes_admin.go:215",
@@ -2173,7 +2214,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/models/batch@internal/api/admin_ops.go:39",
@@ -2194,7 +2235,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/models/batch@internal/api/routes_admin.go:218",
@@ -2215,7 +2256,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/models/{id}@internal/api/admin_ops.go:41",
@@ -2236,7 +2277,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/models/{id}@internal/api/routes_admin.go:220",
@@ -2257,7 +2298,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/models/{id}@internal/api/admin_ops.go:40",
@@ -2278,7 +2319,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/models/{id}@internal/api/routes_admin.go:219",
@@ -2299,7 +2340,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/monitor/history@internal/api/admin.go:118",
@@ -2320,7 +2361,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/monitor/history@internal/api/routes_admin.go:171",
@@ -2341,7 +2382,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/monitor/overview@internal/api/admin.go:108",
@@ -2355,14 +2396,20 @@
         "path": "/v1/admin/monitor/overview",
         "source_path": "/monitor/overview"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/monitor/overview",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/monitor/overview 已真实接线：真实数据库/存储计数与运行状态、能力标志随注入变化、测试覆盖；旧 monitor 历史/性能/队列等字段未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/monitor/overview@internal/api/routes_admin.go:169",
@@ -2376,14 +2423,20 @@
         "path": "/v1/admin/monitor/overview",
         "source_path": "/v1/admin/monitor/overview"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/monitor/overview",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/monitor/overview 已真实接线：真实数据库/存储计数与运行状态、能力标志随注入变化、测试覆盖；旧 monitor 历史/性能/队列等字段未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/onboarding/funnel@internal/api/admin.go:88",
@@ -2404,7 +2457,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/onboarding/funnel@internal/api/routes_admin.go:98",
@@ -2425,7 +2478,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/performance@internal/api/admin.go:106",
@@ -2446,7 +2499,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/performance@internal/api/routes_admin.go:165",
@@ -2467,7 +2520,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/personas@internal/api/admin.go:73",
@@ -2488,7 +2541,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/personas@internal/api/routes_admin.go:115",
@@ -2509,7 +2562,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/personas@internal/api/admin.go:74",
@@ -2530,7 +2583,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/personas@internal/api/routes_admin.go:116",
@@ -2551,7 +2604,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/personas/{id}@internal/api/admin.go:76",
@@ -2572,7 +2625,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/personas/{id}@internal/api/routes_admin.go:118",
@@ -2593,7 +2646,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/personas/{id}@internal/api/admin.go:75",
@@ -2614,7 +2667,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/personas/{id}@internal/api/routes_admin.go:117",
@@ -2635,7 +2688,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/personas/{id}/default@internal/api/admin.go:77",
@@ -2656,7 +2709,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/personas/{id}/default@internal/api/routes_admin.go:119",
@@ -2677,7 +2730,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/plugin-allowlist@internal/api/routes_admin.go:244",
@@ -2698,7 +2751,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/plugin-allowlist@internal/api/routes_admin.go:245",
@@ -2719,7 +2772,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/queue@internal/api/admin.go:98",
@@ -2740,7 +2793,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/queue@internal/api/routes_admin.go:148",
@@ -2761,7 +2814,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/queue/flush@internal/api/admin.go:99",
@@ -2782,7 +2835,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/queue/flush@internal/api/routes_admin.go:149",
@@ -2803,7 +2856,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/queue/pause@internal/api/admin.go:100",
@@ -2824,7 +2877,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/queue/pause@internal/api/routes_admin.go:150",
@@ -2845,7 +2898,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/redis@internal/api/admin.go:93",
@@ -2866,7 +2919,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/redis@internal/api/routes_admin.go:127",
@@ -2887,7 +2940,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/redis@internal/api/admin.go:94",
@@ -2908,7 +2961,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/redis@internal/api/routes_admin.go:128",
@@ -2929,7 +2982,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/redis/flush-all@internal/api/admin_ops.go:32",
@@ -2950,7 +3003,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/redis/flush-all@internal/api/routes_admin.go:134",
@@ -2971,7 +3024,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/redis/slow-log@internal/api/admin_ops.go:31",
@@ -2992,7 +3045,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/redis/slow-log@internal/api/routes_admin.go:133",
@@ -3013,7 +3066,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/redis/test@internal/api/admin.go:95",
@@ -3034,7 +3087,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/redis/test@internal/api/routes_admin.go:129",
@@ -3055,7 +3108,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/retention@internal/api/admin.go:121",
@@ -3076,7 +3129,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/retention@internal/api/routes_admin.go:176",
@@ -3097,7 +3150,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/retention/preview@internal/api/routes_admin.go:181",
@@ -3118,7 +3171,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/retention/run@internal/api/admin.go:122",
@@ -3139,7 +3192,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/retention/run@internal/api/routes_admin.go:177",
@@ -3160,7 +3213,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/service@internal/api/admin.go:143",
@@ -3174,14 +3227,20 @@
         "path": "/v1/admin/service",
         "source_path": "/service"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/service",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/service 已真实接线（只读服务/能力状态，管理员鉴权与测试覆盖）；PUT /v1/admin/service 与旧服务配置写入未实现，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/service@internal/api/routes_admin.go:231",
@@ -3195,14 +3254,20 @@
         "path": "/v1/admin/service",
         "source_path": "/v1/admin/service"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/service",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/service 已真实接线（只读服务/能力状态，管理员鉴权与测试覆盖）；PUT /v1/admin/service 与旧服务配置写入未实现，故 partial。"
     },
     {
       "id": "http:PUT:/v1/admin/service@internal/api/admin.go:144",
@@ -3223,7 +3288,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/service@internal/api/routes_admin.go:232",
@@ -3244,7 +3309,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/settings@internal/api/admin.go:139",
@@ -3263,13 +3328,18 @@
       "work_package": "P1",
       "rust_counterpart": "GET /v1/admin/settings",
       "implementation": [
-        "rust/crates/chiron-gateway/src/admin.rs"
+        "rust/crates/chiron-gateway/src/admin.rs",
+        "rust/crates/chiron-client/src/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/admin.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/settings.rs"
+        "rust/crates/chiron-gateway/tests/settings.rs",
+        "rust/crates/chiron-client/tests/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "retirement": null,
-      "notes": "typed runtime settings 已接线；旧通用 Admin settings 键值面未完全等价。"
+      "notes": "typed runtime settings 已接线（GET /v1/admin/settings，含 key/值/来源/期望修订；client 与 Admin Settings 区、Settings 安全区均读取）；旧通用 Admin settings 键值面未完全等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/settings@internal/api/routes_admin.go:225",
@@ -3288,13 +3358,18 @@
       "work_package": "P1",
       "rust_counterpart": "GET /v1/admin/settings",
       "implementation": [
-        "rust/crates/chiron-gateway/src/admin.rs"
+        "rust/crates/chiron-gateway/src/admin.rs",
+        "rust/crates/chiron-client/src/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/admin.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/settings.rs"
+        "rust/crates/chiron-gateway/tests/settings.rs",
+        "rust/crates/chiron-client/tests/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "retirement": null,
-      "notes": "typed runtime settings 已接线；旧通用 Admin settings 键值面未完全等价。"
+      "notes": "typed runtime settings 已接线（GET /v1/admin/settings，含 key/值/来源/期望修订；client 与 Admin Settings 区、Settings 安全区均读取）；旧通用 Admin settings 键值面未完全等价，故 partial。"
     },
     {
       "id": "http:PUT:/v1/admin/settings@internal/api/admin.go:138",
@@ -3313,13 +3388,17 @@
       "work_package": "P1",
       "rust_counterpart": "PUT /v1/admin/settings/{key}",
       "implementation": [
-        "rust/crates/chiron-gateway/src/admin.rs"
+        "rust/crates/chiron-gateway/src/admin.rs",
+        "rust/crates/chiron-client/src/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/settings.rs"
+        "rust/crates/chiron-gateway/tests/settings.rs",
+        "rust/crates/chiron-client/tests/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "retirement": null,
-      "notes": "按 key 的 runtime setting 更新已接线；旧整体 PUT 形态未保留。"
+      "notes": "按 key 的 runtime setting 更新已接线（PUT /v1/admin/settings/{key}，类型校验/CAS/审计，client 测试覆盖）；Settings 安全区已用同一机制提供 local_bootstrap 真实开关（三语、确认、冲突刷新、需重启提示，有 UI 测试）；旧整体 PUT /v1/admin/settings 形态未保留，故 partial。"
     },
     {
       "id": "http:PUT:/v1/admin/settings@internal/api/routes_admin.go:226",
@@ -3338,13 +3417,17 @@
       "work_package": "P1",
       "rust_counterpart": "PUT /v1/admin/settings/{key}",
       "implementation": [
-        "rust/crates/chiron-gateway/src/admin.rs"
+        "rust/crates/chiron-gateway/src/admin.rs",
+        "rust/crates/chiron-client/src/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/settings.rs"
+        "rust/crates/chiron-gateway/tests/settings.rs",
+        "rust/crates/chiron-client/tests/runtime_settings.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "retirement": null,
-      "notes": "按 key 的 runtime setting 更新已接线；旧整体 PUT 形态未保留。"
+      "notes": "按 key 的 runtime setting 更新已接线（PUT /v1/admin/settings/{key}，类型校验/CAS/审计，client 测试覆盖）；Settings 安全区已用同一机制提供 local_bootstrap 真实开关（三语、确认、冲突刷新、需重启提示，有 UI 测试）；旧整体 PUT /v1/admin/settings 形态未保留，故 partial。"
     },
     {
       "id": "http:DELETE:/v1/admin/shares@internal/api/routes_admin.go:159",
@@ -3365,7 +3448,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/shares@internal/api/routes_admin.go:155",
@@ -3386,7 +3469,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/shares/{id}@internal/api/routes_admin.go:156",
@@ -3407,7 +3490,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/storage@internal/api/admin.go:90",
@@ -3428,7 +3511,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/storage@internal/api/routes_admin.go:122",
@@ -3449,7 +3532,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/storage@internal/api/admin.go:91",
@@ -3470,7 +3553,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/storage@internal/api/routes_admin.go:123",
@@ -3491,7 +3574,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/storage/test@internal/api/admin.go:92",
@@ -3512,7 +3595,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/storage/test@internal/api/routes_admin.go:124",
@@ -3533,7 +3616,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/system@internal/api/admin.go:70",
@@ -3547,14 +3630,20 @@
         "path": "/v1/admin/system",
         "source_path": "/system"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/system",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/system 已真实接线：运行时/存储/能力/内存状态与真实计数，管理员会话鉴权、租户隔离、store 故障 fail-closed，system_admin 集成测试覆盖；旧 Admin system 字段全集与组件语义未逐项等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/system@internal/api/routes_admin.go:56",
@@ -3568,14 +3657,20 @@
         "path": "/v1/admin/system",
         "source_path": "/v1/admin/system"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/admin/system",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/system_admin.rs",
+        "rust/crates/chiron-store/src/diagnostics.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/system_admin.rs"
+      ],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "GET /v1/admin/system 已真实接线：运行时/存储/能力/内存状态与真实计数，管理员会话鉴权、租户隔离、store 故障 fail-closed，system_admin 集成测试覆盖；旧 Admin system 字段全集与组件语义未逐项等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/admin/usage/catalog@internal/api/routes_admin.go:79",
@@ -3596,7 +3691,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/users@internal/api/admin.go:56",
@@ -3667,7 +3762,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users@internal/api/routes_admin.go:47",
@@ -3688,7 +3783,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/users/{id}@internal/api/admin.go:60",
@@ -3709,7 +3804,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/admin/users/{id}@internal/api/routes_admin.go:49",
@@ -3730,7 +3825,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/users/{id}@internal/api/admin.go:58",
@@ -3751,7 +3846,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:GET:/v1/admin/users/{id}@internal/api/routes_admin.go:44",
@@ -3772,7 +3867,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:PUT:/v1/admin/users/{id}@internal/api/admin.go:59",
@@ -3843,7 +3938,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/disable@internal/api/routes_admin.go:53",
@@ -3864,7 +3959,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/enable@internal/api/admin.go:66",
@@ -3885,7 +3980,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/enable@internal/api/routes_admin.go:54",
@@ -3906,7 +4001,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/force-logout@internal/api/admin.go:69",
@@ -3927,7 +4022,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/force-logout@internal/api/routes_admin.go:55",
@@ -3948,7 +4043,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/invite@internal/api/admin.go:62",
@@ -3969,7 +4064,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/invite@internal/api/routes_admin.go:52",
@@ -3990,7 +4085,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/password/reset@internal/api/admin.go:61",
@@ -4011,7 +4106,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/admin/users/{id}/password/reset@internal/api/routes_admin.go:50",
@@ -4032,7 +4127,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 等有限子集。当前未做。"
+      "notes": "旧 Admin 管理面；Rust Admin 仅覆盖 Users/Audit/runtime settings 与只读 system/diagnostics/monitor overview/service/database status 等有限子集。当前未做。"
     },
     {
       "id": "http:POST:/v1/agent/answer@internal/api/routes_agent.go:58",
@@ -4072,13 +4167,17 @@
       "work_package": "P0-1",
       "rust_counterpart": "POST /v1/sessions/{id}/approvals/{tool_call_id}",
       "implementation": [
-        "rust/crates/chiron-gateway/src/router.rs"
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-gateway/src/approvals_recovery.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/turns.rs"
+        "rust/crates/chiron-gateway/tests/turns.rs",
+        "rust/crates/chiron-gateway/tests/approval_recovery.rs",
+        "rust/crates/chiron-store/tests/approval_recovery.rs"
       ],
       "retirement": null,
-      "notes": "审批由按 tool_call_id 的审批端点承担；旧审批/恢复语义未完全等价。"
+      "notes": "审批由按 (session, tool_call_id) 的持久化端点承担：等待/执行/超时/取消/重启过期、拒绝先落库、并发双决策至多执行一次、登记竞态不留孤儿票据均有网关与 store 测试覆盖；旧 /v1/agent/approval 路径/请求与恢复语义未保留，故 partial。"
     },
     {
       "id": "http:POST:/v1/agent/cancel@internal/api/routes_agent.go:312",
@@ -4907,13 +5006,15 @@
       "work_package": "P0-5B",
       "rust_counterpart": "POST /v1/auth/session",
       "implementation": [
-        "rust/crates/chiron-gateway/src/auth.rs"
+        "rust/crates/chiron-gateway/src/auth.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/gateway.rs"
+        "rust/crates/chiron-gateway/tests/gateway.rs",
+        "rust/crates/chiron-ui/src/pages/settings_security.rs"
       ],
       "retirement": null,
-      "notes": "同路径 POST 已接线，但旧 local bootstrap 与新会话创建的完整响应/分支未逐项等价。"
+      "notes": "同路径 POST 已接线；本地免密（local_bootstrap）现由 Settings 安全区真实开关（runtime settings，类型校验/CAS/审计、重启生效），登录/会话按账号状态与 2FA 隔离；旧 local bootstrap 与新会话创建的完整响应/分支未逐项等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/billing/backfill-provider@internal/api/gateway_router.go:470",
@@ -7102,7 +7203,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "管理端 KB 列表未实现。当前未做。"
     },
     {
       "id": "http:GET:/v1/kb/settings@internal/api/routes_proxy.go:267",
@@ -7123,7 +7224,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "知识库设置（嵌入模型/chunk 参数等）与 verify 未实现。当前未做。"
     },
     {
       "id": "http:PUT:/v1/kb/settings@internal/api/routes_proxy.go:268",
@@ -7144,7 +7245,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "知识库设置（嵌入模型/chunk 参数等）与 verify 未实现。当前未做。"
     },
     {
       "id": "http:POST:/v1/kb/settings/verify@internal/api/routes_proxy.go:269",
@@ -7165,7 +7266,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "知识库设置（嵌入模型/chunk 参数等）与 verify 未实现。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/kb/{id}@internal/api/routes_proxy.go:273",
@@ -7254,14 +7355,22 @@
         "path": "/v1/kb/{id}/build",
         "source_path": "/v1/kb/{id}/build"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/knowledge/documents/{doc_id}/ingest（文档级）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs",
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-store/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs"
+      ],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "文档级摄取已实现 POST /v1/knowledge/documents/{doc_id}/ingest（异步入队/job 状态、确定性分块落库与 FTS、失败回滚可重试，store/网关测试覆盖）；旧 POST /v1/kb/{id}/build 的知识库级批量构建/向量索引未实现，故 partial。"
     },
     {
       "id": "http:DELETE:/v1/kb/{id}/documents@internal/api/routes_proxy.go:318",
@@ -7282,7 +7391,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "批量删除文档未实现（单文档 DELETE 已实现）。当前未做。"
     },
     {
       "id": "http:GET:/v1/kb/{id}/documents@internal/api/routes_proxy.go:282",
@@ -7326,13 +7435,17 @@
       "work_package": "P1",
       "rust_counterpart": "POST /v1/knowledge/bases/{kb_id}/documents",
       "implementation": [
-        "rust/crates/chiron-gateway/src/knowledge.rs"
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs",
+        "rust/crates/chiron-client/src/knowledge.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/knowledge.rs"
+        "rust/crates/chiron-gateway/tests/knowledge.rs",
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs"
       ],
       "retirement": null,
-      "notes": "仅 UTF-8 文本文档创建；上传/解析/分块未等价。"
+      "notes": "文档创建支持 UTF-8 文本/Markdown、标题/标签/来源与大小校验；分块摄取由独立 POST .../documents/{doc_id}/ingest 承担并有测试；附件上传/PDF/Office 解析与向量未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/kb/{id}/documents/{doc_id}/preview@internal/api/routes_proxy.go:294",
@@ -7351,13 +7464,15 @@
       "work_package": "P1",
       "rust_counterpart": "GET /v1/knowledge/bases/{kb_id}/documents/{doc_id}",
       "implementation": [
-        "rust/crates/chiron-gateway/src/knowledge.rs"
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/knowledge.rs"
+        "rust/crates/chiron-gateway/tests/knowledge.rs",
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs"
       ],
       "retirement": null,
-      "notes": "文档读取承接预览；旧预览/转换语义未等价。"
+      "notes": "文档读取/正文预览由 GET /v1/knowledge/documents/{doc_id} 与 /chunks（分块内容、偏移、heading）承担，UI 已展示分块；旧预览/转换/引用语义未等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/kb/{id}/query@internal/api/routes_proxy.go:284",
@@ -7376,13 +7491,18 @@
       "work_package": "P1",
       "rust_counterpart": "GET /v1/knowledge/search",
       "implementation": [
-        "rust/crates/chiron-gateway/src/knowledge.rs"
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs",
+        "rust/crates/chiron-client/src/knowledge.rs",
+        "rust/crates/chiron-ui/src/pages/knowledge.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/knowledge.rs"
+        "rust/crates/chiron-gateway/tests/knowledge.rs",
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs"
       ],
       "retirement": null,
-      "notes": "关键词检索由 /v1/knowledge/search 承担；无向量/语义 query。"
+      "notes": "关键词/chunk/hybrid 检索由 POST /v1/knowledge/search 承担（FTS5/关键词，后端缺失时诚实回退），存储/网关/UI 测试覆盖；旧 POST /v1/kb/{id}/query 形态与向量/语义检索未等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/kb/{id}/reindex@internal/api/routes_proxy.go:317",
@@ -7396,14 +7516,22 @@
         "path": "/v1/kb/{id}/reindex",
         "source_path": "/v1/kb/{id}/reindex"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/knowledge/documents/{doc_id}/ingest（文档级）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs",
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-store/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs"
+      ],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "文档级重新摄取由 POST /v1/knowledge/documents/{doc_id}/ingest 承担（job 状态/分块原子替换/失败回滚，测试覆盖）；旧 POST /v1/kb/{id}/reindex 的 KB 级重建与向量索引未实现，故 partial。"
     },
     {
       "id": "http:GET:/v1/kb/{id}/stats@internal/api/routes_proxy.go:311",
@@ -7424,7 +7552,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "KB/知识库统计未实现；已落地 bases/documents CRUD、文档级 ingest job/chunks 与 keyword/chunk/hybrid 检索。当前未做。"
     },
     {
       "id": "http:GET:/v1/kb/{id}/status@internal/api/routes_proxy.go:306",
@@ -7438,14 +7566,22 @@
         "path": "/v1/kb/{id}/status",
         "source_path": "/v1/kb/{id}/status"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/knowledge/documents/{doc_id}/ingest 或 /v1/knowledge/ingest-jobs/{job_id}",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs",
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-store/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs"
+      ],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "摄取任务状态由 GET /v1/knowledge/documents/{doc_id}/ingest 与 GET /v1/knowledge/ingest-jobs/{job_id} 提供（job 进度/错误/分块，测试覆盖）；旧 GET /v1/kb/{id}/status 的 KB 级状态/索引阶段未实现，故 partial。"
     },
     {
       "id": "http:PUT:/v1/kb/{id}/status@internal/api/routes_proxy.go:303",
@@ -7466,7 +7602,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "KB 级状态写入未实现；文档级摄取 job 状态可用。当前未做。"
     },
     {
       "id": "http:PUT:/v1/kb/{id}/visibility@internal/api/routes_proxy.go:299",
@@ -7487,7 +7623,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库高级能力（上传/解析/分块/索引/向量/权限）未实现。当前未做。"
+      "notes": "知识库可见性/权限模型未实现。当前未做。"
     },
     {
       "id": "http:GET:/v1/knowledge/{id}/stats@internal/api/routes_proxy.go:312",
@@ -7508,7 +7644,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "知识库设置/统计/构建/状态等未实现。当前未做。"
+      "notes": "KB/知识库统计未实现；已落地 bases/documents CRUD、文档级 ingest job/chunks 与 keyword/chunk/hybrid 检索。当前未做。"
     },
     {
       "id": "http:GET:/v1/market/catalog@internal/api/market_handler.go:32",
@@ -7745,13 +7881,19 @@
       "work_package": "P1",
       "rust_counterpart": "GET /v1/media",
       "implementation": [
-        "rust/crates/chiron-gateway/src/media.rs"
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-store/src/media.rs",
+        "rust/crates/chiron-client/src/media_library.rs",
+        "rust/crates/chiron-ui/src/pages/media_library.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/media.rs"
+        "rust/crates/chiron-gateway/tests/media.rs",
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs"
       ],
       "retirement": null,
-      "notes": "基础列表已接线；文件夹/标签等旧筛选语义未等价。"
+      "notes": "基础列表/详情/上传/删除/内容已接线；媒体库文件夹/标签筛选、移动/复制三策略、属性、下载头、分享/撤销/公开读与缩略图诚实 501 已落地并有网关/store/客户端/UI 测试；旧层级/筛选字段、签名 URL 与分页语义未完全等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/media@internal/api/routes_media.go:20",
@@ -7776,7 +7918,7 @@
         "rust/crates/chiron-gateway/tests/media.rs"
       ],
       "retirement": null,
-      "notes": "仅内联 base64 上传（≤512 KiB、5 种格式）；旧分片/presign/文件夹等未等价。"
+      "notes": "内联 base64 上传（≤512 KiB、5 种格式）并支持上传到文件夹；旧分片/presign/complete 与长路径文件夹语义未等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/media/batch-delete@internal/api/routes_media.go:26",
@@ -7797,7 +7939,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "旧批量删除端点未实现（仅有 DELETE /v1/media/{id} 单资产删除；文件夹级联删除已落地）。当前未做。"
     },
     {
       "id": "http:POST:/v1/media/complete@internal/api/routes_media.go:25",
@@ -7818,7 +7960,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "旧分片/直传链路（presign/upload/complete）未实现；现有 POST /v1/media 为内联 base64（≤512 KiB），媒体库文件夹/标签/移动/复制/分享已由其他路由落地。当前未做。"
     },
     {
       "id": "http:POST:/v1/media/copy@internal/api/routes_media.go:27",
@@ -7832,14 +7974,22 @@
         "path": "/v1/media/copy",
         "source_path": "/v1/media/copy"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/media/{id}/copy",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-store/src/media.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs"
+      ],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "复制能力由 POST /v1/media/{id}/copy 承担（单资产、folderId、fail/overwrite/rename 三冲突策略、字节替换失败回滚，网关与 store 测试覆盖）；旧 POST /v1/media/copy 的 ids[] 批量入参与自动重命名规则未保留，故 partial。"
     },
     {
       "id": "http:GET:/v1/media/folders@internal/api/routes_media.go:22",
@@ -7853,14 +8003,22 @@
         "path": "/v1/media/folders",
         "source_path": "/v1/media/folders"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/media/folders",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-store/src/media.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs"
+      ],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "文件夹列表已实现 GET /v1/media/folders（真实租户/用户隔离、items/total 信封、级联计数，测试覆盖）；旧接口返回 name/parent_id 数组且无信封，响应字段/形态未逐项等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/media/folders@internal/api/routes_media.go:21",
@@ -7874,14 +8032,22 @@
         "path": "/v1/media/folders",
         "source_path": "/v1/media/folders"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/media/folders",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-store/src/media.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs"
+      ],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "创建文件夹已实现 POST /v1/media/folders（name/parentId、同级重名 409、租户/用户隔离、测试覆盖）；旧实现支持 a/b/c 多级长路径一次创建并返回裸 folder，新实现为单级创建+信封，契约未逐项等价，故 partial。"
     },
     {
       "id": "http:POST:/v1/media/presign@internal/api/routes_media.go:24",
@@ -7902,7 +8068,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "旧分片/直传链路（presign/upload/complete）未实现；现有 POST /v1/media 为内联 base64（≤512 KiB），媒体库文件夹/标签/移动/复制/分享已由其他路由落地。当前未做。"
     },
     {
       "id": "http:POST:/v1/media/upload@internal/api/routes_media.go:23",
@@ -7923,7 +8089,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "旧分片/直传链路（presign/upload/complete）未实现；现有 POST /v1/media 为内联 base64（≤512 KiB），媒体库文件夹/标签/移动/复制/分享已由其他路由落地。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/media/{id}@internal/api/routes_media.go:31",
@@ -7969,7 +8135,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "旧 PUT /v1/media/{id} 单资产更新未保留；改名/移动由文件夹与 POST /v1/media/{id}/move、标签由 /{id}/tags 承担。当前未做。"
     },
     {
       "id": "http:GET:/v1/media/{id}/download@internal/api/routes_media.go:29",
@@ -7988,13 +8154,16 @@
       "work_package": "P1",
       "rust_counterpart": "GET /v1/media/{id}/content",
       "implementation": [
-        "rust/crates/chiron-gateway/src/media.rs"
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-ui/src/pages/media_library.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/media.rs"
+        "rust/crates/chiron-gateway/tests/media.rs",
+        "rust/crates/chiron-gateway/tests/media_complete.rs"
       ],
       "retirement": null,
-      "notes": "内容读取由 /v1/media/{id}/content 承担；旧下载/签名 URL 未等价。"
+      "notes": "内容读取由 GET /v1/media/{id}/content（支持 download=1 附件头与 Range/大小限制）承担，分享 token 提供公开只读；旧 /download 路径与 HMAC 签名 URL 未保留，故 partial。"
     },
     {
       "id": "http:POST:/v1/media/{id}/share@internal/api/routes_media.go:30",
@@ -8008,14 +8177,22 @@
         "path": "/v1/media/{id}/share",
         "source_path": "/v1/media/{id}/share"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/media/{id}/shares",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-store/src/media.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs"
+      ],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "创建分享由 POST /v1/media/{id}/shares 承担：32 字节 CSPRNG token 仅返回一次、库内只存 SHA-256、过期/撤销、公开只读读取与归属校验，网关/store 测试覆盖；旧 POST /v1/media/{id}/share 路径与返回形态未保留，故 partial。"
     },
     {
       "id": "http:POST:/v1/media/{id}/sign@internal/api/routes_media.go:38",
@@ -8029,14 +8206,22 @@
         "path": "/v1/media/{id}/sign",
         "source_path": "/v1/media/{id}/sign"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/media/{id}/shares + GET /media/s/{token}",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-gateway/src/media.rs",
+        "rust/crates/chiron-store/src/media.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs"
+      ],
       "retirement": null,
-      "notes": "媒体高级能力（文件夹/标签/移动/复制/分享/签名/分块）未实现。当前未做。"
+      "notes": "签名 URL 能力由分享 token 承担（POST /v1/media/{id}/shares + 公开只读 /v1/media/share/{token} 与 /media/s/{token}，哈希存储、过期/撤销、测试覆盖）；旧 POST /v1/media/{id}/sign 的 HMAC 短时 URL/query 签名未保留，故 partial。"
     },
     {
       "id": "http:GET:/v1/memory/conflicts@internal/api/routes_proxy.go:404",
@@ -8057,7 +8242,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧冲突列表/忽略/解决未实现（无冲突模型）；候选审核在 /v1/memories/candidates，不能等同冲突解决。已落地规则抽取/整理/导入导出/保留/来源。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/memory/conflicts/{conflict_id}@internal/api/routes_proxy.go:406",
@@ -8078,7 +8263,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧冲突列表/忽略/解决未实现（无冲突模型）；候选审核在 /v1/memories/candidates，不能等同冲突解决。已落地规则抽取/整理/导入导出/保留/来源。当前未做。"
     },
     {
       "id": "http:POST:/v1/memory/conflicts/{conflict_id}/resolve@internal/api/routes_proxy.go:405",
@@ -8099,7 +8284,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧冲突列表/忽略/解决未实现（无冲突模型）；候选审核在 /v1/memories/candidates，不能等同冲突解决。已落地规则抽取/整理/导入导出/保留/来源。当前未做。"
     },
     {
       "id": "http:POST:/v1/memory/organize@internal/api/routes_proxy.go:401",
@@ -8113,14 +8298,21 @@
         "path": "/v1/memory/organize",
         "source_path": "/v1/memory/organize"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/memories/consolidate",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/memory_automation.rs",
+        "rust/crates/chiron-store/src/memory_automation.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/memory_automation.rs",
+        "rust/crates/chiron-store/tests/memory_automation.rs"
+      ],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "整理由 POST /v1/memories/consolidate 承担：按 scope/tag/规范化内容 hash 去重合并、保留来源、幂等，store/网关测试覆盖；旧 POST /v1/memory/organize 的异步 job、状态与摘要未保留，故 partial。"
     },
     {
       "id": "http:GET:/v1/memory/organize/status@internal/api/routes_proxy.go:402",
@@ -8141,7 +8333,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "异步整理状态未实现；整理已同步化到 POST /v1/memories/consolidate（去重合并，测试覆盖）。当前未做。"
     },
     {
       "id": "http:GET:/v1/memory/profile@internal/api/routes_proxy.go:392",
@@ -8162,7 +8354,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/profile 画像模型未实现；手动记忆 CRUD 在 /v1/memories（kind/scope/标签），规则抽取/候选审核/整理/导入导出/保留/来源后端已落地但无画像/摘要/UI。当前未做。"
     },
     {
       "id": "http:POST:/v1/memory/profile@internal/api/routes_proxy.go:393",
@@ -8183,7 +8375,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/profile 画像模型未实现；手动记忆 CRUD 在 /v1/memories（kind/scope/标签），规则抽取/候选审核/整理/导入导出/保留/来源后端已落地但无画像/摘要/UI。当前未做。"
     },
     {
       "id": "http:PUT:/v1/memory/profile@internal/api/routes_proxy.go:394",
@@ -8204,7 +8396,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/profile 画像模型未实现；手动记忆 CRUD 在 /v1/memories（kind/scope/标签），规则抽取/候选审核/整理/导入导出/保留/来源后端已落地但无画像/摘要/UI。当前未做。"
     },
     {
       "id": "http:POST:/v1/memory/profile/clear@internal/api/routes_proxy.go:399",
@@ -8225,7 +8417,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/profile 画像模型未实现；手动记忆 CRUD 在 /v1/memories（kind/scope/标签），规则抽取/候选审核/整理/导入导出/保留/来源后端已落地但无画像/摘要/UI。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/memory/profile/{id}@internal/api/routes_proxy.go:395",
@@ -8246,7 +8438,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/profile 画像模型未实现；手动记忆 CRUD 在 /v1/memories（kind/scope/标签），规则抽取/候选审核/整理/导入导出/保留/来源后端已落地但无画像/摘要/UI。当前未做。"
     },
     {
       "id": "http:POST:/v1/memory/profile/{id}/scope@internal/api/routes_proxy.go:398",
@@ -8267,7 +8459,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/profile 画像模型未实现；手动记忆 CRUD 在 /v1/memories（kind/scope/标签），规则抽取/候选审核/整理/导入导出/保留/来源后端已落地但无画像/摘要/UI。当前未做。"
     },
     {
       "id": "http:POST:/v1/memory/search@internal/api/routes_proxy.go:400",
@@ -8281,14 +8473,22 @@
         "path": "/v1/memory/search",
         "source_path": "/v1/memory/search"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/memories?q=...",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/memory.rs",
+        "rust/crates/chiron-gateway/src/memory_automation.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/memory.rs",
+        "rust/crates/chiron-gateway/tests/memory_automation.rs",
+        "rust/crates/chiron-client/tests/memory.rs"
+      ],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "关键词检索由 GET /v1/memories?q=... 承担（SQLite LIKE、租户/用户隔离、分页过滤，网关/客户端测试覆盖）；旧 POST /v1/memory/search 路径与请求形态、向量/语义检索未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/memory/summaries@internal/api/routes_proxy.go:403",
@@ -8309,7 +8509,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "记忆自动抽取/摘要/向量/冲突/保留/导出未实现。当前未做。"
+      "notes": "旧 /v1/memory/summaries 摘要未实现；已有整理（consolidate）与来源追踪，无 LLM 摘要/向量。当前未做。"
     },
     {
       "id": "http:GET:/v1/metrics@internal/api/routes_system.go:44",
@@ -8564,14 +8764,18 @@
       "implementation": [
         "rust/crates/chiron-gateway/src/plugins.rs",
         "rust/crates/chiron-gateway/src/mcp_plugins.rs",
-        "rust/crates/chiron-gateway/src/router.rs"
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-client/src/mcp_plugins.rs",
+        "rust/crates/chiron-ui/src/pages/plugins/mcp.rs"
       ],
       "tests": [
         "rust/crates/chiron-gateway/tests/plugins.rs",
-        "rust/crates/chiron-gateway/tests/mcp_plugins.rs"
+        "rust/crates/chiron-gateway/tests/mcp_plugins.rs",
+        "rust/crates/chiron-client/tests/mcp_plugins.rs",
+        "rust/crates/chiron-ui/src/pages/plugins/mcp.rs"
       ],
       "retirement": null,
-      "notes": "运行时工具清单/按用户启停之外，已有 MCP server 配置 CRUD、真实连接状态/健康/工具清单与 Agent use_mcp 审批链路；旧插件安装/卸载、OAuth、allowlist、市场包格式与旧清单响应未等价，仍 partial。"
+      "notes": "运行时工具清单/按用户启停之外，已有 MCP server 配置 CRUD、真实连接状态/健康/工具清单、Agent use_mcp 审批链路，以及客户端 MCP 配置 API 与插件页 MCP 配置 UI（含 admin/RBAC、环境变量只存名称）；旧插件安装/卸载、OAuth、allowlist、市场包格式与旧清单响应未等价，故 partial。"
     },
     {
       "id": "http:GET:/v1/plugins/authorization@internal/api/routes_plugin.go:18",
@@ -8592,7 +8796,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:PUT:/v1/plugins/authorization@internal/api/routes_plugin.go:19",
@@ -8613,7 +8817,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:GET:/v1/plugins/builtin@internal/api/routes_plugin.go:16",
@@ -8634,7 +8838,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:GET:/v1/plugins/oauth/callback@internal/api/routes_plugin.go:34",
@@ -8655,7 +8859,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/plugins/{name}@internal/api/routes_plugin.go:24",
@@ -8676,7 +8880,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:PUT:/v1/plugins/{name}@internal/api/routes_plugin.go:22",
@@ -8697,7 +8901,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:POST:/v1/plugins/{name}/approve@internal/api/routes_plugin.go:20",
@@ -8718,7 +8922,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:POST:/v1/plugins/{name}/install@internal/api/routes_plugin.go:21",
@@ -8739,7 +8943,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:DELETE:/v1/plugins/{name}/oauth@internal/api/routes_plugin.go:30",
@@ -8760,7 +8964,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:POST:/v1/plugins/{name}/oauth/begin@internal/api/routes_plugin.go:28",
@@ -8781,7 +8985,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:GET:/v1/plugins/{name}/oauth/status@internal/api/routes_plugin.go:29",
@@ -8802,7 +9006,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "旧插件生命周期/OAuth/allowlist/builtin 未实现；MCP server 配置/状态/健康/工具清单已由 /v1/plugins/mcp/* 落地（含客户端/UI），但不覆盖插件安装/OAuth。当前未做。"
     },
     {
       "id": "http:POST:/v1/plugins/{name}/test@internal/api/routes_plugin.go:23",
@@ -8816,14 +9020,21 @@
         "path": "/v1/plugins/{name}/test",
         "source_path": "/v1/plugins/{name}/test"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-2",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/plugins/mcp/{id}/health|status|tools",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/mcp_plugins.rs",
+        "rust/crates/chiron-engine/src/mcp.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/mcp_plugins.rs",
+        "rust/crates/chiron-client/tests/mcp_plugins.rs"
+      ],
       "retirement": null,
-      "notes": "MCP/插件安装/OAuth/allowlist 等未实现。当前未做。"
+      "notes": "MCP server 的真实健康探测已由 GET /v1/plugins/mcp/{id}/health（触发懒发现）与 /status、/tools 提供，网关/客户端集成测试覆盖；旧 POST /v1/plugins/{name}/test 的通用插件测试与旧路径/插件生命周期语义未保留，故 partial。"
     },
     {
       "id": "http:POST:/v1/quick-execute@internal/api/routes_proxy.go:357",
@@ -10894,7 +11105,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/components@internal/api/degraded_handler.go:179",
@@ -10915,7 +11126,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/components@internal/api/routes_system.go:37",
@@ -10936,7 +11147,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/health@internal/api/routes_system.go:34",
@@ -10982,7 +11193,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/spans@internal/api/routes_system.go:42",
@@ -11003,7 +11214,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/traces@internal/api/routes_system.go:43",
@@ -11024,7 +11235,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/workspace-isolation@internal/api/isolation_settings.go:385",
@@ -11045,7 +11256,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:PUT:/v1/system/workspace-isolation@internal/api/isolation_settings.go:386",
@@ -11066,7 +11277,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:POST:/v1/system/workspace-isolation/shadow-config@internal/api/isolation_settings.go:410",
@@ -11087,7 +11298,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/system/workspace-isolation/shadows@internal/api/isolation_settings.go:413",
@@ -11108,7 +11319,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:POST:/v1/system/workspace-isolation/shadows/sweep@internal/api/isolation_settings.go:414",
@@ -11129,7 +11340,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "系统诊断/遥测/组件/隔离管理未实现。当前未做。"
+      "notes": "旧 /v1/system 域未实现；只读系统/诊断/监控/服务已由 /v1/admin/{system,diagnostics,monitor/overview,service,database/status} 提供。当前未做。"
     },
     {
       "id": "http:GET:/v1/tools@internal/api/routes_system.go:27",
@@ -11234,7 +11445,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Chat 附件上传/分片未实现。当前未做。"
+      "notes": "旧通用上传/分片/完成路由未实现；Chat 附件已由 /v1/sessions/{id}/attachments（单请求 ≤512 KiB base64，非分片）承担并有客户端/UI 测试，不等价于旧分片协议。当前未做。"
     },
     {
       "id": "http:GET:/v1/uploads/{id}@internal/api/uploads.go:693",
@@ -11255,7 +11466,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Chat 附件上传/分片未实现。当前未做。"
+      "notes": "旧通用上传/分片/完成路由未实现；Chat 附件已由 /v1/sessions/{id}/attachments（单请求 ≤512 KiB base64，非分片）承担并有客户端/UI 测试，不等价于旧分片协议。当前未做。"
     },
     {
       "id": "http:PUT:/v1/uploads/{id}/chunks/{index}@internal/api/uploads.go:692",
@@ -11276,7 +11487,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Chat 附件上传/分片未实现。当前未做。"
+      "notes": "旧通用上传/分片/完成路由未实现；Chat 附件已由 /v1/sessions/{id}/attachments（单请求 ≤512 KiB base64，非分片）承担并有客户端/UI 测试，不等价于旧分片协议。当前未做。"
     },
     {
       "id": "http:POST:/v1/uploads/{id}/complete@internal/api/uploads.go:694",
@@ -11297,7 +11508,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Chat 附件上传/分片未实现。当前未做。"
+      "notes": "旧通用上传/分片/完成路由未实现；Chat 附件已由 /v1/sessions/{id}/attachments（单请求 ≤512 KiB base64，非分片）承担并有客户端/UI 测试，不等价于旧分片协议。当前未做。"
     },
     {
       "id": "http:GET:/v1/usage/budget@internal/api/routes_system.go:41",

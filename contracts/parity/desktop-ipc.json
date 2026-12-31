@@ -20,9 +20,9 @@
     "items": 65,
     "by_status": {
       "done": 0,
-      "partial": 16,
+      "partial": 18,
       "retired": 0,
-      "pending": 49
+      "pending": 47
     },
     "by_work_package": {
       "P0-1": 0,
@@ -484,14 +484,20 @@
       "implementation": [
         "rust/crates/chiron-desktop/src/device/mod.rs",
         "rust/crates/chiron-desktop/src/device/client.rs",
-        "rust/crates/chiron-desktop/src/main.rs"
+        "rust/crates/chiron-desktop/src/main.rs",
+        "rust/crates/chiron-ui/src/pages/settings_device.rs",
+        "rust/crates/chiron-desktop/src/device_status.rs",
+        "rust/crates/chiron-client/src/devices.rs"
       ],
       "tests": [
         "rust/crates/chiron-desktop/src/device/tests.rs",
-        "rust/crates/chiron-desktop/src/device/real_server_tests.rs"
+        "rust/crates/chiron-desktop/src/device/real_server_tests.rs",
+        "rust/crates/chiron-ui/src/pages/settings_device.rs",
+        "rust/crates/chiron-desktop/src/device_status.rs",
+        "rust/crates/chiron-client/tests/devices.rs"
       ],
       "retirement": null,
-      "notes": "远程模式已有真实设备桥生命周期（重连/换票/撤销/协议错误）和状态快照，但只写日志，尚未在 Settings 或任何页面展示，也无旧 channel；属于仅后端，故 partial。"
+      "notes": "远程模式已有真实设备桥生命周期（重连/换票/撤销/协议错误）和状态快照；Settings 设备区现真实展示连接模式/阶段/能力/工作区（只读、无秘密、三语），desktop/ui 测试覆盖，Admin Devices 支持列表/撤销；仍无旧 Electron channel，故 partial。"
     },
     {
       "id": "ipc:desktop:get-device-id",
@@ -507,13 +513,17 @@
       "rust_counterpart": "桌面设备身份（按 server audience 的 DPAPI Ed25519 设备 id/key；无 UI 与 renderer IPC）",
       "implementation": [
         "rust/crates/chiron-desktop/src/device/identity.rs",
-        "rust/crates/chiron-desktop/src/device/mod.rs"
+        "rust/crates/chiron-desktop/src/device/mod.rs",
+        "rust/crates/chiron-ui/src/pages/settings_device.rs",
+        "rust/crates/chiron-desktop/src/device_status.rs"
       ],
       "tests": [
-        "rust/crates/chiron-desktop/src/device/tests.rs"
+        "rust/crates/chiron-desktop/src/device/tests.rs",
+        "rust/crates/chiron-ui/src/pages/settings_device.rs",
+        "rust/crates/chiron-desktop/src/device_status.rs"
       ],
       "retirement": null,
-      "notes": "设备 id 与 Ed25519 密钥已真实生成并只以 DPAPI 密文落盘、按 audience 隔离，测试覆盖存储/损坏不重建/不上传私钥；尚无设置页展示或旧 channel，属于仅后端，故 partial。"
+      "notes": "设备 id 与 Ed25519 密钥已真实生成并只以 DPAPI 密文落盘、按 audience 隔离，测试覆盖存储/损坏不重建/不上传私钥；Settings 设备区已展示本机设备 id（只读、无密钥材料）；仍无旧 channel，故 partial。"
     },
     {
       "id": "ipc:desktop:get-device-settings",
@@ -523,14 +533,22 @@
         "channel": "desktop:get-device-settings",
         "method": "getDeviceSettings"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-3",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "Settings 设备区只读状态（无旧 IPC 通道）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/settings_device.rs",
+        "rust/crates/chiron-desktop/src/device_status.rs",
+        "rust/crates/chiron-desktop/src/device/client.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/settings_device.rs",
+        "rust/crates/chiron-desktop/src/device_status.rs",
+        "rust/crates/chiron-desktop/src/device/tests.rs"
+      ],
       "retirement": null,
-      "notes": "设备桥桌面客户端/数据面未完成。当前未做。"
+      "notes": "设备桥桌面客户端/数据面已落地（fs/cua、DPAPI 身份、票据/WS/重连/撤销），Settings 设备区只读展示模式/阶段/能力/设备 id/工作区状态并有 UI 测试；旧 get-device-settings 的可写设备设置与 IPC 通道未保留，故 partial。"
     },
     {
       "id": "ipc:desktop:get-engine-env-settings",
@@ -557,14 +575,22 @@
         "channel": "desktop:get-global-shortcuts",
         "method": "getGlobalShortcuts"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5A",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "config.json hotkeys + desktop hotkey_host（无旧 IPC 通道）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/hotkey_host.rs",
+        "rust/crates/chiron-desktop/src/config.rs",
+        "rust/crates/chiron-platform/src/hotkey.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/hotkey_host.rs",
+        "rust/crates/chiron-desktop/src/config.rs",
+        "rust/crates/chiron-platform/src/hotkey.rs"
+      ],
       "retirement": null,
-      "notes": "全局快捷键未实现。当前未做。"
+      "notes": "全局快捷键已真实落地：desktop hotkey_host 按 config 注册 Focus Chat/Quick Ask，OS 注册失败不假成功，config 支持热键读取/校验/写回，hotkey_host/config/platform hotkey 测试覆盖；旧 IPC 通道与返回形态未保留，故 partial。"
     },
     {
       "id": "ipc:desktop:get-hello-availability",
@@ -581,7 +607,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Windows Hello 解锁未实现。当前未做。"
+      "notes": "Windows Hello 平台 helper 已落地（chiron-platform/src/hello.rs：真实可用性/验证、超时 fail-closed、跨平台 unsupported，15 个内联测试），但桌面 Settings/解锁流程尚未接入，无旧 IPC 通道。当前未做。"
     },
     {
       "id": "ipc:desktop:get-model-config",
@@ -1068,7 +1094,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "全局快捷键未实现。当前未做。"
+      "notes": "运行时 set-global-shortcut IPC 未实现；快捷键目前只能通过 config.json 配置并在启动时注册（hotkey_host/config/hotkey 测试覆盖），无旧通道。当前未做。"
     },
     {
       "id": "ipc:desktop:set-mode",
@@ -1206,7 +1232,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+      "notes": "桌面锁屏/密码验证与 Hello 解锁流程未实现；仅有 chiron-platform/src/hello.rs 的平台验证 helper，无旧 IPC 通道。当前未做。"
     },
     {
       "id": "ipc:desktop:voice-listen",

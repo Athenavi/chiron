@@ -524,7 +524,7 @@ fn text_column(lang: Lang) -> usize {
     }
 }
 
-fn device_text(lang: Lang, key: DeviceText) -> &'static str {
+pub(super) fn device_text(lang: Lang, key: DeviceText) -> &'static str {
     DEVICE_TEXT
         .iter()
         .find(|(candidate, _)| *candidate == key)
@@ -808,12 +808,12 @@ pub(super) fn device_bridge_view(snapshot: &DeviceBridgeSnapshot, lang: Lang) ->
 pub(super) enum DeviceSectionContent {
     /// 无 source 或读取失败：只显示本地化提示（可带宿主诊断），不显示任何状态/能力行。
     Notice {
-        pub(super) title: String,
-        pub(super) hint: String,
+        title: String,
+        hint: String,
         /// 宿主给的诊断文本；无 source 时为 `None`。
-        pub(super) detail: Option<String>,
+        detail: Option<String>,
         /// 读取失败用错误色，无 source 用常规正文色。
-        pub(super) is_error: bool,
+        is_error: bool,
     },
     /// 已读取真实快照：状态行 + 信息行 + 说明。
     Snapshot(DeviceBridgeView),

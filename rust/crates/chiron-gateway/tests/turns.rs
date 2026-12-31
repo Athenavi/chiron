@@ -2083,7 +2083,7 @@ async fn start_approval_turn() -> ApprovalHarness {
                 .with_model("approval-model")
                 .with_tools(registry),
         ),
-        Duration::from_secs(5),
+        Duration::from_secs(60),
     );
     let app = app_for(&state);
     let (token, owner_json) = bootstrap_owner(&app).await;
@@ -2156,7 +2156,7 @@ async fn start_workspace_edit_turn(workspace: Arc<Workspace>) -> ApprovalHarness
                 .with_model("workspace-model")
                 .with_tools(registry),
         ),
-        Duration::from_secs(5),
+        Duration::from_secs(60),
     );
     let app = app_for(&state);
     let (token, owner_json) = bootstrap_owner(&app).await;

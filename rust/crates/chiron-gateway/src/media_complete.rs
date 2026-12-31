@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Deserialize as _;
 
 use chiron_store::{
     MEDIA_SHARE_DEFAULT_TTL_MS, MediaCopyConflict, MediaFolder, MediaShare, MediaTag, MediaTagMode,
@@ -121,8 +122,20 @@ struct UpdateFolderRequest {
     #[serde(default)]
     name: Option<String>,
     /// 缺失表示不移动；`null` 表示移到隐式根；字符串表示目标父文件夹。
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_parent_id")]
     parent_id: Option<Option<String>>,
+}
+
+/// Distinguish a missing `parentId` (leave the folder in place) from an explicit
+/// `null` (move it to the implicit root). Plain `Option<Option<String>>` collapses both
+/// to `None`, which silently turns a move-to-root into a no-op.
+fn deserialize_nullable_parent_id<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
 }
 
 #[derive(Debug, serde::Deserialize)]

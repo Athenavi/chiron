@@ -1544,7 +1544,8 @@ fn retention_sweeps_expired_candidates_and_respects_scope_and_owner() {
             .list_memory_candidates(&alice, &MemoryCandidateQuery::default())
             .expect("candidates")
             .total,
-        2
+        3,
+        "accepted + pending + rejected are all visible without a status filter"
     );
 
     // 非法 older_than：未来时间、0、session + user scope。

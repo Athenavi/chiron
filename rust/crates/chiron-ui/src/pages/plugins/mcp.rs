@@ -3431,7 +3431,7 @@ mod tests {
         (epoch, controller.apply_list(epoch, result))
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn list_loading_probes_real_statuses_and_surfaces_403_503_and_401() {
         let fake = Arc::new(FakeMcpSource::new());
         let mut controller = McpController::new(Some(fake.clone()));
@@ -3507,7 +3507,7 @@ mod tests {
         assert!(!none.open_create());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn create_edit_save_failure_and_reload_flows() {
         let fake = Arc::new(FakeMcpSource::new());
         let mut controller = McpController::new(Some(fake.clone()));
@@ -3588,10 +3588,17 @@ mod tests {
         assert!(controller.servers().is_empty());
         assert!(controller.editor().is_none());
 
-        assert_eq!(fake.calls(), vec!["list".to_owned(), "create:docs", "list"]);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                "list".to_owned(),
+                "create:docs".to_owned(),
+                "list".to_owned()
+            ]
+        );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn delete_needs_a_second_click_and_reloads_on_success() {
         let fake = Arc::new(FakeMcpSource::new());
         let mut controller = McpController::new(Some(fake.clone()));
@@ -3650,10 +3657,13 @@ mod tests {
         let effect = controller.apply_delete(epoch, Err(McpUiError::Unauthenticated));
         assert_eq!(effect.event, Some(PluginsEvent::Unauthenticated));
         assert!(controller.servers().is_empty());
-        assert_eq!(fake.calls(), vec!["list".to_owned(), "delete:docs"]);
+        assert_eq!(
+            fake.calls(),
+            vec!["list".to_owned(), "delete:docs".to_owned()]
+        );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn health_check_and_tool_discovery_show_real_results_and_failures() {
         let fake = Arc::new(FakeMcpSource::new());
         let mut controller = McpController::new(Some(fake.clone()));
@@ -3737,7 +3747,7 @@ mod tests {
         assert!(controller.begin_tools("missing").is_none());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn stale_probe_results_are_discarded_after_health_or_refresh() {
         let fake = Arc::new(FakeMcpSource::new());
         let mut controller = McpController::new(Some(fake.clone()));
@@ -3785,7 +3795,7 @@ mod tests {
         assert!(controller.status("docs").is_none());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn form_builder_normalizes_fields_and_rejects_invalid_input() {
         let values = McpFormValues {
             id: "  docs  ".to_owned(),
@@ -3966,7 +3976,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn error_mapping_and_local_copy_cover_all_three_languages() {
         assert_eq!(
             McpUiError::from_client(&ClientError::Unauthenticated("expired".to_owned())),
@@ -4096,7 +4106,7 @@ mod tests {
         ));
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn page_without_client_is_unsupported_and_with_sources_starts_loading() {
         let palette = DSH_DARK.palette;
         let page = PluginsPage::new(None, palette, Lang::ZhCn);
@@ -4146,7 +4156,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn existing_plugin_toggle_accepts_mcp_and_use_mcp_preference_names() {
         use chiron_client::{ModelProviderInfo, RuntimeCapabilities, RuntimeToolInfo};
 

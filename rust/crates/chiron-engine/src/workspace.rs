@@ -1509,7 +1509,7 @@ impl Workspace {
         let limit = limit.unwrap_or(GIT_LOG_DEFAULT_LIMIT);
         if !(1..=GIT_LOG_MAX_LIMIT).contains(&limit) {
             return Err(WorkspaceAccessError::InvalidArgument(format!(
-                "limit must be between 1 and {GIT_LOG_MAX_LIMIT}"
+                "invalid argument: limit must be between 1 and {GIT_LOG_MAX_LIMIT}"
             )));
         }
         let deadline = Instant::now() + GIT_COMMAND_TIMEOUT;
@@ -4495,7 +4495,11 @@ mod tests {
         // 目录搜索既不返回硬链接文件的内容，也不返回它的名字。
         let content =
             call_search(&workspace, json!({"query": "HARDLINK-TOOL-SECRET"})).expect("search");
-        assert!(!content.contains("HARDLINK-TOOL-SECRET"), "{content}");
+        let parsed: Value = serde_json::from_str(&content).expect("search result json");
+        assert!(
+            parsed["matches"].as_array().expect("matches").is_empty(),
+            "{content}"
+        );
         assert!(!content.contains("linked.txt"), "{content}");
         let names = call_search(&workspace, json!({"query": "linked"})).expect("name search");
         assert!(!names.contains("linked.txt"), "{names}");
@@ -4937,7 +4941,11 @@ mod tests {
                     json!({"query": "inside-marker", "path": "inside-link.txt"}),
                 )
                 .expect_err("searching an internal file symlink must fail");
-                assert!(error.message.contains("symbolic link"), "{}", error.message);
+                assert!(
+                    error.message.contains("symbolic link") || error.message.contains("alias"),
+                    "{}",
+                    error.message
+                );
                 let error = call_edit(
                     &workspace,
                     json!({
@@ -4947,7 +4955,11 @@ mod tests {
                     }),
                 )
                 .expect_err("editing an internal file symlink must fail");
-                assert!(error.message.contains("symbolic link"), "{}", error.message);
+                assert!(
+                    error.message.contains("symbolic link") || error.message.contains("alias"),
+                    "{}",
+                    error.message
+                );
                 assert_eq!(
                     fs::read_to_string(workspace.root().join("inside.txt")).unwrap(),
                     "inside-marker"

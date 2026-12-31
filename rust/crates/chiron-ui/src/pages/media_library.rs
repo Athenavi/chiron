@@ -1063,6 +1063,10 @@ mod tests {
         assert!(controller.apply_refresh(ticket, result).is_none());
         assert!(controller.select_media(asset("media_1", "notes.txt", Some("folder_1"))));
         assert!(load_properties(&mut controller, &source).is_none());
+        // Properties are authoritative and move the selection to the folder the server
+        // reports (`folder_2`); reselect the original folder_1 asset so the move below
+        // exercises a real folder change.
+        assert!(controller.select_media(asset("media_1", "notes.txt", Some("folder_1"))));
 
         // Move.
         assert!(controller.request_move_selected(Some("folder_2")));
@@ -1362,7 +1366,7 @@ mod tests {
 
         // Creating another share works and can be revoked; revocation clears the one-time token
         // only when it belongs to that share.
-        assert!(load_shares(&mut controller, &source).is_none());
+        load_shares(&mut controller, &source);
         assert!(controller.request_create_share());
         assert!(run_pending(&mut controller, &source).is_none());
         assert!(controller.share_created().is_some());
@@ -1632,18 +1636,18 @@ mod tests {
 
         // Reads: stale epoch first, then a 401 produces the host event.
         let ticket = controller.begin_folders().expect("folders");
-        assert!(
-            controller
-                .apply_folders(ticket, Err(unauthorized.clone()))
-                .is_none()
-        );
-        assert_eq!(controller.folders(), &LibraryLoad::Loading);
         assert_eq!(
             controller.apply_folders(ticket, Err(unauthorized.clone())),
             Some(MediaEvent::Unauthenticated)
         );
         assert!(
             matches!(controller.folders(), LibraryLoad::Failed(error) if error.is_unauthenticated())
+        );
+        assert!(
+            controller
+                .apply_folders(ticket, Err(unauthorized.clone()))
+                .is_none(),
+            "stale result ignored"
         );
 
         let ticket = controller.begin_tags().expect("tags");

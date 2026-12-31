@@ -22,9 +22,9 @@
     "admin_named_routes": 13,
     "by_status": {
       "done": 0,
-      "partial": 19,
+      "partial": 24,
       "retired": 0,
-      "pending": 19
+      "pending": 14
     },
     "by_work_package": {
       "P0-1": 0,
@@ -140,13 +140,21 @@
       "implementation": [
         "rust/crates/chiron-ui/src/chat.rs",
         "rust/crates/chiron-ui/src/shell/chat_view.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-ui/src/shell/pages.rs",
+        "rust/crates/chiron-ui/src/chat_attachments.rs",
+        "rust/crates/chiron-ui/src/shell/chat_attachment_view.rs",
+        "rust/crates/chiron-ui/src/shell/chat_attachment_picker.rs",
+        "rust/crates/chiron-client/src/attachments.rs",
+        "rust/crates/chiron-gateway/src/approvals_recovery.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/chat.rs"
+        "rust/crates/chiron-ui/src/chat.rs",
+        "rust/crates/chiron-ui/src/chat_attachments.rs",
+        "rust/crates/chiron-gateway/tests/approval_recovery.rs",
+        "rust/crates/chiron-gateway/tests/attachments.rs"
       ],
       "retirement": null,
-      "notes": "Chat 主链（SSE/工具/审批/取消/历史）已接线；附件/审批跨刷新恢复/上下文控制/断流恢复缺失。"
+      "notes": "Chat 主链（SSE/工具/审批/取消/历史）已接线；附件上传/绑定/预览/发送与审批跨刷新/重启恢复、持久化并发保护已接入并有客户端/UI/网关测试；上下文控制/断流恢复/旧对话分支等仍缺，故 partial。"
     },
     {
       "id": "view:HomeView",
@@ -214,14 +222,23 @@
           }
         ]
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "Knowledge 页内详情（选中 KB/文档、编辑、摄取/分块/检索）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/knowledge.rs",
+        "rust/crates/chiron-client/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/knowledge.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs",
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs"
+      ],
       "retirement": null,
-      "notes": "Rust 无对应 KnowledgeDetailView 视图/路由；旧路由 KnowledgeDetail=/knowledge/:id 当前未做。"
+      "notes": "知识库详情（选中 KB、文档列表/分页、创建/查看/编辑/删除、摄取 job/分块/检索）已并入 Rust Knowledge 页，客户端/网关/UI 测试覆盖；无独立 /knowledge/:id 路由与旧页字段/权限/分享，故 partial。"
     },
     {
       "id": "view:KnowledgeSettingsView",
@@ -244,7 +261,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Rust 无对应 KnowledgeSettingsView 视图/路由；旧路由 KnowledgeSettings=/knowledge/settings 当前未做。"
+      "notes": "无独立 KnowledgeSettingsView；新 Knowledge 页仅提供检索模式选择，无知识库设置/嵌入模型/chunk 配置，旧 /knowledge/settings 页面未做。当前未做。"
     },
     {
       "id": "view:KnowledgeView",
@@ -267,13 +284,18 @@
       "implementation": [
         "rust/crates/chiron-ui/src/pages/knowledge.rs",
         "rust/crates/chiron-ui/src/shell/page_host.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-ui/src/shell/pages.rs",
+        "rust/crates/chiron-client/src/knowledge.rs",
+        "rust/crates/chiron-gateway/src/knowledge_ingest.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/knowledge.rs"
+        "rust/crates/chiron-ui/src/pages/knowledge.rs",
+        "rust/crates/chiron-client/tests/knowledge.rs",
+        "rust/crates/chiron-gateway/tests/knowledge_ingest.rs",
+        "rust/crates/chiron-store/tests/knowledge_ingest.rs"
       ],
       "retirement": null,
-      "notes": "KB/文档 CRUD 与关键词检索已接线；上传解析/分块/索引/向量/引用/权限/分享缺失。"
+      "notes": "KB/文档 CRUD、分块摄取（job/重试/chunks）、keyword/chunk/hybrid 检索与客户端/UI 已接线，store/网关/客户端/UI 测试覆盖；附件上传/PDF/Office 解析/向量/引用/权限/分享仍缺，故 partial。"
     },
     {
       "id": "view:LoginView",
@@ -354,13 +376,20 @@
       "implementation": [
         "rust/crates/chiron-ui/src/pages/media.rs",
         "rust/crates/chiron-ui/src/shell/page_host.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-ui/src/shell/pages.rs",
+        "rust/crates/chiron-client/src/media_library.rs",
+        "rust/crates/chiron-gateway/src/media_complete.rs",
+        "rust/crates/chiron-ui/src/pages/media_library.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/media.rs"
+        "rust/crates/chiron-ui/src/pages/media.rs",
+        "rust/crates/chiron-client/tests/media_library.rs",
+        "rust/crates/chiron-gateway/tests/media_complete.rs",
+        "rust/crates/chiron-store/tests/media_library.rs",
+        "rust/crates/chiron-ui/src/pages/media_library.rs"
       ],
       "retirement": null,
-      "notes": "基础列表/上传/详情/删除/内容已接线；文件夹/标签/移动/复制/分享/签名 URL/分块缺失。"
+      "notes": "基础列表/上传/详情/删除/内容已接入；媒体库文件夹/标签/移动/复制三策略/属性/下载/分享/缩略图诚实 501 已在同一页面落地，客户端/UI/网关/store 测试覆盖；分片上传、HMAC 签名 URL、真实缩略图与旧页面完整交互仍缺，故 partial。"
     },
     {
       "id": "view:MemoryView",
@@ -383,13 +412,17 @@
       "implementation": [
         "rust/crates/chiron-ui/src/pages/memory.rs",
         "rust/crates/chiron-ui/src/shell/page_host.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-ui/src/shell/pages.rs",
+        "rust/crates/chiron-gateway/src/memory_automation.rs",
+        "rust/crates/chiron-store/src/memory_automation.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/memory.rs"
+        "rust/crates/chiron-ui/src/pages/memory.rs",
+        "rust/crates/chiron-gateway/tests/memory_automation.rs",
+        "rust/crates/chiron-store/tests/memory_automation.rs"
       ],
       "retirement": null,
-      "notes": "手动 CRUD/作用域/标签/关键词/purge 已接线；自动抽取/摘要/向量/冲突合并/保留/导出/分享缺失。"
+      "notes": "手动 CRUD/作用域/标签/关键词/purge 已接线；规则抽取/候选审核/整理/导入导出/保留清理/来源快照后端已落地并有 store/网关测试，但无 UI 接线，且无向量/摘要/冲突模型/agent 自动注入，故 partial。"
     },
     {
       "id": "view:ModelsView",
@@ -434,14 +467,21 @@
           }
         ]
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "Rust 404（pages/not_found.rs + AppShell unknown route）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/not_found.rs",
+        "rust/crates/chiron-ui/src/shell.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/not_found.rs",
+        "rust/crates/chiron-ui/src/shell.rs"
+      ],
       "retirement": null,
-      "notes": "Rust 无对应 NotFoundView 视图/路由；旧路由 NotFound=/:pathMatch(.*)* 当前未做。"
+      "notes": "404 页已接入 AppShell：任意未知路由不再回退真实页面，保留请求路由并给出 StartupCenter 入口，路由/页面/壳测试覆盖；旧 Vue NotFoundView 的路由命名与布局未逐项等价，故 partial。"
     },
     {
       "id": "view:NotificationsView",
@@ -464,13 +504,18 @@
       "implementation": [
         "rust/crates/chiron-ui/src/pages/notifications.rs",
         "rust/crates/chiron-ui/src/shell/page_host.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-ui/src/shell/pages.rs",
+        "rust/crates/chiron-desktop/src/tray_host.rs",
+        "rust/crates/chiron-desktop/src/notifications.rs",
+        "rust/crates/chiron-desktop/src/notification_service.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/notifications.rs"
+        "rust/crates/chiron-ui/src/pages/notifications.rs",
+        "rust/crates/chiron-desktop/src/notifications.rs",
+        "rust/crates/chiron-desktop/src/tray_host.rs"
       ],
       "retirement": null,
-      "notes": "应用内 DB 通知分页/已读/删除/清空已接线；原生推送/托盘/点击路由缺失。"
+      "notes": "应用内 DB 通知分页/已读/删除/清空已接线；桌面托盘未读与 Windows 原生 toast（去重/静音/退避，测试覆盖）已落地，但通知点击路由/页面内原生状态未等价，故 partial。"
     },
     {
       "id": "view:PluginsView",
@@ -493,13 +538,19 @@
       "implementation": [
         "rust/crates/chiron-ui/src/pages/plugins.rs",
         "rust/crates/chiron-ui/src/shell/page_host.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-ui/src/shell/pages.rs",
+        "rust/crates/chiron-client/src/mcp_plugins.rs",
+        "rust/crates/chiron-ui/src/pages/plugins/mcp.rs",
+        "rust/crates/chiron-gateway/src/mcp_plugins.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/plugins.rs"
+        "rust/crates/chiron-ui/src/pages/plugins.rs",
+        "rust/crates/chiron-client/tests/mcp_plugins.rs",
+        "rust/crates/chiron-ui/src/pages/plugins/mcp.rs",
+        "rust/crates/chiron-gateway/tests/mcp_plugins.rs"
       ],
       "retirement": null,
-      "notes": "运行时工具清单与按用户启停已接线；MCP/安装/OAuth/allowlist/卸载缺失。"
+      "notes": "运行时工具清单与按用户启停已接线；MCP server 配置 CRUD/真实状态/健康/工具清单、Admin 权限与 Agent use_mcp 审批，以及客户端与插件页 MCP 配置 UI 已落地并有测试；插件安装/卸载/OAuth/allowlist 仍未等价，故 partial。"
     },
     {
       "id": "view:PricesView",
@@ -554,7 +605,7 @@
         "rust/crates/chiron-gateway/tests/api_keys.rs"
       ],
       "retirement": null,
-      "notes": "Profile 页已真实接线身份/改名/改密、2FA（设置二维码、启用、恢复码展示、重新生成、停用确认）与 API Key 管理；旧页面其余分区（邮箱、Hello、设备列表、独立改密流程等）仍未等价，故 partial。"
+      "notes": "Profile 页已真实接线身份/改名/改密、2FA（设置二维码、启用、恢复码展示、重新生成、停用确认）与 API Key 管理，客户端/页面/网关测试覆盖；旧页面其余分区（邮箱、设备列表、独立改密流程、Windows Hello 解锁等）仍未等价（Hello 仅平台 helper），故 partial。"
     },
     {
       "id": "view:SchemaMismatchView",
@@ -570,14 +621,21 @@
           }
         ]
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "Rust SchemaMismatch（pages/schema_mismatch.rs + AppShell meta gate）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/schema_mismatch.rs",
+        "rust/crates/chiron-ui/src/shell.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/schema_mismatch.rs",
+        "rust/crates/chiron-ui/src/shell.rs"
+      ],
       "retirement": null,
-      "notes": "Rust 无对应 SchemaMismatchView 视图/路由；旧路由 SchemaMismatch=/schema-mismatch 当前未做。"
+      "notes": "SchemaMismatch 已接入 AppShell：server meta 不兼容时阻断页面并展示原因/重试/设置入口，兼容判定与三语有测试；非旧独立路由且旧 Vue 布局未逐项等价，故 partial。"
     },
     {
       "id": "view:ShareView",
@@ -605,7 +663,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Rust 无对应 ShareView 视图/路由；旧路由 ShareShort=/s/:token / Share=/share/:id 当前未做。"
+      "notes": "无 ShareView 页面/路由；公开只读分享已由后端 GET /media/s/{token} 与 /v1/media/share/{token} 落地（创建/撤销在 Media 页），旧 /share/:id 页面与分享详情页未做。当前未做。"
     },
     {
       "id": "view:SkillsView",
@@ -650,14 +708,21 @@
           }
         ]
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "Rust StartupCenter（pages/startup_center.rs + AppShell /startup）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/startup_center.rs",
+        "rust/crates/chiron-ui/src/shell.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/startup_center.rs",
+        "rust/crates/chiron-ui/src/shell.rs"
+      ],
       "retirement": null,
-      "notes": "Rust 无对应 StartupCenterView 视图/路由；旧路由 StartupCenter=/startup 当前未做。"
+      "notes": "StartupCenter 已接入 AppShell（/startup 路由、命令面板入口、连接/探测状态、无启动记录时诚实显示，页面/壳测试覆盖）；旧 Vue 启动记录/全部动作未逐项等价，故 partial。"
     },
     {
       "id": "view:UserApiKeysView",
@@ -700,14 +765,21 @@
           }
         ]
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "Rust Welcome（pages/welcome.rs + AppShell /welcome）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/welcome.rs",
+        "rust/crates/chiron-ui/src/shell.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/welcome.rs",
+        "rust/crates/chiron-ui/src/shell.rs"
+      ],
       "retirement": null,
-      "notes": "Rust 无对应 WelcomeView 视图/路由；旧路由 Welcome=/welcome 当前未做。"
+      "notes": "Welcome 页已接入 AppShell（/welcome 路由、登录/继续主操作、真实 server-meta 探测与重试状态、三语），页面/壳测试覆盖；旧 Vue WelcomeView 的完整布局/分区未逐项等价，故 partial。"
     },
     {
       "id": "admin:AdminProviders",
@@ -751,7 +823,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Rust Admin 无 AdminMonitor 命名子路由/页面；旧路由 /admin/monitor 当前未做。"
+      "notes": "Rust Admin 无 AdminMonitor 页面；后端已提供 GET /v1/admin/monitor/overview 与 database/status（只读、测试覆盖，无客户端/UI），旧 /admin/monitor 页面未做。当前未做。"
     },
     {
       "id": "admin:AdminUsers",
@@ -883,7 +955,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Rust Admin 无 AdminDataStores 命名子路由/页面；旧路由 /admin/datastores 当前未做。"
+      "notes": "Rust Admin 无 AdminDataStores 页面；后端仅有只读 GET /v1/admin/database/status（无客户端/UI），旧 /admin/datastores 页面未做。当前未做。"
     },
     {
       "id": "admin:AdminDiagnostics",
@@ -902,7 +974,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Rust Admin 无 AdminDiagnostics 命名子路由/页面；旧路由 /admin/diagnostics 当前未做。"
+      "notes": "Rust Admin 无 AdminDiagnostics 页面；后端已提供 GET /v1/admin/system、/diagnostics、/diagnostics/summary（只读、测试覆盖，无客户端/UI），旧 /admin/diagnostics 页面未做。当前未做。"
     },
     {
       "id": "admin:AdminService",
@@ -921,7 +993,7 @@
       "implementation": [],
       "tests": [],
       "retirement": null,
-      "notes": "Rust Admin 无 AdminService 命名子路由/页面；旧路由 /admin/service 当前未做。"
+      "notes": "Rust Admin 无 AdminService 页面；后端已提供只读 GET /v1/admin/service（PUT 未实现，无客户端/UI），旧 /admin/service 页面未做。当前未做。"
     },
     {
       "id": "admin:AdminKnowledgeConfig",

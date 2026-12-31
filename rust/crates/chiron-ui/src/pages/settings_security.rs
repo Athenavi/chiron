@@ -1637,7 +1637,7 @@ mod tests {
             let token = model.begin_load().unwrap();
             let failure = error(status);
             assert!(model.apply_load(token, Err(failure.clone())));
-            assert_eq!(model.state(), &LocalBootstrapState::Failed(failure));
+            assert_eq!(model.state(), &LocalBootstrapState::Failed(failure.clone()));
             assert!(model.view().is_none());
             assert!(!model.can_request_change());
             assert!(model.request_toggle().is_none());

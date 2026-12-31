@@ -1,5 +1,7 @@
 # Chiron: main 旧栈与 gpui-kit Rust 重写功能差距分析（2026-12-31）
 
+> **Wave 2 时效说明（2026-12-31 晚）**：本文件是较早的差距分析（对应 `V2.270101.1`，Rust 路由/工具数远少于当前 HEAD），仅作历史风险地图。最新机器台账校验为 `python scripts/check_parity.py` → **19 done / 146 partial / 534 pending / 0 retired，open 680**（`--fail-on-open` exit 7）；最新逐条状态与证据见 `contracts/parity/*.json` 与 `reports/main-parity-ledger-2026-12-31.md`。“尚未追平 main”的结论不变。
+
 ## 0. 结论
 
 - `V2.270101.1` 已发布且安装可用，但它是 **Rust 桌面基线发布**，功能远未达到替换 `main` 的 parity 门槛；**不得据此把 `main` 切到 Rust 实现或删除旧栈**。

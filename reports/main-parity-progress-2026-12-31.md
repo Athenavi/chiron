@@ -7,7 +7,19 @@
 cargo、未改业务代码、未 `git commit`**。因此下文“已真实落地”指**发现实现文件与测试代码并在产品调用链中接线**
 > ，不是“本轮测试已执行通过”。测试执行结论需另行由持有 cargo 的 owner 给出。
 
-## 1. 计数变化
+## 0. 最新校验（Wave 2，2026-12-31 晚；当前状态，优先于本文件 §1–§5 的上一轮数字）
+
+> 本节是台账当前最新状态；§1–§5 保留上一轮（Wave 1）的历史记录，其中“442/49/60/19 pending”“110 partial”等均为上一轮数字，不再代表当前台账。
+
+- 校验：`python scripts/check_parity.py` → `Parity ledger: OK`；`python scripts/check_parity.py --fail-on-open` → 退出码 7（`OPEN ITEMS REMAIN (680)`，符合预期）。
+- 当前状态：**19 done / 146 partial / 534 pending / 0 retired**；未关闭 = **680**，已关闭 = **19**。
+- 相对上一轮（19 / 110 / 570 / 680）：**done ±0、partial +36、pending −36、未关闭 ±0**。36 条 `pending → partial`：HTTP 24、IPC 2、静态工具 5、页面 5；**本轮没有新增 done**。
+- 分类：HTTP 522 = 16 / 88 / 418；Desktop IPC 65 = 0 / 18 / 47；静态工具 74 = 3 / 16 / 55；页面 38 = 0 / 24 / 14。
+- 各工作包未关闭（partial + pending）不变：P0-1 113、P0-2 17、P0-3 7、P0-4 49、P0-5A 51、P0-5B 19、P1 367、P2 57。
+- 增量条目、首条测试路径与“为什么仍是 partial”见 `reports/main-parity-ledger-2026-12-31.md` §5.5；已关闭的 19 条 done 未变化，完整清单见台账 §4（本文件 §2.1 仅记录 Wave 1 新增的 7 条 done）。
+- 本轮只改 `contracts/parity/*.json` 与三份报告，未改 `scripts/`、业务源码；未运行 cargo、未 `git commit`。`.artifacts/round2-ui-lib.log` 的 570 passed / 2 failed（media_library 两条断言）是上一轮修改前日志，本轮未重跑确认，故不据此新增“测试已通过”声明。
+
+## 1. Wave 1 计数变化（历史）
 
 | 资产              | 上一版 done / partial / pending | 本轮 done / partial / pending | 未关闭（前 → 后）    |
 |-----------------|------------------------------|-----------------------------|---------------|
@@ -34,7 +46,7 @@ cargo、未改业务代码、未 `git commit`**。因此下文“已真实落地
 | P2     | 55   | 2   | 0  | 0  | 57   | 57      |
 | **合计** | 506  | 65  | 71 | 38 | 687  | **680** |
 
-校验输出（`python scripts/check_parity.py`）：
+Wave 1 校验输出（历史）：
 
 ```text
 Parity ledger: OK
@@ -203,7 +215,7 @@ TOTAL open=680 (closed = done + retired)
 - 旧栈退场：没有新增退役条目；B2–B6 旧栈删除门禁未被本轮证据满足，`retired = 0`。
 - 真实发布/更新：更新 UI 与宿主已接线，但没有本轮真实签名发布源上的端到端安装/回滚证据；不能把 Settings 更新区当作“自动更新已验收”。
 
-## 5. 本轮台账校验与维护
+## 5. Wave 1 台账校验与维护（历史）
 
 - `python scripts/check_parity.py` → `Parity ledger: OK`，`TOTAL open=680 (closed = done + retired)`。
 - 为识别真实测试文件中的 `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`，仅把 `scripts/check_parity.py` 的

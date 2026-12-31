@@ -1,5 +1,7 @@
 # main → gpui-kit 深度功能差距、并行工作包与切主门禁（2026-12-31）
 
+> **Wave 2 时效更新（2026-12-31 晚，本报告审计之后）**：本报告基于 `6ea7b6e` 的 HEAD 审计，**“尚未追平”的结论不变**；其后 `6694c8e` 与当前工作树已落地媒体库完整管理、Memory 自动化后端、Admin 系统状态/诊断/监控/服务只读接口、Settings `local_bootstrap` 开关、知识库摄取/分块/检索、MCP 配置客户端/UI、Git 写工具、审批恢复持久化、设备桥状态页、CUA 驱动/同意、2FA/API Key UI、Welcome/StartupCenter/404/SchemaMismatch 等。最新机器校验：`python scripts/check_parity.py` → OK；**19 done / 146 partial / 534 pending / 0 retired，open 680**；`--fail-on-open` 仍 exit 7。增量证据见 `reports/main-parity-ledger-2026-12-31.md` §5.5 与 `contracts/parity/*.json`。下文“未实现/无 UI/无测试”等表述以 6ea7b6e 为时点，不代表 Wave 2 现状。
+
 > 审计方式：只读代码与 git 对象；**未实现功能、未修改代码/现有文档、未运行测试**。唯一写入文件是本报告。
 > 审计对象：`main` = `614145f8a2`（2026-12-29，旧 Electron/Vue/Go/Python 栈完整保留）；`gpui-kit` = `6ea7b6e7eb`（2026-12-31，工作树 HEAD）。
 > 计数口径：旧 HTTP 路由取当前 `contracts/http-routes.json`（仍由 main 的 Go 路由提取，522 条、515 个唯一 method+path）；旧 IPC 取 `contracts/desktop-ipc.json`（65 个 channel）；旧静态工具取 `main:python-engine/app/tools/groups.py` 的 18 个组、74 个工具名；Rust 路由取 HEAD 源文件的 `.route(` 声明及其中注册的 HTTP method。

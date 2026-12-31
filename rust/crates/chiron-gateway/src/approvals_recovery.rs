@@ -383,8 +383,8 @@ mod tests {
             store,
             agent,
             gate,
-            user,
             scope: TurnScope::new(user.tenant_id, &user.id, SESSION_ID),
+            user,
             _dir: dir,
         }
     }

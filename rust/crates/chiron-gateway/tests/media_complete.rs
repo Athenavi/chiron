@@ -760,7 +760,7 @@ async fn folders_tags_filters_properties_download_and_thumbnail_matrix() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["total"], 1);
-    let (status, body) = call(
+    let status = call_status(
         app,
         with_token(
             request("DELETE", &format!("{MEDIA_PATH}/tags/{tag_id}")),
@@ -768,7 +768,7 @@ async fn folders_tags_filters_properties_download_and_thumbnail_matrix() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = call(
         app,
         with_token(
@@ -1164,7 +1164,7 @@ async fn shares_are_returned_once_readable_publicly_and_revocable() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, body) = call(
+    let status = call_status(
         app,
         with_token(
             request("DELETE", &format!("{MEDIA_PATH}/shares/{share_id}")),
@@ -1172,7 +1172,7 @@ async fn shares_are_returned_once_readable_publicly_and_revocable() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = call(app, request("GET", &url)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, body) = call(
@@ -1199,9 +1199,14 @@ async fn shares_are_returned_once_readable_publicly_and_revocable() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let second_token = body["data"]["token"].as_str().expect("token").to_owned();
     let second_url = format!("{MEDIA_PATH}/share/{second_token}");
-    let (status, body) = call(app, request("GET", &second_url)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = call(
+    let response = app
+        .clone()
+        .oneshot(request("GET", &second_url))
+        .await
+        .expect("public share request");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(read_body(response).await, b"public bytes");
+    let status = call_status(
         app,
         with_token(
             request("DELETE", &format!("{MEDIA_PATH}/{media_id}")),
@@ -1209,7 +1214,7 @@ async fn shares_are_returned_once_readable_publicly_and_revocable() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = call(app, request("GET", &second_url)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

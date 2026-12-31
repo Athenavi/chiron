@@ -21,9 +21,9 @@
     "groups": 18,
     "by_status": {
       "done": 3,
-      "partial": 11,
+      "partial": 16,
       "retired": 0,
-      "pending": 60
+      "pending": 55
     },
     "by_work_package": {
       "P0-1": 74,
@@ -503,14 +503,21 @@
         "group_title": "命令执行",
         "tool": "execute_python"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "execute_python（tools/python.rs）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/python.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-engine/src/tools/process.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 shell/execute_python 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进 Agent 注册表：真实本机 Python 3、工作区 cwd、最小环境、超时/取消杀进程树、输出上限，需逐次审批，引擎/网关测试覆盖；旧 execute_python 在沙箱内执行且参数/返回契约不同（新为非沙箱本机 Python），故 partial。"
     },
     {
       "id": "tool:shell/persistent_shell",
@@ -699,14 +706,21 @@
         "group_title": "版本控制",
         "tool": "git_log"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "git_log（tools/git.rs + workspace.git_log）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/git.rs",
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/git_tools.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 git/git_log 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名只读工具已注册：limit(1-100，默认20)+path 过滤、真实历史/空仓库/路径与敏感路径拒绝测试覆盖；旧工具默认 limit=10 且返回 commits[].message/count，新返回 subject/truncated 且默认不同，契约未逐项等价，故 partial。"
     },
     {
       "id": "tool:git/git_commit",
@@ -716,14 +730,21 @@
         "group_title": "版本控制",
         "tool": "git_commit"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "git_commit（tools/git.rs + workspace.git_commit）；额外 git_restore",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/git.rs",
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/git_tools.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 git/git_commit 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名审批写工具已注册：显式 paths 或 all 暂存提交、--no-verify/禁签名、敏感路径排除、失败回滚 index、真实提交与拒绝路径测试覆盖；旧 git_commit 支持 credential_id/remote/push、影子同步与自动 add -A，新仅本地提交且必须显式暂存，故 partial。另：git_restore（路径恢复/需 confirm 的 reset --hard，旧工具集无对应条目）为新增工具，见同文件与 tests/git_tools.rs。"
     },
     {
       "id": "tool:git/git_branch",
@@ -733,14 +754,21 @@
         "group_title": "版本控制",
         "tool": "git_branch"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "git_branch（tools/git.rs + workspace.git_branch）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/git.rs",
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/git_tools.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 git/git_branch 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册但契约为 action(create/switch/delete)+name：保护当前/主分支、固定子命令、真实仓库与审批拒绝路径测试覆盖；旧 git_branch 无参只列出分支，新不提供列出（git_status 仅返回当前分支），故 partial。"
     },
     {
       "id": "tool:delegation/subagent",
@@ -1294,14 +1322,20 @@
         "group_title": "规划与上下文",
         "tool": "todo_write"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "todo_write（tools/todo.rs）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/todo.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 planning/todo_write 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名 todo_write 已注册：整份替换、content/status 校验、上限、会话级进程内保留（不跨重启），引擎测试覆盖；旧实现为 Redis/共享看板并支持子代理按 id 合并/owner/files/依赖，新不支持共享看板与持久化，参数/返回契约不同，故 partial。"
     },
     {
       "id": "tool:capability/use_capability",

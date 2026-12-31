@@ -160,6 +160,30 @@ fn schema_v12_upgrades_a_v11_database_idempotently_without_losing_data() {
             .expect("v1 schema");
         conn.execute_batch(include_str!("../src/schema_v2.sql"))
             .expect("v2 schema");
+        // v3/v4 add ownership columns that later migrations' triggers depend on.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT '';
+             ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT '';
+             ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+             ALTER TABLE users ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 1;
+             ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE sessions ADD COLUMN owner_id TEXT;
+             ALTER TABLE sessions ADD COLUMN tenant_id INTEGER;",
+        )
+        .expect("v3/v4 ownership columns");
+        // A real v11 database already contains every table introduced by v5..v10
+        // (notably `memories`, which the later v23 migration rebuilds).
+        for (version, script) in [
+            (5, include_str!("../src/schema_v5.sql")),
+            (6, include_str!("../src/schema_v6.sql")),
+            (7, include_str!("../src/schema_v7.sql")),
+            (8, include_str!("../src/schema_v8.sql")),
+            (9, include_str!("../src/schema_v9.sql")),
+            (10, include_str!("../src/schema_v10.sql")),
+        ] {
+            conn.execute_batch(script)
+                .unwrap_or_else(|error| panic!("v{version} schema: {error}"));
+        }
         conn.execute_batch(include_str!("../src/schema_v11.sql"))
             .expect("v11 schema");
         conn.execute_batch("PRAGMA user_version = 11;")

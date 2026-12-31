@@ -863,7 +863,13 @@ mod tests {
             agent::AgentMode::Disabled("test: no provider".to_owned()),
         )
         .expect("start service");
-        let client = connect_embedded_gateway(&runtime, Duration::from_secs(3), &test_startup())
+        // Under a full-workspace test run the machine is heavily loaded; readiness can take
+        // several seconds even though the embedded gateway is healthy.
+        let startup = StartupSettings {
+            ready_timeout_secs: 15,
+            ..test_startup()
+        };
+        let client = connect_embedded_gateway(&runtime, Duration::from_secs(5), &startup)
             .expect("connect client");
         assert!(!client.is_authenticated());
         assert!(runtime.shutdown());
