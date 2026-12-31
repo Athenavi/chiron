@@ -317,6 +317,7 @@ fn done_and_partial_entries_have_real_implementation_and_test_paths() {
                                 "#[test",
                                 "#[tokio::test",
                                 "#[gpui_kit::test",
+                                "#[core::prelude::v1::test",
                                 "#[async_std::test",
                             ]
                             .iter()
