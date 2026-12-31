@@ -237,7 +237,7 @@ pub(crate) fn runtime_inventory(state: &AppState, user: &AuthUser) -> Result<Plu
         });
     };
     let disabled = disabled_tool_names(state, user)?;
-    let tools = agent
+    let mut tools: Vec<RuntimeTool> = agent
         .tools()
         .definitions()
         .into_iter()
@@ -250,6 +250,23 @@ pub(crate) fn runtime_inventory(state: &AppState, user: &AuthUser) -> Result<Plu
             }
         })
         .collect();
+    // MCP：只有当前租户存在启用中的 server 时才把稳定的 use_mcp 入口列出来（它在本回合
+    // 会以 `requires_approval = false` 注册，逐次调用由 MCP 适配层内部审批）。
+    match crate::mcp_plugins::has_enabled_mcp_servers(state, user.tenant_id) {
+        Ok(true) => {
+            let enabled = !disabled.iter().any(|name| name == "use_mcp");
+            tools.push(RuntimeTool {
+                name: "use_mcp".to_owned(),
+                description:
+                    "Use a configured MCP capability; call with no arguments to list capabilities."
+                        .to_owned(),
+                enabled,
+            });
+            tools.sort_by(|left, right| left.name.cmp(&right.name));
+        }
+        Ok(false) => {}
+        Err(()) => return Err(()),
+    }
     Ok(PluginsResponse {
         agent_configured: true,
         tools,
@@ -312,12 +329,29 @@ pub(crate) async fn set_tool_enabled(
             ERROR_MESSAGE_AGENT_UNAVAILABLE,
         );
     };
-    if !agent
+    let registered = agent
         .tools()
         .definitions()
         .iter()
-        .any(|definition| definition.name == name)
-    {
+        .any(|definition| definition.name == name);
+    let mcp_proxy = name == chiron_engine::MCP_TOOL_PROXY_NAME;
+    let mcp_capability = if registered || mcp_proxy {
+        false
+    } else {
+        match crate::mcp_plugins::mcp_capability_server(&state, user.tenant_id, &name) {
+            Ok(server) => server.is_some(),
+            Err(()) => return internal_error(),
+        }
+    };
+    let mcp_proxy_allowed = if registered || mcp_proxy {
+        match crate::mcp_plugins::has_enabled_mcp_servers(&state, user.tenant_id) {
+            Ok(allowed) => allowed,
+            Err(()) => return internal_error(),
+        }
+    } else {
+        false
+    };
+    if !registered && !mcp_capability && !(mcp_proxy && mcp_proxy_allowed) {
         return error_response(
             StatusCode::NOT_FOUND,
             ERROR_CODE_TOOL_NOT_FOUND,

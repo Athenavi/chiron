@@ -1,0 +1,261 @@
+{
+  "assets": [
+    {
+      "bytes": 2111,
+      "name": "SHA256SUMS",
+      "sha256": "442b419c7fa1c020ef4310887b8d944ece9fd255a23a2c6be587e9bffa40aa54"
+    },
+    {
+      "bytes": 8741,
+      "name": "SHA256SUMS.sigstore.json",
+      "sha256": "6c0b38857655b444c5b9932d1e92c446508195e10b732ea065b272e6d05c44f2"
+    },
+    {
+      "bytes": 83173,
+      "name": "_install-rust.sh",
+      "sha256": "c21e49dc08416f4f7027df9451564a7d0539a80079d23bde255c18ff0bc34ecf"
+    },
+    {
+      "bytes": 8741,
+      "name": "_install-rust.sh.sigstore.json",
+      "sha256": "b191918d2139316d169c98a3c47809336221ff25f4a00b0537bdb265455dfe81"
+    },
+    {
+      "bytes": 1742,
+      "name": "checksums.txt",
+      "sha256": "c5e8e2bebb04469dd77332163120edaa5b0e3616a7188d3c36e357f2fbc32299"
+    },
+    {
+      "bytes": 72058283,
+      "name": "cua-driver-rs-0.73.7-darwin-arm64.tar.gz",
+      "sha256": "6606a4c3fc9915f704f72d930ec4282851ebf0478a9ae786371d180e96e3f417"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-darwin-arm64.tar.gz.sigstore.json",
+      "sha256": "1467114de7affd10af9d56fc961ba71f9d33bd32c7acb46c2134ee04ed97c2d0"
+    },
+    {
+      "bytes": 45072107,
+      "name": "cua-driver-rs-0.73.7-darwin-universal-binary.tar.gz",
+      "sha256": "5a20e20d1decb87a411edbc9bacc5da3496761abd09033a50fba56fe5876c9b9"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-darwin-universal-binary.tar.gz.sigstore.json",
+      "sha256": "58bbeafa37f3d9f7aaf2574f2c56149c2049b97bdbe29e7e2ee94a65b8eca1c8"
+    },
+    {
+      "bytes": 72058280,
+      "name": "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+      "sha256": "fddbfc2f633e6d9309bc75ef7fd4211368f4ca732cf0dcaccd5c4d5e49b0551c"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-darwin-universal.tar.gz.sigstore.json",
+      "sha256": "cdb88fa20cc77081af8fd7d22de7a8cfd75011f94c24805812f4cfaf184daf3a"
+    },
+    {
+      "bytes": 72058309,
+      "name": "cua-driver-rs-0.73.7-darwin-x86_64.tar.gz",
+      "sha256": "636ba400da679d391abb5434bb58381e179b5829a493b4ee56834f70b275eb2e"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-darwin-x86_64.tar.gz.sigstore.json",
+      "sha256": "bf1b260aa84b268cd9b1c63f6778afc3936354293179e603ac7828ecc28acbd8"
+    },
+    {
+      "bytes": 28835422,
+      "name": "cua-driver-rs-0.73.7-linux-arm64-binary.tar.gz",
+      "sha256": "78fb9aa5808d9957a5d2fa1f6d65bd490ca1a724806760a71d38c51afd26d680"
+    },
+    {
+      "bytes": 8761,
+      "name": "cua-driver-rs-0.73.7-linux-arm64-binary.tar.gz.sigstore.json",
+      "sha256": "4d5e9ca75fa49975bfbe6085e7a1b1d10ae8fcc40865ab7cafdcb3bc0c81597e"
+    },
+    {
+      "bytes": 28844471,
+      "name": "cua-driver-rs-0.73.7-linux-arm64.tar.gz",
+      "sha256": "69f97bf0417e0582787928892cdae0ceeda098bf2dd12b77992c04bf12e93c9b"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-linux-arm64.tar.gz.sigstore.json",
+      "sha256": "96439e2e4283e1fe406445dc5c9dfb29756d5c01f1fc7dd5182378b8136b3088"
+    },
+    {
+      "bytes": 30943130,
+      "name": "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+      "sha256": "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz.sigstore.json",
+      "sha256": "05baed847e9e598ac18cf11b17bd722ddcd7763be0d9af10021bbefa9aac8fbf"
+    },
+    {
+      "bytes": 30949076,
+      "name": "cua-driver-rs-0.73.7-linux-x86_64.tar.gz",
+      "sha256": "9c230aceef1a27315c631ff93f22dfabf74ba2c063a64df6306bf0d037d35c34"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-linux-x86_64.tar.gz.sigstore.json",
+      "sha256": "3ed35bff0c5734f9007965b8c766e79c6d6b3cd92e8cc046c41ffe5f34b65bf2"
+    },
+    {
+      "bytes": 30931930,
+      "name": "cua-driver-rs-0.73.7-windows-arm64-binary.zip",
+      "sha256": "61699be20963de8b535d60717da7c5205e416656da2d4e112dd13ccf46590190"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-0.73.7-windows-arm64-binary.zip.sigstore.json",
+      "sha256": "9d5cf4e34602ff8631369e5977e065394f25587223b57b04fc42b0a59b643c09"
+    },
+    {
+      "bytes": 30935547,
+      "name": "cua-driver-rs-0.73.7-windows-arm64.zip",
+      "sha256": "7f69ba4c47dfbd23951e7fb568b865aad355e9235172a1557a8b703a0319dfe0"
+    },
+    {
+      "bytes": 8761,
+      "name": "cua-driver-rs-0.73.7-windows-arm64.zip.sigstore.json",
+      "sha256": "54916f20f82d21c7aaec764682b0ed882a56572c69a3f17f41e070257ccb5e21"
+    },
+    {
+      "bytes": 33202254,
+      "name": "cua-driver-rs-0.73.7-windows-x86_64-binary.zip",
+      "sha256": "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3"
+    },
+    {
+      "bytes": 8733,
+      "name": "cua-driver-rs-0.73.7-windows-x86_64-binary.zip.sigstore.json",
+      "sha256": "b78d7ee9702aca599fbaea622eb79d5c32b48cc8fc0a1db769970cdbde6c6b92"
+    },
+    {
+      "bytes": 33205887,
+      "name": "cua-driver-rs-0.73.7-windows-x86_64.zip",
+      "sha256": "d8a984cfad3207abab60fdf80e14b9aeefb81f7676d6f71941611efa264abf7c"
+    },
+    {
+      "bytes": 8761,
+      "name": "cua-driver-rs-0.73.7-windows-x86_64.zip.sigstore.json",
+      "sha256": "f69f39cffe01d0dd9aeb40b76bbb44c82e77940c9902d60195f94865a1c89214"
+    },
+    {
+      "bytes": 106316,
+      "name": "cua-driver-rs-v0.73.7-skills.tar.gz",
+      "sha256": "6c2d2ef52b3e120dec7ab19b1769e40ed1e2db28b0de5f5d5d8ace662d2eba15"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-driver-rs-v0.73.7-skills.tar.gz.sigstore.json",
+      "sha256": "ca55763e1b94b264c22ce691c41106a7179853435522f3d8287e620962ec9911"
+    },
+    {
+      "bytes": 13883,
+      "name": "cua-hyprland-plugin-0.73.7-fb3fb6b9a05ac64c9a3775e226814aab2718a0c9-build-kit.tar.gz",
+      "sha256": "d4e75e28e356277aa51c18d762ccc28bdbd21cce20f67b9ef854f54cd20fe92d"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-hyprland-plugin-0.73.7-fb3fb6b9a05ac64c9a3775e226814aab2718a0c9-build-kit.tar.gz.sigstore.json",
+      "sha256": "d89d818efeea8744d845a5a752962e896b19c5a11c5c9650f179d99d4928a61d"
+    },
+    {
+      "bytes": 96166,
+      "name": "cua-hyprland-plugin-0.73.7-fb3fb6b9a05ac64c9a3775e226814aab2718a0c9.tar.gz",
+      "sha256": "19081c561650d38862fa10b7a11259f6423b720909970e0c2641b09a5a1c2446"
+    },
+    {
+      "bytes": 8741,
+      "name": "cua-hyprland-plugin-0.73.7-fb3fb6b9a05ac64c9a3775e226814aab2718a0c9.tar.gz.sigstore.json",
+      "sha256": "460179611420a7c224717f129475875f8b472618e5f27416e8f3aaf25a001701"
+    },
+    {
+      "bytes": 101965,
+      "name": "install.ps1",
+      "sha256": "739259a76ca6e597ce7569451fc7b76fd6bb1323440b0ea685202c69d1d6911a"
+    },
+    {
+      "bytes": 8761,
+      "name": "install.ps1.sigstore.json",
+      "sha256": "2124018d2acac5d21174c8638a68d60d32911f196ba160d20dfb8f0043844141"
+    },
+    {
+      "bytes": 6272,
+      "name": "install.sh",
+      "sha256": "c9056eea6dbbb11749059d5eb506ea800ec761d5337685ec9b307baf72399c51"
+    },
+    {
+      "bytes": 8741,
+      "name": "install.sh.sigstore.json",
+      "sha256": "586d4910eb99740025b01f3394e66eec3d2a74266b7e5b093c9c60bf2e8439be"
+    },
+    {
+      "bytes": 28397,
+      "name": "uninstall.ps1",
+      "sha256": "1bde1d55e0220fda853c262b5732ecd9b9bd9b181c7db3ee4013ca4be70a93ce"
+    },
+    {
+      "bytes": 8761,
+      "name": "uninstall.ps1.sigstore.json",
+      "sha256": "31fc8c663ce28f325f0ab7f02e149a4c3257b9758d43624007e087b0c00217d2"
+    },
+    {
+      "bytes": 58806,
+      "name": "uninstall.sh",
+      "sha256": "ecb2cb7af6b40c0fc9bf218a803d6d2cb667e08f9b35739813ce9dc5481d820f"
+    },
+    {
+      "bytes": 8741,
+      "name": "uninstall.sh.sigstore.json",
+      "sha256": "3be25bea27537189445148d29bdd810944d3fbe7e96486af7cf6a8a31f5c8749"
+    }
+  ],
+  "bump": "patch",
+  "changelog": {
+    "path": "libs/cua-driver/rust/CHANGELOG.md",
+    "sha256": "3daa65a2ee9ef28e1306d2124593b8261b21fba2a170b0bbc2684bbaaccc2319"
+  },
+  "changes": [
+    {
+      "breaking": false,
+      "contributors": [
+        {
+          "external": false,
+          "login": "ddupont808",
+          "role": "author"
+        }
+      ],
+      "issues": [],
+      "pr": 9277,
+      "scope": "cua-driver",
+      "summary": "accept an owned dialog's window_id with its owner's element tokens",
+      "type": "fix"
+    }
+  ],
+  "compareUrl": "https://github.com/trycua/cua/compare/cua-driver-rs-v0.73.6...cua-driver-rs-v0.73.7",
+  "contributors": [
+    {
+      "external": false,
+      "login": "ddupont808",
+      "roles": [
+        "author"
+      ]
+    }
+  ],
+  "displayName": "Cua Driver",
+  "previousTag": "cua-driver-rs-v0.73.6",
+  "product": "cua-driver-rs",
+  "repository": "trycua/cua",
+  "schema": "https://raw.githubusercontent.com/trycua/cua/fb3fb6b9a05ac64c9a3775e226814aab2718a0c9/.github/release-manifest.schema.json",
+  "schemaVersion": 1,
+  "sha": "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+  "tag": "cua-driver-rs-v0.73.7",
+  "version": "0.73.7",
+  "visualRequested": false
+}

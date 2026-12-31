@@ -38,7 +38,8 @@ pub const DATABASE_FILE_NAME: &str = "chiron.db";
 /// Stable name returned in `/v1/meta`.
 pub const SERVER_NAME: &str = "chiron-server";
 /// Version of the new server-only remote contract (`/v1/meta`, `/v1/client/config`, and the
-/// device-bridge skeleton). Independent from the embedded contract-family version.
+/// device-bridge lifecycle plus operation relays). Independent from the embedded
+/// contract-family version.
 pub const SERVER_PROTOCOL_VERSION: u32 = 1;
 
 /// Standalone-server startup/run failure.
@@ -116,8 +117,9 @@ pub enum ServerError {
 /// startup against hard safety bounds; there is no environment-variable override.
 #[derive(Debug, Clone, Default)]
 pub struct ServerOptions {
-    /// Device-bridge ticket lifetime, proof clock window, heartbeat, read timeout, and
-    /// ready timeout. Defaults match the production design (60 s / 300 s / 30 s / 90 s / 10 s).
+    /// Device-bridge ticket lifetime, proof clock window, heartbeat, read timeout, ready
+    /// timeout, and per-operation deadlines. Defaults match the production design
+    /// (60 s / 300 s / 30 s / 90 s / 10 s; operations 15 s / 15 s / 10 s / 60 s).
     pub device_bridge: DeviceBridgeOptions,
 }
 

@@ -303,6 +303,49 @@ pub const ERR_MOCK_SCRIPT_EXHAUSTED: &str = "mock provider script exhausted";
 pub const ERR_TOOL_CALL_CANCELLED: &str = "tool call cancelled";
 
 // ---------------------------------------------------------------------------
+// 上下文预算与压缩（`crate::context` / `crate::runtime`）
+// ---------------------------------------------------------------------------
+
+/// 上下文估算 token 时每 token 对应的固定字节数（确定性估算，不是分词器）。
+pub const CONTEXT_BYTES_PER_ESTIMATED_TOKEN: usize = 4;
+/// 估算上下文消息字节数时，每条消息的固定角色/帧开销。
+pub const CONTEXT_MESSAGE_FRAMING_BYTES: usize = 16;
+/// 工具结果截断标记前缀（后接被省略的字节数）。
+pub const CONTEXT_TRUNCATION_MARKER_START: &str = "\n[... context truncated: ";
+/// 工具结果截断标记后缀。
+pub const CONTEXT_TRUNCATION_MARKER_END: &str = " bytes omitted ...]";
+/// 摘要占位消息前缀（运行时生成，不回显被删的用户/工具原文）。
+pub const CONTEXT_SUMMARY_PLACEHOLDER_START: &str = "[runtime context notice: ";
+/// 摘要占位消息中段（前接被省略的消息条数）。
+pub const CONTEXT_SUMMARY_PLACEHOLDER_MIDDLE: &str = " earlier message(s) were omitted from ";
+/// 摘要占位消息后缀（前接被省略的轮次数）。
+pub const CONTEXT_SUMMARY_PLACEHOLDER_END: &str =
+    " older round(s) to fit the context budget; this notice contains no user or tool content]";
+/// 保护内容仍超出上下文预算且策略为安全失败时的稳定错误码。
+pub const CODE_CONTEXT_BUDGET_EXCEEDED: &str = "context_budget_exceeded";
+/// 保护内容仍超出上下文预算且策略为安全失败时的错误文案。
+pub const ERR_CONTEXT_BUDGET_EXCEEDED: &str =
+    "context exceeds the configured budget after compaction";
+/// `compaction` 事件：应用策略前的消息条数。
+pub const FIELD_MESSAGES_BEFORE: &str = "messages_before";
+/// `compaction` 事件：应用策略后的消息条数。
+pub const FIELD_MESSAGES_AFTER: &str = "messages_after";
+/// `compaction` 事件：被删除的消息条数。
+pub const FIELD_MESSAGES_DROPPED: &str = "messages_dropped";
+/// `compaction` 事件：被截断的工具结果条数。
+pub const FIELD_TOOL_RESULTS_TRUNCATED: &str = "tool_results_truncated";
+/// `compaction` 事件：新增的摘要占位条数。
+pub const FIELD_SUMMARIES_ADDED: &str = "summaries_added";
+/// `compaction` 事件：应用策略前的确定性字节估算。
+pub const FIELD_BYTES_BEFORE: &str = "bytes_before";
+/// `compaction` 事件：应用策略后的确定性字节估算。
+pub const FIELD_BYTES_AFTER: &str = "bytes_after";
+/// `compaction` 事件：生效的字节总预算（仅在配置了总预算时出现）。
+pub const FIELD_BUDGET_BYTES: &str = "budget_bytes";
+/// `compaction` 事件：保护内容是否在压缩后仍超出预算。
+pub const FIELD_OVER_BUDGET: &str = "over_budget";
+
+// ---------------------------------------------------------------------------
 // OpenAI-compatible Chat Completions Provider（`crate::openai`）
 // ---------------------------------------------------------------------------
 

@@ -1,0 +1,8 @@
+# The repository root ignores *.exe and *.dll for build output. These are
+# intentional, pinned upstream runtime assets; re-include only files owned by
+# this directory. Keep additions in sync with manifest.json.
+!win32-x64/cua-driver.exe
+!win32-x64/cua-driver-uia.exe
+!win32-x64/cua-cursor-theme.exe
+!win32-x64/cua_driver_sdk.dll
+!win32-x64/cua_driver_node_runtime.node

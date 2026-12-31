@@ -69,10 +69,14 @@
 //! - `approve` 按原参数执行，`edit` 用编辑后的完整参数对象执行，`reject` 不执行并把拒绝理由
 //!   回灌模型；这三个决定都由 `AgentRuntime` 生成对应的 `tool_result` 事件。取消等待审批的
 //!   回合会丢弃审批 Future、清理票据，并以 `cancelled` 事件终止。
-//! - active 登记与审批票据只在进程内（[`AgentService`] 的登记表）保存，不落库；进程重启后
-//!   未决审批与取消能力丢失；遗留的 `running` 回合由网关启动时
+//! - 进程内 active 登记与审批票据只负责交付决定；每个待审批工具调用在进入审批时**先**把
+//!   `waiting_approval` 记录（含 tool_call_id、工具名、原始参数与回合关联）写入 SQLite 的
+//!   `turn_approvals`，落库失败即 fail-closed。决定、工具结果与回合终态分别把记录推进为
+//!   `running` / `completed` / `failed` / `cancelled` / `expired`；等待超时、进程重启或回合
+//!   结束时遗留的等待/执行中记录一律 `expired`（不自动重放工具）。进程重启后未决审批与
+//!   取消能力不会恢复：遗留的 `running` 回合由网关启动时
 //!   [`AppState::with_sqlite_store`] 调用 `SqliteStore::recover_running_turns` 标记为
-//!   `failed`（不自动续跑），此后该会话可以正常发起新回合。
+//!   `failed`（不自动续跑），同一事务把遗留审批标记为 `expired`，此后该会话可以正常发起新回合。
 //!
 //! # 事务与错误边界
 //!
@@ -97,16 +101,18 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chiron_engine::{
     AgentRuntime, ApprovalArguments, ApprovalDecision, ApprovalError, ApprovalFuture, ApprovalGate,
-    ApprovalRequest, CancelHandle, EventType, Provider, ProviderInfo, ProviderMessage,
-    ProviderProbeReport, RunEvent, ToolApproval, ToolCall, ToolRegistry, TurnRequest, TurnStatus,
-    Usage,
+    ApprovalRequest, CancelHandle, EventType, MCP_TOOL_PROXY_NAME, McpApprovalDecision,
+    McpApprovalError, McpApprovalFuture, McpApprovalGate, McpApprovalRequest, Provider,
+    ProviderInfo, ProviderMessage, ProviderProbeReport, RunEvent, ToolApproval, ToolCall,
+    ToolRegistry, TurnRequest, TurnStatus, Usage,
 };
+use chiron_store::{ApprovalTurnOutcome, NewTurnApproval, SessionScope, SqliteStore};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, warn};
 
@@ -122,12 +128,21 @@ use crate::config::{
 };
 use crate::events::EventScope;
 use crate::id::prefixed_id;
-use crate::provider_registry::{ProviderResolveError, resolve_turn_provider};
+use crate::provider_registry::{ProviderResolveError, resolve_profile_provider};
 use crate::session::{
     AgentMessageRecord, AgentMessageRole, AssistantToolCallsMetadata, MessageOutcome,
     MessageRecord, MessageToolCall, ToolResultMetadata, TurnFinish, TurnTerminalStatus,
     parse_assistant_tool_calls, parse_tool_result,
 };
+
+// 审批恢复的路由/编排模块与 agent 回合共享 `TurnApprovalGate` 的持久化入口；放在本模块下
+// 以避免改动 gateway 的 `lib.rs` 模块清单（多个任务并行修改该文件）。
+#[path = "approvals_recovery.rs"]
+pub(crate) mod approvals_recovery;
+
+/// 审批记录无法落库时的失败文案：审批门 fail-closed，不等待也不执行工具。
+const AGENT_APPROVAL_PERSIST_FAILED_MESSAGE: &str =
+    "approval could not be persisted; the tool was not executed";
 
 /// 可注入 [`AppState`] 的 Agent 服务：一个 Provider、工具注册表、回合模型名与需要脱敏的密钥。
 ///
@@ -268,6 +283,18 @@ impl AgentService {
         self.turns.deliver(&key, approval)
     }
 
+    /// 撤销一张尚未消费的审批票据（审批记录已过期或决定无法交付时使用）。
+    ///
+    /// 只移除与 `(tenant, user, session, tool_call_id)` 匹配的等待者决定发送端；等待中的
+    /// runtime 会收到等待者关闭错误并按 fail-closed 处理（不执行被审批的工具）。返回是否
+    /// 确实移除了票据；票据已消费/清理或属于其他作用域时返回 `false`。
+    pub fn discard_approval(&self, user: &AuthUser, session_id: &str, tool_call_id: &str) -> bool {
+        self.turns.discard_approval(&ApprovalKey::new(
+            TurnScope::new(user.tenant_id, &user.id, session_id),
+            tool_call_id,
+        ))
+    }
+
     /// 取消当前用户在 `session_id` 下的 active 回合。
     ///
     /// 只按登记查找并触发其 `CancelHandle`；没有活动回合（或回合已结束并清理）返回 `false`。
@@ -291,20 +318,37 @@ impl AgentService {
     ///
     /// 同一 `(tenant_id, user_id, session_id)` 已有 active 或正在收尾落库的回合时返回 `None`；
     /// 调用方据此返回 409，且不创建回合、不写消息/事件、不调用 Provider。
+    fn begin_turn_with_persistence(
+        &self,
+        user: &AuthUser,
+        session_id: &str,
+        cancel: CancelHandle,
+        approval_store: Option<Arc<SqliteStore>>,
+        approval_ttl_ms: i64,
+    ) -> Option<(TurnRegistration, Arc<TurnApprovalGate>)> {
+        let scope = TurnScope::new(user.tenant_id, &user.id, session_id);
+        let registration = self.turns.try_register_turn(scope.clone(), cancel)?;
+        let gate = Arc::new(TurnApprovalGate {
+            registry: Arc::clone(&self.turns),
+            turn: registration.token(),
+            scope,
+            events: Arc::new(Mutex::new(None)),
+            turn_id: Arc::new(OnceLock::new()),
+            store: approval_store,
+            approval_ttl_ms,
+        });
+        Some((registration, gate))
+    }
+
+    /// 仅测试使用：不注入持久化存储，审批票据只存在进程内。
+    #[cfg(test)]
     fn begin_turn(
         &self,
         user: &AuthUser,
         session_id: &str,
         cancel: CancelHandle,
-    ) -> Option<(TurnRegistration, Arc<dyn ApprovalGate>)> {
-        let scope = TurnScope::new(user.tenant_id, &user.id, session_id);
-        let registration = self.turns.try_register_turn(scope.clone(), cancel)?;
-        let gate: Arc<dyn ApprovalGate> = Arc::new(TurnApprovalGate {
-            registry: Arc::clone(&self.turns),
-            turn: registration.token(),
-            scope,
-        });
-        Some((registration, gate))
+    ) -> Option<(TurnRegistration, Arc<TurnApprovalGate>)> {
+        self.begin_turn_with_persistence(user, session_id, cancel, None, 0)
     }
 }
 
@@ -499,6 +543,12 @@ impl TurnRegistry {
         sender.is_some_and(|sender| sender.send(approval).is_ok())
     }
 
+    /// 移除并丢弃一张尚未消费的票据（不发送决定）；返回是否确实移除了票据。
+    fn discard_approval(&self, key: &ApprovalKey) -> bool {
+        let mut state = self.lock();
+        state.pending.remove(key).is_some()
+    }
+
     /// 取消归属键下最新注册的 active 回合。
     fn cancel_latest(&self, scope: &TurnScope) -> bool {
         let cancel = {
@@ -573,12 +623,91 @@ struct TurnApprovalGate {
     registry: Arc<TurnRegistry>,
     turn: u64,
     scope: TurnScope,
+    /// 本回合运行事件的发送端；由 `TurnTask::run` 创建事件通道后填入，运行时结束即清空
+    /// （否则这个克隆会让事件通道永远不关闭）。
+    events: Arc<Mutex<Option<mpsc::Sender<RunEvent>>>>,
+    /// 本回合 id；由 `TurnTask::run` 在运行前填入，用于校验 MCP 审批请求。
+    turn_id: Arc<OnceLock<String>>,
+    /// 审批记录的 SQLite 存储；与回合/会话共用同一个库，非 SQLite 状态为 `None`。
+    store: Option<Arc<SqliteStore>>,
+    /// 审批等待的存活时长（毫秒），用于写 `expires_at`（与回合超时对齐）。
+    approval_ttl_ms: i64,
+}
+
+impl TurnApprovalGate {
+    /// 工具调用进入审批时先持久化一条 `waiting_approval` 记录（含原始参数与回合关联）。
+    ///
+    /// 写库失败时返回失败文案，调用方据此 fail-closed：不登记等待者、不等待决定、不执行工具。
+    fn persist_waiting(
+        &self,
+        tool_call_id: &str,
+        tool_name: &str,
+        arguments: &str,
+    ) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let Some(turn_id) = self.turn_id.get() else {
+            return Err(AGENT_APPROVAL_UNAVAILABLE_MESSAGE.to_owned());
+        };
+        let now = chiron_store::now_ms();
+        let expires_at = now.saturating_add(self.approval_ttl_ms.max(1));
+        let scope = SessionScope::new(self.scope.user_id.clone(), self.scope.tenant_id);
+        store
+            .create_turn_approval_for(
+                &scope,
+                NewTurnApproval::new(
+                    turn_id.clone(),
+                    self.scope.session_id.clone(),
+                    tool_call_id,
+                    tool_name,
+                    arguments,
+                    expires_at,
+                ),
+            )
+            .map(|_| ())
+            .map_err(|error| {
+                warn!(
+                    turn_id = %turn_id,
+                    tool_call = %tool_call_id,
+                    %error,
+                    "failed to persist the pending approval"
+                );
+                AGENT_APPROVAL_PERSIST_FAILED_MESSAGE.to_owned()
+            })
+    }
+
+    /// 落库成功但进程内票据登记失败时收敛刚写入的等待记录，避免留下虚假的 waiting。
+    fn abandon_waiting(&self, tool_call_id: &str, reason: &str) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let scope = SessionScope::new(self.scope.user_id.clone(), self.scope.tenant_id);
+        if let Err(error) =
+            store.abandon_turn_approval_for(&scope, &self.scope.session_id, tool_call_id, reason)
+        {
+            warn!(
+                tool_call = %tool_call_id,
+                %error,
+                "failed to expire an abandoned approval record"
+            );
+        }
+    }
 }
 
 impl ApprovalGate for TurnApprovalGate {
     fn request_approval(&self, request: ApprovalRequest) -> ApprovalFuture<'_> {
         if request.session_id != self.scope.session_id {
             return Box::pin(async { Err(ApprovalError::new(AGENT_APPROVAL_UNAVAILABLE_MESSAGE)) });
+        }
+        // 先落 waiting_approval（含 tool_call_id、工具名、原始参数与回合关联），再登记等待者；
+        // 落库失败时 fail-closed，绝不等待或执行一个没有持久记录的审批。
+        if let Err(message) = self.persist_waiting(
+            &request.call.id,
+            &request.call.name,
+            &request.call.arguments,
+        ) {
+            return Box::pin(async move { Err(ApprovalError::new(message)) });
         }
         match self
             .registry
@@ -598,7 +727,130 @@ impl ApprovalGate for TurnApprovalGate {
                     }
                 })
             }
-            Err(message) => Box::pin(async move { Err(ApprovalError::new(message)) }),
+            Err(message) => {
+                self.abandon_waiting(&request.call.id, "approval could not be registered");
+                Box::pin(async move { Err(ApprovalError::new(message)) })
+            }
+        }
+    }
+}
+
+/// 把引擎 MCP 适配层的逐次调用审批桥接到本回合现有的 Chat 审批票据流程。
+///
+/// - 票据键仍是 `(tenant_id, user_id, session_id, mcp_call_id)`，决定通过现有
+///   `POST /v1/sessions/{id}/approvals/{tool_call_id}` 交付；
+/// - 审批请求也会作为一条 `approval` 运行事件发到本回合的通道（落库并发布到 SSE），UI
+///   因此能在 Chat 中看到 `use_mcp` 的具体能力与参数；
+/// - 没有事件通道、回合 id 不匹配、票据已结束或决定不匹配时一律 fail-closed；
+/// - `edit` 决定不被 MCP 适配层支持，按拒绝处理（绝不执行被编辑的参数）。
+struct TurnMcpApprovalGate {
+    turn: Arc<TurnApprovalGate>,
+}
+
+fn mcp_approval_unavailable() -> McpApprovalFuture<'static> {
+    Box::pin(async {
+        Err(McpApprovalError::new(
+            "MCP approval is not available for this turn",
+        ))
+    })
+}
+
+impl McpApprovalGate for TurnMcpApprovalGate {
+    fn request_approval(&self, request: McpApprovalRequest) -> McpApprovalFuture<'_> {
+        let turn = &self.turn;
+        if request.session_id != turn.scope.session_id {
+            return mcp_approval_unavailable();
+        }
+        let Some(expected_turn_id) = turn.turn_id.get() else {
+            return mcp_approval_unavailable();
+        };
+        if &request.turn_id != expected_turn_id {
+            return mcp_approval_unavailable();
+        }
+        let events = turn
+            .events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(events) = events else {
+            return mcp_approval_unavailable();
+        };
+        let arguments = serde_json::json!({
+            "capability": request.capability,
+            "arguments": Value::Object(request.arguments.clone()),
+        })
+        .to_string();
+        let mut data = Map::new();
+        data.insert("id".to_owned(), Value::String(request.call_id.clone()));
+        data.insert(
+            "name".to_owned(),
+            Value::String(MCP_TOOL_PROXY_NAME.to_owned()),
+        );
+        data.insert("arguments".to_owned(), Value::String(arguments.clone()));
+        let mut event = RunEvent::new(EventType::Approval, data);
+        if let Some(turn_id) = turn.turn_id.get() {
+            event = event.with_id(format!("{turn_id}:mcp:{}", request.call_id));
+        }
+        // 与 Chat 审批相同：先持久化 waiting_approval（工具名为代理名，参数为能力 + 原始参数），
+        // 再登记票据并发送 approval 事件；落库失败即 fail-closed。
+        if let Err(message) =
+            turn.persist_waiting(&request.call_id, MCP_TOOL_PROXY_NAME, &arguments)
+        {
+            return Box::pin(async move { Err(McpApprovalError::new(message)) });
+        }
+        match turn
+            .registry
+            .register_approval(&turn.scope, &request.call_id, turn.turn)
+        {
+            Ok(receiver) => {
+                let ticket = PendingTicket {
+                    registry: Arc::clone(&turn.registry),
+                    key: ApprovalKey::new(turn.scope.clone(), &request.call_id),
+                    turn: turn.turn,
+                };
+                let call_id = request.call_id;
+                let session_id = request.session_id;
+                Box::pin(async move {
+                    let _ticket = ticket;
+                    if events.send(event).await.is_err() {
+                        return Err(McpApprovalError::new(
+                            "the approval event channel is closed",
+                        ));
+                    }
+                    let approval = match receiver.await {
+                        Ok(approval) => approval,
+                        Err(_) => {
+                            return Err(McpApprovalError::new(
+                                "the approval ticket was closed before a decision",
+                            ));
+                        }
+                    };
+                    if approval.session_id != session_id || approval.tool_call_id != call_id {
+                        return Err(McpApprovalError::new(
+                            "the approval does not match the pending MCP call",
+                        ));
+                    }
+                    match approval.effective_decision() {
+                        Some(ApprovalDecision::Approve) => Ok(McpApprovalDecision::Approve),
+                        Some(ApprovalDecision::Reject) => Ok(McpApprovalDecision::Reject {
+                            reason: approval.reason.clone(),
+                        }),
+                        Some(ApprovalDecision::Edit) => {
+                            Ok(McpApprovalDecision::Reject {
+                                reason: Some(
+                                    "MCP approvals do not support edited arguments; the call was not executed"
+                                        .to_owned(),
+                                ),
+                            })
+                        }
+                        None => Err(McpApprovalError::new("the approval has no decision")),
+                    }
+                })
+            }
+            Err(_) => {
+                turn.abandon_waiting(&request.call_id, "approval could not be registered");
+                mcp_approval_unavailable()
+            }
         }
     }
 }
@@ -646,20 +898,39 @@ pub(crate) async fn execute_turn(
     user: &AuthUser,
     session_id: &str,
 ) -> Result<TurnResponse, TurnFailure> {
-    execute_turn_with_instructions(state, user, session_id, None).await
+    execute_turn_with_profile(state, user, session_id, None).await
+}
+
+/// 一次 Agent Profile 运行对回合执行链的参数（除 `instructions` 外的 `model` / `tools` 也在此生效）。
+///
+/// - `instructions`：本次 run 专用的临时 system 指令；
+/// - `model`：`Some` 且非空白时只使用该模型对应的 Provider；`None`/空白沿用默认 Provider；
+/// - `tools`：非空时是本回合的工具名白名单（未知/未注册名字被忽略，不会因此报错）；空列表
+///   表示不按 Profile 收窄工具集（仍受用户启停、角色/API Key 权限约束）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TurnProfile {
+    pub(crate) instructions: String,
+    pub(crate) model: Option<String>,
+    pub(crate) tools: Vec<String>,
 }
 
 /// 与 [`execute_turn`] 相同，但可额外前置一条**本次回合专用**的 system 指令（Agent Profile）。
 ///
-/// `profile_instructions` 只来自当前认证用户自己拥有且已启用的 Agent Profile（由调用方在
-/// 读取/校验后传入），只作为临时 `ProviderMessage::System` 加到本次 Provider 请求开头；
-/// 不写入 `messages` 表、不改变会话历史，也不改变后续回合。为 `None` 时行为与
-/// [`execute_turn`] 完全一致。Skills 上下文仍按原逻辑注入。
-pub(crate) async fn execute_turn_with_instructions(
+/// `profile` 只来自当前认证用户自己拥有且已启用的 Agent Profile（由调用方在读取/校验后
+/// 传入），其字段均为本次回合专用：
+/// - `instructions`：临时 `ProviderMessage::System` 加到本次 Provider 请求最前面；不写入
+///   `messages` 表、不改变会话历史，也不改变后续回合；
+/// - `model`：非空时按该模型名选择 Provider（见 [`resolve_profile_provider`]），无匹配时
+///   稳定失败且不静默换模型；`None`/空白沿用默认 Provider；
+/// - `tools`：非空时作为本回合注册表级工具白名单，与用户插件启停偏好、角色/API Key 权限
+///   取交集；**空列表不额外限制工具**（沿用产品既有“未配置即全部启用工具”的行为）。
+///
+/// 为 `None` 时行为与 [`execute_turn`] 完全一致。Skills 上下文仍按原逻辑注入。
+pub(crate) async fn execute_turn_with_profile(
     state: &AppState,
     user: &AuthUser,
     session_id: &str,
-    profile_instructions: Option<&str>,
+    profile: Option<&TurnProfile>,
 ) -> Result<TurnResponse, TurnFailure> {
     let store = state.session_store();
     let history = match store.try_list_agent_messages(user, session_id) {
@@ -700,7 +971,7 @@ pub(crate) async fn execute_turn_with_instructions(
     }
     // Agent Profile 的系统指令（真实生效的最小接缝）：只针对本次 run 调用，放在最前面，
     // 作为临时 System 消息交给 Provider；不落库、不覆盖 Skills 上下文，也不影响普通 Chat 回合。
-    if let Some(instructions) = profile_instructions {
+    if let Some(instructions) = profile.map(|profile| profile.instructions.as_str()) {
         provider_messages.insert(0, ProviderMessage::System(instructions.to_owned()));
     }
     // 工具启停（按当前认证用户 + 租户）：只构建本回合使用的过滤后注册表。被停用的工具
@@ -710,19 +981,45 @@ pub(crate) async fn execute_turn_with_instructions(
         Ok(names) => names,
         Err(()) => return Err(TurnFailure::StorageUnavailable),
     };
-    let turn_tools: Arc<ToolRegistry> = Arc::new(
-        agent
+    // Agent Profile 的工具白名单：非空时只保留名单内且实际注册的工具；空名单表示不按
+    // Profile 收窄（保持“未配置工具 = 沿用运行时全部可用工具”的既有产品行为）。名单里的
+    // 未知/未注册名字不会凭空注册工具，也不会让回合失败。
+    let profile_tool_names: Option<HashSet<&str>> = profile
+        .map(|profile| profile.tools.iter().map(String::as_str).collect())
+        .filter(|names: &HashSet<&str>| !names.is_empty());
+    // 核心工具包（shell_exec / web_fetch / git_status / git_diff / 后台作业）只在本回合
+    // 有工作区时装配：默认开启，`web_fetch` 等按工具名沿用上面的用户启停过滤。工具注册表
+    // 每回合新建，因此 JobManager 也随回合隔离，回合结束后未终止的后台进程树被清理。
+    // `shell_exec`、`run_in_background`、`job_kill` 在注册时标记为需要审批，仍由本回合的
+    // ApprovalGate 在真正执行前逐个处理；只读工具才可能被运行时并发调度。
+    let base_tools: ToolRegistry = match state.workspace() {
+        Some(workspace) => {
+            let core_tools = chiron_engine::tools::new_tool_registry(Arc::clone(workspace));
+            agent
+                .tools()
+                .merged_with(&core_tools)
+                .excluding(disabled_tools.iter().map(String::as_str))
+        }
+        None => agent
             .tools()
             .excluding(disabled_tools.iter().map(String::as_str)),
-    );
-    // 运行时 Provider 选择（每次回合开始时读取）：部署级注册表中启用中的默认 Provider
-    // 覆盖旧环境变量 Provider；没有默认时回退到 AgentService 注入的旧 Provider。读取
-    // 失败或默认 Provider 构造失败都 fail-closed，不静默使用旧 Provider。
-    let selected_provider = match resolve_turn_provider(state) {
+    };
+    // 运行时 Provider 选择（每次回合开始时读取）：
+    // - Profile 未指定 `model`：部署级注册表中启用中的默认 Provider 覆盖旧环境变量 Provider；
+    //   没有默认时回退到 AgentService 注入的旧 Provider；
+    // - Profile 指定 `model`：只使用模型名匹配的启用 Provider（指定模型覆盖记录的
+    //   default_model）；未指定模型的默认 Provider 不会静默顶替；旧 Provider 只有在其配置
+    //   模型就是该模型名时才算匹配；
+    // - 读取失败、匹配 Provider 构造失败或没有任何匹配都 fail-closed，不静默换模型。
+    let profile_model = profile
+        .and_then(|profile| profile.model.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    let selected_provider = match resolve_profile_provider(state, &agent, profile_model) {
         Ok(selected) => selected,
         Err(ProviderResolveError::Store) => return Err(TurnFailure::StorageUnavailable),
-        Err(ProviderResolveError::Provider(_)) => {
-            warn!("default model provider is unavailable; turn cannot use a provider");
+        Err(ProviderResolveError::Provider(_)) | Err(ProviderResolveError::NoProviderForModel) => {
+            warn!("model provider is unavailable for this turn; turn cannot use a provider");
             return Err(TurnFailure::ProviderUnavailable);
         }
     };
@@ -731,10 +1028,13 @@ pub(crate) async fn execute_turn_with_instructions(
         // 保持相同的 503 语义，不创建回合记录/消息。
         return Err(TurnFailure::AgentUnavailable);
     }
-    let turn_model = selected_provider
-        .as_ref()
-        .map(|selected| selected.model.clone())
-        .or_else(|| agent.model().map(str::to_owned));
+    let turn_model = match profile_model {
+        Some(model) => Some(model.to_owned()),
+        None => selected_provider
+            .as_ref()
+            .map(|selected| selected.model.clone())
+            .or_else(|| agent.model().map(str::to_owned)),
+    };
     let runtime_provider: Arc<dyn Provider> = match &selected_provider {
         Some(selected) => Arc::clone(&selected.provider),
         None => Arc::clone(agent.provider()),
@@ -751,12 +1051,70 @@ pub(crate) async fn execute_turn_with_instructions(
     // 原子占用会话（active 登记 + 会话占用）：已有 active 或收尾中的回合时立即 409，不创建
     // 回合、不写消息/事件、不调用 Provider。后续任何提前返回都会 drop 守卫并释放占用。
     let cancel = CancelHandle::new();
-    let Some((turn_registration, approval_gate)) =
-        agent.begin_turn(user, session_id, cancel.clone())
-    else {
+    // 审批记录与回合/会话共用同一个 SQLite 库（AppState 只对 SQLite 持久化状态注入该存储）。
+    let approval_store = state.settings_store().cloned();
+    let approval_store_for_cleanup = approval_store.clone();
+    // 审批等待的 `expires_at` 与回合超时对齐：超时后 turn 以 cancelled 收尾，等待中的审批
+    // 同时被标为 expired（不执行工具）。
+    let approval_ttl_ms = {
+        let timeout = state
+            .runtime_settings()
+            .read()
+            .map(|settings| settings.turn_timeout())
+            .unwrap_or(state.config().turn_timeout);
+        i64::try_from(timeout.as_millis())
+            .unwrap_or(i64::MAX)
+            .max(1)
+    };
+    let Some((turn_registration, turn_approval_gate)) = agent.begin_turn_with_persistence(
+        user,
+        session_id,
+        cancel.clone(),
+        approval_store,
+        approval_ttl_ms,
+    ) else {
         return Err(TurnFailure::TurnConflict);
     };
     let turn_id = prefixed_id(TURN_ID_PREFIX);
+    // MCP 回合接线：按当前租户配置与用户工具启停偏好构造显式白名单；McpApprovalGate 桥接
+    // 到本回合的 Chat 审批票据。没有启用中的 server 时不注册 use_mcp、不启动进程。
+    let mcp_gate: Arc<dyn McpApprovalGate> = Arc::new(TurnMcpApprovalGate {
+        turn: Arc::clone(&turn_approval_gate),
+    });
+    // Profile 的工具白名单若是非空且不含 `use_mcp`，连 MCP 工具片段都不装配（不探测/启动
+    // MCP 服务进程）；空名单或含 `use_mcp` 时保持既有 MCP 路径。
+    let profile_allows_mcp = profile_tool_names
+        .as_ref()
+        .is_none_or(|allowed| allowed.contains(MCP_TOOL_PROXY_NAME));
+    let prepared_mcp = if profile_allows_mcp {
+        match crate::mcp_plugins::prepare_turn_mcp(state, user, &disabled_tools, mcp_gate) {
+            Ok(prepared) => prepared,
+            Err(()) => return Err(TurnFailure::StorageUnavailable),
+        }
+    } else {
+        None
+    };
+    let turn_tools = match &prepared_mcp {
+        Some(prepared) => base_tools.merged_with(&prepared.registry),
+        None => base_tools,
+    };
+    // 白名单在最终合并结果上过滤：核心工具、注入注册表工具与 MCP 工具一视同仁；被过滤的
+    // 工具既不出现在 Provider 的 tools 定义中，也不能被运行时解析执行（模型硬调用会得到
+    // `unknown tool` 错误结果）。用户停用（上面已排除）与 Profile 白名单因此天然取交集。
+    let turn_tools = match &profile_tool_names {
+        Some(allowed) => {
+            let excluded: Vec<String> = turn_tools
+                .definitions()
+                .into_iter()
+                .map(|definition| definition.name)
+                .filter(|name| !allowed.contains(name.as_str()))
+                .collect();
+            turn_tools.excluding(excluded.iter().map(String::as_str))
+        }
+        None => turn_tools,
+    };
+    let turn_tools = Arc::new(turn_tools);
+    let mcp_cleanup = prepared_mcp.map(|prepared| prepared.cleanup);
     match store.try_create_turn(user, session_id, &turn_id, turn_model.as_deref()) {
         MessageOutcome::Ok(()) => {}
         // 登记守卫随函数返回被 drop，释放会话占用。
@@ -777,7 +1135,8 @@ pub(crate) async fn execute_turn_with_instructions(
         history_len,
         cancel,
         turn_registration,
-        approval_gate,
+        approval_gate: turn_approval_gate,
+        mcp: mcp_cleanup,
     };
     // 在独立任务里跑完整个回合与落库：HTTP 处理器被丢弃（连接中断/超时）时回合仍会收尾，
     // 不会把 running 回合留在库里。
@@ -804,6 +1163,23 @@ pub(crate) async fn execute_turn_with_instructions(
                     );
                 }
             }
+            // 任务异常退出时同样把本回合遗留的等待/执行中审批收敛为 failed，避免被误当作
+            // 可恢复的审批（重启恢复也会兜底标成 expired，绝不重放）。
+            if let Some(approval_store) = approval_store_for_cleanup.as_ref() {
+                let scope = SessionScope::new(user.id.clone(), user.tenant_id);
+                if let Err(error) = approval_store.finish_turn_approvals_for(
+                    &scope,
+                    session_id,
+                    &failure_turn_id,
+                    ApprovalTurnOutcome::Failed,
+                ) {
+                    warn!(
+                        turn_id = %failure_turn_id,
+                        %error,
+                        "failed to finalize approval records of an interrupted turn"
+                    );
+                }
+            }
             Err(TurnFailure::StorageUnavailable)
         }
     }
@@ -824,7 +1200,9 @@ struct TurnTask {
     history_len: usize,
     cancel: CancelHandle,
     turn_registration: TurnRegistration,
-    approval_gate: Arc<dyn ApprovalGate>,
+    approval_gate: Arc<TurnApprovalGate>,
+    /// 本回合的 MCP 清理句柄（仅当注册了 use_mcp 时存在）。
+    mcp: Option<crate::mcp_plugins::McpTurnCleanup>,
 }
 
 impl TurnTask {
@@ -842,8 +1220,11 @@ impl TurnTask {
             cancel,
             turn_registration,
             approval_gate,
+            mut mcp,
         } = self;
 
+        // 审批记录存储与回合/会话共用同一个 SQLite 库；非 SQLite 状态为 None（不落库）。
+        let approval_store = state.settings_store().cloned();
         let timed_out = Arc::new(AtomicBool::new(false));
         let timer = {
             let cancel = cancel.clone();
@@ -860,14 +1241,35 @@ impl TurnTask {
             })
         };
 
-        let runtime = AgentRuntime::new(provider, tools, approval_gate);
         let (events_tx, mut events_rx) = mpsc::channel::<RunEvent>(AGENT_EVENT_CHANNEL_CAPACITY);
+        // 本回合的 MCP 逐次审批会把 approval 事件发到同一个事件通道；通道与回合 id 必须在
+        // 运行时开始执行工具前就绪，否则 MCP 审批门 fail-closed。
+        *approval_gate
+            .events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(events_tx.clone());
+        let _ = approval_gate.turn_id.set(turn_id.clone());
+        // 上下文预算策略在回合启动时从真实运行时设置读取一次（热键：管理端更新后对后续
+        // 回合生效）；默认不限额。读取锁只在本行持有，不跨 await；锁中毒时回退到启动配置
+        // 的同名字段，而不是悄悄变成“不限额”以外的东西。
+        let context_policy = state
+            .runtime_settings()
+            .read()
+            .map(|settings| settings.context_policy().clone())
+            .unwrap_or_else(|_| state.config().context_policy.clone());
+        let runtime = AgentRuntime::new(
+            provider,
+            tools,
+            approval_gate.clone() as Arc<dyn ApprovalGate>,
+        )
+        .with_context_policy(context_policy);
         let store = state.session_store().clone();
 
         let run = {
             let cancel = cancel.clone();
             let session_id = session_id.clone();
             let turn_id = turn_id.clone();
+            let events_slot = Arc::clone(&approval_gate.events);
             async move {
                 let outcome = runtime
                     .run_turn(
@@ -880,6 +1282,10 @@ impl TurnTask {
                         &cancel,
                     )
                     .await;
+                // 运行时已结束，不再需要额外的发送端克隆；清空后关闭通道，事件消费者才能退出。
+                *events_slot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 // 关闭事件通道，让消费者在运行时结束（含返回错误）后读到 `None` 并退出。
                 drop(events_tx);
                 outcome
@@ -896,6 +1302,7 @@ impl TurnTask {
             let turn_id = turn_id.clone();
             let secrets = secrets.clone();
             let cancel = cancel.clone();
+            let approval_store = approval_store.clone();
             async move {
                 let mut storage_failed = false;
                 while let Some(event) = events_rx.recv().await {
@@ -917,6 +1324,13 @@ impl TurnTask {
                     match store.try_append_run_event(&user, &session_id, &turn_id, &kind, &payload)
                     {
                         MessageOutcome::Ok(()) => {
+                            finish_tool_approval_from_event(
+                                approval_store.as_deref(),
+                                &user,
+                                &session_id,
+                                &turn_id,
+                                &event,
+                            );
                             event_bus.publish(EventScope::for_session(&user, &session_id), payload);
                         }
                         MessageOutcome::NotFound | MessageOutcome::Unavailable => {
@@ -932,6 +1346,13 @@ impl TurnTask {
         };
         let (outcome, event_storage_failed) = tokio::join!(run, drain);
         timer.abort();
+        // 回合结束后显式关闭本回合的 MCP 子进程（等待退出/回收），再把缓冲的 MCP 审计事件
+        // （仅元数据）写入现有 audit_events 表。失败路径也会走到这里；Drop 另有 shutdown 兜底。
+        if let Some(cleanup) = mcp.as_mut() {
+            cleanup
+                .finish(state.mcp_server_store().map(|store| store.as_ref()))
+                .await;
+        }
         // runtime 已经结束（完成/失败/取消），终态不再可改变：先撤回 active 登记与未决票据，
         // 再做消息/回合落库。这样取消路由不会在终态已定时仍报告 cancelled，也不会把旧票据
         // 带到下一个回合。
@@ -1029,6 +1450,28 @@ impl TurnTask {
                 return Err(TurnFailure::StorageUnavailable);
             }
         }
+        // 回合终态确定后收敛本回合遗留的审批记录：waiting_approval 不再可决定（expired /
+        // cancelled），running 随回合终态收敛；不重放、不恢复任何工具调用。落库失败只记录
+        // 服务端日志，下次启动恢复会把这些记录标为 expired。
+        if let Some(store) = approval_store.as_ref() {
+            let scope = SessionScope::new(user.id.clone(), user.tenant_id);
+            let outcome = match final_status {
+                TurnTerminalStatus::Completed => ApprovalTurnOutcome::Completed,
+                TurnTerminalStatus::Failed => ApprovalTurnOutcome::Failed,
+                TurnTerminalStatus::Cancelled => {
+                    if timed_out.load(Ordering::SeqCst) {
+                        ApprovalTurnOutcome::TimedOut
+                    } else {
+                        ApprovalTurnOutcome::Cancelled
+                    }
+                }
+            };
+            if let Err(error) =
+                store.finish_turn_approvals_for(&scope, &session_id, &turn_id, outcome)
+            {
+                error!(turn_id = %turn_id, %error, "failed to finalize turn approval records");
+            }
+        }
         if storage_failed {
             return Err(TurnFailure::StorageUnavailable);
         }
@@ -1041,6 +1484,44 @@ impl TurnTask {
             output_tokens: usage.output_tokens,
             error: final_error,
         })
+    }
+}
+
+/// 把一条已成功落库的 `tool_result` 事件映射到审批记录：`running` → `completed` / `failed`。
+///
+/// 只处理当前回合、当前 `tool_call_id` 且仍为 `running` 的记录（reject 已直接 completed，
+/// 等待中的记录不会因此改变）；非审批工具的结果事件是空操作。
+fn finish_tool_approval_from_event(
+    store: Option<&SqliteStore>,
+    user: &AuthUser,
+    session_id: &str,
+    turn_id: &str,
+    event: &RunEvent,
+) {
+    let Some(store) = store else {
+        return;
+    };
+    if event.r#type != EventType::ToolResult {
+        return;
+    }
+    let Some(tool_call_id) = event.data.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let failed = event
+        .data
+        .get("error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let scope = SessionScope::new(user.id.clone(), user.tenant_id);
+    if let Err(error) =
+        store.finish_turn_approval_tool_for(&scope, session_id, turn_id, tool_call_id, failed)
+    {
+        warn!(
+            turn_id = %turn_id,
+            tool_call = %tool_call_id,
+            %error,
+            "failed to record the approval tool result"
+        );
     }
 }
 

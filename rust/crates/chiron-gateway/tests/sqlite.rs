@@ -1179,8 +1179,10 @@ async fn sqlite_storage_errors_fail_closed_without_leaking_details() {
     let session_before = read_json(response).await["data"].clone();
 
     // 消息表故障：消息路由统一 500 且不泄漏细节；会话仍可读取，失败的追加不改变 updated_at。
+    // v18 的 attachments 同时外键引用 sessions / messages，故障注入前先移除附件表，才能继续
+    // 模拟“消息表被删、会话表仍在”的状态。
     let raw = rusqlite::Connection::open(&path).expect("open raw connection");
-    raw.execute_batch("DROP TABLE messages;")
+    raw.execute_batch("DROP TABLE IF EXISTS attachments; DROP TABLE messages;")
         .expect("drop messages table");
     drop(raw);
 

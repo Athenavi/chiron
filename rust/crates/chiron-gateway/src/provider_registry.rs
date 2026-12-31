@@ -13,7 +13,7 @@ use chiron_engine::{
 };
 use chiron_store::{ProviderKind, ProviderRecord};
 
-use crate::AppState;
+use crate::{AgentService, AppState};
 
 /// 已构造好的、可用于一次真实 Provider 调用的运行配置。
 pub(crate) struct BuiltProvider {
@@ -76,6 +76,9 @@ pub(crate) enum ProviderResolveError {
     Store,
     /// 默认 Provider 存在但当前无法构造（例如引用的环境变量缺失）。
     Provider(ProviderBuildError),
+    /// Agent Profile 指定了模型名，但没有任何启用的 Provider 提供该模型，且旧环境变量
+    /// Provider 也不是为该模型配置的。调用方必须失败，不能静默改用默认 Provider / 其它模型。
+    NoProviderForModel,
 }
 
 /// 客户端安全描述“凭据是否已配置”：有环境变量引用且当前进程环境中非空。
@@ -102,6 +105,28 @@ pub(crate) fn build_provider_with_lookup<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
+    build_provider_for_model_with_lookup(record, &record.default_model, lookup)
+}
+
+/// 用记录中除模型外的配置与**指定的模型名**构造真实 Provider。
+///
+/// 用于 Agent Profile 指定 `model` 的运行：Provider 的 Chat Completions 请求必须发送
+/// Profile 选择的模型，而不是该记录的 `default_model`。凭据解析规则与 [`build_provider`] 相同。
+pub(crate) fn build_provider_with_model(
+    record: &ProviderRecord,
+    model: &str,
+) -> Result<BuiltProvider, ProviderBuildError> {
+    build_provider_for_model_with_lookup(record, model, |name| std::env::var(name).ok())
+}
+
+fn build_provider_for_model_with_lookup<F>(
+    record: &ProviderRecord,
+    model: &str,
+    lookup: F,
+) -> Result<BuiltProvider, ProviderBuildError>
+where
+    F: Fn(&str) -> Option<String>,
+{
     if record.kind != ProviderKind::OpenAiCompatible {
         return Err(ProviderBuildError::UnsupportedKind);
     }
@@ -114,7 +139,7 @@ where
     };
     let config = OpenAiCompatibleConfig::new(
         record.base_url.clone(),
-        record.default_model.clone(),
+        model.to_owned(),
         ApiKey::new(api_key.clone()),
     );
     let provider =
@@ -126,7 +151,7 @@ where
     };
     Ok(BuiltProvider {
         provider: Arc::new(provider),
-        model: record.default_model.clone(),
+        model: model.to_owned(),
         redacted_secrets,
     })
 }
@@ -151,6 +176,55 @@ pub(crate) fn resolve_turn_provider(
     build_provider(&record)
         .map(Some)
         .map_err(ProviderResolveError::Provider)
+}
+
+/// 解析一次 Agent Profile 运行应使用的 Provider 与模型。
+///
+/// - `requested_model` 为空（Profile 未配置 `model`）：语义与 [`resolve_turn_provider`]
+///   完全相同——启用中的默认 Provider 优先；没有时返回 `Ok(None)`，由调用方沿用旧环境变量
+///   Provider；
+/// - `requested_model` 非空：只接受**启用的、`models` 列表包含该模型名**的注册表 Provider，
+///   默认 Provider 优先（`list_providers` 已按默认优先、名称排序），否则按该顺序取第一个。
+///   命中的记录以请求的模型名构造（不是记录的 `default_model`）；构造失败直接返回
+///   `Provider(..)`，不尝试下一个匹配项；
+/// - 注册表没有匹配时：只有当旧环境变量 Provider 已配置且其模型就是这个模型名
+///   （[`AgentService::model`] 或 Provider 自报的模型）才返回 `Ok(None)` 沿用旧 Provider；
+///   否则返回 [`ProviderResolveError::NoProviderForModel`]，绝不静默换模型或改用默认 Provider。
+pub(crate) fn resolve_profile_provider(
+    state: &AppState,
+    agent: &AgentService,
+    requested_model: Option<&str>,
+) -> Result<Option<BuiltProvider>, ProviderResolveError> {
+    let Some(model) = requested_model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    else {
+        return resolve_turn_provider(state);
+    };
+    if let Some(store) = state.model_provider_store() {
+        let records = store
+            .list_providers()
+            .map_err(|_| ProviderResolveError::Store)?;
+        if let Some(record) = records
+            .into_iter()
+            .find(|record| record.enabled && record.models.iter().any(|item| item == model))
+        {
+            return build_provider_with_model(&record, model)
+                .map(Some)
+                .map_err(ProviderResolveError::Provider);
+        }
+    }
+    if legacy_provider_matches_model(agent, model) {
+        Ok(None)
+    } else {
+        Err(ProviderResolveError::NoProviderForModel)
+    }
+}
+
+/// 旧环境变量 Provider 是否正是为 `model` 配置的（未配置回退 Provider 时恒为 false）。
+fn legacy_provider_matches_model(agent: &AgentService, model: &str) -> bool {
+    agent.has_fallback_provider()
+        && (agent.model() == Some(model) || agent.provider().info().model.as_deref() == Some(model))
 }
 
 #[cfg(test)]

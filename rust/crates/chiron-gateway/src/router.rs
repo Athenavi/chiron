@@ -31,7 +31,11 @@
 //! - `POST {sessions_path}/{id}/approvals/{tool_call_id}`：交付一个工具审批决定
 //!   （`approve` / `reject` / `edit`），请求体只接受 `decision`、可选 `arguments` 与可选
 //!   `reason`；需要 `chat:write`；只有当前用户 + 租户 + 会话下的未决票据可决定，成功 200
-//!   `{"accepted":true}`，其他（含已消费/不存在/不属于自己）一律 404，非法请求体 400；
+//!   `{"accepted":true}`，已过期（等待超时/重启恢复）409 `approval_expired` 且不执行工具，
+//!   其他（含已消费/不存在/不属于自己）一律 404，非法请求体 400；
+//! - `GET {sessions_path}/{id}/pending-approvals`：列出当前用户/租户会话中真实的
+//!   `waiting_approval` / `running` / `expired` 审批记录（含 tool_call 信息），需要 `chat:read`；
+//!   会话不存在或属于他人 404；
 //! - `POST {sessions_path}/{id}/cancel`：取消当前用户 + 租户 + 会话下的 active 回合（同一
 //!   作用域同时最多一个）；
 //!   请求体只接受 `{}`，需要 `chat:write`；有活动回合 200 `{"cancelled":true}`，否则 404；
@@ -83,7 +87,11 @@ use tower_http::trace::TraceLayer;
 use tracing::warn;
 
 use crate::AppState;
+use crate::agent::approvals_recovery::{
+    ApprovalRouteOutcome, approval_expired, decide_persisted_approval,
+};
 use crate::agent::{TurnFailure, execute_turn};
+use crate::attachments::AttachmentOutcome;
 use crate::auth::{
     AuthUser, PasswordChangeOutcome, ProfileUpdateOutcome, normalize_profile_name,
     validate_new_password,
@@ -163,7 +171,14 @@ pub fn router(state: AppState) -> Router {
         model_providers_path.trim_end_matches('/')
     );
     let plugins_path = crate::plugins::PLUGINS_PATH.to_owned();
-    let plugins_tool_path = format!("{}/{{name}}", crate::plugins::PLUGINS_TOOLS_PATH);
+    // MCP capability preferences use names such as `mcp:server/tool`, so the final
+    // path segment must be allowed to contain `/` (captured as a wildcard).
+    let plugins_tool_path = format!("{}/{{*name}}", crate::plugins::PLUGINS_TOOLS_PATH);
+    let mcp_plugins_path = crate::mcp_plugins::MCP_PLUGINS_PATH.to_owned();
+    let mcp_plugin_item_path = crate::mcp_plugins::MCP_PLUGIN_ITEM_PATH.to_owned();
+    let mcp_plugin_status_path = crate::mcp_plugins::MCP_PLUGIN_STATUS_PATH.to_owned();
+    let mcp_plugin_health_path = crate::mcp_plugins::MCP_PLUGIN_HEALTH_PATH.to_owned();
+    let mcp_plugin_tools_path = crate::mcp_plugins::MCP_PLUGIN_TOOLS_PATH.to_owned();
     let memories_path = "/v1/memories".to_owned();
     let memory_item_path = format!("{memories_path}/{{id}}");
     let memories_purge_path = format!("{memories_path}/purge");
@@ -180,17 +195,48 @@ pub fn router(state: AppState) -> Router {
     let workspace_path = DEFAULT_WORKSPACE_PATH;
     let workspace_tree_path = format!("{}/tree", workspace_path.trim_end_matches('/'));
     let workspace_file_path = format!("{}/file", workspace_path.trim_end_matches('/'));
+    let workspace_directory_path = format!("{}/directory", workspace_path.trim_end_matches('/'));
+    let workspace_rename_path = format!("{}/rename", workspace_path.trim_end_matches('/'));
+    let workspace_delete_path = format!("{}/delete", workspace_path.trim_end_matches('/'));
+    let workspace_search_path = format!("{}/search", workspace_path.trim_end_matches('/'));
+    let workspace_git_status_path = format!("{}/git/status", workspace_path.trim_end_matches('/'));
+    let workspace_git_diff_path = format!("{}/git/diff", workspace_path.trim_end_matches('/'));
     let knowledge_path = DEFAULT_KNOWLEDGE_PATH;
     let knowledge_bases_path = format!("{}/bases", knowledge_path.trim_end_matches('/'));
     let knowledge_base_path = format!("{knowledge_bases_path}/{{kb_id}}");
     let knowledge_documents_path = format!("{knowledge_bases_path}/{{kb_id}}/documents");
     let knowledge_document_path = format!("{knowledge_bases_path}/{{kb_id}}/documents/{{doc_id}}");
     let knowledge_search_path = format!("{}/search", knowledge_path.trim_end_matches('/'));
+    // 文档级摄取 / chunks 路由以全局唯一的 doc_id 定位，归属仍由认证用户 + 租户在存储层过滤。
+    let knowledge_document_item_path = format!(
+        "{}/documents/{{doc_id}}",
+        knowledge_path.trim_end_matches('/')
+    );
+    let knowledge_document_ingest_path = format!("{knowledge_document_item_path}/ingest");
+    let knowledge_document_chunks_path = format!("{knowledge_document_item_path}/chunks");
+    let knowledge_ingest_job_path = format!(
+        "{}/ingest-jobs/{{job_id}}",
+        knowledge_path.trim_end_matches('/')
+    );
     let session_item_path = format!("{}/{{id}}", sessions_path.trim_end_matches('/'));
     let session_messages_path = format!("{}/{{id}}/messages", sessions_path.trim_end_matches('/'));
     let session_turns_path = format!("{}/{{id}}/turns", sessions_path.trim_end_matches('/'));
+    let session_attachments_path =
+        format!("{}/{{id}}/attachments", sessions_path.trim_end_matches('/'));
+    let session_attachment_item_path = format!(
+        "{}/{{id}}/attachments/{{attachment_id}}",
+        sessions_path.trim_end_matches('/')
+    );
+    let session_attachment_content_path = format!(
+        "{}/{{id}}/attachments/{{attachment_id}}/content",
+        sessions_path.trim_end_matches('/')
+    );
     let session_approvals_path = format!(
         "{}/{{id}}/approvals/{{tool_call_id}}",
+        sessions_path.trim_end_matches('/')
+    );
+    let session_pending_approvals_path = format!(
+        "{}/{{id}}/pending-approvals",
         sessions_path.trim_end_matches('/')
     );
     let session_cancel_path = format!("{}/{{id}}/cancel", sessions_path.trim_end_matches('/'));
@@ -205,8 +251,40 @@ pub fn router(state: AppState) -> Router {
                 .post(create_auth_session)
                 .delete(delete_auth_session),
         )
+        .route(
+            crate::two_factor::AUTH_LOGIN_ALIAS_PATH,
+            post(create_password_only_login),
+        )
+        .route(
+            crate::two_factor::TWO_FACTOR_PATH,
+            get(crate::two_factor::read_two_factor_status),
+        )
+        .route(
+            crate::two_factor::TWO_FACTOR_SETUP_PATH,
+            post(crate::two_factor::setup_two_factor),
+        )
+        .route(
+            crate::two_factor::TWO_FACTOR_ENABLE_PATH,
+            post(crate::two_factor::enable_two_factor),
+        )
+        .route(
+            crate::two_factor::TWO_FACTOR_DISABLE_PATH,
+            post(crate::two_factor::disable_two_factor),
+        )
+        .route(
+            crate::two_factor::TWO_FACTOR_RECOVERY_CODES_PATH,
+            post(crate::two_factor::regenerate_two_factor_recovery_codes),
+        )
         .route("/v1/auth/profile", patch(update_auth_profile))
         .route("/v1/auth/password", post(change_auth_password))
+        .route(
+            crate::api_keys::API_KEYS_PATH,
+            get(crate::api_keys::list_api_keys).post(crate::api_keys::create_api_key),
+        )
+        .route(
+            crate::api_keys::API_KEY_ITEM_PATH,
+            get(crate::api_keys::get_api_key).delete(crate::api_keys::revoke_api_key),
+        )
         .route(sessions_path, get(list_sessions).post(create_session))
         .route(
             &session_item_path,
@@ -236,6 +314,28 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&plugins_path, get(crate::plugins::read_plugins))
         .route(&plugins_tool_path, put(crate::plugins::set_tool_enabled))
+        .route(
+            &mcp_plugins_path,
+            get(crate::mcp_plugins::list_mcp_servers).post(crate::mcp_plugins::create_mcp_server),
+        )
+        .route(
+            &mcp_plugin_item_path,
+            get(crate::mcp_plugins::get_mcp_server)
+                .put(crate::mcp_plugins::update_mcp_server)
+                .delete(crate::mcp_plugins::delete_mcp_server),
+        )
+        .route(
+            &mcp_plugin_status_path,
+            get(crate::mcp_plugins::read_mcp_server_status),
+        )
+        .route(
+            &mcp_plugin_health_path,
+            get(crate::mcp_plugins::read_mcp_server_health),
+        )
+        .route(
+            &mcp_plugin_tools_path,
+            get(crate::mcp_plugins::read_mcp_server_tools),
+        )
         .route(&market_catalog_path, get(crate::market::list_catalog))
         .route(&market_install_path, post(crate::market::install_item))
         .route(&notifications_path, get(list_notifications))
@@ -304,7 +404,33 @@ pub fn router(state: AppState) -> Router {
         .route(&workspace_tree_path, get(crate::workspace::list_workspace))
         .route(
             &workspace_file_path,
-            get(crate::workspace::read_workspace_file).put(crate::workspace::write_workspace_file),
+            get(crate::workspace::read_workspace_file)
+                .put(crate::workspace::write_workspace_file)
+                .post(crate::workspace::create_workspace_file),
+        )
+        .route(
+            &workspace_directory_path,
+            post(crate::workspace::create_workspace_directory),
+        )
+        .route(
+            &workspace_rename_path,
+            post(crate::workspace::rename_workspace_entry),
+        )
+        .route(
+            &workspace_delete_path,
+            post(crate::workspace::delete_workspace_entry),
+        )
+        .route(
+            &workspace_search_path,
+            get(crate::workspace::search_workspace),
+        )
+        .route(
+            &workspace_git_status_path,
+            get(crate::workspace::read_git_status),
+        )
+        .route(
+            &workspace_git_diff_path,
+            get(crate::workspace::read_git_diff),
         )
         .route(
             &knowledge_bases_path,
@@ -328,7 +454,21 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             &knowledge_search_path,
-            get(crate::knowledge::search_documents),
+            get(crate::knowledge::search_documents)
+                .post(crate::knowledge_ingest::search_documents_post),
+        )
+        .route(
+            &knowledge_document_ingest_path,
+            get(crate::knowledge_ingest::get_latest_ingest_job)
+                .post(crate::knowledge_ingest::ingest_document),
+        )
+        .route(
+            &knowledge_document_chunks_path,
+            get(crate::knowledge_ingest::list_chunks),
+        )
+        .route(
+            &knowledge_ingest_job_path,
+            get(crate::knowledge_ingest::get_ingest_job),
         )
         .route(
             &session_messages_path,
@@ -364,11 +504,42 @@ pub fn router(state: AppState) -> Router {
         ))
         .with_state(state.clone());
 
+    // 附件路由同样自带独立的请求体上限：512 KiB 原始字节经 base64 + JSON 包装后必须真实
+    // 可达，默认 64 KiB 的通用上限不作用于这组路由；其它路由的上限不变。
+    let attachment_body_limit = crate::attachments::ATTACHMENT_UPLOAD_BODY_MAX_BYTES;
+    let attachments_router = Router::new()
+        .route(
+            &session_attachments_path,
+            get(crate::attachments::list_attachments).post(crate::attachments::upload_attachment),
+        )
+        .route(
+            &session_attachment_item_path,
+            get(crate::attachments::get_attachment).delete(crate::attachments::delete_attachment),
+        )
+        .route(
+            &session_attachment_content_path,
+            get(crate::attachments::get_attachment_content),
+        )
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            timeout,
+        ))
+        .layer(RequestBodyLimitLayer::new(attachment_body_limit))
+        .layer(middleware::from_fn_with_state(
+            attachment_body_limit,
+            enforce_content_length,
+        ))
+        .with_state(state.clone());
+
     // 回合路由不套普通请求超时：LLM 回合可能远超 15s。超时由 execute_turn 内部的
     // CancelHandle（config.turn_timeout）处理，确保超时也能把回合落成 cancelled。
     let turns_router = Router::new()
         .route(&session_turns_path, post(create_turn))
         .route(&session_approvals_path, post(decide_turn_approval))
+        .route(
+            &session_pending_approvals_path,
+            get(crate::agent::approvals_recovery::list_pending_approvals),
+        )
         .route(&session_cancel_path, post(cancel_turn))
         // 探活最多等待 `MODELS_PROBE_TIMEOUT`（≤ request_timeout），由处理器自己分类超时；
         // 不套通用 TimeoutLayer，避免在通用超时到达时返回无结构的 408。
@@ -398,7 +569,8 @@ pub fn router(state: AppState) -> Router {
             max_body_bytes,
             enforce_content_length,
         ))
-        .merge(media_router);
+        .merge(media_router)
+        .merge(attachments_router);
 
     // TraceLayer 只记录 method / path（不打印头，避免泄漏 Authorization）与状态码、耗时。
     app = app.layer(
@@ -550,6 +722,15 @@ struct AuthSessionRequest {
     /// 口令。
     #[serde(default)]
     password: Option<String>,
+    /// 第二因素验证码（6 位 TOTP 或一次性恢复码）；未启用 2FA 时忽略。
+    #[serde(default)]
+    code: Option<String>,
+    /// 恢复码别名（与 `code` 等价，便于客户端显式提交恢复码）。
+    #[serde(default)]
+    recovery_code: Option<String>,
+    /// TOTP 别名（与 `code` 等价）。
+    #[serde(default)]
+    totp: Option<String>,
 }
 
 impl AuthSessionRequest {
@@ -559,6 +740,19 @@ impl AuthSessionRequest {
             self.identifier.as_deref(),
             self.email.as_deref(),
             self.username.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|candidate| !candidate.is_empty())
+    }
+
+    /// 取第一个非空的第二因素验证码（`code` → `totp` → `recovery_code`）。
+    fn second_factor(&self) -> Option<&str> {
+        [
+            self.code.as_deref(),
+            self.totp.as_deref(),
+            self.recovery_code.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -627,7 +821,7 @@ struct SavePreferencesRequest {
     language: String,
 }
 
-/// `POST /v1/sessions/{id}/messages` 的请求体：只接受 `content` 字段。
+/// `POST /v1/sessions/{id}/messages` 的请求体：只接受 `content` 与可选的 `attachmentIds`。
 ///
 /// `role` 等其他字段一律作为非法请求拒绝（`deny_unknown_fields`），消息角色只由服务端决定。
 #[derive(Debug, Default, serde::Deserialize)]
@@ -636,6 +830,21 @@ struct CreateMessageRequest {
     /// 消息正文；缺失、空白或超长由处理器拒绝，合法内容原样保存。
     #[serde(default)]
     content: Option<String>,
+    /// 要绑定到这条用户消息的附件 id（同一会话内、尚未绑定的附件）。
+    #[serde(default, rename = "attachmentIds")]
+    attachment_ids: Vec<String>,
+}
+
+/// `POST /v1/sessions/{id}/turns` 的请求体：只接受可选的 `attachmentIds`。
+///
+/// 省略 / 空数组等价于旧行为（`{}`）。非空时先把这些附件绑定到会话最近一条用户消息，
+/// 再把渲染后的上下文交给同一个 Agent 回合；其他字段与旧接口一样按 400 拒绝。
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateTurnRequest {
+    /// 要绑定到最近一条用户消息的附件 id（同一会话内、尚未绑定的附件）。
+    #[serde(default, rename = "attachmentIds")]
+    attachment_ids: Vec<String>,
 }
 
 /// `POST {sessions_path}/{id}/approvals/{tool_call_id}` 的请求体。
@@ -677,7 +886,7 @@ pub(crate) async fn read_json_body(
 }
 
 /// 把 JSON 值转换成处理器用的结构；`null` 取默认值，结构不符返回 400。
-fn parse_body<T: DeserializeOwned + Default>(value: Value) -> Result<T, Response> {
+pub(crate) fn parse_body<T: DeserializeOwned + Default>(value: Value) -> Result<T, Response> {
     if value.is_null() {
         return Ok(T::default());
     }
@@ -738,7 +947,7 @@ fn invalid_new_password() -> Response {
 }
 
 /// 400 `invalid_current_password`：已有口令账号改密时未提供当前口令。
-fn current_password_required() -> Response {
+pub(crate) fn current_password_required() -> Response {
     error_response(
         StatusCode::BAD_REQUEST,
         ERROR_CODE_CURRENT_PASSWORD,
@@ -747,7 +956,7 @@ fn current_password_required() -> Response {
 }
 
 /// 400 `invalid_current_password`：当前口令不正确，或并发写入导致旧摘要失效。
-fn current_password_incorrect() -> Response {
+pub(crate) fn current_password_incorrect() -> Response {
     error_response(
         StatusCode::BAD_REQUEST,
         ERROR_CODE_CURRENT_PASSWORD,
@@ -765,7 +974,7 @@ fn password_unchanged() -> Response {
 }
 
 /// 404 `not_found`：会话不存在。
-fn session_not_found() -> Response {
+pub(crate) fn session_not_found() -> Response {
     error_response(
         StatusCode::NOT_FOUND,
         ERROR_CODE_NOT_FOUND,
@@ -823,35 +1032,96 @@ fn unauthorized() -> Response {
     )
 }
 
-/// 只校验有效的 Bearer 令牌并返回当前用户；用于不依赖角色权限点的本人资料/改密接口。
-fn require_authenticated(state: &AppState, headers: &HeaderMap) -> Result<AuthUser, Response> {
+/// 只接受有效的**登录会话** Bearer 令牌并返回当前用户。
+///
+/// 用于本人资料 / 改密 / API Key 管理等只允许交互式登录的路由：有效 API Key 访问返回
+/// 403（凭据有效但认证方式不允许），缺失或无效令牌返回 401。
+pub(crate) fn require_authenticated(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AuthUser, Response> {
     let Some(token) = bearer_token(headers) else {
         return Err(unauthorized());
     };
-    state
-        .auth_store()
-        .resolve_token(&token)
-        .ok_or_else(unauthorized)
+    if let Some(user) = state.auth_store().resolve_token(&token) {
+        return Ok(user);
+    }
+    if crate::api_keys::is_active_api_key_token(state, &token) {
+        return Err(crate::api_keys::session_only_forbidden());
+    }
+    Err(unauthorized())
+}
+
+/// 角色 / scope 缺少请求的权限点：403（不包含角色、scope 或内部细节）。
+fn insufficient_permissions() -> Response {
+    error_response(
+        StatusCode::FORBIDDEN,
+        ERROR_CODE_FORBIDDEN,
+        ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
+    )
 }
 
 /// 认证与授权：解析 Bearer 令牌并校验 RBAC 权限点，成功时返回当前认证用户。
 ///
-/// 失败时返回统一的 401（令牌缺失/无效）或 403（角色缺少权限）响应，
+/// 登录会话令牌按当前角色校验 RBAC 权限。`Authorization: Bearer` 中的 API Key 也可通过
+/// 此入口认证，但必须**同时**满足：请求的权限点在 API Key 白名单内、该 Key 的 scopes 明确
+/// 包含该权限、当前用户角色仍拥有该权限（三者取交集，绝不放大权限）。API Key 没有任何
+/// 管理类权限，且 `last_used_at` 在认证成功时更新。角色降级、Key 吊销 / 删除或用户删除
+/// 立即生效。
+///
+/// 失败时返回统一的 401（令牌缺失/无效/已吊销）或 403（角色或 Key 缺少权限）响应，
 /// 文案只来自 [`crate::config`]，不包含令牌、角色或内部错误细节。
 pub(crate) fn require_permission(
     state: &AppState,
     headers: &HeaderMap,
     permission: &str,
 ) -> Result<AuthUser, Response> {
-    let user = require_authenticated(state, headers)?;
-    if !rbac::can(&user.role, permission) {
-        return Err(error_response(
-            StatusCode::FORBIDDEN,
-            ERROR_CODE_FORBIDDEN,
-            ERROR_MESSAGE_INSUFFICIENT_PERMISSIONS,
-        ));
+    let Some(token) = bearer_token(headers) else {
+        return Err(unauthorized());
+    };
+    if let Some(user) = state.auth_store().resolve_token(&token) {
+        if !rbac::can(&user.role, permission) {
+            return Err(insufficient_permissions());
+        }
+        return Ok(user);
     }
-    Ok(user)
+    if let Some(principal) = crate::api_keys::authenticate_api_key_token(state, &token) {
+        if !crate::api_keys::api_key_allows(&principal, permission) {
+            return Err(insufficient_permissions());
+        }
+        return Ok(principal.user);
+    }
+    Err(unauthorized())
+}
+
+/// 回合 / 工具执行类路由的认证与授权（`POST .../turns`、审批决定、`POST /v1/agents/{id}/run`）。
+///
+/// 登录会话令牌的语义与 [`require_permission`] 相同：按当前角色校验 `chat:write`，无需
+/// 额外 scope。API Key 则还必须同时拥有 `tools:execute`（Key 白名单、Key 自身 scopes 与当前
+/// 角色权限三者取交集）；只有 `chat:read` + `chat:write` 的 Key 发起回合、交付工具审批或
+/// 运行 Agent 一律 403。这样 Key 即使能写消息，也不能借回合执行工具/审批。
+pub(crate) fn require_turn_permission(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AuthUser, Response> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(unauthorized());
+    };
+    if let Some(user) = state.auth_store().resolve_token(&token) {
+        if !rbac::can(&user.role, rbac::PERM_CHAT_WRITE) {
+            return Err(insufficient_permissions());
+        }
+        return Ok(user);
+    }
+    if let Some(principal) = crate::api_keys::authenticate_api_key_token(state, &token) {
+        if !crate::api_keys::api_key_allows(&principal, rbac::PERM_CHAT_WRITE)
+            || !crate::api_keys::api_key_allows(&principal, rbac::PERM_TOOLS_EXECUTE)
+        {
+            return Err(insufficient_permissions());
+        }
+        return Ok(principal.user);
+    }
+    Err(unauthorized())
 }
 
 /// 签发会话令牌，返回 `{"success":true,"data":{"token","user"}}`。
@@ -886,6 +1156,11 @@ fn local_bootstrap_session(state: &AppState, peer: Option<IpAddr>) -> Response {
     let Some(user) = state.auth_store().try_ensure_local_owner() else {
         return internal_error();
     };
+    // 本地 owner 免密旁路不得绕过第二因素：即使该开关在启用 2FA 后被重新打开，
+    // 已启用 2FA 的账号也不能通过这里拿到会话（fail-closed，返回 403）。
+    if let Some(response) = crate::two_factor::local_bootstrap_two_factor_response(&state, &user) {
+        return response;
+    }
     issue_session(state, user)
 }
 
@@ -916,39 +1191,93 @@ async fn create_auth_session(State(state): State<AppState>, request: Request) ->
         Err(response) => return response,
     };
 
-    match (payload.identifier(), payload.password.as_deref()) {
+    let has_identifier = payload.identifier().is_some();
+    let has_password = payload.password.is_some();
+    if has_identifier && has_password {
         // 口令登录：标识 + 口令必须同时给出。
-        (Some(identifier), Some(password)) => {
-            let limiter = state.login_limiter();
-            let key = LoginAttemptKey::new(identifier, peer);
-            if let Err(retry_after) = limiter.begin_attempt(&key, Instant::now()) {
-                return login_rate_limited(retry_after);
-            }
-            match state.auth_store().verify_password(identifier, password) {
-                Some(user) => {
-                    limiter.clear(&key);
-                    issue_session(&state, user)
-                }
-                None => error_response(
-                    StatusCode::UNAUTHORIZED,
-                    ERROR_CODE_UNAUTHORIZED,
-                    ERROR_MESSAGE_INVALID_CREDENTIALS,
-                ),
-            }
-        }
-        // 只给了一半：明确按请求错误拒绝，不回退到免口令引导。
-        (Some(_), None) | (None, Some(_)) => error_response(
-            StatusCode::BAD_REQUEST,
-            ERROR_CODE_BAD_REQUEST,
-            ERROR_MESSAGE_CREDENTIALS_REQUIRED,
-        ),
+        password_login(&state, payload, peer).await
+    } else if !has_identifier && !has_password {
         // 无凭据：本地 owner 免口令引导，两道闸门（配置开关 + 来源是本机）。
-        (None, None) => local_bootstrap_session(&state, peer),
+        local_bootstrap_session(&state, peer)
+    } else {
+        // 只给了一半：明确按请求错误拒绝，不回退到免口令引导。
+        credentials_required()
+    }
+}
+
+/// `POST /v1/auth/login`（旧 Go 兼容别名）：只做口令 + 第二因素登录。
+///
+/// 与 `/v1/auth/session` 的差别是**永不回退到本地 owner 免口令引导**：空凭据/半凭据都按
+/// 请求错误拒绝。这样旧别名不会成为 `chiron-server` 外层免密引导守卫的绕行路径
+/// （server 已把无凭据的 `/v1/auth/session` 挡在网关之前）。
+async fn create_password_only_login(State(state): State<AppState>, request: Request) -> Response {
+    let peer = peer_addr(&request);
+    let max_body_bytes = state.config().max_body_bytes;
+    let body = match read_json_body(request, max_body_bytes).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let payload: AuthSessionRequest = match parse_body(body) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    if payload.identifier().is_none() || payload.password.is_none() {
+        return credentials_required();
+    }
+    password_login(&state, payload, peer).await
+}
+
+/// 400 `bad_request`：登录缺少标识或口令（或两者只给了一半）。
+fn credentials_required() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        ERROR_CODE_BAD_REQUEST,
+        ERROR_MESSAGE_CREDENTIALS_REQUIRED,
+    )
+}
+
+/// 口令（+ 可选第二因素）登录的共用路径；不包含任何免口令引导。
+async fn password_login(
+    state: &AppState,
+    payload: AuthSessionRequest,
+    peer: Option<IpAddr>,
+) -> Response {
+    let Some(identifier) = payload.identifier().map(str::to_owned) else {
+        return credentials_required();
+    };
+    let Some(password) = payload.password.clone() else {
+        return credentials_required();
+    };
+    let limiter = state.login_limiter();
+    let key = LoginAttemptKey::new(&identifier, peer);
+    if let Err(retry_after) = limiter.begin_attempt(&key, Instant::now()) {
+        return login_rate_limited(retry_after);
+    }
+    match state.auth_store().verify_password(&identifier, &password) {
+        Some(user) => {
+            limiter.clear(&key);
+            // 口令通过后，已启用 2FA 的账号还必须验证并消费第二因素；
+            // 任何失败都会在签发会话令牌之前返回，未启用 2FA 的账号直接放行。
+            if let Err(response) = crate::two_factor::verify_login_second_factor(
+                state,
+                &user,
+                payload.second_factor(),
+                peer,
+            ) {
+                return response;
+            }
+            issue_session(state, user)
+        }
+        None => error_response(
+            StatusCode::UNAUTHORIZED,
+            ERROR_CODE_UNAUTHORIZED,
+            ERROR_MESSAGE_INVALID_CREDENTIALS,
+        ),
     }
 }
 
 /// 429 `too_many_requests`：统一错误体，并带 `Retry-After` 秒数。
-fn login_rate_limited(retry_after: Duration) -> Response {
+pub(crate) fn login_rate_limited(retry_after: Duration) -> Response {
     let mut response = error_response(
         StatusCode::TOO_MANY_REQUESTS,
         ERROR_CODE_TOO_MANY_REQUESTS,
@@ -1766,9 +2095,12 @@ fn invalid_message_content() -> Response {
 
 /// `POST /v1/sessions/{id}/messages`：向当前用户/租户的会话追加一条 `role=user` 消息。
 ///
-/// 请求体只接受 `{"content":"..."}`：`content` 必须非空白且不超过
-/// [`MESSAGE_CONTENT_MAX_BYTES`] 个 UTF-8 字节，原样保存（不 trim、不按 Markdown/HTML
-/// 解释）；缺少 `content`、空串、纯空白、超长、类型不符、未知字段或非法 JSON 均返回 400。
+/// 请求体只接受 `{"content":"...","attachmentIds":["att_..."]}`：没有附件时 `content` 必须
+/// 非空白且不超过 [`MESSAGE_CONTENT_MAX_BYTES`] 个 UTF-8 字节，原样保存（不 trim、不按
+/// Markdown/HTML 解释）；带 `attachmentIds` 时 `content` 可为空（纯附件消息），非空时同样
+/// 受 48 KiB 上限约束。附件上下文由服务端按真实字节渲染并追加进落库正文，消息与附件绑定
+/// 在同一个事务里完成；附件必须属于该会话且尚未绑定，已绑定 / 重复 / 超数量 400 或 409，
+/// 总字节超限 413，未知或他人的附件 / 会话 404。
 ///
 /// 状态码：
 /// - 201：`{"success":true,"data":{"id":"msg_...","session_id":"...","seq":1,"role":"user","content":"...","created_at":"..."}}`；
@@ -1797,16 +2129,44 @@ async fn create_message(
         Ok(payload) => payload,
         Err(response) => return response,
     };
-    let Some(content) = validate_message_content(payload.content.as_deref()) else {
-        return invalid_message_content();
+    let attachment_ids = payload.attachment_ids;
+    let content = if attachment_ids.is_empty() {
+        match validate_message_content(payload.content.as_deref()) {
+            Some(content) => content,
+            None => return invalid_message_content(),
+        }
+    } else {
+        // 带附件时允许纯附件消息（content 省略或为空白）；非空文本仍按原上限校验并原样保存。
+        match payload.content.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                if raw.len() > MESSAGE_CONTENT_MAX_BYTES {
+                    return invalid_message_content();
+                }
+                raw
+            }
+            _ => "",
+        }
     };
-    match state
-        .session_store()
-        .try_append_user_message(&user, &id, content)
-    {
-        MessageOutcome::Ok(message) => success_json(StatusCode::CREATED, message),
-        MessageOutcome::NotFound => session_not_found(),
-        MessageOutcome::Unavailable => internal_error(),
+    if attachment_ids.is_empty() {
+        return match state
+            .session_store()
+            .try_append_user_message(&user, &id, content)
+        {
+            MessageOutcome::Ok(message) => success_json(StatusCode::CREATED, message),
+            MessageOutcome::NotFound => session_not_found(),
+            MessageOutcome::Unavailable => internal_error(),
+        };
+    }
+    let Some(attachments) = state.attachment_store() else {
+        return internal_error();
+    };
+    match attachments.try_append_user_message(&user, &id, content, &attachment_ids) {
+        AttachmentOutcome::Success(message) => success_json(StatusCode::CREATED, message),
+        AttachmentOutcome::NotFound => session_not_found(),
+        AttachmentOutcome::Invalid => crate::attachments::invalid_attachment(),
+        AttachmentOutcome::TooLarge => crate::attachments::attachment_too_large(),
+        AttachmentOutcome::Conflict => crate::attachments::attachment_conflict(),
+        AttachmentOutcome::Unavailable => internal_error(),
     }
 }
 
@@ -1867,11 +2227,42 @@ async fn require_empty_object_body(
     }
 }
 
+/// 读取并校验 turn 请求体：只接受空对象 `{}` 或 `{"attachmentIds":["att_..."]}`。
+///
+/// 与旧的 `{}` 校验保持同样的拒绝面：空体、`null`、数组、未知字段或非法 JSON 都是 400；
+/// 超过 `max_body_bytes` 为 413。
+async fn parse_create_turn_request(
+    request: Request,
+    max_body_bytes: usize,
+) -> Result<CreateTurnRequest, Response> {
+    let bytes = to_bytes(request.into_body(), max_body_bytes)
+        .await
+        .map_err(|_| {
+            error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ERROR_CODE_PAYLOAD_TOO_LARGE,
+                ERROR_MESSAGE_PAYLOAD_TOO_LARGE,
+            )
+        })?;
+    // 先按 JSON 值校验必须是对象：serde 的结构体反序列化也接受位置参数数组（例如 `[]`），
+    // 直接 from_slice 会把 `[]` 当成默认值而放行，破坏旧的“只接受 JSON 对象”契约。
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid_request_body())?;
+    if !value.is_object() {
+        return Err(invalid_request_body());
+    }
+    serde_json::from_value::<CreateTurnRequest>(value).map_err(|_| invalid_request_body())
+}
+
 /// `POST /v1/sessions/{id}/turns`：对会话已持久化的消息执行一个文本 Agent 回合。
 ///
-/// 请求体只接受空 JSON 对象 `{}`（空体、`null`、数组、带字段对象或非法 JSON 均为 400）。
-/// 本接口**不追加** user 消息，直接使用该会话已落库的消息，因此至少需要一条 `user` 消息
-/// （否则 400）。回合使用注入的 Provider（见 [`AppState::with_provider`]）与工具注册表
+/// 请求体只接受空 JSON 对象 `{}` 或 `{"attachmentIds":["att_..."]}`（空体、`null`、数组、
+/// 未知字段或非法 JSON 均为 400）。本接口**不追加** user 消息，直接使用该会话已落库的消息，
+/// 因此至少需要一条 `user` 消息（否则 400）。带 `attachmentIds` 时，先把这些附件绑定到该
+/// 会话最近一条用户消息（要求它当前没有附件；已有附件 / 附件已绑定返回 409
+/// `attachment_conflict`），并把渲染后的附件上下文追加进这条消息；随后回合从历史读到的
+/// 正文就是发给 Provider 的正文。绑定在发起回合之前提交；若之后回合因 503 / 409 未能开始，
+/// 绑定仍然生效（消息已带附件上下文，下一次以 `{}` 发回合即可使用）。
+/// 回合使用注入的 Provider（见 [`AppState::with_provider`]）与工具注册表
 /// （见 [`crate::AgentService::with_tools`]，默认空表）；需要审批的工具通过
 /// `POST .../approvals/{tool_call_id}` 决定，运行中的回合通过 `POST .../cancel` 取消。
 /// 未注入 Agent/Provider 时 503。
@@ -1892,12 +2283,14 @@ async fn require_empty_object_body(
 ///
 /// 状态码：
 /// - 200：`{"success":true,"data":{"turn_id","status","messages","input_tokens","output_tokens","error"}}`；
-/// - 400 `bad_request`：请求体不是 `{}`，或会话没有任何 `user` 消息；
+/// - 400 `bad_request`：请求体不是 `{}` / `{"attachmentIds":[...]}`、附件 id 非法，或会话
+///   没有任何 `user` 消息；
 /// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
-/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
+/// - 403 `forbidden`：当前角色缺少 `chat:write` 权限，或 API Key 缺少 `tools:execute`；
 /// - 404 `not_found`：会话不存在或不属于当前用户/租户；
-/// - 409 `turn_conflict`：同一会话已有 active 回合（错误体为统一的 `success` / `code` /
-///   `error` / `message` 形状，不携带回合 id 等内部状态）；
+/// - 409 `turn_conflict`：同一会话已有 active 回合；`409 attachment_conflict`：附件已绑定 /
+///   最近一条用户消息已有附件（错误体为统一的 `success` / `code` / `error` / `message`
+///   形状，不携带回合 id 等内部状态）；
 /// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`；
 /// - 500 `internal_error`：存储不可用（不携带内部错误细节）；
 /// - 503 `service_unavailable`：未注入 Agent/Provider。
@@ -1907,12 +2300,27 @@ async fn create_turn(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+    // 回合会运行工具并可能触发审批：API Key 需要 tools:execute（会话令牌仍只需 chat:write）。
+    let user = match require_turn_permission(&state, &headers) {
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_empty_object_body(request, state.config().max_body_bytes).await {
-        return response;
+    let payload = match parse_create_turn_request(request, state.config().max_body_bytes).await {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    if !payload.attachment_ids.is_empty() {
+        let Some(attachments) = state.attachment_store() else {
+            return internal_error();
+        };
+        match attachments.try_bind_to_latest_user_message(&user, &id, &payload.attachment_ids) {
+            AttachmentOutcome::Success(_) => {}
+            AttachmentOutcome::NotFound => return session_not_found(),
+            AttachmentOutcome::Invalid => return crate::attachments::invalid_attachment(),
+            AttachmentOutcome::TooLarge => return crate::attachments::attachment_too_large(),
+            AttachmentOutcome::Conflict => return crate::attachments::attachment_conflict(),
+            AttachmentOutcome::Unavailable => return internal_error(),
+        }
     }
     match execute_turn(&state, &user, &id).await {
         Ok(turn) => success_json(StatusCode::OK, turn),
@@ -1927,7 +2335,8 @@ async fn create_turn(
 
 /// `POST {sessions_path}/{id}/approvals/{tool_call_id}`：交付当前用户工具审批决定。
 ///
-/// 需要有效 Bearer 与 `chat:write`。请求体是一个 JSON 对象，只接受：
+/// 需要有效 Bearer 与 `chat:write`；通过 API Key 认证时还必须同时拥有 `tools:execute`
+/// （只有 `chat:read` + `chat:write` 的 Key 返回 403）。请求体是一个 JSON 对象，只接受：
 /// - `decision`：必填，`approve` / `reject` / `edit`；
 /// - `arguments`：可选；出现时必须能按引擎 [`ApprovalArguments`] 规范化为 JSON 对象
 ///   （对象本体或其 JSON 字符串），`edit` 必须提供；
@@ -1939,12 +2348,18 @@ async fn create_turn(
 /// 其他会话、已消费或已清理的票据一律 404（不区分原因、不泄漏票据是否存在）。决定由服务端
 /// 填回 `session_id` / `tool_call_id`，请求体不能覆盖它们。
 ///
+/// 决定先写入 SQLite 审批记录（approve/edit → `running` 且 edit 记录编辑后的参数，reject →
+/// `completed`），成功后才交付进程内等待者。已过期（等待超时、回合超时或服务重启恢复）的
+/// 审批记录返回 409 `approval_expired`，不交付决定、不执行工具；用户应重新发起新回合，
+/// 旧工具调用不会被自动重放。`GET {sessions_path}/{id}/pending-approvals` 可读取真实状态。
+///
 /// 状态码：
 /// - 200：`{"success":true,"data":{"accepted":true}}`（决定已送达本回合的等待者）；
 /// - 400 `bad_request`：请求体不合法或不是约定的决定形态；
 /// - 401 `unauthorized`：缺少 Bearer 令牌，或令牌无效/已登出；
 /// - 403 `forbidden`：当前角色缺少 `chat:write` 权限；
 /// - 404 `not_found`：没有当前作用域下与路径匹配的 pending 审批票据（含已消费）；
+/// - 409 `approval_expired`：审批记录已过期/被启动恢复标为 `expired`，工具未执行；
 /// - 413 `payload_too_large`：请求体超过 `config.max_body_bytes`。
 async fn decide_turn_approval(
     State(state): State<AppState>,
@@ -1952,7 +2367,8 @@ async fn decide_turn_approval(
     Path((id, tool_call_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+    // 交付工具审批决定属于工具执行面：API Key 需要 tools:execute（会话令牌仍只需 chat:write）。
+    let user = match require_turn_permission(&state, &headers) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1978,13 +2394,25 @@ async fn decide_turn_approval(
     if decision == ApprovalDecision::Edit && arguments.is_none() {
         return invalid_request_body();
     }
-    let Some(agent) = state.agent() else {
+    if state.agent().is_none() {
         return session_not_found();
-    };
-    if agent.decide_approval(&user, &id, &tool_call_id, decision, arguments, reason) {
-        success_json(StatusCode::OK, ApprovalAcceptedPayload { accepted: true })
-    } else {
-        session_not_found()
+    }
+    match decide_persisted_approval(
+        &state,
+        &user,
+        &id,
+        &tool_call_id,
+        decision,
+        arguments,
+        reason,
+    ) {
+        ApprovalRouteOutcome::Accepted => {
+            success_json(StatusCode::OK, ApprovalAcceptedPayload { accepted: true })
+        }
+        ApprovalRouteOutcome::NotFound => session_not_found(),
+        // 过期/重启恢复后的审批记录：稳定 409，不交付决定、不执行工具。
+        ApprovalRouteOutcome::Expired => approval_expired(),
+        ApprovalRouteOutcome::Unavailable => internal_error(),
     }
 }
 

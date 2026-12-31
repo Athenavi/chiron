@@ -76,6 +76,25 @@ pub struct MessageToolCall {
     pub arguments: String,
 }
 
+/// 用户消息附带的附件安全元数据（不含内部存储键 / 路径 / 字节）。
+///
+/// 附件正文已经渲染进消息 `content`（与发给 Provider 的历史正文逐字节一致），客户端按
+/// `id` 另行下载；这里只暴露展示与校验所需字段。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAttachment {
+    /// 附件 id。
+    pub id: String,
+    /// 净化后的展示文件名。
+    pub filename: String,
+    /// 媒体类型（白名单之一）。
+    pub media_type: String,
+    /// 原始字节数。
+    pub size: u64,
+    /// 内容 SHA-256（64 位小写十六进制）。
+    pub sha256: String,
+}
+
 /// 一条对话消息的对外视图（`id` / `role` / `content` / `created_at` 对齐旧 Go `Message`）。
 ///
 /// `content` 原样保存与返回，不做 Markdown/HTML 解释；时间戳为 RFC 3339 UTC（秒精度）。
@@ -105,6 +124,9 @@ pub struct MessageRecord {
     /// tool 消息是否为错误结果（仅 tool 角色 metadata 校验通过时存在）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    /// 用户消息附带的附件元数据（仅 user 角色 metadata 校验通过时存在）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
 }
 
 impl MessageRecord {
@@ -119,6 +141,7 @@ impl MessageRecord {
             self.tool_call_id = Some(tool_call_id);
             self.is_error = Some(is_error);
         }
+        self.attachments = parse_user_attachments(&self.role, metadata);
     }
 }
 
@@ -174,6 +197,39 @@ pub(crate) fn parse_tool_result(role: &str, metadata: Option<&str>) -> Option<(S
     let raw = metadata.filter(|raw| !raw.trim().is_empty())?;
     let metadata = serde_json::from_str::<ToolResultMetadata>(raw).ok()?;
     (!metadata.tool_call_id.trim().is_empty()).then_some((metadata.tool_call_id, metadata.is_error))
+}
+
+/// `messages.metadata` 中用户附件的落库/解析形态。
+#[derive(Debug, Serialize, Deserialize)]
+struct UserAttachmentsMetadata {
+    #[serde(default)]
+    attachments: Vec<MessageAttachment>,
+}
+
+/// 仅对 `user` 角色解析 metadata 中的附件元数据白名单。
+///
+/// 缺失、空白、非法 JSON 或字段不符时返回空；未知键被忽略；逐项过滤掉缺少 id / 文件名 /
+/// 类型或摘要长度不正确的条目。原始 metadata 不保留、不进入响应。
+pub(crate) fn parse_user_attachments(role: &str, metadata: Option<&str>) -> Vec<MessageAttachment> {
+    if role != MESSAGE_ROLE_USER {
+        return Vec::new();
+    }
+    let Some(raw) = metadata.filter(|raw| !raw.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<UserAttachmentsMetadata>(raw) else {
+        return Vec::new();
+    };
+    parsed
+        .attachments
+        .into_iter()
+        .filter(|attachment| {
+            !attachment.id.trim().is_empty()
+                && !attachment.filename.trim().is_empty()
+                && !attachment.media_type.trim().is_empty()
+                && attachment.sha256.len() == 64
+        })
+        .collect()
 }
 
 /// Agent 历史回放使用的内部消息视图：在对外消息字段之外附带原始 `metadata`。
@@ -607,6 +663,7 @@ impl SessionStore for InMemorySessionStore {
             tool_calls: Vec::new(),
             tool_call_id: None,
             is_error: None,
+            attachments: Vec::new(),
         };
         stored.record.updated_at = created_at;
         stored.messages.push(message.clone());
@@ -1212,6 +1269,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: None,
             is_error: None,
+            attachments: Vec::new(),
         };
         record.project_tool_metadata(metadata);
         record

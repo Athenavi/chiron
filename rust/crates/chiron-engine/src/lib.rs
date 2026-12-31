@@ -20,12 +20,31 @@
 //! - [`mcp`]：[`mcp::McpClient`] / [`mcp::McpClientConfig`]：受控的 MCP stdio JSON-RPC 客户端
 //!   （显式可执行路径、最小环境、initialize / `tools/list` / `tools/call`、超时/取消、帧与
 //!   输出上限、子进程退出/杀进程清理）。只做 stdio，不做 HTTP/OAuth，也不自动注册工具。
+//! - [`mcp_tools`]：MCP 工具的通用适配层（P0-2 引擎侧）：多个 server 的配置目录与上层注入的
+//!   allowlist → 一个稳定的 `use_mcp` 代理（不把原始 MCP 工具暴露给模型）、每 server 独立懒
+//!   连接/会话复用/不可用标记、逐调用审批（默认全部需要审批，只读豁免可配置）、结果截断、
+//!   错误脱敏与可注入审计。`use_mcp` 的能力 id 为 `mcp:<server>/<tool>`，与 CUA 的
+//!   `use_capability` / `cua-driver_*` 命名空间互不冲突。
+//! - [`cua`]：本地 CUA 宿主（S4 最小垂直切片）：基于真实 `McpClient` 的驱动生命周期/发现/调用、
+//!   本地 `ConsentGate`（once/session/permanent、拒绝、撤销、可注入持久化）、隔离与无驱动时的
+//!   结构化 fail-closed 错误，以及可注册到 [`ToolRegistry`] 的 `use_capability` 适配器
+//!   （原始 CUA 工具不批量暴露给模型）。
 //! - [`workspace`]：[`workspace::Workspace`] / [`workspace::WorkspaceError`] 与
 //!   `list_files` / `read_file` / `search_files` / `write_file` / `edit_file` 受限工作区工具
 //!   （桌面与 CLI 共用；`write_file` 与 `edit_file` 需要审批，只读工具免审批，不提供 shell、
 //!   网络或删除能力）。
+//! - [`tools`]：受控的 Agent 核心工具包：需要审批的 `shell_exec` / `execute_python`（真实
+//!   本机 Python 3，非沙箱，工作区 cwd、最小环境、输出上限、超时/取消杀进程树）/
+//!   `run_in_background` / `job_kill`，只读的 `web_fetch`（SSRF/重定向/类型/大小/超时/取消）、
+//!   `git_status` / `git_diff`（复用 `workspace` 的只读实现）与 `job_output` / `job_list`
+//!   （会话隔离、输出上限、回合结束清理），以及免审批的 `todo_write`（会话级任务清单：
+//!   整份替换、校验、上限、进程内保留、工具结果回显状态）。[`tools::new_tool_registry`]
+//!   只含新工具，[`tools::agent_tool_registry`] 含既有文件工具与全部新工具。
 //! - [`runtime`]：[`AgentRuntime`] 回合循环（流式思考/文本 → 工具调用 → 审批 → 回灌续跑 →
 //!   唯一终态）及 `run_event` 字段映射说明。
+//! - [`context`]：[`ContextPolicy`] / [`apply_context_policy`]：每次模型请求前的上下文预算与
+//!   压缩（确定性字节估算、工具结果截断、最近轮数保留、旧轮次成对删除、摘要占位与
+//!   `context_budget_exceeded` 安全失败）。默认策略不限额、不改变既有请求。
 //! - [`sse`]：[`SseParser`] / [`SseFrame`] / [`SseError`]：增量 SSE 字节流解析器（纯状态机，
 //!   不依赖 HTTP 库，CRLF/LF/CR、多字节跨 chunk、BOM、注释、多行 `data`、大小上限）。
 //! - [`client`]：[`SseClient`] / [`SseClientConfig`] / [`SseEvent`] / [`CancelHandle`] /
@@ -50,20 +69,35 @@
 pub mod approval;
 pub mod client;
 pub mod config;
+pub mod context;
+pub mod cua;
 pub mod error;
 pub mod error_payload;
 pub mod event;
 pub mod mcp;
+pub mod mcp_tools;
 pub mod openai;
 pub mod provider;
 pub mod runtime;
 pub mod sse;
 pub mod terminal;
 pub mod tool;
+pub mod tools;
 pub mod workspace;
 
 pub use approval::{ApprovalArguments, ApprovalDecision, ToolApproval};
 pub use client::{CancelHandle, SseClient, SseClientConfig, SseClientError, SseEvent, SseStream};
+pub use context::{
+    ContextOverflowBehavior, ContextPlan, ContextPolicy, ContextStats, apply_context_policy,
+    estimated_context_bytes, estimated_message_bytes, estimated_tokens_for_bytes,
+};
+pub use cua::{
+    CallOutcome, CallScope, CapabilityCallResult, CapabilityDescriptor, ConsentDecision,
+    ConsentGate, ConsentPrompt, ConsentPromptRequest, ConsentScope, ConsentStore, ConsentSubject,
+    CuaError, CuaErrorCode, CuaHost, CuaHostConfig, CuaPolicy, DenyAllPrompt, DenyRecord,
+    DriverManifest, GrantRecord, IsolationPolicy, MemoryAudit, MemoryConsentStore,
+    UseCapabilityInput, UseCapabilityOutcome, UseCapabilityTool,
+};
 pub use error::EngineError;
 pub use error_payload::ErrorPayload;
 pub use event::{EventType, RunEvent, ensure_event_size};
@@ -71,6 +105,16 @@ pub use mcp::{
     MCP_PROTOCOL_VERSION, MCP_SUPPORTED_PROTOCOL_VERSIONS, McpCallResult, McpClient,
     McpClientConfig, McpContent, McpError, McpServerCapabilities, McpServerInfo, McpTool,
     McpToolAnnotations,
+};
+pub use mcp_tools::{
+    DEFAULT_MAX_RESULT_CHARS as MCP_DEFAULT_MAX_RESULT_CHARS, DenyAllMcpApproval, MAX_RESULT_CHARS,
+    MCP_CAPABILITY_PREFIX, MCP_TOOL_PROXY_NAME, MIN_REDACTED_SECRET_BYTES, McpAllowlist,
+    McpApprovalAudit, McpApprovalDecision, McpApprovalError, McpApprovalFuture, McpApprovalGate,
+    McpApprovalPolicy, McpApprovalRequest, McpAuditEvent, McpAuditSink, McpCallOutcome,
+    McpCapabilityDescriptor, McpCapabilityListing, McpServerCatalog, McpServerConfig,
+    McpServerIssue, McpServerPhase, McpServerStatus, McpToolCallResult, McpToolError,
+    McpToolErrorCode, McpToolProvider, McpToolset, McpToolsetConfig, McpUseCapabilityInput,
+    McpUseCapabilityOutcome, MemoryMcpAudit, NoopMcpAudit,
 };
 pub use openai::{ApiKey, OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 pub use provider::{
@@ -84,4 +128,5 @@ pub use runtime::{
 };
 pub use sse::{SseError, SseFrame, SseParser};
 pub use terminal::{TerminalEvent, TerminalTracker, TerminalType};
+pub use tool::ToolContext;
 pub use tool::{Tool, ToolDefinition, ToolError, ToolFuture, ToolRegistry, ToolRegistryError};

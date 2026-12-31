@@ -232,12 +232,46 @@ LGPL-3.0 text is in `licenses/LGPL-3.0.txt`.
 
 ## Bundled runtimes and services
 
-| Component           | Version               | License                                                 | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-|---------------------|-----------------------|---------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Playwright Chromium | Playwright 1.65.3     | Apache-2.0 (Playwright) + Chromium's BSD-style licenses | Bundled by `desktop-local/scripts/prepare_browsers.py`; browser tools fall back to system Chrome/Edge                                                                                                                                                                                                                                                                                                                                                                   |
-| Xerj (node + MCP)   | 1.0.0-rc.105 (pinned) | Apache-2.0                                              | Bundled by `desktop-local/scripts/prepare_xerj.py` from `github.com/xerj-org/xerj` releases (8 targets, SHA-256 verified). Redistribution is allowed under Apache-2.0; keep the upstream LICENSE/NOTICE files with the binary.                                                                                                                                                                                                                                          |
-| ripgrep             | 16.0.0 (pinned)       | MIT OR Unlicense (dual)                                 | Bundled by `desktop-local/scripts/prepare_ripgrep.py` from `github.com/BurntSushi/ripgrep` releases (per-asset `.sha256` verified). Used only when `RIPGREP_ENABLED=true` (default off).                                                                                                                                                                                                                                                                                |
-| cua-driver          | 0.73.7 (pinned)       | MIT (Copyright (c) 2025 Cua AI, Inc.)                   | Bundled by `desktop-local/scripts/prepare_cuadriver.py` from `github.com/trycua/cua` release `cua-driver-rs-v0.73.7` (SHA256SUMS verified). Ships only `cua-driver`, `cua-driver-uia`, `cua-cursor-theme`, `LICENSE` and `THIRD_PARTY_NOTICES.md`; `cua_driver_sdk.dll`, the Node runtime and schemas are not shipped. Used as a built-in MCP plugin (all tools via `use_capability`); the engine runs `cua-driver telemetry disable` before connecting its MCP server. |
+| Component           | Version               | License                                                 | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+|---------------------|-----------------------|---------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Playwright Chromium | Playwright 1.65.3     | Apache-2.0 (Playwright) + Chromium's BSD-style licenses | Bundled by `desktop-local/scripts/prepare_browsers.py`; browser tools fall back to system Chrome/Edge                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Xerj (node + MCP)   | 1.0.0-rc.105 (pinned) | Apache-2.0                                              | Bundled by `desktop-local/scripts/prepare_xerj.py` from `github.com/xerj-org/xerj` releases (8 targets, SHA-256 verified). Redistribution is allowed under Apache-2.0; keep the upstream LICENSE/NOTICE files with the binary.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ripgrep             | 16.0.0 (pinned)       | MIT OR Unlicense (dual)                                 | Bundled by `desktop-local/scripts/prepare_ripgrep.py` from `github.com/BurntSushi/ripgrep` releases (per-asset `.sha256` verified). Used only when `RIPGREP_ENABLED=true` (default off).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| cua-driver          | 0.73.7 (pinned)       | MIT (Copyright (c) 2025 Cua AI, Inc.)                   | **desktop-local (Python/Electron) bundle only:** bundled by `desktop-local/scripts/prepare_cuadriver.py` from `github.com/trycua/cua` release `cua-driver-rs-v0.73.7` (SHA256SUMS verified). Ships only `cua-driver`, `cua-driver-uia`, `cua-cursor-theme`, `LICENSE` and `THIRD_PARTY_NOTICES.md`; `cua_driver_sdk.dll`, the Node runtime and schemas are not shipped by that bundle. Used as a built-in MCP plugin (all tools via `use_capability`); the engine runs `cua-driver telemetry disable` before connecting its MCP server. The Windows desktop release instead ships the six-file set described in "cua-driver assets in the Windows desktop release" below. |
+
+## cua-driver assets in the Windows desktop release
+
+The Windows desktop release (`chiron-desktop.exe`, the installer and the full
+payload zip) ships the pinned `cua-driver 0.73.7` win32-x64 bundle under
+`resources\cua-driver\`. The runtime files are taken unmodified from the official
+`trycua/cua` GitHub Release `cua-driver-rs-v0.73.7` (commit
+`fb3fb6b9a05ac64c9a3775e226814aab2718a0c9`, published `2026-12-08T12:17:09Z`);
+the release archive `cua-driver-rs-0.73.7-windows-x86_64-binary.zip` has SHA-256
+`6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3` and is
+33,202,254 bytes. `resources/cua-driver/manifest.json` records every shipped
+file's size and SHA-256. The release scripts re-check those sizes and digests
+while staging, again before building the installer, and again against the
+downloaded release artifact (only `cua-driver.exe --version` is executed).
+
+| Shipped file (under `resources\cua-driver\`)                                                                                                               | License                 | Notes                                                                                                                                                                                                                                                                                                                                                                      |
+|------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `win32-x64\cua-driver.exe`, `win32-x64\cua-driver-uia.exe`, `win32-x64\cua-cursor-theme.exe`, `win32-x64\cua_driver_sdk.dll`, `win32-x64\cua_driver_abi.h` | MIT                     | Copyright (c) 2025 Cua AI, Inc. The three executables and the SDK DLL are Authenticode-signed by Cua AI, Inc.; the ABI header is distributed unchanged.                                                                                                                                                                                                                    |
+| `win32-x64\cua_driver_node_runtime.node`                                                                                                                   | MPL-2.0                 | N-API runtime compatibility build derived from `uniffi-bindgen-react-native` 0.31.0-3; Authenticode-signed by Cua AI, Inc. The full upstream NOTICE, including corresponding-source and build-script pointers, is at `licenses/cua-driver-node-runtime-NOTICE.md` and `resources/cua-driver/upstream/node-runtime-NOTICE.md`. Full MPL-2.0 text at `licenses/MPL-2.0.txt`. |
+| `LICENSE.md`                                                                                                                                               | MIT                     | Verbatim upstream license; also copied to `licenses/cua-driver-MIT.txt`.                                                                                                                                                                                                                                                                                                   |
+| `manifest.json`, `README.md`                                                                                                                               | (project documentation) | Provenance, pinned hashes and upstream source/archive URLs.                                                                                                                                                                                                                                                                                                                |
+| `upstream\node-runtime-NOTICE.md`                                                                                                                          | (notice)                | Verbatim upstream MPL-2.0 notice for the Node runtime component; also copied to `licenses/cua-driver-node-runtime-NOTICE.md`.                                                                                                                                                                                                                                              |
+
+The upstream archive, checksums and Sigstore bundles are kept in the repository
+for provenance checks but are **not** installed by the Windows release.
+`scripts/stage-windows-release.ps1` copies only the runtime files, manifest,
+README, license and node-runtime notice into the stage; `File /r` in
+`deploy/windows/chiron-installer.nsi` embeds that whole directory. Signing the
+installer or `chiron-desktop.exe` does not alter the upstream `cua-driver`
+binaries, so their original Authenticode signatures remain in place.
+`scripts/verify-cua-driver.ps1` is the full source-asset gate (upstream archive,
+release checksums, manifest, `--version` and Authenticode); the release job uses
+`scripts/verify-release-cua-driver.ps1`, which checks the staged tree without
+the deliberately omitted archive.
 
 ## Windows installer (NSIS)
 
@@ -298,17 +332,19 @@ mapping first.
 
 Full texts for the licenses used by production dependencies live in `licenses/`:
 
-| File | License |
-|---|---|
-| `licenses/Apache-2.0.txt` | Apache-2.0 |
-| `licenses/MPL-2.0.txt` | MPL-2.0 |
-| `licenses/LGPL-3.0.txt` | LGPL-3.0 |
-| `licenses/PostgreSQL.txt` | PostgreSQL License |
-| `licenses/MIT.txt` | MIT |
-| `licenses/BSD-2-Clause.txt` | BSD-2-Clause |
-| `licenses/BSD-3-Clause.txt` | BSD-3-Clause |
-| `licenses/pe-sign-MIT.txt` | MIT, verbatim upstream text (Copyright (c) 2024 REinject) |
-| `licenses/NSIS-COPYING.txt` | NSIS `COPYING`: zlib/libpng, bzip2 license, CPL-1.0 and LZMA special exception |
+| File                                         | License                                                                        |
+|----------------------------------------------|--------------------------------------------------------------------------------|
+| `licenses/Apache-2.0.txt`                    | Apache-2.0                                                                     |
+| `licenses/MPL-2.0.txt`                       | MPL-2.0                                                                        |
+| `licenses/LGPL-3.0.txt`                      | LGPL-3.0                                                                       |
+| `licenses/PostgreSQL.txt`                    | PostgreSQL License                                                             |
+| `licenses/MIT.txt`                           | MIT                                                                            |
+| `licenses/BSD-2-Clause.txt`                  | BSD-2-Clause                                                                   |
+| `licenses/BSD-3-Clause.txt`                  | BSD-3-Clause                                                                   |
+| `licenses/pe-sign-MIT.txt`                   | MIT, verbatim upstream text (Copyright (c) 2024 REinject)                      |
+| `licenses/NSIS-COPYING.txt`                  | NSIS `COPYING`: zlib/libpng, bzip2 license, CPL-1.0 and LZMA special exception |
+| `licenses/cua-driver-MIT.txt`                | MIT, verbatim upstream text (Copyright (c) 2025 Cua AI, Inc.)                  |
+| `licenses/cua-driver-node-runtime-NOTICE.md` | MPL-2.0 notice for `cua_driver_node_runtime.node`, verbatim upstream NOTICE    |
 
 The SPDX texts were copied verbatim from the SPDX license-list-data repository
 (https://github.com/spdx/license-list-data, `text/<SPDX-id>.txt`); they are canonical

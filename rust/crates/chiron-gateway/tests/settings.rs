@@ -310,3 +310,76 @@ async fn restart_required_settings_apply_on_next_start_and_report_pending() {
     assert!(!view.restart_pending);
     assert_eq!(view.revision, 1);
 }
+
+#[tokio::test]
+async fn context_policy_setting_is_validated_hot_and_survives_restart() {
+    let (app, store, _dir) = seed();
+    let owner = bootstrap_owner(&app).await;
+
+    // Default view: unlimited policy, editable JSON object, no restart required.
+    let (status, body) = get_settings(&app, &owner).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let view = setting(&body, "context_policy");
+    assert_eq!(view["effective"]["max_total_bytes"], Value::Null);
+    assert_eq!(view["effective"]["max_estimated_tokens"], Value::Null);
+    assert_eq!(view["effective"]["max_tool_result_bytes"], Value::Null);
+    assert_eq!(view["effective"]["keep_recent_turns"], Value::Null);
+    assert_eq!(view["effective"]["summary_placeholder"], true);
+    assert_eq!(view["effective"]["overflow_behavior"], "fail");
+    assert_eq!(view["source"], "default");
+    assert_eq!(view["requiresRestart"], false);
+
+    // Invalid shapes / types / ranges are rejected with the existing error code and no write.
+    for bad in [
+        json!("unlimited"),
+        json!({"max_total_bytes": 0}),
+        json!({"keep_recent_turns": 0}),
+        json!({"max_total_bytes": "4096"}),
+        json!({"overflow_behavior": "drop"}),
+        json!({"unknown_field": 1}),
+    ] {
+        let (status, body) = put_setting(&app, &owner, "context_policy", bad.clone(), 0).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert_eq!(body["code"], ERROR_CODE_INVALID_SETTING_VALUE);
+    }
+    let (status, body) = get_settings(&app, &owner).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(setting(&body, "context_policy")["revision"], 0);
+
+    // Valid update: hot-effective immediately, stored with revision 1.
+    let value = json!({
+        "max_total_bytes": 4096,
+        "max_tool_result_bytes": 512,
+        "keep_recent_turns": 1,
+        "overflow_behavior": "send"
+    });
+    let (status, body) = put_setting(&app, &owner, "context_policy", value.clone(), 0).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let view = &body["data"];
+    assert_eq!(view["effective"]["max_total_bytes"], 4096);
+    assert_eq!(view["effective"]["max_tool_result_bytes"], 512);
+    assert_eq!(view["effective"]["keep_recent_turns"], 1);
+    assert_eq!(view["effective"]["overflow_behavior"], "send");
+    assert_eq!(view["effective"]["summary_placeholder"], true);
+    assert_eq!(view["source"], "database");
+    assert_eq!(view["revision"], 1);
+    assert_eq!(view["requiresRestart"], false);
+    assert_eq!(view["restartPending"], false);
+
+    // A fresh state on the same store loads the persisted policy into both the runtime setting
+    // and the effective gateway Config.
+    let restarted = AppState::with_sqlite_store(Config::default(), Arc::clone(&store));
+    let settings = restarted
+        .runtime_settings()
+        .read()
+        .expect("runtime settings");
+    let policy = settings.context_policy();
+    assert_eq!(policy.max_total_bytes, Some(4096));
+    assert_eq!(policy.max_tool_result_bytes, Some(512));
+    assert_eq!(policy.keep_recent_turns, Some(1));
+    assert_eq!(
+        policy.overflow_behavior,
+        chiron_engine::ContextOverflowBehavior::Send
+    );
+    assert_eq!(restarted.config().context_policy, *policy);
+}

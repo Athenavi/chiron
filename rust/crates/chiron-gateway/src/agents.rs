@@ -6,7 +6,15 @@
 //! - `GET|PATCH|DELETE /v1/agents/{id}`：读取、局部更新（含启停）与删除；
 //! - `POST /v1/agents/{id}/run`：用当前用户**自己的、已启用的** Profile 发起一次真实的
 //!   Agent 回合：新建一个归属该用户的会话、追加用户消息，并把 Profile 的 `instructions`
-//!   作为一条临时 `system` 消息交给已注入的真实 Provider；返回新会话与回合结果。
+//!   作为一条临时 `system` 消息交给真实 Provider；返回新会话与回合结果。
+//! - Profile 的 `model` 真正参与 Provider 选择：非空时只使用提供该模型名的启用 Provider
+//!   （优先默认 Provider，其次按注册表顺序），请求发送 Profile 选择的模型名；没有匹配时
+//!   稳定失败（503 `provider_unavailable`），不静默改用默认 Provider 或其它模型。`model`
+//!   为空/未设置时沿用既有默认 Provider 解析（注册表默认优先，其次旧环境变量 Provider）。
+//! - Profile 的 `tools` 真正作为本回合的工具白名单：非空时只保留名单内且已注册、未被用户
+//!   停用的工具；名单里的未知名字不会凭空注册工具，模型硬调用被拒（`unknown tool`）。
+//!   **空列表表示不按 Profile 收窄工具集**（保持既有“空工具=沿用运行时全部可用工具”的
+//!   产品行为），用户停用偏好、角色 / API Key 的 `tools:execute` 权限仍照常生效。
 //!
 //! 权限沿用 `rbac`：读取要求 `chat:read`，创建 / 更新 / 删除 / 运行要求 `chat:write`。
 //! 作用域只来自已认证 [`AuthUser::id`] + [`AuthUser::tenant_id`]；未知或他人的 id 一律 404
@@ -14,9 +22,6 @@
 //! 输入非法 400；存储未注入或失败 500；未注入 Provider 503。所有错误只包含固定错误码与文案。
 //!
 //! **未实现 / 不伪装**：
-//! - `model` 字段只是已保存的配置；当前网关使用进程级单一 Provider，运行不会切换模型；
-//! - `tools` 只是已保存的工具名列表；回合工具集来自进程级全局 [`chiron_engine::ToolRegistry`]，
-//!   不会按 Profile 过滤、授权或启用工具；
 //! - `visibility` 只支持 `private`，没有 team / public 可见性；
 //! - run 是同步阻塞式的一次性运行（与 Chat 的 `POST /v1/sessions/{id}/turns` 同一执行链），
 //!   不绑定会话：Profile 指令只对本次 run 生效；没有异步任务、取消端点、运行历史、重试或
@@ -38,7 +43,7 @@ use chiron_store::{
 };
 
 use crate::AppState;
-use crate::agent::{TurnFailure, TurnResponse, execute_turn_with_instructions};
+use crate::agent::{TurnFailure, TurnProfile, TurnResponse, execute_turn_with_profile};
 use crate::auth::AuthUser;
 use crate::config::{
     ERROR_CODE_BAD_REQUEST, ERROR_CODE_NOT_FOUND, ERROR_CODE_PROVIDER_UNAVAILABLE,
@@ -46,9 +51,11 @@ use crate::config::{
     ERROR_MESSAGE_PROVIDER_UNAVAILABLE, MESSAGE_CONTENT_MAX_BYTES,
 };
 use crate::error::error_response;
+use crate::provider_registry::{ProviderResolveError, resolve_profile_provider};
 use crate::rbac;
 use crate::router::{
-    internal_error, parse_required_body, read_json_body, require_permission, success_json,
+    internal_error, parse_required_body, read_json_body, require_permission,
+    require_turn_permission, success_json,
 };
 use crate::session::{MessageOutcome, NewSession};
 
@@ -536,25 +543,29 @@ pub(crate) async fn delete_agent(
 /// `POST /v1/agents/{id}/run`：用当前用户自己已启用的 Agent 发起一次真实回合。
 ///
 /// 请求体只接受 `{"message":"..."}`。实现复用 Chat 的 turn 执行链
-/// （[`execute_turn_with_instructions`]）：会话、消息、回合、事件与终态都真实落库；
-/// Profile 的 `instructions` 只作为本次请求的临时 system 消息，不写入消息历史。
+/// （[`execute_turn_with_profile`]）：会话、消息、回合、事件与终态都真实落库；
+/// Profile 的 `instructions` 只作为本次请求的临时 system 消息，不写入消息历史；`model`
+/// 决定 Provider/模型（见模块文档），`tools` 作为本回合注册表级白名单（空列表不额外限制）。
 ///
 /// 状态码：
 /// - 200：回合已结束，`data.turn.status` 为真实 `completed` / `failed` / `cancelled`；
 /// - 400：请求体 / 消息非法，或（理论上的）没有用户消息；
-/// - 401 / 403：未认证 / 缺少 `chat:write`；
+/// - 401 / 403：未认证 / 缺少 `chat:write`（API Key 还需要 `tools:execute`）；
 /// - 404：Agent 不存在或不属于当前用户 / 租户；
 /// - 409 `agent_disabled`：自己的 Agent 已停用；409 `turn_conflict`：新建会话上出现并发回合；
 /// - 413：请求体超过 `config.max_body_bytes`；
 /// - 500：存储未注入 / 失败；
-/// - 503 `provider_unavailable`：未注入 Agent/Provider。
+/// - 503 `provider_unavailable`：未注入 Agent/Provider、没有可用默认 Provider，或 Profile
+///   指定的模型没有匹配的启用 Provider（不静默换模型，且在新建会话前失败）。
 pub(crate) async fn run_agent(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
     request: axum::extract::Request,
 ) -> Response {
-    let user = match require_permission(&state, &headers, rbac::PERM_CHAT_WRITE) {
+    // 运行 Agent 会执行工具并可能触发审批：API Key 需要 chat:write + tools:execute；
+    // 登录会话令牌仍只需 chat:write。
+    let user = match require_turn_permission(&state, &headers) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -581,8 +592,21 @@ pub(crate) async fn run_agent(
     if !profile.enabled {
         return agent_disabled();
     }
-    if state.agent().is_none() {
+    let Some(agent) = state.agent().cloned() else {
         return provider_unavailable();
+    };
+    // Provider 预检：在创建会话/写入用户消息之前确认本次 Profile 的模型选择可用。
+    // 这样“指定 model 但无匹配 Provider”等失败不会留下没有回合的空会话，也不会触发
+    // Provider 请求。真正执行时 execute_turn_with_profile 会按同一规则再次解析（防止
+    // 预检与执行之间配置被修改；那时仍会稳定失败，只是可能留下空会话）。
+    match resolve_profile_provider(&state, &agent, profile.model.as_deref()) {
+        Ok(Some(_)) => {}
+        Ok(None) if agent.has_fallback_provider() => {}
+        Ok(None) => return provider_unavailable(),
+        Err(ProviderResolveError::Store) => return internal_error(),
+        Err(ProviderResolveError::Provider(_) | ProviderResolveError::NoProviderForModel) => {
+            return provider_unavailable();
+        }
     }
     // 新建会话归属当前用户（作用域只来自认证用户）。会话创建失败直接 500，不继续。
     let Some(session) = state.session_store().try_create(
@@ -608,9 +632,12 @@ pub(crate) async fn run_agent(
             return internal_error();
         }
     }
-    match execute_turn_with_instructions(&state, &user, &session.id, Some(&profile.instructions))
-        .await
-    {
+    let turn_profile = TurnProfile {
+        instructions: profile.instructions.clone(),
+        model: profile.model.clone(),
+        tools: profile.tools.clone(),
+    };
+    match execute_turn_with_profile(&state, &user, &session.id, Some(&turn_profile)).await {
         Ok(turn) => success_json(
             StatusCode::OK,
             AgentRunResponse {

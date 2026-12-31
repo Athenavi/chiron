@@ -9,9 +9,11 @@
 //! First-slice truth:
 //! - `GET /v1/meta` and authenticated `GET /v1/client/config` are implemented; they report the
 //!   device bridge v2 and server-side device management as enabled only because the
-//!   Ed25519/ticket/WebSocket lifecycle and list/revoke APIs below are real. CUA, device
-//!   filesystem operations, PostgreSQL, team/multi-tenant, Web UI, API-key login, and
-//!   local-owner passwordless bootstrap remain false/unimplemented.
+//!   Ed25519/ticket/WebSocket lifecycle, list/revoke APIs, and the `fs.list`/`fs.read`/
+//!   `cua.list`/`cua.call` operation relays below are real. `features.cua_remote` is true for
+//!   that server-side proxy only; local CUA policy stays disabled. PostgreSQL,
+//!   team/multi-tenant, Web UI, API-key login, and local-owner passwordless bootstrap remain
+//!   false/unimplemented.
 //! - Local-owner passwordless bootstrap is **never reachable through the HTTP server**: startup
 //!   forces it off, a persisted `local_bootstrap=true` override is neutralized, and an outer
 //!   guard rejects credential-less login attempts and admin attempts to enable the setting.
@@ -20,8 +22,12 @@
 //! - Device bridge v2 implements Ed25519 proof verification with TOFU public-key binding,
 //!   one-time short-lived tickets (hash-only in memory), the `chiron-device.v2` WebSocket
 //!   hello/ready handshake, heartbeats, read timeouts, single-connection replacement, and
-//!   device/token revocation. It implements **no** `cua.*` or `fs.*` operations; the desktop
-//!   device client is not part of this crate.
+//!   device/token revocation. The four read-only relays dispatch request/response frames over
+//!   the authenticated connection with per-connection correlation, deadlines, cancellation,
+//!   and fail-on-disconnect semantics; the server never reads local files or launches CUA. The
+//!   desktop device client, its root authorization store, and its ConsentGate/cua-driver host
+//!   are **not** part of this crate, so remote CUA is not usable end to end until that client
+//!   wiring lands.
 //! - Storage is SQLite; the PostgreSQL/team backend is not implemented.
 //!
 //! The configuration file, rather than environment variables, carries listener/storage/agent

@@ -120,6 +120,29 @@ impl StubResponse {
         }
     }
 
+    /// A response with arbitrary real bytes and the given `Content-Type` (for example the
+    /// attachment content endpoint, which is not a JSON envelope).
+    pub fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
+        let mut headers = vec![
+            ("Content-Length".to_owned(), body.len().to_string()),
+            ("Connection".to_owned(), "close".to_owned()),
+        ];
+        if !body.is_empty() {
+            headers.insert(0, ("Content-Type".to_owned(), content_type.to_owned()));
+        }
+        Self {
+            status,
+            headers,
+            chunks: if body.is_empty() {
+                Vec::new()
+            } else {
+                vec![body]
+            },
+            delay: Duration::ZERO,
+            chunk_delay: Duration::ZERO,
+        }
+    }
+
     /// Wait before writing the status line and headers.
     pub fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = delay;

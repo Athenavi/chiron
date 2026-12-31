@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{
     AgentPage, AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
 };
+use crate::attachments::{Attachment, AttachmentList, MessageAttachment, UploadAttachmentRequest};
 use crate::error::ClientError;
 use crate::knowledge::{
     CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest, KnowledgeBase, KnowledgeBasePage,
-    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSearchPage, KnowledgeSearchQuery,
+    KnowledgeChunkPage, KnowledgeChunkSearchPage, KnowledgeChunkSearchQuery, KnowledgeDocument,
+    KnowledgeDocumentPage, KnowledgeIngestJob, KnowledgeSearchPage, KnowledgeSearchQuery,
     UpdateKnowledgeDocumentRequest,
 };
 use crate::market::{MarketPage, MarketQuery};
@@ -26,7 +28,10 @@ use crate::plugins::PluginsInfo;
 use crate::runtime_settings::{RuntimeSettingView, RuntimeSettingsView};
 use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::SseEvent;
-use crate::workspace::{WorkspaceFile, WorkspaceTree};
+use crate::workspace::{
+    WorkspaceDeletion, WorkspaceEntry, WorkspaceFile, WorkspaceGitDiff, WorkspaceGitStatus,
+    WorkspaceRename, WorkspaceSearchQuery, WorkspaceSearchResults, WorkspaceTree,
+};
 
 /// Optional encrypted-token persistence used by native desktop clients.
 ///
@@ -697,6 +702,11 @@ pub struct MessageSummary {
     /// Whether this tool-result message represents an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    /// Attachment metadata of this message. The gateway only exposes metadata for user
+    /// messages; other roles never carry attachments. Empty for messages without attachments,
+    /// and omitted from serialized output in that case so the legacy wire shape is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
 }
 
 /// One historical tool call attached to an assistant message.
@@ -799,6 +809,32 @@ pub trait ChironClient: Send + Sync {
     /// a token that is already held.
     async fn login(&self, identifier: &str, password: &str) -> Result<AuthUser, ClientError>;
 
+    /// Password login with an explicit second factor: `POST /v1/auth/session` with the same
+    /// identifier/password fields plus `code` (a 6-digit TOTP or a one-time recovery code).
+    ///
+    /// Accounts without 2FA can keep using [`login`](Self::login); sending a code to such an
+    /// account is harmless because the gateway ignores it. On success the issued token
+    /// replaces any previous token. A wrong password stays [`ClientError::Unauthenticated`],
+    /// while a rejected second factor (wrong, expired, or replayed) is
+    /// [`ClientError::HttpStatus`] with status 401 and the stable code
+    /// [`TWO_FACTOR_INVALID_CODE`](crate::TWO_FACTOR_INVALID_CODE) or
+    /// [`TWO_FACTOR_REPLAYED_CODE`](crate::TWO_FACTOR_REPLAYED_CODE). A 503
+    /// `two_factor_key_unavailable` response is surfaced with its real status. No failure
+    /// clears a token that is already held: login requests never send a bearer token.
+    /// Implementations that do not support a second factor inherit
+    /// [`ClientError::Unsupported`].
+    async fn login_with_second_factor(
+        &self,
+        identifier: &str,
+        password: &str,
+        code: &str,
+    ) -> Result<AuthUser, ClientError> {
+        let _ = (identifier, password, code);
+        Err(ClientError::Unsupported(
+            "second-factor login is not supported by this client implementation".to_owned(),
+        ))
+    }
+
     /// Read the current session: `GET /v1/auth/session` using the stored bearer token.
     ///
     /// A 401 drops the stored token. Calling this without a stored token fails locally with
@@ -848,6 +884,100 @@ pub trait ChironClient: Send + Sync {
         let _ = request;
         Err(ClientError::Unsupported(
             "password changes are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read the signed-in user's two-factor state: `GET /v1/auth/two-factor`.
+    ///
+    /// The target user comes only from the stored bearer token; the response contains no
+    /// secret material. Login 2FA challenges (401 `two_factor_required`) do **not** affect
+    /// [`login`](Self::login), which returns the challenge as a structured
+    /// [`ClientError::HttpStatus`] with status 401 and that code. A 401 from this
+    /// authenticated endpoint drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; a valid API key is refused by the gateway with 403
+    /// and keeps the token. Every response field is required, and a malformed payload is
+    /// [`ClientError::InvalidResponse`], never a fabricated "disabled" state.
+    ///
+    /// Implementations that do not support 2FA inherit [`ClientError::Unsupported`];
+    /// the built-in native and wasm clients override it.
+    async fn two_factor_status(&self) -> Result<crate::TwoFactorStatus, ClientError> {
+        Err(ClientError::Unsupported(
+            "two-factor status is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Start enabling 2FA: `POST /v1/auth/two-factor/setup`, returning the pending secret
+    /// and `otpauth://` URI to enroll an authenticator. This does not enable 2FA; the
+    /// account stays unprotected until [`enable_two_factor`](Self::enable_two_factor)
+    /// succeeds. Callers should show the secret only to the signed-in user and should not
+    /// copy it automatically.
+    ///
+    /// A 409 means the account is already enabled or local passwordless bootstrap is active
+    /// (`local_bootstrap_two_factor_forbidden`); 503 `two_factor_key_unavailable` means the
+    /// deployment cannot encrypt a new secret. A 401 drops the stored token. Malformed
+    /// responses are [`ClientError::InvalidResponse`].
+    async fn setup_two_factor(&self) -> Result<crate::TwoFactorSetup, ClientError> {
+        Err(ClientError::Unsupported(
+            "two-factor setup is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Enable 2FA: `POST /v1/auth/two-factor/enable` with a 6-digit TOTP for the pending
+    /// setup. A code that is not exactly six ASCII digits fails locally with
+    /// [`ClientError::Config`] and sends no request.
+    ///
+    /// Success returns the new one-time plaintext recovery codes. They are returned by the
+    /// gateway only in this response; callers must display them once and must not cache,
+    /// persist, or log them. The gateway answers 400 `two_factor_invalid` for a wrong or
+    /// expired code, 409 for an already-enabled account or missing pending setup, 409 with
+    /// `local_bootstrap_two_factor_forbidden` when passwordless local bootstrap is active,
+    /// and 503 when the key is unavailable. A 401 drops the stored token.
+    async fn enable_two_factor(
+        &self,
+        code: &str,
+    ) -> Result<crate::TwoFactorRecoveryCodes, ClientError> {
+        let _ = code;
+        Err(ClientError::Unsupported(
+            "enabling two-factor authentication is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Disable 2FA: `POST /v1/auth/two-factor/disable`, clearing the secret, TOTP step, and
+    /// recovery codes. The account keeps its current session.
+    ///
+    /// Accounts with a password must include the current password in `password`; omission
+    /// or a wrong value is 400 `invalid_current_password` and changes nothing. Passwordless
+    /// accounts pass `None` (the gateway skips re-authentication for them). The gateway
+    /// returns the disabled status; a 401 drops the stored token and other failures keep
+    /// it with their real status and redacted message. Disabling does not require the TOTP
+    /// key to be decryptable, so it remains available during a key outage.
+    async fn disable_two_factor(
+        &self,
+        password: Option<&str>,
+    ) -> Result<crate::TwoFactorStatus, ClientError> {
+        let _ = password;
+        Err(ClientError::Unsupported(
+            "disabling two-factor authentication is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Regenerate recovery codes: `POST /v1/auth/two-factor/recovery-codes/regenerate`.
+    ///
+    /// The same password re-authentication rule as [`disable_two_factor`](Self::disable_two_factor)
+    /// applies. Success invalidates every old recovery code immediately and returns the new
+    /// one-time plaintext list, which callers must show once and not retain. A 409
+    /// `two_factor_not_enabled` means there is nothing to regenerate; a 401 drops the stored
+    /// token; other failures keep it with their real status and redacted message.
+    async fn regenerate_two_factor_recovery_codes(
+        &self,
+        password: Option<&str>,
+    ) -> Result<crate::TwoFactorRecoveryCodes, ClientError> {
+        let _ = password;
+        Err(ClientError::Unsupported(
+            "regenerating two-factor recovery codes is not supported by this client implementation"
+                .to_owned(),
         ))
     }
 
@@ -1164,6 +1294,191 @@ pub trait ChironClient: Send + Sync {
         let _ = (path, content);
         Err(ClientError::Unsupported(
             "workspace editing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a new UTF-8 text file in the deployment-configured workspace:
+    /// `POST /v1/workspace/file?path=` with the JSON body `{"content":"..."}`.
+    ///
+    /// `path` is a workspace-relative path sent only as a percent-encoded query value. The
+    /// gateway requires `chat:write`, never overwrites an existing entry, and requires the
+    /// parent directory to exist. It rejects invalid, escaping, symlink or sensitive paths
+    /// (400 `invalid_workspace_path`), missing parents (404 `not_found`), existing entries
+    /// (409 `already_exists`), content over 256 KiB (413 `file_too_large`), and NUL content
+    /// (415 `file_not_text`); a deployment with no configured workspace answers 503
+    /// `workspace_unavailable`. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; every other failure keeps the token and maps to
+    /// [`ClientError::HttpStatus`].
+    ///
+    /// The success payload (HTTP 201) is the newly created file re-read by the gateway; the
+    /// client requires all of `path`, `content`, `bytes` and `limit`, a workspace-relative
+    /// path, and `bytes == content.len()`, and otherwise returns
+    /// [`ClientError::InvalidResponse`] instead of reporting a successful creation.
+    ///
+    /// Implementations that do not support workspace writes inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_workspace_file(
+        &self,
+        path: &str,
+        content: &str,
+    ) -> Result<WorkspaceFile, ClientError> {
+        let _ = (path, content);
+        Err(ClientError::Unsupported(
+            "workspace file creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create one new directory in the deployment-configured workspace (no recursive parents):
+    /// `POST /v1/workspace/directory?path=`.
+    ///
+    /// The gateway requires `chat:write`, never overwrites an existing entry, and requires the
+    /// parent directory to exist. Errors: 400 `invalid_workspace_path`, 401, 403, 404
+    /// `not_found` (missing parent), 409 `already_exists`, 503 `workspace_unavailable`. A 401
+    /// drops the stored token and returns [`ClientError::Unauthenticated`]; other failures
+    /// keep it and map to [`ClientError::HttpStatus`].
+    ///
+    /// The success payload (HTTP 201) must describe a directory with a non-empty
+    /// workspace-relative path whose final segment equals `name` and no file size; malformed
+    /// payloads are rejected with [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support workspace writes inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_workspace_directory(&self, path: &str) -> Result<WorkspaceEntry, ClientError> {
+        let _ = path;
+        Err(ClientError::Unsupported(
+            "workspace directory creation is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Rename or move a regular file or directory inside the deployment-configured workspace:
+    /// `POST /v1/workspace/rename` with the JSON body `{"from":"...","to":"..."}`.
+    ///
+    /// Both paths are workspace-relative. The gateway requires `chat:write`, never overwrites
+    /// an existing target, refuses symlinks/junctions, special files, sensitive paths and a
+    /// directory moved into itself, and requires the target parent to exist. Errors: 400
+    /// `invalid_workspace_path` (or 400 `bad_request` for a malformed body), 401, 403, 404
+    /// `not_found`, 409 `already_exists`, 503 `workspace_unavailable`. A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`]; other failures keep it and map to
+    /// [`ClientError::HttpStatus`].
+    ///
+    /// The success payload must carry distinct workspace-relative `from`/`to` paths and a
+    /// `type` of `file` or `directory`; anything else is [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support workspace writes inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn rename_workspace_entry(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<WorkspaceRename, ClientError> {
+        let _ = (from, to);
+        Err(ClientError::Unsupported(
+            "workspace rename is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Permanently delete a regular file or an empty directory from the deployment-configured
+    /// workspace: `POST /v1/workspace/delete` with the JSON body `{"path":"..."}`.
+    ///
+    /// This is a real permanent deletion with no recycle bin, checkpoint or undo. The gateway
+    /// requires `chat:write`, refuses the workspace root, sensitive paths, symlinks/junctions
+    /// and other entry types (400 `invalid_workspace_path`), and refuses non-empty directories
+    /// with 409 `not_empty`. Other errors: 401, 403, 404 `not_found` (or 400 `bad_request` for
+    /// a malformed body), 503 `workspace_unavailable`. A 401 drops the stored token and
+    /// returns [`ClientError::Unauthenticated`]; other failures keep it and map to
+    /// [`ClientError::HttpStatus`].
+    ///
+    /// A successful response must confirm `deleted: true` with a workspace-relative `path` and
+    /// a `type` of `file` or `directory`; the client never infers success from an HTTP status
+    /// or a payload that does not confirm the deletion.
+    ///
+    /// Implementations that do not support workspace writes inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_workspace_entry(&self, path: &str) -> Result<WorkspaceDeletion, ClientError> {
+        let _ = path;
+        Err(ClientError::Unsupported(
+            "workspace deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Search file names and UTF-8 text content inside the deployment-configured
+    /// workspace: `GET /v1/workspace/search?query=&path=&depth=&limit=&case_sensitive=`.
+    ///
+    /// `query` is a literal substring (not a regex); the query and path are sent only as
+    /// percent-encoded query values. The gateway validates the query (non-empty, at most
+    /// 1024 bytes, no NUL or line breaks), the workspace-relative starting path, `depth`
+    /// (`0..=16`), `limit` (`1..=200`) and the boolean case flag, rejecting bad input with
+    /// HTTP 400 (`bad_request` or `invalid_workspace_path`). The returned matches carry
+    /// workspace-relative paths and, for content matches, a 1-based line and clipped line
+    /// text. Binary/non-UTF-8/oversized files are skipped for content, sensitive paths are
+    /// skipped entirely, and symlinks/junctions are never followed. The client rejects
+    /// malformed or out-of-bounds success payloads with [`ClientError::InvalidResponse`].
+    ///
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; 400, 403,
+    /// 404, 413 (`file_too_large` when results cannot fit the size limit), 500 and 503
+    /// (`workspace_unavailable`) keep the token and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support workspace search inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn search_workspace(
+        &self,
+        query: &WorkspaceSearchQuery,
+    ) -> Result<WorkspaceSearchResults, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "workspace search is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read the deployment-configured workspace's Git branch, HEAD and changes:
+    /// `GET /v1/workspace/git/status`.
+    ///
+    /// The gateway only reads the repository whose top level is the workspace root; it
+    /// never follows an enclosing repository or accepts a `core.worktree` elsewhere. The
+    /// response contains `branch`, `head`, `detached`, `clean`, workspace-relative
+    /// `entries` (`status`, `path`, optional `orig_path`, `untracked`, `conflicted`) and
+    /// `truncated`. The client rejects malformed or inconsistent payloads with
+    /// [`ClientError::InvalidResponse`]. There is no client API to stage, commit, restore,
+    /// switch branches or otherwise write to the repository.
+    ///
+    /// Error mapping: 409 `not_a_git_repository` when the workspace is not a Git top level;
+    /// 503 `git_unavailable` when Git is missing or cannot inspect the repository; 504
+    /// `git_timeout`; 413 `file_too_large` when Git output exceeds the limit; 503
+    /// `workspace_unavailable` when the deployment has no configured workspace; 403 when
+    /// `chat:read` is missing. All keep the token and map to [`ClientError::HttpStatus`].
+    /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support Git status inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn workspace_git_status(&self) -> Result<WorkspaceGitStatus, ClientError> {
+        Err(ClientError::Unsupported(
+            "workspace git status is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read a read-only unified diff from the deployment-configured workspace repository:
+    /// `GET /v1/workspace/git/diff?staged=true|false`.
+    ///
+    /// `staged = true` returns the diff between the index and HEAD; `staged = false`
+    /// returns the diff between the working tree and the index. The gateway disables
+    /// external diff/textconv programs and colors, and answers 413 (`file_too_large`)
+    /// instead of returning a truncated patch when the diff is over 512 KiB. The client
+    /// rejects a payload whose `bytes` does not equal the diff length, whose `bytes`
+    /// exceed `limit`, or whose `limit` is outside `1..=512 KiB` with
+    /// [`ClientError::InvalidResponse`].
+    ///
+    /// Error mapping matches [`ChironClient::workspace_git_status`]: 409, 503
+    /// (`git_unavailable` or `workspace_unavailable`), 504, 413, 403 and 400 keep the
+    /// token and map to [`ClientError::HttpStatus`]; a 401 drops the token and returns
+    /// [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support Git diffs inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn workspace_git_diff(&self, staged: bool) -> Result<WorkspaceGitDiff, ClientError> {
+        let _ = staged;
+        Err(ClientError::Unsupported(
+            "workspace git diff is not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -1533,6 +1848,111 @@ pub trait ChironClient: Send + Sync {
         let _ = query;
         Err(ClientError::Unsupported(
             "knowledge search is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Ingest, or re-ingest, one document into real text chunks:
+    /// `POST /v1/knowledge/documents/{doc_id}/ingest`.
+    ///
+    /// With no upload fields the gateway chunks the document's current stored body. Supplying
+    /// `content` replaces the document body first (atomically with the chunk replacement) and
+    /// may be paired with `format` (`text`, `markdown` or `json`; omitted means keep the
+    /// current format, and `json` is chunked as plain text) and `filename` (used only to
+    /// reject unsupported binary extensions). PDF / Office / binary content, or an
+    /// unsupported format, returns HTTP 415 `unsupported_media_type`. The endpoint runs
+    /// synchronously and normally answers with the final `succeeded` job; if chunking fails
+    /// it may answer HTTP 500 while still persisting a `failed` job that
+    /// [`ChironClient::get_latest_ingest_job`] or [`ChironClient::get_ingest_job`] can read
+    /// for retry. A 401 drops the stored token and returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn ingest_document(
+        &self,
+        doc_id: &str,
+        content: Option<&str>,
+        format: Option<&str>,
+        filename: Option<&str>,
+    ) -> Result<KnowledgeIngestJob, ClientError> {
+        let _ = (doc_id, content, format, filename);
+        Err(ClientError::Unsupported(
+            "knowledge document ingestion is not supported by this client implementation"
+                .to_owned(),
+        ))
+    }
+
+    /// Read the most recent ingest job for one document:
+    /// `GET /v1/knowledge/documents/{doc_id}/ingest`.
+    ///
+    /// A document that was never ingested returns HTTP 404, mapped to
+    /// [`ClientError::HttpStatus`] while keeping the token. A 401 drops the stored token and
+    /// returns [`ClientError::Unauthenticated`].
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_latest_ingest_job(&self, doc_id: &str) -> Result<KnowledgeIngestJob, ClientError> {
+        let _ = doc_id;
+        Err(ClientError::Unsupported(
+            "knowledge ingest job reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one ingest job by id: `GET /v1/knowledge/ingest-jobs/{job_id}`.
+    ///
+    /// Unknown jobs, and jobs owned by another user / tenant, return HTTP 404. A 401 drops
+    /// the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_ingest_job(&self, job_id: &str) -> Result<KnowledgeIngestJob, ClientError> {
+        let _ = job_id;
+        Err(ClientError::Unsupported(
+            "knowledge ingest job reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List one page of a document's persisted chunks:
+    /// `GET /v1/knowledge/documents/{doc_id}/chunks?limit=&offset=`.
+    ///
+    /// Chunks are ordered by `chunk_index`; a document that has never been ingested returns a
+    /// successful empty page. `limit` must be within `1..=100`. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_document_chunks(
+        &self,
+        doc_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<KnowledgeChunkPage, ClientError> {
+        let _ = (doc_id, limit, offset);
+        Err(ClientError::Unsupported(
+            "knowledge chunk listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Search **ingested chunks** (not whole documents):
+    /// `POST /v1/knowledge/search` with
+    /// `{query, mode, kb_id?, doc_id?, limit?, offset?}`.
+    ///
+    /// `keyword` uses SQLite `LIKE`, `chunk` uses FTS5 when the build and query support it
+    /// (otherwise `LIKE`), and `hybrid` fuses both with reciprocal-rank fusion. The response
+    /// echoes the mode and the backend actually used (`like`, `fts5` or `fts5+like`); the
+    /// client validates that they agree. Only ingested documents participate, and documents
+    /// that have not been ingested simply produce no hits. This is **not** embedding,
+    /// vector or semantic search. Blank queries, unknown modes and invalid pagination return
+    /// HTTP 400; a missing `kb_id` / `doc_id` returns HTTP 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support knowledge inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn search_knowledge_chunks(
+        &self,
+        query: &KnowledgeChunkSearchQuery,
+    ) -> Result<KnowledgeChunkSearchPage, ClientError> {
+        let _ = query;
+        Err(ClientError::Unsupported(
+            "chunk-level knowledge search is not supported by this client implementation"
+                .to_owned(),
         ))
     }
 
@@ -1944,6 +2364,178 @@ pub trait ChironClient: Send + Sync {
         ))
     }
 
+    /// Upload one Chat attachment: `POST /v1/sessions/{session_id}/attachments`.
+    ///
+    /// The wire body is `{filename, mediaType, dataBase64}`; build it with
+    /// [`UploadAttachmentRequest::from_bytes`] for real bytes or
+    /// [`UploadAttachmentRequest::new`] for an already-encoded payload. Before any request is
+    /// sent, the client sanitizes and bounds the filename, checks the media type against
+    /// [`ATTACHMENT_ALLOWED_TYPES`](crate::ATTACHMENT_ALLOWED_TYPES), strictly decodes the
+    /// base64, enforces the 512 KiB / non-empty limits and checks the real content structure
+    /// (UTF-8 / JSON / image sentinels). Failures are [`ClientError::Config`] and send nothing.
+    ///
+    /// The session id is one opaque percent-encoded path segment. Success returns the safe
+    /// metadata of the pending attachment (the gateway answers 201). A 401 drops the stored
+    /// token and returns [`ClientError::Unauthenticated`]; 400 / 404 / 409 / 413 / 500 keep
+    /// the token and map to [`ClientError::HttpStatus`] with a redacted code and message.
+    /// Malformed success payloads are [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support attachments inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn upload_attachment(
+        &self,
+        session_id: &str,
+        request: &UploadAttachmentRequest,
+    ) -> Result<Attachment, ClientError> {
+        let _ = (session_id, request);
+        Err(ClientError::Unsupported(
+            "attachment uploads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List a session's attachment metadata: `GET /v1/sessions/{session_id}/attachments`.
+    ///
+    /// Only safe metadata is returned (id, session, binding message, filename, type, size,
+    /// SHA-256, creation time, state); never storage keys, paths or inline bytes. Every
+    /// record must belong to `session_id`; duplicates or malformed records make the whole
+    /// response [`ClientError::InvalidResponse`]. A 401 drops the stored token; 404 (unknown
+    /// or foreign session) keeps it and maps to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support attachments inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_session_attachments(
+        &self,
+        session_id: &str,
+    ) -> Result<AttachmentList, ClientError> {
+        let _ = session_id;
+        Err(ClientError::Unsupported(
+            "attachment listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one attachment's metadata:
+    /// `GET /v1/sessions/{session_id}/attachments/{attachment_id}`.
+    ///
+    /// Both ids are opaque percent-encoded path segments. A record for another session, or a
+    /// malformed record, is [`ClientError::InvalidResponse`]. A 401 drops the stored token;
+    /// unknown / foreign ids answer 404 and keep the token.
+    ///
+    /// Implementations that do not support attachments inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Attachment, ClientError> {
+        let _ = (session_id, attachment_id);
+        Err(ClientError::Unsupported(
+            "attachment metadata reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Download one attachment's real content bytes:
+    /// `GET /v1/sessions/{session_id}/attachments/{attachment_id}/content`.
+    ///
+    /// Unlike the media content endpoint this returns raw bytes (not JSON + base64). The
+    /// gateway validates the stored digest and size before answering and sends a fixed
+    /// whitelist `Content-Type`, `X-Content-Type-Options: nosniff`,
+    /// `Content-Disposition: attachment` and `Cache-Control: private, no-store`. The client
+    /// enforces its configured response-size limit and returns the body verbatim. A 401 drops
+    /// the stored token; unknown ids answer 404; corrupted server state maps to 500.
+    ///
+    /// Implementations that do not support attachments inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_attachment_content(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>, ClientError> {
+        let _ = (session_id, attachment_id);
+        Err(ClientError::Unsupported(
+            "attachment content reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one unbound attachment:
+    /// `DELETE /v1/sessions/{session_id}/attachments/{attachment_id}`.
+    ///
+    /// Any 2xx response is accepted (the gateway normally answers 204). An attachment already
+    /// bound to a message answers 409 `attachment_conflict` as [`ClientError::HttpStatus`]
+    /// and is kept; 404 means unknown / foreign / already deleted. A 401 drops the stored
+    /// token; the token is kept otherwise.
+    ///
+    /// Implementations that do not support attachments inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<(), ClientError> {
+        let _ = (session_id, attachment_id);
+        Err(ClientError::Unsupported(
+            "attachment deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Append a user message with attachment ids:
+    /// `POST /v1/sessions/{session_id}/messages` with `{"content":"...","attachmentIds":[...]}`.
+    ///
+    /// The attachment ids must belong to the session, be pending and unbound; the gateway
+    /// renders their real bytes into the stored user message and binds them in one
+    /// transaction. With ids present `content` may be empty (attachment-only message);
+    /// otherwise the legacy 48 KiB content limit applies. Up to 8 unique ids and 1 MiB of
+    /// combined attachment bytes are allowed; malformed / duplicate / over-count id lists are
+    /// rejected locally as [`ClientError::Config`] before a request is sent. Empty ids produce
+    /// the unchanged legacy body. A 401 drops the stored token; 400 (invalid / already bound /
+    /// conflict) maps to [`ClientError::HttpStatus`] and keeps it.
+    ///
+    /// Implementations that do not support attachments inherit a default that forwards empty
+    /// id lists to [`send_message`](Self::send_message) and answers [`ClientError::Unsupported`]
+    /// for non-empty ids; the built-in native and wasm clients override it.
+    async fn send_message_with_attachments(
+        &self,
+        session_id: &str,
+        content: &str,
+        attachment_ids: &[String],
+    ) -> Result<MessageSummary, ClientError> {
+        if attachment_ids.is_empty() {
+            self.send_message(session_id, content).await
+        } else {
+            let _ = (session_id, content, attachment_ids);
+            Err(ClientError::Unsupported(
+                "sending attachments is not supported by this client implementation".to_owned(),
+            ))
+        }
+    }
+
+    /// Run one agent turn that first binds attachment ids to the session's latest user
+    /// message: `POST /v1/sessions/{session_id}/turns` with `{"attachmentIds":[...]}`.
+    ///
+    /// The gateway requires that the latest user message currently has no attachments; the
+    /// bind + rendered context is committed before the turn starts, even when the turn later
+    /// fails. Use [`send_message_with_attachments`](Self::send_message_with_attachments) when
+    /// the user message itself is new. Empty ids produce the unchanged legacy body `{}`.
+    /// Up to 8 unique ids are validated locally. A 401 drops the stored token; 400 / 404 /
+    /// 409 `attachment_conflict` / 503 keep it and map to [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support attachments inherit a default that forwards empty
+    /// id lists to [`run_turn`](Self::run_turn) and answers [`ClientError::Unsupported`] for
+    /// non-empty ids; the built-in native and wasm clients override it.
+    async fn run_turn_with_attachments(
+        &self,
+        session_id: &str,
+        attachment_ids: &[String],
+    ) -> Result<TurnResult, ClientError> {
+        if attachment_ids.is_empty() {
+            self.run_turn(session_id).await
+        } else {
+            let _ = (session_id, attachment_ids);
+            Err(ClientError::Unsupported(
+                "turns with attachments are not supported by this client implementation".to_owned(),
+            ))
+        }
+    }
+
     /// Read a session's messages: `GET /v1/sessions/{id}/messages`.
     ///
     /// The messages are returned in the gateway's order (ascending `seq`), with RFC 3339
@@ -2124,6 +2716,129 @@ pub trait ChironClient: Send + Sync {
         let _ = query;
         Err(ClientError::Unsupported(
             "admin audit listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's device bindings: `GET /v1/devices`.
+    ///
+    /// The standalone server returns only devices owned by the authenticated user in the
+    /// current tenant, including revoked records, with the server-computed `online` flag.
+    /// Every response field is required; a missing or malformed field is
+    /// [`ClientError::InvalidResponse`], never a fabricated empty list or offline device.
+    /// Unauthenticated calls drop the stored token and return [`ClientError::Unauthenticated`];
+    /// a role the server refuses gets [`ClientError::HttpStatus`] with its real status
+    /// (for example 403), keeping the token. Other failures keep their status and redacted,
+    /// bounded message.
+    ///
+    /// Implementations that do not support device management inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_devices(&self) -> Result<crate::DeviceList, ClientError> {
+        Err(ClientError::Unsupported(
+            "device listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Revoke one of the signed-in user's devices: `DELETE /v1/devices/{id}`.
+    ///
+    /// The id is percent-encoded as a single path segment; a blank id fails locally with
+    /// [`ClientError::Config`] and no request. Unknown, invalid, and cross-user ids are
+    /// indistinguishable 404 responses from the server. A 401 drops the stored token and
+    /// returns [`ClientError::Unauthenticated`]; any other failure preserves the real status.
+    /// Success requires the server to echo the device id with `revoked = true` and a
+    /// revocation timestamp. Server-side device approval is not part of this API.
+    ///
+    /// Implementations that do not support device management inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn revoke_device(
+        &self,
+        device_id: &str,
+    ) -> Result<crate::RevokeDeviceResult, ClientError> {
+        let _ = device_id;
+        Err(ClientError::Unsupported(
+            "device revocation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's API keys: `GET /v1/api-keys`.
+    ///
+    /// The gateway returns every key in the current tenant owned by the signed-in user,
+    /// including revoked keys, newest first. Only masked metadata is returned: responses
+    /// never contain the plaintext key or its hash, and the client never asks for or stores
+    /// `keyHash`. Every metadata field is required, including nullable timestamps; a missing,
+    /// ill-typed, or inconsistent field is [`ClientError::InvalidResponse`], never an empty
+    /// list or a fabricated default. A 401 drops the stored token and returns
+    /// [`ClientError::Unauthenticated`]; other failures preserve their HTTP status, including
+    /// 400/403/404/409/429/503. A valid API key is refused with 403 because key management
+    /// requires an interactive session.
+    ///
+    /// Implementations that do not support API key management inherit a default that
+    /// returns [`ClientError::Unsupported`]; the native and wasm clients override it.
+    async fn list_api_keys(&self) -> Result<Vec<crate::ApiKey>, ClientError> {
+        Err(ClientError::Unsupported(
+            "api key listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a user API key: `POST /v1/api-keys` with `{"name":"...","scopes":[...]}`.
+    ///
+    /// The name is trimmed and must contain 1–128 characters. Scopes must be a non-empty
+    /// subset of `chat:read`, `chat:write`, and `tools:execute`; the client canonicalizes
+    /// duplicates and order and never offers administrative permissions. Invalid local
+    /// input fails with [`ClientError::Config`] before any request.
+    ///
+    /// Success returns the only plaintext copy of the new key in [`CreatedApiKey::key`].
+    /// Callers must show it once and then drop it; the client does not log or persist it,
+    /// and the type's `Debug` output redacts it. Read-only callers can never retrieve it
+    /// again. The server may answer 400 (bad input or active-key limit), 403 (requested
+    /// scopes exceed the current role or an API key was used instead of a session), 429, or
+    /// 503; those statuses are preserved. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support API key management inherit a default that
+    /// returns [`ClientError::Unsupported`]; the native and wasm clients override it.
+    async fn create_api_key(
+        &self,
+        name: &str,
+        scopes: &[String],
+    ) -> Result<crate::CreatedApiKey, ClientError> {
+        let _ = (name, scopes);
+        Err(ClientError::Unsupported(
+            "api key creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one masked API key: `GET /v1/api-keys/{id}`.
+    ///
+    /// The id is percent-encoded as a single path segment; a blank id fails locally with
+    /// [`ClientError::Config`] before any request. Success returns only masked metadata.
+    /// A 404 means the key does not exist, belongs to another user, or is not visible in the
+    /// current tenant. A 401 drops the stored token; other statuses, including 400/403/404/
+    /// 409/429/503, are preserved. Malformed payloads are [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support API key management inherit a default that
+    /// returns [`ClientError::Unsupported`]; the native and wasm clients override it.
+    async fn get_api_key(&self, id: &str) -> Result<crate::ApiKey, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "api key lookup is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Revoke one of the signed-in user's API keys: `DELETE /v1/api-keys/{id}`.
+    ///
+    /// The id is percent-encoded as a single path segment; a blank id fails locally with
+    /// [`ClientError::Config`] before any request. Revocation is terminal and immediate.
+    /// Success returns the server's masked revocation receipt, which must report the key as
+    /// revoked with a revocation timestamp; callers should update from that receipt instead
+    /// of guessing locally. Unknown, cross-user, and already-revoked ids answer 404. A 401
+    /// drops the stored token; all other statuses are preserved. Malformed or non-revoked
+    /// receipts are [`ClientError::InvalidResponse`].
+    ///
+    /// Implementations that do not support API key management inherit a default that
+    /// returns [`ClientError::Unsupported`]; the native and wasm clients override it.
+    async fn revoke_api_key(&self, id: &str) -> Result<crate::ApiKey, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "api key revocation is not supported by this client implementation".to_owned(),
         ))
     }
 

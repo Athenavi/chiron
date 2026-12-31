@@ -183,6 +183,7 @@ async fn health_meta_and_contract_are_live_and_truthful_without_an_agent() {
         "client_config",
         "device_bridge_v2",
         "device_management",
+        "cua_remote",
     ] {
         assert_eq!(features[expected_true], true, "{expected_true}");
     }
@@ -191,7 +192,6 @@ async fn health_meta_and_contract_are_live_and_truthful_without_an_agent() {
         "approvals",
         "tools",
         "workspace_api",
-        "cua_remote",
         "postgres",
         "multi_tenant",
         "team",
@@ -292,7 +292,7 @@ async fn client_config_requires_a_real_bearer_and_never_claims_unimplemented_fea
     assert_eq!(data["features"]["turns"], false);
     assert_eq!(data["features"]["device_bridge_v2"], true);
     assert_eq!(data["features"]["device_management"], true);
-    assert_eq!(data["features"]["cua_remote"], false);
+    assert_eq!(data["features"]["cua_remote"], true);
     assert_eq!(data["features"]["postgres"], false);
     assert_eq!(data["features"]["team"], false);
     assert_eq!(data["features"]["multi_tenant"], false);

@@ -11,18 +11,19 @@
   },
   "rust_baseline": {
     "branch": "gpui-kit",
-    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
-    "commit_short": "6ea7b6e7eb",
-    "worktree_in_flight_counted": false,
-    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+    "commit": "b40b285f2711222742f6e2735bf688e9a7389a0b743b8b987972524a882bb469",
+    "commit_short": "b40b285",
+    "worktree_in_flight_counted": true,
+    "note": "2026-12-31 台账更新：以 gpui-kit HEAD b40b285 为基线，并计入当前工作树中相对 6ea7b6e 已真实落地且带测试的改动；这些工作树改动尚未 commit，合并/提交后应以提交内容复核。"
   },
   "counts": {
     "items": 74,
+    "groups": 18,
     "by_status": {
-      "done": 0,
-      "partial": 6,
+      "done": 3,
+      "partial": 11,
       "retired": 0,
-      "pending": 68
+      "pending": 60
     },
     "by_work_package": {
       "P0-1": 74,
@@ -33,8 +34,7 @@
       "P0-5B": 0,
       "P1": 0,
       "P2": 0
-    },
-    "groups": 18
+    }
   },
   "items": [
     {
@@ -215,14 +215,21 @@
         "group_title": "联网",
         "tool": "web_fetch"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine web_fetch tool（tools::web::WebFetchTool）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/web.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/tools/web.rs",
+        "rust/crates/chiron-engine/tests/tools_runtime.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 web/web_fetch 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进 Agent 注册表，真实 HTTP GET 带 SSRF/私网/重定向/类型/大小/超时/取消限制与内联测试；但旧工具支持 URL+max_chars 并把 HTML 渲染为 Markdown，Rust 目前只接受 url(+timeout_ms) 并返回原始文本/JSON，缺 max_chars 与 HTML→Markdown，故 partial。"
     },
     {
       "id": "tool:fs_read/read_file",
@@ -237,13 +244,15 @@
       "work_package": "P0-1",
       "rust_counterpart": "engine workspace tool read_file",
       "implementation": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
       ],
       "retirement": null,
-      "notes": "Rust 工作区工具 read_file 已注册且 Agent 可调用（路径守卫/大小限制/内联测试）；旧参数语义未逐项等价。"
+      "notes": "同名工作区工具已注册且 Agent 可调用（路径守卫/大小与二进制限制/审批策略），并有真实工作区测试；旧 read_file 的 offset/limit 分页参数与返回契约未实现，故 partial。"
     },
     {
       "id": "tool:fs_read/outline_file",
@@ -275,13 +284,15 @@
       "work_package": "P0-1",
       "rust_counterpart": "engine workspace tool list_files",
       "implementation": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
       ],
       "retirement": null,
-      "notes": "Rust 工作区工具 list_files 已注册且 Agent 可调用；与旧 ls 的参数/结果未逐项等价。"
+      "notes": "由工作区 list_files 承担并注册进 Agent 注册表（深度/条数/结果上限，含真实工作区测试）；旧 ls 名称、参数与返回未逐项等价，故 partial。"
     },
     {
       "id": "tool:fs_read/grep_files",
@@ -296,13 +307,15 @@
       "work_package": "P0-1",
       "rust_counterpart": "engine workspace tool search_files",
       "implementation": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
       ],
       "retirement": null,
-      "notes": "内容检索由 Rust search_files 承担；旧 grep_files 名称/参数未保留。"
+      "notes": "内容检索由工作区 search_files 承担（逐行匹配、二进制/敏感/大文件跳过、深度与结果上限），已注册进 Agent 注册表；旧 grep_files 的名称、参数与正则语义未保留，故 partial。"
     },
     {
       "id": "tool:fs_read/search_files",
@@ -317,13 +330,15 @@
       "work_package": "P0-1",
       "rust_counterpart": "engine workspace tool search_files",
       "implementation": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
       ],
       "retirement": null,
-      "notes": "Rust 工作区工具 search_files 已注册且 Agent 可调用；旧别名语义未逐项等价。"
+      "notes": "同名工作区 search_files 已注册并有真实工作区测试；旧 search_files 的参数/结果契约未逐项等价，故 partial。"
     },
     {
       "id": "tool:fs_read/glob_files",
@@ -389,13 +404,15 @@
       "work_package": "P0-1",
       "rust_counterpart": "engine workspace tool write_file",
       "implementation": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
       ],
       "retirement": null,
-      "notes": "Rust 工作区工具 write_file 已注册且需审批；旧参数语义未逐项等价。"
+      "notes": "同名工作区工具已注册、需审批并带原子写/大小限制测试；旧 append 等参数与返回契约未实现，故 partial。"
     },
     {
       "id": "tool:fs_write/edit_file",
@@ -410,13 +427,15 @@
       "work_package": "P0-1",
       "rust_counterpart": "engine workspace tool edit_file",
       "implementation": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/src/workspace.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
       ],
       "tests": [
-        "rust/crates/chiron-engine/src/workspace.rs"
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
       ],
       "retirement": null,
-      "notes": "Rust 工作区工具 edit_file 已注册且需审批；旧参数语义未逐项等价。"
+      "notes": "同名工作区工具已注册、需审批并带唯一匹配/行尾/BOM 保留与拒绝路径测试；旧参数/返回契约未逐项等价，故 partial。"
     },
     {
       "id": "tool:fs_write/replace_in_files",
@@ -460,14 +479,21 @@
         "group_title": "命令执行",
         "tool": "shell_exec"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine shell_exec tool（tools::shell::ShellExecTool）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/shell.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 shell/shell_exec 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进每回合 Agent 注册表（工作区 cwd、超时/取消、整棵进程树清理、stdout/stderr 上限、逐次审批）；引擎真实子进程与网关真 SSE 工具回合测试覆盖。timeout_ms 与旧秒级 timeout 的参数名/单位不同，但能力等价。"
     },
     {
       "id": "tool:shell/execute_python",
@@ -511,14 +537,21 @@
         "group_title": "后台作业",
         "tool": "run_in_background"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine run_in_background tool（tools::jobs）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/jobs.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 jobs/run_in_background 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进 Agent 注册表，真实后台子进程、会话隔离、输出读取、整棵进程树终止与回合结束清理均有引擎/网关测试；但旧 jobs 把作业持久化到 Redis（跨回合/跨实例、可重启后查询 kill），Rust 仅每回合内存 JobManager，回合结束即清理、job_id 不可跨回合使用，故 partial。"
     },
     {
       "id": "tool:jobs/job_output",
@@ -528,14 +561,20 @@
         "group_title": "后台作业",
         "tool": "job_output"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine job_output tool（tools::jobs）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/jobs.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 jobs/job_output 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进 Agent 注册表，真实后台子进程、会话隔离、输出读取、整棵进程树终止与回合结束清理均有引擎/网关测试；但旧 jobs 把作业持久化到 Redis（跨回合/跨实例、可重启后查询 kill），Rust 仅每回合内存 JobManager，回合结束即清理、job_id 不可跨回合使用，故 partial。"
     },
     {
       "id": "tool:jobs/job_kill",
@@ -545,14 +584,20 @@
         "group_title": "后台作业",
         "tool": "job_kill"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine job_kill tool（tools::jobs）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/jobs.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 jobs/job_kill 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进 Agent 注册表，真实后台子进程、会话隔离、输出读取、整棵进程树终止与回合结束清理均有引擎/网关测试；但旧 jobs 把作业持久化到 Redis（跨回合/跨实例、可重启后查询 kill），Rust 仅每回合内存 JobManager，回合结束即清理、job_id 不可跨回合使用，故 partial。"
     },
     {
       "id": "tool:jobs/job_list",
@@ -562,14 +607,20 @@
         "group_title": "后台作业",
         "tool": "job_list"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine job_list tool（tools::jobs）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/jobs.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 jobs/job_list 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名工具已注册进 Agent 注册表，真实后台子进程、会话隔离、输出读取、整棵进程树终止与回合结束清理均有引擎/网关测试；但旧 jobs 把作业持久化到 Redis（跨回合/跨实例、可重启后查询 kill），Rust 仅每回合内存 JobManager，回合结束即清理、job_id 不可跨回合使用，故 partial。"
     },
     {
       "id": "tool:code_exec/run_code",
@@ -596,14 +647,23 @@
         "group_title": "版本控制",
         "tool": "git_status"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine git_status tool（tools::git::GitStatusTool）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/git.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 git/git_status 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名只读工具已注册进 Agent 注册表，参数与旧工具一致（无参数），返回工作区相对路径状态；真实 Git 仓库测试与网关工具回合测试覆盖，越界/非仓库顶层显式失败。"
     },
     {
       "id": "tool:git/git_diff",
@@ -613,14 +673,23 @@
         "group_title": "版本控制",
         "tool": "git_diff"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "engine git_diff tool（tools::git::GitDiffTool）",
+      "implementation": [
+        "rust/crates/chiron-engine/src/tools/git.rs",
+        "rust/crates/chiron-engine/src/tools/mod.rs",
+        "rust/crates/chiron-gateway/src/agent.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/tests/tools_runtime.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧静态工具 git/git_diff 尚未接入 Rust Agent 注册表；当前未做。"
+      "notes": "同名只读工具已注册进 Agent 注册表，保留 staged 参数并返回统一 diff；真实仓库测试覆盖 staged/unstaged、超大输出拒绝与仓库边界。"
     },
     {
       "id": "tool:git/git_log",

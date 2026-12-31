@@ -5,11 +5,11 @@
 //! [`AppShell::ensure_active_page`] 中懒创建即可。
 
 use chiron_client::AuthUser;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::*;
 
 use crate::chat::{self, ChatFailure, ChatPhase};
-use crate::components::{apply_type, color};
+use crate::components::{Button, ButtonSize, apply_type, color};
 use crate::dsh_tokens::{
     DSH_HAIRLINE_WIDTH, DSH_RADIUS_LG, DSH_RADIUS_XL, DSH_TYPE_CONTROL_STRONG, DSH_TYPE_SMALL,
 };
@@ -28,6 +28,7 @@ use crate::pages::models::{ModelsEvent, ModelsPage};
 use crate::pages::notifications::{NotificationsPage, NotificationsPhase};
 use crate::pages::plugins::{PluginsEvent, PluginsPage};
 use crate::pages::profile::{ProfileEvent, ProfilePage};
+use crate::pages::schema_mismatch::ServerMetaProbe;
 use crate::pages::settings::{SettingsEvent, SettingsPage};
 use crate::pages::skills::{SkillFailure, SkillLoad, SkillsPage};
 use crate::pages::workbench::WorkbenchPage;
@@ -111,6 +112,162 @@ impl PageHost {
 }
 
 impl AppShell {
+    /// 首次渲染时启动一次真实 `/v1/meta` 探测；没有 client 的静态壳不探测。
+    pub(super) fn ensure_server_meta_probe(&mut self, cx: &mut Context<Self>) {
+        if self.server_meta_started || self.client.is_none() {
+            return;
+        }
+        self.server_meta_started = true;
+        self.start_server_meta_probe(cx);
+    }
+
+    /// 重新读取真实 `/v1/meta`。
+    ///
+    /// 重试时保留上次结果，避免协议不兼容页在等待回包期间丢失已经展示的版本信息；
+    /// `server_meta_refreshing` 驱动按钮禁用与“正在读取”提示。迟到回包按 serial 丢弃。
+    pub(super) fn start_server_meta_probe(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            self.server_meta = ServerMetaProbe::Unavailable {
+                message: "no client is attached".to_owned(),
+            };
+            cx.notify();
+            return;
+        };
+        self.server_meta_serial = self.server_meta_serial.wrapping_add(1);
+        let serial = self.server_meta_serial;
+        self.server_meta_refreshing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = client.server_meta().await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.server_meta_serial != serial {
+                    return;
+                }
+                shell.server_meta_refreshing = false;
+                shell.apply_server_meta_probe(ServerMetaProbe::from_result(result));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 应用一次真实探测结果。
+    ///
+    /// 明确不兼容 → 阻塞；明确兼容 → 解除；无法探测（Unavailable）不会解除已确认的阻塞，
+    /// 避免一次网络失败把不兼容服务器当成可用。
+    pub(super) fn apply_server_meta_probe(&mut self, probe: ServerMetaProbe) {
+        match &probe {
+            ServerMetaProbe::Incompatible { .. } => self.schema_blocked = true,
+            ServerMetaProbe::Compatible(_) => self.schema_blocked = false,
+            ServerMetaProbe::Loading | ServerMetaProbe::Unavailable { .. } => {}
+        }
+        self.server_meta = probe;
+    }
+
+    /// 在未认证根视图里打开真实 Settings 页（连接配置/更新区块不依赖登录态）。
+    pub(super) fn open_pre_auth_settings(&mut self) -> bool {
+        if self.client.is_none() {
+            return false;
+        }
+        self.auth_settings_open = true;
+        self.close_palette();
+        true
+    }
+
+    /// 关闭预认证设置并丢弃该页面实体（避免隐藏页继续发请求/回事件）。
+    pub(super) fn close_pre_auth_settings(&mut self) {
+        self.auth_settings_open = false;
+        self.pages.settings = None;
+    }
+
+    /// 未认证根视图中的 Settings 容器：顶部一个关闭动作，下面是真实 SettingsPage。
+    pub(super) fn pre_auth_settings_root(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.pages.settings.is_none() {
+            self.create_settings_page(cx);
+        }
+        let Some(settings) = self.pages.settings.as_ref().map(|slot| slot.entity.clone()) else {
+            self.auth_settings_open = false;
+            return self.auth_placeholder();
+        };
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        div()
+            .id("chiron-auth-settings-root")
+            .accessibility_id("chiron-auth-settings-root")
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(color(palette.bg.base))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .flex_none()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .child(
+                        apply_type(
+                            div().min_w_0().text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL_STRONG,
+                        )
+                        .child(tr(lang, Msg::NavSettings)),
+                    )
+                    .child(
+                        Button::ghost("auth-settings-close", palette)
+                            .label(tr(lang, Msg::Close))
+                            .icon(IconKind::Close)
+                            .size(ButtonSize::Sm)
+                            .accessibility_id("auth-settings-close")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_pre_auth_settings();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(settings),
+            )
+            .into_any_element()
+    }
+
+    /// 未认证根视图中的 Welcome 页（真实状态 + 登录/重试/设置动作）。
+    pub(super) fn auth_welcome_root(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.dsh.palette;
+        div()
+            .id("chiron-auth-welcome")
+            .accessibility_id("chiron-auth-welcome")
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(color(palette.bg.base))
+            .child(self.welcome_page(cx))
+            .into_any_element()
+    }
+
+    /// 协议不兼容的整页阻塞视图：不显示侧栏/Header，也不暴露任何普通页面或命令面板。
+    /// 设置入口会切到 [`Self::pre_auth_settings_root`]（改变连接后可重试）。
+    pub(super) fn schema_mismatch_root(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.dsh.palette;
+        div()
+            .id("chiron-schema-mismatch-root")
+            .accessibility_id("chiron-schema-mismatch-root")
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(color(palette.bg.base))
+            .child(self.schema_mismatch_page(cx))
+            .into_any_element()
+    }
+
     /// 进入真实页面时懒创建对应实体；静态壳（无 client）仍走原有本地回退。
     pub(super) fn ensure_active_page(&mut self, cx: &mut Context<Self>) {
         if self.auth_required {
@@ -807,6 +964,11 @@ impl AppShell {
 
     /// 仅清理已认证 UI/会话缓存，不在内部触发重绘；供登录页/页面事件与测试复用。
     pub(super) fn require_authentication_state(&mut self) {
+        // 已登录过再掉线（401/登出）时直接回登录页；首次无会话仍先展示 Welcome。
+        if self.auth_user.is_some() || self.chat.user().is_some() {
+            self.welcome_dismissed = true;
+        }
+        self.auth_settings_open = false;
         self.auth_required = true;
         self.auth_user = None;
         self.hydration_serial = self.hydration_serial.wrapping_add(1);
@@ -832,6 +994,8 @@ impl AppShell {
     pub fn mark_authenticated(&mut self, user: AuthUser, cx: &mut Context<Self>) {
         self.auth_required = false;
         self.auth_user = Some(user);
+        self.auth_settings_open = false;
+        self.welcome_dismissed = true;
         self.pages.login = None;
         self.pages.clear_app_pages();
         self.stop_stream();
@@ -894,7 +1058,13 @@ impl AppShell {
                 cx.notify();
             }
             SettingsEvent::AuthRequired => {
-                self.mark_auth_required(cx);
+                if self.auth_required && self.auth_settings_open {
+                    // 预认证设置页是用户从 Welcome/协议不兼容页主动打开的；其偏好读取
+                    // 401 是预期结果，不能把页面自己清掉。连接/更新区块仍可真实工作。
+                    cx.notify();
+                } else {
+                    self.mark_auth_required(cx);
+                }
             }
         }
     }

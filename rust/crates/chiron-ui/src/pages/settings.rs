@@ -53,7 +53,9 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chiron_client::{
     AuthUser, ChironClient, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, ServerMeta,
@@ -273,6 +275,683 @@ impl ConnectionEditor {
 
     fn saved(&self) -> &ConnectionSettings {
         &self.saved
+    }
+}
+
+/// 当前进程启动时实际使用的连接配置（由桌面宿主注入）。
+///
+/// 页面保存新连接只改磁盘文件；运行中的 client 仍是启动时的连接。记录启动值后，即使页面
+/// 被销毁重建（导航离开再回来），新页面仍能判断磁盘设置与运行中连接不一致，并显示
+/// “重启后生效”，而不是继续用旧 client 查询 `/v1/meta`。浏览器壳/测试不注入时退回读取值。
+static RUNNING_CONNECTION: Mutex<Option<ConnectionSettings>> = Mutex::new(None);
+
+/// 宿主在启动时记录运行中的连接；只在尚未记录时成功（首次值即进程实际使用的值）。
+pub fn install_running_connection(connection: ConnectionSettings) -> bool {
+    let mut slot = RUNNING_CONNECTION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(connection);
+    true
+}
+
+/// 清除运行中连接记录；测试用于隔离全局状态，生产宿主不需要调用。
+pub fn clear_running_connection() -> bool {
+    RUNNING_CONNECTION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .is_some()
+}
+
+fn running_connection() -> Option<ConnectionSettings> {
+    RUNNING_CONNECTION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+fn resolve_running_connection(saved: Option<ConnectionSettings>) -> Option<ConnectionSettings> {
+    running_connection().or(saved)
+}
+
+// ---------------------------------------------------------------------------
+// 应用内更新（宿主注入；默认 unsupported）
+// ---------------------------------------------------------------------------
+
+/// 更新失败分类；与 `chiron-update` 的 `UpdateErrorKind` 一一对应，UI 不依赖更新库。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UpdateFailureKind {
+    /// 网络失败、HTTP 状态错误或响应过大。
+    Network,
+    /// 固定信任锚校验失败。
+    Trust,
+    /// 更新清单无效。
+    Manifest,
+    /// 清单签名无效。
+    Signature,
+    /// 当前版本/频道/安装方式不支持此更新（例如要求安装器）。
+    Unsupported,
+    /// 下载内容的大小或 SHA-256 不符。
+    Integrity,
+    /// 增量更新应用失败。
+    Delta,
+    /// 安装计划无效或应用更新失败。
+    Apply,
+    /// 本地文件读写失败。
+    Io,
+    /// 其他错误（例如准备或安装前的状态不满足）。
+    Other,
+}
+
+/// 宿主返回的更新失败（分类 + 已脱敏详情）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateFailureInfo {
+    kind: UpdateFailureKind,
+    message: String,
+}
+
+impl UpdateFailureInfo {
+    /// 构造一条失败信息。
+    pub fn new(kind: UpdateFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// 失败分类。
+    pub fn kind(&self) -> UpdateFailureKind {
+        self.kind
+    }
+
+    /// 技术详情（仅来自更新库/宿主，不含凭据）。
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// 一次真实检查发现的可用更新。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateAvailable {
+    /// 当前运行版本。
+    pub current_version: String,
+    /// 可用版本。
+    pub version: String,
+    /// 清单频道（目前只有 stable）。
+    pub channel: String,
+    /// 更新说明。
+    pub notes: Option<String>,
+    /// 安装后需要重启应用。
+    pub requires_restart: bool,
+    /// 清单声明必须走安装器路径；当前应用内文件更新不支持。
+    pub requires_installer: bool,
+    /// 完整 payload 大小（字节）。
+    pub full_size: u64,
+    /// 清单中的 delta 数量（仅展示）。
+    pub delta_count: usize,
+}
+
+/// 用户确认后的准备阶段：下载 → 校验并暂存 → 生成安装计划。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdatePrepareStage {
+    /// 下载资产。
+    Downloading,
+    /// 校验大小/哈希并解包到 staging。
+    Staging,
+    /// 生成 apply plan。
+    Planning,
+}
+
+impl UpdatePrepareStage {
+    /// 稳定的诊断/无障碍标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Downloading => "downloading",
+            Self::Staging => "staging",
+            Self::Planning => "planning",
+        }
+    }
+}
+
+/// 此次准备采用的更新方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateMethodKind {
+    /// 完整 payload。
+    Full,
+    /// 基于当前基线的二进制增量。
+    Delta,
+}
+
+impl UpdateMethodKind {
+    /// 稳定的诊断标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Delta => "delta",
+        }
+    }
+}
+
+/// 准备阶段的最新进度快照（阶段级；更新库不暴露字节级进度）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateProgress {
+    /// 目标版本。
+    pub version: String,
+    /// 当前阶段。
+    pub stage: UpdatePrepareStage,
+    /// 已确定的更新方式。
+    pub method: Option<UpdateMethodKind>,
+    /// 当前处理的资产名。
+    pub asset: Option<String>,
+}
+
+/// 已完成下载、验签、校验与 staging 的更新及安装计划。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdatePrepared {
+    /// 构造计划时的当前版本。
+    pub current_version: String,
+    /// 目标版本。
+    pub version: String,
+    /// 更新说明。
+    pub notes: Option<String>,
+    /// 安装后需要退出并重启。
+    pub requires_restart: bool,
+    /// 需要安装器路径。
+    pub requires_installer: bool,
+    /// 实际使用的更新方式。
+    pub method: UpdateMethodKind,
+    /// 实际使用的资产名。
+    pub method_asset: String,
+    /// 增量失败回退到完整更新时的原因。
+    pub delta_fallback: Option<UpdateFailureInfo>,
+    /// `plan.json` 的绝对路径。
+    pub plan_path: String,
+    /// `plan.json` 的 SHA-256。
+    pub plan_sha256: String,
+    /// 已暂存文件数。
+    pub staged_files: usize,
+    /// 已暂存字节数。
+    pub staged_bytes: u64,
+}
+
+/// 一次检查的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckResult {
+    /// 已是最新（或清单版本不高于当前版本）。
+    UpToDate {
+        /// 清单中的最新版本。
+        latest: String,
+    },
+    /// 有更新的版本。
+    Available(UpdateAvailable),
+}
+
+/// 宿主已启动离线更新器。真实替换/重启由更新器在应用退出后进行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateInstallStarted {
+    /// 目标版本。
+    pub version: String,
+}
+
+/// 更新器上次落盘的结果（`<staging>/<version>/result.json`），供下次启动展示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateLastResult {
+    /// 尝试更新的目标版本。
+    pub version: String,
+    /// 文件替换是否全部成功。
+    pub ok: bool,
+    /// 失败后是否已回滚。
+    pub rolled_back: bool,
+    /// 已写入文件数。
+    pub applied: usize,
+    /// 已删除旧文件数。
+    pub deleted: usize,
+    /// 更新器记录的失败原因。
+    pub error: Option<String>,
+    /// 文件已替换但新版本未能启动时的原因。
+    pub relaunch_error: Option<String>,
+}
+
+/// 宿主提供的应用更新服务接口。
+///
+/// 默认不注入；此时 Settings 显示“此构建没有接入更新服务”，不会渲染假的检查/下载
+/// 成功。只有桌面宿主注入真实 `chiron-update` 适配器后才可检查与安装。宿主实现
+/// 必须保证：
+/// - [`Self::check`] 只读取并验证签名的固定 GitHub Release 清单，不下载资产；
+/// - [`Self::prepare`] 只在用户确认后调用，完成下载、验签、校验、staging 与计划生成；
+/// - [`Self::install`] 只在用户再次确认后启动离线更新器，不得静默重启。
+pub trait UpdateSettingsSource: Send + Sync {
+    /// 当前运行版本。
+    fn current_version(&self) -> String;
+    /// 检查更新。
+    fn check<'a>(&'a self) -> SettingsFuture<'a, Result<UpdateCheckResult, UpdateFailureInfo>>;
+    /// 用户确认后下载、校验、暂存并生成安装计划。
+    fn prepare<'a>(&'a self) -> SettingsFuture<'a, Result<UpdatePrepared, UpdateFailureInfo>>;
+    /// 准备阶段的最新进度快照（可为 `None`）。
+    fn progress(&self) -> Option<UpdateProgress> {
+        None
+    }
+    /// 用户确认后启动离线更新器。
+    fn install<'a>(&'a self)
+    -> SettingsFuture<'a, Result<UpdateInstallStarted, UpdateFailureInfo>>;
+    /// 请求取消正在进行的检查或准备；已启动的更新器不可取消。
+    fn cancel(&self) {}
+    /// 上次更新器落盘的结果（同步、只读）。
+    fn last_result(&self) -> Option<UpdateLastResult> {
+        None
+    }
+    /// 启动时静默检查的一次性结果；读取后即被消费。
+    fn startup_result(&self) -> Option<Result<UpdateCheckResult, UpdateFailureInfo>> {
+        None
+    }
+}
+
+/// 进程级安装槽已被占用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSourceInstallError {
+    /// 已经安装过一个更新源；首次安装保持不变。
+    AlreadyInstalled,
+}
+
+impl std::fmt::Display for UpdateSourceInstallError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyInstalled => {
+                formatter.write_str("an update source is already installed for this process")
+            }
+        }
+    }
+}
+
+impl std::error::Error for UpdateSourceInstallError {}
+
+/// 桌面宿主在打开窗口前注入的进程级更新源。
+///
+/// 语义：**首次安装生效**。重复调用返回 [`UpdateSourceInstallError::AlreadyInstalled`]，
+/// 已安装的源保持不变。页面实例注入（[`SettingsPage::set_update_source`]）优先于这里的值。
+/// [`clear_installed_update_source`] 仅用于测试/宿主受控重置。
+static INSTALLED_UPDATE_SOURCE: Mutex<Option<Arc<dyn UpdateSettingsSource>>> = Mutex::new(None);
+
+fn installed_update_source_slot()
+-> std::sync::MutexGuard<'static, Option<Arc<dyn UpdateSettingsSource>>> {
+    INSTALLED_UPDATE_SOURCE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 安装进程级更新源；只在尚未安装时成功。
+pub fn install_update_source(
+    source: Arc<dyn UpdateSettingsSource>,
+) -> Result<(), UpdateSourceInstallError> {
+    let mut slot = installed_update_source_slot();
+    if slot.is_some() {
+        return Err(UpdateSourceInstallError::AlreadyInstalled);
+    }
+    *slot = Some(source);
+    Ok(())
+}
+
+/// 清除进程级更新源；返回此前是否安装过。测试用它隔离全局状态，生产宿主不需要调用。
+pub fn clear_installed_update_source() -> bool {
+    installed_update_source_slot().take().is_some()
+}
+
+/// 页面实例注入优先；否则使用进程级安装槽。
+fn resolve_update_source(
+    instance: Option<Arc<dyn UpdateSettingsSource>>,
+) -> Option<Arc<dyn UpdateSettingsSource>> {
+    instance.or_else(|| installed_update_source_slot().clone())
+}
+
+/// 更新区块的交互阶段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdatePhase {
+    /// 没有注入更新源。
+    Unsupported,
+    /// 可以检查。
+    Idle,
+    /// 正在检查（或等待宿主返回）。
+    Checking,
+    /// 已是最新版本。
+    UpToDate {
+        /// 清单中的最新版本。
+        latest: String,
+    },
+    /// 发现更新，等待用户确认下载。
+    Available,
+    /// 用户已确认，正在下载/校验/暂存/生成计划。
+    Preparing {
+        /// 最新阶段快照。
+        progress: Option<UpdateProgress>,
+    },
+    /// 已准备好安装计划，等待用户确认安装并重启。
+    Ready,
+    /// 正在启动更新器。
+    Installing,
+    /// 更新器已启动，应用即将退出。
+    Restarting,
+    /// 检查失败。
+    CheckFailed(UpdateFailureInfo),
+    /// 下载/校验/准备失败。
+    PrepareFailed(UpdateFailureInfo),
+    /// 启动更新器失败。
+    InstallFailed(UpdateFailureInfo),
+}
+
+/// 与 GPUI 解耦的更新状态机。
+///
+/// 它不发起 I/O、不启动进程：所有阶段转换都由页面把真实的宿主结果交回
+/// [`Self::apply_check`]/[`Self::apply_prepare`]/[`Self::apply_install`]，并用令牌丢弃过期回包。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateModel {
+    current_version: String,
+    phase: UpdatePhase,
+    available: Option<UpdateAvailable>,
+    prepared: Option<UpdatePrepared>,
+    last_result: Option<UpdateLastResult>,
+    check_flight: Option<u64>,
+    prepare_flight: Option<u64>,
+    install_flight: Option<u64>,
+}
+
+/// 进程内单调递增的更新操作令牌。
+///
+/// 放在模块级而不是模型字段里：页面替换更新源（[`SettingsPage::set_update_source`]）时会重建
+/// 模型，旧源仍在途的任务可能带着旧令牌回来；全局唯一的令牌保证它们不会被新模型误收。
+static NEXT_UPDATE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+impl UpdateModel {
+    /// 没有更新源时的模型。
+    pub fn unsupported() -> Self {
+        Self::new(VERSION.to_owned(), UpdatePhase::Unsupported)
+    }
+
+    /// 从真实宿主源构造模型：读取当前版本、一次性的启动检查结果与上次更新结果。
+    pub fn for_source(source: &dyn UpdateSettingsSource) -> Self {
+        let mut model = Self::new(source.current_version(), UpdatePhase::Idle);
+        model.last_result = source.last_result();
+        if let Some(result) = source.startup_result() {
+            model.apply_startup_check(result);
+        }
+        model
+    }
+
+    fn new(current_version: String, phase: UpdatePhase) -> Self {
+        Self {
+            current_version,
+            phase,
+            available: None,
+            prepared: None,
+            last_result: None,
+            check_flight: None,
+            prepare_flight: None,
+            install_flight: None,
+        }
+    }
+
+    fn next_token(&mut self) -> u64 {
+        NEXT_UPDATE_TOKEN.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// 当前运行版本。
+    pub fn current_version(&self) -> &str {
+        &self.current_version
+    }
+
+    /// 当前阶段。
+    pub fn phase(&self) -> &UpdatePhase {
+        &self.phase
+    }
+
+    /// 当前可用的更新（尚未准备完成时）。
+    pub fn available(&self) -> Option<&UpdateAvailable> {
+        self.available.as_ref()
+    }
+
+    /// 已准备好的更新与安装计划。
+    pub fn prepared(&self) -> Option<&UpdatePrepared> {
+        self.prepared.as_ref()
+    }
+
+    /// 上次更新器结果。
+    pub fn last_result(&self) -> Option<&UpdateLastResult> {
+        self.last_result.as_ref()
+    }
+
+    /// 是否可发起检查（空闲或已有可丢弃的检查/准备结果）。
+    pub fn can_check(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdatePhase::Idle
+                | UpdatePhase::UpToDate { .. }
+                | UpdatePhase::Available
+                | UpdatePhase::CheckFailed(_)
+                | UpdatePhase::PrepareFailed(_)
+                | UpdatePhase::InstallFailed(_)
+        )
+    }
+
+    /// 开始检查；已有检查/准备/安装在进行中时不重复发起。
+    pub fn begin_check(&mut self) -> Option<u64> {
+        if !self.can_check() {
+            return None;
+        }
+        let token = self.next_token();
+        self.check_flight = Some(token);
+        self.prepare_flight = None;
+        self.install_flight = None;
+        self.available = None;
+        self.prepared = None;
+        self.phase = UpdatePhase::Checking;
+        Some(token)
+    }
+
+    /// 应用主动检查结果；过期/重复回包返回 `false` 且不改变状态。
+    pub fn apply_check(
+        &mut self,
+        token: u64,
+        result: Result<UpdateCheckResult, UpdateFailureInfo>,
+    ) -> bool {
+        if self.check_flight != Some(token) {
+            return false;
+        }
+        self.check_flight = None;
+        self.store_check_result(result);
+        true
+    }
+
+    /// 应用启动时静默检查的一次性结果（只在空闲时接受）。
+    pub fn apply_startup_check(
+        &mut self,
+        result: Result<UpdateCheckResult, UpdateFailureInfo>,
+    ) -> bool {
+        if !matches!(self.phase, UpdatePhase::Idle) || self.check_flight.is_some() {
+            return false;
+        }
+        self.store_check_result(result);
+        true
+    }
+
+    fn store_check_result(&mut self, result: Result<UpdateCheckResult, UpdateFailureInfo>) {
+        match result {
+            Ok(UpdateCheckResult::UpToDate { latest }) => {
+                self.available = None;
+                self.prepared = None;
+                self.phase = UpdatePhase::UpToDate { latest };
+            }
+            Ok(UpdateCheckResult::Available(update)) => {
+                self.prepared = None;
+                self.available = Some(update);
+                self.phase = UpdatePhase::Available;
+            }
+            Err(error) => {
+                self.available = None;
+                self.prepared = None;
+                self.phase = UpdatePhase::CheckFailed(error);
+            }
+        }
+    }
+
+    /// 用户确认下载后开始准备；重复点击或当前无可用更新时返回 `None`。
+    pub fn begin_prepare(&mut self) -> Option<u64> {
+        if self.available.is_none()
+            || !matches!(
+                self.phase,
+                UpdatePhase::Available | UpdatePhase::PrepareFailed(_)
+            )
+        {
+            return None;
+        }
+        if self
+            .available
+            .as_ref()
+            .is_some_and(|update| update.requires_installer)
+        {
+            return None;
+        }
+        let token = self.next_token();
+        self.prepare_flight = Some(token);
+        self.check_flight = None;
+        self.prepared = None;
+        self.phase = UpdatePhase::Preparing { progress: None };
+        Some(token)
+    }
+
+    /// 应用阶段级进度；只在准备中且版本匹配时生效。
+    pub fn apply_progress(&mut self, progress: UpdateProgress) -> bool {
+        let UpdatePhase::Preparing { progress: current } = &mut self.phase else {
+            return false;
+        };
+        if self
+            .available
+            .as_ref()
+            .is_none_or(|update| update.version != progress.version)
+        {
+            return false;
+        }
+        *current = Some(progress);
+        true
+    }
+
+    /// 应用准备结果；过期/重复回包返回 `false`。
+    pub fn apply_prepare(
+        &mut self,
+        token: u64,
+        result: Result<UpdatePrepared, UpdateFailureInfo>,
+    ) -> bool {
+        if self.prepare_flight != Some(token) {
+            return false;
+        }
+        self.prepare_flight = None;
+        match result {
+            Ok(prepared) => {
+                if prepared.requires_installer
+                    || (self
+                        .available
+                        .as_ref()
+                        .is_some_and(|update| update.version != prepared.version))
+                {
+                    self.prepared = None;
+                    self.phase = UpdatePhase::PrepareFailed(UpdateFailureInfo::new(
+                        UpdateFailureKind::Other,
+                        "prepared update does not match the offered update",
+                    ));
+                    return true;
+                }
+                if !prepared.requires_restart {
+                    // 更新库当前总是要求重启；若未来出现不需要重启的更新，必须显式实现
+                    // 其安装路径，不能在这里假装已经安装。
+                    self.prepared = None;
+                    self.phase = UpdatePhase::PrepareFailed(UpdateFailureInfo::new(
+                        UpdateFailureKind::Other,
+                        "prepared update does not require a restart; this flow cannot install it",
+                    ));
+                    return true;
+                }
+                self.prepared = Some(prepared);
+                self.phase = UpdatePhase::Ready;
+            }
+            Err(error) => {
+                self.prepared = None;
+                self.phase = UpdatePhase::PrepareFailed(error);
+            }
+        }
+        true
+    }
+
+    /// 取消检查或准备。返回 `true` 表示调用方应同时通知宿主中止在途工作。
+    ///
+    /// 已启动的更新器（[`UpdatePhase::Installing`]/[`UpdatePhase::Restarting`]）不可取消。
+    pub fn cancel(&mut self) -> bool {
+        match &self.phase {
+            UpdatePhase::Checking => {
+                self.check_flight = None;
+                self.phase = UpdatePhase::Idle;
+                true
+            }
+            UpdatePhase::Preparing { .. } => {
+                self.prepare_flight = None;
+                self.phase = UpdatePhase::Available;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 用户确认“安装并重启”后开始启动更新器；重复点击返回 `None`。
+    pub fn begin_install(&mut self) -> Option<u64> {
+        if self.prepared.is_none()
+            || !matches!(
+                self.phase,
+                UpdatePhase::Ready | UpdatePhase::InstallFailed(_)
+            )
+        {
+            return None;
+        }
+        let token = self.next_token();
+        self.install_flight = Some(token);
+        self.phase = UpdatePhase::Installing;
+        Some(token)
+    }
+
+    /// 应用启动更新器的结果；过期/重复回包返回 `false`。
+    pub fn apply_install(
+        &mut self,
+        token: u64,
+        result: Result<UpdateInstallStarted, UpdateFailureInfo>,
+    ) -> bool {
+        if self.install_flight != Some(token) {
+            return false;
+        }
+        self.install_flight = None;
+        match result {
+            Ok(started) => {
+                if self
+                    .prepared
+                    .as_ref()
+                    .is_some_and(|prepared| prepared.version != started.version)
+                {
+                    self.phase = UpdatePhase::InstallFailed(UpdateFailureInfo::new(
+                        UpdateFailureKind::Other,
+                        "the updater was started for a different version",
+                    ));
+                } else {
+                    self.phase = UpdatePhase::Restarting;
+                }
+            }
+            Err(error) => {
+                self.phase = UpdatePhase::InstallFailed(error);
+            }
+        }
+        true
+    }
+
+    /// 更新上次更新器结果。
+    pub fn set_last_result(&mut self, result: Option<UpdateLastResult>) {
+        self.last_result = result;
     }
 }
 
@@ -1013,7 +1692,9 @@ pub struct SettingsPage {
     connection: Option<ConnectionEditor>,
     connection_load_error: Option<String>,
     connection_url_input: Option<Entity<InputState>>,
-    server_meta: ServerMetaState,
+    server_meta: ServerMetaModel,
+    update_source: Option<Arc<dyn UpdateSettingsSource>>,
+    update: UpdateModel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1022,6 +1703,120 @@ enum ServerMetaState {
     Loading,
     Loaded(ServerMeta),
     Failed(SettingsError),
+    /// 连接设置已保存，但运行中的进程仍在使用旧连接；重启后才会刷新服务器信息。
+    RestartRequired,
+}
+
+/// `/v1/meta` 区块的状态与“运行中进程实际使用的连接”追踪。
+///
+/// 页面不会重启进程：保存新连接后，正在使用的 client 仍指向旧连接。此时既不能继续
+/// 用旧 client 查询（会和已保存的设置不一致），也不能停在 `Loading`；状态改为
+/// [`ServerMetaState::RestartRequired`]。仍在途的旧请求用 generation 丢弃，避免其
+/// 回包覆盖新状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServerMetaModel {
+    active: Option<ConnectionSettings>,
+    state: ServerMetaState,
+    generation: u64,
+}
+
+impl ServerMetaModel {
+    fn new(active: Option<ConnectionSettings>, saved: Option<&ConnectionSettings>) -> Self {
+        let state = match (active.as_ref(), saved) {
+            // 磁盘上的设置与运行中的连接不同：新页面也不能查询当前 client。
+            (Some(active), Some(saved)) if active != saved => ServerMetaState::RestartRequired,
+            (Some(settings), _) if settings.mode == ConnectionMode::Remote => {
+                ServerMetaState::Loading
+            }
+            _ => ServerMetaState::Disabled,
+        };
+        Self {
+            active,
+            state,
+            generation: 0,
+        }
+    }
+
+    fn state(&self) -> &ServerMetaState {
+        &self.state
+    }
+
+    /// 页面从磁盘重新读取到连接配置（首次加载/加载失败重试）。把它视为运行中的连接。
+    fn reset_active(
+        &mut self,
+        active: Option<ConnectionSettings>,
+        saved: Option<&ConnectionSettings>,
+    ) {
+        self.generation = self.generation.wrapping_add(1);
+        self.state = match (active.as_ref(), saved) {
+            (Some(active), Some(saved)) if active != saved => ServerMetaState::RestartRequired,
+            (Some(settings), _) if settings.mode == ConnectionMode::Remote => {
+                ServerMetaState::Loading
+            }
+            _ => ServerMetaState::Disabled,
+        };
+        self.active = active;
+    }
+
+    /// 真正开始一次加载：递增 generation 让旧回包失效，并把状态置为 `Loading`。
+    fn start_loading(&mut self) -> Option<u64> {
+        self.generation = self.generation.wrapping_add(1);
+        self.state = ServerMetaState::Loading;
+        Some(self.generation)
+    }
+
+    /// 开始读取 `/v1/meta`；只有运行中的连接是 remote 且当前没有“待重启”状态时才允许。
+    ///
+    /// `RestartRequired` 时运行中的 client 与已保存设置不一致，任何查询都会打向旧服务，
+    /// 因此这里直接拒绝，直到保存值回到运行中的连接（[`Self::on_connection_saved`]）。
+    fn begin_load(&mut self) -> Option<u64> {
+        if matches!(self.state, ServerMetaState::RestartRequired) {
+            return None;
+        }
+        match self.active.as_ref() {
+            Some(settings) if settings.mode == ConnectionMode::Remote => self.start_loading(),
+            _ => {
+                self.state = ServerMetaState::Disabled;
+                None
+            }
+        }
+    }
+
+    /// 应用 `/v1/meta` 结果；过期（已被后来的加载或保存取代）的结果返回 `false`。
+    fn apply_load(&mut self, token: u64, result: Result<ServerMeta, SettingsError>) -> bool {
+        if token != self.generation {
+            return false;
+        }
+        self.state = match result {
+            Ok(meta) => match meta.compatibility_error() {
+                Some(error) => ServerMetaState::Failed(SettingsError::invalid_response(error)),
+                None => ServerMetaState::Loaded(meta),
+            },
+            Err(error) => ServerMetaState::Failed(error),
+        };
+        true
+    }
+
+    /// 保存连接配置后的状态迁移；返回 `true` 表示调用方应重新开始一次 `/v1/meta` 读取。
+    ///
+    /// - 保存值仍等于运行中的连接：状态有效；若此前是“待重启”，恢复到加载中/禁用。
+    /// - 保存值不同于运行中的连接：运行中的 client 不是新设置对应的服务，改为
+    ///   `RestartRequired` 并让在途回包失效；不再查询旧 client。
+    fn on_connection_saved(&mut self, saved: &ConnectionSettings) -> bool {
+        if self.active.as_ref() == Some(saved) {
+            if !matches!(self.state, ServerMetaState::RestartRequired) {
+                return false;
+            }
+            if saved.mode == ConnectionMode::Remote {
+                return self.start_loading().is_some();
+            }
+            self.state = ServerMetaState::Disabled;
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.state = ServerMetaState::RestartRequired;
+        false
+    }
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -1080,13 +1875,15 @@ impl SettingsPage {
             },
             None => (None, None),
         };
-        let server_meta = if connection
-            .as_ref()
-            .is_some_and(|editor| editor.saved().mode == ConnectionMode::Remote)
-        {
-            ServerMetaState::Loading
-        } else {
-            ServerMetaState::Disabled
+        let saved_connection = connection.as_ref().map(|editor| editor.saved().clone());
+        let server_meta = ServerMetaModel::new(
+            resolve_running_connection(saved_connection.clone()),
+            saved_connection.as_ref(),
+        );
+        let update_source = resolve_update_source(None);
+        let update = match update_source.as_deref() {
+            Some(source) => UpdateModel::for_source(source),
+            None => UpdateModel::unsupported(),
         };
         let mut page = Self {
             state: SettingsState::new(theme, lang),
@@ -1098,9 +1895,11 @@ impl SettingsPage {
             connection_load_error,
             connection_url_input: None,
             server_meta,
+            update_source,
+            update,
         };
         page.reload(cx);
-        if page.server_meta == ServerMetaState::Loading {
+        if matches!(page.server_meta.state(), ServerMetaState::Loading) {
             page.start_server_meta_load(cx);
         }
         page
@@ -1191,21 +1990,21 @@ impl SettingsPage {
             Ok(settings) => {
                 let remote = settings.mode == ConnectionMode::Remote;
                 let value = settings.api_url.clone().unwrap_or_default();
-                self.connection = Some(ConnectionEditor::from_saved(settings));
+                let active = resolve_running_connection(Some(settings.clone()));
+                self.connection = Some(ConnectionEditor::from_saved(settings.clone()));
                 self.connection_load_error = None;
                 if let Some(input) = self.connection_url_input.as_ref() {
                     input.update(cx, |state, cx| state.set_value(value, window, cx));
                 }
+                self.server_meta.reset_active(active, Some(&settings));
                 if remote {
                     self.start_server_meta_load(cx);
-                } else {
-                    self.server_meta = ServerMetaState::Disabled;
                 }
             }
             Err(error) => {
                 self.connection = None;
                 self.connection_load_error = Some(error);
-                self.server_meta = ServerMetaState::Disabled;
+                self.server_meta.reset_active(running_connection(), None);
             }
         }
         cx.notify();
@@ -1221,36 +2020,166 @@ impl SettingsPage {
         };
         let target = editor.target(raw_url);
         let result = source.save(&target);
+        let saved = result.as_ref().ok().cloned();
         editor.apply_save(result);
+        let value = editor.draft.api_url.clone().unwrap_or_default();
         if let Some(input) = self.connection_url_input.as_ref() {
-            let value = editor.draft.api_url.clone().unwrap_or_default();
             input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        // 保存成功只改了磁盘上的配置；运行中的 client 仍是旧连接。若保存值与运行中的
+        // 连接不同，不能继续用旧 client 查询 `/v1/meta`，也不能停在 Loading。
+        if let Some(saved) = saved
+            && self.server_meta.on_connection_saved(&saved)
+        {
+            self.start_server_meta_load(cx);
         }
         cx.notify();
     }
 
     fn start_server_meta_load(&mut self, cx: &mut Context<Self>) {
-        self.server_meta = ServerMetaState::Loading;
+        let Some(token) = self.server_meta.begin_load() else {
+            return;
+        };
         let Some(source) = self.source.clone() else {
-            self.server_meta = ServerMetaState::Failed(SettingsError::unavailable(
-                "no settings client is configured",
-            ));
+            self.server_meta.apply_load(
+                token,
+                Err(SettingsError::unavailable(
+                    "no settings client is configured",
+                )),
+            );
             return;
         };
         cx.spawn(async move |this, cx| {
-            let result = source.server_meta().await;
+            let result = source.server_meta().await.map_err(SettingsError::from);
             let _ = this.update(cx, |page, cx| {
-                page.server_meta = match result {
-                    Ok(meta) => match meta.compatibility_error() {
-                        Some(error) => {
-                            ServerMetaState::Failed(SettingsError::invalid_response(error))
-                        }
-                        None => ServerMetaState::Loaded(meta),
-                    },
-                    Err(error) => ServerMetaState::Failed(SettingsError::from(error)),
-                };
-                cx.notify();
+                if page.server_meta.apply_load(token, result) {
+                    cx.notify();
+                }
             });
+        })
+        .detach();
+    }
+
+    /// 页面实例注入更新源；优先于进程级安装槽（测试/嵌入方使用）。
+    ///
+    /// 替换时会让旧源取消在途工作，并用新源重建更新状态机。
+    pub fn set_update_source(
+        &mut self,
+        source: Arc<dyn UpdateSettingsSource>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(previous) = self.update_source.replace(source.clone()) {
+            previous.cancel();
+        }
+        self.update = UpdateModel::for_source(source.as_ref());
+        cx.notify();
+    }
+
+    /// 开始一次真实检查；检查/准备/安装进行中或已准备好待安装时忽略。
+    fn start_update_check(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.update_source.clone() else {
+            return;
+        };
+        let Some(token) = self.update.begin_check() else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.check().await;
+            let _ = this.update(cx, |page, cx| {
+                if page.update.apply_check(token, result) {
+                    page.update.set_last_result(source.last_result());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 用户确认后下载、校验、暂存并生成安装计划；期间轮询阶段级进度。
+    fn start_update_prepare(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.update_source.clone() else {
+            return;
+        };
+        let Some(token) = self.update.begin_prepare() else {
+            return;
+        };
+        cx.notify();
+        let progress_source = source.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut tick_context = cx.clone();
+            let tick_entity = this.clone();
+            let ticker = async move {
+                loop {
+                    executor.timer(Duration::from_millis(120)).await;
+                    let Some(progress) = progress_source.progress() else {
+                        continue;
+                    };
+                    let _ = tick_entity.update(&mut tick_context, |page, cx| {
+                        if page.update.apply_progress(progress) {
+                            cx.notify();
+                        }
+                    });
+                }
+            };
+            let prepare = source.prepare();
+            match futures_util::future::select(prepare, Box::pin(ticker)).await {
+                futures_util::future::Either::Left((result, _ticker)) => {
+                    let _ = this.update(cx, |page, cx| {
+                        if page.update.apply_prepare(token, result) {
+                            page.update.set_last_result(source.last_result());
+                            cx.notify();
+                        }
+                    });
+                }
+                futures_util::future::Either::Right(((), _prepare)) => {}
+            }
+        })
+        .detach();
+    }
+
+    /// 取消在途检查或准备（只让当前页面回包失效，同时通知宿主中止任务）。
+    fn cancel_update(&mut self, cx: &mut Context<Self>) {
+        if self.update.cancel() {
+            if let Some(source) = self.update_source.as_ref() {
+                source.cancel();
+            }
+            cx.notify();
+        }
+    }
+
+    /// 用户确认“安装并重启”：启动离线更新器，成功后短暂展示状态并退出应用。
+    ///
+    /// 这里只在用户点击后触发；检查与下载阶段从不调用退出或重启。
+    fn start_update_install(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.update_source.clone() else {
+            return;
+        };
+        let Some(token) = self.update.begin_install() else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.install().await;
+            let started = result.is_ok();
+            let _ = this.update(cx, |page, cx| {
+                if page.update.apply_install(token, result) {
+                    page.update.set_last_result(source.last_result());
+                    cx.notify();
+                }
+            });
+            if started {
+                // 给页面一次绘制“更新器已启动，即将退出”的机会，再退出让更新器完成替换。
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                let _ = this.update(cx, |page, cx| {
+                    if matches!(page.update.phase(), UpdatePhase::Restarting) {
+                        cx.quit();
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -1398,6 +2327,7 @@ impl SettingsPage {
                 |this, section| this.child(section),
             )
             .child(self.about_section(palette, lang))
+            .child(self.update_section(palette, lang, cx))
             .when_some(account, |this, account| this.child(account))
             .child(self.unsupported_section(palette, lang))
     }
@@ -1776,7 +2706,7 @@ impl SettingsPage {
                     )
                     .child(text(lang, T::ServerInfoTitle)),
                 );
-            match &self.server_meta {
+            match self.server_meta.state() {
                 ServerMetaState::Disabled | ServerMetaState::Loading => {
                     server_info = server_info.child(status_line(
                         lang,
@@ -1843,12 +2773,430 @@ impl SettingsPage {
                             )),
                     );
                 }
+                ServerMetaState::RestartRequired => {
+                    server_info = server_info.child(status_line(
+                        lang,
+                        cx,
+                        IconKind::Info,
+                        T::ConnectionRestartRequired,
+                        palette.label.secondary,
+                    ));
+                }
             }
             card = card.child(server_info);
+        } else if matches!(self.server_meta.state(), ServerMetaState::RestartRequired) {
+            card = card.child(status_line(
+                lang,
+                cx,
+                IconKind::Info,
+                T::ConnectionRestartRequired,
+                palette.label.secondary,
+            ));
         }
 
         section = section.child(card);
         Some(section.into_any_element())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn update_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut card = settings_card(palette).child(info_line(
+            palette,
+            lang,
+            cx,
+            T::UpdateCurrentVersion,
+            format!("V{}", self.update.current_version()),
+        ));
+        match self.update.phase() {
+            UpdatePhase::Unsupported => {
+                card = card.child(settings_note(palette, text(lang, T::UpdateUnsupported)));
+            }
+            UpdatePhase::Idle => {
+                card = card.child(settings_note(palette, text(lang, T::UpdateIdle)));
+                card = card.child(self.update_button(
+                    "settings-update-check",
+                    palette,
+                    lang,
+                    T::UpdateCheck,
+                    false,
+                    UpdateAction::Check,
+                    cx,
+                ));
+            }
+            UpdatePhase::Checking => {
+                card = card.child(status_line(
+                    lang,
+                    cx,
+                    IconKind::Spinner,
+                    T::UpdateChecking,
+                    palette.label.secondary,
+                ));
+                card = card.child(self.update_button(
+                    "settings-update-cancel",
+                    palette,
+                    lang,
+                    T::UpdateCancel,
+                    false,
+                    UpdateAction::Cancel,
+                    cx,
+                ));
+            }
+            UpdatePhase::UpToDate { latest } => {
+                card = card.child(status_line(
+                    lang,
+                    cx,
+                    IconKind::CircleCheck,
+                    T::UpdateUpToDate,
+                    palette.accessible.success,
+                ));
+                card = card.child(settings_note(palette, format!("V{latest}")));
+                card = card.child(self.update_button(
+                    "settings-update-check",
+                    palette,
+                    lang,
+                    T::UpdateRetryCheck,
+                    false,
+                    UpdateAction::Check,
+                    cx,
+                ));
+            }
+            UpdatePhase::Available => {
+                if let Some(update) = self.update.available() {
+                    card = card.child(status_line(
+                        lang,
+                        cx,
+                        IconKind::Download,
+                        T::UpdateAvailable,
+                        palette.accessible.info,
+                    ));
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdateLatestVersion,
+                        format!("V{}", update.version),
+                    ));
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdateSize,
+                        format_bytes(update.full_size),
+                    ));
+                    if let Some(notes) = update
+                        .notes
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|notes| !notes.is_empty())
+                    {
+                        card = card.child(info_line(
+                            palette,
+                            lang,
+                            cx,
+                            T::UpdateNotes,
+                            notes.to_owned(),
+                        ));
+                    }
+                    if update.requires_installer {
+                        card = card.child(settings_note(
+                            palette,
+                            text(lang, T::UpdateRequiresInstaller),
+                        ));
+                    } else {
+                        card = card.child(settings_note(
+                            palette,
+                            text(lang, T::UpdateConfirmDownloadNote),
+                        ));
+                        card = card.child(self.update_button(
+                            "settings-update-prepare",
+                            palette,
+                            lang,
+                            T::UpdateDownloadAndPrepare,
+                            true,
+                            UpdateAction::Prepare,
+                            cx,
+                        ));
+                    }
+                    card = card.child(self.update_button(
+                        "settings-update-check",
+                        palette,
+                        lang,
+                        T::UpdateRetryCheck,
+                        false,
+                        UpdateAction::Check,
+                        cx,
+                    ));
+                }
+            }
+            UpdatePhase::Preparing { progress } => {
+                let (label, icon) = match progress.as_ref().map(|progress| progress.stage) {
+                    Some(UpdatePrepareStage::Staging) => (T::UpdateStageStaging, IconKind::Spinner),
+                    Some(UpdatePrepareStage::Planning) => {
+                        (T::UpdateStagePlanning, IconKind::Spinner)
+                    }
+                    _ => (T::UpdateStageDownloading, IconKind::Download),
+                };
+                card = card.child(status_line(lang, cx, icon, label, palette.label.secondary));
+                if let Some(progress) = progress {
+                    let mut detail = Vec::new();
+                    if let Some(method) = progress.method {
+                        let method = match method {
+                            UpdateMethodKind::Full => text(lang, T::UpdateMethodFull),
+                            UpdateMethodKind::Delta => text(lang, T::UpdateMethodDelta),
+                        };
+                        detail.push(method.to_owned());
+                    }
+                    if let Some(asset) = &progress.asset {
+                        detail.push(asset.clone());
+                    }
+                    if !detail.is_empty() {
+                        card = card.child(settings_note(palette, detail.join(" · ")));
+                    }
+                }
+                card = card.child(self.update_button(
+                    "settings-update-cancel",
+                    palette,
+                    lang,
+                    T::UpdateCancel,
+                    false,
+                    UpdateAction::Cancel,
+                    cx,
+                ));
+            }
+            UpdatePhase::Ready => {
+                if let Some(prepared) = self.update.prepared() {
+                    card = card.child(status_line(
+                        lang,
+                        cx,
+                        IconKind::Check,
+                        T::UpdateReady,
+                        palette.accessible.success,
+                    ));
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdateLatestVersion,
+                        format!("V{}", prepared.version),
+                    ));
+                    let method = match prepared.method {
+                        UpdateMethodKind::Full => text(lang, T::UpdateMethodFull),
+                        UpdateMethodKind::Delta => text(lang, T::UpdateMethodDelta),
+                    };
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdateMethod,
+                        format!("{method} · {}", prepared.method_asset),
+                    ));
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdateStagedFiles,
+                        format!(
+                            "{} · {}",
+                            prepared.staged_files,
+                            format_bytes(prepared.staged_bytes)
+                        ),
+                    ));
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdatePlanPath,
+                        prepared.plan_path.clone(),
+                    ));
+                    card = card.child(info_line(
+                        palette,
+                        lang,
+                        cx,
+                        T::UpdatePlanSha,
+                        prepared.plan_sha256.clone(),
+                    ));
+                    if let Some(fallback) = &prepared.delta_fallback {
+                        card = card.child(settings_note(
+                            palette,
+                            format!(
+                                "{}{}",
+                                text(lang, T::UpdateDeltaFallback),
+                                fallback.message()
+                            ),
+                        ));
+                    }
+                    card = card.child(settings_note(palette, text(lang, T::UpdateRestartNote)));
+                    card = card.child(self.update_button(
+                        "settings-update-install",
+                        palette,
+                        lang,
+                        T::UpdateInstallAndRestart,
+                        true,
+                        UpdateAction::Install,
+                        cx,
+                    ));
+                }
+            }
+            UpdatePhase::Installing => {
+                card = card.child(status_line(
+                    lang,
+                    cx,
+                    IconKind::Spinner,
+                    T::UpdateInstalling,
+                    palette.label.secondary,
+                ));
+            }
+            UpdatePhase::Restarting => {
+                card = card.child(status_line(
+                    lang,
+                    cx,
+                    IconKind::CircleCheck,
+                    T::UpdateRestarting,
+                    palette.accessible.success,
+                ));
+            }
+            UpdatePhase::CheckFailed(failure) => {
+                card = card.child(update_failure_block(
+                    palette,
+                    lang,
+                    T::UpdateCheckFailed,
+                    failure,
+                ));
+                card = card.child(self.update_button(
+                    "settings-update-check",
+                    palette,
+                    lang,
+                    T::UpdateRetryCheck,
+                    false,
+                    UpdateAction::Check,
+                    cx,
+                ));
+            }
+            UpdatePhase::PrepareFailed(failure) => {
+                card = card.child(update_failure_block(
+                    palette,
+                    lang,
+                    T::UpdatePrepareFailed,
+                    failure,
+                ));
+                card = card.child(self.update_button(
+                    "settings-update-prepare",
+                    palette,
+                    lang,
+                    T::UpdateRetryPrepare,
+                    true,
+                    UpdateAction::Prepare,
+                    cx,
+                ));
+                card = card.child(self.update_button(
+                    "settings-update-check",
+                    palette,
+                    lang,
+                    T::UpdateRetryCheck,
+                    false,
+                    UpdateAction::Check,
+                    cx,
+                ));
+            }
+            UpdatePhase::InstallFailed(failure) => {
+                card = card.child(update_failure_block(
+                    palette,
+                    lang,
+                    T::UpdateInstallFailed,
+                    failure,
+                ));
+                card = card.child(self.update_button(
+                    "settings-update-install",
+                    palette,
+                    lang,
+                    T::UpdateRetryInstall,
+                    true,
+                    UpdateAction::Install,
+                    cx,
+                ));
+                card = card.child(self.update_button(
+                    "settings-update-check",
+                    palette,
+                    lang,
+                    T::UpdateRetryCheck,
+                    false,
+                    UpdateAction::Check,
+                    cx,
+                ));
+            }
+        }
+        if let Some(last) = self.update.last_result() {
+            let outcome = if last.ok {
+                text(lang, T::UpdateLastResultOk)
+            } else if last.rolled_back {
+                text(lang, T::UpdateLastResultRolledBack)
+            } else {
+                text(lang, T::UpdateLastResultFailed)
+            };
+            card = card.child(info_line(
+                palette,
+                lang,
+                cx,
+                T::UpdateLastResult,
+                format!(
+                    "V{} · {outcome} · {} / {}",
+                    last.version, last.applied, last.deleted
+                ),
+            ));
+            if let Some(error) = &last.error {
+                card = card.child(settings_note(palette, error.clone()));
+            }
+            if let Some(error) = &last.relaunch_error {
+                card = card.child(settings_note(palette, error.clone()));
+            }
+        }
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(group_heading(palette, lang, T::UpdateSection))
+            .child(card)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_button(
+        &self,
+        id: &'static str,
+        palette: DshPalette,
+        lang: Lang,
+        label: T,
+        primary: bool,
+        action: UpdateAction,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let button = if primary {
+            Button::primary(id, palette)
+        } else {
+            Button::outline(id, palette)
+        };
+        button
+            .label(text(lang, label))
+            .size(ButtonSize::Sm)
+            .accessibility_id(id)
+            .aria_label(text(lang, label))
+            .on_click(cx.listener(
+                move |this: &mut SettingsPage,
+                      _event: &ClickEvent,
+                      _window: &mut Window,
+                      cx: &mut Context<SettingsPage>| match action {
+                    UpdateAction::Check => this.start_update_check(cx),
+                    UpdateAction::Prepare => this.start_update_prepare(cx),
+                    UpdateAction::Cancel => this.cancel_update(cx),
+                    UpdateAction::Install => this.start_update_install(cx),
+                },
+            ))
     }
 
     fn theme_tile(
@@ -2335,6 +3683,100 @@ fn join_features(features: Vec<&'static str>) -> String {
     }
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let value = bytes as f64;
+    if value >= KIB * KIB {
+        format!("{:.1} MiB", value / (KIB * KIB))
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn settings_note(palette: DshPalette, value: impl Into<SharedString>) -> AnyElement {
+    apply_type(
+        div()
+            .min_w_0()
+            .whitespace_normal()
+            .text_color(color(palette.label.secondary)),
+        DSH_TYPE_SMALL,
+    )
+    .child(value.into())
+    .into_any_element()
+}
+
+fn update_failure_block(
+    palette: DshPalette,
+    lang: Lang,
+    title: T,
+    failure: &UpdateFailureInfo,
+) -> AnyElement {
+    let mut block = div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(DSH_SPACE_4))
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.accessible.error)),
+                DSH_TYPE_SMALL_STRONG,
+            )
+            .child(text(lang, title)),
+        )
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(update_failure_reason(lang, failure.kind())),
+        );
+    if !failure.message().trim().is_empty() {
+        block = block.child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary)),
+                DSH_TYPE_MICRO,
+            )
+            .child(failure.message().to_owned()),
+        );
+    }
+    block.into_any_element()
+}
+
+fn update_failure_reason(lang: Lang, kind: UpdateFailureKind) -> &'static str {
+    let key = match kind {
+        UpdateFailureKind::Network => T::UpdateKindNetwork,
+        UpdateFailureKind::Trust => T::UpdateKindTrust,
+        UpdateFailureKind::Manifest => T::UpdateKindManifest,
+        UpdateFailureKind::Signature => T::UpdateKindSignature,
+        UpdateFailureKind::Unsupported => T::UpdateKindUnsupported,
+        UpdateFailureKind::Integrity => T::UpdateKindIntegrity,
+        UpdateFailureKind::Delta => T::UpdateKindDelta,
+        UpdateFailureKind::Apply => T::UpdateKindApply,
+        UpdateFailureKind::Io => T::UpdateKindIo,
+        UpdateFailureKind::Other => T::UpdateKindOther,
+    };
+    text(lang, key)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateAction {
+    Check,
+    Prepare,
+    Cancel,
+    Install,
+}
+
 fn error_banner(
     palette: DshPalette,
     lang: Lang,
@@ -2526,6 +3968,58 @@ enum T {
     ServerInfoUnavailable,
     ServerInfoLoadFailed,
     ServerInfoRetry,
+    ConnectionRestartRequired,
+    UpdateSection,
+    UpdateCurrentVersion,
+    UpdateUnsupported,
+    UpdateIdle,
+    UpdateCheck,
+    UpdateChecking,
+    UpdateCancel,
+    UpdateUpToDate,
+    UpdateAvailable,
+    UpdateLatestVersion,
+    UpdateSize,
+    UpdateNotes,
+    UpdateDownloadAndPrepare,
+    UpdateConfirmDownloadNote,
+    UpdateRequiresInstaller,
+    UpdatePreparing,
+    UpdateStageDownloading,
+    UpdateStageStaging,
+    UpdateStagePlanning,
+    UpdateMethod,
+    UpdateMethodFull,
+    UpdateMethodDelta,
+    UpdateReady,
+    UpdateStagedFiles,
+    UpdatePlanPath,
+    UpdatePlanSha,
+    UpdateDeltaFallback,
+    UpdateInstallAndRestart,
+    UpdateRestartNote,
+    UpdateInstalling,
+    UpdateRestarting,
+    UpdateCheckFailed,
+    UpdatePrepareFailed,
+    UpdateInstallFailed,
+    UpdateRetryCheck,
+    UpdateRetryPrepare,
+    UpdateRetryInstall,
+    UpdateLastResult,
+    UpdateLastResultOk,
+    UpdateLastResultFailed,
+    UpdateLastResultRolledBack,
+    UpdateKindNetwork,
+    UpdateKindTrust,
+    UpdateKindManifest,
+    UpdateKindSignature,
+    UpdateKindUnsupported,
+    UpdateKindIntegrity,
+    UpdateKindDelta,
+    UpdateKindApply,
+    UpdateKindIo,
+    UpdateKindOther,
 }
 
 impl T {
@@ -2588,6 +4082,58 @@ impl T {
         Self::ServerInfoUnavailable,
         Self::ServerInfoLoadFailed,
         Self::ServerInfoRetry,
+        Self::ConnectionRestartRequired,
+        Self::UpdateSection,
+        Self::UpdateCurrentVersion,
+        Self::UpdateUnsupported,
+        Self::UpdateIdle,
+        Self::UpdateCheck,
+        Self::UpdateChecking,
+        Self::UpdateCancel,
+        Self::UpdateUpToDate,
+        Self::UpdateAvailable,
+        Self::UpdateLatestVersion,
+        Self::UpdateSize,
+        Self::UpdateNotes,
+        Self::UpdateDownloadAndPrepare,
+        Self::UpdateConfirmDownloadNote,
+        Self::UpdateRequiresInstaller,
+        Self::UpdatePreparing,
+        Self::UpdateStageDownloading,
+        Self::UpdateStageStaging,
+        Self::UpdateStagePlanning,
+        Self::UpdateMethod,
+        Self::UpdateMethodFull,
+        Self::UpdateMethodDelta,
+        Self::UpdateReady,
+        Self::UpdateStagedFiles,
+        Self::UpdatePlanPath,
+        Self::UpdatePlanSha,
+        Self::UpdateDeltaFallback,
+        Self::UpdateInstallAndRestart,
+        Self::UpdateRestartNote,
+        Self::UpdateInstalling,
+        Self::UpdateRestarting,
+        Self::UpdateCheckFailed,
+        Self::UpdatePrepareFailed,
+        Self::UpdateInstallFailed,
+        Self::UpdateRetryCheck,
+        Self::UpdateRetryPrepare,
+        Self::UpdateRetryInstall,
+        Self::UpdateLastResult,
+        Self::UpdateLastResultOk,
+        Self::UpdateLastResultFailed,
+        Self::UpdateLastResultRolledBack,
+        Self::UpdateKindNetwork,
+        Self::UpdateKindTrust,
+        Self::UpdateKindManifest,
+        Self::UpdateKindSignature,
+        Self::UpdateKindUnsupported,
+        Self::UpdateKindIntegrity,
+        Self::UpdateKindDelta,
+        Self::UpdateKindApply,
+        Self::UpdateKindIo,
+        Self::UpdateKindOther,
     ];
 }
 
@@ -2885,6 +4431,326 @@ const TEXT: &[(T, [&str; 3])] = &[
         ],
     ),
     (T::ServerInfoRetry, ["重试读取", "Retry", "إعادة المحاولة"]),
+    (
+        T::ConnectionRestartRequired,
+        [
+            "连接设置已保存，重启 Chiron 后才会生效并刷新服务器信息。",
+            "Connection settings saved. Restart Chiron to apply them and refresh server information.",
+            "تم حفظ إعدادات الاتصال. أعد تشغيل Chiron لتطبيقها وتحديث معلومات الخادم.",
+        ],
+    ),
+    (
+        T::UpdateSection,
+        ["应用更新", "App updates", "تحديثات التطبيق"],
+    ),
+    (
+        T::UpdateCurrentVersion,
+        ["当前版本", "Current version", "الإصدار الحالي"],
+    ),
+    (
+        T::UpdateUnsupported,
+        [
+            "此构建没有接入更新服务，因此无法检查或安装更新。",
+            "This build has no update service connected, so it can't check for or install updates.",
+            "لا يحتوي هذا الإصدار على خدمة تحديث متصلة، لذا لا يمكنه التحقق من التحديثات أو تثبيتها.",
+        ],
+    ),
+    (
+        T::UpdateIdle,
+        [
+            "尚未检查更新。Chiron 只会从固定的 GitHub Release 读取经签名的更新清单。",
+            "Updates haven't been checked yet. Chiron reads only the signed update manifest from the fixed GitHub Release.",
+            "لم يتم التحقق من التحديثات بعد. يقرأ Chiron بيان التحديث الموقّع فقط من إصدار GitHub الثابت.",
+        ],
+    ),
+    (
+        T::UpdateCheck,
+        ["检查更新", "Check for updates", "التحقق من التحديثات"],
+    ),
+    (
+        T::UpdateChecking,
+        [
+            "正在检查更新…",
+            "Checking for updates…",
+            "جارٍ التحقق من التحديثات…",
+        ],
+    ),
+    (T::UpdateCancel, ["取消", "Cancel", "إلغاء"]),
+    (
+        T::UpdateUpToDate,
+        ["已是最新版本。", "You're up to date.", "لديك أحدث إصدار."],
+    ),
+    (
+        T::UpdateAvailable,
+        ["发现新版本", "Update available", "يتوفر تحديث"],
+    ),
+    (
+        T::UpdateLatestVersion,
+        ["可用版本", "Available version", "الإصدار المتاح"],
+    ),
+    (T::UpdateSize, ["下载大小", "Download size", "حجم التنزيل"]),
+    (
+        T::UpdateNotes,
+        ["更新说明", "Release notes", "ملاحظات الإصدار"],
+    ),
+    (
+        T::UpdateDownloadAndPrepare,
+        [
+            "下载并准备更新",
+            "Download and prepare update",
+            "تنزيل التحديث وتجهيزه",
+        ],
+    ),
+    (
+        T::UpdateConfirmDownloadNote,
+        [
+            "只有点击此按钮后才会下载；下载内容必须通过固定证书的签名校验与 SHA-256 校验。",
+            "Nothing is downloaded until you click this button. The download must pass the pinned-certificate signature check and SHA-256 verification.",
+            "لن يتم تنزيل أي شيء حتى تنقر هذا الزر. يجب أن يجتاز التنزيل التحقق من التوقيع بالشهادة المثبتة والتحقق من SHA-256.",
+        ],
+    ),
+    (
+        T::UpdateRequiresInstaller,
+        [
+            "此版本要求通过安装器更新，当前应用内更新流程不支持；请勿在此安装。",
+            "This release requires the installer path, which the in-app update flow doesn't support. Don't install it here.",
+            "يتطلب هذا الإصدار مسار المثبّت، وهو غير مدعوم في تحديث التطبيق؛ لا تثبّته من هنا.",
+        ],
+    ),
+    (
+        T::UpdatePreparing,
+        ["正在准备更新…", "Preparing update…", "جارٍ تجهيز التحديث…"],
+    ),
+    (
+        T::UpdateStageDownloading,
+        [
+            "正在下载更新资源…",
+            "Downloading the update asset…",
+            "جارٍ تنزيل ملف التحديث…",
+        ],
+    ),
+    (
+        T::UpdateStageStaging,
+        [
+            "正在校验并暂存文件…",
+            "Verifying and staging files…",
+            "جارٍ التحقق من الملفات وتجهيزها…",
+        ],
+    ),
+    (
+        T::UpdateStagePlanning,
+        [
+            "正在生成安装计划…",
+            "Creating the install plan…",
+            "جارٍ إنشاء خطة التثبيت…",
+        ],
+    ),
+    (
+        T::UpdateMethod,
+        ["更新方式", "Update method", "طريقة التحديث"],
+    ),
+    (
+        T::UpdateMethodFull,
+        ["完整更新", "Full update", "تحديث كامل"],
+    ),
+    (
+        T::UpdateMethodDelta,
+        ["增量更新", "Delta update", "تحديث تفاضلي"],
+    ),
+    (
+        T::UpdateReady,
+        [
+            "更新已验证，等待你确认安装。",
+            "The update is verified and waiting for you to confirm installation.",
+            "تم التحقق من التحديث وهو بانتظار تأكيدك للتثبيت.",
+        ],
+    ),
+    (
+        T::UpdateStagedFiles,
+        ["已暂存文件", "Staged files", "الملفات المجهّزة"],
+    ),
+    (
+        T::UpdatePlanPath,
+        ["安装计划", "Install plan", "خطة التثبيت"],
+    ),
+    (
+        T::UpdatePlanSha,
+        ["计划 SHA-256", "Plan SHA-256", "بصمة خطة SHA-256"],
+    ),
+    (
+        T::UpdateDeltaFallback,
+        [
+            "增量更新不可用，已回退到完整更新：",
+            "Delta update wasn't usable; fell back to the full update: ",
+            "تعذّر استخدام التحديث التفاضلي؛ تم الرجوع إلى التحديث الكامل: ",
+        ],
+    ),
+    (
+        T::UpdateInstallAndRestart,
+        ["安装并重启", "Install and restart", "تثبيت وإعادة تشغيل"],
+    ),
+    (
+        T::UpdateRestartNote,
+        [
+            "点击后 Chiron 会启动更新器并退出；更新器替换文件后会重新启动 Chiron。未确认前不会安装，也不会自动重启。",
+            "Chiron starts the updater and exits; after replacing files the updater restarts Chiron. Nothing is installed or restarted without your confirmation.",
+            "يشغّل Chiron المحدّث ثم يخرج؛ وبعد استبدال الملفات يعيد المحدّث تشغيل Chiron. لا يتم التثبيت أو إعادة التشغيل تلقائيًا دون تأكيدك.",
+        ],
+    ),
+    (
+        T::UpdateInstalling,
+        [
+            "正在启动更新器…",
+            "Starting the updater…",
+            "جارٍ تشغيل المحدّث…",
+        ],
+    ),
+    (
+        T::UpdateRestarting,
+        [
+            "更新器已启动。Chiron 即将退出以完成安装，完成后会自动重新启动。",
+            "The updater has started. Chiron will exit shortly so the install can finish, then restart automatically.",
+            "تم تشغيل المحدّث. سيخرج Chiron قريبًا لإكمال التثبيت ثم يُعاد تشغيله تلقائيًا.",
+        ],
+    ),
+    (
+        T::UpdateCheckFailed,
+        [
+            "检查更新失败",
+            "Couldn't check for updates",
+            "تعذّر التحقق من التحديثات",
+        ],
+    ),
+    (
+        T::UpdatePrepareFailed,
+        [
+            "下载或准备更新失败",
+            "Couldn't download or prepare the update",
+            "تعذّر تنزيل التحديث أو تجهيزه",
+        ],
+    ),
+    (
+        T::UpdateInstallFailed,
+        [
+            "安装更新失败",
+            "Couldn't install the update",
+            "تعذّر تثبيت التحديث",
+        ],
+    ),
+    (
+        T::UpdateRetryCheck,
+        ["重新检查", "Check again", "التحقق مرة أخرى"],
+    ),
+    (
+        T::UpdateRetryPrepare,
+        [
+            "重试下载并准备",
+            "Retry download and prepare",
+            "إعادة محاولة التنزيل والتجهيز",
+        ],
+    ),
+    (
+        T::UpdateRetryInstall,
+        [
+            "重试安装并重启",
+            "Retry install and restart",
+            "إعادة محاولة التثبيت وإعادة التشغيل",
+        ],
+    ),
+    (
+        T::UpdateLastResult,
+        ["上次更新结果", "Last update result", "نتيجة آخر تحديث"],
+    ),
+    (T::UpdateLastResultOk, ["成功", "succeeded", "نجح"]),
+    (T::UpdateLastResultFailed, ["失败", "failed", "فشل"]),
+    (
+        T::UpdateLastResultRolledBack,
+        [
+            "失败，已回滚",
+            "failed and was rolled back",
+            "فشل وتم التراجع عنه",
+        ],
+    ),
+    (
+        T::UpdateKindNetwork,
+        [
+            "无法访问更新服务，请检查网络后重试。",
+            "Couldn't reach the update service. Check your connection and try again.",
+            "تعذّر الوصول إلى خدمة التحديث. تحقق من اتصالك ثم أعد المحاولة.",
+        ],
+    ),
+    (
+        T::UpdateKindTrust,
+        [
+            "更新信任锚校验失败，已拒绝继续。",
+            "The update trust anchor check failed, so the update was refused.",
+            "فشل التحقق من مرجع الثقة للتحديث، لذا تم رفضه.",
+        ],
+    ),
+    (
+        T::UpdateKindManifest,
+        [
+            "更新清单无效或版本不受支持。",
+            "The update manifest is invalid or the version isn't supported.",
+            "بيان التحديث غير صالح أو الإصدار غير مدعوم.",
+        ],
+    ),
+    (
+        T::UpdateKindSignature,
+        [
+            "更新签名校验失败。",
+            "The update signature check failed.",
+            "فشل التحقق من توقيع التحديث.",
+        ],
+    ),
+    (
+        T::UpdateKindUnsupported,
+        [
+            "当前版本或环境不支持此更新。",
+            "This update isn't supported by the current version or environment.",
+            "هذا التحديث غير مدعوم في الإصدار أو البيئة الحالية.",
+        ],
+    ),
+    (
+        T::UpdateKindIntegrity,
+        [
+            "下载内容的大小或 SHA-256 校验失败。",
+            "The downloaded content failed its size or SHA-256 check.",
+            "فشل التحقق من حجم المحتوى المنزّل أو بصمة SHA-256.",
+        ],
+    ),
+    (
+        T::UpdateKindDelta,
+        [
+            "增量更新应用失败。",
+            "Applying the delta update failed.",
+            "فشل تطبيق التحديث التفاضلي.",
+        ],
+    ),
+    (
+        T::UpdateKindApply,
+        [
+            "安装计划无效或应用更新失败。",
+            "The install plan is invalid or applying the update failed.",
+            "خطة التثبيت غير صالحة أو فشل تطبيق التحديث.",
+        ],
+    ),
+    (
+        T::UpdateKindIo,
+        [
+            "读写本地更新文件失败。",
+            "Reading or writing local update files failed.",
+            "فشلت قراءة ملفات التحديث المحلية أو كتابتها.",
+        ],
+    ),
+    (
+        T::UpdateKindOther,
+        [
+            "发生了意外的更新错误。",
+            "An unexpected update error occurred.",
+            "حدث خطأ غير متوقع في التحديث.",
+        ],
+    ),
 ];
 
 fn text(lang: Lang, key: T) -> &'static str {
@@ -2918,12 +4784,23 @@ mod tests {
     use crate::icons::IconKind;
     use crate::theme::ThemeName;
     use chiron_client::{
-        AuthUser, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, THEME_DARK,
+        AuthUser, ClientError, LANGUAGE_AR, LANGUAGE_EN_US, LANGUAGE_ZH_CN, ServerMeta, THEME_DARK,
         THEME_LIGHT, TransportErrorKind, UserPreferences,
     };
     use futures_util::FutureExt as _;
     use std::collections::VecDeque;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::{
+        ServerMetaModel, ServerMetaState, UpdateAvailable, UpdateCheckResult, UpdateFailureInfo,
+        UpdateFailureKind, UpdateInstallStarted, UpdateLastResult, UpdateMethodKind, UpdateModel,
+        UpdatePhase, UpdatePrepareStage, UpdatePrepared, UpdateProgress, UpdateSettingsSource,
+        UpdateSourceInstallError, clear_installed_update_source, clear_running_connection,
+        format_bytes, install_running_connection, install_update_source,
+        resolve_running_connection, resolve_update_source, running_connection,
+        update_failure_reason,
+    };
 
     const LIGHT_EN: SettingsValues = SettingsValues::new(ThemeName::ChironLight, Lang::EnUs);
     const DARK_ZH: SettingsValues = SettingsValues::new(ThemeName::ChironDark, Lang::ZhCn);
@@ -3770,5 +5647,746 @@ mod tests {
                 assert!(!text(*lang, key).trim().is_empty(), "{key:?} in {lang:?}");
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 应用更新：stub source + 状态机
+    // -----------------------------------------------------------------------
+
+    /// 本地更新源替身：按队列返回真实宿主的 DTO，记录取消调用，不触网、不启动进程。
+    struct StubUpdateSource {
+        current: String,
+        checks: Mutex<VecDeque<Result<UpdateCheckResult, UpdateFailureInfo>>>,
+        prepares: Mutex<VecDeque<Result<UpdatePrepared, UpdateFailureInfo>>>,
+        installs: Mutex<VecDeque<Result<UpdateInstallStarted, UpdateFailureInfo>>>,
+        progress: Mutex<Option<UpdateProgress>>,
+        startup: Mutex<Option<Result<UpdateCheckResult, UpdateFailureInfo>>>,
+        last: Mutex<Option<UpdateLastResult>>,
+        cancels: AtomicUsize,
+    }
+
+    impl StubUpdateSource {
+        fn new(current: &str) -> Self {
+            Self {
+                current: current.to_owned(),
+                checks: Mutex::new(VecDeque::new()),
+                prepares: Mutex::new(VecDeque::new()),
+                installs: Mutex::new(VecDeque::new()),
+                progress: Mutex::new(None),
+                startup: Mutex::new(None),
+                last: Mutex::new(None),
+                cancels: AtomicUsize::new(0),
+            }
+        }
+
+        fn push_check(&self, result: Result<UpdateCheckResult, UpdateFailureInfo>) {
+            self.checks.lock().expect("checks").push_back(result);
+        }
+
+        fn push_prepare(&self, result: Result<UpdatePrepared, UpdateFailureInfo>) {
+            self.prepares.lock().expect("prepares").push_back(result);
+        }
+
+        fn push_install(&self, result: Result<UpdateInstallStarted, UpdateFailureInfo>) {
+            self.installs.lock().expect("installs").push_back(result);
+        }
+
+        fn set_progress(&self, progress: Option<UpdateProgress>) {
+            *self.progress.lock().expect("progress") = progress;
+        }
+
+        fn cancels(&self) -> usize {
+            self.cancels.load(Ordering::SeqCst)
+        }
+    }
+
+    impl UpdateSettingsSource for StubUpdateSource {
+        fn current_version(&self) -> String {
+            self.current.clone()
+        }
+
+        fn check<'a>(&'a self) -> SettingsFuture<'a, Result<UpdateCheckResult, UpdateFailureInfo>> {
+            let result = self
+                .checks
+                .lock()
+                .expect("checks")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(UpdateFailureInfo::new(
+                        UpdateFailureKind::Other,
+                        "unexpected check call",
+                    ))
+                });
+            Box::pin(async move { result })
+        }
+
+        fn prepare<'a>(&'a self) -> SettingsFuture<'a, Result<UpdatePrepared, UpdateFailureInfo>> {
+            let result = self
+                .prepares
+                .lock()
+                .expect("prepares")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(UpdateFailureInfo::new(
+                        UpdateFailureKind::Other,
+                        "unexpected prepare call",
+                    ))
+                });
+            Box::pin(async move { result })
+        }
+
+        fn progress(&self) -> Option<UpdateProgress> {
+            self.progress.lock().expect("progress").clone()
+        }
+
+        fn install<'a>(
+            &'a self,
+        ) -> SettingsFuture<'a, Result<UpdateInstallStarted, UpdateFailureInfo>> {
+            let result = self
+                .installs
+                .lock()
+                .expect("installs")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(UpdateFailureInfo::new(
+                        UpdateFailureKind::Other,
+                        "unexpected install call",
+                    ))
+                });
+            Box::pin(async move { result })
+        }
+
+        fn cancel(&self) {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn last_result(&self) -> Option<UpdateLastResult> {
+            self.last.lock().expect("last").clone()
+        }
+
+        fn startup_result(&self) -> Option<Result<UpdateCheckResult, UpdateFailureInfo>> {
+            self.startup.lock().expect("startup").take()
+        }
+    }
+
+    fn update_available() -> UpdateAvailable {
+        UpdateAvailable {
+            current_version: "2.270101.1".to_owned(),
+            version: "2.270101.2".to_owned(),
+            channel: "stable".to_owned(),
+            notes: Some("test notes".to_owned()),
+            requires_restart: true,
+            requires_installer: false,
+            full_size: 4096,
+            delta_count: 0,
+        }
+    }
+
+    fn update_prepared() -> UpdatePrepared {
+        UpdatePrepared {
+            current_version: "2.270101.1".to_owned(),
+            version: "2.270101.2".to_owned(),
+            notes: Some("test notes".to_owned()),
+            requires_restart: true,
+            requires_installer: false,
+            method: UpdateMethodKind::Full,
+            method_asset: "chiron-desktop-2.270101.2-win-x64-payload.zip".to_owned(),
+            delta_fallback: None,
+            plan_path: "/staging/2.270101.2/plan.json".to_owned(),
+            plan_sha256: "a".repeat(64),
+            staged_files: 3,
+            staged_bytes: 2048,
+        }
+    }
+
+    fn update_started() -> UpdateInstallStarted {
+        UpdateInstallStarted {
+            version: "2.270101.2".to_owned(),
+        }
+    }
+
+    fn update_progress(stage: UpdatePrepareStage) -> UpdateProgress {
+        UpdateProgress {
+            version: "2.270101.2".to_owned(),
+            stage,
+            method: Some(UpdateMethodKind::Full),
+            asset: Some("chiron-desktop-2.270101.2-win-x64-payload.zip".to_owned()),
+        }
+    }
+
+    fn update_failure(kind: UpdateFailureKind) -> UpdateFailureInfo {
+        UpdateFailureInfo::new(kind, "technical detail")
+    }
+
+    const UPDATE_FAILURE_KINDS: [UpdateFailureKind; 10] = [
+        UpdateFailureKind::Network,
+        UpdateFailureKind::Trust,
+        UpdateFailureKind::Manifest,
+        UpdateFailureKind::Signature,
+        UpdateFailureKind::Unsupported,
+        UpdateFailureKind::Integrity,
+        UpdateFailureKind::Delta,
+        UpdateFailureKind::Apply,
+        UpdateFailureKind::Io,
+        UpdateFailureKind::Other,
+    ];
+
+    #[test]
+    fn update_model_requires_confirmation_and_ignores_duplicate_or_late_results() {
+        let source = StubUpdateSource::new("2.270101.1");
+        let mut model = UpdateModel::for_source(&source);
+        assert_eq!(model.phase(), &UpdatePhase::Idle);
+        assert_eq!(model.current_version(), "2.270101.1");
+        assert!(model.can_check());
+
+        let token = model.begin_check().expect("idle model can check");
+        assert_eq!(model.phase(), &UpdatePhase::Checking);
+        assert!(model.begin_check().is_none(), "duplicate check is ignored");
+        assert!(
+            model.begin_prepare().is_none(),
+            "cannot prepare before a check"
+        );
+        assert!(
+            model.begin_install().is_none(),
+            "cannot install before preparing"
+        );
+        assert!(model.cancel());
+        assert_eq!(model.phase(), &UpdatePhase::Idle);
+        assert!(
+            !model.apply_check(token, Ok(UpdateCheckResult::Available(update_available()))),
+            "a cancelled check result is ignored"
+        );
+        assert_eq!(model.phase(), &UpdatePhase::Idle);
+
+        let token = model.begin_check().expect("check after cancel");
+        assert!(model.apply_check(token, Ok(UpdateCheckResult::Available(update_available()))));
+        assert_eq!(model.phase(), &UpdatePhase::Available);
+        assert_eq!(
+            model.available().map(|u| u.version.as_str()),
+            Some("2.270101.2")
+        );
+        assert!(!model.apply_check(token, Ok(UpdateCheckResult::Available(update_available()))));
+
+        // 未确认前不能安装。
+        assert!(model.begin_install().is_none());
+        let token = model.begin_prepare().expect("available can be prepared");
+        assert!(
+            model.begin_prepare().is_none(),
+            "duplicate prepare is ignored"
+        );
+        assert!(
+            model.begin_check().is_none(),
+            "check during prepare is ignored"
+        );
+        assert!(model.apply_progress(update_progress(UpdatePrepareStage::Downloading)));
+        assert!(matches!(
+            model.phase(),
+            UpdatePhase::Preparing { progress: Some(progress) }
+                if progress.stage == UpdatePrepareStage::Downloading
+        ));
+        let wrong = UpdateProgress {
+            version: "9.9.9".to_owned(),
+            ..update_progress(UpdatePrepareStage::Staging)
+        };
+        assert!(
+            !model.apply_progress(wrong),
+            "progress for another version is ignored"
+        );
+
+        let cancelled_prepare = model.cancel();
+        assert!(cancelled_prepare);
+        assert_eq!(model.phase(), &UpdatePhase::Available);
+        assert!(
+            !model.apply_prepare(token, Ok(update_prepared())),
+            "a cancelled prepare result is ignored"
+        );
+        assert_eq!(model.phase(), &UpdatePhase::Available);
+        assert!(model.prepared().is_none());
+
+        let token = model.begin_prepare().expect("prepare can be retried");
+        assert!(model.apply_progress(update_progress(UpdatePrepareStage::Staging)));
+        assert!(model.apply_prepare(token, Ok(update_prepared())));
+        assert_eq!(model.phase(), &UpdatePhase::Ready);
+        assert!(model.prepared().is_some());
+        assert!(
+            model.begin_check().is_none(),
+            "a ready update is not discarded by a re-check"
+        );
+
+        let token = model
+            .begin_install()
+            .expect("ready update can be installed");
+        assert_eq!(model.phase(), &UpdatePhase::Installing);
+        assert!(
+            model.begin_install().is_none(),
+            "duplicate install is ignored"
+        );
+        assert!(!model.cancel(), "a started updater cannot be cancelled");
+        assert_eq!(model.phase(), &UpdatePhase::Installing);
+        assert!(model.apply_install(token, Ok(update_started())));
+        assert_eq!(model.phase(), &UpdatePhase::Restarting);
+        assert!(!model.apply_install(token, Ok(update_started())));
+        assert!(
+            model.begin_check().is_none(),
+            "restarting blocks a new check"
+        );
+    }
+
+    #[test]
+    fn update_model_checks_success_failure_and_up_to_date_states() {
+        let source = StubUpdateSource::new("2.270101.1");
+        let mut model = UpdateModel::for_source(&source);
+
+        let token = model.begin_check().expect("check");
+        assert!(model.apply_check(
+            token,
+            Ok(UpdateCheckResult::UpToDate {
+                latest: "2.270101.1".to_owned()
+            })
+        ));
+        assert_eq!(
+            model.phase(),
+            &UpdatePhase::UpToDate {
+                latest: "2.270101.1".to_owned()
+            }
+        );
+        assert!(model.available().is_none());
+        assert!(model.begin_prepare().is_none(), "no update to prepare");
+
+        let token = model.begin_check().expect("re-check from up to date");
+        assert!(model.apply_check(token, Ok(UpdateCheckResult::Available(update_available()))));
+        // 检查失败必须清除旧的可用更新，避免继续展示过期信息。
+        let token = model.begin_check().expect("re-check from available");
+        assert!(model.apply_check(token, Err(update_failure(UpdateFailureKind::Network))));
+        assert!(matches!(
+            model.phase(),
+            UpdatePhase::CheckFailed(failure) if failure.kind() == UpdateFailureKind::Network
+        ));
+        assert!(model.available().is_none());
+        assert!(model.begin_prepare().is_none());
+        assert!(model.begin_check().is_some(), "a failed check is retryable");
+    }
+
+    #[test]
+    fn update_model_keeps_the_offer_after_prepare_failure_and_the_plan_after_install_failure() {
+        let source = StubUpdateSource::new("2.270101.1");
+        let mut model = UpdateModel::for_source(&source);
+        let token = model.begin_check().expect("check");
+        assert!(model.apply_check(token, Ok(UpdateCheckResult::Available(update_available()))));
+
+        let token = model.begin_prepare().expect("prepare");
+        assert!(model.apply_prepare(token, Err(update_failure(UpdateFailureKind::Integrity))));
+        assert!(matches!(
+            model.phase(),
+            UpdatePhase::PrepareFailed(failure)
+                if failure.kind() == UpdateFailureKind::Integrity
+        ));
+        assert!(
+            model.available().is_some(),
+            "the offer stays visible so the download can be retried"
+        );
+        assert!(model.prepared().is_none());
+
+        let token = model.begin_prepare().expect("retry prepare");
+        assert!(model.apply_prepare(token, Ok(update_prepared())));
+        assert_eq!(model.phase(), &UpdatePhase::Ready);
+
+        let token = model.begin_install().expect("install");
+        assert!(model.apply_install(token, Err(update_failure(UpdateFailureKind::Apply))));
+        assert!(matches!(
+            model.phase(),
+            UpdatePhase::InstallFailed(failure) if failure.kind() == UpdateFailureKind::Apply
+        ));
+        assert!(
+            model.prepared().is_some(),
+            "the verified plan can be retried"
+        );
+
+        let token = model.begin_install().expect("retry install");
+        assert!(model.apply_install(token, Ok(update_started())));
+        assert_eq!(model.phase(), &UpdatePhase::Restarting);
+    }
+
+    #[test]
+    fn update_model_rejects_a_prepared_result_that_does_not_match_the_offer() {
+        let source = StubUpdateSource::new("2.270101.1");
+        let mut model = UpdateModel::for_source(&source);
+        let token = model.begin_check().expect("check");
+        assert!(model.apply_check(token, Ok(UpdateCheckResult::Available(update_available()))));
+        let token = model.begin_prepare().expect("prepare");
+        let mut wrong = update_prepared();
+        wrong.version = "2.270101.9".to_owned();
+        assert!(model.apply_prepare(token, Ok(wrong)));
+        assert!(matches!(model.phase(), UpdatePhase::PrepareFailed(_)));
+        assert!(model.prepared().is_none());
+
+        let token = model.begin_prepare().expect("prepare again");
+        let mut installer = update_prepared();
+        installer.requires_installer = true;
+        assert!(model.apply_prepare(token, Ok(installer)));
+        assert!(matches!(model.phase(), UpdatePhase::PrepareFailed(_)));
+        assert!(model.prepared().is_none());
+    }
+
+    #[test]
+    fn update_model_uses_startup_result_and_surfaces_last_updater_result() {
+        let source = StubUpdateSource::new("2.270101.1");
+        *source.startup.lock().expect("startup") =
+            Some(Ok(UpdateCheckResult::Available(update_available())));
+        *source.last.lock().expect("last") = Some(UpdateLastResult {
+            version: "2.270101.2".to_owned(),
+            ok: false,
+            rolled_back: true,
+            applied: 1,
+            deleted: 0,
+            error: Some("staged file failed verification".to_owned()),
+            relaunch_error: None,
+        });
+        let mut model = UpdateModel::for_source(&source);
+        assert_eq!(model.phase(), &UpdatePhase::Available);
+        assert_eq!(
+            model.available().map(|u| u.version.as_str()),
+            Some("2.270101.2")
+        );
+        assert!(
+            source.startup_result().is_none(),
+            "the startup result is consumed once by the model"
+        );
+        let last = model.last_result().expect("last result is shown");
+        assert!(last.rolled_back);
+        assert!(!last.ok);
+        model.set_last_result(None);
+        assert!(model.last_result().is_none());
+
+        // 启动检查失败也只是一条可重试的失败状态，不产生弹窗/阻塞。
+        let failed_source = StubUpdateSource::new("2.270101.1");
+        *failed_source.startup.lock().expect("startup") =
+            Some(Err(update_failure(UpdateFailureKind::Network)));
+        let mut failed = UpdateModel::for_source(&failed_source);
+        assert!(matches!(failed.phase(), UpdatePhase::CheckFailed(_)));
+        assert!(failed.begin_check().is_some());
+    }
+
+    #[test]
+    fn stub_source_drives_the_complete_update_flow_through_the_state_machine() {
+        let source = StubUpdateSource::new("2.270101.1");
+        source.push_check(Ok(UpdateCheckResult::Available(update_available())));
+        source.push_prepare(Ok(update_prepared()));
+        source.push_install(Ok(update_started()));
+        let mut model = UpdateModel::for_source(&source);
+
+        let token = model.begin_check().expect("check");
+        let check = ready(source.check());
+        assert!(model.apply_check(token, check));
+        assert_eq!(model.phase(), &UpdatePhase::Available);
+
+        let token = model.begin_prepare().expect("prepare");
+        // 宿主在 prepare future 内逐步更新进度；页面轮询取到后交给状态机。
+        source.set_progress(Some(update_progress(UpdatePrepareStage::Downloading)));
+        let progress = source.progress().expect("progress snapshot");
+        assert!(model.apply_progress(progress));
+        source.set_progress(Some(update_progress(UpdatePrepareStage::Planning)));
+        let progress = source.progress().expect("progress snapshot");
+        assert!(model.apply_progress(progress));
+        let prepared = ready(source.prepare());
+        assert!(model.apply_prepare(token, prepared));
+        assert_eq!(model.phase(), &UpdatePhase::Ready);
+        assert!(model.prepared().is_some());
+
+        let token = model.begin_install().expect("install");
+        let started = ready(source.install());
+        assert!(model.apply_install(token, started));
+        assert_eq!(model.phase(), &UpdatePhase::Restarting);
+        assert_eq!(source.cancels(), 0);
+        assert!(
+            model.begin_check().is_none(),
+            "no new check while the updater is restarting the app"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_check_or_prepare_notifies_the_host_through_the_source() {
+        let source = StubUpdateSource::new("2.270101.1");
+        source.push_check(Ok(UpdateCheckResult::Available(update_available())));
+        let mut model = UpdateModel::for_source(&source);
+
+        let _ = model.begin_check().expect("check");
+        assert!(model.cancel());
+        source.cancel();
+        assert_eq!(source.cancels(), 1);
+        assert_eq!(model.phase(), &UpdatePhase::Idle);
+
+        let token = model.begin_check().expect("check");
+        assert!(model.apply_check(token, ready(source.check())));
+        let _ = model.begin_prepare().expect("prepare");
+        assert!(model.cancel());
+        source.cancel();
+        assert_eq!(source.cancels(), 2);
+        assert_eq!(model.phase(), &UpdatePhase::Available);
+        assert!(
+            !model.cancel(),
+            "an idle/available model has nothing to cancel"
+        );
+    }
+
+    #[test]
+    fn unsupported_model_never_checks_prepares_or_installs() {
+        let mut model = UpdateModel::unsupported();
+        assert_eq!(model.phase(), &UpdatePhase::Unsupported);
+        assert!(model.begin_check().is_none());
+        assert!(model.begin_prepare().is_none());
+        assert!(model.begin_install().is_none());
+        assert!(!model.cancel());
+        assert!(!model.apply_startup_check(Ok(UpdateCheckResult::Available(update_available()))));
+    }
+
+    #[test]
+    fn every_update_failure_kind_has_a_classified_localized_message() {
+        for kind in UPDATE_FAILURE_KINDS {
+            let failure = update_failure(kind);
+            assert_eq!(failure.kind(), kind);
+            assert_eq!(failure.message(), "technical detail");
+            for lang in Lang::ALL {
+                let reason = update_failure_reason(*lang, kind);
+                assert!(
+                    !reason.trim().is_empty(),
+                    "{kind:?} has no text for {lang:?}"
+                );
+                match lang {
+                    Lang::ZhCn => assert!(
+                        reason
+                            .chars()
+                            .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+                    ),
+                    Lang::EnUs => assert!(reason.chars().any(|ch| ch.is_ascii_alphabetic())),
+                    Lang::Ar => assert!(
+                        reason
+                            .chars()
+                            .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch))
+                    ),
+                }
+            }
+        }
+        // GitHub Release 的清单/资产检查不需要登录，401 在这个流程里不适用；
+        // 网络类失败只显示为可重试的网络错误，不触发登录。
+        let network =
+            update_failure_reason(Lang::EnUs, UpdateFailureKind::Network).to_ascii_lowercase();
+        assert!(network.contains("connection") || network.contains("update service"));
+        assert!(!network.contains("sign in"));
+    }
+
+    #[test]
+    fn byte_sizes_are_formatted_without_losing_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KiB");
+        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MiB");
+    }
+
+    static UPDATE_SLOT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct UpdateSlotGuard;
+
+    impl Drop for UpdateSlotGuard {
+        fn drop(&mut self) {
+            clear_installed_update_source();
+        }
+    }
+
+    #[test]
+    fn installed_update_source_is_only_once_visible_globally_and_overridden_by_instance_injection()
+    {
+        let _serial = UPDATE_SLOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = UpdateSlotGuard;
+        clear_installed_update_source();
+        assert!(resolve_update_source(None).is_none());
+
+        let global: Arc<dyn UpdateSettingsSource> = Arc::new(StubUpdateSource::new("2.270101.1"));
+        let instance: Arc<dyn UpdateSettingsSource> = Arc::new(StubUpdateSource::new("2.270101.1"));
+        assert!(install_update_source(global.clone()).is_ok());
+        assert_eq!(
+            install_update_source(instance.clone()),
+            Err(UpdateSourceInstallError::AlreadyInstalled),
+            "only the first process-level install succeeds"
+        );
+        let resolved = resolve_update_source(None).expect("global fallback");
+        assert!(
+            Arc::ptr_eq(&resolved, &global),
+            "the first source stays installed"
+        );
+        assert!(Arc::ptr_eq(
+            &resolve_update_source(Some(instance.clone())).expect("instance source"),
+            &instance
+        ));
+        assert!(clear_installed_update_source());
+        assert!(!clear_installed_update_source());
+        assert!(resolve_update_source(None).is_none());
+        assert!(
+            install_update_source(instance).is_ok(),
+            "slot can be reused after an explicit clear"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 连接设置：保存后 server_meta 不得继续查询旧 client
+    // -----------------------------------------------------------------------
+
+    fn local_connection() -> ConnectionSettings {
+        ConnectionSettings::new(ConnectionMode::Local, None, false)
+    }
+
+    fn remote_connection(url: &str) -> ConnectionSettings {
+        ConnectionSettings::new(ConnectionMode::Remote, Some(url.to_owned()), false)
+    }
+
+    fn test_server_meta() -> ServerMeta {
+        ServerMeta {
+            server_name: "chiron-server".to_owned(),
+            server_version: "2.270101.1".to_owned(),
+            protocol_version: 1,
+            contract: "chiron".to_owned(),
+            contract_version: 7,
+            ..ServerMeta::default()
+        }
+    }
+
+    #[test]
+    fn saving_a_different_connection_stops_querying_the_old_client_and_requires_a_restart() {
+        // 运行中的进程连接 local，用户在设置页保存了 remote。
+        let running = local_connection();
+        let saved_remote = remote_connection("https://gateway.example.test");
+        let mut model = ServerMetaModel::new(Some(running.clone()), Some(&running));
+        assert_eq!(model.state(), &ServerMetaState::Disabled);
+        assert!(
+            model.begin_load().is_none(),
+            "local connections never query /v1/meta"
+        );
+
+        assert!(!model.on_connection_saved(&saved_remote));
+        assert_eq!(
+            model.state(),
+            &ServerMetaState::RestartRequired,
+            "saving remote must not stay Loading or query the old local client"
+        );
+        assert!(
+            model.begin_load().is_none(),
+            "the running connection is still local, so no request may start before restart"
+        );
+
+        // 改回与运行中连接相同的值后不再需要重启，本地模式直接是 Disabled。
+        assert!(!model.on_connection_saved(&running));
+        assert_eq!(model.state(), &ServerMetaState::Disabled);
+    }
+
+    #[test]
+    fn late_server_meta_from_the_old_client_cannot_overwrite_restart_required() {
+        // 运行中的进程连接 remote A；页面初始加载 /v1/meta 尚未返回。
+        let running = remote_connection("https://a.example.test");
+        let saved_remote = remote_connection("https://b.example.test");
+        let mut model = ServerMetaModel::new(Some(running.clone()), Some(&running));
+        assert_eq!(model.state(), &ServerMetaState::Loading);
+        let token = model
+            .begin_load()
+            .expect("remote active connection starts loading");
+
+        // 保存新连接（即使目标也是 remote）后，在途请求来自旧 client，必须失效。
+        assert!(!model.on_connection_saved(&saved_remote));
+        assert_eq!(model.state(), &ServerMetaState::RestartRequired);
+        assert!(
+            !model.apply_load(token, Ok(test_server_meta())),
+            "the old client's response must be ignored"
+        );
+        assert_eq!(model.state(), &ServerMetaState::RestartRequired);
+        assert!(
+            model.begin_load().is_none(),
+            "old remote client must not be queried again"
+        );
+
+        // 保存回运行中的 remote A 后，服务器信息可以继续用当前 client 加载。
+        assert!(model.on_connection_saved(&running));
+        let token = model
+            .begin_load()
+            .expect("active remote client may load on retry");
+        assert!(model.apply_load(token, Ok(test_server_meta())));
+        assert!(
+            matches!(model.state(), ServerMetaState::Loaded(meta) if meta.protocol_version == 1)
+        );
+    }
+
+    #[test]
+    fn saved_remote_connection_keeps_loading_only_while_it_matches_the_running_one() {
+        let running = remote_connection("https://a.example.test");
+        let mut model = ServerMetaModel::new(Some(running.clone()), Some(&running));
+        let token = model.begin_load().expect("load");
+        assert!(
+            !model.on_connection_saved(&running),
+            "unchanged connection keeps the in-flight load"
+        );
+        assert!(model.apply_load(token, Ok(test_server_meta())));
+        assert!(matches!(model.state(), ServerMetaState::Loaded(_)));
+
+        // 变为 local 后重启生效；重启后 local 不显示服务器信息。
+        assert!(!model.on_connection_saved(&local_connection()));
+        assert_eq!(model.state(), &ServerMetaState::RestartRequired);
+        let mut restarted = ServerMetaModel::new(Some(local_connection()), None);
+        assert_eq!(restarted.state(), &ServerMetaState::Disabled);
+    }
+
+    static RUNNING_CONNECTION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct RunningConnectionGuard;
+
+    impl Drop for RunningConnectionGuard {
+        fn drop(&mut self) {
+            clear_running_connection();
+        }
+    }
+
+    #[test]
+    fn a_rebuilt_settings_page_still_knows_that_the_saved_remote_connection_needs_a_restart() {
+        let _serial = RUNNING_CONNECTION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = RunningConnectionGuard;
+        clear_running_connection();
+
+        // 宿主启动时实际使用的是 local。
+        let running = local_connection();
+        let saved_remote = remote_connection("https://gateway.example.test");
+        assert!(install_running_connection(running.clone()));
+        assert!(
+            !install_running_connection(saved_remote.clone()),
+            "the running connection is recorded only once"
+        );
+        assert_eq!(running_connection(), Some(running.clone()));
+        assert_eq!(
+            resolve_running_connection(Some(saved_remote.clone())),
+            Some(running.clone()),
+            "the process value wins over what a fresh page reads from config.json"
+        );
+
+        // 模拟：保存 remote、导航离开、重新打开 Settings。磁盘现在是 remote，但进程仍用 local。
+        let fresh_page = ServerMetaModel::new(
+            resolve_running_connection(Some(saved_remote.clone())),
+            Some(&saved_remote),
+        );
+        assert_eq!(
+            fresh_page.state(),
+            &ServerMetaState::RestartRequired,
+            "a rebuilt page must not spin on Loading or query the old client"
+        );
+        assert!(fresh_page.clone().begin_load().is_none());
+
+        // 没有宿主注入（浏览器/测试）时退回读取到的配置，保持原行为。
+        assert!(clear_running_connection());
+        assert!(!clear_running_connection());
+        assert_eq!(
+            resolve_running_connection(Some(saved_remote.clone())),
+            Some(saved_remote.clone())
+        );
+        let without_host = ServerMetaModel::new(Some(saved_remote.clone()), Some(&saved_remote));
+        assert_eq!(without_host.state(), &ServerMetaState::Loading);
     }
 }

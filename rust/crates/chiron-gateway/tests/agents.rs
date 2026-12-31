@@ -639,7 +639,7 @@ async fn profile_run_is_real_scoped_one_shot_and_respects_enabled() {
     let (alice_token, _alice_id) = login_token(&app, "alice@example.com").await;
     let (bob_token, _) = login_token(&app, "bob@example.com").await;
 
-    // Alice creates a real profile with system instructions + unsupported run knobs.
+    // Alice creates a real profile whose model matches the injected fallback provider.
     let instructions = "PROFILE-INSTRUCTIONS-9f3a: answer in one short sentence.";
     let (status, body) = create_agent(
         &app,
@@ -648,7 +648,7 @@ async fn profile_run_is_real_scoped_one_shot_and_respects_enabled() {
             "name": "Short Answerer",
             "description": "terse",
             "instructions": instructions,
-            "model": "other-model-not-wired",
+            "model": "mock-model",
             "tools": ["read_file", "grep"]
         }),
     )
@@ -697,10 +697,10 @@ async fn profile_run_is_real_scoped_one_shot_and_respects_enabled() {
         ),
         "run user message must reach the provider: {first:?}"
     );
-    // Saved tools are not wired: the provider receives no tools for this profile.
+    // Saved tools name tools that are not registered in this app: the whitelist exposes none.
     assert!(
         requests[0].tools.is_empty(),
-        "profile tools must not be presented as active: {:?}",
+        "an unregistered profile tool whitelist must expose no tools: {:?}",
         requests[0].tools
     );
 
@@ -935,5 +935,114 @@ async fn run_without_a_provider_returns_503_and_creates_no_session() {
         before,
         "503 must not create an orphan session"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn profile_run_with_an_unmatched_model_fails_without_a_session_or_provider_call() {
+    let dir = temp_dir("model-missing");
+    let store = Arc::new(SqliteStore::open(dir.join("store.sqlite3")).expect("open store"));
+    let mock = Arc::new(MockProvider::new(vec![text_step(
+        "model matched after patch",
+    )]));
+    let state = AppState::with_sqlite_store(Config::default(), Arc::clone(&store))
+        .with_agent(AgentService::new(mock.clone()).with_model("mock-model"));
+    state
+        .auth_store()
+        .create_user(member("alice@example.com", "member"))
+        .expect("create user");
+    let app = app_from(state);
+    let (token, _) = login_token(&app, "alice@example.com").await;
+
+    let (status, body) = create_agent(
+        &app,
+        &token,
+        &json!({
+            "name": "Missing Model",
+            "instructions": "be brief",
+            "model": "missing-model",
+            "tools": ["read_file"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let agent_id = body["data"]["id"].as_str().expect("agent id").to_owned();
+
+    let sessions_before = {
+        let (status, body) = call(
+            &app,
+            with_token(request("GET", "/v1/sessions?limit=100&offset=0"), &token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"]["total"].as_u64().expect("total")
+    };
+
+    // A model with no matching provider must fail before a session or provider call exists.
+    let (status, body) = call(
+        &app,
+        with_token(
+            json_request(
+                "POST",
+                &format!("{AGENTS_PATH}/{agent_id}/run"),
+                &json!({"message": "hello"}),
+            ),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_error(&body, ERROR_CODE_PROVIDER_UNAVAILABLE);
+    assert!(mock.recorded_requests().is_empty());
+    let (status, sessions) = call(
+        &app,
+        with_token(request("GET", "/v1/sessions?limit=100&offset=0"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sessions}");
+    assert_eq!(
+        sessions["data"]["total"].as_u64().expect("total"),
+        sessions_before,
+        "an unmatched model must not create an orphan session"
+    );
+
+    // Pointing the same profile at the provider's configured model makes the run succeed.
+    let (status, body) = call(
+        &app,
+        with_token(
+            json_request(
+                "PATCH",
+                &format!("{AGENTS_PATH}/{agent_id}"),
+                &json!({"model": "mock-model"}),
+            ),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["model"], "mock-model");
+    let (status, body) = call(
+        &app,
+        with_token(
+            json_request(
+                "POST",
+                &format!("{AGENTS_PATH}/{agent_id}/run"),
+                &json!({"message": "hello"}),
+            ),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["turn"]["status"], "completed", "{body}");
+    let requests = mock.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|message| matches!(message, ProviderMessage::User(text) if text == "hello"))
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

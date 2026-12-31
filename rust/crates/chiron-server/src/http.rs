@@ -4,8 +4,9 @@
 //! - unauthenticated `GET /v1/meta` and authenticated `GET /v1/client/config`;
 //! - the device-bridge v2 control plane: one-time ticket issuance
 //!   (`POST /v1/device-fs/ticket`), the authenticated WebSocket endpoint
-//!   (`GET /ws/device-fs`), and device listing/revocation (`GET /v1/devices`,
-//!   `DELETE /v1/devices/{id}`);
+//!   (`GET /ws/device-fs`), device listing/revocation (`GET /v1/devices`,
+//!   `DELETE /v1/devices/{id}`), and the operation relays
+//!   `POST /v1/devices/{id}/fs/list`, `fs/read`, `cua/list`, and `cua/call`;
 //! - a small outer guard that makes the local-owner passwordless bootstrap unreachable and
 //!   prevents the runtime-settings API from enabling it again.
 //!
@@ -13,12 +14,16 @@
 //! `chiron-gateway` router. `/v1/meta` and `/v1/client/config` are server-only routes.
 //!
 //! Device-bridge truth in this slice: identity binding, ticket issuance, WebSocket
-//! hello/ready, heartbeat/read timeout, replacement, and revocation are real. CUA and
-//! filesystem operations are **not** implemented, `hello.capabilities` is empty, and
-//! `/v1/meta` reports `cua_remote=false` even though `device_bridge_v2=true` and
-//! `device_management=true`. No operation endpoint exists to call an offline device; the hub
-//! exposes `DeviceHubError::DeviceOffline` / `device.offline` for future callers, and device
-//! listing exposes each device's real `online` state.
+//! hello/ready, heartbeat/read timeout, replacement, revocation, and the four server-side
+//! operation relays (`fs.list`, `fs.read`, `cua.list`, `cua.call`) are real and covered by
+//! tests with a real WebSocket fake device. `hello.capabilities` advertises exactly those
+//! operations, and `/v1/meta` reports `cua_remote=true` **for this server proxy** — the
+//! desktop device client and its cua-driver host are not part of this crate. The server never
+//! reads local files: file reads are relayed to the authenticated user's device, which must
+//! re-validate the opaque root, canonical path containment, size, and local consent itself.
+//! Each relay requires an authenticated session that owns the device (404 for unknown or
+//! other users' devices), dispatches through the per-connection hub, and maps dispatch
+//! failures to stable codes; timeouts and disconnects are never replayed.
 
 use std::sync::Arc;
 
@@ -53,8 +58,8 @@ use chiron_store::{
 };
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -62,18 +67,25 @@ use tokio::time::MissedTickBehavior;
 
 use crate::config::TlsTermination;
 use crate::device::{
-    DeviceHubKey, DeviceService, HubCommand, TicketClaims, TicketRecord, VerifiedProof,
-    audience_and_host_match,
+    DeviceDispatchError, DeviceHubKey, DeviceOperationRequest, DeviceService, HubCommand,
+    TicketClaims, TicketRecord, VerifiedProof, audience_and_host_match,
 };
 use crate::device_contract::{
     CUA_REMOTE_IMPLEMENTED, DEVICE_BRIDGE_CAPABILITIES, DEVICE_BRIDGE_IMPLEMENTED,
-    DEVICE_BRIDGE_PROTOCOL_VERSION, DEVICE_ERROR_DEVICE_REVOKED, DEVICE_ERROR_KEY_MISMATCH,
-    DEVICE_ERROR_PROOF_INVALID, DEVICE_ERROR_TICKET_INVALID, DEVICE_ID_MAX_CHARS,
-    DEVICE_MANAGEMENT_IMPLEMENTED, DEVICE_MAX_MESSAGE_BYTES, DEVICE_PROJECT_ID_MAX_CHARS,
-    DEVICE_WS_CLOSE_DEVICE_REVOKED, DEVICE_WS_CLOSE_HEARTBEAT_TIMEOUT,
-    DEVICE_WS_CLOSE_PROTOCOL_ERROR, DEVICE_WS_CLOSE_READY_TIMEOUT, DEVICE_WS_CLOSE_REPLACED,
-    DEVICE_WS_CLOSE_TOKEN_REVOKED, DEVICE_WS_SUBPROTOCOL, DeviceReadyFrame, DeviceTicketRequestV2,
-    DeviceTicketResponseV2,
+    DEVICE_BRIDGE_PROTOCOL_VERSION, DEVICE_CUA_ARGUMENTS_MAX_BYTES, DEVICE_CUA_TOOL_MAX_CHARS,
+    DEVICE_ERROR_APPROVAL_REQUIRED, DEVICE_ERROR_BUSY, DEVICE_ERROR_CONNECTION_LOST,
+    DEVICE_ERROR_DEVICE_REVOKED, DEVICE_ERROR_INVALID_REQUEST, DEVICE_ERROR_KEY_MISMATCH,
+    DEVICE_ERROR_OFFLINE, DEVICE_ERROR_PAYLOAD_TOO_LARGE, DEVICE_ERROR_PROJECT_MISMATCH,
+    DEVICE_ERROR_PROOF_INVALID, DEVICE_ERROR_PROTOCOL, DEVICE_ERROR_REPLACED, DEVICE_ERROR_REVOKED,
+    DEVICE_ERROR_TICKET_INVALID, DEVICE_ERROR_TIMEOUT, DEVICE_FS_LIST_DEFAULT_LIMIT,
+    DEVICE_FS_LIST_MAX_LIMIT, DEVICE_FS_READ_MAX_BYTES, DEVICE_ID_MAX_CHARS,
+    DEVICE_MANAGEMENT_IMPLEMENTED, DEVICE_MAX_MESSAGE_BYTES, DEVICE_OP_BODY_MAX_BYTES,
+    DEVICE_PROJECT_ID_MAX_CHARS, DEVICE_ROOT_ID_MAX_CHARS, DEVICE_WS_CLOSE_DEVICE_REVOKED,
+    DEVICE_WS_CLOSE_HEARTBEAT_TIMEOUT, DEVICE_WS_CLOSE_PROTOCOL_ERROR,
+    DEVICE_WS_CLOSE_READY_TIMEOUT, DEVICE_WS_CLOSE_REPLACED, DEVICE_WS_CLOSE_TOKEN_REVOKED,
+    DEVICE_WS_SUBPROTOCOL, DeviceOp, DeviceReadyFrame, DeviceResponseFrame, DeviceTicketRequestV2,
+    DeviceTicketResponseV2, arguments_sha256, canonical_json_string, device_error_message,
+    valid_relative_path,
 };
 
 /// Server-owned metadata needed by the response envelope and compatibility gates.
@@ -114,7 +126,9 @@ pub struct FeatureFlags {
     pub approvals: bool,
     pub events_sse: bool,
     pub client_config: bool,
-    // Implemented by this server build (device identity/ticket/WS lifecycle only; no ops).
+    // Implemented by this server build: device identity/ticket/WS lifecycle plus the
+    // `fs.list`/`fs.read`/`cua.list`/`cua.call` relays. `cua_remote` covers the server-side
+    // proxy only; the desktop device client/cua-driver host is not part of this crate.
     pub device_bridge_v2: bool,
     pub device_management: bool,
     // Not yet implemented or intentionally not configured.
@@ -214,9 +228,11 @@ struct ClientLimits {
     sse_heartbeat_secs: u64,
 }
 
-/// Device/CUA capability policy. CUA is still false because the implementation is not present
-/// in this slice. Device bridge v2 is enabled only for the lifecycle actually implemented;
-/// writes stay disabled.
+/// Device/CUA capability policy. `cua.enabled` is the *local* CUA policy switch and stays false:
+/// this server build has no local CUA host, consent UI, or cua-driver, so it must not tell a
+/// client that local CUA is allowed. The server-side remote proxy is reported separately as
+/// `features.cua_remote`. Device bridge v2 covers the lifecycle and read-only relay operations
+/// actually implemented; writes stay disabled.
 #[derive(Debug, Serialize)]
 struct CuaPolicy {
     enabled: bool,
@@ -271,6 +287,8 @@ fn client_config_payload(state: &ServerState) -> ClientConfigPayload {
             sse_heartbeat_secs: config.sse_heartbeat_interval.as_secs(),
         },
         cua: CuaPolicy {
+            // No local CUA host/ConsentGate is implemented in this crate; remote proxying is
+            // reported by `features.cua_remote` instead.
             enabled: false,
             allowed_tools: Vec::new(),
             allowed_scopes: Vec::new(),
@@ -791,6 +809,495 @@ async fn revoke_device(
     }
 }
 
+/// Resolve the Bearer session token and require `chat:read` plus `tools:execute` (device
+/// operations execute tools on a user's machine; readonly roles must not dispatch them).
+fn require_tool_session(state: &ServerState, headers: &HeaderMap) -> Result<AuthUser, Response> {
+    let (user, _) = require_chat_session(state, headers)?;
+    if !rbac::can(&user.role, rbac::PERM_TOOLS_EXECUTE) {
+        return Err(forbidden());
+    }
+    Ok(user)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FsListRequest {
+    #[serde(default)]
+    project_id: Option<String>,
+    root_id: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    limit: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FsReadRequest {
+    #[serde(default)]
+    project_id: Option<String>,
+    root_id: String,
+    path: String,
+    #[serde(default)]
+    max_bytes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CuaListRequest {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CuaApprovalRequest {
+    scope: String,
+    tool: String,
+    arguments_sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CuaCallRequest {
+    #[serde(default)]
+    project_id: Option<String>,
+    tool: String,
+    arguments: Value,
+    #[serde(default)]
+    approval: Option<CuaApprovalRequest>,
+}
+
+fn fs_invalid_path() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "fs.invalid_path",
+        "path must be a relative path inside the approved root",
+    )
+}
+
+fn cua_approval_required() -> Response {
+    error_response(
+        StatusCode::FORBIDDEN,
+        DEVICE_ERROR_APPROVAL_REQUIRED,
+        "cua.call requires an explicit once-scope approval marker bound to the tool and arguments",
+    )
+}
+
+fn validate_project_id(project_id: Option<String>) -> Result<Option<String>, Response> {
+    match project_id {
+        Some(project_id)
+            if !crate::device::valid_identifier(&project_id, DEVICE_PROJECT_ID_MAX_CHARS) =>
+        {
+            Err(invalid_request(
+                "project_id must be 1..=128 ASCII identifier characters",
+            ))
+        }
+        other => Ok(other),
+    }
+}
+
+fn validate_root_id(root_id: &str) -> Result<(), Response> {
+    if crate::device::valid_identifier(root_id, DEVICE_ROOT_ID_MAX_CHARS) {
+        Ok(())
+    } else {
+        Err(invalid_request(
+            "root_id must be 1..=128 ASCII identifier characters",
+        ))
+    }
+}
+
+/// Validate one operation body against its boundary rules and build the hub request. Every
+/// failure here happens before a request id exists or a frame is sent.
+fn build_operation_request(op: DeviceOp, value: Value) -> Result<DeviceOperationRequest, Response> {
+    let parse_error = || invalid_request(ERROR_MESSAGE_INVALID_REQUEST_BODY);
+    match op {
+        DeviceOp::FsList => {
+            let request: FsListRequest =
+                serde_json::from_value(value).map_err(|_| parse_error())?;
+            let project_id = validate_project_id(request.project_id)?;
+            validate_root_id(&request.root_id)?;
+            let path = match request.path.as_deref() {
+                None => ".".to_owned(),
+                Some(path) if valid_relative_path(path, true) => path.to_owned(),
+                Some(_) => return Err(fs_invalid_path()),
+            };
+            let limit = match request.limit {
+                None => u64::from(DEVICE_FS_LIST_DEFAULT_LIMIT),
+                Some(limit) if (1..=u64::from(DEVICE_FS_LIST_MAX_LIMIT)).contains(&limit) => limit,
+                Some(_) => return Err(invalid_request("limit must be within 1..=500")),
+            };
+            Ok(DeviceOperationRequest {
+                op,
+                project_id,
+                root_id: Some(request.root_id),
+                params: json!({ "path": path, "limit": limit }),
+            })
+        }
+        DeviceOp::FsRead => {
+            let request: FsReadRequest =
+                serde_json::from_value(value).map_err(|_| parse_error())?;
+            let project_id = validate_project_id(request.project_id)?;
+            validate_root_id(&request.root_id)?;
+            if !valid_relative_path(&request.path, false) {
+                return Err(fs_invalid_path());
+            }
+            let max_bytes = match request.max_bytes {
+                None => DEVICE_FS_READ_MAX_BYTES,
+                Some(max_bytes) if (1..=DEVICE_FS_READ_MAX_BYTES).contains(&max_bytes) => max_bytes,
+                Some(_) => return Err(invalid_request("max_bytes must be within 1..=524288")),
+            };
+            Ok(DeviceOperationRequest {
+                op,
+                project_id,
+                root_id: Some(request.root_id),
+                params: json!({ "path": request.path, "max_bytes": max_bytes }),
+            })
+        }
+        DeviceOp::CuaList => {
+            let request: CuaListRequest =
+                serde_json::from_value(value).map_err(|_| parse_error())?;
+            let project_id = validate_project_id(request.project_id)?;
+            Ok(DeviceOperationRequest {
+                op,
+                project_id,
+                root_id: None,
+                params: json!({}),
+            })
+        }
+        DeviceOp::CuaCall => {
+            let request: CuaCallRequest =
+                serde_json::from_value(value).map_err(|_| parse_error())?;
+            let project_id = validate_project_id(request.project_id)?;
+            let tool = request.tool;
+            if tool.is_empty()
+                || tool.chars().count() > DEVICE_CUA_TOOL_MAX_CHARS
+                || tool.chars().any(char::is_control)
+            {
+                return Err(invalid_request(
+                    "tool must be a control-free name of 1..=128 characters",
+                ));
+            }
+            let arguments = request.arguments;
+            if !arguments.is_object() {
+                return Err(invalid_request("arguments must be a JSON object"));
+            }
+            if canonical_json_string(&arguments).len() > DEVICE_CUA_ARGUMENTS_MAX_BYTES {
+                return Err(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    DEVICE_ERROR_PAYLOAD_TOO_LARGE,
+                    "cua arguments exceed the 64 KiB limit",
+                ));
+            }
+            let expected_hash = arguments_sha256(&arguments);
+            let Some(approval) = request.approval else {
+                return Err(cua_approval_required());
+            };
+            if approval.scope != "once"
+                || approval.tool != tool
+                || approval.arguments_sha256 != expected_hash
+            {
+                return Err(cua_approval_required());
+            }
+            // The server marker is an audit/UX gate only. `consent.required` tells the device
+            // that its own local approval for this exact tool and argument hash is still
+            // mandatory; the server never approves on the device's behalf.
+            Ok(DeviceOperationRequest {
+                op,
+                project_id,
+                root_id: None,
+                params: json!({
+                    "tool": &tool,
+                    "arguments": &arguments,
+                    "consent": {
+                        "required": true,
+                        "scope": "once",
+                        "tool": &tool,
+                        "arguments_sha256": &expected_hash,
+                    },
+                }),
+            })
+        }
+    }
+}
+
+/// Non-sensitive metadata for the audit record: identifiers and hashes only, never file content,
+/// screen data, or raw CUA arguments.
+fn operation_audit_details(
+    op: DeviceOp,
+    request: &DeviceOperationRequest,
+) -> serde_json::Map<String, Value> {
+    let mut details = serde_json::Map::new();
+    details.insert("op".to_owned(), json!(op.as_str()));
+    if let Some(project_id) = &request.project_id {
+        details.insert("project_id".to_owned(), json!(project_id));
+    }
+    match op {
+        DeviceOp::FsList => {
+            if let Some(root_id) = &request.root_id {
+                details.insert("root_id".to_owned(), json!(root_id));
+            }
+            details.insert(
+                "path".to_owned(),
+                json!(
+                    request
+                        .params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or(".")
+                ),
+            );
+            details.insert(
+                "limit".to_owned(),
+                request
+                    .params
+                    .get("limit")
+                    .cloned()
+                    .unwrap_or_else(|| json!(DEVICE_FS_LIST_DEFAULT_LIMIT)),
+            );
+        }
+        DeviceOp::FsRead => {
+            if let Some(root_id) = &request.root_id {
+                details.insert("root_id".to_owned(), json!(root_id));
+            }
+            details.insert(
+                "path".to_owned(),
+                json!(
+                    request
+                        .params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                ),
+            );
+            details.insert(
+                "max_bytes".to_owned(),
+                request
+                    .params
+                    .get("max_bytes")
+                    .cloned()
+                    .unwrap_or_else(|| json!(DEVICE_FS_READ_MAX_BYTES)),
+            );
+        }
+        DeviceOp::CuaList => {}
+        DeviceOp::CuaCall => {
+            details.insert(
+                "tool".to_owned(),
+                json!(
+                    request
+                        .params
+                        .get("tool")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                ),
+            );
+            if let Some(consent) = request.params.get("consent").and_then(Value::as_object) {
+                if let Some(scope) = consent.get("scope").and_then(Value::as_str) {
+                    details.insert("approval_scope".to_owned(), json!(scope));
+                }
+                if let Some(hash) = consent.get("arguments_sha256").and_then(Value::as_str) {
+                    details.insert("arguments_sha256".to_owned(), json!(hash));
+                }
+            }
+        }
+    }
+    details
+}
+
+fn audit_device_operation(
+    state: &ServerState,
+    user: &AuthUser,
+    device_id: &str,
+    op: DeviceOp,
+    details: Value,
+) {
+    let action = format!("device.{}", op.as_str());
+    if let Err(error) = state.store.append_audit_event(NewAuditEvent::new(
+        user.tenant_id,
+        user.id.clone(),
+        action,
+        "device",
+        audit_target(device_id),
+        details,
+    )) {
+        // The operation may already have run on the device; a failed audit write is logged but
+        // cannot roll it back.
+        tracing::warn!(%error, op = op.as_str(), "failed to append device operation audit");
+    }
+}
+
+fn dispatch_error_response(error: &DeviceDispatchError) -> Response {
+    use DeviceDispatchError as E;
+    match error {
+        E::Offline => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            DEVICE_ERROR_OFFLINE,
+            "device is offline",
+        ),
+        E::Busy => error_response(
+            StatusCode::CONFLICT,
+            DEVICE_ERROR_BUSY,
+            "device is busy with another operation",
+        ),
+        E::ProjectMismatch => error_response(
+            StatusCode::CONFLICT,
+            DEVICE_ERROR_PROJECT_MISMATCH,
+            "device connection is bound to a different project",
+        ),
+        E::TooLarge => error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            DEVICE_ERROR_PAYLOAD_TOO_LARGE,
+            "device request exceeds the message limit",
+        ),
+        E::InvalidRequest => error_response(
+            StatusCode::BAD_REQUEST,
+            DEVICE_ERROR_INVALID_REQUEST,
+            "invalid device operation request",
+        ),
+        E::Timeout => error_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            DEVICE_ERROR_TIMEOUT,
+            "device did not respond before the deadline; the result is unknown",
+        ),
+        E::ConnectionLost => error_response(
+            StatusCode::BAD_GATEWAY,
+            DEVICE_ERROR_CONNECTION_LOST,
+            "device connection was lost; the result is unknown",
+        ),
+        E::Replaced => error_response(
+            StatusCode::BAD_GATEWAY,
+            DEVICE_ERROR_REPLACED,
+            "device connection was replaced; the result is unknown",
+        ),
+        E::Revoked => error_response(
+            StatusCode::BAD_GATEWAY,
+            DEVICE_ERROR_REVOKED,
+            "device was revoked; the result is unknown",
+        ),
+        E::Protocol => error_response(
+            StatusCode::BAD_GATEWAY,
+            DEVICE_ERROR_PROTOCOL,
+            "device sent an invalid response",
+        ),
+        E::Internal => internal_error(),
+        E::Device { code } => {
+            let status = match code.as_str() {
+                "fs.not_found" => StatusCode::NOT_FOUND,
+                "fs.outside_root" | "fs.denied" | "cua.consent_denied" => StatusCode::FORBIDDEN,
+                "fs.too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+                "fs.invalid_path" => StatusCode::BAD_REQUEST,
+                "cua.timeout" => StatusCode::GATEWAY_TIMEOUT,
+                "cua.unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                "cua.result_unknown" => StatusCode::BAD_GATEWAY,
+                "op.unsupported" => StatusCode::NOT_IMPLEMENTED,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            error_response(status, code, device_error_message(code))
+        }
+    }
+}
+
+/// Shared implementation of the four device operation relays: authenticate, require a device
+/// owned by this user/tenant (404 for unknown or foreign ids), validate the body, dispatch
+/// through the hub, and audit the outcome metadata.
+async fn device_operation(
+    state: &ServerState,
+    headers: &HeaderMap,
+    device_id: &str,
+    op: DeviceOp,
+    body: Body,
+) -> Response {
+    let user = match require_tool_session(state, headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !crate::device::valid_identifier(device_id, DEVICE_ID_MAX_CHARS) {
+        return device_not_found();
+    }
+    let record = match state.store.get_device(user.tenant_id, &user.id, device_id) {
+        Ok(Some(record)) => record,
+        Ok(None) => return device_not_found(),
+        Err(error) => {
+            tracing::error!(%error, "failed to load device for operation");
+            return internal_error();
+        }
+    };
+    if record.is_revoked() {
+        let details = json!({ "op": op.as_str(), "outcome": "device_revoked" });
+        audit_device_operation(state, &user, device_id, op, details);
+        return device_revoked();
+    }
+    let value: Value = match read_json_body(body, DEVICE_OP_BODY_MAX_BYTES).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let request = match build_operation_request(op, value) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let mut details = operation_audit_details(op, &request);
+    let started = tokio::time::Instant::now();
+    let key = DeviceHubKey::new(user.tenant_id, user.id.clone(), device_id.to_owned());
+    let result = state.devices.dispatch(&key, request).await;
+    let outcome = match &result {
+        Ok(value) => {
+            details.insert("result_bytes".to_owned(), json!(value.to_string().len()));
+            "ok".to_owned()
+        }
+        Err(error) => error.code().to_owned(),
+    };
+    details.insert("outcome".to_owned(), json!(outcome));
+    details.insert(
+        "duration_ms".to_owned(),
+        json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+    );
+    audit_device_operation(state, &user, device_id, op, Value::Object(details));
+    match result {
+        Ok(result) => ok_json(json!({
+            "device_id": device_id,
+            "op": op.as_str(),
+            "result": result,
+        })),
+        Err(error) => dispatch_error_response(&error),
+    }
+}
+
+async fn device_fs_list(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    body: Body,
+) -> Response {
+    device_operation(&state, &headers, &device_id, DeviceOp::FsList, body).await
+}
+
+async fn device_fs_read(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    body: Body,
+) -> Response {
+    device_operation(&state, &headers, &device_id, DeviceOp::FsRead, body).await
+}
+
+async fn device_cua_list(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    body: Body,
+) -> Response {
+    device_operation(&state, &headers, &device_id, DeviceOp::CuaList, body).await
+}
+
+async fn device_cua_call(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    body: Body,
+) -> Response {
+    device_operation(&state, &headers, &device_id, DeviceOp::CuaCall, body).await
+}
+
 type WsSink = SplitSink<WebSocket, Message>;
 type WsStream = SplitStream<WebSocket>;
 
@@ -881,19 +1388,37 @@ async fn wait_for_ready(
     }
 }
 
-fn is_client_event(raw: &str) -> bool {
-    serde_json::from_str::<Value>(raw)
-        .ok()
-        .is_some_and(|value| {
-            value.get("v").and_then(Value::as_u64)
-                == Some(u64::from(DEVICE_BRIDGE_PROTOCOL_VERSION))
-                && value.get("type").and_then(Value::as_str) == Some("event")
-        })
+/// Handle one inbound text frame after `ready`.
+///
+/// `response` frames are validated and complete the matching pending waiter on this connection
+/// (late/unknown ids are ignored). `event` frames are accepted and ignored (there is no event
+/// consumer in this slice). Anything else is a protocol violation: the caller closes the
+/// connection and fails every in-flight request.
+fn handle_device_frame(
+    raw: &str,
+    pending: &crate::device::PendingTable,
+) -> Result<(), &'static str> {
+    let value: Value = serde_json::from_str(raw).map_err(|_| "invalid json frame")?;
+    if value.get("v").and_then(Value::as_u64) != Some(u64::from(DEVICE_BRIDGE_PROTOCOL_VERSION)) {
+        return Err("unsupported protocol version");
+    }
+    match value.get("type").and_then(Value::as_str) {
+        Some("event") => Ok(()),
+        Some("response") => {
+            let response: DeviceResponseFrame =
+                serde_json::from_value(value).map_err(|_| "invalid response frame")?;
+            let reply = response.validate()?;
+            pending.complete(&response.id, reply);
+            Ok(())
+        }
+        _ => Err("unexpected frame after ready"),
+    }
 }
 
-/// Drive an authenticated device connection. No `fs.*` or `cua.*` request is implemented;
-/// after `ready` the connection is maintained solely for lifecycle (heartbeat, replacement,
-/// revocation) and accepts only well-formed v2 `event` frames from the client.
+/// Drive an authenticated device connection: maintain the lifecycle (heartbeat, replacement,
+/// revocation), write dispatched request/cancel frames, and route validated `response` frames
+/// to the pending waiter with the same id. Whatever ends the loop fails every in-flight request
+/// on this connection with the matching stable code; nothing is retried on another connection.
 async fn handle_device_socket(
     socket: WebSocket,
     state: ServerState,
@@ -936,7 +1461,10 @@ async fn handle_device_socket(
         ticket.device_id.clone(),
     );
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-    let (connection_id, replaced) = state.devices.register_connection(key.clone(), command_tx);
+    let (registration, replaced) =
+        state
+            .devices
+            .register_connection(key.clone(), command_tx, ticket.project_id.clone());
     if let Some(replaced) = replaced {
         let _ = replaced.send(HubCommand::Replaced);
     }
@@ -949,10 +1477,11 @@ async fn handle_device_socket(
         &ticket.user_id,
         &ticket.device_id,
     ) {
+        registration.pending.fail_all(DeviceDispatchError::Revoked);
         close_ws(&mut sink, DEVICE_WS_CLOSE_DEVICE_REVOKED, "device revoked").await;
         state
             .devices
-            .remove_connection_if_current(&key, connection_id);
+            .remove_connection_if_current(&key, registration.connection_id);
         return;
     }
     tracing::info!(
@@ -1001,13 +1530,19 @@ async fn handle_device_socket(
                 match command {
                     Some(HubCommand::Replaced) => {
                         close = Some((DEVICE_WS_CLOSE_REPLACED, "connection replaced"));
+                        break;
                     }
                     Some(HubCommand::DeviceRevoked) => {
                         close = Some((DEVICE_WS_CLOSE_DEVICE_REVOKED, "device revoked"));
+                        break;
                     }
-                    None => {}
+                    Some(HubCommand::Frame(text)) => {
+                        if sink.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
                 }
-                break;
             }
             message = stream.next() => {
                 last_inbound = tokio::time::Instant::now();
@@ -1017,11 +1552,10 @@ async fn handle_device_socket(
                             close = Some((1009, "message too large"));
                             break;
                         }
-                        if !is_client_event(text.as_str()) {
-                            close = Some((
-                                DEVICE_WS_CLOSE_PROTOCOL_ERROR,
-                                "unexpected frame after ready",
-                            ));
+                        if let Err(reason) =
+                            handle_device_frame(text.as_str(), &registration.pending)
+                        {
+                            close = Some((DEVICE_WS_CLOSE_PROTOCOL_ERROR, reason));
                             break;
                         }
                     }
@@ -1036,12 +1570,19 @@ async fn handle_device_socket(
         }
     }
 
+    let pending_error = match close {
+        Some((DEVICE_WS_CLOSE_REPLACED, _)) => DeviceDispatchError::Replaced,
+        Some((DEVICE_WS_CLOSE_DEVICE_REVOKED, _)) => DeviceDispatchError::Revoked,
+        Some((DEVICE_WS_CLOSE_PROTOCOL_ERROR, _)) => DeviceDispatchError::Protocol,
+        _ => DeviceDispatchError::ConnectionLost,
+    };
+    registration.pending.fail_all(pending_error);
     if let Some((code, reason)) = close {
         close_ws(&mut sink, code, reason).await;
     }
     state
         .devices
-        .remove_connection_if_current(&key, connection_id);
+        .remove_connection_if_current(&key, registration.connection_id);
 }
 
 /// `GET /ws/device-fs` — ticket-authenticated WebSocket upgrade.
@@ -1231,6 +1772,22 @@ pub(crate) fn router(state: ServerState) -> Router {
             delete(revoke_device),
         )
         .route(
+            crate::device_contract::DEVICE_FS_LIST_PATH,
+            post(device_fs_list),
+        )
+        .route(
+            crate::device_contract::DEVICE_FS_READ_PATH,
+            post(device_fs_read),
+        )
+        .route(
+            crate::device_contract::DEVICE_CUA_LIST_PATH,
+            post(device_cua_list),
+        )
+        .route(
+            crate::device_contract::DEVICE_CUA_CALL_PATH,
+            post(device_cua_call),
+        )
+        .route(
             crate::device_contract::DEVICE_WS_PATH,
             get(device_websocket),
         )
@@ -1280,6 +1837,201 @@ mod tests {
             crate::device_contract::DEVICE_WS_SUBPROTOCOL,
             "chiron-device.v2"
         );
+        assert_eq!(
+            crate::device_contract::DEVICE_FS_LIST_PATH,
+            "/v1/devices/{id}/fs/list"
+        );
+        assert_eq!(
+            crate::device_contract::DEVICE_FS_READ_PATH,
+            "/v1/devices/{id}/fs/read"
+        );
+        assert_eq!(
+            crate::device_contract::DEVICE_CUA_LIST_PATH,
+            "/v1/devices/{id}/cua/list"
+        );
+        assert_eq!(
+            crate::device_contract::DEVICE_CUA_CALL_PATH,
+            "/v1/devices/{id}/cua/call"
+        );
+    }
+
+    #[test]
+    fn operation_request_builder_applies_boundaries_and_approval_binding() {
+        let list = build_operation_request(DeviceOp::FsList, json!({ "root_id": "root-1" }))
+            .expect("list");
+        assert_eq!(list.project_id, None);
+        assert_eq!(list.root_id.as_deref(), Some("root-1"));
+        assert_eq!(list.params, json!({ "path": ".", "limit": 200 }));
+
+        let read = build_operation_request(
+            DeviceOp::FsRead,
+            json!({ "root_id": "root-1", "path": "docs/a.txt", "max_bytes": 16 }),
+        )
+        .expect("read");
+        assert_eq!(
+            read.params,
+            json!({ "path": "docs/a.txt", "max_bytes": 16 })
+        );
+
+        let hash = arguments_sha256(&json!({ "y": 2, "x": 1 }));
+        let call = build_operation_request(
+            DeviceOp::CuaCall,
+            json!({
+                "tool": "click",
+                "arguments": { "x": 1, "y": 2 },
+                "approval": { "scope": "once", "tool": "click", "arguments_sha256": hash }
+            }),
+        )
+        .expect("approved call");
+        assert_eq!(call.params["tool"], "click");
+        assert_eq!(call.params["consent"]["required"], true);
+        assert_eq!(call.params["consent"]["scope"], "once");
+        assert_eq!(call.params["consent"]["tool"], "click");
+        assert_eq!(call.params["consent"]["arguments_sha256"], hash);
+
+        let oversized_arguments = "x".repeat(DEVICE_CUA_ARGUMENTS_MAX_BYTES + 1);
+        for (op, body) in [
+            (
+                DeviceOp::FsList,
+                json!({ "root_id": "root-1", "path": "../escape" }),
+            ),
+            (
+                DeviceOp::FsList,
+                json!({ "root_id": "root-1", "path": "/abs" }),
+            ),
+            (
+                DeviceOp::FsList,
+                json!({ "root_id": "root-1", "path": "a\\b" }),
+            ),
+            (DeviceOp::FsList, json!({ "root_id": "root-1", "limit": 0 })),
+            (
+                DeviceOp::FsList,
+                json!({ "root_id": "root-1", "limit": 501 }),
+            ),
+            (DeviceOp::FsList, json!({ "root_id": "" })),
+            (
+                DeviceOp::FsList,
+                json!({ "root_id": "root-1", "project_id": "bad project" }),
+            ),
+            (
+                DeviceOp::FsList,
+                json!({ "root_id": "root-1", "unexpected": true }),
+            ),
+            (
+                DeviceOp::FsRead,
+                json!({ "root_id": "root-1", "path": "C:/x" }),
+            ),
+            (
+                DeviceOp::FsRead,
+                json!({ "root_id": "root-1", "path": "a\u{0}b" }),
+            ),
+            (
+                DeviceOp::FsRead,
+                json!({ "root_id": "root-1", "path": "a.txt", "max_bytes": 0 }),
+            ),
+            (
+                DeviceOp::FsRead,
+                json!({ "root_id": "root-1", "path": "a.txt", "max_bytes": 524289 }),
+            ),
+            (DeviceOp::CuaList, json!({ "project_id": "bad/id" })),
+            (
+                DeviceOp::CuaCall,
+                json!({ "tool": "click", "arguments": { "x": 1 } }),
+            ),
+            (
+                DeviceOp::CuaCall,
+                json!({
+                    "tool": "click",
+                    "arguments": { "x": 1 },
+                    "approval": { "scope": "session", "tool": "click", "arguments_sha256": hash }
+                }),
+            ),
+            (
+                DeviceOp::CuaCall,
+                json!({
+                    "tool": "other",
+                    "arguments": { "x": 1 },
+                    "approval": { "scope": "once", "tool": "click", "arguments_sha256": hash }
+                }),
+            ),
+            (
+                DeviceOp::CuaCall,
+                json!({
+                    "tool": "click",
+                    "arguments": { "x": 2 },
+                    "approval": { "scope": "once", "tool": "click", "arguments_sha256": hash }
+                }),
+            ),
+            (
+                DeviceOp::CuaCall,
+                json!({
+                    "tool": "click",
+                    "arguments": [1, 2],
+                    "approval": { "scope": "once", "tool": "click", "arguments_sha256": hash }
+                }),
+            ),
+            (
+                DeviceOp::CuaCall,
+                json!({
+                    "tool": "click",
+                    "arguments": { "text": oversized_arguments },
+                    "approval": { "scope": "once", "tool": "click", "arguments_sha256": hash }
+                }),
+            ),
+        ] {
+            assert!(
+                build_operation_request(op, body).is_err(),
+                "invalid request accepted for {op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dispatch_errors_map_to_stable_http_statuses() {
+        use crate::device::DeviceDispatchError as E;
+        for (error, status) in [
+            (E::Offline, StatusCode::SERVICE_UNAVAILABLE),
+            (E::Busy, StatusCode::CONFLICT),
+            (E::ProjectMismatch, StatusCode::CONFLICT),
+            (E::TooLarge, StatusCode::PAYLOAD_TOO_LARGE),
+            (E::InvalidRequest, StatusCode::BAD_REQUEST),
+            (E::Timeout, StatusCode::GATEWAY_TIMEOUT),
+            (E::ConnectionLost, StatusCode::BAD_GATEWAY),
+            (E::Replaced, StatusCode::BAD_GATEWAY),
+            (E::Revoked, StatusCode::BAD_GATEWAY),
+            (E::Protocol, StatusCode::BAD_GATEWAY),
+            (E::Internal, StatusCode::INTERNAL_SERVER_ERROR),
+            (
+                E::Device {
+                    code: "fs.not_found".to_owned(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                E::Device {
+                    code: "cua.consent_denied".to_owned(),
+                },
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                E::Device {
+                    code: "op.unsupported".to_owned(),
+                },
+                StatusCode::NOT_IMPLEMENTED,
+            ),
+            (
+                E::Device {
+                    code: "weird.code".to_owned(),
+                },
+                StatusCode::BAD_GATEWAY,
+            ),
+        ] {
+            assert_eq!(
+                dispatch_error_response(&error).status(),
+                status,
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

@@ -845,7 +845,7 @@ impl SqliteStore {
 
 // ------------------------------------------------------------------ validation
 
-fn validate_owner(owner: &KnowledgeOwner) -> StoreResult<()> {
+pub(crate) fn validate_owner(owner: &KnowledgeOwner) -> StoreResult<()> {
     if owner.user_id().trim().is_empty() {
         return Err(StoreError::InvalidInput(
             "knowledge owner user_id must not be blank".to_owned(),
@@ -860,7 +860,7 @@ fn validate_owner(owner: &KnowledgeOwner) -> StoreResult<()> {
     Ok(())
 }
 
-fn validate_id(id: &str, label: &str) -> StoreResult<()> {
+pub(crate) fn validate_id(id: &str, label: &str) -> StoreResult<()> {
     if id.trim().is_empty() {
         return Err(StoreError::InvalidInput(format!(
             "{label} must not be blank"
@@ -874,7 +874,7 @@ fn validate_id(id: &str, label: &str) -> StoreResult<()> {
     Ok(())
 }
 
-fn validate_page(limit: u32, offset: u32) -> StoreResult<()> {
+pub(crate) fn validate_page(limit: u32, offset: u32) -> StoreResult<()> {
     if !(1..=KNOWLEDGE_PAGE_MAX_LIMIT).contains(&limit) {
         return Err(StoreError::InvalidInput(format!(
             "knowledge page limit must be within 1..={KNOWLEDGE_PAGE_MAX_LIMIT}, got {limit}"
@@ -996,7 +996,7 @@ fn normalize_tags(tags: Vec<String>) -> StoreResult<Vec<String>> {
     Ok(normalized)
 }
 
-fn normalize_query(raw: &str) -> StoreResult<String> {
+pub(crate) fn normalize_query(raw: &str) -> StoreResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(StoreError::InvalidInput(
@@ -1055,7 +1055,7 @@ fn tokenize_optional(search: Option<&str>) -> StoreResult<Vec<String>> {
 }
 
 /// 转义 SQLite `LIKE` 的通配符（配合 `ESCAPE '\\'` 使用）。
-fn escape_like(term: &str) -> String {
+pub(crate) fn escape_like(term: &str) -> String {
     let mut escaped = String::with_capacity(term.len() + 2);
     for ch in term.chars() {
         match ch {
@@ -1069,12 +1069,12 @@ fn escape_like(term: &str) -> String {
     escaped
 }
 
-fn like_pattern(term: &str) -> String {
+pub(crate) fn like_pattern(term: &str) -> String {
     format!("%{}%", escape_like(term))
 }
 
 /// 从正文截取包含首个查询词（ASCII 大小写不敏感）的片段；只匹配到标题时取正文开头。
-fn build_snippet(content: &str, terms: &[String]) -> String {
+pub(crate) fn build_snippet(content: &str, terms: &[String]) -> String {
     let lowered = content.to_ascii_lowercase();
     let byte_pos = terms
         .iter()

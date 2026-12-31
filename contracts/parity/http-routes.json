@@ -11,10 +11,10 @@
   },
   "rust_baseline": {
     "branch": "gpui-kit",
-    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
-    "commit_short": "6ea7b6e7eb",
-    "worktree_in_flight_counted": false,
-    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+    "commit": "b40b285f2711222742f6e2735bf688e9a7389a0b743b8b987972524a882bb469",
+    "commit_short": "b40b285",
+    "worktree_in_flight_counted": true,
+    "note": "2026-12-31 台账更新：以 gpui-kit HEAD b40b285 为基线，并计入当前工作树中相对 6ea7b6e 已真实落地且带测试的改动；这些工作树改动尚未 commit，合并/提交后应以提交内容复核。"
   },
   "count_basis": {
     "unique_method_path": "unique legacy route registrations keyed by (method, mount, path); 515, matching the deep report total",
@@ -22,11 +22,14 @@
   },
   "counts": {
     "items": 522,
+    "unique_method_path": 515,
+    "unique_url_endpoints": 447,
+    "duplicate_url_endpoint_pairs": 75,
     "by_status": {
-      "done": 12,
-      "partial": 59,
+      "done": 16,
+      "partial": 64,
       "retired": 0,
-      "pending": 451
+      "pending": 442
     },
     "by_work_package": {
       "P0-1": 46,
@@ -37,10 +40,7 @@
       "P0-5B": 12,
       "P1": 341,
       "P2": 55
-    },
-    "unique_method_path": 515,
-    "unique_url_endpoints": 447,
-    "duplicate_url_endpoint_pairs": 75
+    }
   },
   "items": [
     {
@@ -4565,14 +4565,20 @@
         "path": "/v1/api-keys",
         "source_path": "/v1/api-keys"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/api-keys",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/api_keys.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/api_keys.rs",
+        "rust/crates/chiron-gateway/tests/api_key_tools_scope.rs"
+      ],
       "retirement": null,
-      "notes": "API key 管理与登录未实现。当前未做。"
+      "notes": "旧路径直接实现：仅交互式会话可管理（API Key 访问 403），明文只在创建时返回一次，库内只存摘要与显示片段；列表/创建/吊销/权限收敛/跨租户隔离/审计有集成测试。"
     },
     {
       "id": "http:POST:/v1/api-keys@internal/api/api_keys_handler.go:174",
@@ -4586,14 +4592,20 @@
         "path": "/v1/api-keys",
         "source_path": "/v1/api-keys"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/api-keys",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/api_keys.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/api_keys.rs",
+        "rust/crates/chiron-gateway/tests/api_key_tools_scope.rs"
+      ],
       "retirement": null,
-      "notes": "API key 管理与登录未实现。当前未做。"
+      "notes": "旧路径直接实现：仅交互式会话可管理（API Key 访问 403），明文只在创建时返回一次，库内只存摘要与显示片段；列表/创建/吊销/权限收敛/跨租户隔离/审计有集成测试。"
     },
     {
       "id": "http:DELETE:/v1/api-keys/{id}@internal/api/api_keys_handler.go:175",
@@ -4607,14 +4619,20 @@
         "path": "/v1/api-keys/{id}",
         "source_path": "/v1/api-keys/{id}"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "DELETE /v1/api-keys/{id}",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/api_keys.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/api_keys.rs",
+        "rust/crates/chiron-gateway/tests/api_key_tools_scope.rs"
+      ],
       "retirement": null,
-      "notes": "API key 管理与登录未实现。当前未做。"
+      "notes": "旧路径直接实现：仅交互式会话可管理（API Key 访问 403），明文只在创建时返回一次，库内只存摘要与显示片段；列表/创建/吊销/权限收敛/跨租户隔离/审计有集成测试。"
     },
     {
       "id": "http:GET:/v1/audio/availability@internal/api/gateway_router.go:433",
@@ -4691,18 +4709,19 @@
         "path": "/v1/auth/login",
         "source_path": "/v1/auth/login"
       },
-      "status": "partial",
-      "disposition": "alternative",
+      "status": "done",
+      "disposition": "equivalent",
       "work_package": "P0-5B",
-      "rust_counterpart": "POST /v1/auth/session",
+      "rust_counterpart": "POST /v1/auth/login",
       "implementation": [
-        "rust/crates/chiron-gateway/src/auth.rs"
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-gateway/src/two_factor.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/gateway.rs"
+        "rust/crates/chiron-gateway/tests/two_factor.rs"
       ],
       "retirement": null,
-      "notes": "登录由 POST /v1/auth/session 承担；路径/请求形态与旧 /v1/auth/login 不同。"
+      "notes": "旧路径直接实现：口令校验通过后按账号状态要求 TOTP/一次性恢复码，永不回退到本地 owner 免密引导；登录限流、恢复码消费与本地免密隔离有集成测试。"
     },
     {
       "id": "http:POST:/v1/auth/logout@internal/api/routes_auth.go:23",
@@ -5106,13 +5125,15 @@
       "work_package": "P0-4",
       "rust_counterpart": "GET /v1/sessions/{id}/messages",
       "implementation": [
-        "rust/crates/chiron-gateway/src/router.rs"
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-gateway/src/attachments.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/gateway.rs"
+        "rust/crates/chiron-gateway/tests/turns.rs",
+        "rust/crates/chiron-gateway/tests/attachments.rs"
       ],
       "retirement": null,
-      "notes": "消息回放由 /v1/sessions/{id}/messages 承担；旧 Chat 附件/分页语义未完全等价。"
+      "notes": "消息由 /v1/sessions/{id}/messages 承担，现可上传/绑定/读取附件并在回合模型输入与历史回放中呈现；旧 /v1/chat/sessions/{id}/messages 路径与旧消息字段未保留，故仍 partial。"
     },
     {
       "id": "http:GET:/v1/chat/sessions/{id}/tool-calls/{tcID}/output@internal/api/routes_conversation.go:40",
@@ -5152,13 +5173,17 @@
       "work_package": "P0-4",
       "rust_counterpart": "POST /v1/sessions/{id}/turns",
       "implementation": [
-        "rust/crates/chiron-gateway/src/router.rs"
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-gateway/src/agent.rs",
+        "rust/crates/chiron-gateway/src/attachments.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/turns.rs"
+        "rust/crates/chiron-gateway/tests/turns.rs",
+        "rust/crates/chiron-gateway/tests/attachments.rs",
+        "rust/crates/chiron-gateway/tests/agent_tools.rs"
       ],
       "retirement": null,
-      "notes": "即时提交由显式 session 的 turns 承担；旧 /v1/chat/submit 形态未保留。"
+      "notes": "即时提交由显式 session 的 turns 承担，现可通过 attachmentIds 绑定本会话附件，并装配核心工具/审批/MCP；旧 /v1/chat/submit 路径、响应与 SSE 形态未保留，故仍 partial。"
     },
     {
       "id": "http:POST:/v1/checkpoints/{cid}/diff@internal/api/routes_proxy.go:420",
@@ -5906,14 +5931,22 @@
         "path": "/v1/device-cua/",
         "source_path": "/v1/device-cua/"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-3",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "POST /v1/devices/{id}/cua/list、POST /v1/devices/{id}/cua/call",
+      "implementation": [
+        "rust/crates/chiron-server/src/http.rs",
+        "rust/crates/chiron-server/src/device.rs",
+        "rust/crates/chiron-server/src/device_contract.rs",
+        "rust/crates/chiron-desktop/src/device/cua.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-server/tests/device_bridge.rs",
+        "rust/crates/chiron-desktop/src/device/tests.rs"
+      ],
       "retirement": null,
-      "notes": "未找到真实的 Rust 等价实现与验收测试；当前未做。"
+      "notes": "远程 CUA 已从旧公开 /v1/device-cua/ 改为按设备 id 的 cua/list、cua/call 代理：服务端只转发给已认证且属于当前用户的在线设备，设备本地 CUA host 做同意/拒绝，服务端绝不本地执行；服务端真 WebSocket 假设备与桌面设备客户端测试已存在。旧路径、旧内部令牌形态与服务端可授予同意均未保留，故 partial。"
     },
     {
       "id": "http:POST:/v1/device-fs/ticket@internal/api/routes_agent.go:325",
@@ -5933,13 +5966,18 @@
       "rust_counterpart": "POST /v1/device-fs/ticket",
       "implementation": [
         "rust/crates/chiron-server/src/http.rs",
-        "rust/crates/chiron-server/src/device_contract.rs"
+        "rust/crates/chiron-server/src/device.rs",
+        "rust/crates/chiron-server/src/device_contract.rs",
+        "rust/crates/chiron-desktop/src/device/mod.rs",
+        "rust/crates/chiron-desktop/src/device/client.rs"
       ],
       "tests": [
-        "rust/crates/chiron-server/tests/device_bridge.rs"
+        "rust/crates/chiron-server/tests/device_bridge.rs",
+        "rust/crates/chiron-desktop/src/device/tests.rs",
+        "rust/crates/chiron-desktop/src/device/real_server_tests.rs"
       ],
       "retirement": null,
-      "notes": "同路径票据端点与设备证明/WS 控制面已真实接线并有测试；fs/cua 数据面与桌面客户端未完成。"
+      "notes": "同路径 v2 票据端点已接线并有服务端/桌面集成测试；现已有 fs.list/fs.read/cua.list/cua.call 数据面、桌面设备客户端（DPAPI 设备身份、显式 opt-in）。仍未保留旧票据请求/响应字段与旧公开中继形态，保持 partial。"
     },
     {
       "id": "http:GET:/v1/events@internal/api/routes_agent.go:318",
@@ -8522,15 +8560,18 @@
       "status": "partial",
       "disposition": "alternative",
       "work_package": "P0-2",
-      "rust_counterpart": "GET /v1/plugins",
+      "rust_counterpart": "GET /v1/plugins（工具清单/启停）+ /v1/plugins/mcp CRUD/status/health/tools",
       "implementation": [
-        "rust/crates/chiron-gateway/src/plugins.rs"
+        "rust/crates/chiron-gateway/src/plugins.rs",
+        "rust/crates/chiron-gateway/src/mcp_plugins.rs",
+        "rust/crates/chiron-gateway/src/router.rs"
       ],
       "tests": [
-        "rust/crates/chiron-gateway/tests/plugins.rs"
+        "rust/crates/chiron-gateway/tests/plugins.rs",
+        "rust/crates/chiron-gateway/tests/mcp_plugins.rs"
       ],
       "retirement": null,
-      "notes": "仅运行时工具清单/按用户启停；旧插件安装、MCP、OAuth、allowlist 未等价。"
+      "notes": "运行时工具清单/按用户启停之外，已有 MCP server 配置 CRUD、真实连接状态/健康/工具清单与 Agent use_mcp 审批链路；旧插件安装/卸载、OAuth、allowlist、市场包格式与旧清单响应未等价，仍 partial。"
     },
     {
       "id": "http:GET:/v1/plugins/authorization@internal/api/routes_plugin.go:18",
@@ -9090,14 +9131,21 @@
         "path": "/v1/session-map/projects/{id}/diff",
         "source_path": "/v1/session-map/projects/{id}/diff"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/workspace/git/diff",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/workspace.rs",
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/workspace.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧 SessionMap 无 Rust 页面/数据模型。当前未做。"
+      "notes": "Rust 以GET /v1/workspace/git/diff提供同名能力（鉴权/RBAC、根目录约束、符号链接与越界校验、大小/条数上限、审计），并由真实临时工作区和网关集成测试覆盖；但路径形状不同，工作区是部署级单一根而非旧 session-map 的项目 id，没有项目映射、分支、检查点或旧响应字段，因此仍是替代路径（partial）。"
     },
     {
       "id": "http:GET:/v1/session-map/projects/{id}/file@internal/api/routes_conversation.go:95",
@@ -9111,14 +9159,21 @@
         "path": "/v1/session-map/projects/{id}/file",
         "source_path": "/v1/session-map/projects/{id}/file"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/workspace/file",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/workspace.rs",
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/workspace.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧 SessionMap 无 Rust 页面/数据模型。当前未做。"
+      "notes": "Rust 以GET /v1/workspace/file提供同名能力（鉴权/RBAC、根目录约束、符号链接与越界校验、大小/条数上限、审计），并由真实临时工作区和网关集成测试覆盖；但路径形状不同，工作区是部署级单一根而非旧 session-map 的项目 id，没有项目映射、分支、检查点或旧响应字段，因此仍是替代路径（partial）。"
     },
     {
       "id": "http:GET:/v1/session-map/projects/{id}/file/raw@internal/api/routes_conversation.go:98",
@@ -9153,14 +9208,21 @@
         "path": "/v1/session-map/projects/{id}/files",
         "source_path": "/v1/session-map/projects/{id}/files"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/workspace/tree",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/workspace.rs",
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/workspace.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧 SessionMap 无 Rust 页面/数据模型。当前未做。"
+      "notes": "Rust 以GET /v1/workspace/tree提供同名能力（鉴权/RBAC、根目录约束、符号链接与越界校验、大小/条数上限、审计），并由真实临时工作区和网关集成测试覆盖；但路径形状不同，工作区是部署级单一根而非旧 session-map 的项目 id，没有项目映射、分支、检查点或旧响应字段，因此仍是替代路径（partial）。"
     },
     {
       "id": "http:GET:/v1/session-map/projects/{id}/files/search@internal/api/routes_conversation.go:94",
@@ -9174,14 +9236,21 @@
         "path": "/v1/session-map/projects/{id}/files/search",
         "source_path": "/v1/session-map/projects/{id}/files/search"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/workspace/search",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/workspace.rs",
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/workspace.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧 SessionMap 无 Rust 页面/数据模型。当前未做。"
+      "notes": "Rust 以GET /v1/workspace/search提供同名能力（鉴权/RBAC、根目录约束、符号链接与越界校验、大小/条数上限、审计），并由真实临时工作区和网关集成测试覆盖；但路径形状不同，工作区是部署级单一根而非旧 session-map 的项目 id，没有项目映射、分支、检查点或旧响应字段，因此仍是替代路径（partial）。"
     },
     {
       "id": "http:GET:/v1/session-map/projects/{id}/files/search-content@internal/api/routes_conversation.go:97",
@@ -9195,14 +9264,21 @@
         "path": "/v1/session-map/projects/{id}/files/search-content",
         "source_path": "/v1/session-map/projects/{id}/files/search-content"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P1",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "GET /v1/workspace/search",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/workspace.rs",
+        "rust/crates/chiron-gateway/src/router.rs",
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/workspace.rs",
+        "rust/crates/chiron-engine/tests/workspace_tools.rs"
+      ],
       "retirement": null,
-      "notes": "旧 SessionMap 无 Rust 页面/数据模型。当前未做。"
+      "notes": "Rust 以GET /v1/workspace/search提供同名能力（鉴权/RBAC、根目录约束、符号链接与越界校验、大小/条数上限、审计），并由真实临时工作区和网关集成测试覆盖；但路径形状不同，工作区是部署级单一根而非旧 session-map 的项目 id，没有项目映射、分支、检查点或旧响应字段，因此仍是替代路径（partial）。"
     },
     {
       "id": "http:GET:/v1/session-map/projects/{id}/git-log@internal/api/routes_conversation.go:118",
@@ -11283,13 +11359,18 @@
       "rust_counterpart": "GET /ws/device-fs",
       "implementation": [
         "rust/crates/chiron-server/src/http.rs",
-        "rust/crates/chiron-server/src/device_contract.rs"
+        "rust/crates/chiron-server/src/device.rs",
+        "rust/crates/chiron-server/src/device_contract.rs",
+        "rust/crates/chiron-desktop/src/device/mod.rs",
+        "rust/crates/chiron-desktop/src/device/client.rs"
       ],
       "tests": [
-        "rust/crates/chiron-server/tests/device_bridge.rs"
+        "rust/crates/chiron-server/tests/device_bridge.rs",
+        "rust/crates/chiron-desktop/src/device/tests.rs",
+        "rust/crates/chiron-desktop/src/device/real_server_tests.rs"
       ],
       "retirement": null,
-      "notes": "同路径 WS 控制面（hello/ready/heartbeat/单连接）已真实接线并有测试；无 fs.* 数据面。"
+      "notes": "同路径 WS 已承载真实 fs.list/fs.read/cua.list/cua.call 请求并由桌面设备客户端消费，测试覆盖单连接、撤销/换票、离线与本地同意；旧帧格式/旧 hub 语义与单实例限制未等价，保持 partial。"
     }
   ]
 }

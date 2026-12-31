@@ -40,6 +40,14 @@ use futures_util::future::{self, Either};
 
 use crate::i18n::{Lang, Msg, tr};
 
+#[path = "chat_attachments.rs"]
+pub mod chat_attachments;
+
+use chat_attachments::{
+    AttachmentFailure, AttachmentOrphan, AttachmentProblem, AttachmentUploadOutcome,
+    AttachmentUploadTicket, ChatAttachments, PendingAttachment,
+};
+
 /// 网关 `GET /v1/sessions` 允许的最大单页条数（1..=100）。
 const SESSION_PAGE_LIMIT: u32 = 100;
 
@@ -738,6 +746,7 @@ impl MessageLoadRequest {
 pub struct SendRequest {
     session_id: String,
     content: String,
+    attachment_ids: Vec<String>,
     epoch: u64,
 }
 
@@ -750,6 +759,11 @@ impl SendRequest {
     /// 已规范化为非空文本的发送内容。
     pub fn content(&self) -> &str {
         &self.content
+    }
+
+    /// 本次发送要绑定的已上传附件 id（按 Composer 中的添加顺序；没有附件时为空）。
+    pub fn attachment_ids(&self) -> &[String] {
+        &self.attachment_ids
     }
 }
 
@@ -1113,6 +1127,8 @@ pub struct ChatState {
     generating: bool,
     usage: Option<TokenUsage>,
     draft: String,
+    /// 待发送的 Chat 附件（本地上传 / 失败重试 / 已上传待绑定）；随会话切换清理。
+    pending_attachments: ChatAttachments,
     streaming: StreamingDraft,
     tools: StreamingTools,
     approval_edit: Option<ApprovalEditState>,
@@ -1323,6 +1339,122 @@ impl ChatState {
         self.draft = draft.into();
     }
 
+    /// 当前待发送附件（上传中 / 已上传 / 失败），按添加顺序。
+    pub fn pending_attachments(&self) -> &[PendingAttachment] {
+        self.pending_attachments.items()
+    }
+
+    /// 最近一次本地选择 / 校验问题（超限、坏类型等）；成功添加或会话切换后清除。
+    pub fn attachment_problem(&self) -> Option<AttachmentProblem> {
+        self.pending_attachments.notice()
+    }
+
+    /// 是否还有附件正在上传。
+    pub fn has_uploading_attachments(&self) -> bool {
+        self.pending_attachments.has_uploading()
+    }
+
+    /// 上传失败的待发送附件数量。
+    pub fn failed_attachment_count(&self) -> usize {
+        self.pending_attachments.failed_count()
+    }
+
+    /// 当前 Chat 是否允许修改待发送附件（不处于发送 / 生成 / 会话切换中）。
+    fn attachments_editable(&self) -> bool {
+        self.phase == ChatPhase::Ready
+            && !self.sending
+            && !self.generating
+            && !self.deleting_selected_session()
+            && matches!(self.message_phase, MessagePhase::Ready)
+            && self.selected.is_some()
+    }
+
+    /// Composer 是否允许选择新附件：Chat 与消息已就绪、没有发送/生成，且未达到 8 个上限。
+    pub fn can_attach(&self) -> bool {
+        self.attachments_editable()
+            && self.pending_attachments.len() < chiron_client::ATTACHMENTS_MAX_PER_MESSAGE
+    }
+
+    /// 校验并把一个已读取的本地文件加入待发送队列，返回上传令牌。
+    ///
+    /// 只更新本地状态；调用方把令牌交给 [`chat_attachments::upload_attachment`] 发起真实
+    /// `POST .../attachments`，再用 [`apply_attachment_upload`](Self::apply_attachment_upload)
+    /// 写入结果。本地校验失败时不发请求并记录可本地化的 [`AttachmentProblem`]。
+    pub fn begin_attachment_upload(
+        &mut self,
+        filename: &str,
+        media_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AttachmentUploadTicket, AttachmentProblem> {
+        if self.pending_attachments.len() >= chiron_client::ATTACHMENTS_MAX_PER_MESSAGE {
+            self.pending_attachments
+                .report_problem(AttachmentProblem::TooMany);
+            return Err(AttachmentProblem::TooMany);
+        }
+        let Some(session_id) = self
+            .attachments_editable()
+            .then(|| self.selected.clone())
+            .flatten()
+        else {
+            self.pending_attachments
+                .report_problem(AttachmentProblem::Unavailable);
+            return Err(AttachmentProblem::Unavailable);
+        };
+        self.pending_attachments
+            .begin_upload(&session_id, filename, media_type, bytes)
+    }
+
+    /// 应用一次上传结果；会话已切换 / 条目已移除 / token 过期时丢弃结果。
+    ///
+    /// 迟到的成功上传返回 [`AttachmentUploadOutcome::Orphan`]，Shell 应尽力调用
+    /// `delete_attachment` 清理服务端孤儿；已失效的失败只返回 `Stale`。
+    pub fn apply_attachment_upload(
+        &mut self,
+        ticket: &AttachmentUploadTicket,
+        result: Result<chiron_client::Attachment, AttachmentFailure>,
+    ) -> AttachmentUploadOutcome {
+        if self.phase != ChatPhase::Ready || self.selected.as_deref() != Some(ticket.session_id()) {
+            return match result {
+                Ok(attachment) => AttachmentUploadOutcome::Orphan(attachment),
+                Err(_) => AttachmentUploadOutcome::Stale,
+            };
+        }
+        self.pending_attachments.apply_upload(ticket, result)
+    }
+
+    /// 为一个失败的上传重新生成令牌；会话不允许修改或条目不是失败态时返回 `None`。
+    pub fn retry_attachment_upload(&mut self, key: u64) -> Option<AttachmentUploadTicket> {
+        if !self.attachments_editable() {
+            return None;
+        }
+        let session_id = self.selected.clone()?;
+        self.pending_attachments.retry_upload(&session_id, key)
+    }
+
+    /// 移除一个待发送附件；发送/生成中或会话切换后返回 `false`。已上传成功但未绑定的附件
+    /// 会进入孤儿列表，等待 Shell 尽力删除。
+    pub fn remove_attachment(&mut self, key: u64) -> bool {
+        if !self.attachments_editable() {
+            return false;
+        }
+        self.pending_attachments.remove(key)
+    }
+
+    /// 记录一次本地选择 / 校验问题，Composer 会明确展示。
+    pub fn report_attachment_problem(&mut self, problem: AttachmentProblem) {
+        self.pending_attachments.report_problem(problem);
+    }
+
+    /// 关闭本地问题提示。
+    pub fn dismiss_attachment_problem(&mut self) {
+        self.pending_attachments.dismiss_problem();
+    }
+
+    /// 取出待清理的服务端孤儿附件（切换会话 / 登出 / 移除 / 迟到成功产生）。
+    pub fn take_orphaned_attachments(&mut self) -> Vec<AttachmentOrphan> {
+        self.pending_attachments.take_orphans()
+    }
+
     /// 正在编辑或提交重命名的会话 id。
     pub fn renaming_session_id(&self) -> Option<&str> {
         match &self.session_operation {
@@ -1470,6 +1602,9 @@ impl ChatState {
     }
 
     /// 当前是否允许发送：列表已就绪、已选中会话、消息已加载且输入非空。
+    ///
+    /// 有已上传成功的待发送附件时允许纯附件消息；仍有附件在上传时暂不允许发送，
+    /// 上传失败的附件不阻止纯文本发送（界面另行提示它们不会被附带）。
     pub fn can_send(&self) -> bool {
         self.phase == ChatPhase::Ready
             && !self.sending
@@ -1477,7 +1612,8 @@ impl ChatState {
             && !self.deleting_selected_session()
             && matches!(self.message_phase, MessagePhase::Ready)
             && self.selected.is_some()
-            && !self.draft.trim().is_empty()
+            && !self.pending_attachments.has_uploading()
+            && (!self.draft.trim().is_empty() || self.pending_attachments.has_ready())
     }
 
     /// 清空当前回合的临时流式状态（文本与思考草稿、工具卡、审批与停止状态）。
@@ -1495,6 +1631,8 @@ impl ChatState {
     fn invalidate_messages(&mut self, phase: MessagePhase) {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
+        // 切换 / 新建 / 重新加载 / 登出：未发送附件全部作废；已上传未绑定的 id 进入孤儿列表。
+        self.pending_attachments.reset();
         self.usage = None;
         self.clear_turn_transients();
         self.message_phase = phase;
@@ -1936,6 +2074,7 @@ impl ChatState {
     pub fn begin_message_load(&mut self) -> Option<MessageLoadRequest> {
         self.epoch = self.epoch.wrapping_add(1);
         self.messages.clear();
+        self.pending_attachments.reset();
         self.usage = None;
         self.clear_turn_transients();
         self.sending = false;
@@ -1995,12 +2134,14 @@ impl ChatState {
         }
         let session_id = self.selected.clone()?;
         let content = self.draft.trim().to_owned();
+        let attachment_ids = self.pending_attachments.ready_attachment_ids();
         self.sending = true;
         self.send_error = None;
         self.reply_error = None;
         Some(SendRequest {
             session_id,
             content,
+            attachment_ids,
             epoch: self.epoch,
         })
     }
@@ -2026,6 +2167,8 @@ impl ChatState {
         match outcome {
             Ok(message) => {
                 self.send_error = None;
+                // 服务端已在同一事务里绑定消息：清空待发送队列，且不把这些附件当孤儿删除。
+                self.pending_attachments.clear_after_send();
                 self.upsert_message(message);
                 if self.draft.trim() == request.content {
                     self.draft.clear();
@@ -2568,6 +2711,19 @@ pub(crate) async fn send_message(
         .map_err(|error| ChatFailure::from_client_error(&error))
 }
 
+/// 发送一条带附件 id 的用户消息；空 id 列表与旧 `send_message` 完全等价。
+pub(crate) async fn send_message_with_attachments(
+    client: &dyn ChironClient,
+    session_id: &str,
+    content: &str,
+    attachment_ids: &[String],
+) -> Result<MessageSummary, ChatFailure> {
+    client
+        .send_message_with_attachments(session_id, content, attachment_ids)
+        .await
+        .map_err(|error| ChatFailure::from_client_error(&error))
+}
+
 /// 执行一次 Agent 回合；错误只保留可本地化的回复错误分类。
 pub(crate) async fn run_turn(
     client: &dyn ChironClient,
@@ -2728,7 +2884,8 @@ mod tests {
 
     use async_trait::async_trait;
     use chiron_client::{
-        EventStream, MessageListResponse, MessageToolCall, SessionListResponse, SseEvent,
+        Attachment, EventStream, MessageAttachment, MessageListResponse, MessageToolCall,
+        SessionListResponse, SseEvent, UploadAttachmentRequest,
     };
 
     use super::*;
@@ -2771,6 +2928,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: None,
             is_error: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -2779,6 +2937,30 @@ mod tests {
             id: id.to_owned(),
             name: name.to_owned(),
             arguments: arguments.to_owned(),
+        }
+    }
+
+    fn attachment_meta(id: &str, media_type: &str, size: u64) -> MessageAttachment {
+        MessageAttachment {
+            id: id.to_owned(),
+            filename: "asset".to_owned(),
+            media_type: media_type.to_owned(),
+            size,
+            sha256: "b".repeat(64),
+        }
+    }
+
+    fn uploaded_attachment(id: &str, session_id: &str) -> Attachment {
+        Attachment {
+            id: id.to_owned(),
+            session_id: session_id.to_owned(),
+            message_id: None,
+            filename: "notes.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            size: 5,
+            sha256: "a".repeat(64),
+            created_at: 1_700_000_000_000,
+            state: chiron_client::ATTACHMENT_STATE_PENDING.to_owned(),
         }
     }
 
@@ -2885,6 +3067,8 @@ mod tests {
         cancel_result: Result<(), ClientError>,
         approval_result: Result<(), ClientError>,
         subscribe_result: Result<Vec<Result<SseEvent, ClientError>>, ClientError>,
+        upload_attachment_result: Result<Attachment, ClientError>,
+        attachment_content_result: Result<Vec<u8>, ClientError>,
         bootstrap_calls: u32,
         current_session_calls: u32,
         list_calls: u32,
@@ -2897,6 +3081,11 @@ mod tests {
         cancel_calls: Vec<String>,
         approval_calls: Vec<ApprovalCall>,
         subscribe_calls: Vec<String>,
+        upload_attachment_calls: Vec<(String, UploadAttachmentRequest)>,
+        attachment_content_calls: Vec<(String, String)>,
+        delete_attachment_calls: Vec<(String, String)>,
+        send_with_attachments_calls: Vec<(String, String, Vec<String>)>,
+        turn_with_attachments_calls: Vec<(String, Vec<String>)>,
     }
 
     impl Default for FakeState {
@@ -2946,6 +3135,8 @@ mod tests {
                 cancel_result: Ok(()),
                 approval_result: Ok(()),
                 subscribe_result: Ok(Vec::new()),
+                upload_attachment_result: Err(fake_unsupported()),
+                attachment_content_result: Err(fake_unsupported()),
                 bootstrap_calls: 0,
                 current_session_calls: 0,
                 list_calls: 0,
@@ -2958,6 +3149,11 @@ mod tests {
                 cancel_calls: Vec::new(),
                 approval_calls: Vec::new(),
                 subscribe_calls: Vec::new(),
+                upload_attachment_calls: Vec::new(),
+                attachment_content_calls: Vec::new(),
+                delete_attachment_calls: Vec::new(),
+                send_with_attachments_calls: Vec::new(),
+                turn_with_attachments_calls: Vec::new(),
             }
         }
     }
@@ -3099,6 +3295,74 @@ mod tests {
         async fn run_turn(&self, session_id: &str) -> Result<TurnResult, ClientError> {
             self.write(|state| {
                 state.turn_calls.push(session_id.to_owned());
+                state.turn_result.clone()
+            })
+        }
+
+        async fn upload_attachment(
+            &self,
+            session_id: &str,
+            request: &UploadAttachmentRequest,
+        ) -> Result<Attachment, ClientError> {
+            self.write(|state| {
+                state
+                    .upload_attachment_calls
+                    .push((session_id.to_owned(), request.clone()));
+                state.upload_attachment_result.clone()
+            })
+        }
+
+        async fn get_attachment_content(
+            &self,
+            session_id: &str,
+            attachment_id: &str,
+        ) -> Result<Vec<u8>, ClientError> {
+            self.write(|state| {
+                state
+                    .attachment_content_calls
+                    .push((session_id.to_owned(), attachment_id.to_owned()));
+                state.attachment_content_result.clone()
+            })
+        }
+
+        async fn delete_attachment(
+            &self,
+            session_id: &str,
+            attachment_id: &str,
+        ) -> Result<(), ClientError> {
+            self.write(|state| {
+                state
+                    .delete_attachment_calls
+                    .push((session_id.to_owned(), attachment_id.to_owned()));
+                Ok(())
+            })
+        }
+
+        async fn send_message_with_attachments(
+            &self,
+            session_id: &str,
+            content: &str,
+            attachment_ids: &[String],
+        ) -> Result<MessageSummary, ClientError> {
+            self.write(|state| {
+                state.send_with_attachments_calls.push((
+                    session_id.to_owned(),
+                    content.to_owned(),
+                    attachment_ids.to_vec(),
+                ));
+                state.send_result.clone()
+            })
+        }
+
+        async fn run_turn_with_attachments(
+            &self,
+            session_id: &str,
+            attachment_ids: &[String],
+        ) -> Result<TurnResult, ClientError> {
+            self.write(|state| {
+                state
+                    .turn_with_attachments_calls
+                    .push((session_id.to_owned(), attachment_ids.to_vec()));
                 state.turn_result.clone()
             })
         }
@@ -7789,6 +8053,445 @@ mod tests {
         assert_eq!(
             block_on(refresh_sessions(&expired)),
             Err(ChatFailure::Unauthenticated)
+        );
+    }
+
+    #[test]
+    fn attachment_upload_success_then_send_passes_ids_and_clears_the_queue() {
+        let fake = FakeClient::new(|state| {
+            state.upload_attachment_result = Ok(uploaded_attachment("att_1", "sess_1"));
+            let mut sent = message("msg_3", "sess_1", 3, "user", "hello", 1_700_000_100_000);
+            sent.attachments = vec![attachment_meta("att_1", "text/plain", 5)];
+            state.send_result = Ok(sent);
+        });
+        let mut state = loaded_state();
+        assert!(state.can_attach());
+        let ticket = state
+            .begin_attachment_upload("notes.txt", "text/plain", b"hello".to_vec())
+            .expect("本地校验通过");
+        assert_eq!(state.pending_attachments().len(), 1);
+        assert!(state.has_uploading_attachments());
+        assert!(!state.can_send(), "上传未完成时不发送");
+        assert!(state.begin_send().is_none());
+
+        // The real upload future goes through the typed client method and the fake records it.
+        let outcome = block_on(chat_attachments::upload_attachment(&fake, &ticket));
+        assert!(outcome.is_ok());
+        assert_eq!(
+            state.apply_attachment_upload(&ticket, outcome),
+            AttachmentUploadOutcome::Applied
+        );
+        assert!(!state.has_uploading_attachments());
+        assert_eq!(state.failed_attachment_count(), 0);
+        assert_eq!(
+            state
+                .pending_attachments()
+                .first()
+                .and_then(PendingAttachment::attachment_id),
+            Some("att_1")
+        );
+        let calls = fake.read(|state| state.upload_attachment_calls.clone());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "sess_1");
+        assert_eq!(calls[0].1.filename, "notes.txt");
+        assert_eq!(calls[0].1.media_type, "text/plain");
+        assert_eq!(calls[0].1.data_base64, "aGVsbG8=");
+
+        // A pure attachment message may be sent with empty text.
+        assert!(state.can_send());
+        let request = state.begin_send().expect("纯附件发送令牌");
+        assert_eq!(request.content(), "");
+        assert_eq!(request.attachment_ids(), &["att_1".to_owned()]);
+        assert!(
+            !state.remove_attachment(ticket.key()),
+            "发送中不允许移除附件"
+        );
+        let sent = block_on(send_message_with_attachments(
+            &fake,
+            request.session_id(),
+            request.content(),
+            request.attachment_ids(),
+        ));
+        assert!(state.apply_send(&request, sent));
+        assert!(state.pending_attachments().is_empty());
+        assert_eq!(state.messages().last().unwrap().attachments.len(), 1);
+        assert_eq!(
+            fake.read(|state| state.send_with_attachments_calls.clone()),
+            vec![("sess_1".to_owned(), String::new(), vec!["att_1".to_owned()])]
+        );
+    }
+
+    #[test]
+    fn failed_attachment_does_not_block_text_and_is_explicitly_not_sent() {
+        let mut state = loaded_state();
+        let ticket = state
+            .begin_attachment_upload("notes.txt", "text/plain", b"hello".to_vec())
+            .expect("队列接受");
+        assert_eq!(
+            state.apply_attachment_upload(&ticket, Err(AttachmentFailure::Other)),
+            AttachmentUploadOutcome::Applied
+        );
+        assert_eq!(state.failed_attachment_count(), 1);
+        assert!(!state.can_send(), "没有文字且附件失败时不可发送");
+        assert_eq!(
+            state.pending_attachments()[0].phase,
+            chat_attachments::PendingAttachmentPhase::Failed(AttachmentFailure::Other)
+        );
+        assert!(state.pending_attachments()[0].is_failed());
+
+        state.set_draft("only the text");
+        assert!(state.can_send(), "附件失败不阻止纯文本发送");
+        let request = state.begin_send().expect("纯文本发送令牌");
+        assert!(request.attachment_ids().is_empty());
+        assert_eq!(
+            state.pending_attachments().len(),
+            1,
+            "发送完成前仍显示失败条目"
+        );
+
+        let sent = message(
+            "msg_text",
+            "sess_1",
+            3,
+            "user",
+            "only the text",
+            1_700_000_100_000,
+        );
+        assert!(state.apply_send(&request, Ok(sent)));
+        assert!(
+            state.pending_attachments().is_empty(),
+            "发送成功后清理失败附件；它们没有被附带发送"
+        );
+    }
+
+    #[test]
+    fn retrying_an_upload_advances_the_token_and_ignores_old_results() {
+        let fake = FakeClient::new(|state| {
+            state.upload_attachment_result = Ok(uploaded_attachment("att_new", "sess_1"));
+        });
+        let mut state = loaded_state();
+        let first = state
+            .begin_attachment_upload("notes.txt", "text/plain", b"hello".to_vec())
+            .expect("队列接受");
+        assert_eq!(
+            state.apply_attachment_upload(&first, Err(AttachmentFailure::Other)),
+            AttachmentUploadOutcome::Applied
+        );
+        assert_eq!(state.failed_attachment_count(), 1);
+
+        let retry = state
+            .retry_attachment_upload(first.key())
+            .expect("失败条目可重试");
+        assert_eq!(retry.key(), first.key());
+        assert_ne!(retry.token(), first.token());
+        assert!(state.has_uploading_attachments());
+        assert!(
+            state.retry_attachment_upload(first.key()).is_none(),
+            "重试中不能重复重试"
+        );
+
+        let late = uploaded_attachment("att_old", "sess_1");
+        assert_eq!(
+            state.apply_attachment_upload(&first, Ok(late.clone())),
+            AttachmentUploadOutcome::Orphan(late),
+            "旧 token 的迟到成功结果只作为孤儿清理"
+        );
+        assert!(state.has_uploading_attachments());
+
+        let outcome = block_on(chat_attachments::upload_attachment(&fake, &retry));
+        assert_eq!(
+            state.apply_attachment_upload(&retry, outcome),
+            AttachmentUploadOutcome::Applied
+        );
+        assert_eq!(state.failed_attachment_count(), 0);
+        assert_eq!(
+            state
+                .pending_attachments()
+                .first()
+                .and_then(PendingAttachment::attachment_id),
+            Some("att_new")
+        );
+    }
+
+    #[test]
+    fn attachment_limits_and_bad_types_are_rejected_locally() {
+        let mut state = loaded_state();
+        assert_eq!(
+            state.begin_attachment_upload("page.html", "text/html", b"<p>x</p>".to_vec()),
+            Err(AttachmentProblem::UnsupportedType)
+        );
+        assert_eq!(
+            state.attachment_problem(),
+            Some(AttachmentProblem::UnsupportedType)
+        );
+        assert!(state.pending_attachments().is_empty());
+
+        assert_eq!(
+            state.begin_attachment_upload(
+                "big.txt",
+                "text/plain",
+                vec![b'a'; chiron_client::ATTACHMENT_MAX_BYTES + 1]
+            ),
+            Err(AttachmentProblem::TooLarge)
+        );
+        assert_eq!(
+            state.begin_attachment_upload("fake.json", "application/json", b"{oops".to_vec()),
+            Err(AttachmentProblem::UnsupportedType)
+        );
+        assert_eq!(
+            state
+                .begin_attachment_upload("x.txt", "text/plain", b"ok".to_vec())
+                .is_ok(),
+            true
+        );
+        assert_eq!(state.attachment_problem(), None, "成功的添加会清除提示");
+
+        // Fill the remaining 7 slots; the 9th file is rejected by the count limit.
+        for index in 1..chiron_client::ATTACHMENTS_MAX_PER_MESSAGE {
+            assert!(
+                state
+                    .begin_attachment_upload(
+                        &format!("file{index}.txt"),
+                        "text/plain",
+                        b"ok".to_vec()
+                    )
+                    .is_ok()
+            );
+        }
+        assert_eq!(state.pending_attachments().len(), 8);
+        assert!(!state.can_attach());
+        assert_eq!(
+            state.begin_attachment_upload("extra.txt", "text/plain", b"ok".to_vec()),
+            Err(AttachmentProblem::TooMany)
+        );
+        assert_eq!(state.pending_attachments().len(), 8);
+
+        // Total-size limit: 1 MiB exactly is allowed, one more byte is not.
+        let mut total = loaded_state();
+        let half = vec![b'a'; chiron_client::ATTACHMENT_MAX_BYTES];
+        assert!(
+            total
+                .begin_attachment_upload("a.txt", "text/plain", half.clone())
+                .is_ok()
+        );
+        assert!(
+            total
+                .begin_attachment_upload("b.txt", "text/plain", half)
+                .is_ok()
+        );
+        assert_eq!(
+            total.begin_attachment_upload("c.txt", "text/plain", b"x".to_vec()),
+            Err(AttachmentProblem::TotalTooLarge)
+        );
+    }
+
+    #[test]
+    fn switching_sessions_clears_pending_attachments_and_late_results_are_dropped() {
+        let mut state = loaded_state();
+        let ready = state
+            .begin_attachment_upload("ready.txt", "text/plain", b"hello".to_vec())
+            .expect("队列接受");
+        assert_eq!(
+            state.apply_attachment_upload(&ready, Ok(uploaded_attachment("att_ready", "sess_1"))),
+            AttachmentUploadOutcome::Applied
+        );
+        let inflight = state
+            .begin_attachment_upload("inflight.txt", "text/plain", b"world".to_vec())
+            .expect("队列接受");
+
+        assert!(state.select("sess_2"));
+        assert_eq!(state.selected_id(), Some("sess_2"));
+        assert!(state.pending_attachments().is_empty());
+        assert_eq!(
+            state.take_orphaned_attachments(),
+            vec![AttachmentOrphan {
+                session_id: "sess_1".to_owned(),
+                attachment_id: "att_ready".to_owned(),
+            }]
+        );
+
+        // The in-flight upload for the old session finishes late: ignore for state, surface orphan.
+        let late = uploaded_attachment("att_late", "sess_1");
+        assert_eq!(
+            state.apply_attachment_upload(&inflight, Ok(late.clone())),
+            AttachmentUploadOutcome::Orphan(late)
+        );
+        assert!(state.pending_attachments().is_empty());
+        assert!(state.take_orphaned_attachments().is_empty());
+        assert_eq!(
+            state.apply_attachment_upload(&inflight, Err(AttachmentFailure::Other)),
+            AttachmentUploadOutcome::Stale
+        );
+        assert!(
+            state
+                .begin_attachment_upload("late.txt", "text/plain", b"x".to_vec())
+                .is_err(),
+            "新会话的消息仍在校验加载前不允许添加附件"
+        );
+
+        // Logout clears everything, including uploaded-but-unbound ids for cleanup.
+        let request = state.begin_message_load().expect("sess_2 加载");
+        assert!(state.apply_message_load(&request, Ok(Vec::new())));
+        let queued = state
+            .begin_attachment_upload("logout.txt", "text/plain", b"bye".to_vec())
+            .expect("sess_2 就绪后可添加");
+        assert_eq!(
+            state.apply_attachment_upload(&queued, Ok(uploaded_attachment("att_logout", "sess_2"))),
+            AttachmentUploadOutcome::Applied
+        );
+        state.clear_authentication();
+        assert!(state.pending_attachments().is_empty());
+        assert_eq!(state.attachment_problem(), None);
+        assert_eq!(
+            state.take_orphaned_attachments(),
+            vec![AttachmentOrphan {
+                session_id: "sess_2".to_owned(),
+                attachment_id: "att_logout".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn attachment_upload_401_is_classified_as_unauthenticated() {
+        let fake = FakeClient::new(|state| {
+            state.upload_attachment_result =
+                Err(ClientError::Unauthenticated("token expired".to_owned()));
+        });
+        let mut state = loaded_state();
+        let ticket = state
+            .begin_attachment_upload("notes.txt", "text/plain", b"hello".to_vec())
+            .expect("队列接受");
+        let outcome = block_on(chat_attachments::upload_attachment(&fake, &ticket));
+        assert_eq!(outcome, Err(AttachmentFailure::Unauthenticated));
+        assert_eq!(
+            state.apply_attachment_upload(&ticket, outcome),
+            AttachmentUploadOutcome::Applied
+        );
+        assert_eq!(
+            state.pending_attachments()[0].phase,
+            chat_attachments::PendingAttachmentPhase::Failed(AttachmentFailure::Unauthenticated)
+        );
+        assert_eq!(
+            AttachmentFailure::Unauthenticated.label(Lang::ZhCn),
+            "登录已失效，请重新登录"
+        );
+        assert_eq!(state.failed_attachment_count(), 1);
+    }
+
+    #[test]
+    fn history_attachment_metadata_is_kept_and_real_content_loads_through_the_fake() {
+        let png = {
+            let mut bytes = vec![0u8; 45];
+            bytes[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+            bytes[8..12].copy_from_slice(&[0, 0, 0, 13]);
+            bytes[12..16].copy_from_slice(b"IHDR");
+            bytes[33..45]
+                .copy_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+            bytes
+        };
+        let fake = FakeClient::new(|state| {
+            state.attachment_content_result = Ok(png.clone());
+        });
+        let mut user = message(
+            "msg_1",
+            "sess_1",
+            1,
+            "user",
+            "see attached",
+            1_700_000_000_000,
+        );
+        user.attachments = vec![
+            attachment_meta("att_text", "text/plain", 5),
+            attachment_meta("att_image", "image/png", png.len() as u64),
+        ];
+        let mut state = ready_state();
+        let request = state.begin_message_load().expect("加载令牌");
+        assert!(state.apply_message_load(
+            &request,
+            Ok(vec![
+                user,
+                message(
+                    "msg_2",
+                    "sess_1",
+                    2,
+                    "assistant",
+                    "got it",
+                    1_700_000_010_000
+                ),
+            ])
+        ));
+        assert_eq!(state.messages()[0].attachments.len(), 2);
+        assert_eq!(state.messages()[0].attachments[0].media_type, "text/plain");
+        assert!(state.messages()[0].attachments[0].is_text());
+        assert!(state.messages()[0].attachments[1].is_image());
+        assert!(state.messages()[1].attachments.is_empty());
+
+        let mut cache = chat_attachments::AttachmentPreviewCache::default();
+        cache.sync("sess_1", &state.messages()[0].attachments);
+        let auto = cache.take_auto_requests("sess_1");
+        assert_eq!(auto.len(), 1, "只有图片自动加载缩略图");
+        assert_eq!(auto[0].attachment_id(), "att_image");
+        let image = block_on(chat_attachments::download_attachment_content(
+            &fake, &auto[0],
+        ));
+        assert_eq!(
+            cache.apply_load(&auto[0], image),
+            chat_attachments::AttachmentContentOutcome::Applied
+        );
+        assert_eq!(
+            cache.entry("att_image").map(|entry| &entry.phase),
+            Some(&chat_attachments::AttachmentContentPhase::Ready { data: png.clone() })
+        );
+
+        // Text is not fetched until expanded, then shows the real downloaded bytes.
+        assert!(cache.toggle_expanded("sess_1", "att_text"));
+        let text = cache
+            .begin_load("sess_1", "att_text")
+            .expect("文本加载令牌");
+        let fake_text = FakeClient::new(|state| {
+            state.attachment_content_result = Ok(b"hello".to_vec());
+        });
+        let bytes = block_on(chat_attachments::download_attachment_content(
+            &fake_text, &text,
+        ));
+        assert_eq!(
+            cache.apply_load(&text, bytes),
+            chat_attachments::AttachmentContentOutcome::Applied
+        );
+        assert_eq!(
+            cache.entry("att_text").map(|entry| &entry.phase),
+            Some(&chat_attachments::AttachmentContentPhase::Ready {
+                data: b"hello".to_vec()
+            })
+        );
+        // Wrong content for the declared type is rejected instead of displayed.
+        let mut bad = chat_attachments::AttachmentPreviewCache::default();
+        bad.sync(
+            "sess_1",
+            &[attachment_meta("att_json", "application/json", 5)],
+        );
+        assert!(bad.toggle_expanded("sess_1", "att_json"));
+        let json = bad.begin_load("sess_1", "att_json").expect("JSON 加载令牌");
+        let fake_bad = FakeClient::new(|state| {
+            state.attachment_content_result = Ok(b"hello".to_vec());
+        });
+        let bytes = block_on(chat_attachments::download_attachment_content(
+            &fake_bad, &json,
+        ));
+        assert_eq!(
+            bad.apply_load(&json, bytes),
+            chat_attachments::AttachmentContentOutcome::Applied
+        );
+        assert!(matches!(
+            bad.entry("att_json").map(|entry| &entry.phase),
+            Some(chat_attachments::AttachmentContentPhase::Failed(
+                AttachmentFailure::Invalid
+            ))
+        ));
+        assert_eq!(fake.read(|state| state.attachment_content_calls.len()), 1);
+        assert_eq!(
+            fake.read(|state| state.attachment_content_calls[0].clone()),
+            ("sess_1".to_owned(), "att_image".to_owned())
         );
     }
 }

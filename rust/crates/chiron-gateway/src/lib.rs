@@ -66,14 +66,18 @@
 pub mod admin;
 pub mod agent;
 pub mod agents;
+pub mod api_keys;
+pub mod attachments;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
 pub mod id;
 pub mod knowledge;
+pub mod knowledge_ingest;
 mod login_rate_limit;
 pub mod market;
+pub mod mcp_plugins;
 pub mod media;
 pub mod memory;
 pub mod models;
@@ -88,6 +92,7 @@ pub mod session;
 pub mod settings;
 pub mod skills;
 pub mod sqlite;
+pub mod two_factor;
 pub mod usage;
 pub mod workspace;
 
@@ -102,6 +107,11 @@ pub use admin::{
 };
 pub use agent::{AgentService, FailClosedApprovalGate, TurnResponse};
 pub use agents::{AgentOutcome, AgentStore, SqliteAgentStore};
+pub use api_keys::{
+    API_KEY_ALLOWED_PERMISSIONS, API_KEY_ITEM_PATH, API_KEY_TOKEN_PREFIX, API_KEYS_PATH,
+    ApiKeyOutcome, ApiKeyStore, SqliteApiKeyStore,
+};
+pub use attachments::{AttachmentOutcome, AttachmentStore, SqliteAttachmentStore};
 pub use auth::{AuthStore, AuthUser, InMemoryAuthStore};
 pub use config::Config;
 pub use error::{ConfigError, GatewayError};
@@ -136,6 +146,7 @@ pub use sqlite::{
     SqliteAuthStore, SqliteKnowledgeStore, SqliteNotificationStore, SqlitePreferencesStore,
     SqliteSessionStore, SqliteSkillStore, SqliteUsageStore,
 };
+pub use two_factor::{TwoFactorKeyring, TwoFactorService, TwoFactorStatus};
 pub use usage::{
     UsageDay, UsageModelBucket, UsageQuery, UsageStatusBucket, UsageStore, UsageSummary,
     UsageTotals,
@@ -178,9 +189,12 @@ pub struct AppState {
     skills: Option<Arc<dyn SkillStore>>,
     agents_store: Option<Arc<dyn AgentStore>>,
     admin: Option<Arc<dyn AdminStore>>,
+    api_keys: Option<Arc<dyn ApiKeyStore>>,
     media_store: Option<Arc<dyn MediaStore>>,
+    attachments: Option<Arc<dyn AttachmentStore>>,
     plugin_preferences: Option<Arc<dyn PluginPreferenceStore>>,
     model_providers: Option<Arc<chiron_store::SqliteStore>>,
+    mcp_servers: Option<Arc<chiron_store::SqliteStore>>,
     settings_store: Option<Arc<chiron_store::SqliteStore>>,
     runtime_settings: Arc<std::sync::RwLock<RuntimeSettings>>,
     workspace: Option<Arc<Workspace>>,
@@ -188,6 +202,7 @@ pub struct AppState {
     probe: Arc<models::ProbeGate>,
     sqlite_backed: bool,
     login_limiter: Arc<LoginRateLimiter>,
+    two_factor: Option<Arc<TwoFactorService>>,
 }
 
 impl Default for AppState {
@@ -216,9 +231,12 @@ impl AppState {
             skills: None,
             agents_store: None,
             admin: None,
+            api_keys: None,
             media_store: None,
+            attachments: None,
             plugin_preferences: None,
             model_providers: None,
+            mcp_servers: None,
             settings_store: None,
             runtime_settings,
             workspace: None,
@@ -226,6 +244,7 @@ impl AppState {
             probe: Arc::new(models::ProbeGate::new()),
             sqlite_backed: false,
             login_limiter,
+            two_factor: None,
         }
     }
 
@@ -298,9 +317,11 @@ impl AppState {
         let skills: Arc<dyn SkillStore> = Arc::new(SqliteSkillStore::new(Arc::clone(&store)));
         let agents_store: Arc<dyn AgentStore> = Arc::new(SqliteAgentStore::new(Arc::clone(&store)));
         let admin: Arc<dyn AdminStore> = Arc::new(SqliteAdminStore::new(Arc::clone(&store)));
+        let api_keys: Arc<dyn ApiKeyStore> = Arc::new(SqliteApiKeyStore::new(Arc::clone(&store)));
         let plugin_preferences: Arc<dyn PluginPreferenceStore> =
             Arc::new(SqlitePluginPreferenceStore::new(Arc::clone(&store)));
         let model_providers = Arc::clone(&store);
+        let mcp_servers = Arc::clone(&store);
         let settings_store = Arc::clone(&store);
         let media_store: Option<Arc<dyn MediaStore>> = match config.media_root.clone() {
             Some(root) => match chiron_store::MediaVault::open(Arc::clone(&store), root) {
@@ -314,7 +335,50 @@ impl AppState {
             },
             None => None,
         };
-        let sessions: Arc<dyn SessionStore> = Arc::new(SqliteSessionStore::new(store));
+        // Chat 附件：字节落在 media_root 下的 attachments/ 子目录；会话删除由 SQLite 会话
+        // 适配器委托给同一仓储，连带清理附件文件。未配置 media_root 或初始化失败时附件路由
+        // fail-closed（500），不会把元数据写进一个没有字节存储的库里。
+        let attachment_vault: Option<Arc<chiron_store::AttachmentVault>> = match config
+            .media_root
+            .clone()
+        {
+            Some(root) => {
+                match chiron_store::AttachmentVault::open(
+                    Arc::clone(&store),
+                    root.join("attachments"),
+                ) {
+                    Ok(vault) => Some(Arc::new(vault)),
+                    Err(_) => {
+                        tracing::error!(
+                            "failed to initialize attachment storage; session attachments will answer 500 until configured"
+                        );
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let attachments: Option<Arc<dyn AttachmentStore>> =
+            attachment_vault.as_ref().map(|vault| {
+                Arc::new(SqliteAttachmentStore::new(Arc::clone(vault))) as Arc<dyn AttachmentStore>
+            });
+        let two_factor_store = Arc::clone(&store);
+        let mut session_adapter = SqliteSessionStore::new(store);
+        if let Some(vault) = attachment_vault {
+            session_adapter = session_adapter.with_attachment_vault(vault);
+        }
+        let sessions: Arc<dyn SessionStore> = Arc::new(session_adapter);
+        let keyring = match TwoFactorKeyring::from_env() {
+            Ok(keyring) => keyring,
+            Err(reason) => {
+                tracing::error!(
+                    %reason,
+                    "invalid two-factor keyring; two-factor setup and verification will fail closed"
+                );
+                TwoFactorKeyring::empty()
+            }
+        };
+        let two_factor = Arc::new(TwoFactorService::new(two_factor_store, keyring));
         let runtime_settings = Arc::new(std::sync::RwLock::new(runtime));
         let mut state = Self::with_services_and_runtime(
             config,
@@ -331,10 +395,14 @@ impl AppState {
         state.skills = Some(skills);
         state.agents_store = Some(agents_store);
         state.admin = Some(admin);
+        state.api_keys = Some(api_keys);
         state.media_store = media_store;
+        state.attachments = attachments;
         state.plugin_preferences = Some(plugin_preferences);
         state.model_providers = Some(model_providers);
+        state.mcp_servers = Some(mcp_servers);
         state.settings_store = Some(settings_store);
+        state.two_factor = Some(two_factor);
         state.sqlite_backed = true;
         state
     }
@@ -373,9 +441,12 @@ impl AppState {
             skills: None,
             agents_store: None,
             admin: None,
+            api_keys: None,
             media_store: None,
+            attachments: None,
             plugin_preferences: None,
             model_providers: None,
+            mcp_servers: None,
             settings_store: None,
             runtime_settings,
             workspace: None,
@@ -383,6 +454,7 @@ impl AppState {
             probe: Arc::new(models::ProbeGate::new()),
             sqlite_backed: false,
             login_limiter,
+            two_factor: None,
         }
     }
 
@@ -437,10 +509,46 @@ impl AppState {
         self.model_providers.as_ref()
     }
 
+    /// MCP server 配置的 SQLite 存储；非 SQLite 状态为 `None`。
+    pub(crate) fn mcp_server_store(&self) -> Option<&Arc<chiron_store::SqliteStore>> {
+        self.mcp_servers.as_ref()
+    }
+
     /// 替换认证存储，返回新的状态（配置、总线与另一份存储保持不变）。
     pub fn with_auth_store(mut self, auth: Arc<dyn AuthStore>) -> Self {
         self.auth = auth;
         self
+    }
+
+    /// 用显式密钥环替换 2FA 加密密钥（测试或由宿主注入部署密钥时使用）。
+    ///
+    /// 只有由 [`AppState::with_sqlite_store`] 构造的持久化状态带有 2FA 存储，本方法才生效；
+    /// 内存状态会忽略注入并记录一条警告。密钥列表第一个用于加密、全部用于解密；空列表
+    /// 等价于“未配置密钥”（setup/登录验证 fail-closed）。生产环境优先使用环境变量
+    /// [`two_factor::TWO_FACTOR_KEY_ENV`]，不要把密钥写进代码或配置文件。
+    pub fn with_two_factor_keys(mut self, keys: Vec<[u8; 32]>) -> Self {
+        if let Some(service) = self.two_factor.as_ref() {
+            let store = Arc::clone(service.store());
+            self.two_factor = Some(Arc::new(TwoFactorService::new(
+                store,
+                TwoFactorKeyring::new(keys),
+            )));
+        } else {
+            tracing::warn!(
+                "two-factor service requires a SQLite-backed state; key injection ignored"
+            );
+        }
+        self
+    }
+
+    /// 用单个显式密钥替换 2FA 加密密钥；等价于 `with_two_factor_keys(vec![key])`。
+    pub fn with_two_factor_key(self, key: [u8; 32]) -> Self {
+        self.with_two_factor_keys(vec![key])
+    }
+
+    /// 已注入的 2FA 服务；内存/自定义存储状态为 `None`。
+    pub fn two_factor(&self) -> Option<&Arc<TwoFactorService>> {
+        self.two_factor.as_ref()
     }
 
     /// 替换会话存储，返回新的状态。
@@ -518,6 +626,15 @@ impl AppState {
         self
     }
 
+    /// 替换用户 API Key 存储（创建 / 列表 / 查询 / 吊销 / 认证）。
+    ///
+    /// [`AppState::with_sqlite_store`] 已自动注入 SQLite 实现；默认内存状态没有该存储，
+    /// `/v1/api-keys*` 返回 500，Bearer 中的 API Key 也不会被接受（fail-closed）。
+    pub fn with_api_key_store(mut self, api_keys: Arc<dyn ApiKeyStore>) -> Self {
+        self.api_keys = Some(api_keys);
+        self
+    }
+
     /// 替换媒体存储（按认证用户的 `id` + `tenant_id` 隔离，字节存于独立的媒体目录）。
     ///
     /// [`AppState::with_sqlite_store`] 在 `Config::media_root`（环境变量
@@ -526,6 +643,17 @@ impl AppState {
     /// 空列表或成功）。也可用本方法显式注入自定义 `MediaStore`。
     pub fn with_media_store(mut self, media: Arc<dyn MediaStore>) -> Self {
         self.media_store = Some(media);
+        self
+    }
+
+    /// 替换 Chat 附件存储（按认证用户的 `id` + `tenant_id` + 会话隔离）。
+    ///
+    /// [`AppState::with_sqlite_store`] 在 `Config::media_root` 已配置时自动注入
+    /// SQLite + `media_root/attachments` 目录实现；未配置或初始化失败时没有该存储，
+    /// `/v1/sessions/{id}/attachments*` 与带 `attachmentIds` 的消息/回合在注入前返回 500
+    /// （fail-closed，不会只存元数据而不存字节）。也可用本方法显式注入自定义实现。
+    pub fn with_attachment_store(mut self, attachments: Arc<dyn AttachmentStore>) -> Self {
+        self.attachments = Some(attachments);
         self
     }
 
@@ -628,9 +756,19 @@ impl AppState {
         self.admin.as_ref()
     }
 
+    /// 用户 API Key 存储；未注入（例如默认内存状态）时为 `None`。
+    pub fn api_key_store(&self) -> Option<&Arc<dyn ApiKeyStore>> {
+        self.api_keys.as_ref()
+    }
+
     /// 媒体存储；未配置媒体目录或未注入时为 `None`。
     pub fn media_store(&self) -> Option<&Arc<dyn MediaStore>> {
         self.media_store.as_ref()
+    }
+
+    /// Chat 附件存储；未配置媒体目录或未注入时为 `None`。
+    pub fn attachment_store(&self) -> Option<&Arc<dyn AttachmentStore>> {
+        self.attachments.as_ref()
     }
 
     /// 工具启停偏好存储；未注入（例如默认内存状态）时为 `None`。

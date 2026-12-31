@@ -14,8 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chiron_client::{
     ChironClient, ClientConfig, ClientError, CreateKnowledgeBaseRequest,
-    CreateKnowledgeDocumentRequest, HttpChironClient, KnowledgeBasePage, KnowledgeDocumentSummary,
-    KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+    CreateKnowledgeDocumentRequest, HttpChironClient, KnowledgeBasePage, KnowledgeChunk,
+    KnowledgeChunkPage, KnowledgeChunkSearchHit, KnowledgeChunkSearchQuery,
+    KnowledgeDocumentSummary, KnowledgeIngestJob, KnowledgeSearchMode, KnowledgeSearchQuery,
+    UpdateKnowledgeDocumentRequest,
 };
 use chiron_gateway::AppState;
 use chiron_gateway::config::Config;
@@ -98,6 +100,112 @@ fn search_page(query: &str, hits: Value, total: u64, limit: u32, offset: u32) ->
         "limit": limit,
         "offset": offset,
         "query": query
+    })
+}
+
+fn ingest_job_json(
+    id: &str,
+    doc_id: &str,
+    status: &str,
+    total_chunks: u32,
+    processed_chunks: u32,
+    progress: u32,
+    error: Option<&str>,
+) -> Value {
+    let started = status != "queued";
+    let finished = matches!(status, "succeeded" | "failed");
+    json!({
+        "id": id,
+        "documentId": doc_id,
+        "kbId": "kb_1",
+        "status": status,
+        "totalChunks": total_chunks,
+        "processedChunks": processed_chunks,
+        "progress": progress,
+        "error": error,
+        "createdAt": 1_000,
+        "startedAt": started.then_some(1_001),
+        "finishedAt": finished.then_some(1_002),
+        "updatedAt": 1_002
+    })
+}
+
+fn chunk_json(
+    id: &str,
+    doc_id: &str,
+    index: u32,
+    content: &str,
+    char_offset: u32,
+    heading: Option<&str>,
+) -> Value {
+    json!({
+        "id": id,
+        "documentId": doc_id,
+        "kbId": "kb_1",
+        "chunkIndex": index,
+        "content": content,
+        "contentHash": "0123456789abcdef",
+        "charCount": content.chars().count(),
+        "byteCount": content.len(),
+        "charOffset": char_offset,
+        "byteOffset": char_offset,
+        "heading": heading,
+        "createdAt": 1_000
+    })
+}
+
+fn chunk_page_json(items: Vec<Value>, total: u64, limit: u32, offset: u32) -> Value {
+    json!({
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset
+    })
+}
+
+fn chunk_search_hit_json(
+    chunk_id: &str,
+    doc_id: &str,
+    chunk_index: u32,
+    title: &str,
+    snippet: &str,
+    char_offset: u32,
+    score: f64,
+    rank: u64,
+) -> Value {
+    json!({
+        "chunkId": chunk_id,
+        "documentId": doc_id,
+        "kbId": "kb_1",
+        "title": title,
+        "chunkIndex": chunk_index,
+        "heading": "Runbook",
+        "snippet": snippet,
+        "charOffset": char_offset,
+        "byteOffset": char_offset,
+        "offset": char_offset,
+        "score": score,
+        "rank": rank
+    })
+}
+
+fn chunk_search_page_json(
+    query: &str,
+    mode: &str,
+    backend: &str,
+    items: Vec<Value>,
+    total: u64,
+    limit: u32,
+    offset: u32,
+) -> Value {
+    json!({
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "query": query,
+        "mode": mode,
+        "backend": backend
     })
 }
 
@@ -445,6 +553,251 @@ async fn knowledge_builds_urls_and_bodies_and_parses_round_trip_payloads() {
 }
 
 #[tokio::test]
+async fn knowledge_ingest_chunks_and_chunk_search_round_trip_against_stub() {
+    let job_one = ingest_job_json("job_1", "doc/1 ?", "succeeded", 2, 2, 100, None);
+    let job_two = ingest_job_json("job_2", "doc/1 ?", "succeeded", 1, 1, 100, None);
+    let first_chunk = chunk_json(
+        "chk_1",
+        "doc/1 ?",
+        1,
+        "alpha chunk one",
+        100,
+        Some("Runbook"),
+    );
+    let second_chunk = chunk_json("chk_2", "doc/1 ?", 2, "second chunk", 300, None);
+    let chunks = chunk_page_json(vec![first_chunk.clone(), second_chunk.clone()], 4, 2, 1);
+    let hit = chunk_search_hit_json("chk_1", "doc/1 ?", 1, "Runbook", "…alpha…", 100, 2.5, 3);
+    let keyword_page = chunk_search_page_json("alpha", "keyword", "like", vec![hit], 5, 5, 2);
+    let hybrid_page = chunk_search_page_json("nothing", "hybrid", "like", Vec::new(), 0, 20, 0);
+
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE, "alice@example.com")),
+        StubResponse::json(200, envelope(job_one.clone())),
+        StubResponse::json(200, envelope(job_two.clone())),
+        StubResponse::json(200, envelope(job_one.clone())),
+        StubResponse::json(200, envelope(job_two.clone())),
+        StubResponse::json(200, envelope(chunks.clone())),
+        StubResponse::json(200, envelope(keyword_page.clone())),
+        StubResponse::json(200, envelope(hybrid_page.clone())),
+    ])
+    .await;
+    let client = client_for(&server);
+    login_stub(&client).await;
+
+    let job = client
+        .ingest_document("doc/1 ?", None, None, None)
+        .await
+        .expect("ingest without upload");
+    assert_eq!(
+        job,
+        KnowledgeIngestJob {
+            id: "job_1".to_owned(),
+            document_id: "doc/1 ?".to_owned(),
+            kb_id: "kb_1".to_owned(),
+            status: "succeeded".to_owned(),
+            total_chunks: 2,
+            processed_chunks: 2,
+            progress: 100,
+            error: None,
+            created_at: 1_000,
+            started_at: Some(1_001),
+            finished_at: Some(1_002),
+            updated_at: 1_002,
+        }
+    );
+    assert!(job.is_terminal());
+    assert!(job.is_succeeded());
+    assert!(!job.is_failed());
+
+    let uploaded = client
+        .ingest_document(
+            "doc/1 ?",
+            Some("updated body"),
+            Some("json"),
+            Some("notes.json"),
+        )
+        .await
+        .expect("ingest with upload");
+    assert_eq!(uploaded.id, "job_2");
+    assert_eq!(uploaded.total_chunks, 1);
+    assert_eq!(
+        client
+            .get_latest_ingest_job("doc/1 ?")
+            .await
+            .expect("latest job"),
+        job
+    );
+    assert_eq!(
+        client.get_ingest_job("job/2 ?").await.expect("job by id"),
+        uploaded
+    );
+
+    let page = client
+        .list_document_chunks("doc/1 ?", 2, 1)
+        .await
+        .expect("chunk page");
+    assert_eq!(
+        page,
+        KnowledgeChunkPage {
+            items: vec![
+                KnowledgeChunk {
+                    id: "chk_1".to_owned(),
+                    document_id: "doc/1 ?".to_owned(),
+                    kb_id: "kb_1".to_owned(),
+                    chunk_index: 1,
+                    content: "alpha chunk one".to_owned(),
+                    content_hash: "0123456789abcdef".to_owned(),
+                    char_count: 15,
+                    byte_count: 15,
+                    char_offset: 100,
+                    byte_offset: 100,
+                    heading: Some("Runbook".to_owned()),
+                    created_at: 1_000,
+                },
+                KnowledgeChunk {
+                    id: "chk_2".to_owned(),
+                    document_id: "doc/1 ?".to_owned(),
+                    kb_id: "kb_1".to_owned(),
+                    chunk_index: 2,
+                    content: "second chunk".to_owned(),
+                    content_hash: "0123456789abcdef".to_owned(),
+                    char_count: 12,
+                    byte_count: 12,
+                    char_offset: 300,
+                    byte_offset: 300,
+                    heading: None,
+                    created_at: 1_000,
+                },
+            ],
+            total: 4,
+            limit: 2,
+            offset: 1,
+        }
+    );
+    assert!(page.has_more());
+    assert_eq!(chunks["items"][0]["chunkIndex"], 1);
+
+    let search = client
+        .search_knowledge_chunks(
+            &KnowledgeChunkSearchQuery::new("alpha", KnowledgeSearchMode::Keyword)
+                .with_kb_id("kb/1 ?")
+                .with_doc_id("doc/1 ?")
+                .with_pagination(5, 2),
+        )
+        .await
+        .expect("chunk search");
+    assert_eq!(search.query, "alpha");
+    assert_eq!(search.mode, "keyword");
+    assert_eq!(search.backend, "like");
+    assert_eq!(search.total, 5);
+    assert_eq!(search.limit, 5);
+    assert_eq!(search.offset, 2);
+    assert!(search.has_more());
+    assert_eq!(
+        search.items,
+        vec![KnowledgeChunkSearchHit {
+            chunk_id: "chk_1".to_owned(),
+            document_id: "doc/1 ?".to_owned(),
+            kb_id: "kb_1".to_owned(),
+            title: "Runbook".to_owned(),
+            chunk_index: 1,
+            heading: Some("Runbook".to_owned()),
+            snippet: "…alpha…".to_owned(),
+            char_offset: 100,
+            byte_offset: 100,
+            offset: 100,
+            score: 2.5,
+            rank: 3,
+        }]
+    );
+    let empty = client
+        .search_knowledge_chunks(&KnowledgeChunkSearchQuery::new(
+            "nothing",
+            KnowledgeSearchMode::Hybrid,
+        ))
+        .await
+        .expect("empty chunk search");
+    assert_eq!(empty.mode, "hybrid");
+    assert_eq!(empty.backend, "like");
+    assert_eq!(empty.total, 0);
+    assert!(empty.items.is_empty());
+    assert!(!empty.has_more());
+    assert_eq!(
+        KnowledgeSearchMode::parse(" ChUnK "),
+        Some(KnowledgeSearchMode::Chunk)
+    );
+    assert_eq!(KnowledgeSearchMode::parse("semantic"), None);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 8, "unexpected requests: {requests:?}");
+    assert_eq!(requests[1].method, "POST");
+    assert_eq!(
+        requests[1].target,
+        "/v1/knowledge/documents/doc%2F1%20%3F/ingest"
+    );
+    assert_eq!(requests[1].body_json(), json!({}));
+    assert_eq!(requests[2].method, "POST");
+    assert_eq!(
+        requests[2].target,
+        "/v1/knowledge/documents/doc%2F1%20%3F/ingest"
+    );
+    assert_eq!(
+        requests[2].body_json(),
+        json!({
+            "content": "updated body",
+            "format": "json",
+            "filename": "notes.json"
+        })
+    );
+    assert_eq!(requests[3].method, "GET");
+    assert_eq!(
+        requests[3].target,
+        "/v1/knowledge/documents/doc%2F1%20%3F/ingest"
+    );
+    assert_eq!(requests[4].method, "GET");
+    assert_eq!(
+        requests[4].target,
+        "/v1/knowledge/ingest-jobs/job%2F2%20%3F"
+    );
+    assert_eq!(requests[5].method, "GET");
+    assert_eq!(
+        requests[5].target,
+        "/v1/knowledge/documents/doc%2F1%20%3F/chunks?limit=2&offset=1"
+    );
+    assert_eq!(requests[6].method, "POST");
+    assert_eq!(requests[6].target, "/v1/knowledge/search");
+    assert_eq!(
+        requests[6].body_json(),
+        json!({
+            "query": "alpha",
+            "mode": "keyword",
+            "kb_id": "kb/1 ?",
+            "doc_id": "doc/1 ?",
+            "limit": 5,
+            "offset": 2
+        })
+    );
+    assert_eq!(requests[7].method, "POST");
+    assert_eq!(requests[7].target, "/v1/knowledge/search");
+    assert_eq!(
+        requests[7].body_json(),
+        json!({
+            "query": "nothing",
+            "mode": "hybrid",
+            "limit": 20,
+            "offset": 0
+        })
+    );
+    for request in &requests[1..] {
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {TOKEN_ONE}").as_str()),
+            "{request:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn malformed_knowledge_payloads_are_rejected_as_invalid_responses() {
     let bad_doc = doc_json("doc_1", "Runbook", "hello", "markdown"); // contentBytes says 5
     let mut wrong_bytes = bad_doc.clone();
@@ -514,6 +867,243 @@ async fn malformed_knowledge_payloads_are_rejected_as_invalid_responses() {
     // A 401 followed by a locally-failing call would be the only way past; nothing here
     // cleared the token because every error was a payload contract violation.
     assert!(client.is_authenticated());
+}
+
+#[tokio::test]
+async fn malformed_ingest_jobs_chunks_and_chunk_search_payloads_are_rejected() {
+    let good_job = ingest_job_json("job_1", "doc_1", "succeeded", 2, 2, 100, None);
+    let mut bad_status = good_job.clone();
+    bad_status["status"] = json!("done");
+    let mut bad_progress = good_job.clone();
+    bad_progress["progress"] = json!(101);
+    let mut bad_time = good_job.clone();
+    bad_time["finishedAt"] = json!(1_000);
+    let failed_without_error = ingest_job_json("job_1", "doc_1", "failed", 0, 0, 0, None);
+    let mut bad_counters = good_job.clone();
+    bad_counters["processedChunks"] = json!(1);
+
+    let good_chunk = chunk_json("chk_1", "doc_1", 1, "alpha chunk", 100, Some("Runbook"));
+    let good_page = chunk_page_json(
+        vec![
+            good_chunk.clone(),
+            chunk_json("chk_2", "doc_1", 2, "beta chunk", 300, None),
+        ],
+        4,
+        2,
+        1,
+    );
+    let mut bad_char_count = good_page.clone();
+    bad_char_count["items"][0]["charCount"] = json!(1);
+    let mut bad_byte_count = good_page.clone();
+    bad_byte_count["items"][0]["byteCount"] = json!(999);
+    let mut bad_page_total = good_page.clone();
+    bad_page_total["total"] = json!(1);
+    let mut bad_order = good_page.clone();
+    bad_order["items"][0]["chunkIndex"] = json!(3);
+    let mut bad_hash = good_page.clone();
+    bad_hash["items"][0]["contentHash"] = json!("not-a-real-hash");
+
+    let good_hit =
+        chunk_search_hit_json("chk_1", "doc_1", 1, "Runbook", "alpha snippet", 100, 1.5, 3);
+    let good_search = chunk_search_page_json("alpha", "keyword", "like", vec![good_hit], 5, 5, 2);
+    let mut bad_mode = good_search.clone();
+    bad_mode["mode"] = json!("semantic");
+    let mut bad_backend = good_search.clone();
+    bad_backend["backend"] = json!("fts5");
+    let mut bad_rank = good_search.clone();
+    bad_rank["items"][0]["rank"] = json!(2);
+    let mut bad_search_total = good_search.clone();
+    bad_search_total["total"] = json!(2);
+    let mut missing_chunk_id = good_search.clone();
+    missing_chunk_id["items"][0]
+        .as_object_mut()
+        .expect("hit object")
+        .remove("chunkId");
+    let mut hybrid_bad_backend = good_search.clone();
+    hybrid_bad_backend["mode"] = json!("hybrid");
+    hybrid_bad_backend["backend"] = json!("fts5");
+    let mut bad_offset_alias = good_search.clone();
+    bad_offset_alias["items"][0]["offset"] = json!(101);
+    let mut blank_query = good_search.clone();
+    blank_query["query"] = json!("  ");
+    let mut negative_score = good_search.clone();
+    negative_score["items"][0]["score"] = json!(-1.0);
+
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE, "alice@example.com")),
+        StubResponse::json(200, envelope(bad_status)),
+        StubResponse::json(200, envelope(bad_progress)),
+        StubResponse::json(200, envelope(bad_time)),
+        StubResponse::json(200, envelope(failed_without_error)),
+        StubResponse::json(200, envelope(bad_counters)),
+        StubResponse::json(200, envelope(bad_char_count)),
+        StubResponse::json(200, envelope(bad_byte_count)),
+        StubResponse::json(200, envelope(bad_page_total)),
+        StubResponse::json(200, envelope(bad_order)),
+        StubResponse::json(200, envelope(bad_hash)),
+        StubResponse::json(200, envelope(bad_mode)),
+        StubResponse::json(200, envelope(bad_backend)),
+        StubResponse::json(200, envelope(bad_rank)),
+        StubResponse::json(200, envelope(bad_search_total)),
+        StubResponse::json(200, envelope(missing_chunk_id)),
+        StubResponse::json(200, envelope(hybrid_bad_backend)),
+        StubResponse::json(200, envelope(bad_offset_alias)),
+        StubResponse::json(200, envelope(blank_query)),
+        StubResponse::json(200, envelope(negative_score)),
+    ])
+    .await;
+    let client = client_for(&server);
+    login_stub(&client).await;
+
+    macro_rules! reject {
+        ($result:expr) => {{
+            let result = $result.await;
+            assert!(
+                matches!(result, Err(ClientError::InvalidResponse(_))),
+                "malformed payload must be rejected: {result:?}"
+            );
+        }};
+    }
+
+    for _ in 0..5 {
+        reject!(client.ingest_document("doc_1", None, None, None));
+    }
+    for _ in 0..5 {
+        reject!(client.list_document_chunks("doc_1", 2, 1));
+    }
+    let query =
+        KnowledgeChunkSearchQuery::new("alpha", KnowledgeSearchMode::Keyword).with_pagination(5, 2);
+    for _ in 0..9 {
+        reject!(client.search_knowledge_chunks(&query));
+    }
+    assert_eq!(
+        server.request_count(),
+        20,
+        "all malformed responses were consumed"
+    );
+    assert!(
+        client.is_authenticated(),
+        "contract violations must not clear the token"
+    );
+}
+
+#[tokio::test]
+async fn ingest_and_chunk_http_errors_are_classified_redacted_and_401_clears_the_token() {
+    let secret_message = format!("upstream detail with {TOKEN_ONE} must never leak");
+    let long_message = format!("{} {TOKEN_ONE}", "x".repeat(1_000));
+    let server = StubServer::start(vec![
+        StubResponse::json(200, auth_envelope(TOKEN_ONE, "alice@example.com")),
+        StubResponse::json(400, error_body("bad_request", &secret_message)),
+        StubResponse::json(403, error_body("forbidden", &secret_message)),
+        StubResponse::json(404, error_body("not_found", &secret_message)),
+        StubResponse::json(415, error_body("unsupported_media_type", &secret_message)),
+        StubResponse::json(500, error_body("internal_error", &long_message)),
+        StubResponse::json(404, error_body("not_found", "no job yet")),
+        StubResponse::json(401, error_body("unauthorized", &secret_message)),
+    ])
+    .await;
+    let client = client_for(&server);
+    login_stub(&client).await;
+
+    let check = |error: ClientError, expected_status: u16, expected_code: &str| match error {
+        ClientError::HttpStatus {
+            status,
+            code,
+            message,
+        } => {
+            assert_eq!(status, expected_status);
+            assert_eq!(code.as_deref(), Some(expected_code));
+            let message = message.expect("redacted server message");
+            assert!(
+                !message.contains(TOKEN_ONE),
+                "session token leaked into an error: {message}"
+            );
+            assert!(
+                message.chars().count() <= 241,
+                "server message was not truncated: {} chars",
+                message.chars().count()
+            );
+        }
+        other => panic!("expected HTTP {expected_status}, got {other:?}"),
+    };
+
+    check(
+        client
+            .ingest_document("doc_1", None, None, None)
+            .await
+            .expect_err("400"),
+        400,
+        "bad_request",
+    );
+    check(
+        client
+            .ingest_document("doc_1", None, None, None)
+            .await
+            .expect_err("403"),
+        403,
+        "forbidden",
+    );
+    check(
+        client
+            .ingest_document("doc_1", None, None, None)
+            .await
+            .expect_err("404"),
+        404,
+        "not_found",
+    );
+    check(
+        client
+            .ingest_document("doc_1", Some("not stable"), Some("pdf"), Some("a.pdf"))
+            .await
+            .expect_err("415"),
+        415,
+        "unsupported_media_type",
+    );
+    check(
+        client
+            .ingest_document("doc_1", None, None, None)
+            .await
+            .expect_err("500"),
+        500,
+        "internal_error",
+    );
+    assert!(
+        client.is_authenticated(),
+        "400/403/404/415/500 must keep the token"
+    );
+
+    check(
+        client
+            .get_latest_ingest_job("doc_1")
+            .await
+            .expect_err("latest job missing"),
+        404,
+        "not_found",
+    );
+    assert!(client.is_authenticated());
+
+    let expired = client
+        .get_latest_ingest_job("doc_1")
+        .await
+        .expect_err("401");
+    assert!(
+        matches!(expired, ClientError::Unauthenticated(_)),
+        "{expired:?}"
+    );
+    assert!(!client.is_authenticated());
+    let local = client
+        .list_document_chunks("doc_1", 20, 0)
+        .await
+        .expect_err("no local token");
+    assert!(
+        matches!(local, ClientError::Unauthenticated(_)),
+        "{local:?}"
+    );
+    assert_eq!(
+        server.request_count(),
+        8,
+        "the local failure must not contact the server"
+    );
 }
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -648,6 +1238,104 @@ async fn real_sqlite_gateway_and_client_round_trip_knowledge() {
         .expect("create second doc");
     assert_eq!(other.summary.format, "text");
     assert_eq!(other.summary.tags, Vec::<String>::new());
+
+    // Real ingestion: chunk the stored body, then read the job, chunks and chunk-level hits.
+    let ingest_job = client
+        .ingest_document(&runbook.summary.id, None, None, None)
+        .await
+        .expect("ingest runbook");
+    assert_eq!(ingest_job.status, "succeeded");
+    assert_eq!(ingest_job.document_id, runbook.summary.id);
+    assert_eq!(ingest_job.kb_id, first.id);
+    assert_eq!(ingest_job.progress, 100);
+    assert!(ingest_job.total_chunks >= 1);
+    assert_eq!(ingest_job.processed_chunks, ingest_job.total_chunks);
+    assert!(ingest_job.started_at.is_some());
+    assert!(ingest_job.finished_at.is_some());
+    assert!(ingest_job.error.is_none());
+    let latest_job = client
+        .get_latest_ingest_job(&runbook.summary.id)
+        .await
+        .expect("latest ingest job");
+    assert_eq!(latest_job, ingest_job);
+    assert_eq!(
+        client
+            .get_ingest_job(&ingest_job.id)
+            .await
+            .expect("ingest job by id"),
+        ingest_job
+    );
+    let chunk_page = client
+        .list_document_chunks(&runbook.summary.id, 1, 0)
+        .await
+        .expect("chunk page");
+    assert_eq!(chunk_page.total, u64::from(ingest_job.total_chunks));
+    assert_eq!(chunk_page.items.len(), 1);
+    assert_eq!(chunk_page.limit, 1);
+    assert_eq!(chunk_page.offset, 0);
+    let chunk = &chunk_page.items[0];
+    assert_eq!(chunk.document_id, runbook.summary.id);
+    assert_eq!(chunk.chunk_index, 0);
+    assert_eq!(chunk.char_offset, 0);
+    assert_eq!(chunk.byte_offset, 0);
+    assert_eq!(chunk.char_count as usize, chunk.content.chars().count());
+    assert_eq!(chunk.byte_count as usize, chunk.content.len());
+    assert!(chunk.content.contains("Rotate keys"));
+    let chunk_hits = client
+        .search_knowledge_chunks(
+            &KnowledgeChunkSearchQuery::new("rotate", KnowledgeSearchMode::Keyword)
+                .with_kb_id(&first.id)
+                .with_doc_id(&runbook.summary.id),
+        )
+        .await
+        .expect("chunk search");
+    assert_eq!(chunk_hits.mode, "keyword");
+    assert_eq!(chunk_hits.backend, "like");
+    assert_eq!(chunk_hits.query, "rotate");
+    assert!(chunk_hits.total >= 1);
+    assert_eq!(chunk_hits.items[0].document_id, runbook.summary.id);
+    assert_eq!(chunk_hits.items[0].chunk_id, chunk.id);
+    assert_eq!(chunk_hits.items[0].chunk_index, 0);
+    assert_eq!(chunk_hits.items[0].rank, 1);
+    assert_eq!(chunk_hits.items[0].offset, chunk.char_offset);
+    assert_eq!(chunk_hits.items[0].title, "Deploy runbook");
+    assert!(
+        chunk_hits.items[0]
+            .snippet
+            .to_ascii_lowercase()
+            .contains("rotate")
+    );
+
+    // Binary formats are refused by the real gateway, not parsed or faked.
+    let unsupported = client
+        .ingest_document(
+            &runbook.summary.id,
+            Some("not really a pdf"),
+            Some("pdf"),
+            Some("report.pdf"),
+        )
+        .await
+        .expect_err("PDF must be rejected");
+    match unsupported {
+        ClientError::HttpStatus {
+            status,
+            code,
+            message,
+        } => {
+            assert_eq!(status, 415);
+            assert_eq!(code.as_deref(), Some("unsupported_media_type"));
+            assert!(message.is_some());
+        }
+        other => panic!("expected 415, got {other:?}"),
+    }
+    assert!(client.is_authenticated());
+    assert_eq!(
+        client
+            .get_latest_ingest_job(&runbook.summary.id)
+            .await
+            .expect("job unchanged after 415"),
+        ingest_job
+    );
 
     let fetched = client
         .get_knowledge_document(&first.id, &runbook.summary.id)

@@ -6,6 +6,12 @@
 //!   `ChironClient::change_admin_user_role`（`PATCH /v1/admin/users/{id}`），成功显示真实
 //!   “已更新且已审计”反馈并更新该行，失败按 400 / 403 / 404 / 409 / 500 展示真实原因；
 //!   不做本地角色假切换。
+//! - **Devices**：真实 `ChironClient::list_devices`（`GET /v1/devices`）的当前用户设备列表，
+//!   展示服务端返回的 device_id、online、last_seen_at 与绑定信息（algorithm / key_id /
+//!   绑定时间），已撤销设备也会显示但不可再次撤销。撤销按钮先进入二次确认，确认后调用
+//!   `ChironClient::revoke_device`（`DELETE /v1/devices/{id}`）；成功只用服务端回执并立即
+//!   重新读取列表，失败按真实 401 / 403 / 404 / 5xx / Unsupported 展示，不伪造设备或在线
+//!   状态，也不提供一个后端并不存在的批准按钮。
 //! - **Audit**：真实 `ChironClient::list_admin_audit`（`GET /v1/admin/audit?limit&offset=`）
 //!   的分页列表（时间、操作者、动作、目标、脱敏详情）。每次成功修改角色后把审计标记为过期，
 //!   再次进入 Audit 分区会自动重新读取。
@@ -20,7 +26,8 @@
 //! - **未实现项**：Monitor / Queue / Cache / Diagnostics / Shares / Personas /
 //!   DataStores / 备份导出 / 用户删除禁用邀请重置口令等只在页面底部以静态说明明确标注
 //!   “尚未实现”，不渲染假图表、假指标或假按钮。Provider/模型由 Models 页管理、用量与
-//!   账单位于 Billing 页，本页不重复宣称它们未实现。
+//!   账单位于 Billing 页，本页不重复宣称它们未实现；设备审批 / 配对码 / 远程操作同样
+//!   尚未实现，本页不渲染这些控件。
 //! - 文案使用页面内 `zh-CN` / `en-US` / `ar` 小表；颜色、字体、圆角、间距来自
 //!   `DshPalette` / `dsh_tokens`；按钮、徽标、输入框复用共享 DSH 组件。所有横向行使用
 //!   `.flex_row_dir(cx)` 以支持 `ar` 的 RTL 布局。
@@ -56,8 +63,8 @@ use std::sync::Arc;
 use chiron_client::{
     ADMIN_ASSIGNABLE_ROLES, ADMIN_ROLE_ADMIN, ADMIN_ROLE_LEGACY_USER, ADMIN_ROLE_MEMBER,
     ADMIN_ROLE_OWNER, ADMIN_ROLE_READONLY, AdminUser, AdminUserPage, AdminUserQuery, AuditPage,
-    AuditQuery, ChironClient, ClientError, RuntimeSettingView, RuntimeSettingsView,
-    TransportErrorKind,
+    AuditQuery, ChironClient, ClientError, Device, DeviceList, RevokeDeviceResult,
+    RuntimeSettingView, RuntimeSettingsView, TransportErrorKind,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -113,6 +120,13 @@ pub trait AdminSource: Send + Sync {
     ) -> AdminFuture<'_, Result<AdminUser, ClientError>>;
     /// `GET /v1/admin/audit`：当前租户的审计分页。
     fn list_audit(&self, query: AuditQuery) -> AdminFuture<'_, Result<AuditPage, ClientError>>;
+    /// `GET /v1/devices`：当前登录用户的设备绑定（含已撤销记录与真实 online）。
+    fn list_devices(&self) -> AdminFuture<'_, Result<DeviceList, ClientError>>;
+    /// `DELETE /v1/devices/{id}`：撤销当前登录用户的一台设备。
+    fn revoke_device(
+        &self,
+        device_id: String,
+    ) -> AdminFuture<'_, Result<RevokeDeviceResult, ClientError>>;
     /// `GET /v1/admin/settings`：全部白名单运行时设置的当前视图。
     fn get_runtime_settings(&self) -> AdminFuture<'_, Result<RuntimeSettingsView, ClientError>>;
     /// `PUT /v1/admin/settings/{key}`：以 CAS 更新一个类型化设置。
@@ -154,6 +168,17 @@ impl AdminSource for ClientAdminSource {
 
     fn list_audit(&self, query: AuditQuery) -> AdminFuture<'_, Result<AuditPage, ClientError>> {
         Box::pin(async move { self.client.list_admin_audit(&query).await })
+    }
+
+    fn list_devices(&self) -> AdminFuture<'_, Result<DeviceList, ClientError>> {
+        Box::pin(async move { self.client.list_devices().await })
+    }
+
+    fn revoke_device(
+        &self,
+        device_id: String,
+    ) -> AdminFuture<'_, Result<RevokeDeviceResult, ClientError>> {
+        Box::pin(async move { self.client.revoke_device(&device_id).await })
     }
 
     fn get_runtime_settings(&self) -> AdminFuture<'_, Result<RuntimeSettingsView, ClientError>> {
@@ -282,6 +307,8 @@ impl From<&ClientError> for AdminError {
 pub enum AdminSection {
     /// 租户用户列表、搜索、分页与角色修改。
     Users,
+    /// 当前用户的设备列表、二次确认与撤销。
+    Devices,
     /// 当前租户审计列表与分页。
     Audit,
     /// 白名单运行时设置与 CAS 更新。
@@ -290,8 +317,9 @@ pub enum AdminSection {
 
 impl AdminSection {
     /// 已实现的分区（顺序即 Tab 顺序）。
-    pub const ALL: [AdminSection; 3] = [
+    pub const ALL: [AdminSection; 4] = [
         AdminSection::Users,
+        AdminSection::Devices,
         AdminSection::Audit,
         AdminSection::Settings,
     ];
@@ -300,6 +328,7 @@ impl AdminSection {
     pub fn label_key(self) -> AdminTextKey {
         match self {
             AdminSection::Users => AdminTextKey::TabUsers,
+            AdminSection::Devices => AdminTextKey::TabDevices,
             AdminSection::Audit => AdminTextKey::TabAudit,
             AdminSection::Settings => AdminTextKey::TabSettings,
         }
@@ -474,6 +503,13 @@ pub struct AdminController {
     role_change: AdminPhase<RoleChangeReceipt>,
     pending_role: Option<String>,
     role_epoch: u64,
+    devices: AdminPhase<DeviceList>,
+    devices_epoch: u64,
+    devices_stale: bool,
+    confirm_revoke: Option<String>,
+    revoke: AdminPhase<RevokeDeviceResult>,
+    revoke_target: Option<String>,
+    revoke_epoch: u64,
     settings: AdminPhase<RuntimeSettingsView>,
     settings_epoch: u64,
     settings_generation: u64,
@@ -499,6 +535,13 @@ impl AdminController {
             role_change: AdminPhase::Idle,
             pending_role: None,
             role_epoch: 0,
+            devices: AdminPhase::Idle,
+            devices_epoch: 0,
+            devices_stale: false,
+            confirm_revoke: None,
+            revoke: AdminPhase::Idle,
+            revoke_target: None,
+            revoke_epoch: 0,
             settings: AdminPhase::Idle,
             settings_epoch: 0,
             settings_generation: 0,
@@ -556,6 +599,177 @@ impl AdminController {
     /// 已加载的审计分页（仅 Ready 时）。
     pub fn audit_page(&self) -> Option<&AuditPage> {
         self.audit.ready()
+    }
+
+    /// 当前用户设备列表的加载阶段。
+    pub fn devices_phase(&self) -> &AdminPhase<DeviceList> {
+        &self.devices
+    }
+
+    /// 已加载的设备列表（仅 Ready 时），包含服务端返回的已撤销设备。
+    pub fn devices_list(&self) -> Option<&DeviceList> {
+        self.devices.ready()
+    }
+
+    /// 设备列表是否因成功撤销而过期，需要重新读取服务端状态。
+    pub fn devices_is_stale(&self) -> bool {
+        self.devices_stale
+    }
+
+    /// 正在等待用户二次确认撤销的设备 id（仅请求确认后、提交前存在）。
+    pub fn pending_revoke_confirmation(&self) -> Option<&str> {
+        self.confirm_revoke.as_deref()
+    }
+
+    /// 最近一次设备撤销的阶段（空闲 / 提交中 / 真实回执 / 失败）。
+    pub fn revoke_feedback(&self) -> &AdminPhase<RevokeDeviceResult> {
+        &self.revoke
+    }
+
+    /// 是否有设备撤销请求正在提交。
+    pub fn revoke_pending(&self) -> bool {
+        self.revoke.is_loading()
+    }
+
+    /// 正在提交撤销的设备 id。
+    pub fn pending_revoke_target(&self) -> Option<&str> {
+        self.revoke_target.as_deref()
+    }
+
+    /// 清除撤销反馈（成功 / 失败横幅）；提交中不清除，二次确认状态保持不变。
+    pub fn clear_revoke_feedback(&mut self) {
+        if !self.revoke_pending() {
+            self.revoke = AdminPhase::Idle;
+            self.revoke_target = None;
+        }
+    }
+
+    /// 开始读取当前用户的设备列表；加载或撤销进行中时返回 `None`。
+    ///
+    /// 新列表会清除尚未确认的撤销草稿，避免对即将过期的行继续确认。
+    pub fn begin_devices_load(&mut self) -> Option<u64> {
+        if self.devices.is_loading() || self.revoke_pending() {
+            return None;
+        }
+        self.devices_epoch = self.devices_epoch.wrapping_add(1);
+        self.devices = AdminPhase::Loading;
+        self.confirm_revoke = None;
+        Some(self.devices_epoch)
+    }
+
+    /// 收回设备列表结果；过期 epoch 或非加载态被丢弃，401 时返回未认证事件。
+    ///
+    /// 成功时只采用服务端返回的 `online` / `revoked_at` / 时间字段，并清除过期标记。
+    pub fn apply_devices_load(
+        &mut self,
+        epoch: u64,
+        result: Result<DeviceList, AdminError>,
+    ) -> Option<AdminEvent> {
+        if epoch != self.devices_epoch || !self.devices.is_loading() {
+            return None;
+        }
+        match result {
+            Ok(list) => {
+                self.devices = AdminPhase::Ready(list);
+                self.devices_stale = false;
+                None
+            }
+            Err(error) => {
+                let unauthenticated = error.is_unauthenticated();
+                self.devices = AdminPhase::Failed(error);
+                unauthenticated.then_some(AdminEvent::Unauthenticated)
+            }
+        }
+    }
+
+    /// 第一次点击撤销：只进入二次确认，不发请求；未知 / 已撤销 / 已提交的设备返回 `false`。
+    pub fn request_revoke(&mut self, device_id: &str) -> bool {
+        if self.revoke_pending() || self.confirm_revoke.as_deref() == Some(device_id) {
+            return false;
+        }
+        let Some(list) = self.devices_list() else {
+            return false;
+        };
+        let Some(device) = list
+            .devices
+            .iter()
+            .find(|device| device.device_id == device_id)
+        else {
+            return false;
+        };
+        if device.is_revoked() {
+            return false;
+        }
+        self.confirm_revoke = Some(device_id.to_owned());
+        self.revoke = AdminPhase::Idle;
+        self.revoke_target = None;
+        true
+    }
+
+    /// 取消尚未提交的二次确认；返回是否清除了一个待确认设备。
+    pub fn cancel_revoke(&mut self) -> bool {
+        if self.revoke_pending() {
+            return false;
+        }
+        self.confirm_revoke.take().is_some()
+    }
+
+    /// 第二次确认后开始撤销：只有当前待确认设备且仍在真实列表且未撤销时才返回 epoch。
+    pub fn begin_revoke(&mut self, device_id: &str) -> Option<u64> {
+        if self.revoke_pending() || self.confirm_revoke.as_deref() != Some(device_id) {
+            return None;
+        }
+        let available = self.devices_list().is_some_and(|list| {
+            list.devices
+                .iter()
+                .any(|device| device.device_id == device_id && !device.is_revoked())
+        });
+        if !available {
+            self.confirm_revoke = None;
+            return None;
+        }
+        self.confirm_revoke = None;
+        self.revoke_epoch = self.revoke_epoch.wrapping_add(1);
+        self.revoke_target = Some(device_id.to_owned());
+        self.revoke = AdminPhase::Loading;
+        Some(self.revoke_epoch)
+    }
+
+    /// 收回撤销结果；成功时只接受与请求一致的真实回执，标记列表过期并等待重新读取。
+    ///
+    /// 401 返回 [`AdminEvent::Unauthenticated`]；403 / 404 / 5xx 只记录失败，不修改列表，
+    /// 也不伪造成功回执。列表的 online / revoked_at 后续以重新读取的服务端数据为准。
+    pub fn apply_revoke(
+        &mut self,
+        epoch: u64,
+        result: Result<RevokeDeviceResult, AdminError>,
+    ) -> Option<AdminEvent> {
+        if epoch != self.revoke_epoch || !self.revoke_pending() {
+            return None;
+        }
+        let target = self.revoke_target.take();
+        match result {
+            Ok(receipt) => {
+                let valid = target.as_deref() == Some(receipt.device_id.as_str())
+                    && receipt.revoked
+                    && receipt.revoked_at.is_some_and(|revoked_at| revoked_at >= 0);
+                if !valid {
+                    self.revoke = AdminPhase::Failed(AdminError {
+                        kind: AdminErrorKind::InvalidResponse,
+                        status: None,
+                    });
+                    return None;
+                }
+                self.devices_stale = true;
+                self.revoke = AdminPhase::Ready(receipt);
+                None
+            }
+            Err(error) => {
+                let unauthenticated = error.is_unauthenticated();
+                self.revoke = AdminPhase::Failed(error);
+                unauthenticated.then_some(AdminEvent::Unauthenticated)
+            }
+        }
     }
 
     /// 角色修改阶段（空闲 / 提交中 / 成功回执 / 失败）。
@@ -1032,6 +1246,8 @@ pub enum AdminTextKey {
     Subtitle,
     /// Users 分区 Tab。
     TabUsers,
+    /// Devices 分区 Tab。
+    TabDevices,
     /// Audit 分区 Tab。
     TabAudit,
     /// Settings 分区 Tab。
@@ -1084,6 +1300,46 @@ pub enum AdminTextKey {
     AuditDetails,
     /// 审计覆盖范围说明。
     AuditCoverage,
+    /// Devices 分区说明（真实字段、撤销语义、无审批）。
+    DevicesIntro,
+    /// 当前账号还没有设备绑定。
+    DevicesEmpty,
+    /// 设备在线徽标。
+    DeviceOnline,
+    /// 设备离线徽标。
+    DeviceOffline,
+    /// 设备已撤销徽标 / 已撤销时间前缀。
+    DeviceRevoked,
+    /// 最近活动标签。
+    DeviceLastSeen,
+    /// 设备从未活动。
+    DeviceNeverSeen,
+    /// 绑定信息标签。
+    DeviceBinding,
+    /// 绑定时间标签。
+    DeviceBoundAt,
+    /// 撤销设备按钮。
+    DeviceRevoke,
+    /// 撤销前的二次确认说明。
+    DeviceRevokeConfirmBody,
+    /// 确认撤销按钮。
+    DeviceRevokeConfirm,
+    /// 取消撤销按钮。
+    DeviceRevokeCancel,
+    /// 正在撤销设备。
+    DeviceRevoking,
+    /// 设备撤销成功反馈。
+    DeviceRevokeSuccess,
+    /// 设备撤销失败标题。
+    DeviceRevokeFailed,
+    /// 设备操作被拒绝标题。
+    DeviceForbiddenTitle,
+    /// 设备操作被拒绝正文。
+    DeviceForbiddenBody,
+    /// 设备不存在的正文。
+    DeviceNotFoundBody,
+    /// 当前客户端不支持设备接口的正文。
+    DeviceUnsupportedBody,
     /// 运行时设置分区说明。
     SettingsIntro,
     /// 重启生效语义说明。
@@ -1197,6 +1453,7 @@ impl AdminTextKey {
     const ALL: &'static [AdminTextKey] = &[
         Self::Subtitle,
         Self::TabUsers,
+        Self::TabDevices,
         Self::TabAudit,
         Self::TabSettings,
         Self::SearchPlaceholder,
@@ -1223,6 +1480,26 @@ impl AdminTextKey {
         Self::AuditTime,
         Self::AuditDetails,
         Self::AuditCoverage,
+        Self::DevicesIntro,
+        Self::DevicesEmpty,
+        Self::DeviceOnline,
+        Self::DeviceOffline,
+        Self::DeviceRevoked,
+        Self::DeviceLastSeen,
+        Self::DeviceNeverSeen,
+        Self::DeviceBinding,
+        Self::DeviceBoundAt,
+        Self::DeviceRevoke,
+        Self::DeviceRevokeConfirmBody,
+        Self::DeviceRevokeConfirm,
+        Self::DeviceRevokeCancel,
+        Self::DeviceRevoking,
+        Self::DeviceRevokeSuccess,
+        Self::DeviceRevokeFailed,
+        Self::DeviceForbiddenTitle,
+        Self::DeviceForbiddenBody,
+        Self::DeviceNotFoundBody,
+        Self::DeviceUnsupportedBody,
         Self::SettingsIntro,
         Self::SettingsRestartHint,
         Self::SettingsEmpty,
@@ -1283,11 +1560,12 @@ impl AdminTextKey {
 const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
     (
         AdminTextKey::Subtitle,
-        "管理当前租户的用户、角色与运行时设置，并查看真实审计记录。",
-        "Manage users, roles, runtime settings, and inspect the real audit log in the current tenant.",
-        "أدر المستخدمين والأدوار وإعدادات التشغيل في المستأجر الحالي واطّلع على سجل التدقيق الحقيقي.",
+        "管理当前租户的用户、角色与运行时设置，查看当前账号的真实设备与审计记录。",
+        "Manage users, roles, runtime settings, and inspect your real devices and the audit log in the current tenant.",
+        "أدر المستخدمين والأدوار وإعدادات التشغيل واطّلع على أجهزتك الحقيقية وسجل التدقيق في المستأجر الحالي.",
     ),
     (AdminTextKey::TabUsers, "用户", "Users", "المستخدمون"),
+    (AdminTextKey::TabDevices, "设备", "Devices", "الأجهزة"),
     (AdminTextKey::TabAudit, "审计", "Audit", "التدقيق"),
     (AdminTextKey::TabSettings, "设置", "Settings", "الإعدادات"),
     (
@@ -1373,6 +1651,96 @@ const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
         "当前审计记录管理写操作（修改用户角色、运行时设置）。登录、审批与文件操作尚未接入审计。",
         "Audit currently records admin writes (user role changes and runtime settings). Login, approvals, and file operations are not audited yet.",
         "يسجّل التدقيق حاليًا عمليات الكتابة الإدارية (تغيير أدوار المستخدمين وإعدادات التشغيل). لم يتم بعد تدقيق تسجيل الدخول والموافقات وعمليات الملفات.",
+    ),
+    (
+        AdminTextKey::DevicesIntro,
+        "此处只显示当前登录用户的设备绑定：online 原样来自服务端当前连接状态，不做推测；已撤销设备保留显示但不可再次撤销。撤销成功后自动重新读取列表；服务端尚未提供设备审批、配对码或远程操作，本页不提供批准按钮。",
+        "Only the signed-in user's device bindings appear here: online comes directly from the server's current connection state and is never inferred; revoked devices stay visible and cannot be revoked again. A successful revocation reloads the list. The server provides no device approval, pairing code, or remote operation yet, so this page offers no approve button.",
+        "تظهر هنا ارتباطات أجهزة المستخدم المسجّل فقط: تأتي online مباشرةً من حالة الاتصال الحالية في الخادم ولا تُستنتج أبدًا؛ وتبقى الأجهزة الملغاة ظاهرة ولا يمكن إبطالها مجددًا. بعد نجاح الإبطال تُعاد قراءة القائمة. لا يوفّر الخادم بعد موافقة الأجهزة أو رمز الاقتران أو التحكم عن بُعد، لذلك لا تعرض الصفحة زر موافقة.",
+    ),
+    (
+        AdminTextKey::DevicesEmpty,
+        "当前账号还没有绑定设备。",
+        "No devices are bound to this account yet.",
+        "لم تُربط أي أجهزة بهذا الحساب بعد.",
+    ),
+    (AdminTextKey::DeviceOnline, "在线", "Online", "متصل"),
+    (AdminTextKey::DeviceOffline, "离线", "Offline", "غير متصل"),
+    (AdminTextKey::DeviceRevoked, "已撤销", "Revoked", "ملغى"),
+    (
+        AdminTextKey::DeviceLastSeen,
+        "最近活动",
+        "Last seen",
+        "آخر ظهور",
+    ),
+    (AdminTextKey::DeviceNeverSeen, "从未", "Never", "أبدًا"),
+    (
+        AdminTextKey::DeviceBinding,
+        "绑定信息",
+        "Binding",
+        "الارتباط",
+    ),
+    (
+        AdminTextKey::DeviceBoundAt,
+        "绑定时间",
+        "Bound",
+        "وقت الارتباط",
+    ),
+    (AdminTextKey::DeviceRevoke, "撤销", "Revoke", "إبطال"),
+    (
+        AdminTextKey::DeviceRevokeConfirmBody,
+        "确认撤销此设备？撤销后它会立即断开且无法恢复，需要重新绑定新设备。",
+        "Revoke this device? It will be disconnected immediately and cannot be restored; it must be bound again as a new device.",
+        "هل تريد إبطال هذا الجهاز؟ سيُفصل فورًا ولا يمكن استعادته؛ يجب ربطه مجددًا كجهاز جديد.",
+    ),
+    (
+        AdminTextKey::DeviceRevokeConfirm,
+        "确认撤销",
+        "Confirm revoke",
+        "تأكيد الإبطال",
+    ),
+    (AdminTextKey::DeviceRevokeCancel, "取消", "Cancel", "إلغاء"),
+    (
+        AdminTextKey::DeviceRevoking,
+        "正在撤销…",
+        "Revoking…",
+        "جارٍ الإبطال…",
+    ),
+    (
+        AdminTextKey::DeviceRevokeSuccess,
+        "设备已撤销，列表已刷新。",
+        "Device revoked; the list was refreshed.",
+        "تم إبطال الجهاز وتحديث القائمة.",
+    ),
+    (
+        AdminTextKey::DeviceRevokeFailed,
+        "设备撤销失败",
+        "Device revocation failed",
+        "فشل إبطال الجهاز",
+    ),
+    (
+        AdminTextKey::DeviceForbiddenTitle,
+        "设备操作被拒绝",
+        "Device action denied",
+        "تم رفض إجراء الجهاز",
+    ),
+    (
+        AdminTextKey::DeviceForbiddenBody,
+        "服务器拒绝对设备列表或撤销的访问（需要 chat:read 权限）。设备状态未更改。",
+        "The server denied access to the device list or revocation (chat:read is required). Device state was not changed.",
+        "رفض الخادم الوصول إلى قائمة الأجهزة أو إبطالها (يلزم إذن chat:read). لم تتغير حالة الأجهزة.",
+    ),
+    (
+        AdminTextKey::DeviceNotFoundBody,
+        "该设备不存在、不属于当前账号，或已经无法访问（服务端不区分这些情况）。",
+        "The device does not exist, does not belong to this account, or is no longer accessible (the server does not distinguish these cases).",
+        "الجهاز غير موجود أو لا يتبع هذا الحساب أو لم يعد متاحًا (لا يميّز الخادم بين هذه الحالات).",
+    ),
+    (
+        AdminTextKey::DeviceUnsupportedBody,
+        "当前客户端实现不支持设备列表或撤销，页面不会伪造设备或在线状态。",
+        "This client implementation does not support device listing or revocation; the page will not fake devices or online state.",
+        "لا يدعم هذا العميل عرض الأجهزة أو إبطالها؛ لن تعرض الصفحة أجهزة أو حالة اتصال وهمية.",
     ),
     (
         AdminTextKey::SettingsIntro,
@@ -1658,9 +2026,9 @@ const ADMIN_TEXT: &[(AdminTextKey, &str, &str, &str)] = &[
     ),
     (
         AdminTextKey::UnimplementedBody,
-        "本页不提供以下功能的图表或按钮：Monitor 指标（overview / performance）、Queue、Cache、Diagnostics、Shares / Personas、DataStores、备份 / 导出 / 保留策略，以及用户删除 / 禁用 / 邀请 / 重置口令 / 强制下线。运行时设置位于「设置」分区；模型服务商与模型在「模型」页面管理，用量与账单位于「计费」页面。",
-        "This page provides no charts or buttons for: Monitor (overview / performance), Queue, Cache, Diagnostics, Shares / Personas, DataStores, backup / export / retention, or user delete / disable / invite / password reset / force logout. Runtime settings are in the Settings tab; model providers and models are managed on the Models page, and usage and billing appear on the Billing page.",
-        "لا توفّر هذه الصفحة رسومًا بيانية أو أزرارًا لما يلي: مقاييس Monitor (النظرة العامة / الأداء)، والطابور، والتخزين المؤقت، والتشخيصات، والمشاركات / الشخصيات، ومخازن البيانات، والنسخ الاحتياطي / التصدير / الاحتفاظ، وحذف المستخدم / تعطيله / دعوته / إعادة تعيين كلمة مروره / إخراجه القسري. توجد إعدادات التشغيل في تبويب الإعدادات؛ وتُدار مزوّدات النماذج والنماذج في صفحة النماذج، ويظهر الاستخدام والفوترة في صفحة الفوترة.",
+        "本页不提供以下功能的图表或按钮：Monitor 指标（overview / performance）、Queue、Cache、Diagnostics、Shares / Personas、DataStores、备份 / 导出 / 保留策略，以及用户删除 / 禁用 / 邀请 / 重置口令 / 强制下线。设备审批、配对码与远程设备操作同样尚未实现；真实的设备列表与撤销位于「设备」分区，运行时设置位于「设置」分区；模型服务商与模型在「模型」页面管理，用量与账单位于「计费」页面。",
+        "This page provides no charts or buttons for: Monitor (overview / performance), Queue, Cache, Diagnostics, Shares / Personas, DataStores, backup / export / retention, or user delete / disable / invite / password reset / force logout. Device approval, pairing codes, and remote device operations are also not implemented; the real device list and revocation live in the Devices tab, and runtime settings in the Settings tab. Model providers and models are managed on the Models page, and usage and billing appear on the Billing page.",
+        "لا توفّر هذه الصفحة رسومًا بيانية أو أزرارًا لما يلي: مقاييس Monitor (النظرة العامة / الأداء)، والطابور، والتخزين المؤقت، والتشخيصات، والمشاركات / الشخصيات، ومخازن البيانات، والنسخ الاحتياطي / التصدير / الاحتفاظ، وحذف المستخدم / تعطيله / دعوته / إعادة تعيين كلمة مروره / إخراجه القسري. كما لم تُنفّذ بعد موافقة الأجهزة ورموز الاقتران والتحكم عن بُعد؛ توجد قائمة الأجهزة الحقيقية وإبطالها في تبويب الأجهزة، وإعدادات التشغيل في تبويب الإعدادات؛ وتُدار مزوّدات النماذج والنماذج في صفحة النماذج، ويظهر الاستخدام والفوترة في صفحة الفوترة.",
     ),
 ];
 
@@ -1723,6 +2091,27 @@ pub fn error_title(lang: Lang, error: &AdminError) -> &'static str {
 /// 错误正文（本地化）；HTTP 错误追加真实状态码。
 pub fn error_body(lang: Lang, error: &AdminError) -> String {
     let body = text(lang, error_body_key(error.kind));
+    match error.status {
+        Some(status) => format!("{body} (HTTP {status})"),
+        None => body.to_owned(),
+    }
+}
+
+fn device_error_title(lang: Lang, error: &AdminError) -> &'static str {
+    if error.kind == AdminErrorKind::Forbidden {
+        text(lang, AdminTextKey::DeviceForbiddenTitle)
+    } else {
+        error_title(lang, error)
+    }
+}
+
+fn device_error_body(lang: Lang, error: &AdminError) -> String {
+    let body = match error.kind {
+        AdminErrorKind::Forbidden => text(lang, AdminTextKey::DeviceForbiddenBody),
+        AdminErrorKind::NotFound => text(lang, AdminTextKey::DeviceNotFoundBody),
+        AdminErrorKind::Unsupported => text(lang, AdminTextKey::DeviceUnsupportedBody),
+        _ => return error_body(lang, error),
+    };
     match error.status {
         Some(status) => format!("{body} (HTTP {status})"),
         None => body.to_owned(),
@@ -1841,8 +2230,9 @@ fn compact_details(value: &serde_json::Value) -> String {
 /// 可独立挂载的 Admin 页面实体。
 ///
 /// 用 `cx.new(|_| AdminPage::new(client, theme, lang))` 创建；首次渲染自动加载用户列表，
-/// 进入 Audit / Settings 分区时加载对应数据。写操作只来自真实按钮点击或宿主调用
-/// [`AdminPage::change_role`] / [`AdminPage::save_setting`]。
+/// 进入 Devices / Audit / Settings 分区时加载对应数据。写操作只来自真实按钮点击或宿主
+/// 调用 [`AdminPage::change_role`] / [`AdminPage::revoke_device`] /
+/// [`AdminPage::save_setting`]。
 pub struct AdminPage {
     controller: AdminController,
     theme: DshTheme,
@@ -1926,6 +2316,14 @@ impl AdminPage {
                     self.refresh_users(cx);
                 }
             }
+            AdminSection::Devices => {
+                let idle = matches!(self.controller.devices_phase(), AdminPhase::Idle);
+                let stale_ready = self.controller.devices_is_stale()
+                    && matches!(self.controller.devices_phase(), AdminPhase::Ready(_));
+                if (idle || stale_ready) && !self.controller.devices_phase().is_loading() {
+                    self.refresh_devices(cx);
+                }
+            }
             AdminSection::Audit => {
                 let idle = matches!(self.controller.audit_phase(), AdminPhase::Idle);
                 if (idle || self.controller.audit_is_stale())
@@ -1946,6 +2344,7 @@ impl AdminPage {
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
         match self.controller.section() {
             AdminSection::Users => self.refresh_users(cx),
+            AdminSection::Devices => self.refresh_devices(cx),
             AdminSection::Audit => self.refresh_audit(cx),
             AdminSection::Settings => self.refresh_settings(cx),
         }
@@ -1967,6 +2366,61 @@ impl AdminPage {
             let _ = this.update(cx, |page, cx| {
                 if let Some(event) = page.controller.apply_users_load(epoch, result) {
                     cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// 重新读取当前用户的真实设备列表；加载或撤销进行中时返回 `false`。
+    pub fn refresh_devices(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(epoch) = self.controller.begin_devices_load() else {
+            return false;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .list_devices()
+                .await
+                .map_err(|error| AdminError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                if let Some(event) = page.controller.apply_devices_load(epoch, result) {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// 提交一次已在界面上二次确认的设备撤销；未确认、设备未知 / 已撤销或提交中返回 `false`。
+    ///
+    /// 成功只记录服务端回执；随后重新读取设备列表，让 online / revoked_at 以服务端为准。
+    pub fn revoke_device(&mut self, device_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(epoch) = self.controller.begin_revoke(device_id) else {
+            return false;
+        };
+        let source = self.controller.source().clone();
+        let target = device_id.to_owned();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .revoke_device(target)
+                .await
+                .map_err(|error| AdminError::from_client(&error));
+            let _ = this.update(cx, |page, cx| {
+                if let Some(event) = page.controller.apply_revoke(epoch, result) {
+                    cx.emit(event);
+                }
+                // 成功后只按服务端重新读取列表；不在本地推测其它设备的在线状态。
+                if page.controller.section() == AdminSection::Devices
+                    && page.controller.devices_is_stale()
+                {
+                    page.refresh_devices(cx);
                 }
                 cx.notify();
             });
@@ -2022,7 +2476,7 @@ impl AdminPage {
         true
     }
 
-    /// 切换分区；进入 Audit / Settings 时按真实状态按需读取。
+    /// 切换分区；进入 Devices / Audit / Settings 时按真实状态按需读取。
     pub fn select_section(&mut self, section: AdminSection, cx: &mut Context<Self>) {
         if self.controller.select_section(section) {
             cx.notify();
@@ -2231,6 +2685,10 @@ impl AdminPage {
         self.select_section(AdminSection::Users, cx);
     }
 
+    fn on_section_devices_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_section(AdminSection::Devices, cx);
+    }
+
     fn on_section_audit_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.select_section(AdminSection::Audit, cx);
     }
@@ -2250,6 +2708,44 @@ impl AdminPage {
 
     fn on_dismiss_feedback(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.controller.clear_role_feedback();
+        cx.notify();
+    }
+
+    fn on_device_revoke_request(
+        &mut self,
+        device_id: String,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.controller.request_revoke(&device_id) {
+            cx.notify();
+        }
+    }
+
+    fn on_device_revoke_cancel(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.cancel_revoke() {
+            cx.notify();
+        }
+    }
+
+    fn on_device_revoke_confirm(
+        &mut self,
+        device_id: String,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.revoke_device(&device_id, cx);
+    }
+
+    fn on_device_dismiss_feedback(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.controller.clear_revoke_feedback();
         cx.notify();
     }
 
@@ -2514,6 +3010,15 @@ impl AdminPage {
                     .disabled(active == AdminSection::Users)
                     .accessibility_id("admin-tab-users")
                     .on_click(cx.listener(Self::on_section_users_click)),
+            )
+            .child(
+                Button::outline("admin-tab-devices", palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::HardDrive)
+                    .label(text(lang, AdminSection::Devices.label_key()))
+                    .disabled(active == AdminSection::Devices)
+                    .accessibility_id("admin-tab-devices")
+                    .on_click(cx.listener(Self::on_section_devices_click)),
             )
             .child(
                 Button::outline("admin-tab-audit", palette)
@@ -2924,6 +3429,399 @@ impl AdminPage {
                     .child(actions),
             )
             .into_any_element()
+    }
+
+    // ------------------------------------------------------------------ Devices
+
+    fn device_error_card(
+        palette: Palette,
+        lang: Lang,
+        id: &'static str,
+        error: &AdminError,
+        action: Option<AnyElement>,
+    ) -> AnyElement {
+        Self::state_card(
+            palette,
+            id,
+            Self::error_icon(error),
+            palette.accessible.error,
+            device_error_title(lang, error),
+            device_error_body(lang, error),
+            action,
+        )
+    }
+
+    fn devices_view(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        // 403：服务器明确拒绝设备接口。只显示真实无权限状态，不渲染设备或撤销控件。
+        if let Some(error) = self.controller.devices_phase().failure()
+            && error.is_forbidden()
+        {
+            return Self::device_error_card(
+                palette,
+                lang,
+                "admin-devices-forbidden",
+                error,
+                Some(Self::retry_action(
+                    palette,
+                    lang,
+                    "admin-devices-forbidden-retry",
+                    cx,
+                )),
+            );
+        }
+
+        let intro = Self::card(palette)
+            .id("admin-devices-intro")
+            .accessibility_id("admin-devices-intro")
+            .p(px(DSH_SPACE_12))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_start()
+                    .gap(px(DSH_SPACE_6))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconKind::Info)
+                            .size(14.0)
+                            .color(color(palette.label.tertiary)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(lang, AdminTextKey::DevicesIntro)),
+                    ),
+            );
+
+        let feedback: Option<AnyElement> = match self.controller.revoke_feedback() {
+            AdminPhase::Idle => None,
+            AdminPhase::Loading => Some(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        Icon::new(IconKind::Spinner)
+                            .size(14.0)
+                            .color(color(palette.label.tertiary)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(format!(
+                            "{} {}",
+                            text(lang, AdminTextKey::DeviceRevoking),
+                            self.controller.pending_revoke_target().unwrap_or_default()
+                        )),
+                    )
+                    .into_any_element(),
+            ),
+            AdminPhase::Ready(receipt) => Some(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_8))
+                    .child(
+                        Icon::new(IconKind::CircleCheck)
+                            .size(16.0)
+                            .color(color(palette.accessible.success)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(format!(
+                            "{} — {}: {}",
+                            text(lang, AdminTextKey::DeviceRevokeSuccess),
+                            text(lang, AdminTextKey::DeviceRevoke),
+                            receipt.device_id
+                        )),
+                    )
+                    .child(
+                        Button::ghost("admin-device-dismiss-feedback", palette)
+                            .size(ButtonSize::Sm)
+                            .icon(IconKind::Close)
+                            .aria_label(text(lang, AdminTextKey::DeviceRevokeCancel))
+                            .accessibility_id("admin-device-dismiss-feedback")
+                            .on_click(cx.listener(Self::on_device_dismiss_feedback)),
+                    )
+                    .into_any_element(),
+            ),
+            AdminPhase::Failed(error) => {
+                let dismiss = Button::ghost("admin-device-dismiss-feedback", palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Close)
+                    .aria_label(text(lang, AdminTextKey::DeviceRevokeCancel))
+                    .accessibility_id("admin-device-dismiss-feedback")
+                    .on_click(cx.listener(Self::on_device_dismiss_feedback))
+                    .into_any_element();
+                Some(Self::state_card(
+                    palette,
+                    "admin-device-revoke-error",
+                    Self::error_icon(error),
+                    palette.accessible.error,
+                    text(lang, AdminTextKey::DeviceRevokeFailed),
+                    device_error_body(lang, error),
+                    Some(dismiss),
+                ))
+            }
+        };
+
+        let body: AnyElement = match self.controller.devices_phase() {
+            AdminPhase::Idle | AdminPhase::Loading => Self::loading_card(palette, lang),
+            AdminPhase::Failed(error) => Self::device_error_card(
+                palette,
+                lang,
+                "admin-devices-error",
+                error,
+                Some(Self::retry_action(palette, lang, "admin-devices-retry", cx)),
+            ),
+            AdminPhase::Ready(list) => {
+                if list.devices.is_empty() {
+                    Self::state_card(
+                        palette,
+                        "admin-devices-empty",
+                        IconKind::HardDrive,
+                        palette.label.tertiary,
+                        text(lang, AdminTextKey::DevicesEmpty),
+                        String::new(),
+                        None,
+                    )
+                } else {
+                    let busy = self.controller.revoke_pending();
+                    let mut card = Self::card(palette)
+                        .id("admin-devices-list")
+                        .accessibility_id("admin-devices-list");
+                    for (index, device) in list.devices.iter().enumerate() {
+                        if index > 0 {
+                            card = card.child(Self::divider(palette));
+                        }
+                        let confirming = self.controller.pending_revoke_confirmation()
+                            == Some(device.device_id.as_str());
+                        card = card.child(Self::device_row(
+                            palette, lang, device, confirming, busy, cx,
+                        ));
+                    }
+                    card.into_any_element()
+                }
+            }
+        };
+
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(intro)
+            .when_some(feedback, |this, feedback| this.child(feedback))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn device_row(
+        palette: Palette,
+        lang: Lang,
+        device: &Device,
+        confirming: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state_badge = if device.is_revoked() {
+            Badge::new(palette, text(lang, AdminTextKey::DeviceRevoked)).tone(BadgeTone::Danger)
+        } else if device.online {
+            Badge::new(palette, text(lang, AdminTextKey::DeviceOnline)).tone(BadgeTone::Success)
+        } else {
+            Badge::new(palette, text(lang, AdminTextKey::DeviceOffline)).tone(BadgeTone::Neutral)
+        };
+        let last_seen = device
+            .last_seen_at
+            .map(format_timestamp)
+            .unwrap_or_else(|| text(lang, AdminTextKey::DeviceNeverSeen).to_owned());
+        let mut activity = format!(
+            "{}: {} · {}: {last_seen}",
+            text(lang, AdminTextKey::DeviceBoundAt),
+            format_timestamp(device.created_at),
+            text(lang, AdminTextKey::DeviceLastSeen),
+        );
+        if let Some(revoked_at) = device.revoked_at {
+            activity.push_str(&format!(
+                " · {}: {}",
+                text(lang, AdminTextKey::DeviceRevoked),
+                format_timestamp(revoked_at)
+            ));
+        }
+        let binding = format!(
+            "{}: {} · key_id {}",
+            text(lang, AdminTextKey::DeviceBinding),
+            device.algorithm,
+            device.key_id
+        );
+
+        // 已撤销设备只展示服务端终态，不提供撤销或后端不存在的批准按钮。
+        let mut actions = div()
+            .flex_row_dir(cx)
+            .items_center()
+            .flex_wrap()
+            .gap(px(DSH_SPACE_6))
+            .min_w_0();
+        if !device.is_revoked() && !confirming {
+            let target = device.device_id.clone();
+            actions = actions.child(
+                Button::outline(format!("admin-device-revoke-{}", device.device_id), palette)
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Trash)
+                    .label(text(lang, AdminTextKey::DeviceRevoke))
+                    .disabled(busy)
+                    .aria_label(format!(
+                        "{}: {}",
+                        text(lang, AdminTextKey::DeviceRevoke),
+                        device.device_id
+                    ))
+                    .accessibility_id(format!("admin-device-revoke-{}", device.device_id))
+                    .on_click(cx.listener(
+                        move |this: &mut AdminPage,
+                              event: &ClickEvent,
+                              window: &mut Window,
+                              cx: &mut Context<AdminPage>| {
+                            this.on_device_revoke_request(target.clone(), event, window, cx);
+                        },
+                    )),
+            );
+        }
+
+        let mut entry = div().v_flex().w_full().min_w_0().child(
+            div()
+                .id(format!("admin-device-{}", device.device_id))
+                .accessibility_id(format!("admin-device-{}", device.device_id))
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(DSH_SPACE_10))
+                .w_full()
+                .min_w_0()
+                .min_h(px(ADMIN_ROW_MIN_HEIGHT))
+                .p(px(DSH_SPACE_12))
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(DSH_SPACE_2))
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.primary)),
+                                DSH_TYPE_CONTROL_STRONG,
+                            )
+                            .child(device.device_id.clone()),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(binding),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.tertiary)),
+                                DSH_TYPE_MICRO,
+                            )
+                            .child(activity),
+                        ),
+                )
+                .child(
+                    div()
+                        .v_flex()
+                        .items_end()
+                        .gap(px(DSH_SPACE_6))
+                        .min_w_0()
+                        .child(state_badge)
+                        .child(actions),
+                ),
+        );
+
+        if confirming && !device.is_revoked() && !busy {
+            let target = device.device_id.clone();
+            entry = entry.child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(DSH_SPACE_8))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(DSH_SPACE_12))
+                    .pb(px(DSH_SPACE_12))
+                    .child(
+                        apply_type(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.error)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(lang, AdminTextKey::DeviceRevokeConfirmBody)),
+                    )
+                    .child(
+                        Button::ghost(format!("admin-device-cancel-{}", device.device_id), palette)
+                            .size(ButtonSize::Sm)
+                            .label(text(lang, AdminTextKey::DeviceRevokeCancel))
+                            .accessibility_id(format!("admin-device-cancel-{}", device.device_id))
+                            .on_click(cx.listener(Self::on_device_revoke_cancel)),
+                    )
+                    .child(
+                        Button::danger(
+                            format!("admin-device-confirm-{}", device.device_id),
+                            palette,
+                        )
+                        .size(ButtonSize::Sm)
+                        .icon(IconKind::Trash)
+                        .label(text(lang, AdminTextKey::DeviceRevokeConfirm))
+                        .aria_label(format!(
+                            "{}: {}",
+                            text(lang, AdminTextKey::DeviceRevokeConfirm),
+                            device.device_id
+                        ))
+                        .accessibility_id(format!("admin-device-confirm-{}", device.device_id))
+                        .on_click(cx.listener(
+                            move |this: &mut AdminPage,
+                                  event: &ClickEvent,
+                                  window: &mut Window,
+                                  cx: &mut Context<AdminPage>| {
+                                this.on_device_revoke_confirm(target.clone(), event, window, cx);
+                            },
+                        )),
+                    ),
+            );
+        }
+
+        entry.into_any_element()
     }
 
     // ------------------------------------------------------------------ Audit
@@ -3629,6 +4527,7 @@ impl AdminPage {
     fn content(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
         let section: AnyElement = match self.controller.section() {
             AdminSection::Users => self.users_view(palette, lang, cx),
+            AdminSection::Devices => self.devices_view(palette, lang, cx),
             AdminSection::Audit => self.audit_view(palette, lang, cx),
             AdminSection::Settings => self.settings_view(palette, lang, cx),
         };
@@ -3646,6 +4545,9 @@ impl AdminPage {
 fn active_loading(section: AdminSection, controller: &AdminController) -> bool {
     match section {
         AdminSection::Users => controller.users_phase().is_loading(),
+        AdminSection::Devices => {
+            controller.devices_phase().is_loading() || controller.revoke_pending()
+        }
         AdminSection::Audit => controller.audit_phase().is_loading(),
         AdminSection::Settings => {
             controller.settings_phase().is_loading() || controller.setting_save_pending()
@@ -3701,7 +4603,8 @@ mod tests {
 
     use chiron_client::{
         AdminUser, AdminUserPage, AdminUserQuery, AuditEvent, AuditPage, AuditQuery, ClientError,
-        RuntimeSettingView, RuntimeSettingsView, TransportErrorKind,
+        Device, DeviceList, RevokeDeviceResult, RuntimeSettingView, RuntimeSettingsView,
+        TransportErrorKind,
     };
 
     // 不 `use super::*`：gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏并导致递归。
@@ -3709,9 +4612,10 @@ mod tests {
         ADMIN_ASSIGNABLE_ROLES, ADMIN_ROLE_ADMIN, ADMIN_ROLE_LEGACY_USER, ADMIN_ROLE_MEMBER,
         ADMIN_ROLE_OWNER, ADMIN_ROLE_READONLY, ADMIN_TEXT, AdminController, AdminError,
         AdminErrorKind, AdminEvent, AdminFuture, AdminPage, AdminPhase, AdminSection, AdminSource,
-        AdminTextKey, RoleChangeReceipt, RuntimeSettingSaveReceipt, SettingEditorKind, error_body,
-        error_title, format_timestamp, page_info, role_label, role_tone, setting_draft_value,
-        setting_editor_kind, setting_error_body, setting_error_title, setting_value_draft, text,
+        AdminTextKey, RoleChangeReceipt, RuntimeSettingSaveReceipt, SettingEditorKind,
+        device_error_body, device_error_title, error_body, error_title, format_timestamp,
+        page_info, role_label, role_tone, setting_draft_value, setting_editor_kind,
+        setting_error_body, setting_error_title, setting_value_draft, text,
     };
     use crate::components::BadgeTone;
     use crate::dsh_theme::dsh_theme_for;
@@ -3723,16 +4627,21 @@ mod tests {
         users: Option<Result<AdminUserPage, ClientError>>,
         role: Option<Result<AdminUser, ClientError>>,
         audit: Option<Result<AuditPage, ClientError>>,
+        devices: Option<Result<DeviceList, ClientError>>,
+        revoke: Option<Result<RevokeDeviceResult, ClientError>>,
         settings: Option<Result<RuntimeSettingsView, ClientError>>,
         setting_update: Option<Result<RuntimeSettingView, ClientError>>,
         users_calls: u32,
         role_calls: u32,
         audit_calls: u32,
+        devices_calls: u32,
+        revoke_calls: u32,
         settings_calls: u32,
         setting_update_calls: u32,
         last_users_query: Option<AdminUserQuery>,
         last_role_request: Option<(String, String)>,
         last_audit_query: Option<AuditQuery>,
+        last_revoke_request: Option<String>,
         last_setting_update: Option<(String, serde_json::Value, u64)>,
     }
 
@@ -3751,6 +4660,10 @@ mod tests {
                     users: Some(users),
                     role: Some(role),
                     audit: Some(audit),
+                    devices: Some(Ok(DeviceList::default())),
+                    revoke: Some(Err(ClientError::Unsupported(
+                        "fake revoke result must be set".to_owned(),
+                    ))),
                     ..FakeState::default()
                 }),
             }
@@ -3766,6 +4679,14 @@ mod tests {
 
         fn set_audit(&self, result: Result<AuditPage, ClientError>) {
             self.state.lock().expect("fake state").audit = Some(result);
+        }
+
+        fn set_devices(&self, result: Result<DeviceList, ClientError>) {
+            self.state.lock().expect("fake state").devices = Some(result);
+        }
+
+        fn set_revoke(&self, result: Result<RevokeDeviceResult, ClientError>) {
+            self.state.lock().expect("fake state").revoke = Some(result);
         }
 
         fn set_settings(&self, result: Result<RuntimeSettingsView, ClientError>) {
@@ -3802,6 +4723,19 @@ mod tests {
                 .lock()
                 .expect("fake state")
                 .last_audit_query
+                .clone()
+        }
+
+        fn device_stats(&self) -> (u32, u32) {
+            let state = self.state.lock().expect("fake state");
+            (state.devices_calls, state.revoke_calls)
+        }
+
+        fn last_revoke_request(&self) -> Option<String> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .last_revoke_request
                 .clone()
         }
 
@@ -3851,6 +4785,32 @@ mod tests {
                 state.audit_calls += 1;
                 state.last_audit_query = Some(query);
                 state.audit.clone().expect("fake audit result must be set")
+            })
+        }
+
+        fn list_devices(&self) -> AdminFuture<'_, Result<DeviceList, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.devices_calls += 1;
+                state
+                    .devices
+                    .clone()
+                    .expect("fake devices result must be set")
+            })
+        }
+
+        fn revoke_device(
+            &self,
+            device_id: String,
+        ) -> AdminFuture<'_, Result<RevokeDeviceResult, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.revoke_calls += 1;
+                state.last_revoke_request = Some(device_id);
+                state
+                    .revoke
+                    .clone()
+                    .expect("fake revoke result must be set")
             })
         }
 
@@ -3974,6 +4934,38 @@ mod tests {
         let result = block_on_ready(source.list_audit(query))
             .map_err(|error| AdminError::from_client(&error));
         controller.apply_audit_load(epoch, result)
+    }
+
+    fn device(
+        id: &str,
+        online: bool,
+        revoked_at: Option<i64>,
+        last_seen_at: Option<i64>,
+    ) -> Device {
+        Device {
+            device_id: id.to_owned(),
+            key_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            algorithm: "ed25519".to_owned(),
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_200,
+            last_seen_at,
+            revoked_at,
+            online,
+        }
+    }
+
+    fn device_list(devices: Vec<Device>) -> DeviceList {
+        DeviceList { devices }
+    }
+
+    fn load_devices(
+        controller: &mut AdminController,
+        source: &Arc<FakeSource>,
+    ) -> Option<AdminEvent> {
+        let epoch = controller.begin_devices_load().expect("begin devices load");
+        let result =
+            block_on_ready(source.list_devices()).map_err(|error| AdminError::from_client(&error));
+        controller.apply_devices_load(epoch, result)
     }
 
     fn change_role(
@@ -4680,8 +5672,9 @@ mod tests {
         assert_eq!(page_info(Lang::EnUs, 0, 0, 0, 2), "Page 1 / 1 · 0–0 / 0");
         assert_eq!(page_info(Lang::Ar, 0, 2, 5, 2), "صفحة 1 / 3 · 1–2 / 5");
 
-        assert_eq!(AdminSection::ALL.len(), 3);
+        assert_eq!(AdminSection::ALL.len(), 4);
         assert_eq!(AdminSection::Users.label_key(), AdminTextKey::TabUsers);
+        assert_eq!(AdminSection::Devices.label_key(), AdminTextKey::TabDevices);
         assert_eq!(AdminSection::Audit.label_key(), AdminTextKey::TabAudit);
         assert_eq!(
             AdminSection::Settings.label_key(),
@@ -4690,6 +5683,10 @@ mod tests {
         assert_ne!(
             AdminSection::Users.label_key(),
             AdminSection::Audit.label_key()
+        );
+        assert_ne!(
+            AdminSection::Devices.label_key(),
+            AdminSection::Users.label_key()
         );
     }
 
@@ -5140,6 +6137,293 @@ mod tests {
     }
 
     #[test]
+    fn devices_use_server_state_require_confirmation_refresh_and_keep_real_failures() {
+        let source = Arc::new(FakeSource::new(
+            Ok(empty_page()),
+            Ok(user("usr_member", "member")),
+            Ok(empty_audit()),
+        ));
+        let mut controller = AdminController::new(source.clone());
+        assert!(controller.select_section(AdminSection::Devices));
+        assert_eq!(controller.devices_phase(), &AdminPhase::Idle);
+        assert!(controller.devices_list().is_none());
+        assert_eq!(controller.pending_revoke_confirmation(), None);
+        assert!(!controller.revoke_pending());
+        assert!(!controller.devices_is_stale());
+
+        // 无客户端能力（Unsupported）是真实失败，不是空列表。
+        source.set_devices(Err(ClientError::Unsupported("no device API".to_owned())));
+        assert_eq!(load_devices(&mut controller, &source), None);
+        let unsupported = *controller.devices_phase().failure().expect("unsupported");
+        assert_eq!(unsupported.kind, AdminErrorKind::Unsupported);
+        assert_eq!(unsupported.status, None);
+        assert!(controller.devices_list().is_none());
+        assert_eq!(
+            device_error_title(Lang::EnUs, &unsupported),
+            "Not supported by this client"
+        );
+        assert!(
+            device_error_body(Lang::EnUs, &unsupported).contains("does not support device listing")
+        );
+        assert_eq!(
+            device_error_body(Lang::ZhCn, &unsupported),
+            "当前客户端实现不支持设备列表或撤销，页面不会伪造设备或在线状态。"
+        );
+
+        // 401：发出 Shell 事件，并记录真实失败状态。
+        source.set_devices(Err(ClientError::Unauthenticated("expired".to_owned())));
+        assert_eq!(
+            load_devices(&mut controller, &source),
+            Some(AdminEvent::Unauthenticated)
+        );
+        assert!(
+            controller
+                .devices_phase()
+                .failure()
+                .expect("401")
+                .is_unauthenticated()
+        );
+        assert!(controller.devices_list().is_none());
+
+        // 403：独立无权限状态，设备接口提示需要 chat:read，并保留真实 HTTP 状态。
+        source.set_devices(Err(http_error(403, "forbidden")));
+        assert_eq!(load_devices(&mut controller, &source), None);
+        let forbidden = *controller.devices_phase().failure().expect("403");
+        assert!(forbidden.is_forbidden());
+        assert_eq!(forbidden.status, Some(403));
+        assert_eq!(
+            device_error_title(Lang::EnUs, &forbidden),
+            "Device action denied"
+        );
+        let body = device_error_body(Lang::EnUs, &forbidden);
+        assert!(body.contains("chat:read"), "{body}");
+        assert!(body.contains("HTTP 403"), "{body}");
+        assert!(controller.devices_list().is_none());
+
+        // 404：服务端不区分不存在 / 跨账号；设备文案与实际状态一致。
+        let not_found = AdminError {
+            kind: AdminErrorKind::NotFound,
+            status: Some(404),
+        };
+        let body = device_error_body(Lang::EnUs, &not_found);
+        assert!(body.contains("does not exist"), "{body}");
+        assert!(body.contains("HTTP 404"), "{body}");
+        assert_eq!(device_error_title(Lang::EnUs, &not_found), "Not found");
+
+        // 5xx：真实服务器失败，不展示空列表或旧设备。
+        source.set_devices(Err(http_error(500, "internal_error")));
+        assert_eq!(load_devices(&mut controller, &source), None);
+        assert_eq!(
+            controller.devices_phase().failure().expect("500").kind,
+            AdminErrorKind::Server
+        );
+        assert!(controller.devices_list().is_none());
+
+        // 成功列表：online / last_seen / revoked_at 原样保留，不从其它字段推导。
+        let initial = device_list(vec![
+            device("device-1", true, None, Some(1_700_000_000_100)),
+            device("device-2", false, None, None),
+            device(
+                "device-3",
+                false,
+                Some(1_700_000_000_200),
+                Some(1_700_000_000_150),
+            ),
+        ]);
+        source.set_devices(Ok(initial.clone()));
+        assert_eq!(load_devices(&mut controller, &source), None);
+        assert_eq!(controller.devices_list(), Some(&initial));
+        assert!(controller.devices_list().expect("list").devices[0].online);
+        assert!(controller.devices_list().expect("list").devices[2].is_revoked());
+        assert!(!controller.devices_is_stale());
+
+        // 第一次点击只进入二次确认，不调用 source；已撤销 / 未知设备不可撤销。
+        let (_, revoke_calls_before) = source.device_stats();
+        assert!(controller.request_revoke("device-1"));
+        assert_eq!(controller.pending_revoke_confirmation(), Some("device-1"));
+        assert_eq!(source.device_stats().1, revoke_calls_before);
+        assert!(!controller.request_revoke("device-1"));
+        assert!(!controller.request_revoke("missing-device"));
+        assert!(!controller.request_revoke("device-3"));
+        assert!(
+            controller.begin_revoke("device-2").is_none(),
+            "must confirm this device first"
+        );
+        assert!(controller.cancel_revoke());
+        assert_eq!(controller.pending_revoke_confirmation(), None);
+        assert!(!controller.cancel_revoke());
+
+        // 重新读取会丢弃尚未确认的撤销草稿。
+        assert!(controller.request_revoke("device-1"));
+        let epoch = controller.begin_devices_load().expect("reload");
+        assert_eq!(controller.pending_revoke_confirmation(), None);
+        let result =
+            block_on_ready(source.list_devices()).map_err(|error| AdminError::from_client(&error));
+        assert!(controller.apply_devices_load(epoch, result).is_none());
+        assert_eq!(controller.devices_list(), Some(&initial));
+
+        // 二次确认后提交；提交中不接受重复撤销或列表重载。
+        assert!(controller.request_revoke("device-1"));
+        let epoch = controller
+            .begin_revoke("device-1")
+            .expect("confirmed revoke");
+        assert!(controller.revoke_pending());
+        assert_eq!(controller.pending_revoke_target(), Some("device-1"));
+        assert_eq!(controller.pending_revoke_confirmation(), None);
+        assert!(!controller.request_revoke("device-2"));
+        assert!(controller.begin_revoke("device-1").is_none());
+        assert!(controller.begin_devices_load().is_none());
+        assert!(!controller.cancel_revoke());
+        assert_eq!(
+            source.last_revoke_request(),
+            None,
+            "no request until the page calls the source"
+        );
+
+        let receipt = RevokeDeviceResult {
+            device_id: "device-1".to_owned(),
+            revoked: true,
+            revoked_at: Some(1_700_000_000_300),
+        };
+        source.set_revoke(Ok(receipt.clone()));
+        let result = block_on_ready(source.revoke_device("device-1".to_owned()))
+            .map_err(|error| AdminError::from_client(&error));
+        assert_eq!(source.last_revoke_request().as_deref(), Some("device-1"));
+        assert_eq!(controller.apply_revoke(epoch, result), None);
+        assert_eq!(
+            controller.revoke_feedback(),
+            &AdminPhase::Ready(receipt.clone())
+        );
+        assert!(!controller.revoke_pending());
+        assert!(controller.devices_is_stale());
+        let old_list = controller
+            .devices_list()
+            .expect("old list still last real data");
+        assert!(
+            old_list.devices[0].online,
+            "revoke receipt does not invent a new online flag"
+        );
+        assert_eq!(old_list.devices[0].revoked_at, None);
+        // 重复 / 过期 epoch 不会再次应用。
+        assert!(controller.apply_revoke(epoch, Ok(receipt)).is_none());
+        assert!(!controller.revoke_pending());
+
+        // 成功后的刷新用服务端新列表替换；成功回执保留供横幅展示。
+        let refreshed = device_list(vec![
+            device(
+                "device-1",
+                false,
+                Some(1_700_000_000_300),
+                Some(1_700_000_000_100),
+            ),
+            device("device-2", false, None, None),
+            device(
+                "device-3",
+                false,
+                Some(1_700_000_000_200),
+                Some(1_700_000_000_150),
+            ),
+        ]);
+        source.set_devices(Ok(refreshed.clone()));
+        assert_eq!(load_devices(&mut controller, &source), None);
+        assert!(!controller.devices_is_stale());
+        assert_eq!(controller.devices_list(), Some(&refreshed));
+        assert!(!controller.devices_list().expect("fresh list").devices[0].online);
+        assert!(
+            !controller.request_revoke("device-1"),
+            "revoked device cannot be revoked again"
+        );
+        assert!(matches!(controller.revoke_feedback(), AdminPhase::Ready(_)));
+
+        // 回执与请求不一致：判为无效响应，不标记成功或过期。
+        controller.clear_revoke_feedback();
+        assert_eq!(controller.revoke_feedback(), &AdminPhase::Idle);
+        assert!(controller.request_revoke("device-2"));
+        let epoch = controller
+            .begin_revoke("device-2")
+            .expect("confirmed revoke");
+        source.set_revoke(Ok(RevokeDeviceResult {
+            device_id: "device-1".to_owned(),
+            revoked: true,
+            revoked_at: Some(1_700_000_000_400),
+        }));
+        let result = block_on_ready(source.revoke_device("device-2".to_owned()))
+            .map_err(|error| AdminError::from_client(&error));
+        assert_eq!(controller.apply_revoke(epoch, result), None);
+        let invalid = *controller
+            .revoke_feedback()
+            .failure()
+            .expect("invalid receipt");
+        assert_eq!(invalid.kind, AdminErrorKind::InvalidResponse);
+        assert!(!controller.devices_is_stale());
+        assert_eq!(
+            controller.devices_list().expect("list").devices[1].revoked_at,
+            None
+        );
+
+        // 404 撤销失败：真实失败状态，设备保持原样，不发未认证事件。
+        source.set_revoke(Err(http_error(404, "not_found")));
+        assert!(controller.request_revoke("device-2"));
+        let epoch = controller
+            .begin_revoke("device-2")
+            .expect("confirmed revoke");
+        let result = block_on_ready(source.revoke_device("device-2".to_owned()))
+            .map_err(|error| AdminError::from_client(&error));
+        assert_eq!(controller.apply_revoke(epoch, result), None);
+        let not_found = *controller.revoke_feedback().failure().expect("404 revoke");
+        assert_eq!(not_found.kind, AdminErrorKind::NotFound);
+        assert_eq!(not_found.status, Some(404));
+        assert!(!controller.devices_is_stale());
+        assert!(!controller.revoke_pending());
+        assert_eq!(
+            controller.devices_list().expect("list").devices[1].revoked_at,
+            None
+        );
+
+        // 403 撤销同样保留真实状态与设备文案。
+        source.set_revoke(Err(http_error(403, "forbidden")));
+        assert!(controller.request_revoke("device-2"));
+        let epoch = controller
+            .begin_revoke("device-2")
+            .expect("confirmed revoke");
+        let result = block_on_ready(source.revoke_device("device-2".to_owned()))
+            .map_err(|error| AdminError::from_client(&error));
+        assert_eq!(controller.apply_revoke(epoch, result), None);
+        let forbidden = *controller.revoke_feedback().failure().expect("403 revoke");
+        assert!(forbidden.is_forbidden());
+        let body = device_error_body(Lang::EnUs, &forbidden);
+        assert!(
+            body.contains("chat:read") && body.contains("HTTP 403"),
+            "{body}"
+        );
+
+        // 401 撤销：发出 Unauthenticated 事件并记录失败，不把设备标为已撤销。
+        source.set_revoke(Err(ClientError::Unauthenticated("expired".to_owned())));
+        assert!(controller.request_revoke("device-2"));
+        let epoch = controller
+            .begin_revoke("device-2")
+            .expect("confirmed revoke");
+        let result = block_on_ready(source.revoke_device("device-2".to_owned()))
+            .map_err(|error| AdminError::from_client(&error));
+        assert_eq!(
+            controller.apply_revoke(epoch, result),
+            Some(AdminEvent::Unauthenticated)
+        );
+        assert!(
+            controller
+                .revoke_feedback()
+                .failure()
+                .expect("401 revoke")
+                .is_unauthenticated()
+        );
+        assert!(!controller.devices_is_stale());
+        assert_eq!(
+            controller.devices_list().expect("list").devices[1].revoked_at,
+            None
+        );
+    }
+
+    #[test]
     fn page_constructors_setters_and_getters_work_without_rendering() {
         let source = Arc::new(FakeSource::new(
             Ok(empty_page()),
@@ -5149,6 +6433,7 @@ mod tests {
         let dynamic: Arc<dyn AdminSource> = source;
         let mut page = AdminPage::with_source(dynamic, ThemeName::ChironLight, Lang::EnUs);
         assert_eq!(page.controller().users_phase(), &AdminPhase::Idle);
+        assert_eq!(page.controller().devices_phase(), &AdminPhase::Idle);
         assert_eq!(page.controller().audit_phase(), &AdminPhase::Idle);
         assert_eq!(page.controller().settings_phase(), &AdminPhase::Idle);
         assert_eq!(page.controller().section(), AdminSection::Users);

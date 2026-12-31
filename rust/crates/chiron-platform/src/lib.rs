@@ -8,11 +8,16 @@
 //! - [`single_instance`]：基于独占 lock 文件的单实例守卫；
 //! - [`tray`]：Windows 托盘图标、未读角标、tooltip、原生菜单与回调事件解码；
 //! - [`notify`]：Windows 原生 toast 投递、通知去重与未读计数纯逻辑。
+//! - [`hello`]：Windows Hello 用户在场确认（WinRT `UserConsentVerifier`）；只有系统明确返回
+//!   `Verified` 才算通过，超时/窗口不可见/取消一律 fail-closed。
+//! - [`hotkey`]：全局快捷键解析、Windows `RegisterHotKey` 消息线程、事件通道与注销守卫。
 //!
 //! 非 Windows 平台保留可编译的 stub：路径、URL 与单实例逻辑与平台无关，
 //! 仅 [`secret::DpapiSecretStore`]、[`tray::TrayService`] 与 [`notify::NativeNotifier`]
 //! 在非 Windows 上返回明确错误。
 
+pub mod hello;
+pub mod hotkey;
 pub mod notify;
 pub mod paths;
 pub mod secret;
@@ -84,6 +89,19 @@ pub enum PlatformError {
     /// 系统通知当前不可用（被用户/组策略禁用，或应用未注册 AUMID）。
     #[error("notifications are unavailable: {0}")]
     NotificationsUnavailable(String),
+    /// Windows Hello 验证无法发起（没有可用/可见的 owner 窗口，或完成通道异常）。
+    ///
+    /// 调用方必须按未验证处理（fail-closed）。
+    #[error("windows hello cannot start verification: {0}")]
+    HelloUnavailable(String),
+    /// Windows Hello 验证在时限内没有得到结果。
+    ///
+    /// 已尽力取消系统操作；调用方必须按未验证处理（fail-closed）。
+    #[error("windows hello verification timed out after {timeout_ms} ms")]
+    HelloTimeout {
+        /// 等待的毫秒数。
+        timeout_ms: u64,
+    },
     /// Windows Runtime（WinRT）调用失败，携带操作名与 HRESULT。
     #[error("{operation} failed with Windows Runtime HRESULT 0x{code:08X}")]
     WindowsRuntime {

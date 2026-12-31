@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 21;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -50,6 +50,25 @@ const MIGRATION_V14: &str = include_str!("schema_v14.sql");
 /// 版本 15：按 (tenant_id, user_id) 隔离的设备身份绑定与证明 nonce 防重放
 /// （`devices` / `device_proof_nonces`）。
 const MIGRATION_V15: &str = include_str!("schema_v15.sql");
+
+/// 版本 16：按 (tenant_id, user_id) 隔离的用户 API Key 元数据（`api_keys`）。
+const MIGRATION_V16: &str = include_str!("schema_v16.sql");
+
+/// 版本 17：按 (tenant_id, user_id) 隔离的两步验证状态（密文密钥）与恢复码哈希。
+const MIGRATION_V17: &str = include_str!("schema_v17.sql");
+
+/// 版本 18：按 (tenant_id, user_id, session_id) 隔离的 Chat 附件元数据
+/// （`attachments`；字节存于服务端附件目录）。
+const MIGRATION_V18: &str = include_str!("schema_v18.sql");
+
+/// 版本 19：按租户隔离的 MCP server 配置（`mcp_servers`；环境变量只存名称引用）。
+const MIGRATION_V19: &str = include_str!("schema_v19.sql");
+
+/// 版本 20：知识库文档的真实分块（`knowledge_chunks`）与摄取任务（`ingest_jobs`）。
+const MIGRATION_V20: &str = include_str!("schema_v20.sql");
+
+/// 版本 21：工具审批的持久记录（`turn_approvals`）、索引与状态机/作用域触发器。
+const MIGRATION_V21: &str = include_str!("schema_v21.sql");
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -157,8 +176,26 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 15 {
         apply_v15(conn)?;
     }
+    if current < 16 {
+        apply_v16(conn)?;
+    }
+    if current < 17 {
+        apply_v17(conn)?;
+    }
+    if current < 18 {
+        apply_v18(conn)?;
+    }
+    if current < 19 {
+        apply_v19(conn)?;
+    }
+    if current < 20 {
+        apply_v20(conn)?;
+    }
+    if current < 21 {
+        apply_v21(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 15, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 21, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -315,6 +352,65 @@ fn apply_v14(conn: &mut Connection) -> StoreResult<()> {
 /// 明文票据；设备绑定由服务端在首次 Ed25519 证明成功时通过存储 API 写入。
 fn apply_v15(conn: &mut Connection) -> StoreResult<()> {
     apply_script(conn, MIGRATION_V15, "PRAGMA user_version = 15;")
+}
+
+/// 应用版本 16：新建按 (tenant_id, user_id) 隔离的用户 API Key 元数据表（`api_keys`）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v15 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引或版本号。迁移不写入任何 Key 行；明文只由网关在创建时
+/// 返回一次，本表只保存 SHA-256 摘要与非秘密展示标识。
+fn apply_v16(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V16, "PRAGMA user_version = 16;")
+}
+
+/// 应用版本 17：新建按 (tenant_id, user_id) 隔离的 2FA 状态与恢复码表。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v16 的表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引、触发器或版本号。迁移不写入任何 2FA 行：启用 2FA
+/// 是用户的显式动作，迁移不得替任何账号打开第二因素。
+fn apply_v17(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V17, "PRAGMA user_version = 17;")
+}
+
+/// 应用版本 18：新建按 (tenant_id, user_id, session_id) 隔离的附件元数据表、索引与作用域
+/// 触发器。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v17 的表或数据；整个升级在单个事务内完成，
+/// 失败时不会留下表、索引、触发器或版本号。迁移不写入任何附件行，也不会创建附件目录。
+fn apply_v18(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V18, "PRAGMA user_version = 18;")
+}
+
+/// 应用版本 19：新建按租户隔离的 MCP server 配置表。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v18 的表或数据；整个升级在单个事务内完成，
+/// 失败时不会留下表或版本号。迁移不写入任何 server 行，因此默认不会启动任何 MCP 进程。
+fn apply_v19(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V19, "PRAGMA user_version = 19;")
+}
+
+/// 应用版本 20：新建知识库分块表与摄取任务表（含索引、作用域触发器）。
+///
+/// 建表脚本只使用 `IF NOT EXISTS` 且不触碰 v1–v19 的表或数据；整个升级在单个事务内完成，
+/// 失败时不会留下表、索引、触发器或版本号。迁移不写入任何 chunk 或 job 行：已有文档在
+/// 第一次显式摄取前没有分块，检索也不会为它们伪造结果。
+///
+/// 事务提交后再尽力创建可选的 FTS5 索引（含同步触发器）；当前 SQLite 未编译 FTS5 时跳过，
+/// 检索自动回退到 `LIKE`，版本号仍为 20。FTS5 对象不属于版本化 schema，缺失时会在下一次
+/// 摄取 / 检索前重新尝试创建。
+fn apply_v20(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V20, "PRAGMA user_version = 20;")?;
+    let _ = crate::knowledge_ingest::ensure_knowledge_fts(conn);
+    Ok(())
+}
+
+/// 应用版本 21：新建工具审批的持久记录表、索引与作用域/状态机触发器。
+///
+/// 建表脚本只使用 `IF NOT EXISTS`，不触碰 v1–v20 的任何表或数据；整个升级在单个事务内
+/// 完成，失败时不会留下表、索引、触发器或版本号。迁移不写入任何审批记录：升级前不存在
+/// 可恢复的待审批调用，旧回合的遗留审批只会在启动恢复时被显式标为 `expired`。
+fn apply_v21(conn: &mut Connection) -> StoreResult<()> {
+    apply_script(conn, MIGRATION_V21, "PRAGMA user_version = 21;")
 }
 
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
@@ -2702,7 +2798,7 @@ mod tests {
     fn v12_to_v13_adds_tool_preferences_without_touching_existing_data() {
         let mut conn = open_v12_for_tool_preferences();
         assert_eq!(current_version(&conn).expect("v12 version"), 12);
-        assert_eq!(SCHEMA_VERSION, 15, "v15 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -2837,7 +2933,7 @@ mod tests {
     fn v13_to_v14_adds_model_providers_without_touching_existing_data() {
         let mut conn = open_v13_for_model_providers();
         assert_eq!(current_version(&conn).expect("v13 version"), 13);
-        assert_eq!(SCHEMA_VERSION, 15, "v15 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -3015,7 +3111,7 @@ mod tests {
     fn v14_to_v15_adds_device_identity_tables_without_touching_existing_data() {
         let mut conn = open_v14_for_devices();
         assert_eq!(current_version(&conn).expect("v14 version"), 14);
-        assert_eq!(SCHEMA_VERSION, 15, "v15 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -3177,5 +3273,524 @@ mod tests {
             )
             .expect("count kept sessions");
         assert_eq!(sessions, 1, "replaying v15 must keep v14 sessions");
+    }
+
+    /// 依次应用 v1..v15，得到立即前一个版本（v15）的数据库。
+    fn open_v15_for_api_keys() -> Connection {
+        let mut conn = open_v14_for_devices();
+        apply_v15(&mut conn).expect("apply v15");
+        conn
+    }
+
+    #[test]
+    fn v15_to_v16_adds_api_keys_without_touching_existing_data() {
+        let mut conn = open_v15_for_api_keys();
+        assert_eq!(current_version(&conn).expect("v15 version"), 15);
+        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+
+        conn.execute_batch(
+            "INSERT INTO users
+                 (id, email, username, name, role, tenant_id, password_hash, created_at, updated_at)
+             VALUES ('owner16', 'owner16@example.com', 'owner16', 'Owner', 'owner', 1,
+                     '$argon2id$hash', 1, 2);
+             INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('sess_v15', 'kept v15 session', 'm', 3, 4, 0, 'owner16', 1);
+             INSERT INTO devices
+                 (tenant_id, user_id, device_id, algorithm, key_id, public_key,
+                  created_at, updated_at, last_seen_at, revoked_at, revoked_by)
+             VALUES (1, 'owner16', 'device_v16', 'ed25519',
+                     '0123456789abcdef0123456789abcdef',
+                     'MCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                     10, 10, 10, NULL, NULL);",
+        )
+        .expect("seed v15 data");
+
+        assert_eq!(
+            apply(&mut conn).expect("upgrade v15 -> v16"),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+
+        let columns: Vec<String> = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(api_keys)")
+                .expect("prepare");
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("api key columns");
+            names
+                .collect::<rusqlite::Result<_>>()
+                .expect("collect columns")
+        };
+        for required in [
+            "id",
+            "tenant_id",
+            "user_id",
+            "name",
+            "key_hash",
+            "key_prefix",
+            "key_suffix",
+            "scopes",
+            "created_at",
+            "last_used_at",
+            "revoked_at",
+        ] {
+            assert!(
+                columns.iter().any(|name| name == required),
+                "api_keys must contain {required}: {columns:?}"
+            );
+        }
+        for forbidden in ["key", "plaintext", "secret", "token"] {
+            assert!(
+                !columns.iter().any(|name| name == forbidden),
+                "api_keys must not contain a plaintext column named {forbidden}: {columns:?}"
+            );
+        }
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM api_keys", [], |row| row.get(0))
+            .expect("count api keys");
+        assert_eq!(rows, 0, "migration must not insert API key rows");
+
+        // v15 数据全部保留。
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id = 'sess_v15'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old session survives");
+        assert_eq!(title, "kept v15 session");
+        let devices: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM devices WHERE device_id = 'device_v16'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old device survives");
+        assert_eq!(devices, 1);
+
+        conn.execute(
+            "INSERT INTO api_keys
+                 (id, tenant_id, user_id, name, key_hash, key_prefix, key_suffix,
+                  scopes, created_at, last_used_at, revoked_at)
+             VALUES ('ak_v16', 1, 'owner16', 'laptop',
+                     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                     'chiron_ak_012345', 'cdef', '[\"chat:read\"]', 20, NULL, NULL)",
+            [],
+        )
+        .expect("valid v16 api key row");
+
+        // 重复应用无害；版本号丢失后从 v15 重放仍保留 v15 数据与已有 Key 行。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 15;")
+            .expect("rewind version to 15");
+        assert_eq!(apply(&mut conn).expect("replay from v15"), SCHEMA_VERSION);
+        let keys: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM api_keys WHERE id = 'ak_v16'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count kept api keys");
+        assert_eq!(keys, 1, "replaying v16 must keep existing API key rows");
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM sessions WHERE id = 'sess_v15'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .expect("count kept sessions"),
+            1,
+            "replaying v16 must keep v15 sessions"
+        );
+    }
+
+    #[test]
+    fn v18_adds_scoped_attachments_and_preserves_v17_data() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        apply_v1(&mut conn).expect("v1");
+        apply_v2(&mut conn).expect("v2");
+        apply_v3(&mut conn).expect("v3");
+        apply_v4(&mut conn).expect("v4");
+        apply_v5(&mut conn).expect("v5");
+        apply_v6(&mut conn).expect("v6");
+        apply_v7(&mut conn).expect("v7");
+        apply_v8(&mut conn).expect("v8");
+        apply_v9(&mut conn).expect("v9");
+        apply_v10(&mut conn).expect("v10");
+        apply_v11(&mut conn).expect("v11");
+        apply_v12(&mut conn).expect("v12");
+        apply_v13(&mut conn).expect("v13");
+        apply_v14(&mut conn).expect("v14");
+        apply_v15(&mut conn).expect("v15");
+        apply_v16(&mut conn).expect("v16");
+        apply_v17(&mut conn).expect("v17");
+        assert_eq!(current_version(&conn).expect("v17 version"), 17);
+        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+
+        // v17 数据：用户、带归属的会话与消息。
+        conn.execute(
+            "INSERT INTO users (id, email, password_hash, created_at, updated_at)
+             VALUES ('u18', 'u18@example.test', '', 10, 10)",
+            [],
+        )
+        .expect("seed user");
+        conn.execute(
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('s18', 'kept v17 session', 10, 11, 0, 'u18', 1)",
+            [],
+        )
+        .expect("seed session");
+        conn.execute(
+            "INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+             VALUES ('m18', 's18', 1, 'user', 'hello from v17', 12, NULL)",
+            [],
+        )
+        .expect("seed message");
+
+        // 从 v17 升级到最新：只新增附件对象，旧数据不变。
+        assert_eq!(apply(&mut conn).expect("upgrade to latest"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+        let kept: String = conn
+            .query_row("SELECT content FROM messages WHERE id = 'm18'", [], |row| {
+                row.get(0)
+            })
+            .expect("v17 message survives");
+        assert_eq!(kept, "hello from v17");
+        let attachments: i64 = conn
+            .query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+            .expect("count attachments");
+        assert_eq!(attachments, 0, "migration must not insert attachment rows");
+
+        let insert = "INSERT INTO attachments
+                          (id, tenant_id, user_id, session_id, message_id, filename, media_type,
+                           size, sha256, storage_key, created_at)
+                      VALUES (?1, 1, 'u18', 's18', NULL, 'notes.md', 'text/markdown',
+                              5, '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+                              ?2, 20)";
+        conn.execute(insert, params!["att_v18_a", "att_aaaaaaaaaaaaaaaa"])
+            .expect("valid pending attachment");
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM attachments WHERE id = 'att_v18_a'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("generated state");
+        assert_eq!(state, "pending");
+
+        // 绑定到同会话消息：state 变为 bound。
+        conn.execute(
+            "UPDATE attachments SET message_id = 'm18' WHERE id = 'att_v18_a'",
+            [],
+        )
+        .expect("bind attachment");
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM attachments WHERE id = 'att_v18_a'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("generated state after bind");
+        assert_eq!(state, "bound");
+
+        // 约束/触发器：错误 scope、错误消息归属、改绑、非法字段都被数据库拒绝。
+        for sql in [
+            "INSERT INTO attachments
+                 (id, tenant_id, user_id, session_id, message_id, filename, media_type,
+                  size, sha256, storage_key, created_at)
+             VALUES ('att_bad_owner', 1, 'other', 's18', NULL, 'x.txt', 'text/plain',
+                     1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                     'att_bbbbbbbbbbbbbbbb', 20)",
+            "INSERT INTO attachments
+                 (id, tenant_id, user_id, session_id, message_id, filename, media_type,
+                  size, sha256, storage_key, created_at)
+             VALUES ('att_bad_tenant', 2, 'u18', 's18', NULL, 'x.txt', 'text/plain',
+                     1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                     'att_cccccccccccccccc', 20)",
+            "INSERT INTO attachments
+                 (id, tenant_id, user_id, session_id, message_id, filename, media_type,
+                  size, sha256, storage_key, created_at)
+             VALUES ('att_bad_type', 1, 'u18', 's18', NULL, 'x.svg', 'image/svg+xml',
+                     1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                     'att_dddddddddddddddd', 20)",
+            "UPDATE attachments SET message_id = 'missing' WHERE id = 'att_v18_a'",
+            "UPDATE attachments SET user_id = 'other' WHERE id = 'att_v18_a'",
+            "UPDATE attachments SET storage_key = '../escape' WHERE id = 'att_v18_a'",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "v18 constraint must reject: {sql}"
+            );
+        }
+
+        // 改绑到另一条消息被触发器拒绝。
+        conn.execute(
+            "INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+             VALUES ('m18b', 's18', 2, 'user', 'second', 13, NULL)",
+            [],
+        )
+        .expect("seed second message");
+        let rebind = conn.execute(
+            "UPDATE attachments SET message_id = 'm18b' WHERE id = 'att_v18_a'",
+            [],
+        );
+        assert!(
+            rebind.is_err(),
+            "bound attachments must not move between messages"
+        );
+
+        // 删除消息后附件回到 pending（ON DELETE SET NULL + 生成列）。
+        conn.execute("DELETE FROM messages WHERE id = 'm18b'", [])
+            .expect("delete unbound target");
+        conn.execute("DELETE FROM messages WHERE id = 'm18'", [])
+            .expect("delete bound message");
+        let (message_id, state): (Option<String>, String) = conn
+            .query_row(
+                "SELECT message_id, state FROM attachments WHERE id = 'att_v18_a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("orphaned attachment row");
+        assert_eq!(message_id, None);
+        assert_eq!(state, "pending");
+
+        // 重复应用 / 从 v17 重放都幂等且保留数据。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 17;")
+            .expect("rewind version to 17");
+        assert_eq!(apply(&mut conn).expect("replay from v17"), SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM attachments", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("count kept attachments"),
+            1,
+            "replaying v18 must keep existing attachment rows"
+        );
+    }
+
+    #[test]
+    fn v21_adds_turn_approvals_and_preserves_v20_data() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        apply_v1(&mut conn).expect("v1");
+        apply_v2(&mut conn).expect("v2");
+        apply_v3(&mut conn).expect("v3");
+        apply_v4(&mut conn).expect("v4");
+        apply_v5(&mut conn).expect("v5");
+        apply_v6(&mut conn).expect("v6");
+        apply_v7(&mut conn).expect("v7");
+        apply_v8(&mut conn).expect("v8");
+        apply_v9(&mut conn).expect("v9");
+        apply_v10(&mut conn).expect("v10");
+        apply_v11(&mut conn).expect("v11");
+        apply_v12(&mut conn).expect("v12");
+        apply_v13(&mut conn).expect("v13");
+        apply_v14(&mut conn).expect("v14");
+        apply_v15(&mut conn).expect("v15");
+        apply_v16(&mut conn).expect("v16");
+        apply_v17(&mut conn).expect("v17");
+        apply_v18(&mut conn).expect("v18");
+        apply_v19(&mut conn).expect("v19");
+        apply_v20(&mut conn).expect("v20");
+        assert_eq!(current_version(&conn).expect("v20 version"), 20);
+        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+
+        // v20 数据：用户、带归属的会话、消息与回合。
+        conn.execute(
+            "INSERT INTO users (id, email, password_hash, created_at, updated_at)
+             VALUES ('u21', 'u21@example.test', '', 10, 10)",
+            [],
+        )
+        .expect("seed user");
+        conn.execute(
+            "INSERT INTO sessions
+                 (id, title, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('s21', 'kept v20 session', 10, 11, 0, 'u21', 1)",
+            [],
+        )
+        .expect("seed session");
+        conn.execute(
+            "INSERT INTO messages (id, session_id, seq, role, content, created_at, metadata)
+             VALUES ('m21', 's21', 1, 'user', 'hello from v20', 12, NULL)",
+            [],
+        )
+        .expect("seed message");
+        conn.execute(
+            "INSERT INTO turns
+                 (id, session_id, status, started_at, finished_at, error, model,
+                  input_tokens, output_tokens)
+             VALUES ('t21', 's21', 'completed', 13, 14, NULL, 'model', 1, 2)",
+            [],
+        )
+        .expect("seed turn");
+
+        // 从 v20 升级：只新增 turn_approvals 对象，旧数据保持原样。
+        assert_eq!(apply(&mut conn).expect("upgrade to latest"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+        let kept: String = conn
+            .query_row("SELECT content FROM messages WHERE id = 'm21'", [], |row| {
+                row.get(0)
+            })
+            .expect("v20 message survives");
+        assert_eq!(kept, "hello from v20");
+        let turn_status: String = conn
+            .query_row("SELECT status FROM turns WHERE id = 't21'", [], |row| {
+                row.get(0)
+            })
+            .expect("v20 turn survives");
+        assert_eq!(turn_status, "completed");
+        let approvals: i64 = conn
+            .query_row("SELECT COUNT(*) FROM turn_approvals", [], |row| row.get(0))
+            .expect("count approvals");
+        assert_eq!(approvals, 0, "migration must not insert approval rows");
+
+        // 合法的 waiting 插入。
+        conn.execute(
+            "INSERT INTO turn_approvals
+                 (id, turn_id, session_id, tenant_id, user_id, status, tool_call_id, tool_name,
+                  arguments, expires_at, created_at, updated_at)
+             VALUES ('apv_1', 't21', 's21', 1, 'u21', 'waiting_approval', 'call_1', 'guarded',
+                     '{\"value\":\"original\"}', 20, 15, 15)",
+            [],
+        )
+        .expect("insert waiting approval");
+
+        // 跨用户、跨租户、错误回合/会话的插入都被触发器拒绝。
+        for sql in [
+            "INSERT INTO turn_approvals
+                 (id, turn_id, session_id, tenant_id, user_id, status, tool_call_id, tool_name,
+                  arguments, expires_at, created_at, updated_at)
+             VALUES ('apv_bad_user', 't21', 's21', 1, 'other', 'waiting_approval', 'call_x',
+                     'guarded', '{}', 20, 15, 15)",
+            "INSERT INTO turn_approvals
+                 (id, turn_id, session_id, tenant_id, user_id, status, tool_call_id, tool_name,
+                  arguments, expires_at, created_at, updated_at)
+             VALUES ('apv_bad_tenant', 't21', 's21', 2, 'u21', 'waiting_approval', 'call_x',
+                     'guarded', '{}', 20, 15, 15)",
+            "INSERT INTO turn_approvals
+                 (id, turn_id, session_id, tenant_id, user_id, status, tool_call_id, tool_name,
+                  arguments, expires_at, created_at, updated_at)
+             VALUES ('apv_bad_turn', 't_missing', 's21', 1, 'u21', 'waiting_approval', 'call_x',
+                     'guarded', '{}', 20, 15, 15)",
+            "INSERT INTO turn_approvals
+                 (id, turn_id, session_id, tenant_id, user_id, status, tool_call_id, tool_name,
+                  arguments, expires_at, created_at, updated_at)
+             VALUES ('apv_bad_status', 't21', 's21', 1, 'u21', 'running', 'call_x', 'guarded',
+                     '{}', 20, 15, 15)",
+        ] {
+            assert!(
+                conn.execute(sql, []).is_err(),
+                "v21 constraint must reject: {sql}"
+            );
+        }
+
+        // 归属与原始参数不可改写；已进入终态的记录不可再改。
+        assert!(
+            conn.execute(
+                "UPDATE turn_approvals SET arguments = '{\"value\":\"tampered\"}' WHERE id = 'apv_1'",
+                [],
+            )
+            .is_err(),
+            "original arguments must be immutable"
+        );
+        assert!(
+            conn.execute(
+                "UPDATE turn_approvals SET user_id = 'other' WHERE id = 'apv_1'",
+                [],
+            )
+            .is_err(),
+            "approval owner must be immutable"
+        );
+        conn.execute(
+            "UPDATE turn_approvals
+             SET status = 'running', decision = 'approve', decided_at = 16, updated_at = 16
+             WHERE id = 'apv_1'",
+            [],
+        )
+        .expect("waiting -> running approve");
+        conn.execute(
+            "UPDATE turn_approvals
+             SET status = 'completed', finished_at = 17, updated_at = 17
+             WHERE id = 'apv_1'",
+            [],
+        )
+        .expect("running -> completed");
+        assert!(
+            conn.execute(
+                "UPDATE turn_approvals SET status = 'expired', updated_at = 18 WHERE id = 'apv_1'",
+                [],
+            )
+            .is_err(),
+            "terminal approval must be immutable"
+        );
+
+        // edit 决定必须带 edited_arguments；running 不能退回 waiting_approval。
+        conn.execute(
+            "INSERT INTO turn_approvals
+                 (id, turn_id, session_id, tenant_id, user_id, status, tool_call_id, tool_name,
+                  arguments, expires_at, created_at, updated_at)
+             VALUES ('apv_2', 't21', 's21', 1, 'u21', 'waiting_approval', 'call_2', 'guarded',
+                     '{\"value\":\"original\"}', 20, 15, 15)",
+            [],
+        )
+        .expect("insert second waiting approval");
+        assert!(
+            conn.execute(
+                "UPDATE turn_approvals
+                 SET status = 'running', decision = 'edit', decided_at = 16, updated_at = 16
+                 WHERE id = 'apv_2'",
+                [],
+            )
+            .is_err(),
+            "edit without edited arguments must be rejected"
+        );
+        conn.execute(
+            "UPDATE turn_approvals
+             SET status = 'running', decision = 'edit',
+                 edited_arguments = '{\"value\":\"edited\"}', decided_at = 16, updated_at = 16
+             WHERE id = 'apv_2'",
+            [],
+        )
+        .expect("waiting -> running edit");
+        assert!(
+            conn.execute(
+                "UPDATE turn_approvals SET status = 'waiting_approval' WHERE id = 'apv_2'",
+                [],
+            )
+            .is_err(),
+            "running must not return to waiting_approval"
+        );
+
+        // 重复应用 / 从 v20 重放都幂等，并保留已有审批记录。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 20;")
+            .expect("rewind version to 20");
+        assert_eq!(apply(&mut conn).expect("replay from v20"), SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM turn_approvals", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("count kept approvals"),
+            2,
+            "replaying v21 must keep existing approval rows"
+        );
     }
 }

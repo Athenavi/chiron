@@ -799,4 +799,51 @@ mod tests {
             ));
         }
     }
+
+    /// Manual real-Windows smoke test (ignored by default):
+    /// `cargo test -p chiron-platform windows_toast_smoke_attempt -- --ignored --nocapture`
+    ///
+    /// It registers the HKCU `AppUserModelId` entry (idempotent `reg.exe add`), sets the
+    /// process AUMID, then asks the real `NativeNotifier` to show one toast. `Submitted`
+    /// only means Windows accepted the request; Focus Assist or the session state can still
+    /// suppress display, so the test prints the outcome instead of asserting it.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "manual smoke test: writes HKCU AppUserModelId and tries to show a real Windows toast"]
+    fn windows_toast_smoke_attempt() {
+        const APP_ID: &str = "Chiron.Desktop";
+        let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{APP_ID}");
+        for (name, value) in [
+            ("DisplayName", "Chiron".to_owned()),
+            (
+                "IconUri",
+                std::env::current_exe()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+        ] {
+            match std::process::Command::new("reg.exe")
+                .args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
+                .status()
+            {
+                Ok(status) => println!("reg.exe add {name} exited with {status}"),
+                Err(error) => println!("failed to run reg.exe add {name}: {error}"),
+            }
+        }
+        match set_process_app_user_model_id(APP_ID) {
+            Ok(()) => println!("SetCurrentProcessExplicitAppUserModelID ok"),
+            Err(error) => println!("set_process_app_user_model_id failed: {error}"),
+        }
+        let notifier = NativeNotifier::new(APP_ID).expect("constant AUMID is valid");
+        println!(
+            "ToastNotifier::Setting enabled: {:?}",
+            notifier.is_enabled()
+        );
+        let notification = Notification::new(
+            "Chiron 通知冒烟测试",
+            "这是一条本机投递测试；看到它不代表后台轮询或托盘已验证。",
+        )
+        .with_dedupe_key("chiron-desktop-notify-smoke");
+        println!("notify outcome: {:?}", notifier.notify(&notification));
+    }
 }

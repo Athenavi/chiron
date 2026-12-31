@@ -16,16 +16,27 @@ use gpui_kit::prelude::{
 };
 use gpui_kit::*;
 
+use crate::chat::chat_attachments::{
+    self, AttachmentContentOutcome, AttachmentContentTicket, AttachmentFailure, AttachmentLabel,
+    AttachmentOrphan, AttachmentPreviewCache, AttachmentProblem, AttachmentUploadOutcome,
+    AttachmentUploadTicket,
+};
 use crate::chat::{
     self, ApprovalDecision, ApprovalRequest, ChatState, TurnRequest, format_session_time,
 };
 use crate::dsh_theme::{DshTheme, dsh_theme_for};
 use crate::i18n::{Lang, Msg, tr};
-use crate::pages::settings::ConnectionSettingsSource;
+use crate::pages::not_found::{NotFoundState, resolve_route};
+use crate::pages::schema_mismatch::ServerMetaProbe;
+use crate::pages::settings::{ConnectionMode, ConnectionSettingsSource};
+use crate::pages::startup_center::{ConnectionView, StartupCenterState};
+use crate::pages::welcome::WelcomeState;
 use crate::theme::{ChironTheme, ThemeName, theme_for};
 #[cfg(test)]
 use crate::tokens::{LINE_HEIGHT_NORMAL, hex_to_rgb_u32, hex_to_u32};
 
+mod chat_attachment_picker;
+mod chat_attachment_view;
 mod chat_markdown;
 mod chat_view;
 mod composer;
@@ -34,6 +45,7 @@ mod page_host;
 mod pages;
 mod sidebar;
 
+use chat_attachment_picker::PickedOutcome;
 use page_host::PageHost;
 
 actions!(chiron_ui, [ToggleCommandPalette]);
@@ -57,6 +69,14 @@ pub const NAV_ITEMS: &[Msg] = &[
     Msg::NavSettings,
     Msg::NavAdmin,
 ];
+
+/// 可由 Shell 路由/命令面板打开、但不出现在侧栏 16 项里的补充页面。
+/// `NotFound` 只能经未知路由进入，不能作为普通导航命令。
+const EXTRA_NAV_ITEMS: &[Msg] = &[Msg::Welcome, Msg::StartupCenter, Msg::NotFound];
+
+/// 命令面板里可搜索的补充命令。仅在输入非空且匹配时追加，保证空查询仍严格等于
+/// [`NAV_ITEMS`]（16 项）的既有契约。
+const COMMAND_PAGES: &[Msg] = &[Msg::Welcome, Msg::StartupCenter];
 
 struct ShellBindingsInstalled;
 impl Global for ShellBindingsInstalled {}
@@ -180,6 +200,8 @@ pub struct AppShell {
     stream_task: Option<Task<()>>,
     /// 当前生成回合的思考过程块是否展开；新回合开始时重置为展开。
     thinking_open: bool,
+    /// 历史消息附件真实内容的加载缓存（按会话隔离；迟到的下载结果由 token 丢弃）。
+    chat_attachment_previews: AttachmentPreviewCache,
     /// 侧栏显式折叠覆盖；`None` 表示按窗口宽度自动折叠（`<1024`）。
     sidebar_collapsed_override: Option<bool>,
     /// 最近一次渲染/显式设置的窗口宽度，用于无窗口测试与窄视口自动折叠。
@@ -197,6 +219,24 @@ pub struct AppShell {
     /// 独立页面实体宿主（Home/Settings/Workbench/Profile/Billing/Models/
     /// Notifications/Knowledge/Memory/Skills/Agents/Plugins/Market/Admin/Media/Login）。
     pages: PageHost,
+    /// 最近一次真实 `/v1/meta` 探测状态（Shell 启动探测、重试与页面状态共用）。
+    server_meta: ServerMetaProbe,
+    /// 是否正在重新探测；保留上次结果直到新回包落地。
+    server_meta_refreshing: bool,
+    /// 探测代号；登出/重试后的迟到回包必须被丢弃。
+    server_meta_serial: u64,
+    /// 首次渲染是否已经启动探测。
+    server_meta_started: bool,
+    /// 明确探测到协议不兼容后阻塞普通页面；仅真正兼容的结果解除（未知结果不解除）。
+    schema_blocked: bool,
+    /// 未认证根视图是否已经离开 Welcome 进入登录页。
+    welcome_dismissed: bool,
+    /// 已认证零会话时 Welcome 是否已经自动显示过，避免重复抢占导航。
+    welcome_auto_shown: bool,
+    /// 未认证根视图是否显示预认证设置（来自 Welcome/SchemaMismatch 的真实设置入口）。
+    auth_settings_open: bool,
+    /// 最近一次未知路由请求，供 404 页面展示。
+    not_found: NotFoundState,
 }
 
 /// 一张工具卡的审批参数编辑输入框及其文本订阅。
@@ -244,6 +284,7 @@ impl AppShell {
             session_rename_input: None,
             stream_task: None,
             thinking_open: true,
+            chat_attachment_previews: AttachmentPreviewCache::default(),
             sidebar_collapsed_override: None,
             viewport_width: 1440.0,
             nav_groups_collapsed: 0,
@@ -252,6 +293,17 @@ impl AppShell {
             auth_user: None,
             auth_required: false,
             pages: PageHost::default(),
+            server_meta: ServerMetaProbe::Unavailable {
+                message: "no client is attached".to_owned(),
+            },
+            server_meta_refreshing: false,
+            server_meta_serial: 0,
+            server_meta_started: false,
+            schema_blocked: false,
+            welcome_dismissed: false,
+            welcome_auto_shown: false,
+            auth_settings_open: false,
+            not_found: NotFoundState::default(),
         }
     }
 
@@ -265,6 +317,7 @@ impl AppShell {
         Self {
             client: Some(client),
             chat: ChatState::loading(),
+            server_meta: ServerMetaProbe::Loading,
             ..Self::new(theme, lang)
         }
     }
@@ -325,17 +378,58 @@ impl AppShell {
         self.active = msg;
     }
 
-    /// 按 `Msg` 切换到导航页面；只接受 `NAV_ITEMS` 中的 16 个页面，并收起命令面板。
+    /// 按 `Msg` 切换到导航页面；接受 `NAV_ITEMS` 中的 16 个页面与 Welcome/StartupCenter/404
+    /// 等补充页面，并收起命令面板。`Send` 等非页面消息仍返回 `false`。
     ///
     /// 返回是否真的切换了当前页。页面实体/回调可把目标 `Msg` 交回壳的这一入口。
     pub fn navigate_to(&mut self, msg: Msg) -> bool {
-        if !NAV_ITEMS.contains(&msg) {
+        if !NAV_ITEMS.contains(&msg) && !EXTRA_NAV_ITEMS.contains(&msg) {
             return false;
         }
         let changed = self.active != msg;
         self.active = msg;
+        if msg != Msg::NotFound {
+            self.not_found = NotFoundState::default();
+        }
         self.close_palette();
         changed
+    }
+
+    /// 解析一个页面路由/id 并导航；未知路由进入明确的 404 页面。
+    ///
+    /// 返回最终选中的页面消息（已知页面或 [`Msg::NotFound`]）。旧链接/失效页面 id 的宿主
+    /// 入口应调用本方法，而不是静默回退到首页。
+    pub fn open_route(&mut self, route: &str) -> Msg {
+        match resolve_route(route) {
+            Some(msg) => {
+                self.navigate_to(msg);
+                msg
+            }
+            None => self.show_not_found(route),
+        }
+    }
+
+    /// 直接显示 404 并记录请求的路由；供无法解析的页面 id 使用。
+    pub fn show_not_found(&mut self, route: impl Into<String>) -> Msg {
+        self.not_found = NotFoundState::new(route);
+        self.active = Msg::NotFound;
+        self.close_palette();
+        Msg::NotFound
+    }
+
+    /// 最近一次 404 请求的路由（空/无则 `None`）。
+    pub fn not_found_route(&self) -> Option<&str> {
+        self.not_found.route()
+    }
+
+    /// 最近一次 `/v1/meta` 探测状态。
+    pub fn server_meta_probe(&self) -> &ServerMetaProbe {
+        &self.server_meta
+    }
+
+    /// 是否因明确的协议不兼容而阻塞普通页面（仅“真正兼容”的结果会解除）。
+    pub fn schema_blocked(&self) -> bool {
+        self.schema_blocked
     }
 
     /// 打开一个已有会话并切到 Chat：选中、必要时加载消息、滚到底部。
@@ -373,6 +467,27 @@ impl AppShell {
         Some(changed)
     }
 
+    /// 已认证且真实会话列表为空时，把首次启动/首次使用引导带到内建 Welcome 页。
+    ///
+    /// 只在一次 Shell 生命周期内自动触发一次，且只从初始的 Home/Chat 自动切走；
+    /// 用户主动导航到其他页面或已看过欢迎页后，不再抢占当前导航。是否真的“零会话”
+    /// 来自 hydration 的真实 `list_sessions` 结果，不在本地伪造。
+    fn maybe_show_welcome(&mut self) {
+        if self.welcome_auto_shown || self.auth_required {
+            return;
+        }
+        if !matches!(self.chat.phase(), chat::ChatPhase::Ready) || !self.chat.sessions().is_empty()
+        {
+            return;
+        }
+        if !matches!(self.active, Msg::NavHome | Msg::NavChat) {
+            return;
+        }
+        self.welcome_auto_shown = true;
+        self.active = Msg::Welcome;
+        self.close_palette();
+    }
+
     /// 当前 Chat 页的用户/会话加载状态；未注入 client 时为
     /// [`crate::chat::ChatPhase::Static`]。
     pub fn chat_state(&self) -> &ChatState {
@@ -383,6 +498,57 @@ impl AppShell {
     /// 独立页面实体，或把同一句柄传给不持有导航状态的页面视图函数。
     pub fn client(&self) -> Option<Arc<dyn ChironClient>> {
         self.client.clone()
+    }
+
+    /// 运行中进程的连接方式（来自桌面宿主注入的真实 config.json 读取器）。
+    fn connection_view(&self) -> ConnectionView {
+        match self.connection_settings_source.as_ref() {
+            Some(source) => match source.load() {
+                Ok(settings) => match settings.mode {
+                    ConnectionMode::Local => ConnectionView::Local,
+                    ConnectionMode::Remote => ConnectionView::Remote {
+                        api_url: settings.api_url,
+                    },
+                },
+                Err(error) => ConnectionView::Unknown {
+                    reason: Some(error),
+                },
+            },
+            None => ConnectionView::Unknown { reason: None },
+        }
+    }
+
+    /// Welcome 页面状态快照：只包含真实连接/探测/身份信息。
+    fn welcome_state(&self) -> WelcomeState {
+        let signed_in_as = if self.auth_required {
+            None
+        } else {
+            self.auth_user
+                .as_ref()
+                .map(crate::chat::user_display_name)
+                .or_else(|| self.chat.user().map(crate::chat::user_display_name))
+                .filter(|name| !name.trim().is_empty())
+        };
+        WelcomeState {
+            auth_required: self.auth_required,
+            signed_in_as,
+            connection: self.connection_view(),
+            server_meta: self.server_meta.clone(),
+            probe_refreshing: self.server_meta_refreshing
+                || matches!(&self.server_meta, ServerMetaProbe::Loading),
+        }
+    }
+
+    /// StartupCenter 页面状态快照。宿主目前没有最近启动记录，因此诚实为 `None`。
+    fn startup_center_state(&self) -> StartupCenterState {
+        StartupCenterState {
+            version: crate::VERSION.to_owned(),
+            connection: self.connection_view(),
+            server_meta: self.server_meta.clone(),
+            probe_refreshing: self.server_meta_refreshing
+                || matches!(&self.server_meta, ServerMetaProbe::Loading),
+            recent_startup: None,
+        }
     }
 
     /// 是否处于未认证/已登出状态；为真时根视图挂载完整 LoginPage。
@@ -509,11 +675,20 @@ impl AppShell {
 
     /// 当前语言下按页面标题或稳定 key 过滤出的导航项。
     pub fn palette_results(&self) -> Vec<Msg> {
-        NAV_ITEMS
+        let mut results: Vec<Msg> = NAV_ITEMS
             .iter()
             .copied()
             .filter(|msg| page_matches(self.lang, *msg, &self.palette_query))
-            .collect()
+            .collect();
+        if !self.palette_query.trim().is_empty() {
+            results.extend(
+                COMMAND_PAGES
+                    .iter()
+                    .copied()
+                    .filter(|msg| page_matches(self.lang, *msg, &self.palette_query)),
+            );
+        }
+        results
     }
 
     /// 上下移动高亮项，首尾循环；无结果时停在 0。
@@ -530,6 +705,9 @@ impl AppShell {
     /// 确认高亮项：跳到对应页面、收起面板并返回该页面。
     pub fn confirm_palette_selection(&mut self) -> Option<Msg> {
         let selected = self.palette_results().get(self.palette_selected).copied()?;
+        if selected != Msg::NotFound {
+            self.not_found = NotFoundState::default();
+        }
         self.select(selected);
         self.close_palette();
         Some(selected)
@@ -769,10 +947,12 @@ impl AppShell {
     /// 启动（或重试）hydration：在 UI 线程派发 future，完成后回到 UI 线程写状态并重绘。
     fn start_hydration(&mut self, cx: &mut Context<Self>) {
         self.stop_stream();
+        self.chat_attachment_previews.clear();
         let Some(client) = self.client.clone() else {
             return;
         };
         self.chat.begin_hydration();
+        self.drain_orphan_attachments(cx);
         self.approval_edit_input = None;
         self.session_rename_input = None;
         self.hydration_serial = self.hydration_serial.wrapping_add(1);
@@ -793,6 +973,8 @@ impl AppShell {
                 } else {
                     // 默认选中项（或保留的选中项）确定后立即加载其消息；空列表不会发请求。
                     shell.start_message_load(cx);
+                    // 零会话的真实结果 → 首次使用引导（只自动一次）。
+                    shell.maybe_show_welcome();
                 }
                 cx.notify();
             });
@@ -848,10 +1030,14 @@ impl AppShell {
     fn start_message_load(&mut self, cx: &mut Context<Self>) {
         // 切换会话、新建会话、hydration 与重新加载都会走到这里：旧回合的流式订阅必须先丢弃。
         self.stop_stream();
+        // 历史附件内容按会话重新加载；旧会话的下载结果随后会被 token / 会话校验丢弃。
+        self.chat_attachment_previews.clear();
         let Some(client) = self.client.clone() else {
             return;
         };
         let request = self.chat.begin_message_load();
+        // 切换 / 重新加载使旧待发送附件作废；已上传未绑定的 id 立即尽力删除。
+        self.drain_orphan_attachments(cx);
         self.drop_closed_approval_edit_input();
         let Some(request) = request else {
             return;
@@ -863,6 +1049,7 @@ impl AppShell {
                 let loaded = outcome.is_ok();
                 if shell.chat.apply_message_load(&request, outcome) && loaded {
                     shell.chat_scroll.scroll_to_bottom();
+                    shell.refresh_chat_attachment_previews(cx);
                 }
                 cx.notify();
             });
@@ -880,9 +1067,16 @@ impl AppShell {
         };
         let session_id = request.session_id().to_owned();
         let content = request.content().to_owned();
+        let attachment_ids = request.attachment_ids().to_vec();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let outcome = chat::send_message(client.as_ref(), &session_id, &content).await;
+            let outcome = chat::send_message_with_attachments(
+                client.as_ref(),
+                &session_id,
+                &content,
+                &attachment_ids,
+            )
+            .await;
             let _ = this.update(cx, |shell, cx| {
                 let succeeded = outcome.is_ok();
                 if shell.chat.apply_send(&request, outcome) && succeeded {
@@ -891,6 +1085,7 @@ impl AppShell {
                         shell.pending_input_clear = true;
                     }
                     shell.chat_scroll.scroll_to_bottom();
+                    shell.refresh_chat_attachment_previews(cx);
                     // 发送成功才启动回复；发送失败保留草稿且不会触发 run_turn。
                     shell.start_turn(cx);
                 }
@@ -898,6 +1093,286 @@ impl AppShell {
             });
         })
         .detach();
+    }
+
+    /// 尽力删除已上传但不再需要（移除 / 切换会话 / 登出 / 迟到成功）的服务端孤儿附件。
+    ///
+    /// 失败（网络、404、登出后的 401）被静默忽略：这些附件尚未绑定任何消息，不会影响
+    /// Transcript；下一次渲染也会继续清理此前清空队列时留下的 id。
+    fn drain_orphan_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.auth_required {
+            self.chat_attachment_previews.clear();
+        }
+        let orphans = self.chat.take_orphaned_attachments();
+        if orphans.is_empty() {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        cx.spawn(async move |_this, _cx| {
+            for orphan in orphans {
+                let _ = client
+                    .delete_attachment(&orphan.session_id, &orphan.attachment_id)
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// 同步当前会话历史消息里的附件元数据，并为图片缩略图 / 已展开的文本自动发起真实下载。
+    ///
+    /// 只在消息成功加载或发送成功后调用；纯状态缓存按会话与 token 丢弃迟到结果。
+    fn refresh_chat_attachment_previews(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            self.chat_attachment_previews.clear();
+            return;
+        };
+        let Some(session_id) = self.chat.selected_id().map(str::to_owned) else {
+            self.chat_attachment_previews.clear();
+            return;
+        };
+        let attachments: Vec<chiron_client::MessageAttachment> = self
+            .chat
+            .messages()
+            .iter()
+            .filter(|message| message.role.eq_ignore_ascii_case("user"))
+            .flat_map(|message| message.attachments.iter().cloned())
+            .collect();
+        self.chat_attachment_previews
+            .sync(&session_id, &attachments);
+        let requests = self
+            .chat_attachment_previews
+            .take_auto_requests(&session_id);
+        for ticket in requests {
+            self.spawn_attachment_content(client.clone(), ticket, cx);
+        }
+    }
+
+    /// 派发一次附件真实内容下载；结果由 [`AttachmentPreviewCache::apply_load`] 按 token 校验。
+    fn spawn_attachment_content(
+        &mut self,
+        client: Arc<dyn ChironClient>,
+        ticket: AttachmentContentTicket,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let outcome =
+                chat_attachments::download_attachment_content(client.as_ref(), &ticket).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.chat_attachment_previews.apply_load(&ticket, outcome)
+                    == AttachmentContentOutcome::Applied
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 打开本地文件选择器（真实读取字节）；选择期间会话切换 / 登出 / 开始发送时丢弃结果。
+    fn on_attach_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !self.chat.can_attach() {
+            return;
+        }
+        let Some(session_id) = self.chat.selected_id().map(str::to_owned) else {
+            return;
+        };
+        let prompt: SharedString =
+            chat_attachments::attachment_label(self.lang, AttachmentLabel::AttachFiles).into();
+        let picked = chat_attachment_picker::pick_attachment_files(cx, prompt);
+        cx.spawn(async move |this, cx| {
+            let outcome = picked.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.handle_picked_attachments(client, session_id, outcome, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 校验选择器返回的真实文件并加入待发送队列；每个成功的文件立即发起真实上传。
+    fn handle_picked_attachments(
+        &mut self,
+        client: Arc<dyn ChironClient>,
+        session_id: String,
+        outcome: Result<Vec<PickedOutcome>, AttachmentProblem>,
+        cx: &mut Context<Self>,
+    ) {
+        // 对话框打开期间会话可能切换 / 登出 / 开始发送：只丢弃，不写入任何状态。
+        if self.auth_required
+            || self.chat.selected_id() != Some(session_id.as_str())
+            || !self.chat.can_attach()
+        {
+            return;
+        }
+        let outcomes = match outcome {
+            Ok(outcomes) => outcomes,
+            Err(problem) => {
+                self.chat.report_attachment_problem(problem);
+                cx.notify();
+                return;
+            }
+        };
+        let mut first_problem = None;
+        for outcome in outcomes {
+            match outcome {
+                PickedOutcome::Problem(problem) => {
+                    first_problem.get_or_insert(problem);
+                }
+                PickedOutcome::File(file) => {
+                    match chat_attachments::prepare_picked_attachment(&file.filename, file.bytes) {
+                        Ok(prepared) => match self.chat.begin_attachment_upload(
+                            &prepared.filename,
+                            prepared.media_type,
+                            prepared.bytes,
+                        ) {
+                            Ok(ticket) => self.spawn_attachment_upload(client.clone(), ticket, cx),
+                            Err(problem) => {
+                                first_problem.get_or_insert(problem);
+                            }
+                        },
+                        Err(problem) => {
+                            first_problem.get_or_insert(problem);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(problem) = first_problem {
+            self.chat.report_attachment_problem(problem);
+        }
+        cx.notify();
+    }
+
+    /// 派发一次真实 `upload_attachment`；结果按会话 / token 写回，迟到成功转服务端孤儿清理。
+    fn spawn_attachment_upload(
+        &mut self,
+        client: Arc<dyn ChironClient>,
+        ticket: AttachmentUploadTicket,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let outcome = chat_attachments::upload_attachment(client.as_ref(), &ticket).await;
+            let _ = this.update(cx, |shell, cx| {
+                let unauthenticated = matches!(&outcome, Err(AttachmentFailure::Unauthenticated));
+                let applied = shell.chat.apply_attachment_upload(&ticket, outcome);
+                match applied {
+                    AttachmentUploadOutcome::Applied => {
+                        if unauthenticated {
+                            shell.mark_auth_required(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    AttachmentUploadOutcome::Orphan(attachment) => {
+                        // 结果迟到但服务端已创建附件：保留当前状态，尽力删除这个孤儿。
+                        shell.spawn_delete_attachments(
+                            client.clone(),
+                            vec![AttachmentOrphan {
+                                session_id: ticket.session_id().to_owned(),
+                                attachment_id: attachment.id,
+                            }],
+                            cx,
+                        );
+                    }
+                    AttachmentUploadOutcome::Stale => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 后台尽力删除一组未绑定附件（不阻塞 UI、不影响当前会话状态）。
+    fn spawn_delete_attachments(
+        &mut self,
+        client: Arc<dyn ChironClient>,
+        orphans: Vec<AttachmentOrphan>,
+        cx: &mut Context<Self>,
+    ) {
+        if orphans.is_empty() {
+            return;
+        }
+        cx.spawn(async move |_this, _cx| {
+            for orphan in orphans {
+                let _ = client
+                    .delete_attachment(&orphan.session_id, &orphan.attachment_id)
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// 重试一个上传失败的待发送附件。
+    fn on_retry_attachment_click(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(ticket) = self.chat.retry_attachment_upload(key) else {
+            cx.notify();
+            return;
+        };
+        self.spawn_attachment_upload(client, ticket, cx);
+        cx.notify();
+    }
+
+    /// 移除一个待发送附件；已上传成功的 id 由孤儿清理尽力从服务端删除。
+    fn on_remove_attachment_click(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self.chat.remove_attachment(key) {
+            self.drain_orphan_attachments(cx);
+            cx.notify();
+        }
+    }
+
+    /// 关闭 Composer 上的本地选择 / 校验提示。
+    fn on_dismiss_attachment_problem(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat.dismiss_attachment_problem();
+        cx.notify();
+    }
+
+    /// 展开 / 收起历史消息里的文本 / JSON 附件；首次展开时按需下载真实内容。
+    fn on_toggle_history_attachment(&mut self, attachment_id: String, cx: &mut Context<Self>) {
+        let Some(session_id) = self.chat.selected_id().map(str::to_owned) else {
+            return;
+        };
+        let expanded = self
+            .chat_attachment_previews
+            .toggle_expanded(&session_id, &attachment_id);
+        if expanded {
+            if let Some(client) = self.client.clone() {
+                if let Some(ticket) = self
+                    .chat_attachment_previews
+                    .begin_load(&session_id, &attachment_id)
+                {
+                    self.spawn_attachment_content(client, ticket, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 重试一条历史附件内容下载（图片缩略图或展开的文本 / JSON）。
+    fn on_retry_history_attachment(&mut self, attachment_id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(session_id) = self.chat.selected_id().map(str::to_owned) else {
+            return;
+        };
+        if let Some(ticket) = self
+            .chat_attachment_previews
+            .begin_load(&session_id, &attachment_id)
+        {
+            self.spawn_attachment_content(client, ticket, cx);
+            cx.notify();
+        }
     }
 
     /// 为当前会话启动一次自动回复；重复触发由 [`ChatState::begin_turn`] 的令牌守卫拒绝。
@@ -1245,15 +1720,34 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         install_bindings(cx);
         sync_layout_direction(self.lang, cx);
+        // 清理切换会话 / 登出 / 移除 / 迟到成功留下的未绑定附件（后台尽力删除）。
+        self.drain_orphan_attachments(cx);
         self.viewport_width = window.viewport_size().width.as_f32().max(0.0);
         self.sync_page_theme_lang(cx);
+        // 启动时读取一次真实 /v1/meta；结果只影响兼容性提示/阻塞页，不阻塞登录或 Chat。
+        self.ensure_server_meta_probe(cx);
 
         let element: AnyElement = if self.auth_required {
-            if let Some(login) = self.ensure_login_page(cx) {
+            if self.client.is_none() {
+                self.auth_placeholder()
+            } else if self.auth_settings_open {
+                self.pre_auth_settings_root(cx)
+            } else if self.schema_blocked {
+                self.schema_mismatch_root(cx)
+            } else if !self.welcome_dismissed {
+                self.auth_welcome_root(cx)
+            } else if let Some(login) = self.ensure_login_page(cx) {
                 self.auth_root(login)
             } else {
                 self.auth_placeholder()
             }
+        } else if self.auth_settings_open {
+            // 协议不兼容时唯一允许的整页出口：真实 Settings（修改连接/更新）。
+            // 关闭后若已恢复兼容则回到 Shell；否则回到阻塞页。
+            self.pre_auth_settings_root(cx)
+        } else if self.schema_blocked {
+            // 不显示侧栏/Header/命令面板，避免通过其他入口绕过兼容检查。
+            self.schema_mismatch_root(cx)
         } else {
             self.ensure_active_page(cx);
             self.preload_authenticated_pages(cx);
@@ -1327,14 +1821,16 @@ mod tests {
 
     use async_trait::async_trait;
     use chiron_client::{
-        AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream,
-        SessionListResponse, SessionSummary, TurnResult,
+        AuthUser, ChironClient, ClientError, CreateSessionRequest, EventStream, SERVER_NAME,
+        SERVER_PROTOCOL_VERSION, ServerMeta, SessionListResponse, SessionSummary, TurnResult,
     };
 
     use super::{AppShell, NAV_ITEMS, chat, color_rgba, color_u32};
     use crate::chat::{ChatPhase, HydrationOutcome};
     use crate::i18n::{Lang, Msg};
+    use crate::pages::schema_mismatch::ServerMetaProbe;
     use crate::pages::settings::{ConnectionMode, ConnectionSettings, ConnectionSettingsSource};
+    use crate::pages::startup_center::ConnectionView;
     use crate::theme::ThemeName;
 
     struct StubClient;
@@ -1884,6 +2380,22 @@ mod tests {
         }
     }
 
+    struct RemoteConnectionSource;
+
+    impl ConnectionSettingsSource for RemoteConnectionSource {
+        fn load(&self) -> Result<ConnectionSettings, String> {
+            Ok(ConnectionSettings::new(
+                ConnectionMode::Remote,
+                Some("https://chiron.example.com".to_owned()),
+                false,
+            ))
+        }
+
+        fn save(&self, settings: &ConnectionSettings) -> Result<ConnectionSettings, String> {
+            Ok(settings.clone())
+        }
+    }
+
     #[test]
     fn login_local_owner_visibility_defaults_on_and_can_be_disabled_for_remote() {
         let mut shell = AppShell::new(ThemeName::ChironDark, Lang::ZhCn);
@@ -1912,5 +2424,190 @@ mod tests {
         assert_eq!(loaded.mode, ConnectionMode::Local);
         assert_eq!(loaded.api_url, None);
         assert!(!loaded.allow_insecure);
+    }
+
+    fn server_meta(protocol_version: u32) -> ServerMeta {
+        ServerMeta {
+            server_name: SERVER_NAME.to_owned(),
+            server_version: "2.270101.1".to_owned(),
+            protocol_version,
+            contract: "chiron".to_owned(),
+            contract_version: 7,
+            ..ServerMeta::default()
+        }
+    }
+
+    #[test]
+    fn startup_center_and_welcome_are_searchable_commands_without_changing_nav_palette() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        shell.open_palette();
+        assert_eq!(
+            shell.palette_results(),
+            NAV_ITEMS.to_vec(),
+            "empty query must keep the 16-item nav contract"
+        );
+
+        shell.set_palette_query("startup");
+        assert!(shell.palette_results().contains(&Msg::StartupCenter));
+        shell.set_palette_query("welcome");
+        assert!(shell.palette_results().contains(&Msg::Welcome));
+        shell.set_palette_query("nav.");
+        assert_eq!(shell.palette_results().len(), NAV_ITEMS.len());
+        shell.set_palette_query("definitely-no-such-page");
+        assert!(shell.palette_results().is_empty());
+
+        shell.set_palette_query("startup");
+        assert_eq!(shell.confirm_palette_selection(), Some(Msg::StartupCenter));
+        assert_eq!(shell.active(), Msg::StartupCenter);
+        assert!(!shell.palette_open());
+    }
+
+    #[test]
+    fn routes_resolve_to_real_pages_and_unknown_routes_show_not_found() {
+        let mut shell = AppShell::new(ThemeName::ChironLight, Lang::EnUs);
+        assert_eq!(shell.open_route("/settings?tab=updates"), Msg::NavSettings);
+        assert_eq!(shell.active(), Msg::NavSettings);
+        assert!(shell.not_found_route().is_none());
+
+        assert_eq!(shell.open_route("startup-center"), Msg::StartupCenter);
+        assert_eq!(shell.active(), Msg::StartupCenter);
+
+        assert_eq!(shell.open_route("legacy/share/abc"), Msg::NotFound);
+        assert_eq!(shell.active(), Msg::NotFound);
+        assert_eq!(shell.not_found_route(), Some("legacy/share/abc"));
+
+        assert!(shell.navigate_to(Msg::NavHome));
+        assert_eq!(shell.active(), Msg::NavHome);
+        assert!(shell.not_found_route().is_none());
+        assert!(!shell.navigate_to(Msg::Send));
+    }
+
+    #[test]
+    fn incompatible_server_meta_blocks_pages_until_a_real_compatible_result() {
+        let mut shell =
+            AppShell::with_client(ThemeName::ChironDark, Lang::EnUs, Arc::new(StubClient));
+        assert_eq!(shell.server_meta_probe(), &ServerMetaProbe::Loading);
+        assert!(!shell.schema_blocked());
+
+        shell.apply_server_meta_probe(ServerMetaProbe::from_result(Ok(server_meta(
+            SERVER_PROTOCOL_VERSION + 1,
+        ))));
+        assert!(shell.schema_blocked());
+        assert!(matches!(
+            shell.server_meta_probe(),
+            ServerMetaProbe::Incompatible { .. }
+        ));
+
+        // A failed probe cannot clear a confirmed incompatibility.
+        shell.apply_server_meta_probe(ServerMetaProbe::from_result(Err(ClientError::Unsupported(
+            "metadata endpoint unavailable".to_owned(),
+        ))));
+        assert!(shell.schema_blocked());
+        assert!(matches!(
+            shell.server_meta_probe(),
+            ServerMetaProbe::Unavailable { .. }
+        ));
+
+        // Only a genuinely compatible server meta releases the block.
+        shell.apply_server_meta_probe(ServerMetaProbe::from_result(Ok(server_meta(
+            SERVER_PROTOCOL_VERSION,
+        ))));
+        assert!(!shell.schema_blocked());
+        assert!(matches!(
+            shell.server_meta_probe(),
+            ServerMetaProbe::Compatible(_)
+        ));
+    }
+
+    #[test]
+    fn empty_ready_conversation_list_shows_welcome_once() {
+        let mut shell =
+            AppShell::with_client(ThemeName::ChironDark, Lang::EnUs, Arc::new(StubClient));
+        let owner = AuthUser {
+            id: "owner-1".to_owned(),
+            email: "owner@local".to_owned(),
+            name: "Owner".to_owned(),
+            role: "owner".to_owned(),
+            ..AuthUser::default()
+        };
+        shell.chat.apply_hydration(HydrationOutcome::Ready {
+            user: owner.clone(),
+            sessions: Vec::new(),
+        });
+        shell.maybe_show_welcome();
+        assert_eq!(shell.active(), Msg::Welcome);
+        assert_eq!(shell.welcome_state().signed_in_as.as_deref(), Some("Owner"));
+
+        shell.select(Msg::NavHome);
+        shell.maybe_show_welcome();
+        assert_eq!(
+            shell.active(),
+            Msg::NavHome,
+            "welcome must not steal navigation a second time"
+        );
+
+        let mut with_session =
+            AppShell::with_client(ThemeName::ChironDark, Lang::EnUs, Arc::new(StubClient));
+        with_session.chat.apply_hydration(HydrationOutcome::Ready {
+            user: owner,
+            sessions: vec![SessionSummary {
+                id: "sess-1".to_owned(),
+                title: "Existing".to_owned(),
+                model: None,
+                created_at: 1,
+                updated_at: 1,
+            }],
+        });
+        with_session.maybe_show_welcome();
+        assert_eq!(with_session.active(), Msg::NavHome);
+    }
+
+    #[test]
+    fn pre_auth_welcome_can_open_settings_and_close_it_without_a_session() {
+        let mut shell =
+            AppShell::with_client(ThemeName::ChironDark, Lang::EnUs, Arc::new(StubClient));
+        shell.require_authentication_state();
+        assert!(shell.auth_required());
+        assert!(
+            !shell.welcome_dismissed,
+            "a first run without a session starts on the welcome page"
+        );
+        assert!(!shell.auth_settings_open);
+        assert!(shell.open_pre_auth_settings());
+        assert!(shell.auth_settings_open);
+        shell.close_pre_auth_settings();
+        assert!(!shell.auth_settings_open);
+        assert!(shell.pages.settings.is_none());
+
+        // Signing in from the root Welcome records that the welcome was already dismissed.
+        shell.welcome_dismissed = true;
+        shell.require_authentication_state();
+        assert!(shell.welcome_dismissed);
+    }
+
+    #[test]
+    fn welcome_and_startup_center_use_the_real_connection_source_and_client_version() {
+        let mut shell =
+            AppShell::with_client(ThemeName::ChironDark, Lang::EnUs, Arc::new(StubClient));
+        assert_eq!(
+            shell.welcome_state().connection,
+            ConnectionView::Unknown { reason: None },
+            "without a host connection source the mode is unknown, not guessed"
+        );
+        shell.set_connection_settings_source(Arc::new(RemoteConnectionSource));
+
+        assert_eq!(
+            shell.welcome_state().connection,
+            ConnectionView::Remote {
+                api_url: Some("https://chiron.example.com".to_owned())
+            }
+        );
+        let startup = shell.startup_center_state();
+        assert_eq!(startup.version, crate::VERSION);
+        assert_eq!(startup.connection, shell.welcome_state().connection);
+        assert!(
+            startup.recent_startup.is_none(),
+            "the current host provides no startup diagnostics; the page must say so"
+        );
     }
 }

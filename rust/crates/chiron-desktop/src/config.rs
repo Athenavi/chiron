@@ -7,6 +7,7 @@ use std::{
 
 use chiron_client::ClientConfig;
 use chiron_platform::PlatformError;
+use chiron_platform::hotkey::{DEFAULT_FOCUS_CHAT, DEFAULT_QUICK_ASK, Hotkey};
 use chiron_platform::paths;
 use chiron_platform::secret::validate_secret_key;
 use chiron_platform::url_policy::{UrlPolicy, is_loopback_host};
@@ -224,6 +225,68 @@ pub struct DeploymentSettings {
     pub media_root_path: Option<PathBuf>,
 }
 
+/// 全局快捷键配置。
+///
+/// `enabled=false` 时不注册任何快捷键；某个字段为空字符串时只禁用该入口。
+/// 快捷键规格使用 [`chiron_platform::hotkey::Hotkey`] 的显式语法，例如
+/// `Ctrl+Shift+Space`。无效规格在加载配置时就报错，不会静默回退到其他组合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HotkeySettings {
+    pub enabled: bool,
+    pub focus_chat: String,
+    pub quick_ask: String,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            focus_chat: DEFAULT_FOCUS_CHAT.to_owned(),
+            quick_ask: DEFAULT_QUICK_ASK.to_owned(),
+        }
+    }
+}
+
+impl HotkeySettings {
+    /// 解析并校验 `focus_chat`；空白表示禁用该入口。
+    pub fn parsed_focus_chat(&self) -> Result<Option<Hotkey>, ConfigError> {
+        parse_optional_hotkey("hotkeys.focus_chat", &self.focus_chat)
+    }
+
+    /// 解析并校验 `quick_ask`；空白表示禁用该入口。
+    pub fn parsed_quick_ask(&self) -> Result<Option<Hotkey>, ConfigError> {
+        parse_optional_hotkey("hotkeys.quick_ask", &self.quick_ask)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            // A disabled shortcut block must never block startup, even if it still carries an
+            // old or hand-edited specification.
+            return Ok(());
+        }
+        let focus = self.parsed_focus_chat()?;
+        let quick_ask = self.parsed_quick_ask()?;
+        if focus.is_some() && focus == quick_ask {
+            return Err(invalid(
+                "hotkeys.quick_ask",
+                "must differ from hotkeys.focus_chat when both are enabled".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn parse_optional_hotkey(field: &'static str, raw: &str) -> Result<Option<Hotkey>, ConfigError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Hotkey::parse(raw)
+        .map(Some)
+        .map_err(|error| invalid(field, format!("is not a valid hotkey: {error}")))
+}
+
 /// 类型化的 `config.json` schema v2。
 ///
 /// 数据根和配置路径不是该结构中的字段：数据根由配置文件所在目录派生，配置
@@ -241,6 +304,7 @@ pub struct DesktopSettings {
     /// 为空时使用 `<data_dir>/workspace`。非空必须是安全的绝对目录路径。
     pub workspace_root: Option<PathBuf>,
     pub deployment: DeploymentSettings,
+    pub hotkeys: HotkeySettings,
 }
 
 impl Default for DesktopSettings {
@@ -254,6 +318,7 @@ impl Default for DesktopSettings {
             provider_fallback: ProviderFallbackSettings::default(),
             workspace_root: None,
             deployment: DeploymentSettings::default(),
+            hotkeys: HotkeySettings::default(),
         }
     }
 }
@@ -517,6 +582,7 @@ impl DesktopSettings {
         if let Some(path) = &self.deployment.media_root_path {
             validate_deployment_path("deployment.media_root_path", path)?;
         }
+        self.hotkeys.validate()?;
         Ok(())
     }
 
@@ -660,6 +726,7 @@ fn parse_config_value(value: Value) -> Result<(DesktopSettings, bool, Vec<String
                                 | "provider_fallback"
                                 | "workspace_root"
                                 | "deployment"
+                                | "hotkeys"
                         )
                     })
                     .cloned()
@@ -1461,5 +1528,128 @@ mod tests {
         );
         logging.file_enabled = false;
         assert!(logging.effective_file_path(&data_dir).is_none());
+    }
+
+    #[test]
+    fn hotkeys_default_to_focus_chat_and_quick_ask() {
+        let settings = DesktopSettings::default();
+        assert!(settings.hotkeys.enabled);
+        assert_eq!(
+            settings
+                .hotkeys
+                .parsed_focus_chat()
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "Ctrl+Shift+Space"
+        );
+        assert_eq!(
+            settings
+                .hotkeys
+                .parsed_quick_ask()
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "Ctrl+Shift+Q"
+        );
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn older_v2_config_without_hotkeys_gets_the_defaults() {
+        let (_dir, paths) = workspace_fixture("hotkeys-missing");
+        fs::write(&paths.config_path, br#"{"version":2}"#).unwrap();
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings.hotkeys, HotkeySettings::default());
+        assert!(!loaded.needs_persist);
+    }
+
+    #[test]
+    fn hotkeys_can_be_configured_disabled_or_blanked_per_entry() {
+        let (_dir, paths) = workspace_fixture("hotkeys-custom");
+        fs::write(
+            &paths.config_path,
+            br#"{"version":2,"hotkeys":{"enabled":true,"focus_chat":" Alt + Shift + C ","quick_ask":"Ctrl+Alt+Q"}}"#,
+        )
+        .unwrap();
+        let loaded = load_without_env(&paths);
+        assert_eq!(
+            loaded
+                .settings
+                .hotkeys
+                .parsed_focus_chat()
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "Alt+Shift+C"
+        );
+        assert_eq!(
+            loaded
+                .settings
+                .hotkeys
+                .parsed_quick_ask()
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "Ctrl+Alt+Q"
+        );
+
+        let mut settings = DesktopSettings::default();
+        settings.hotkeys.enabled = false;
+        settings.hotkeys.focus_chat = "Ctrl+Banana".to_owned();
+        settings.validate().unwrap();
+
+        settings.hotkeys.enabled = true;
+        settings.hotkeys.focus_chat = "  ".to_owned();
+        settings.hotkeys.quick_ask = String::new();
+        assert!(settings.hotkeys.parsed_focus_chat().unwrap().is_none());
+        assert!(settings.hotkeys.parsed_quick_ask().unwrap().is_none());
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn invalid_or_duplicate_hotkeys_are_rejected_when_enabled() {
+        let (_dir, paths) = workspace_fixture("hotkeys-invalid");
+        fs::write(
+            &paths.config_path,
+            br#"{"version":2,"hotkeys":{"focus_chat":"Ctrl+Banana"}}"#,
+        )
+        .unwrap();
+        let error = DesktopSettings::load_from_path(&paths, |_| None).unwrap_err();
+        assert!(matches!(
+            error,
+            ConfigError::InvalidSetting {
+                field: "hotkeys.focus_chat",
+                ..
+            }
+        ));
+
+        let mut settings = DesktopSettings::default();
+        settings.hotkeys.quick_ask = settings.hotkeys.focus_chat.clone();
+        assert!(matches!(
+            settings.validate(),
+            Err(ConfigError::InvalidSetting {
+                field: "hotkeys.quick_ask",
+                ..
+            })
+        ));
+        settings.hotkeys.enabled = false;
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn hotkeys_are_written_to_v2_config_for_discoverability() {
+        let (_dir, paths) = workspace_fixture("hotkeys-roundtrip");
+        let mut settings = DesktopSettings::default();
+        settings.hotkeys.focus_chat = "Alt+Shift+C".to_owned();
+        settings.hotkeys.quick_ask = "Ctrl+Alt+Q".to_owned();
+        settings.save_to(&paths.config_path).unwrap();
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.config_path).unwrap()).unwrap();
+        assert_eq!(raw["hotkeys"]["enabled"], true);
+        assert_eq!(raw["hotkeys"]["focus_chat"], "Alt+Shift+C");
+        assert_eq!(raw["hotkeys"]["quick_ask"], "Ctrl+Alt+Q");
+        let loaded = load_without_env(&paths);
+        assert_eq!(loaded.settings.hotkeys, settings.hotkeys);
     }
 }

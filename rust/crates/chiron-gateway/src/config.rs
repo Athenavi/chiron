@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::http::HeaderValue;
+use chiron_engine::ContextPolicy;
 
 use crate::error::ConfigError;
 
@@ -511,6 +512,12 @@ pub struct Config {
     pub login_rate_limit_window: Duration,
     /// 口令登录限流表最多保留的 `(identifier, IP)` 键数量。
     pub login_rate_limit_max_keys: usize,
+    /// 每个 Agent 回合的上下文预算策略（热更新项，见运行时设置 `context_policy`）。
+    ///
+    /// 默认 [`ContextPolicy::default()`] 全部不限额，保持引入预算前的行为；设置后由
+    /// `AgentRuntime` 在每次模型请求前应用（截断工具结果、删除旧轮次、保护超预算失败）。
+    /// 仅由服务端配置 / 运行时设置提供，不来自客户端回合请求。
+    pub context_policy: ContextPolicy,
 }
 
 impl Default for Config {
@@ -529,6 +536,7 @@ impl Default for Config {
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: DEFAULT_LOGIN_RATE_LIMIT_WINDOW,
             login_rate_limit_max_keys: DEFAULT_LOGIN_RATE_LIMIT_MAX_KEYS,
+            context_policy: ContextPolicy::default(),
         }
     }
 }

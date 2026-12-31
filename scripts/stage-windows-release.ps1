@@ -13,10 +13,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $licensesSource = Join-Path $repoRoot 'licenses'
+$cuaDriverSource = Join-Path $repoRoot 'resources\cua-driver'
+$cuaVerifier = Join-Path $PSScriptRoot 'verify-release-cua-driver.ps1'
 $licenseFiles = @(
     'Apache-2.0.txt',
     'BSD-2-Clause.txt',
     'BSD-3-Clause.txt',
+    'cua-driver-MIT.txt',
+    'cua-driver-node-runtime-NOTICE.md',
     'LGPL-3.0.txt',
     'MIT.txt',
     'MPL-2.0.txt',
@@ -40,9 +44,62 @@ if (-not (Test-Path -LiteralPath $noticesSource -PathType Leaf)) {
     throw 'missing license input: THIRD_PARTY_NOTICES.md'
 }
 $noticesText = Get-Content -LiteralPath $noticesSource -Raw
-foreach ($reference in @('licenses/NSIS-COPYING.txt', 'licenses/pe-sign-MIT.txt')) {
+foreach ($reference in @(
+    'licenses/NSIS-COPYING.txt',
+    'licenses/pe-sign-MIT.txt',
+    'licenses/cua-driver-MIT.txt',
+    'licenses/cua-driver-node-runtime-NOTICE.md'
+)) {
     if (-not $noticesText.Contains($reference)) {
         throw "THIRD_PARTY_NOTICES.md does not reference $reference"
+    }
+}
+if (-not (Test-Path -LiteralPath $cuaVerifier -PathType Leaf)) {
+    throw "missing cua-driver release verifier: $cuaVerifier"
+}
+$cuaManifestPath = Join-Path $cuaDriverSource 'manifest.json'
+if (-not (Test-Path -LiteralPath $cuaManifestPath -PathType Leaf)) {
+    throw 'missing cua-driver input: resources/cua-driver/manifest.json'
+}
+try {
+    $cuaManifest = Get-Content -LiteralPath $cuaManifestPath -Raw | ConvertFrom-Json
+} catch {
+    throw "invalid cua-driver manifest: $($_.Exception.Message)"
+}
+if ([int]$cuaManifest.schemaVersion -ne 1 -or $cuaManifest.name -cne 'cua-driver' -or $cuaManifest.platform -cne 'win32-x64') {
+    throw 'unsupported cua-driver manifest'
+}
+$cuaManifestFiles = @($cuaManifest.files)
+if ($cuaManifestFiles.Count -eq 0) { throw 'cua-driver manifest lists no files' }
+# The stage ships the runtime files plus the manifest, README, MIT license and
+# the node-runtime MPL-2.0 notice only. The upstream archive and Sigstore
+# evidence stay in the repository and are not duplicated into every installer.
+$cuaCopyList = @(
+    'manifest.json',
+    'README.md',
+    [string]$cuaManifest.license.path,
+    [string]$cuaManifest.thirdPartyNotices.path
+)
+foreach ($cuaManifestFile in $cuaManifestFiles) { $cuaCopyList += [string]$cuaManifestFile.path }
+$cuaCopyList = @($cuaCopyList | Select-Object -Unique)
+foreach ($relative in $cuaCopyList) {
+    if ([string]::IsNullOrWhiteSpace($relative) -or $relative -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($relative)) {
+        throw "unsafe cua-driver manifest path: $relative"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $cuaDriverSource ($relative -replace '/', '\')) -PathType Leaf)) {
+        throw "missing cua-driver input: resources/cua-driver/$relative"
+    }
+}
+# The licenses/ copies listed in THIRD_PARTY_NOTICES.md must stay verbatim
+# copies of the upstream texts shipped inside the cua-driver resource tree.
+foreach ($pair in @(
+    @{ License = 'cua-driver-MIT.txt'; Asset = 'LICENSE.md' },
+    @{ License = 'cua-driver-node-runtime-NOTICE.md'; Asset = 'upstream\node-runtime-NOTICE.md' }
+)) {
+    $licenseHash = (Get-FileHash -LiteralPath (Join-Path $licensesSource $pair.License) -Algorithm SHA256).Hash
+    $assetHash = (Get-FileHash -LiteralPath (Join-Path $cuaDriverSource $pair.Asset) -Algorithm SHA256).Hash
+    if ($licenseHash -ne $assetHash) {
+        throw "licenses/$($pair.License) differs from resources/cua-driver/$($pair.Asset)"
     }
 }
 function Resolve-RepoPath([string]$value) {
@@ -84,6 +141,21 @@ foreach ($licenseFile in $licenseFiles) {
         throw "staged license file differs from source: licenses/$licenseFile"
     }
 }
+$cuaStage = Join-Path $stage 'resources\cua-driver'
+foreach ($relative in $cuaCopyList) {
+    $destination = Join-Path $cuaStage ($relative -replace '/', '\')
+    $destinationParent = Split-Path -Parent $destination
+    if (-not (Test-Path -LiteralPath $destinationParent -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $destinationParent | Out-Null
+    }
+    Copy-Item -LiteralPath (Join-Path $cuaDriverSource ($relative -replace '/', '\')) -Destination $destination -Force
+}
+# Re-read the manifest and every staged file: sizes and SHA-256 must match, the
+# runtime file set must be exact, and cua-driver.exe --version must answer
+# without starting any driver service.
+& $cuaVerifier -Root $cuaStage -ExactTree
+$cuaStagedBytes = [long]((Get-ChildItem -LiteralPath $cuaStage -Recurse -File | Measure-Object -Property Length -Sum).Sum)
+Write-Host "staged cua-driver resources: $cuaStage ($cuaStagedBytes bytes)"
 if ($Version) {
     $desktop = Join-Path $stage 'chiron-desktop.exe'
     $reported = (& $desktop --version | Out-String).Trim()

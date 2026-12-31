@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "name": "cua-driver",
+  "version": "0.73.7",
+  "platform": "win32-x64",
+  "versionCommand": "win32-x64/cua-driver.exe --version",
+  "versionOutput": "cua-driver 0.73.7",
+  "source": {
+    "type": "github-release-asset",
+    "repository": "trycua/cua",
+    "releaseTag": "cua-driver-rs-v0.73.7",
+    "releasePublishedAt": "2026-12-08T12:17:09Z",
+    "commit": "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+    "releaseUrl": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.73.7",
+    "assetUrl": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-windows-x86_64-binary.zip",
+    "assetName": "cua-driver-rs-0.73.7-windows-x86_64-binary.zip",
+    "archive": {
+      "path": "upstream/cua-driver-rs-0.73.7-windows-x86_64-binary.zip",
+      "bytes": 33202254,
+      "sha256": "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-windows-x86_64-binary.zip"
+    }
+  },
+  "license": {
+    "path": "LICENSE.md",
+    "bytes": 1069,
+    "sha256": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+    "spdx": "MIT",
+    "url": "https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.73.7/LICENSE.md"
+  },
+  "thirdPartyNotices": {
+    "path": "upstream/node-runtime-NOTICE.md",
+    "component": "win32-x64/cua_driver_node_runtime.node",
+    "spdx": "MPL-2.0",
+    "url": "https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.73.7/libs/cua-driver/scripts/node-runtime-NOTICE.md",
+    "sha256": "6108c4abd38b0c7f1f1323b793a654123c3f049442f9232cbc9cc792107487c1"
+  },
+  "files": [
+    {
+      "path": "win32-x64/cua_driver_abi.h",
+      "bytes": 7998,
+      "sha256": "c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587"
+    },
+    {
+      "path": "win32-x64/cua_driver_node_runtime.node",
+      "bytes": 637776,
+      "sha256": "0bac39c26d5789d7a656e1a05eb388c0ecfa6d8aa8564a3cf06e86231b6099a9"
+    },
+    {
+      "path": "win32-x64/cua_driver_sdk.dll",
+      "bytes": 28384080,
+      "sha256": "9728b9325a0b13dc7ae1de1af6b3a1319fa8b34757e0c93952b01f0a7f353165"
+    },
+    {
+      "path": "win32-x64/cua-cursor-theme.exe",
+      "bytes": 1824080,
+      "sha256": "ba595af1c7659664806e1f2fcd39518eea0cac88675852c81059f9e93a568131"
+    },
+    {
+      "path": "win32-x64/cua-driver.exe",
+      "bytes": 33989968,
+      "sha256": "343d6e7667e2851e3c914c43bbdc9589220c9369e686665595c49f868e185042"
+    },
+    {
+      "path": "win32-x64/cua-driver-uia.exe",
+      "bytes": 22693200,
+      "sha256": "66fe3ef9e929b5a608679d4c6590cbe49c16469708d8b4dfe9d52a15da802e8d"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "upstream/cua-driver-rs-0.73.7-windows-x86_64-binary.zip",
+      "bytes": 33202254,
+      "sha256": "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-windows-x86_64-binary.zip"
+    },
+    {
+      "path": "upstream/cua-driver-rs-0.73.7-windows-x86_64-binary.zip.sigstore.json",
+      "bytes": 8733,
+      "sha256": "b78d7ee9702aca599fbaea622eb79d5c32b48cc8fc0a1db769970cdbde6c6b92",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-windows-x86_64-binary.zip.sigstore.json"
+    },
+    {
+      "path": "upstream/SHA256SUMS",
+      "bytes": 2111,
+      "sha256": "442b419c7fa1c020ef4310887b8d944ece9fd255a23a2c6be587e9bffa40aa54",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/SHA256SUMS"
+    },
+    {
+      "path": "upstream/SHA256SUMS.sigstore.json",
+      "bytes": 8741,
+      "sha256": "6c0b38857655b444c5b9932d1e92c446508195e10b732ea065b272e6d05c44f2",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/SHA256SUMS.sigstore.json"
+    },
+    {
+      "path": "upstream/release-manifest.json",
+      "bytes": 8963,
+      "sha256": "5c98fa241aaef392215da07ebad9b0936155e38391737a0470c1e2857834562e",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/release-manifest.json"
+    },
+    {
+      "path": "upstream/node-runtime-NOTICE.md",
+      "bytes": 862,
+      "sha256": "6108c4abd38b0c7f1f1323b793a654123c3f049442f9232cbc9cc792107487c1",
+      "url": "https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.73.7/libs/cua-driver/scripts/node-runtime-NOTICE.md"
+    }
+  ]
+}

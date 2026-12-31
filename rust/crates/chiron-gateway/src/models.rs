@@ -209,6 +209,13 @@ pub(crate) async fn read_models(State(state): State<AppState>, headers: HeaderMa
                 ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
             );
         }
+        Err(ProviderResolveError::NoProviderForModel) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ERROR_CODE_PROVIDER_UNAVAILABLE,
+                ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
+            );
+        }
     };
     let payload = match provider {
         Some(provider) => ModelsResponse {
@@ -244,6 +251,13 @@ pub(crate) async fn probe_models(State(state): State<AppState>, headers: HeaderM
         }
         Err(ProviderResolveError::Store) => return internal_error(),
         Err(ProviderResolveError::Provider(_)) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ERROR_CODE_PROVIDER_UNAVAILABLE,
+                ERROR_MESSAGE_PROVIDER_UNAVAILABLE,
+            );
+        }
+        Err(ProviderResolveError::NoProviderForModel) => {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ERROR_CODE_PROVIDER_UNAVAILABLE,

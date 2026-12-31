@@ -28,6 +28,8 @@ foreach ($required in @(
     'licenses\Apache-2.0.txt',
     'licenses\BSD-2-Clause.txt',
     'licenses\BSD-3-Clause.txt',
+    'licenses\cua-driver-MIT.txt',
+    'licenses\cua-driver-node-runtime-NOTICE.md',
     'licenses\LGPL-3.0.txt',
     'licenses\MIT.txt',
     'licenses\MPL-2.0.txt',
@@ -36,10 +38,38 @@ foreach ($required in @(
     'licenses\README.md',
     'licenses\overrides.json',
     'licenses\pe-sign-MIT.txt',
+    'resources\cua-driver\manifest.json',
+    'resources\cua-driver\README.md',
+    'resources\cua-driver\LICENSE.md',
+    'resources\cua-driver\upstream\node-runtime-NOTICE.md',
+    'resources\cua-driver\win32-x64\cua-cursor-theme.exe',
+    'resources\cua-driver\win32-x64\cua-driver-uia.exe',
+    'resources\cua-driver\win32-x64\cua-driver.exe',
+    'resources\cua-driver\win32-x64\cua_driver_abi.h',
+    'resources\cua-driver\win32-x64\cua_driver_node_runtime.node',
+    'resources\cua-driver\win32-x64\cua_driver_sdk.dll',
     'chiron-release-codesign.cer'
 )) {
     $candidate = Join-Path $stageFull $required
     if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "stage is missing $required" }
+}
+
+# Re-check the complete cua-driver tree before NSIS embeds it. The installer's
+# File /r directive copies this directory verbatim, so the exact-tree check also
+# guarantees no upstream archive or other uncounted file is packed.
+$cuaVerifier = Join-Path $PSScriptRoot 'verify-release-cua-driver.ps1'
+if (-not (Test-Path -LiteralPath $cuaVerifier -PathType Leaf)) { throw "cua-driver release verifier not found: $cuaVerifier" }
+$cuaStage = Join-Path $stageFull 'resources\cua-driver'
+& $cuaVerifier -Root $cuaStage -ExactTree
+foreach ($pair in @(
+    @{ License = 'licenses\cua-driver-MIT.txt'; Asset = 'resources\cua-driver\LICENSE.md' },
+    @{ License = 'licenses\cua-driver-node-runtime-NOTICE.md'; Asset = 'resources\cua-driver\upstream\node-runtime-NOTICE.md' }
+)) {
+    $licenseHash = (Get-FileHash -LiteralPath (Join-Path $stageFull $pair.License) -Algorithm SHA256).Hash
+    $assetHash = (Get-FileHash -LiteralPath (Join-Path $stageFull $pair.Asset) -Algorithm SHA256).Hash
+    if ($licenseHash -ne $assetHash) {
+        throw "stage $($pair.License) differs from $($pair.Asset)"
+    }
 }
 
 if ($Version -notmatch '^(\d+)\.(\d{2})(\d{2})(\d{2})\.(\d+)$') {

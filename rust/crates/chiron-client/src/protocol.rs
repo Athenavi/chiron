@@ -27,6 +27,12 @@ use crate::agents::{
     AVAILABLE_AGENT_VISIBILITIES, AgentPage, AgentProfile, AgentQuery, AgentRunResult,
     CreateAgentRequest, UpdateAgentRequest,
 };
+use crate::attachments::{
+    ATTACHMENT_MAX_BYTES, ATTACHMENT_UPLOAD_MAX_BASE64_BYTES, Attachment, AttachmentList,
+    MessageAttachment, UploadAttachmentRequest, sanitize_attachment_filename,
+    validate_attachment_bytes, validate_attachment_ids, validate_attachment_media_type,
+    validate_attachment_record, validate_message_attachment,
+};
 use crate::client::{
     AVAILABLE_LANGUAGES, AVAILABLE_THEMES, ChangePasswordRequest, DEFAULT_LANGUAGE, DEFAULT_THEME,
     MessageListResponse, MessageSummary, MessageToolCall, ModelProbeResult, ModelProbeStatus,
@@ -36,15 +42,24 @@ use crate::client::{
     UsageQuery, UsageSummary, UserPreferences,
 };
 use crate::config::ClientConfig;
+use crate::devices::{Device, DeviceList, RevokeDeviceResult};
 use crate::error::ClientError;
 use crate::knowledge::{
     AVAILABLE_KNOWLEDGE_FORMATS, CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest,
-    KNOWLEDGE_DESCRIPTION_MAX_CHARS, KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES,
-    KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS,
-    KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS,
-    KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage,
-    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeSearchPage,
-    KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+    KNOWLEDGE_CHUNK_MAX_CHARS, KNOWLEDGE_CHUNK_MAX_PER_DOCUMENT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
+    KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_HEADING_MAX_CHARS,
+    KNOWLEDGE_INGEST_ERROR_MAX_CHARS, KNOWLEDGE_INGEST_STATUS_FAILED,
+    KNOWLEDGE_INGEST_STATUS_QUEUED, KNOWLEDGE_INGEST_STATUS_RUNNING,
+    KNOWLEDGE_INGEST_STATUS_SUCCEEDED, KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_PAGE_MAX_LIMIT,
+    KNOWLEDGE_SEARCH_BACKEND_FTS5, KNOWLEDGE_SEARCH_BACKEND_FTS5_LIKE,
+    KNOWLEDGE_SEARCH_BACKEND_LIKE, KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MODE_CHUNK,
+    KNOWLEDGE_SEARCH_MODE_HYBRID, KNOWLEDGE_SEARCH_MODE_KEYWORD, KNOWLEDGE_SNIPPET_MAX_CHARS,
+    KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT,
+    KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage, KnowledgeChunk,
+    KnowledgeChunkPage, KnowledgeChunkSearchHit, KnowledgeChunkSearchPage,
+    KnowledgeChunkSearchQuery, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+    KnowledgeIngestJob, KnowledgeSearchMode, KnowledgeSearchPage, KnowledgeSearchQuery,
+    UpdateKnowledgeDocumentRequest,
 };
 use crate::market::{
     MARKET_CHECKSUM_HEX_CHARS, MARKET_CHECKSUM_PREFIX, MARKET_DESCRIPTION_MAX_CHARS,
@@ -67,7 +82,12 @@ use crate::skills::{
     SKILL_NAME_MAX_CHARS, SKILL_PAGE_MAX_LIMIT, SKILL_SOURCE_MAX_CHARS, SKILL_TAG_MAX_CHARS,
     SKILL_TAGS_MAX_COUNT, Skill, SkillPage, SkillQuery, UpdateSkillRequest,
 };
-use crate::workspace::{WorkspaceFile, WorkspaceTree};
+use crate::workspace::{
+    WORKSPACE_GIT_MAX_DIFF_BYTES, WORKSPACE_GIT_MAX_STATUS_ENTRIES, WORKSPACE_SEARCH_MAX_DEPTH,
+    WORKSPACE_SEARCH_MAX_FILES, WORKSPACE_SEARCH_MAX_LIMIT, WORKSPACE_SEARCH_MAX_QUERY_BYTES,
+    WorkspaceFile, WorkspaceGitDiff, WorkspaceGitStatus, WorkspaceSearchMatchKind,
+    WorkspaceSearchQuery, WorkspaceSearchResults, WorkspaceTree,
+};
 
 /// Path of the auth session endpoint.
 pub(crate) const AUTH_SESSION_PATH: [&str; 3] = ["v1", "auth", "session"];
@@ -305,13 +325,45 @@ impl AuthState {
             message,
         }
     }
+
+    /// Map a non-success response to a login request (which never sends a bearer token).
+    ///
+    /// A 401 carrying a stable `two_factor_*` login code is returned as
+    /// [`ClientError::HttpStatus`] so callers can ask for the second factor or explain why
+    /// it was rejected. Other 401s keep the historical [`ClientError::Unauthenticated`]
+    /// mapping. No token is ever cleared here: login requests carry no token, so a failed
+    /// login must leave an already-held session untouched.
+    pub(crate) fn map_login_http_error(
+        &self,
+        status: u16,
+        body: Option<&[u8]>,
+        extra_secrets: &[&str],
+    ) -> ClientError {
+        if status == 401 {
+            let current = self.token();
+            let mut secrets: Vec<&str> = Vec::new();
+            if let Some(token) = current.as_ref() {
+                secrets.push(token.as_str());
+            }
+            secrets.extend_from_slice(extra_secrets);
+            if let Some(error) =
+                crate::two_factor::second_factor_login_error(status, body, &secrets)
+            {
+                return error;
+            }
+        }
+        self.map_http_error(status, body, None, extra_secrets)
+    }
 }
 
 /// How a request obtains its bearer token.
 #[derive(Clone, Copy)]
 pub(crate) enum RequestAuth<'a> {
-    /// Send no `Authorization` header (login and local bootstrap).
+    /// Send no `Authorization` header (local bootstrap and server discovery).
     None,
+    /// Send no `Authorization` header for password login. A 401 keeps its stable
+    /// `two_factor_*` code as [`ClientError::HttpStatus`] and never clears a held token.
+    Login,
     /// Use the token currently held by the client, failing locally if there is none.
     Stored,
     /// Use a specific token (logout, after taking it out of the shared state).
@@ -322,7 +374,7 @@ impl RequestAuth<'_> {
     /// Resolve this request's auth mode against the shared token state.
     pub(crate) fn resolve(self, auth: &AuthState) -> Result<Option<Token>, ClientError> {
         match self {
-            Self::None => Ok(None),
+            Self::None | Self::Login => Ok(None),
             Self::Stored => match auth.token() {
                 Some(token) => Ok(Some(token)),
                 None => Err(ClientError::Unauthenticated(
@@ -733,6 +785,26 @@ pub(crate) fn change_admin_role_body(role: &str) -> Result<Vec<u8>, ClientError>
     serialize_request_body(&ChangeAdminRoleRequest::new(trimmed))
 }
 
+/// Endpoint URL of the signed-in user's devices (`/v1/devices`).
+pub(crate) fn devices_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint_url(&["v1", "devices"])
+}
+
+/// Endpoint URL of one device (`/v1/devices/{id}`, id percent-encoded as one path segment).
+pub(crate) fn device_endpoint(config: &ClientConfig, id: &str) -> Url {
+    config.endpoint_url(&["v1", "devices", id])
+}
+
+/// Reject a blank device id locally; every other value is encoded and decided by the server.
+pub(crate) fn ensure_device_id(device_id: &str) -> Result<(), ClientError> {
+    if device_id.trim().is_empty() {
+        return Err(ClientError::Config(
+            "device id must not be empty".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Endpoint URL for a page of the signed-in user's knowledge bases
 /// (`/v1/knowledge/bases?limit=&offset=[&q=]`).
 pub(crate) fn knowledge_bases_endpoint(
@@ -797,6 +869,37 @@ pub(crate) fn knowledge_document_endpoint(config: &ClientConfig, kb_id: &str, do
     config.endpoint_url(&["v1", "knowledge", "bases", kb_id, "documents", doc_id])
 }
 
+/// Endpoint URL for ingesting / reading the latest ingest job of one document
+/// (`/v1/knowledge/documents/{doc_id}/ingest`).
+pub(crate) fn knowledge_document_ingest_endpoint(config: &ClientConfig, doc_id: &str) -> Url {
+    config.endpoint_url(&["v1", "knowledge", "documents", doc_id, "ingest"])
+}
+
+/// Endpoint URL for one ingest job (`/v1/knowledge/ingest-jobs/{job_id}`).
+pub(crate) fn knowledge_ingest_job_endpoint(config: &ClientConfig, job_id: &str) -> Url {
+    config.endpoint_url(&["v1", "knowledge", "ingest-jobs", job_id])
+}
+
+/// Endpoint URL for one page of a document's chunks
+/// (`/v1/knowledge/documents/{doc_id}/chunks?limit=&offset=`).
+pub(crate) fn knowledge_document_chunks_endpoint(
+    config: &ClientConfig,
+    doc_id: &str,
+    limit: u32,
+    offset: u32,
+) -> Url {
+    let mut url = config.endpoint_url(&["v1", "knowledge", "documents", doc_id, "chunks"]);
+    url.query_pairs_mut()
+        .append_pair("limit", &limit.to_string())
+        .append_pair("offset", &offset.to_string());
+    url
+}
+
+/// Endpoint URL for chunk-level search (`/v1/knowledge/search`).
+pub(crate) fn knowledge_chunk_search_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint_url(&["v1", "knowledge", "search"])
+}
+
 /// Endpoint URL for keyword search
 /// (`/v1/knowledge/search?q=&limit=&offset=[&kb_id=]`).
 pub(crate) fn knowledge_search_endpoint(
@@ -849,6 +952,46 @@ pub(crate) fn workspace_file_endpoint(config: &ClientConfig, path: &str) -> Url 
     url
 }
 
+/// Endpoint URL for a workspace search
+/// (`/v1/workspace/search?query=&path=&depth=&limit=&case_sensitive=`).
+///
+/// Every value is appended with `query_pairs_mut`, so the literal query and relative path
+/// are percent-encoded as single values and cannot inject extra parameters or path
+/// segments.
+pub(crate) fn workspace_search_endpoint(
+    config: &ClientConfig,
+    query: &WorkspaceSearchQuery,
+) -> Url {
+    let mut url = config.endpoint_url(&["v1", "workspace", "search"]);
+    url.query_pairs_mut()
+        .append_pair("query", &query.query)
+        .append_pair("path", &query.path)
+        .append_pair("depth", &query.depth.to_string())
+        .append_pair("limit", &query.limit.to_string())
+        .append_pair(
+            "case_sensitive",
+            if query.case_sensitive {
+                "true"
+            } else {
+                "false"
+            },
+        );
+    url
+}
+
+/// Endpoint URL for read-only Git status (`/v1/workspace/git/status`).
+pub(crate) fn workspace_git_status_endpoint(config: &ClientConfig) -> Url {
+    config.endpoint_url(&["v1", "workspace", "git", "status"])
+}
+
+/// Endpoint URL for a read-only Git diff (`/v1/workspace/git/diff?staged=`).
+pub(crate) fn workspace_git_diff_endpoint(config: &ClientConfig, staged: bool) -> Url {
+    let mut url = config.endpoint_url(&["v1", "workspace", "git", "diff"]);
+    url.query_pairs_mut()
+        .append_pair("staged", if staged { "true" } else { "false" });
+    url
+}
+
 /// Endpoint URL for a session's messages (`/v1/sessions/{id}/messages`, id percent-encoded).
 pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url {
     config.endpoint_url(&["v1", "sessions", session_id, "messages"])
@@ -857,6 +1000,39 @@ pub(crate) fn messages_endpoint(config: &ClientConfig, session_id: &str) -> Url 
 /// Endpoint URL for starting a turn (`/v1/sessions/{id}/turns`, id percent-encoded).
 pub(crate) fn turns_endpoint(config: &ClientConfig, session_id: &str) -> Url {
     config.endpoint_url(&["v1", "sessions", session_id, "turns"])
+}
+
+/// Endpoint URL of a session's attachment collection
+/// (`/v1/sessions/{id}/attachments`, session id percent-encoded as one segment).
+pub(crate) fn attachments_endpoint(config: &ClientConfig, session_id: &str) -> Url {
+    config.endpoint_url(&["v1", "sessions", session_id, "attachments"])
+}
+
+/// Endpoint URL of one attachment's metadata
+/// (`/v1/sessions/{id}/attachments/{attachment_id}`, both ids percent-encoded).
+pub(crate) fn attachment_endpoint(
+    config: &ClientConfig,
+    session_id: &str,
+    attachment_id: &str,
+) -> Url {
+    config.endpoint_url(&["v1", "sessions", session_id, "attachments", attachment_id])
+}
+
+/// Endpoint URL of one attachment's real content bytes
+/// (`/v1/sessions/{id}/attachments/{attachment_id}/content`).
+pub(crate) fn attachment_content_endpoint(
+    config: &ClientConfig,
+    session_id: &str,
+    attachment_id: &str,
+) -> Url {
+    config.endpoint_url(&[
+        "v1",
+        "sessions",
+        session_id,
+        "attachments",
+        attachment_id,
+        "content",
+    ])
 }
 
 /// Endpoint URL for a paginated session list (`/v1/sessions?limit=&offset=`).
@@ -902,6 +1078,40 @@ pub(crate) fn password_login_body(
     password: &str,
 ) -> Result<Vec<u8>, ClientError> {
     serialize_request_body(&AuthSessionRequest::password(Some(identifier), password))
+}
+
+/// Body of `POST /v1/auth/session` with an explicit second factor.
+///
+/// The contract DTO has no second-factor field, so this keeps the same password-login shape
+/// (`email` carries the identifier, `mode` is `password`) and adds `code`, which the gateway
+/// accepts as a 6-digit TOTP or a one-time recovery code. The code is trimmed but otherwise
+/// passed through; the gateway is the authority on its validity.
+#[derive(Serialize)]
+struct SecondFactorLoginBody<'a> {
+    email: &'a str,
+    password: &'a str,
+    mode: &'a str,
+    code: &'a str,
+}
+
+/// JSON body for password login with a second factor.
+pub(crate) fn second_factor_login_body(
+    identifier: &str,
+    password: &str,
+    code: &str,
+) -> Result<Vec<u8>, ClientError> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Err(ClientError::Config(
+            "two-factor verification code must not be empty".to_owned(),
+        ));
+    }
+    serialize_request_body(&SecondFactorLoginBody {
+        email: identifier,
+        password,
+        mode: chiron_contract::AUTH_MODE_PASSWORD,
+        code,
+    })
 }
 
 /// Body of `PATCH /v1/auth/profile`; only the trimmed display name is sent.
@@ -992,6 +1202,39 @@ pub(crate) fn send_message_body(content: &str) -> Result<Vec<u8>, ClientError> {
     serialize_request_body(&SendMessageBody { content })
 }
 
+/// Body of `POST /v1/sessions/{id}/messages` with attachments.
+#[derive(Serialize)]
+struct SendMessageWithAttachmentsBody<'a> {
+    content: &'a str,
+    #[serde(rename = "attachmentIds")]
+    attachment_ids: &'a [String],
+}
+
+/// JSON body for appending a user message with attachment ids.
+///
+/// An empty id list produces the unchanged legacy body (`{"content":"..."}`), so callers can
+/// use this for every message. Non-empty lists are validated locally (1..=8 unique ids of at
+/// most 128 characters) and serialized as `attachmentIds`. With ids present the content may be
+/// empty (attachment-only message) or up to `MESSAGE_CONTENT_MAX_BYTES` UTF-8 bytes.
+pub(crate) fn send_message_with_attachments_body(
+    content: &str,
+    attachment_ids: &[String],
+) -> Result<Vec<u8>, ClientError> {
+    if attachment_ids.is_empty() {
+        return send_message_body(content);
+    }
+    validate_attachment_ids(attachment_ids)?;
+    if content.len() > MESSAGE_CONTENT_MAX_BYTES {
+        return Err(ClientError::Config(format!(
+            "message content must be at most {MESSAGE_CONTENT_MAX_BYTES} bytes"
+        )));
+    }
+    serialize_request_body(&SendMessageWithAttachmentsBody {
+        content,
+        attachment_ids,
+    })
+}
+
 /// Body of `POST /v1/sessions/{id}/turns`; the gateway rejects unknown fields.
 #[derive(Serialize)]
 struct RunTurnBody {}
@@ -999,6 +1242,28 @@ struct RunTurnBody {}
 /// JSON body for starting a turn (`{}`).
 pub(crate) fn run_turn_body() -> Result<Vec<u8>, ClientError> {
     serialize_request_body(&RunTurnBody {})
+}
+
+/// Body of `POST /v1/sessions/{id}/turns` with attachment ids.
+#[derive(Serialize)]
+struct RunTurnWithAttachmentsBody<'a> {
+    #[serde(rename = "attachmentIds")]
+    attachment_ids: &'a [String],
+}
+
+/// JSON body for starting a turn that binds pending attachments to the latest user message.
+///
+/// An empty id list produces the unchanged legacy body (`{}`). Non-empty lists are validated
+/// locally (1..=8 unique ids) and serialized as `attachmentIds`; the gateway binds them to the
+/// session's latest user message before running the turn.
+pub(crate) fn run_turn_with_attachments_body(
+    attachment_ids: &[String],
+) -> Result<Vec<u8>, ClientError> {
+    if attachment_ids.is_empty() {
+        return run_turn_body();
+    }
+    validate_attachment_ids(attachment_ids)?;
+    serialize_request_body(&RunTurnWithAttachmentsBody { attachment_ids })
 }
 
 /// Endpoint URL for cancelling a session's running turn
@@ -1074,6 +1339,64 @@ pub(crate) fn update_knowledge_document_body(
         ));
     }
     serialize_request_body(request)
+}
+
+/// Body of `POST /v1/knowledge/documents/{doc_id}/ingest`; absent fields are omitted.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IngestKnowledgeDocumentBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filename: Option<&'a str>,
+}
+
+/// JSON body for ingesting a document (`{}` when no upload fields are supplied).
+pub(crate) fn ingest_knowledge_document_body(
+    content: Option<&str>,
+    format: Option<&str>,
+    filename: Option<&str>,
+) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&IngestKnowledgeDocumentBody {
+        content,
+        format,
+        filename,
+    })
+}
+
+/// Body of `POST /v1/knowledge/search`; blank id filters are omitted.
+#[derive(Serialize)]
+struct SearchKnowledgeChunksBody<'a> {
+    query: &'a str,
+    mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kb_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doc_id: Option<&'a str>,
+    limit: u32,
+    offset: u32,
+}
+
+/// JSON body for chunk-level knowledge search.
+pub(crate) fn search_knowledge_chunks_body(
+    query: &KnowledgeChunkSearchQuery,
+) -> Result<Vec<u8>, ClientError> {
+    serialize_request_body(&SearchKnowledgeChunksBody {
+        query: &query.query,
+        mode: query.mode.as_str(),
+        kb_id: query
+            .kb_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty()),
+        doc_id: query
+            .doc_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty()),
+        limit: query.limit,
+        offset: query.offset,
+    })
 }
 
 /// JSON body for `POST /v1/memories` (`content`, `kind`, `scope`, optional `sessionId`,
@@ -1239,6 +1562,43 @@ pub(crate) fn upload_media_body(request: &UploadMediaRequest) -> Result<Vec<u8>,
     })
 }
 
+/// JSON body for `POST /v1/sessions/{id}/attachments`.
+///
+/// The filename is sanitized exactly like the store does, the type must be in the gateway
+/// allow-list, `dataBase64` must be canonical standard base64 of 1..=512 KiB, and the decoded
+/// bytes must structurally match the declared type (UTF-8 / JSON / image sentinels). Any
+/// failure is [`ClientError::Config`] and no request is sent. The gateway re-validates
+/// everything and answers 400 / 413 as the authority.
+pub(crate) fn upload_attachment_body(
+    request: &UploadAttachmentRequest,
+) -> Result<Vec<u8>, ClientError> {
+    let filename = sanitize_attachment_filename(&request.filename)?;
+    let media_type = validate_attachment_media_type(&request.media_type)?;
+    if request.data_base64.len() > ATTACHMENT_UPLOAD_MAX_BASE64_BYTES {
+        return Err(ClientError::Config(format!(
+            "attachment upload must be at most {ATTACHMENT_MAX_BYTES} bytes"
+        )));
+    }
+    let Some(bytes) = base64_decode_strict(&request.data_base64) else {
+        return Err(ClientError::Config(
+            "attachment upload data must be canonical base64".to_owned(),
+        ));
+    };
+    validate_attachment_bytes(&media_type, &bytes)?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UploadAttachmentBody<'a> {
+        filename: &'a str,
+        media_type: &'a str,
+        data_base64: &'a str,
+    }
+    serialize_request_body(&UploadAttachmentBody {
+        filename: &filename,
+        media_type: &media_type,
+        data_base64: &request.data_base64,
+    })
+}
+
 /// Approval decisions accepted locally before the request is sent to the gateway.
 pub(crate) const APPROVAL_DECISIONS: [&str; 3] = ["approve", "reject", "edit"];
 
@@ -1392,7 +1752,8 @@ pub(crate) fn sanitize_server_message(raw: &str, secrets: &[&str]) -> String {
     }
 }
 
-/// Replace token-like runs (`chiron_…`, `sk-…`, `Bearer …`, long digit-bearing runs).
+/// Replace token-like runs (`chiron_…`, `sk-…`, `Bearer …`, long digit-bearing runs,
+/// and 64-character SHA-256 hex digests).
 fn redact_token_patterns(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut output = String::with_capacity(text.len());
@@ -1466,6 +1827,9 @@ fn should_redact_run(run: &str) -> bool {
     }
     if lower.starts_with("eyj") {
         return run.len() >= 16;
+    }
+    if run.len() == 64 && run.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return true;
     }
     run.len() >= 24 && run.bytes().any(|byte| byte.is_ascii_digit())
 }
@@ -1669,6 +2033,8 @@ struct WireMessage {
     tool_call_id: Option<String>,
     #[serde(default, rename = "is_error", alias = "isError")]
     is_error: Option<bool>,
+    #[serde(default)]
+    attachments: Vec<MessageAttachment>,
 }
 
 /// One historical tool call in either wire naming convention. Its fields have the same
@@ -1682,6 +2048,20 @@ struct WireMessageToolCall {
 
 impl WireMessage {
     fn into_summary(self) -> Result<MessageSummary, ClientError> {
+        // Only user messages may carry attachment metadata. Other roles drop any stray
+        // entries, but every entry of a user message is validated strictly.
+        let attachments = if self.role.eq_ignore_ascii_case("user") {
+            let mut seen = std::collections::HashSet::with_capacity(self.attachments.len());
+            for attachment in &self.attachments {
+                validate_message_attachment(attachment)?;
+                if !seen.insert(attachment.id.as_str()) {
+                    return Err(invalid_message());
+                }
+            }
+            self.attachments
+        } else {
+            Vec::new()
+        };
         Ok(MessageSummary {
             id: self.id,
             session_id: self.session_id,
@@ -1700,6 +2080,7 @@ impl WireMessage {
                 .collect(),
             tool_call_id: self.tool_call_id,
             is_error: self.is_error,
+            attachments,
         })
     }
 }
@@ -1780,6 +2161,22 @@ fn invalid_workspace_tree() -> ClientError {
 
 fn invalid_workspace_file() -> ClientError {
     ClientError::InvalidResponse("workspace file response does not match the contract".to_owned())
+}
+
+fn invalid_workspace_search() -> ClientError {
+    ClientError::InvalidResponse("workspace search response does not match the contract".to_owned())
+}
+
+fn invalid_workspace_git_status() -> ClientError {
+    ClientError::InvalidResponse(
+        "workspace git status response does not match the contract".to_owned(),
+    )
+}
+
+fn invalid_workspace_git_diff() -> ClientError {
+    ClientError::InvalidResponse(
+        "workspace git diff response does not match the contract".to_owned(),
+    )
 }
 
 fn invalid_message() -> ClientError {
@@ -2440,6 +2837,85 @@ pub(crate) fn parse_admin_audit_page(value: Value) -> Result<AuditPage, ClientEr
     Ok(page)
 }
 
+fn invalid_device() -> ClientError {
+    ClientError::InvalidResponse("device response does not match the contract".to_owned())
+}
+
+fn invalid_device_revoke() -> ClientError {
+    ClientError::InvalidResponse(
+        "device revocation response does not match the contract".to_owned(),
+    )
+}
+
+fn validate_device(device: &Device) -> Result<(), ClientError> {
+    if device.device_id.trim().is_empty()
+        || device.key_id.trim().is_empty()
+        || device.algorithm.trim().is_empty()
+        || device.created_at < 0
+        || device.updated_at < device.created_at
+        || device.last_seen_at.is_some_and(|seen| seen < 0)
+        || device.revoked_at.is_some_and(|revoked| revoked < 0)
+    {
+        return Err(invalid_device());
+    }
+    Ok(())
+}
+
+/// Fields every device object must carry. Serde alone would accept a missing `Option` field
+/// as `None`, which would silently turn "never seen" / "not revoked" into a client default.
+const REQUIRED_DEVICE_FIELDS: [&str; 8] = [
+    "device_id",
+    "key_id",
+    "algorithm",
+    "created_at",
+    "updated_at",
+    "last_seen_at",
+    "revoked_at",
+    "online",
+];
+
+/// Parse `GET /v1/devices`; every item must carry all server fields, including `online`.
+///
+/// The `online` flag is kept exactly as returned. A malformed payload is rejected instead of
+/// being rendered as an empty or offline device list.
+pub(crate) fn parse_device_list(value: Value) -> Result<DeviceList, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let raw_devices = payload
+        .get("devices")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid_device)?;
+    for raw in raw_devices {
+        let Some(object) = raw.as_object() else {
+            return Err(invalid_device());
+        };
+        if !REQUIRED_DEVICE_FIELDS
+            .iter()
+            .all(|field| object.contains_key(*field))
+        {
+            return Err(invalid_device());
+        }
+    }
+    let list: DeviceList = serde_json::from_value(payload).map_err(|_| invalid_device())?;
+    for device in &list.devices {
+        validate_device(device)?;
+    }
+    Ok(list)
+}
+
+/// Parse `DELETE /v1/devices/{id}`; the server must confirm the revocation with a timestamp.
+pub(crate) fn parse_revoke_device_result(value: Value) -> Result<RevokeDeviceResult, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let result: RevokeDeviceResult =
+        serde_json::from_value(payload).map_err(|_| invalid_device_revoke())?;
+    if result.device_id.trim().is_empty()
+        || !result.revoked
+        || result.revoked_at.is_none_or(|revoked| revoked < 0)
+    {
+        return Err(invalid_device_revoke());
+    }
+    Ok(result)
+}
+
 #[derive(Deserialize)]
 struct WireAgentRun {
     #[serde(rename = "sessionId", alias = "session_id")]
@@ -2471,6 +2947,54 @@ pub(crate) fn parse_agent_run_result(value: Value) -> Result<AgentRunResult, Cli
         agent_name: wire.agent_name,
         turn,
     })
+}
+
+fn invalid_attachment() -> ClientError {
+    ClientError::InvalidResponse("attachment response does not match the contract".to_owned())
+}
+
+/// Parse one attachment metadata record from the gateway envelope or a bare camelCase object.
+///
+/// The record must belong to `expected_session_id`, must carry all safe fields and its
+/// `state` must agree with `messageId` (`pending` without a message, `bound` with one).
+/// Storage keys, paths and bytes are never part of this DTO.
+pub(crate) fn parse_attachment(
+    value: Value,
+    expected_session_id: &str,
+) -> Result<Attachment, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    if !payload.is_object() {
+        return Err(invalid_attachment());
+    }
+    let record: Attachment = serde_json::from_value(payload).map_err(|_| invalid_attachment())?;
+    validate_attachment_record(&record, expected_session_id)?;
+    Ok(record)
+}
+
+/// Parse the attachment list of one session from the gateway envelope.
+///
+/// Validates exact counters (`total == items.len()`), every record and duplicate ids; every
+/// record must belong to `expected_session_id`.
+pub(crate) fn parse_attachment_list(
+    value: Value,
+    expected_session_id: &str,
+) -> Result<AttachmentList, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    if !payload.is_object() {
+        return Err(invalid_attachment());
+    }
+    let list: AttachmentList = serde_json::from_value(payload).map_err(|_| invalid_attachment())?;
+    if list.total != list.items.len() {
+        return Err(invalid_attachment());
+    }
+    let mut seen = std::collections::HashSet::with_capacity(list.items.len());
+    for item in &list.items {
+        validate_attachment_record(item, expected_session_id)?;
+        if !seen.insert(item.id.as_str()) {
+            return Err(invalid_attachment());
+        }
+    }
+    Ok(list)
 }
 
 fn invalid_media() -> ClientError {
@@ -2747,6 +3271,250 @@ pub(crate) fn parse_knowledge_search_page(
     Ok(page)
 }
 
+fn invalid_knowledge_ingest_job() -> ClientError {
+    ClientError::InvalidResponse(
+        "knowledge ingest job response does not match the contract".to_owned(),
+    )
+}
+
+fn invalid_knowledge_chunk() -> ClientError {
+    ClientError::InvalidResponse("knowledge chunk response does not match the contract".to_owned())
+}
+
+fn invalid_knowledge_chunk_page() -> ClientError {
+    ClientError::InvalidResponse(
+        "knowledge chunk page response does not match the contract".to_owned(),
+    )
+}
+
+fn invalid_knowledge_chunk_search() -> ClientError {
+    ClientError::InvalidResponse(
+        "chunk-level knowledge search response does not match the contract".to_owned(),
+    )
+}
+
+fn knowledge_id_is_valid(value: &str) -> bool {
+    !value.trim().is_empty()
+}
+
+fn knowledge_heading_is_valid(heading: &str) -> bool {
+    !heading.trim().is_empty()
+        && heading.chars().count() <= KNOWLEDGE_HEADING_MAX_CHARS
+        && !heading.contains(['\0', '\n', '\r'])
+}
+
+fn knowledge_error_text_is_valid(error: &str) -> bool {
+    !error.trim().is_empty()
+        && error.chars().count() <= KNOWLEDGE_INGEST_ERROR_MAX_CHARS
+        && !error.contains('\0')
+}
+
+fn knowledge_chunk_hash_is_valid(hash: &str) -> bool {
+    hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn validate_knowledge_ingest_job(job: &KnowledgeIngestJob) -> bool {
+    if !knowledge_id_is_valid(&job.id)
+        || !knowledge_id_is_valid(&job.document_id)
+        || !knowledge_id_is_valid(&job.kb_id)
+        || job.progress > 100
+        || job.processed_chunks > job.total_chunks
+        || job.created_at < 0
+        || job.updated_at < job.created_at
+    {
+        return false;
+    }
+    if job
+        .started_at
+        .is_some_and(|started| started < job.created_at)
+    {
+        return false;
+    }
+    if job
+        .finished_at
+        .is_some_and(|finished| job.started_at.is_none_or(|started| finished < started))
+    {
+        return false;
+    }
+    match job.status.as_str() {
+        KNOWLEDGE_INGEST_STATUS_QUEUED => {
+            job.started_at.is_none()
+                && job.finished_at.is_none()
+                && job.progress == 0
+                && job.total_chunks == 0
+                && job.processed_chunks == 0
+                && job.error.is_none()
+        }
+        KNOWLEDGE_INGEST_STATUS_RUNNING => {
+            job.started_at.is_some() && job.finished_at.is_none() && job.error.is_none()
+        }
+        KNOWLEDGE_INGEST_STATUS_SUCCEEDED => {
+            job.started_at.is_some()
+                && job.finished_at.is_some()
+                && job.progress == 100
+                && job.total_chunks > 0
+                && job.processed_chunks == job.total_chunks
+                && job.error.is_none()
+        }
+        KNOWLEDGE_INGEST_STATUS_FAILED => {
+            job.started_at.is_some()
+                && job.finished_at.is_some()
+                && job.progress == 0
+                && job.total_chunks == 0
+                && job.processed_chunks == 0
+                && job
+                    .error
+                    .as_deref()
+                    .is_some_and(knowledge_error_text_is_valid)
+        }
+        _ => false,
+    }
+}
+
+/// Parse and validate one ingest job (from the latest-job, by-id or ingest endpoint).
+pub(crate) fn parse_knowledge_ingest_job(value: Value) -> Result<KnowledgeIngestJob, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let job: KnowledgeIngestJob =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_ingest_job())?;
+    if !validate_knowledge_ingest_job(&job) {
+        return Err(invalid_knowledge_ingest_job());
+    }
+    Ok(job)
+}
+
+fn validate_knowledge_chunk(chunk: &KnowledgeChunk) -> bool {
+    if !knowledge_id_is_valid(&chunk.id)
+        || !knowledge_id_is_valid(&chunk.document_id)
+        || !knowledge_id_is_valid(&chunk.kb_id)
+        || (chunk.chunk_index as usize) >= KNOWLEDGE_CHUNK_MAX_PER_DOCUMENT
+        || chunk.content.is_empty()
+        || chunk.content.contains('\0')
+        || chunk.created_at < 0
+        || !knowledge_chunk_hash_is_valid(&chunk.content_hash)
+    {
+        return false;
+    }
+    if chunk
+        .heading
+        .as_deref()
+        .is_some_and(|heading| !knowledge_heading_is_valid(heading))
+    {
+        return false;
+    }
+    let char_count = chunk.content.chars().count();
+    if char_count == 0
+        || char_count > KNOWLEDGE_CHUNK_MAX_CHARS
+        || char_count != chunk.char_count as usize
+        || chunk.content.len() != chunk.byte_count as usize
+    {
+        return false;
+    }
+    let char_end = u64::from(chunk.char_offset) + u64::from(chunk.char_count);
+    let byte_end = u64::from(chunk.byte_offset) + u64::from(chunk.byte_count);
+    let document_limit = KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u64;
+    if char_end > document_limit || byte_end > document_limit {
+        return false;
+    }
+    true
+}
+
+fn validate_knowledge_page_shape(limit: u32, total: u64, offset: u32, item_count: usize) -> bool {
+    (1..=KNOWLEDGE_PAGE_MAX_LIMIT).contains(&limit)
+        && item_count <= limit as usize
+        && u64::from(offset).saturating_add(item_count as u64) <= total
+}
+
+/// Parse and validate one page of chunks ordered by strictly increasing `chunk_index`.
+pub(crate) fn parse_knowledge_chunk_page(value: Value) -> Result<KnowledgeChunkPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: KnowledgeChunkPage =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_chunk_page())?;
+    if !validate_knowledge_page_shape(page.limit, page.total, page.offset, page.items.len()) {
+        return Err(invalid_knowledge_chunk_page());
+    }
+    let mut previous_index = None;
+    for chunk in &page.items {
+        if !validate_knowledge_chunk(chunk) {
+            return Err(invalid_knowledge_chunk());
+        }
+        if previous_index.is_some_and(|previous| chunk.chunk_index <= previous) {
+            return Err(invalid_knowledge_chunk_page());
+        }
+        previous_index = Some(chunk.chunk_index);
+    }
+    Ok(page)
+}
+
+fn validate_knowledge_chunk_search_hit(hit: &KnowledgeChunkSearchHit) -> bool {
+    let offsets_ok = hit.offset == hit.char_offset
+        && hit.char_offset < KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u32
+        && hit.byte_offset < KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES as u32;
+    let snippet_ok = !hit.snippet.is_empty()
+        && hit.snippet.chars().count() <= KNOWLEDGE_SNIPPET_MAX_CHARS + 2
+        && !hit.snippet.contains('\0');
+    let score_ok = hit.score.is_finite() && hit.score >= 0.0;
+    let heading_ok = hit
+        .heading
+        .as_deref()
+        .is_none_or(knowledge_heading_is_valid);
+    knowledge_id_is_valid(&hit.chunk_id)
+        && knowledge_id_is_valid(&hit.document_id)
+        && knowledge_id_is_valid(&hit.kb_id)
+        && !hit.title.trim().is_empty()
+        && hit.title.chars().count() <= KNOWLEDGE_TITLE_MAX_CHARS
+        && (hit.chunk_index as usize) < KNOWLEDGE_CHUNK_MAX_PER_DOCUMENT
+        && heading_ok
+        && snippet_ok
+        && offsets_ok
+        && score_ok
+}
+
+fn validate_knowledge_search_backend(mode: &str, backend: &str) -> bool {
+    match mode {
+        KNOWLEDGE_SEARCH_MODE_KEYWORD => backend == KNOWLEDGE_SEARCH_BACKEND_LIKE,
+        KNOWLEDGE_SEARCH_MODE_CHUNK => {
+            matches!(
+                backend,
+                KNOWLEDGE_SEARCH_BACKEND_FTS5 | KNOWLEDGE_SEARCH_BACKEND_LIKE
+            )
+        }
+        KNOWLEDGE_SEARCH_MODE_HYBRID => {
+            matches!(
+                backend,
+                KNOWLEDGE_SEARCH_BACKEND_FTS5_LIKE | KNOWLEDGE_SEARCH_BACKEND_LIKE
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Parse and validate a chunk-level search page, including item ranks, offsets, mode/backend
+/// agreement and page counters.
+pub(crate) fn parse_knowledge_chunk_search_page(
+    value: Value,
+) -> Result<KnowledgeChunkSearchPage, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let page: KnowledgeChunkSearchPage =
+        serde_json::from_value(payload).map_err(|_| invalid_knowledge_chunk_search())?;
+    if page.query.trim().is_empty()
+        || page.query.chars().count() > KNOWLEDGE_SEARCH_MAX_CHARS
+        || !validate_knowledge_search_backend(&page.mode, &page.backend)
+        || !validate_knowledge_page_shape(page.limit, page.total, page.offset, page.items.len())
+    {
+        return Err(invalid_knowledge_chunk_search());
+    }
+    for (position, hit) in page.items.iter().enumerate() {
+        if !validate_knowledge_chunk_search_hit(hit) {
+            return Err(invalid_knowledge_chunk_search());
+        }
+        let expected_rank = u64::from(page.offset) + position as u64 + 1;
+        if hit.rank != expected_rank {
+            return Err(invalid_knowledge_chunk_search());
+        }
+    }
+    Ok(page)
+}
+
 /// Parse a workspace tree payload from the gateway envelope or a bare camelCase object.
 ///
 /// Missing collections default to empty; a payload that is not a JSON object, or has fields of
@@ -2764,6 +3532,158 @@ pub(crate) fn parse_workspace_tree(value: Value) -> Result<WorkspaceTree, Client
 pub(crate) fn parse_workspace_file(value: Value) -> Result<WorkspaceFile, ClientError> {
     let payload = unwrap_envelope(value)?;
     serde_json::from_value(payload).map_err(|_| invalid_workspace_file())
+}
+
+/// Parse and validate a workspace search payload from the gateway envelope or a bare
+/// object.
+///
+/// The parser requires every documented field and rejects malformed values: an empty,
+/// over-long or line-breaking query; a path that is not workspace-relative (absolute, drive
+/// prefixed, or containing `..`); a depth above 16; a limit outside `1..=200` or smaller
+/// than the returned match count; more than 5000 scanned files; unknown match kinds; content
+/// matches without a 1-based line and clipped text; and name matches that unexpectedly carry
+/// line/text. The gateway remains the authority on which paths exist.
+pub(crate) fn parse_workspace_search_results(
+    value: Value,
+) -> Result<WorkspaceSearchResults, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let results: WorkspaceSearchResults =
+        serde_json::from_value(payload).map_err(|_| invalid_workspace_search())?;
+    if !validate_workspace_search_results(&results) {
+        return Err(invalid_workspace_search());
+    }
+    Ok(results)
+}
+
+/// Parse and validate read-only Git status from the gateway envelope or a bare object.
+///
+/// Every documented field is required. The parser rejects workspace-escaping paths, status
+/// pairs outside porcelain v2 (`??`, unmerged pairs such as `UU`, or ordinary pairs drawn
+/// from `.MTADRC`), untracked/conflicted flags that contradict the status pair, a `clean`
+/// flag that contradicts `entries`/`truncated`, more than 500 entries, an empty branch name,
+/// a HEAD that is not a full 40- or 64-hex-object-id, and a `detached` flag that contradicts
+/// the branch name. The gateway remains the authority on the repository state.
+pub(crate) fn parse_workspace_git_status(value: Value) -> Result<WorkspaceGitStatus, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let status: WorkspaceGitStatus =
+        serde_json::from_value(payload).map_err(|_| invalid_workspace_git_status())?;
+    if !validate_workspace_git_status(&status) {
+        return Err(invalid_workspace_git_status());
+    }
+    Ok(status)
+}
+
+/// Parse and validate a read-only Git diff from the gateway envelope or a bare object.
+///
+/// `bytes` must equal the actual diff length, must not exceed `limit`, and `limit` must be
+/// within `1..=512 KiB`. Over-limit diffs are an HTTP 413 error, never a truncated patch.
+pub(crate) fn parse_workspace_git_diff(value: Value) -> Result<WorkspaceGitDiff, ClientError> {
+    let payload = unwrap_envelope(value)?;
+    let diff: WorkspaceGitDiff =
+        serde_json::from_value(payload).map_err(|_| invalid_workspace_git_diff())?;
+    if !validate_workspace_git_diff(&diff) {
+        return Err(invalid_workspace_git_diff());
+    }
+    Ok(diff)
+}
+
+/// Whether `path` is a workspace-relative path that cannot name a host location.
+///
+/// The root is `"."`. Absolute paths (including drive-prefixed Windows paths, `\\server`
+/// and `/`), NUL/line breaks, and any `..` segment are rejected. Both `/` and `\` are
+/// accepted as separators so a normalized gateway path on either platform parses.
+fn is_workspace_relative_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.contains(['\0', '\r', '\n'])
+    {
+        return false;
+    }
+    let mut chars = path.chars();
+    if matches!(
+        (chars.next(), chars.next()),
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic()
+    ) {
+        return false;
+    }
+    !path.split(['/', '\\']).any(|segment| segment == "..")
+}
+
+/// Whether `results` satisfies the gateway search contract and engine bounds.
+fn validate_workspace_search_results(results: &WorkspaceSearchResults) -> bool {
+    let query_ok = !results.query.is_empty()
+        && results.query.len() <= WORKSPACE_SEARCH_MAX_QUERY_BYTES
+        && !results.query.contains(['\0', '\n', '\r']);
+    let bounds_ok = results.depth <= WORKSPACE_SEARCH_MAX_DEPTH
+        && (1..=WORKSPACE_SEARCH_MAX_LIMIT).contains(&results.limit)
+        && results.matches.len() <= results.limit as usize
+        && results.files_scanned <= WORKSPACE_SEARCH_MAX_FILES
+        && is_workspace_relative_path(&results.path);
+    if !query_ok || !bounds_ok {
+        return false;
+    }
+    results.matches.iter().all(|item| {
+        is_workspace_relative_path(&item.path)
+            && match item.kind {
+                WorkspaceSearchMatchKind::Name => item.line.is_none() && item.text.is_none(),
+                WorkspaceSearchMatchKind::Content => {
+                    matches!(item.line, Some(line) if line >= 1) && item.text.is_some()
+                }
+            }
+    })
+}
+
+/// Unmerged porcelain v2 status pairs (`u` records).
+const GIT_UNMERGED_STATUSES: [&str; 7] = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"];
+
+/// Whether a branch name is a non-empty single-line string.
+fn is_git_branch_name(branch: &str) -> bool {
+    !branch.is_empty() && !branch.chars().any(|c| matches!(c, '\0' | '\n' | '\r'))
+}
+
+/// Whether a HEAD value is a full SHA-1 (40) or SHA-256 (64) hexadecimal object id.
+fn is_git_oid(head: &str) -> bool {
+    (40..=64).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `status` is consistent with the gateway's read-only Git status contract.
+fn validate_workspace_git_status(status: &WorkspaceGitStatus) -> bool {
+    let branch_ok = status.branch.as_deref().map_or(true, is_git_branch_name);
+    let head_ok = status.head.as_deref().map_or(true, is_git_oid);
+    let flags_ok = status.detached == status.branch.is_none();
+    let clean_ok = status.clean == (status.entries.is_empty() && !status.truncated);
+    if !branch_ok || !head_ok || !flags_ok || !clean_ok {
+        return false;
+    }
+    if status.entries.len() > WORKSPACE_GIT_MAX_STATUS_ENTRIES {
+        return false;
+    }
+    status.entries.iter().all(|entry| {
+        let pair = entry.status.as_str();
+        let untracked_pair = pair == "??";
+        let unmerged_pair = GIT_UNMERGED_STATUSES.contains(&pair);
+        let ordinary_pair = pair.len() == 2
+            && pair
+                .bytes()
+                .all(|b| matches!(b, b'.' | b'M' | b'T' | b'A' | b'D' | b'R' | b'C'));
+        (untracked_pair || unmerged_pair || ordinary_pair)
+            && is_workspace_relative_path(&entry.path)
+            && entry
+                .orig_path
+                .as_deref()
+                .map_or(true, is_workspace_relative_path)
+            && entry.untracked == untracked_pair
+            && entry.conflicted == unmerged_pair
+    })
+}
+
+/// Whether a Git diff payload is internally consistent and within the documented bounds.
+fn validate_workspace_git_diff(diff: &WorkspaceGitDiff) -> bool {
+    diff.limit > 0
+        && diff.limit <= WORKSPACE_GIT_MAX_DIFF_BYTES
+        && diff.bytes == diff.diff.len()
+        && diff.bytes <= diff.limit
 }
 
 /// Parse one message payload, in either gateway or contract shape.
@@ -3704,6 +4624,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: None,
             is_error: None,
+            attachments: Vec::new(),
         };
         let value = serde_json::to_value(&summary).expect("serialize message");
         assert_eq!(
@@ -3877,6 +4798,7 @@ mod tests {
             tool_calls: vec![call.clone()],
             tool_call_id: None,
             is_error: None,
+            attachments: Vec::new(),
         };
         let value = serde_json::to_value(&assistant).expect("serialize assistant DTO");
         assert_eq!(
@@ -3910,6 +4832,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("call_1".to_owned()),
             is_error: Some(true),
+            attachments: Vec::new(),
         };
         let value = serde_json::to_value(&tool).expect("serialize tool DTO");
         assert_eq!(value["toolCallId"], "call_1");
@@ -4082,6 +5005,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 is_error: None,
+                attachments: Vec::new(),
             }],
             input_tokens: 1,
             output_tokens: 2,
@@ -4287,6 +5211,163 @@ mod admin_protocol_tests {
             assert!(
                 matches!(error, ClientError::Config(_)),
                 "{blank:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_endpoints_encode_the_id_and_reject_blank_ids_locally() {
+        let config = config();
+        assert_eq!(
+            devices_endpoint(&config).as_str(),
+            "https://gw.example.test/root/v1/devices"
+        );
+        // A device id is one opaque path segment: slashes and query characters are encoded.
+        assert_eq!(
+            device_endpoint(&config, "dev/ice 1?x#y").as_str(),
+            "https://gw.example.test/root/v1/devices/dev%2Fice%201%3Fx%23y"
+        );
+        for blank in ["", "   ", "\t\n"] {
+            let error = ensure_device_id(blank).expect_err(blank);
+            assert!(
+                matches!(error, ClientError::Config(_)),
+                "{blank:?}: {error}"
+            );
+        }
+        assert!(ensure_device_id("device-1").is_ok());
+        // The server rejects unusual characters; the client only encodes them.
+        assert!(ensure_device_id("dev/ice").is_ok());
+    }
+
+    fn device_json() -> Value {
+        json!({
+            "device_id": "device-1",
+            "key_id": "0123456789abcdef0123456789abcdef",
+            "algorithm": "ed25519",
+            "created_at": 1000,
+            "updated_at": 2000,
+            "last_seen_at": 3000,
+            "revoked_at": null,
+            "online": true
+        })
+    }
+
+    #[test]
+    fn device_list_and_revoke_parse_real_shapes_and_reject_untruthful_payloads() {
+        let listed = json!({"success": true, "data": {"devices": [device_json()]}});
+        let list = parse_device_list(listed).expect("valid list");
+        assert_eq!(list.len(), 1);
+        assert!(!list.is_empty());
+        let device = &list.devices[0];
+        assert_eq!(device.device_id, "device-1");
+        assert_eq!(device.key_id, "0123456789abcdef0123456789abcdef");
+        assert_eq!(device.algorithm, "ed25519");
+        assert_eq!(device.created_at, 1000);
+        assert_eq!(device.updated_at, 2000);
+        assert_eq!(device.last_seen_at, Some(3000));
+        assert_eq!(device.revoked_at, None);
+        assert!(device.online);
+        assert!(!device.is_revoked());
+
+        let empty = parse_device_list(json!({"success": true, "data": {"devices": []}}))
+            .expect("empty list");
+        assert!(empty.is_empty());
+
+        let mut revoked = device_json();
+        revoked["revoked_at"] = json!(4000);
+        revoked["online"] = json!(false);
+        let revoked =
+            parse_device_list(json!({"devices": [revoked]})).expect("bare object without envelope");
+        assert!(revoked.devices[0].is_revoked());
+        assert!(!revoked.devices[0].online);
+        let serialized = serde_json::to_string(&revoked).expect("serialize");
+        assert!(serialized.contains("\"online\":false"), "{serialized}");
+
+        for (label, payload) in [
+            ("missing devices key", json!({"success": true, "data": {}})),
+            ("devices not an array", json!({"devices": "nope"})),
+        ] {
+            let error = parse_device_list(payload).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
+            );
+        }
+        for (label, mutate) in [
+            ("missing online", 0),
+            ("online not a bool", 1),
+            ("missing last_seen_at", 2),
+            ("missing revoked_at", 3),
+            ("missing key_id", 4),
+            ("blank device id", 5),
+            ("negative created_at", 6),
+            ("updated before created", 7),
+            ("negative last_seen_at", 8),
+            ("negative revoked_at", 9),
+        ] {
+            let mut device = device_json();
+            match mutate {
+                0 => {
+                    device.as_object_mut().unwrap().remove("online");
+                }
+                1 => device["online"] = json!("true"),
+                2 => {
+                    device.as_object_mut().unwrap().remove("last_seen_at");
+                }
+                3 => {
+                    device.as_object_mut().unwrap().remove("revoked_at");
+                }
+                4 => {
+                    device.as_object_mut().unwrap().remove("key_id");
+                }
+                5 => device["device_id"] = json!("   "),
+                6 => device["created_at"] = json!(-1),
+                7 => device["updated_at"] = json!(999),
+                8 => device["last_seen_at"] = json!(-5),
+                _ => device["revoked_at"] = json!(-5),
+            }
+            let error = parse_device_list(json!({"devices": [device]})).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
+            );
+        }
+
+        let result = parse_revoke_device_result(json!({
+            "success": true,
+            "data": {"device_id": "device-1", "revoked": true, "revoked_at": 4000}
+        }))
+        .expect("valid revoke result");
+        assert_eq!(
+            result,
+            RevokeDeviceResult {
+                device_id: "device-1".to_owned(),
+                revoked: true,
+                revoked_at: Some(4000),
+            }
+        );
+        for (label, payload) in [
+            (
+                "revoked false",
+                json!({"device_id": "device-1", "revoked": false, "revoked_at": 4000}),
+            ),
+            (
+                "missing revoked_at",
+                json!({"device_id": "device-1", "revoked": true, "revoked_at": null}),
+            ),
+            (
+                "missing device id",
+                json!({"revoked": true, "revoked_at": 4000}),
+            ),
+            (
+                "negative revoked_at",
+                json!({"device_id": "device-1", "revoked": true, "revoked_at": -1}),
+            ),
+        ] {
+            let error = parse_revoke_device_result(payload).expect_err(label);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{label}: {error}"
             );
         }
     }

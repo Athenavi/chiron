@@ -5,15 +5,19 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 argon2 = { version = "0.5", default-features = false, features = ["std"] }
 axum = "0.8"
+base64 = "0.22"
 bcrypt = "0.19"
 chiron-engine = { path = "../chiron-engine" }
 chiron-store = { path = "../chiron-store" }
 futures-util = "0.3"
 getrandom = "0.3"
+hmac = "0.12"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha1 = "0.10"
 sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = [

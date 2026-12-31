@@ -2,8 +2,11 @@
 //!
 //! 当前切片只提供：知识库 CRUD、纯文本 / Markdown 文档 CRUD、分页与**真实关键词检索**
 //! （按空白拆词，每个词都必须出现在标题或正文；SQLite `LIKE`，ASCII 大小写不敏感）。
+//! 真实分块摄取、摄取任务与 chunk 级检索（`keyword` LIKE / `chunk` FTS5 或 LIKE 回退 /
+//! `hybrid` 倒数排名融合）由 [`crate::knowledge_ingest`] 提供，trait 方法也定义在本模块。
 //! 没有附件上传、PDF / Office 解析、crawler、embedding、向量检索、语义搜索、引用生成、
-//! 分享 / 协作或 LLM 抽取；客户端不能通过任何字段开启这些未实现能力。
+//! 分享 / 协作或 LLM 抽取；客户端不能通过任何字段开启这些未实现能力，PDF / Office 上传
+//! 由摄取接口明确拒绝为 415 `unsupported_media_type`。
 //!
 //! 权限沿用既有 `rbac`：读取（列表、详情、检索）要求 `chat:read`，写入（创建、重命名、
 //! 更新、删除）要求 `chat:write`。`owner` / `admin` / `member` 拥有读写，`readonly` 只有读，
@@ -19,6 +22,10 @@
 //! - `GET|POST {path}/bases/{kb_id}/documents`：分页列出（可选 `q` 过滤）/ 创建文档；
 //! - `GET|PATCH|DELETE {path}/bases/{kb_id}/documents/{doc_id}`：读取 / 局部更新 / 删除文档；
 //! - `GET {path}/search?q=&kb_id=&limit=&offset=`：真实关键词检索，返回摘要 + 来源片段。
+//! - `POST|GET {path}/search` 带 `mode=keyword|chunk|hybrid`（GET）或 JSON body（POST）时
+//!   返回 chunk 级检索结果（见 [`crate::knowledge_ingest`]）；
+//! - `POST {path}/documents/{doc_id}/ingest`、`GET .../ingest`、`GET .../chunks`、
+//!   `GET {path}/ingest-jobs/{job_id}`：真实分块摄取与任务 / chunk 查询。
 //!
 //! 所有错误响应只包含固定错误码与文案（见 [`crate::config`]），不携带底层错误细节。
 //! 分页规则：`limit` 默认 20、必须在 `1..=100` 内，`offset` 为非负整数；非法值 400。
@@ -46,13 +53,16 @@ use crate::router::{
 use chiron_store::{KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_PAGE_MAX_LIMIT};
 
 pub use chiron_store::{
-    AVAILABLE_KNOWLEDGE_FORMATS, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
+    AVAILABLE_KNOWLEDGE_FORMATS, KNOWLEDGE_CHUNK_MAX_CHARS, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
     KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT,
-    KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_TERMS,
-    KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT,
-    KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage, KnowledgeDocument,
-    KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeDocumentUpdate, KnowledgeSearchHit,
-    KnowledgeSearchPage, NewKnowledgeBase, NewKnowledgeDocument,
+    KNOWLEDGE_INGEST_STATUS_FAILED, KNOWLEDGE_INGEST_STATUS_QUEUED,
+    KNOWLEDGE_INGEST_STATUS_RUNNING, KNOWLEDGE_INGEST_STATUS_SUCCEEDED, KNOWLEDGE_NAME_MAX_CHARS,
+    KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_TERMS, KNOWLEDGE_SOURCE_MAX_CHARS,
+    KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase,
+    KnowledgeBasePage, KnowledgeChunk, KnowledgeChunkPage, KnowledgeChunkSearchHit,
+    KnowledgeChunkSearchPage, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+    KnowledgeDocumentUpdate, KnowledgeIngestContent, KnowledgeIngestJob, KnowledgeSearchHit,
+    KnowledgeSearchMode, KnowledgeSearchPage, NewKnowledgeBase, NewKnowledgeDocument,
 };
 
 /// 一次知识库存储操作的结果分类。
@@ -159,6 +169,53 @@ pub trait KnowledgeStore: Send + Sync {
         limit: u32,
         offset: u32,
     ) -> KnowledgeOutcome<KnowledgeSearchPage>;
+
+    /// 对一个已有文档执行（或重试）真实分块摄取；可选用上传的 UTF-8 文本替换正文。
+    ///
+    /// 文档不存在或不属于当前用户时返回 `NotFound`（不创建任务）；输入非法返回 `Invalid`；
+    /// 分块落库失败返回 `Unavailable` 且失败任务已落库（可稍后重试、可用
+    /// [`KnowledgeStore::try_latest_ingest_job`] 读取失败原因）。
+    fn try_ingest_document(
+        &self,
+        user: &AuthUser,
+        doc_id: &str,
+        upload: Option<KnowledgeIngestContent>,
+    ) -> KnowledgeOutcome<KnowledgeIngestJob>;
+
+    /// 读取文档最近一次摄取任务；文档不存在 / 从未摄取时返回 `NotFound`。
+    fn try_latest_ingest_job(
+        &self,
+        user: &AuthUser,
+        doc_id: &str,
+    ) -> KnowledgeOutcome<KnowledgeIngestJob>;
+
+    /// 按任务 id 读取摄取任务；不存在或属于他人 / 其它租户时返回 `NotFound`。
+    fn try_get_ingest_job(
+        &self,
+        user: &AuthUser,
+        job_id: &str,
+    ) -> KnowledgeOutcome<KnowledgeIngestJob>;
+
+    /// 分页列出某文档已落库的 chunks；文档不存在或不属于当前用户时返回 `NotFound`。
+    fn try_list_chunks(
+        &self,
+        user: &AuthUser,
+        doc_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeOutcome<KnowledgeChunkPage>;
+
+    /// chunk 级真实检索（LIKE / FTS5 / hybrid）；kb_id 或 doc_id 不属于当前用户时返回 `NotFound`。
+    fn try_search_chunks(
+        &self,
+        user: &AuthUser,
+        query: &str,
+        kb_id: Option<&str>,
+        doc_id: Option<&str>,
+        mode: KnowledgeSearchMode,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeOutcome<KnowledgeChunkSearchPage>;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,11 +268,11 @@ struct UpdateKnowledgeDocumentRequest {
 // 响应辅助与参数校验
 // ---------------------------------------------------------------------------
 
-fn bad_request(message: &'static str) -> Response {
+pub(crate) fn bad_request(message: &'static str) -> Response {
     error_response(StatusCode::BAD_REQUEST, ERROR_CODE_BAD_REQUEST, message)
 }
 
-fn knowledge_not_found() -> Response {
+pub(crate) fn knowledge_not_found() -> Response {
     error_response(
         StatusCode::NOT_FOUND,
         ERROR_CODE_NOT_FOUND,
@@ -227,16 +284,16 @@ fn invalid_base() -> Response {
     bad_request(ERROR_MESSAGE_INVALID_KNOWLEDGE_BASE)
 }
 
-fn invalid_document() -> Response {
+pub(crate) fn invalid_document() -> Response {
     bad_request(ERROR_MESSAGE_INVALID_KNOWLEDGE_DOCUMENT)
 }
 
-fn invalid_query() -> Response {
+pub(crate) fn invalid_query() -> Response {
     bad_request(ERROR_MESSAGE_INVALID_KNOWLEDGE_QUERY)
 }
 
 /// 解析 `limit` / `offset`：默认 20，`limit` 必须在 `1..=100`，`offset` 为非负整数。
-fn parse_pagination(params: &HashMap<String, String>) -> Result<(u32, u32), Response> {
+pub(crate) fn parse_pagination(params: &HashMap<String, String>) -> Result<(u32, u32), Response> {
     let limit = match params.get("limit") {
         None => KNOWLEDGE_DEFAULT_PAGE_LIMIT,
         Some(raw) => match raw.trim().parse::<u32>() {
@@ -263,8 +320,12 @@ fn optional_search(params: &HashMap<String, String>) -> Option<&str> {
 }
 
 /// 搜索接口的必填 `q`：缺失或全空白返回 400，其余交给存储校验长度 / 词数。
-fn required_search(params: &HashMap<String, String>) -> Result<&str, Response> {
-    match params.get("q").map(String::as_str) {
+pub(crate) fn required_search(params: &HashMap<String, String>) -> Result<&str, Response> {
+    match params
+        .get("q")
+        .or_else(|| params.get("query"))
+        .map(String::as_str)
+    {
         Some(raw) if !raw.trim().is_empty() => Ok(raw),
         _ => Err(invalid_query()),
     }
@@ -560,6 +621,10 @@ pub(crate) async fn delete_document(
 // ---------------------------------------------------------------------------
 
 /// `GET {knowledge}/search?q=&kb_id=&limit=&offset=`：真实关键词检索（需要 `chat:read`）。
+///
+/// - 不带 `mode`（且不带 `doc_id`）时保持旧的**文档级**检索行为与响应结构（向后兼容）；
+/// - 带 `mode=keyword|chunk|hybrid` 时返回 chunk 级检索结果（响应里带 `mode` / `backend`）；
+/// - 只带 `doc_id` 不带 `mode` 时按 `keyword`（chunk 级 LIKE）处理，方便按文档查看命中的 chunk。
 pub(crate) async fn search_documents(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -569,6 +634,45 @@ pub(crate) async fn search_documents(
         Ok(user) => user,
         Err(response) => return response,
     };
+    let raw_mode = params
+        .get("mode")
+        .map(String::as_str)
+        .filter(|raw| !raw.trim().is_empty());
+    let doc_id = params
+        .get("doc_id")
+        .map(String::as_str)
+        .filter(|raw| !raw.trim().is_empty());
+    if raw_mode.is_some() || doc_id.is_some() {
+        let mode = match raw_mode {
+            Some(raw) => match KnowledgeSearchMode::parse(raw) {
+                Some(mode) => mode,
+                None => return invalid_query(),
+            },
+            None => KnowledgeSearchMode::Keyword,
+        };
+        let query = match required_search(&params) {
+            Ok(query) => query,
+            Err(response) => return response,
+        };
+        let (limit, offset) = match parse_pagination(&params) {
+            Ok(pagination) => pagination,
+            Err(response) => return response,
+        };
+        let kb_id = params
+            .get("kb_id")
+            .map(String::as_str)
+            .filter(|raw| !raw.trim().is_empty());
+        let Some(store) = state.knowledge_store() else {
+            return internal_error();
+        };
+        return match store.try_search_chunks(&user, query, kb_id, doc_id, mode, limit, offset) {
+            KnowledgeOutcome::Success(page) => success_json(StatusCode::OK, page),
+            KnowledgeOutcome::NotFound => knowledge_not_found(),
+            KnowledgeOutcome::Invalid => invalid_query(),
+            KnowledgeOutcome::Unavailable => internal_error(),
+        };
+    }
+
     let query = match required_search(&params) {
         Ok(query) => query,
         Err(response) => return response,

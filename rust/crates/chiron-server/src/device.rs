@@ -1,5 +1,5 @@
-//! Server-side device-bridge runtime: proof verification, one-time tickets, and the
-//! single-connection-per-device hub.
+//! Server-side device-bridge runtime: proof verification, one-time tickets, the
+//! single-connection-per-device hub, and the request/response operation dispatcher.
 //!
 //! This module is intentionally free of HTTP/WebSocket types so the protocol checks and hub
 //! semantics can be unit-tested directly. `http.rs` wires it to the Axum routes; the shared
@@ -10,9 +10,18 @@
 //! - **Single instance only.** Tickets and live connections live in process memory. A second
 //!   server replica has its own ticket table and hub, so multi-replica tickets/connections are
 //!   not supported (the design defers them).
-//! - **No operations.** The hub authenticates and tracks connections so device list/online
-//!   status and revocation are truthful, but this slice implements no `fs.*` or `cua.*`
-//!   request. `require_online` returns the stable `device.offline` error for future callers.
+//! - **Operation dispatch.** [`DeviceService::dispatch`] mints a fresh 128-bit request id,
+//!   validates the per-connection project binding, applies per-kind concurrency slots (CUA
+//!   operations are serialized per device; file operations share a bounded pool), writes a
+//!   `request` frame through the connection's own command channel, and waits for the matching
+//!   `response` frame with the operation deadline. Waiters live in a per-connection pending
+//!   table: a response only completes a request on the connection that received it, a late or
+//!   unknown id is ignored, and disconnect/replacement/revocation/protocol-error fail every
+//!   in-flight request instead of replaying it. Timeout or caller drop removes the waiter and
+//!   asks the device to `cancel` the request; the result stays unknown and is never retried.
+//! - **No server-side file or CUA execution.** The server never reads local files and never
+//!   launches cua-driver; operations are opaque relays constrained by the contract in
+//!   [`crate::device_contract`].
 //! - **Tickets** are 256-bit CSPRNG values (`getrandom`), stored only by SHA-256 hash, bound to
 //!   tenant, user, device, optional project, canonical audience, bound key id, and the issuing
 //!   session-token digest, expire at most 60 seconds after issuance, and are removed on first
@@ -24,8 +33,9 @@
 //!   hub command from the revoke handler.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -34,14 +44,22 @@ use chiron_store::{DeviceRecord, SqliteStore};
 use ring::signature::{ED25519, UnparsedPublicKey};
 #[cfg(test)]
 use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use url::Url;
 
 use crate::device_contract::{
-    DEVICE_ERROR_OFFLINE, DEVICE_ID_MAX_CHARS, DEVICE_NONCE_MAX_CHARS, DEVICE_NONCE_MIN_CHARS,
-    DEVICE_PROOF_VERSION, DEVICE_TICKET_RANDOM_BYTES, DEVICE_TICKET_TTL_SECS, DeviceProofV2,
-    canonical_proof_text, decode_base64, device_key_id, ed25519_raw_from_spki, encode_base64,
+    DEVICE_CUA_MAX_IN_FLIGHT, DEVICE_ERROR_BUSY, DEVICE_ERROR_CONNECTION_LOST,
+    DEVICE_ERROR_INTERNAL, DEVICE_ERROR_INVALID_REQUEST, DEVICE_ERROR_OFFLINE,
+    DEVICE_ERROR_PAYLOAD_TOO_LARGE, DEVICE_ERROR_PROJECT_MISMATCH, DEVICE_ERROR_PROTOCOL,
+    DEVICE_ERROR_REPLACED, DEVICE_ERROR_REVOKED, DEVICE_ERROR_TIMEOUT, DEVICE_FS_MAX_CONCURRENCY,
+    DEVICE_ID_MAX_CHARS, DEVICE_MAX_MESSAGE_BYTES, DEVICE_NONCE_MAX_CHARS, DEVICE_NONCE_MIN_CHARS,
+    DEVICE_PROOF_VERSION, DEVICE_REQUEST_ID_CHARS, DEVICE_TICKET_RANDOM_BYTES,
+    DEVICE_TICKET_TTL_SECS, DeviceCancelFrame, DeviceOp, DeviceProofV2, DeviceReply,
+    DeviceRequestFrame, canonical_proof_text, decode_base64, device_key_id, ed25519_raw_from_spki,
+    encode_base64, validate_cua_call_result, validate_cua_list_result, validate_fs_list_result,
+    validate_fs_read_result,
 };
 
 /// Runtime tuning for the device bridge. Production uses [`Default`] (the design's 30 s
@@ -59,6 +77,14 @@ pub struct DeviceBridgeOptions {
     pub read_timeout: Duration,
     /// Maximum time after upgrade to receive a valid `ready`.
     pub ready_timeout: Duration,
+    /// Deadline for a dispatched `fs.list` request.
+    pub fs_list_timeout: Duration,
+    /// Deadline for a dispatched `fs.read` request.
+    pub fs_read_timeout: Duration,
+    /// Deadline for a dispatched `cua.list` request.
+    pub cua_list_timeout: Duration,
+    /// Deadline for a dispatched `cua.call` request.
+    pub cua_call_timeout: Duration,
 }
 
 impl Default for DeviceBridgeOptions {
@@ -69,6 +95,10 @@ impl Default for DeviceBridgeOptions {
             heartbeat_interval: Duration::from_millis(30_000),
             read_timeout: Duration::from_millis(90_000),
             ready_timeout: Duration::from_millis(10_000),
+            fs_list_timeout: Duration::from_secs(15),
+            fs_read_timeout: Duration::from_secs(15),
+            cua_list_timeout: Duration::from_secs(10),
+            cua_call_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -103,12 +133,39 @@ impl DeviceBridgeOptions {
         {
             return Err("device_bridge.ready_timeout must be within 10ms..=60s");
         }
+        for (name, timeout) in [
+            ("fs_list_timeout", self.fs_list_timeout),
+            ("fs_read_timeout", self.fs_read_timeout),
+            ("cua_list_timeout", self.cua_list_timeout),
+            ("cua_call_timeout", self.cua_call_timeout),
+        ] {
+            if timeout < Duration::from_millis(10) || timeout > Duration::from_secs(120) {
+                return Err(match name {
+                    "fs_list_timeout" => "device_bridge.fs_list_timeout must be within 10ms..=120s",
+                    "fs_read_timeout" => "device_bridge.fs_read_timeout must be within 10ms..=120s",
+                    "cua_list_timeout" => {
+                        "device_bridge.cua_list_timeout must be within 10ms..=120s"
+                    }
+                    _ => "device_bridge.cua_call_timeout must be within 10ms..=120s",
+                });
+            }
+        }
         Ok(())
     }
 
     /// Heartbeat interval in whole milliseconds (for the `hello` frame).
     pub fn heartbeat_ms(&self) -> u64 {
         u64::try_from(self.heartbeat_interval.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Operation deadline configured for `op`.
+    pub fn timeout_for(&self, op: DeviceOp) -> Duration {
+        match op {
+            DeviceOp::FsList => self.fs_list_timeout,
+            DeviceOp::FsRead => self.fs_read_timeout,
+            DeviceOp::CuaList => self.cua_list_timeout,
+            DeviceOp::CuaCall => self.cua_call_timeout,
+        }
     }
 }
 
@@ -278,6 +335,17 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
+/// Mint a fresh 128-bit request id rendered as 32 lower-case hex characters.
+fn random_request_id() -> Result<String, DeviceDispatchError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| DeviceDispatchError::Internal)?;
+    let mut id = String::with_capacity(DEVICE_REQUEST_ID_CHARS);
+    for byte in bytes {
+        let _ = write!(&mut id, "{byte:02x}");
+    }
+    Ok(id)
+}
+
 /// Ticket contents kept only in process memory (keyed by the ticket's SHA-256 hash).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TicketRecord {
@@ -350,17 +418,238 @@ impl DeviceHubKey {
 }
 
 /// Commands pushed to a live device connection by the hub.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubCommand {
     /// A newer authenticated connection for the same device took over.
     Replaced,
     /// The device was revoked through the management API.
     DeviceRevoked,
+    /// Send one pre-serialized JSON text frame (a request or cancel frame) on this connection.
+    Frame(String),
 }
 
 struct HubEntry {
     connection_id: u64,
+    project_id: Option<String>,
     commands: mpsc::UnboundedSender<HubCommand>,
+    pending: PendingTable,
+    cua_slots: Arc<Semaphore>,
+    fs_slots: Arc<Semaphore>,
+}
+
+/// Failure of a server-dispatched device operation, with a stable machine-readable code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceDispatchError {
+    /// No authenticated connection exists for the device.
+    Offline,
+    /// The device is already running the maximum number of operations of this kind.
+    Busy,
+    /// The live connection was authenticated for a different project binding.
+    ProjectMismatch,
+    /// The serialized request does not fit in one bridge message.
+    TooLarge,
+    /// The server built an invalid operation request (missing/invalid parameters).
+    InvalidRequest,
+    /// No response arrived before the operation deadline. The result is unknown.
+    Timeout,
+    /// The connection ended while the request was in flight. The result is unknown.
+    ConnectionLost,
+    /// A newer connection replaced the one that carried the request. The result is unknown.
+    Replaced,
+    /// The device was revoked while the request was in flight. The result is unknown.
+    Revoked,
+    /// The device's response violated the contract.
+    Protocol,
+    /// The server could not generate a request id.
+    Internal,
+    /// The device answered with a stable error code.
+    Device {
+        /// Device-supplied stable code (validated against the contract's code alphabet).
+        code: String,
+    },
+}
+
+impl DeviceDispatchError {
+    /// Stable machine-readable code.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Offline => DEVICE_ERROR_OFFLINE,
+            Self::Busy => DEVICE_ERROR_BUSY,
+            Self::ProjectMismatch => DEVICE_ERROR_PROJECT_MISMATCH,
+            Self::TooLarge => DEVICE_ERROR_PAYLOAD_TOO_LARGE,
+            Self::InvalidRequest => DEVICE_ERROR_INVALID_REQUEST,
+            Self::Timeout => DEVICE_ERROR_TIMEOUT,
+            Self::ConnectionLost => DEVICE_ERROR_CONNECTION_LOST,
+            Self::Replaced => DEVICE_ERROR_REPLACED,
+            Self::Revoked => DEVICE_ERROR_REVOKED,
+            Self::Protocol => DEVICE_ERROR_PROTOCOL,
+            Self::Internal => DEVICE_ERROR_INTERNAL,
+            Self::Device { code } => code,
+        }
+    }
+}
+
+/// A validated operation the HTTP layer asks the hub to run on one device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceOperationRequest {
+    /// Whitelisted operation.
+    pub op: DeviceOp,
+    /// Project binding; must equal the live connection's ticket binding.
+    pub project_id: Option<String>,
+    /// Opaque root id for file operations.
+    pub root_id: Option<String>,
+    /// Operation-specific JSON object parameters.
+    pub params: Value,
+}
+
+type DispatchWaiter = oneshot::Sender<Result<Value, DeviceDispatchError>>;
+
+/// Result validator bound to the operation that is waiting for a response.
+#[derive(Debug, Clone)]
+enum ReplyValidator {
+    FsList { path: String, limit: usize },
+    FsRead { max_bytes: u64 },
+    CuaList,
+    CuaCall,
+}
+
+impl ReplyValidator {
+    fn from_request(request: &DeviceOperationRequest) -> Result<Self, DeviceDispatchError> {
+        match request.op {
+            DeviceOp::FsList => {
+                let path = request
+                    .params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or(".");
+                let limit = request
+                    .params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(u64::from(
+                        crate::device_contract::DEVICE_FS_LIST_DEFAULT_LIMIT,
+                    ));
+                Ok(Self::FsList {
+                    path: path.to_owned(),
+                    limit: usize::try_from(limit)
+                        .map_err(|_| DeviceDispatchError::InvalidRequest)?,
+                })
+            }
+            DeviceOp::FsRead => {
+                let max_bytes = request
+                    .params
+                    .get("max_bytes")
+                    .and_then(Value::as_u64)
+                    .ok_or(DeviceDispatchError::InvalidRequest)?;
+                Ok(Self::FsRead { max_bytes })
+            }
+            DeviceOp::CuaList => Ok(Self::CuaList),
+            DeviceOp::CuaCall => Ok(Self::CuaCall),
+        }
+    }
+
+    fn validate(self, result: &Value) -> Result<Value, DeviceDispatchError> {
+        let sanitized = match self {
+            Self::FsList { path, limit } => validate_fs_list_result(result, &path, limit),
+            Self::FsRead { max_bytes } => validate_fs_read_result(result, max_bytes),
+            Self::CuaList => validate_cua_list_result(result),
+            Self::CuaCall => validate_cua_call_result(result),
+        };
+        sanitized.ok_or(DeviceDispatchError::Protocol)
+    }
+}
+
+#[derive(Default)]
+struct PendingInner {
+    closed: Option<DeviceDispatchError>,
+    waiters: HashMap<String, (ReplyValidator, DispatchWaiter)>,
+}
+
+/// Per-connection table of in-flight requests. Cloned via `Arc`; the WebSocket loop, the
+/// dispatchers, and the cancel-on-drop guard share it.
+#[derive(Clone, Default)]
+pub(crate) struct PendingTable {
+    inner: Arc<Mutex<PendingInner>>,
+}
+
+impl PendingTable {
+    fn lock(&self) -> MutexGuard<'_, PendingInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn register(
+        &self,
+        id: &str,
+        validator: ReplyValidator,
+        waiter: DispatchWaiter,
+    ) -> Result<(), DeviceDispatchError> {
+        let mut inner = self.lock();
+        if let Some(error) = &inner.closed {
+            return Err(error.clone());
+        }
+        inner.waiters.insert(id.to_owned(), (validator, waiter));
+        Ok(())
+    }
+
+    fn remove(&self, id: &str) -> bool {
+        self.lock().waiters.remove(id).is_some()
+    }
+
+    /// Complete the waiter for `id` if it is still pending; late/unknown ids are ignored.
+    pub(crate) fn complete(&self, id: &str, reply: DeviceReply) {
+        let entry = self.lock().waiters.remove(id);
+        let Some((validator, waiter)) = entry else {
+            return;
+        };
+        let outcome = match reply {
+            DeviceReply::Error(error) => Err(DeviceDispatchError::Device { code: error.code }),
+            DeviceReply::Result(result) => validator.validate(&result),
+        };
+        let _ = waiter.send(outcome);
+    }
+
+    /// Fail every in-flight waiter with `error` and reject any later registration with the first
+    /// close reason. Called when the connection loop ends.
+    pub(crate) fn fail_all(&self, error: DeviceDispatchError) {
+        let waiters = {
+            let mut inner = self.lock();
+            if inner.closed.is_none() {
+                inner.closed = Some(error.clone());
+            }
+            std::mem::take(&mut inner.waiters)
+        };
+        for (_, (_, waiter)) in waiters {
+            let _ = waiter.send(Err(error.clone()));
+        }
+    }
+}
+
+/// Removes the waiter and asks the device to cancel when a dispatch future ends without a
+/// completed response (deadline, caller disconnect, or dropped future). A request that already
+/// received a response has been removed from the table, so no cancel is sent for it.
+struct PendingGuard {
+    pending: PendingTable,
+    commands: mpsc::UnboundedSender<HubCommand>,
+    id: String,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if !self.pending.remove(&self.id) {
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(&DeviceCancelFrame::new(self.id.clone())) {
+            let _ = self.commands.send(HubCommand::Frame(text));
+        }
+    }
+}
+
+/// What `register_connection` hands to the WebSocket loop that owns the connection.
+pub(crate) struct ConnectionRegistration {
+    pub(crate) connection_id: u64,
+    pub(crate) pending: PendingTable,
 }
 
 /// Error for server-side callers that need a live device connection.
@@ -474,26 +763,125 @@ impl DeviceService {
         self.lock_tickets().remove(&ticket_hash);
     }
 
-    /// Register a fully authenticated connection for `key`, returning this connection's id and
-    /// the command sender of the connection it replaced (if any).
+    /// Register a fully authenticated connection for `key`, returning this connection's handle
+    /// and the command sender of the connection it replaced (if any).
     ///
-    /// The replaced connection must be told to close; its later cleanup will not remove this
-    /// newer entry because cleanup is conditional on the connection id.
-    pub fn register_connection(
+    /// `project_id` is the ticket's project binding: operations may only be dispatched to this
+    /// connection when their `project_id` equals it. The replaced connection must be told to
+    /// close; its pending requests are failed by its own loop (or by the closed pending table),
+    /// and its cleanup will not remove this newer entry because cleanup is conditional on the
+    /// connection id.
+    pub(crate) fn register_connection(
         &self,
         key: DeviceHubKey,
         commands: mpsc::UnboundedSender<HubCommand>,
-    ) -> (u64, Option<mpsc::UnboundedSender<HubCommand>>) {
+        project_id: Option<String>,
+    ) -> (
+        ConnectionRegistration,
+        Option<mpsc::UnboundedSender<HubCommand>>,
+    ) {
         let connection_id = self.next_connection_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut hub = self.lock_hub();
-        let replaced = hub.insert(
-            key,
-            HubEntry {
+        let pending = PendingTable::default();
+        let entry = HubEntry {
+            connection_id,
+            project_id,
+            commands,
+            pending: pending.clone(),
+            cua_slots: Arc::new(Semaphore::new(DEVICE_CUA_MAX_IN_FLIGHT)),
+            fs_slots: Arc::new(Semaphore::new(DEVICE_FS_MAX_CONCURRENCY)),
+        };
+        let replaced = self.lock_hub().insert(key, entry);
+        (
+            ConnectionRegistration {
                 connection_id,
-                commands,
+                pending,
             },
+            replaced.map(|entry| entry.commands),
+        )
+    }
+
+    /// Dispatch one whitelisted operation to the device that currently owns `key`.
+    ///
+    /// The request id is minted fresh here and the frame is written only to the connection that
+    /// is current at the moment of dispatch (the hub lock is held while the pending waiter is
+    /// registered and the frame is enqueued, so a concurrent replacement/revocation cannot
+    /// redirect the request to another connection). A response completes the waiter only if it
+    /// arrives on that same connection with the matching id. On deadline, disconnect,
+    /// replacement, revocation, or protocol error the waiter fails; the request is never
+    /// retried. On deadline or caller cancellation a best-effort `cancel` frame is sent and the
+    /// server-side outcome stays unknown.
+    pub async fn dispatch(
+        &self,
+        key: &DeviceHubKey,
+        request: DeviceOperationRequest,
+    ) -> Result<Value, DeviceDispatchError> {
+        if !request.params.is_object() {
+            return Err(DeviceDispatchError::InvalidRequest);
+        }
+        let timeout = self.options.timeout_for(request.op);
+        let timeout_ms =
+            u64::try_from(timeout.as_millis()).map_err(|_| DeviceDispatchError::InvalidRequest)?;
+        if timeout_ms == 0 {
+            return Err(DeviceDispatchError::InvalidRequest);
+        }
+        let validator = ReplyValidator::from_request(&request)?;
+        let id = random_request_id()?;
+        let frame = DeviceRequestFrame::new(
+            id.clone(),
+            request.op,
+            timeout_ms,
+            request.project_id.clone(),
+            request.root_id.clone(),
+            request.params.clone(),
         );
-        (connection_id, replaced.map(|entry| entry.commands))
+        let text = serde_json::to_string(&frame).map_err(|_| DeviceDispatchError::Internal)?;
+        if text.len() as u64 > DEVICE_MAX_MESSAGE_BYTES {
+            return Err(DeviceDispatchError::TooLarge);
+        }
+
+        let (waiter, mut response) = oneshot::channel();
+        let (commands, pending, _permit) = {
+            let hub = self.lock_hub();
+            let Some(entry) = hub.get(key) else {
+                return Err(DeviceDispatchError::Offline);
+            };
+            if entry.project_id != request.project_id {
+                return Err(DeviceDispatchError::ProjectMismatch);
+            }
+            let slots = if request.op.is_cua() {
+                &entry.cua_slots
+            } else {
+                &entry.fs_slots
+            };
+            let permit = slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| DeviceDispatchError::Busy)?;
+            // Register the waiter before the frame can leave the hub, and keep the hub lock
+            // until the frame is enqueued on this exact connection.
+            entry.pending.register(&id, validator, waiter)?;
+            if entry.commands.send(HubCommand::Frame(text)).is_err() {
+                entry.pending.remove(&id);
+                return Err(DeviceDispatchError::ConnectionLost);
+            }
+            (entry.commands.clone(), entry.pending.clone(), permit)
+        };
+
+        // From here on, any early return without a completed response (timeout, dropped
+        // future) removes the waiter and enqueues a cancel frame for this id.
+        let _guard = PendingGuard {
+            pending,
+            commands,
+            id,
+        };
+        tokio::select! {
+            biased;
+            reply = &mut response => match reply {
+                Ok(outcome) => outcome,
+                Err(_) => Err(DeviceDispatchError::ConnectionLost),
+            },
+            _ = tokio::time::sleep(timeout) => Err(DeviceDispatchError::Timeout),
+        }
     }
 
     /// Remove a connection entry only if it still belongs to `connection_id`.
@@ -522,9 +910,8 @@ impl DeviceService {
         self.lock_hub().contains_key(key)
     }
 
-    /// Require a live authenticated connection for `key` before future server-side work is
-    /// dispatched. There is no device operation endpoint in this slice; the engine-facing
-    /// dispatch code that will call this is intentionally not implemented yet.
+    /// Require a live authenticated connection for `key`. [`Self::dispatch`] is the operation
+    /// entry point; this helper is for callers that only need the online check.
     pub fn require_online(&self, key: &DeviceHubKey) -> Result<(), DeviceHubError> {
         if self.is_online(key) {
             Ok(())
@@ -616,6 +1003,7 @@ mod tests {
     use super::*;
     use crate::device_contract::{DEVICE_ERROR_OFFLINE, DEVICE_ID_MAX_CHARS};
     use chiron_store::{DeviceBindOutcome, DeviceRevokeOutcome};
+    use serde_json::json;
 
     const AUDIENCE: &str = "https://team.example.test";
     const DEVICE: &str = "device-1";
@@ -888,12 +1276,14 @@ mod tests {
 
         assert!(service.require_online(&key).is_err());
         assert!(!service.is_online(&key));
-        let (id1, replaced) = service.register_connection(key.clone(), tx1);
+        let (first, replaced) = service.register_connection(key.clone(), tx1, None);
+        let id1 = first.connection_id;
         assert!(replaced.is_none());
         assert!(service.is_online(&key));
         assert!(service.require_online(&key).is_ok());
 
-        let (id2, replaced) = service.register_connection(key.clone(), tx2);
+        let (second, replaced) = service.register_connection(key.clone(), tx2, None);
+        let id2 = second.connection_id;
         assert!(id2 > id1);
         let replaced = replaced.expect("old connection must be signalled");
         replaced.send(HubCommand::Replaced).expect("signal old");
@@ -954,6 +1344,43 @@ mod tests {
             ..DeviceBridgeOptions::default()
         };
         assert!(options.validate().is_err());
+        for invalid in [
+            DeviceBridgeOptions {
+                fs_list_timeout: Duration::from_millis(1),
+                ..DeviceBridgeOptions::default()
+            },
+            DeviceBridgeOptions {
+                fs_read_timeout: Duration::from_secs(121),
+                ..DeviceBridgeOptions::default()
+            },
+            DeviceBridgeOptions {
+                cua_list_timeout: Duration::ZERO,
+                ..DeviceBridgeOptions::default()
+            },
+            DeviceBridgeOptions {
+                cua_call_timeout: Duration::from_secs(121),
+                ..DeviceBridgeOptions::default()
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
+        let defaults = DeviceBridgeOptions::default();
+        assert_eq!(
+            defaults.timeout_for(DeviceOp::FsList),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            defaults.timeout_for(DeviceOp::FsRead),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            defaults.timeout_for(DeviceOp::CuaList),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            defaults.timeout_for(DeviceOp::CuaCall),
+            Duration::from_secs(60)
+        );
     }
 
     #[test]
@@ -979,5 +1406,202 @@ mod tests {
         assert!(matches!(revoked, Some(DeviceRevokeOutcome::Revoked(_))));
         assert!(device_is_revoked(&store, 1, "user-1", DEVICE));
         assert!(device_is_revoked(&store, 1, "other-user", DEVICE));
+    }
+
+    fn fs_list_request(project_id: Option<&str>) -> DeviceOperationRequest {
+        DeviceOperationRequest {
+            op: DeviceOp::FsList,
+            project_id: project_id.map(str::to_owned),
+            root_id: Some("root-1".to_owned()),
+            params: json!({ "path": ".", "limit": 10 }),
+        }
+    }
+
+    async fn next_frame(rx: &mut mpsc::UnboundedReceiver<HubCommand>) -> Value {
+        let HubCommand::Frame(text) = rx.recv().await.expect("frame") else {
+            panic!("expected a frame command");
+        };
+        serde_json::from_str(&text).expect("frame json")
+    }
+
+    #[tokio::test]
+    async fn dispatch_is_offline_without_connection_and_checks_project_binding() {
+        let service = DeviceService::new(DeviceBridgeOptions::default());
+        let key = DeviceHubKey::new(1, "user-1", DEVICE);
+        assert_eq!(
+            service.dispatch(&key, fs_list_request(None)).await,
+            Err(DeviceDispatchError::Offline)
+        );
+        assert_eq!(DeviceDispatchError::Offline.code(), DEVICE_ERROR_OFFLINE);
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (_registration, replaced) =
+            service.register_connection(key.clone(), tx, Some("project-a".to_owned()));
+        assert!(replaced.is_none());
+        assert_eq!(
+            service.dispatch(&key, fs_list_request(None)).await,
+            Err(DeviceDispatchError::ProjectMismatch)
+        );
+        assert_eq!(
+            service
+                .dispatch(&key, fs_list_request(Some("project-b")))
+                .await,
+            Err(DeviceDispatchError::ProjectMismatch)
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_correlates_responses_times_out_and_sends_cancel() {
+        let options = DeviceBridgeOptions {
+            fs_list_timeout: Duration::from_millis(120),
+            ..DeviceBridgeOptions::default()
+        };
+        let service = Arc::new(DeviceService::new(options));
+        let key = DeviceHubKey::new(1, "user-1", DEVICE);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (registration, _) = service.register_connection(key.clone(), tx, None);
+
+        // A matching response completes the dispatch and is sanitized by the validator.
+        let handle = tokio::spawn({
+            let service = service.clone();
+            let key = key.clone();
+            async move { service.dispatch(&key, fs_list_request(None)).await }
+        });
+        let request = next_frame(&mut rx).await;
+        let frame: DeviceRequestFrame =
+            serde_json::from_value(request.clone()).expect("request frame");
+        assert!(frame.is_valid());
+        assert_eq!(frame.op, "fs.list");
+        assert_eq!(frame.project_id, None);
+        assert_eq!(frame.root_id.as_deref(), Some("root-1"));
+        assert_eq!(frame.deadline_ms, 120);
+        assert_eq!(frame.params["path"], ".");
+        assert_eq!(frame.params["limit"], 10);
+
+        // Unknown ids are ignored.
+        registration.pending.complete(
+            &"0".repeat(32),
+            DeviceReply::Result(json!({ "path": ".", "entries": [] })),
+        );
+        assert!(rx.try_recv().is_err());
+
+        registration.pending.complete(
+            &frame.id,
+            DeviceReply::Result(json!({
+                "path": ".",
+                "entries": [{ "name": "a.txt", "kind": "file", "size": 3 }]
+            })),
+        );
+        assert_eq!(
+            handle.await.expect("join").expect("dispatch"),
+            json!({ "path": ".", "entries": [
+                { "name": "a.txt", "kind": "file", "size": 3 }
+            ] })
+        );
+
+        // A device error resolves with the stable code only.
+        let handle = tokio::spawn({
+            let service = service.clone();
+            let key = key.clone();
+            async move { service.dispatch(&key, fs_list_request(None)).await }
+        });
+        let request = next_frame(&mut rx).await;
+        let frame: DeviceRequestFrame = serde_json::from_value(request).expect("request frame");
+        registration.pending.complete(
+            &frame.id,
+            DeviceReply::Error(crate::device_contract::DeviceBridgeError {
+                code: "fs.not_found".to_owned(),
+                message: "ignored".to_owned(),
+            }),
+        );
+        assert_eq!(
+            handle.await.expect("join"),
+            Err(DeviceDispatchError::Device {
+                code: "fs.not_found".to_owned()
+            })
+        );
+
+        // A deadline fails the dispatch and enqueues a cancel frame for the same id.
+        let started = tokio::time::Instant::now();
+        let handle = tokio::spawn({
+            let service = service.clone();
+            let key = key.clone();
+            async move { service.dispatch(&key, fs_list_request(None)).await }
+        });
+        let request = next_frame(&mut rx).await;
+        let frame: DeviceRequestFrame = serde_json::from_value(request).expect("request frame");
+        assert_eq!(
+            handle.await.expect("join"),
+            Err(DeviceDispatchError::Timeout)
+        );
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        let cancel = next_frame(&mut rx).await;
+        let cancel: DeviceCancelFrame = serde_json::from_value(cancel).expect("cancel frame");
+        assert_eq!(cancel.id, frame.id);
+        assert_eq!(cancel.frame_type, "cancel");
+
+        // A late response for the timed-out id is ignored and produces no extra frame.
+        registration.pending.complete(
+            &frame.id,
+            DeviceReply::Result(json!({ "path": ".", "entries": [] })),
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn dropped_dispatch_future_removes_waiter_and_sends_cancel() {
+        let service = Arc::new(DeviceService::new(DeviceBridgeOptions::default()));
+        let key = DeviceHubKey::new(1, "user-1", DEVICE);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_registration, _) = service.register_connection(key.clone(), tx, None);
+        let handle = tokio::spawn({
+            let service = service.clone();
+            let key = key.clone();
+            async move {
+                service
+                    .dispatch(
+                        &key,
+                        DeviceOperationRequest {
+                            op: DeviceOp::FsRead,
+                            project_id: None,
+                            root_id: Some("root-1".to_owned()),
+                            params: json!({ "path": "a.txt", "max_bytes": 8 }),
+                        },
+                    )
+                    .await
+            }
+        });
+        let request = next_frame(&mut rx).await;
+        let frame: DeviceRequestFrame = serde_json::from_value(request).expect("request frame");
+        handle.abort();
+        let _ = handle.await;
+        let cancel = next_frame(&mut rx).await;
+        let cancel: DeviceCancelFrame = serde_json::from_value(cancel).expect("cancel frame");
+        assert_eq!(cancel.id, frame.id);
+    }
+
+    #[tokio::test]
+    async fn connection_close_fails_in_flight_and_rejects_later_dispatch() {
+        let service = Arc::new(DeviceService::new(DeviceBridgeOptions::default()));
+        let key = DeviceHubKey::new(1, "user-1", DEVICE);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (registration, _) = service.register_connection(key.clone(), tx, None);
+        let handle = tokio::spawn({
+            let service = service.clone();
+            let key = key.clone();
+            async move { service.dispatch(&key, fs_list_request(None)).await }
+        });
+        let _request = next_frame(&mut rx).await;
+        // The WebSocket loop calls fail_all when it exits.
+        registration.pending.fail_all(DeviceDispatchError::Replaced);
+        assert_eq!(
+            handle.await.expect("join"),
+            Err(DeviceDispatchError::Replaced)
+        );
+        // The closed connection's table rejects any request that raced with the close.
+        assert_eq!(
+            service.dispatch(&key, fs_list_request(None)).await,
+            Err(DeviceDispatchError::Replaced)
+        );
     }
 }

@@ -1238,9 +1238,10 @@ impl SqliteStore {
     ///
     /// 受影响的回合写入 `status = 'failed'`、`finished_at = 当前时间` 与 `error = reason`，
     /// 其余列（`session_id`、`model`、token 用量等）保持不变，因此会话与属主关联不受影响。
-    /// 本方法按设计全局生效（不是作用域 API），但只更新 `turns`，不触碰会话、消息或运行事件，
-    /// 普通查询的作用域约束也保持不变。已处于 `completed` / `failed` / `cancelled` 的行不受
-    /// 影响；重复调用幂等，第二次及以后返回 `0`。
+    /// 本方法按设计全局生效（不是作用域 API）：在同一事务内把遗留的 `waiting_approval` /
+    /// `running` 审批记录一并置为 `expired`（含恢复原因），不重放、不恢复任何工具调用；不触碰
+    /// 会话、消息或运行事件，普通查询的作用域约束也保持不变。已处于 `completed` / `failed` /
+    /// `cancelled` 的回合与已处于终态的审批记录不受影响；重复调用幂等，第二次及以后返回 `0`。
     ///
     /// [`SqliteStore::open`] 与迁移不会自动调用本方法；调用方应在进程启动、尚无本进程回合
     /// 运行时显式调用（网关在 `chiron-gateway` 的 `AppState::with_sqlite_store` 中调用）。
@@ -1275,6 +1276,8 @@ impl SqliteStore {
                 now,
             )?;
         }
+        // 遗留审批（等待中或已批准执行中）同样不可恢复：一律 expired，绝不自动重放工具。
+        crate::approval_recovery::recover_interrupted_approvals_in(&tx, now, reason)?;
         tx.commit()?;
         Ok(changed)
     }

@@ -91,10 +91,14 @@ SECURITY / BOOTSTRAP:
   Non-loopback binds require explicit config opt-in plus an https public_url.
 
 DEVICE BRIDGE / CUA:
-  Device bridge v2 identity/ticket/WebSocket lifecycle and device list/revoke are implemented;
-  /v1/meta reports device_bridge_v2=true, device_management=true, cua_remote=false.
-  CUA and filesystem operations are not implemented (hello.capabilities is empty); only
-  authenticated device lifecycle connections are accepted, never CUA or file requests.
+  Device bridge v2 identity/ticket/WebSocket lifecycle, device list/revoke, and the server-side
+  operation relays are implemented; /v1/meta reports device_bridge_v2=true,
+  device_management=true, cua_remote=true (server proxy only; local cua.enabled stays false).
+  Authenticated owners can POST /v1/devices/{id}/fs/list, fs/read, cua/list, and cua/call;
+  the server relays each as a request frame to the user's online device and never reads local
+  files or launches cua-driver itself. The desktop device client, root authorization store,
+  and local CUA ConsentGate are not part of this crate, so remote CUA needs that client work
+  before it is usable end to end. Write operations are not implemented.
 ";
 
 /// Parse arguments (without `argv[0]`).

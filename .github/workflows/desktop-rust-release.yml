@@ -150,6 +150,8 @@ jobs:
             'licenses\Apache-2.0.txt',
             'licenses\BSD-2-Clause.txt',
             'licenses\BSD-3-Clause.txt',
+            'licenses\cua-driver-MIT.txt',
+            'licenses\cua-driver-node-runtime-NOTICE.md',
             'licenses\LGPL-3.0.txt',
             'licenses\MIT.txt',
             'licenses\MPL-2.0.txt',
@@ -157,7 +159,17 @@ jobs:
             'licenses\PostgreSQL.txt',
             'licenses\README.md',
             'licenses\overrides.json',
-            'licenses\pe-sign-MIT.txt'
+            'licenses\pe-sign-MIT.txt',
+            'resources\cua-driver\manifest.json',
+            'resources\cua-driver\README.md',
+            'resources\cua-driver\LICENSE.md',
+            'resources\cua-driver\upstream\node-runtime-NOTICE.md',
+            'resources\cua-driver\win32-x64\cua-cursor-theme.exe',
+            'resources\cua-driver\win32-x64\cua-driver-uia.exe',
+            'resources\cua-driver\win32-x64\cua-driver.exe',
+            'resources\cua-driver\win32-x64\cua_driver_abi.h',
+            'resources\cua-driver\win32-x64\cua_driver_node_runtime.node',
+            'resources\cua-driver\win32-x64\cua_driver_sdk.dll'
           )
           foreach ($relative in $required) {
             $candidate = Join-Path $stage $relative
@@ -169,9 +181,31 @@ jobs:
             }
           }
           $notices = Get-Content -LiteralPath (Join-Path $stage 'THIRD_PARTY_NOTICES.md') -Raw
-          foreach ($reference in @('licenses/NSIS-COPYING.txt', 'licenses/pe-sign-MIT.txt')) {
+          foreach ($reference in @(
+            'licenses/NSIS-COPYING.txt',
+            'licenses/pe-sign-MIT.txt',
+            'licenses/cua-driver-MIT.txt',
+            'licenses/cua-driver-node-runtime-NOTICE.md'
+          )) {
             if (-not $notices.Contains($reference)) {
               throw "staged THIRD_PARTY_NOTICES.md does not reference $reference"
+            }
+          }
+          # Re-validate the staged cua-driver tree after the artifact download:
+          # every manifest file must exist with the pinned size and SHA-256, the
+          # tree must contain only the release files, and --version must answer.
+          $cuaRoot = Join-Path $stage 'resources\cua-driver'
+          ./scripts/verify-release-cua-driver.ps1 -Root $cuaRoot -ExactTree
+          # The license-bundle copies must be verbatim copies of the asset texts.
+          $licensePairs = @(
+            @{ Copy = 'licenses\cua-driver-MIT.txt'; Asset = 'resources\cua-driver\LICENSE.md' },
+            @{ Copy = 'licenses\cua-driver-node-runtime-NOTICE.md'; Asset = 'resources\cua-driver\upstream\node-runtime-NOTICE.md' }
+          )
+          foreach ($pair in $licensePairs) {
+            $copyHash = (Get-FileHash -LiteralPath (Join-Path $stage $pair.Copy) -Algorithm SHA256).Hash
+            $assetHash = (Get-FileHash -LiteralPath (Join-Path $stage $pair.Asset) -Algorithm SHA256).Hash
+            if ($copyHash -ne $assetHash) {
+              throw "staged $($pair.Copy) differs from $($pair.Asset)"
             }
           }
           $versionMatch = Select-String -LiteralPath 'rust/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -277,7 +311,7 @@ jobs:
           }
           [IO.File]::WriteAllLines((Join-Path (Get-Location) 'dist/windows/SHA256SUMS.txt'), $lines, (New-Object Text.UTF8Encoding($false)))
 
-      - name: Verify installer and payload contain license files
+      - name: Verify installer and payload contain license and cua-driver files
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -289,6 +323,8 @@ jobs:
             'licenses\Apache-2.0.txt',
             'licenses\BSD-2-Clause.txt',
             'licenses\BSD-3-Clause.txt',
+            'licenses\cua-driver-MIT.txt',
+            'licenses\cua-driver-node-runtime-NOTICE.md',
             'licenses\LGPL-3.0.txt',
             'licenses\MIT.txt',
             'licenses\MPL-2.0.txt',
@@ -296,7 +332,17 @@ jobs:
             'licenses\PostgreSQL.txt',
             'licenses\README.md',
             'licenses\overrides.json',
-            'licenses\pe-sign-MIT.txt'
+            'licenses\pe-sign-MIT.txt',
+            'resources\cua-driver\manifest.json',
+            'resources\cua-driver\README.md',
+            'resources\cua-driver\LICENSE.md',
+            'resources\cua-driver\upstream\node-runtime-NOTICE.md',
+            'resources\cua-driver\win32-x64\cua-cursor-theme.exe',
+            'resources\cua-driver\win32-x64\cua-driver-uia.exe',
+            'resources\cua-driver\win32-x64\cua-driver.exe',
+            'resources\cua-driver\win32-x64\cua_driver_abi.h',
+            'resources\cua-driver\win32-x64\cua_driver_node_runtime.node',
+            'resources\cua-driver\win32-x64\cua_driver_sdk.dll'
           )
           $sevenZipCommand = Get-Command '7z.exe' -ErrorAction SilentlyContinue
           $sevenZipPath = if ($sevenZipCommand) { $sevenZipCommand.Source } else { $null }
@@ -326,7 +372,7 @@ jobs:
               throw "payload is missing $zipPath"
             }
           }
-          Write-Host "verified installer and payload license contents ($($required.Count) files)"
+          Write-Host "verified installer and payload license and cua-driver contents ($($required.Count) files)"
 
       - uses: actions/upload-artifact@v7
         with:

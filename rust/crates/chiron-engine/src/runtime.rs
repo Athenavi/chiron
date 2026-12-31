@@ -12,6 +12,7 @@
 //! | `tool_call` | `id`、`name`、`arguments`（模型生成的原始 JSON 文本） |
 //! | `approval` | 与 `tool_call` 同形；发出后等待 [`ApprovalGate`] 的决定 |
 //! | `tool_result` | `id`、`name`、`content`、`bytes`（`content` 的 UTF-8 字节数）；错误结果的 `content` 为 `{"error": ...}` 且带 `error: true` |
+//! | `compaction` | 仅在上下文策略实际删改 Provider 请求时发出：`messages_before`、`messages_after`、`messages_dropped`、`tool_results_truncated`、`summaries_added`、`bytes_before`、`bytes_after`、`over_budget`，有总预算时另有 `budget_bytes` |
 //! | `usage` | `input_tokens`、`output_tokens`：本次模型调用的增量 |
 //! | `done` | `finish_reason`（若有）、`usage` 对象，以及扁平的 `input_tokens` / `output_tokens`（回合累计） |
 //! | `cancelled` | 空对象 |
@@ -30,6 +31,34 @@
 //! `max_steps_exceeded` 错误终态结束。取消时尚未完成的工具调用不发出 `tool_result`，但
 //! [`TurnOutcome::messages`] 会为它们补上 `{"error":"tool call cancelled"}` 错误工具消息，
 //! 保持可直接继续对话。
+//!
+//! # 并发与清理
+//!
+//! 同一模型步中**连续的、不需要审批的**工具调用（注册表里的只读工具）会并发执行，审批/写入
+//! 工具仍逐个串行并先经过 [`ApprovalGate`]。`tool_call` 事件仍按模型给出的顺序先全部发出，
+//! `tool_result` 事件与工具消息也严格按调用顺序写入，因此事件 `seq`、结果与历史都是确定的，
+//! 不会丢失或重复。每个工具通过 [`ToolContext`] 获得会话/回合 id 与本回合的 [`CancelHandle`]；
+//! 回合结束时（正常完成、失败、取消或事件通道关闭）运行时调用
+//! [`ToolRegistry::finish_turn`]，通知工具清理该会话的回合内资源（例如后台作业进程树）。
+//!
+//! # 上下文预算与压缩
+//!
+//! 每次组装模型请求前，运行时对 `turn.messages` 的副本应用 [`crate::context::ContextPolicy`]
+//! （默认不限额、不改动请求），然后才构造 [`ProviderRequest`]。默认策略与既有行为完全兼容；
+//! 通过 [`AgentRuntime::with_context_policy`] 或 [`AgentRuntime::run_turn_with_context_policy`]
+//! 可以按运行时或按回合启用字节/估算 token 上限、单条工具结果上限与最近轮数保留。
+//!
+//! 压缩只影响发给 Provider 的请求副本：`TurnOutcome::messages` 与 `tool_result` 事件仍保留
+//! 完整原文（包括审批与取消补位的工具结果），终态事件仍恰好一个且位于最后。策略实际
+//! 删改请求内容时，在调用 Provider 之前发出一个已有的非终态 `compaction` 事件（字段为
+//! `messages_before` / `messages_after` / `messages_dropped` / `tool_results_truncated` /
+//! `summaries_added` / `bytes_before` / `bytes_after` / `over_budget`，配置了总预算时还有
+//! `budget_bytes`）；[`TurnOutcome::context`] 给出本回合所有请求的累计统计。
+//!
+//! 安全不变量由 `context` 模块保证：系统消息与当前轮永不删除，最近 `keep_recent_turns`
+//! 轮不因预算被删，带 `tool_calls` 的助手消息与其工具结果成对保留或成对删除。若保护内容
+//! 仍超出总预算，默认在调用 Provider 前以稳定错误码 `context_budget_exceeded` 失败
+//! （`over_budget` 可在统计中观察）；选择 `ContextOverflowBehavior::Send` 时允许超限发送。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -43,12 +72,13 @@ use tokio::sync::mpsc;
 use crate::approval::{ApprovalDecision, ToolApproval, truncate_utf8_to};
 use crate::client::CancelHandle;
 use crate::config;
+use crate::context::{ContextOverflowBehavior, ContextPolicy, ContextStats, apply_context_policy};
 use crate::error_payload::ErrorPayload;
 use crate::event::{EventType, RunEvent};
 use crate::provider::{
     Provider, ProviderError, ProviderEvent, ProviderMessage, ProviderRequest, ToolCall, Usage,
 };
-use crate::tool::ToolRegistry;
+use crate::tool::{ToolContext, ToolRegistry};
 
 /// 审批门的异步结果。
 pub type ApprovalFuture<'a> =
@@ -123,6 +153,8 @@ pub struct TurnOutcome {
     pub messages: Vec<ProviderMessage>,
     /// 失败终态的 `error` 载荷。
     pub error: Option<ErrorPayload>,
+    /// 本回合每次模型请求的上下文预算累计统计（默认策略下也记录，只统计不改动请求）。
+    pub context: ContextStats,
 }
 
 /// 回合无法把事件送达接收端。
@@ -139,6 +171,7 @@ pub struct AgentRuntime {
     tools: Arc<ToolRegistry>,
     approvals: Arc<dyn ApprovalGate>,
     max_steps: usize,
+    context_policy: ContextPolicy,
 }
 
 impl AgentRuntime {
@@ -153,12 +186,19 @@ impl AgentRuntime {
             tools,
             approvals,
             max_steps: config::DEFAULT_MAX_STEPS,
+            context_policy: ContextPolicy::default(),
         }
     }
 
     /// 设置单回合最多调用模型的次数；`0` 表示不调用模型、直接以 `max_steps_exceeded` 失败。
     pub fn with_max_steps(mut self, max_steps: usize) -> Self {
         self.max_steps = max_steps;
+        self
+    }
+
+    /// 设置本运行时的上下文预算策略；`ContextPolicy::default()` 不限额、不改变既有行为。
+    pub fn with_context_policy(mut self, context_policy: ContextPolicy) -> Self {
+        self.context_policy = context_policy;
         self
     }
 
@@ -172,6 +212,21 @@ impl AgentRuntime {
         events: &mpsc::Sender<RunEvent>,
         cancel: &CancelHandle,
     ) -> Result<TurnOutcome, RuntimeError> {
+        self.run_turn_with_context_policy(request, events, cancel, &self.context_policy)
+            .await
+    }
+
+    /// 与 [`AgentRuntime::run_turn`] 相同，但仅本次调用使用传入的 `policy`。
+    ///
+    /// 这允许网关在共享同一个 [`AgentRuntime`] 时按回合覆盖上下文策略；不会修改运行时
+    /// 自身的默认策略。默认策略下结果与 [`AgentRuntime::run_turn`] 完全一致。
+    pub async fn run_turn_with_context_policy(
+        &self,
+        request: TurnRequest,
+        events: &mpsc::Sender<RunEvent>,
+        cancel: &CancelHandle,
+        policy: &ContextPolicy,
+    ) -> Result<TurnOutcome, RuntimeError> {
         let TurnRequest {
             session_id,
             turn_id,
@@ -184,8 +239,13 @@ impl AgentRuntime {
             events,
             seq: 0,
             usage: Usage::default(),
+            context: ContextStats::default(),
         };
-        let terminal = self.drive(&mut turn, cancel).await?;
+        let driven = self.drive(&mut turn, cancel, policy).await;
+        // 无论正常完成、失败、取消还是事件通道关闭，都通知工具清理本会话的回合内资源
+        // （例如后台作业进程树）。清理只针对本会话，不会影响共享注册表上的其他会话。
+        self.tools.finish_turn(&turn.session_id);
+        let terminal = driven?;
         let (event_type, data) = terminal.event_type_and_data(turn.usage);
         let event = turn.next_event(event_type, data);
         events
@@ -203,6 +263,7 @@ impl AgentRuntime {
             usage: turn.usage,
             messages: turn.messages,
             error,
+            context: turn.context,
         })
     }
 
@@ -210,6 +271,7 @@ impl AgentRuntime {
         &self,
         turn: &mut TurnState<'_>,
         cancel: &CancelHandle,
+        policy: &ContextPolicy,
     ) -> Result<Terminal, RuntimeError> {
         let definitions = self.tools.definitions();
         let mut steps = 0usize;
@@ -222,8 +284,22 @@ impl AgentRuntime {
             }
             steps += 1;
 
+            // 每次请求都从完整历史重新计算压缩副本；turn.messages 本身始终保留原文，
+            // 供 TurnOutcome、后续轮次与审计使用。
+            let plan = apply_context_policy(&turn.messages, policy);
+            turn.context.accumulate(&plan.stats);
+            if plan.stats.messages_dropped > 0 || plan.stats.tool_results_truncated > 0 {
+                turn.emit(
+                    EventType::Compaction,
+                    context_event_data(&plan.stats, plan.stats.over_budget),
+                )
+                .await?;
+            }
+            if plan.stats.over_budget && policy.overflow_behavior == ContextOverflowBehavior::Fail {
+                return Ok(Terminal::Failed(context_budget_failure()));
+            }
             let request = ProviderRequest {
-                messages: turn.messages.clone(),
+                messages: plan.messages,
                 tools: definitions.clone(),
             };
             let opened = tokio::select! {
@@ -313,6 +389,30 @@ impl AgentRuntime {
                     cancel_pending_tools(&mut turn.messages, &calls[index..]);
                     return Ok(Terminal::Cancelled);
                 }
+                // 连续的、无需审批的只读工具调用可以并发执行；审批/写入工具仍逐个串行处理。
+                // 结果与消息始终按模型给出的调用顺序发出，事件 seq 因而保持确定性。
+                let batch_end = parallel_batch_end(&self.tools, &calls, index);
+                if batch_end > index + 1 {
+                    let batch = &calls[index..batch_end];
+                    let Some(outcomes) = self
+                        .execute_parallel_batch(batch, &turn.session_id, &turn.turn_id, cancel)
+                        .await
+                    else {
+                        cancel_pending_tools(&mut turn.messages, &calls[index..]);
+                        return Ok(Terminal::Cancelled);
+                    };
+                    for (call, outcome) in batch.iter().zip(outcomes) {
+                        turn.emit(EventType::ToolResult, tool_result_data(call, &outcome))
+                            .await?;
+                        turn.messages.push(ProviderMessage::Tool {
+                            tool_call_id: call.id.clone(),
+                            content: outcome.content,
+                            is_error: outcome.is_error,
+                        });
+                    }
+                    index = batch_end;
+                    continue;
+                }
                 let call = &calls[index];
                 let Some(outcome) = self.handle_tool_call(turn, call, cancel).await? else {
                     cancel_pending_tools(&mut turn.messages, &calls[index..]);
@@ -330,6 +430,61 @@ impl AgentRuntime {
         }
     }
 
+    /// 并发执行一批无需审批的只读工具调用；结果按输入顺序返回。取消时返回 `None`，由调用方
+    /// 补齐未完成调用的错误工具消息。
+    async fn execute_parallel_batch(
+        &self,
+        calls: &[ToolCall],
+        session_id: &str,
+        turn_id: &str,
+        cancel: &CancelHandle,
+    ) -> Option<Vec<ToolOutcome>> {
+        let mut futures: Vec<Pin<Box<dyn Future<Output = ToolOutcome> + Send + '_>>> =
+            Vec::with_capacity(calls.len());
+        for call in calls {
+            let name = call.name.clone();
+            let Some((tool, requires_approval)) = self.tools.resolve(&name) else {
+                futures.push(Box::pin(async move {
+                    ToolOutcome::error(format!("unknown tool: {name}"))
+                }));
+                continue;
+            };
+            if requires_approval {
+                // `parallel_batch_end` 保证不会走到这里；保守地按错误结果处理而不是绕过审批。
+                futures.push(Box::pin(async move {
+                    ToolOutcome::error(format!(
+                        "tool '{name}' requires approval and cannot run in a read-only batch"
+                    ))
+                }));
+                continue;
+            }
+            let arguments = match parse_tool_arguments(call) {
+                Ok(arguments) => arguments,
+                Err(outcome) => {
+                    futures.push(Box::pin(async move { outcome }));
+                    continue;
+                }
+            };
+            let context = ToolContext::new(session_id, turn_id, cancel.clone());
+            futures.push(Box::pin(async move {
+                let executed = tokio::select! {
+                    biased;
+                    _ = context.cancel.cancelled() => {
+                        return ToolOutcome::error(config::ERR_TOOL_CALL_CANCELLED.to_owned());
+                    }
+                    executed = tool.execute_with_context(arguments, &context) => executed,
+                };
+                tool_outcome(&name, executed)
+            }));
+        }
+        let joined = futures_util::future::join_all(futures);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            results = joined => Some(results),
+        }
+    }
+
     /// 返回 `None` 表示等待期间被取消。
     async fn handle_tool_call(
         &self,
@@ -341,18 +496,9 @@ impl AgentRuntime {
         let Some((tool, requires_approval)) = self.tools.resolve(name) else {
             return Ok(Some(ToolOutcome::error(format!("unknown tool: {name}"))));
         };
-        let mut arguments = match serde_json::from_str::<Value>(&call.arguments) {
-            Ok(Value::Object(arguments)) => arguments,
-            Ok(_) => {
-                return Ok(Some(ToolOutcome::error(format!(
-                    "tool '{name}' arguments must be a JSON object"
-                ))));
-            }
-            Err(error) => {
-                return Ok(Some(ToolOutcome::error(format!(
-                    "tool '{name}' arguments are not valid JSON: {error}"
-                ))));
-            }
+        let mut arguments = match parse_tool_arguments(call) {
+            Ok(arguments) => arguments,
+            Err(outcome) => return Ok(Some(outcome)),
         };
 
         if requires_approval {
@@ -418,22 +564,58 @@ impl AgentRuntime {
             }
         }
 
+        let context = ToolContext::new(&turn.session_id, &turn.turn_id, cancel.clone());
         let executed = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(None),
-            executed = tool.execute(arguments) => executed,
+            executed = tool.execute_with_context(arguments, &context) => executed,
         };
-        Ok(Some(match executed {
-            Ok(content) => ToolOutcome {
-                content,
-                is_error: false,
-            },
-            Err(error) => {
-                let message = error.message;
-                ToolOutcome::error(format!("tool '{name}' failed: {message}"))
-            }
-        }))
+        Ok(Some(tool_outcome(name, executed)))
     }
+}
+
+/// 解析模型给出的工具参数；失败时生成与既有行为一致的错误工具结果。
+fn parse_tool_arguments(call: &ToolCall) -> Result<Map<String, Value>, ToolOutcome> {
+    match serde_json::from_str::<Value>(&call.arguments) {
+        Ok(Value::Object(arguments)) => Ok(arguments),
+        Ok(_) => Err(ToolOutcome::error(format!(
+            "tool '{}' arguments must be a JSON object",
+            call.name
+        ))),
+        Err(error) => Err(ToolOutcome::error(format!(
+            "tool '{}' arguments are not valid JSON: {error}",
+            call.name
+        ))),
+    }
+}
+
+/// 把一次工具执行结果（成功文本或错误）转成运行时结果。
+fn tool_outcome(name: &str, executed: Result<String, crate::ToolError>) -> ToolOutcome {
+    match executed {
+        Ok(content) => ToolOutcome {
+            content,
+            is_error: false,
+        },
+        Err(error) => {
+            let message = error.message;
+            ToolOutcome::error(format!("tool '{name}' failed: {message}"))
+        }
+    }
+}
+
+/// 返回从 `start` 开始的连续“可并发只读工具”调用区间的结束下标。
+///
+/// 仅当工具已注册且不需要审批时纳入；审批工具、写工具与未知工具都会截断批次，保证审批语义
+/// 与调用顺序不被并发改变。
+fn parallel_batch_end(tools: &ToolRegistry, calls: &[ToolCall], start: usize) -> usize {
+    let mut end = start;
+    while end < calls.len() {
+        match tools.resolve(&calls[end].name) {
+            Some((_, false)) => end += 1,
+            _ => break,
+        }
+    }
+    end
 }
 
 /// 审批 edit 后，把本回合 assistant 历史中对应调用的参数替换为编辑后的 JSON。
@@ -459,6 +641,7 @@ struct TurnState<'a> {
     events: &'a mpsc::Sender<RunEvent>,
     seq: u64,
     usage: Usage,
+    context: ContextStats,
 }
 
 impl TurnState<'_> {
@@ -608,6 +791,41 @@ fn tool_result_data(call: &ToolCall, outcome: &ToolOutcome) -> Map<String, Value
     data
 }
 
+fn context_event_data(stats: &ContextStats, over_budget: bool) -> Map<String, Value> {
+    let mut data = event_data([
+        (
+            config::FIELD_MESSAGES_BEFORE,
+            Value::from(stats.messages_before),
+        ),
+        (
+            config::FIELD_MESSAGES_AFTER,
+            Value::from(stats.messages_after),
+        ),
+        (
+            config::FIELD_MESSAGES_DROPPED,
+            Value::from(stats.messages_dropped),
+        ),
+        (
+            config::FIELD_TOOL_RESULTS_TRUNCATED,
+            Value::from(stats.tool_results_truncated),
+        ),
+        (
+            config::FIELD_SUMMARIES_ADDED,
+            Value::from(stats.summaries_added),
+        ),
+        (config::FIELD_BYTES_BEFORE, Value::from(stats.bytes_before)),
+        (config::FIELD_BYTES_AFTER, Value::from(stats.bytes_after)),
+    ]);
+    if let Some(budget) = stats.budget_bytes {
+        data.insert(config::FIELD_BUDGET_BYTES.to_owned(), Value::from(budget));
+    }
+    data.insert(
+        config::FIELD_OVER_BUDGET.to_owned(),
+        Value::Bool(over_budget),
+    );
+    data
+}
+
 fn error_value(payload: &ErrorPayload) -> Value {
     let mut data = event_data([(
         config::FIELD_MESSAGE,
@@ -652,4 +870,12 @@ fn failure_payload(code: &str, message: &str, retryable: bool) -> ErrorPayload {
 fn max_steps_failure(max_steps: usize) -> ErrorPayload {
     let message = format!("{} ({max_steps})", config::ERR_MAX_STEPS_EXCEEDED);
     failure_payload(config::CODE_MAX_STEPS_EXCEEDED, &message, false)
+}
+
+fn context_budget_failure() -> ErrorPayload {
+    failure_payload(
+        config::CODE_CONTEXT_BUDGET_EXCEEDED,
+        config::ERR_CONTEXT_BUDGET_EXCEEDED,
+        false,
+    )
 }

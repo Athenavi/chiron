@@ -331,6 +331,96 @@ pub enum Msg {
     ChatSessionDeleteBlocked,
     /// 对话：删除会话操作。
     ChatSessionDelete,
+    /// 启动中心：页面标题。
+    StartupCenter,
+    /// 404：页面标题。
+    NotFound,
+    /// 通用动作：打开设置。
+    OpenSettings,
+    /// 通用动作：打开管理。
+    OpenAdmin,
+    /// 404：返回首页。
+    BackHome,
+    /// 404：打开命令面板。
+    OpenCommandPalette,
+    /// 连接：重试连接。
+    RetryConnection,
+    /// 更新：检查更新。
+    CheckUpdates,
+    /// 连接：连接方式标签。
+    ConnectionModeLabel,
+    /// 连接方式：本地内嵌服务。
+    ConnectionLocal,
+    /// 连接方式：远程服务器。
+    ConnectionRemote,
+    /// 连接方式：不可用。
+    ConnectionUnknown,
+    /// 连接：服务状态标签。
+    ServiceStatusLabel,
+    /// 欢迎页：副标题。
+    WelcomeSubtitle,
+    /// 欢迎页：已认证后的主按钮。
+    WelcomeContinue,
+    /// 欢迎页：连接状态分组标题。
+    WelcomeStatusTitle,
+    /// 欢迎页：首次使用说明。
+    WelcomeFirstRunNote,
+    /// 欢迎页：当前登录用户标签。
+    WelcomeSignedInAs,
+    /// 服务器信息：加载中。
+    ServerMetaLoading,
+    /// 服务器信息：协议兼容。
+    ServerMetaCompatible,
+    /// 服务器信息：协议不兼容。
+    ServerMetaIncompatible,
+    /// 服务器信息：不可用。
+    ServerMetaUnavailable,
+    /// 协议不兼容页：标题。
+    SchemaMismatchTitle,
+    /// 协议不兼容页：说明。
+    SchemaMismatchBody,
+    /// 协议不兼容页：原因标签。
+    SchemaMismatchReason,
+    /// 版本标签：服务端版本。
+    ServerVersionLabel,
+    /// 版本标签：服务端协议。
+    ServerProtocolLabel,
+    /// 版本标签：客户端版本。
+    ClientVersionLabel,
+    /// 版本标签：客户端要求协议。
+    ClientProtocolLabel,
+    /// 404：说明。
+    NotFoundBody,
+    /// 404：请求的页面标签。
+    NotFoundRequestedRoute,
+    /// 404：未知页面。
+    NotFoundUnknownRoute,
+    /// 启动中心：当前版本标签。
+    StartupVersionLabel,
+    /// 启动中心：最近启动标签。
+    StartupRecentLabel,
+    /// 启动中心：最近错误标签。
+    StartupErrorLabel,
+    /// 启动中心：宿主未提供启动诊断。
+    StartupDiagnosticsUnavailable,
+    /// 启动中心：探测尚未完成。
+    StartupProbePending,
+    /// 启动中心：最近探测无错误。
+    StartupNoProbeError,
+    /// 启动中心：诊断来源说明。
+    StartupDiagnosticsDetail,
+    /// 启动中心：更新入口说明。
+    StartupUpdateHint,
+    /// 启动中心：服务器信息标签。
+    StartupServerInfoLabel,
+    /// 启动中心：内嵌服务。
+    StartupEmbeddedService,
+    /// 启动中心：远程服务。
+    StartupRemoteService,
+    /// 启动中心：服务状态不可用。
+    StartupServiceUnknown,
+    /// 启动中心：诊断分组标题。
+    StartupDiagnosticsLabel,
 }
 
 impl Msg {
@@ -463,6 +553,51 @@ impl Msg {
         Self::ChatSessionDeleting,
         Self::ChatSessionDeleteBlocked,
         Self::ChatSessionDelete,
+        Self::StartupCenter,
+        Self::NotFound,
+        Self::OpenSettings,
+        Self::OpenAdmin,
+        Self::BackHome,
+        Self::OpenCommandPalette,
+        Self::RetryConnection,
+        Self::CheckUpdates,
+        Self::ConnectionModeLabel,
+        Self::ConnectionLocal,
+        Self::ConnectionRemote,
+        Self::ConnectionUnknown,
+        Self::ServiceStatusLabel,
+        Self::WelcomeSubtitle,
+        Self::WelcomeContinue,
+        Self::WelcomeStatusTitle,
+        Self::WelcomeFirstRunNote,
+        Self::WelcomeSignedInAs,
+        Self::ServerMetaLoading,
+        Self::ServerMetaCompatible,
+        Self::ServerMetaIncompatible,
+        Self::ServerMetaUnavailable,
+        Self::SchemaMismatchTitle,
+        Self::SchemaMismatchBody,
+        Self::SchemaMismatchReason,
+        Self::ServerVersionLabel,
+        Self::ServerProtocolLabel,
+        Self::ClientVersionLabel,
+        Self::ClientProtocolLabel,
+        Self::NotFoundBody,
+        Self::NotFoundRequestedRoute,
+        Self::NotFoundUnknownRoute,
+        Self::StartupVersionLabel,
+        Self::StartupRecentLabel,
+        Self::StartupErrorLabel,
+        Self::StartupDiagnosticsUnavailable,
+        Self::StartupProbePending,
+        Self::StartupNoProbeError,
+        Self::StartupDiagnosticsDetail,
+        Self::StartupUpdateHint,
+        Self::StartupServerInfoLabel,
+        Self::StartupEmbeddedService,
+        Self::StartupRemoteService,
+        Self::StartupServiceUnknown,
+        Self::StartupDiagnosticsLabel,
     ];
 
     /// 稳定文案 key（点分命名，日志/翻译表/守卫测试用）。
@@ -595,6 +730,51 @@ impl Msg {
             Self::ChatSessionDeleting => "chat.session.deleting",
             Self::ChatSessionDeleteBlocked => "chat.session.delete_blocked",
             Self::ChatSessionDelete => "chat.session.delete",
+            Self::StartupCenter => "page.startup_center",
+            Self::NotFound => "page.not_found",
+            Self::OpenSettings => "action.open_settings",
+            Self::OpenAdmin => "action.open_admin",
+            Self::BackHome => "action.back_home",
+            Self::OpenCommandPalette => "action.open_command_palette",
+            Self::RetryConnection => "action.retry_connection",
+            Self::CheckUpdates => "action.check_updates",
+            Self::ConnectionModeLabel => "connection.mode",
+            Self::ConnectionLocal => "connection.local",
+            Self::ConnectionRemote => "connection.remote",
+            Self::ConnectionUnknown => "connection.unknown",
+            Self::ServiceStatusLabel => "connection.service_status",
+            Self::WelcomeSubtitle => "welcome.subtitle",
+            Self::WelcomeContinue => "welcome.continue",
+            Self::WelcomeStatusTitle => "welcome.status_title",
+            Self::WelcomeFirstRunNote => "welcome.first_run_note",
+            Self::WelcomeSignedInAs => "welcome.signed_in_as",
+            Self::ServerMetaLoading => "server_meta.loading",
+            Self::ServerMetaCompatible => "server_meta.compatible",
+            Self::ServerMetaIncompatible => "server_meta.incompatible",
+            Self::ServerMetaUnavailable => "server_meta.unavailable",
+            Self::SchemaMismatchTitle => "schema_mismatch.title",
+            Self::SchemaMismatchBody => "schema_mismatch.body",
+            Self::SchemaMismatchReason => "schema_mismatch.reason",
+            Self::ServerVersionLabel => "server_meta.server_version",
+            Self::ServerProtocolLabel => "server_meta.server_protocol",
+            Self::ClientVersionLabel => "server_meta.client_version",
+            Self::ClientProtocolLabel => "server_meta.client_protocol",
+            Self::NotFoundBody => "not_found.body",
+            Self::NotFoundRequestedRoute => "not_found.requested_route",
+            Self::NotFoundUnknownRoute => "not_found.unknown_route",
+            Self::StartupVersionLabel => "startup.version",
+            Self::StartupRecentLabel => "startup.recent",
+            Self::StartupErrorLabel => "startup.error",
+            Self::StartupDiagnosticsUnavailable => "startup.diagnostics_unavailable",
+            Self::StartupProbePending => "startup.probe_pending",
+            Self::StartupNoProbeError => "startup.no_probe_error",
+            Self::StartupDiagnosticsDetail => "startup.diagnostics_detail",
+            Self::StartupUpdateHint => "startup.update_hint",
+            Self::StartupServerInfoLabel => "startup.server_info",
+            Self::StartupEmbeddedService => "startup.embedded_service",
+            Self::StartupRemoteService => "startup.remote_service",
+            Self::StartupServiceUnknown => "startup.service_unknown",
+            Self::StartupDiagnosticsLabel => "startup.diagnostics",
         }
     }
 }
@@ -751,6 +931,66 @@ const TABLE_ZH: Table = &[
         "正在生成回复，请先停止后再删除",
     ),
     ("chat.session.delete", "删除会话"),
+    ("page.startup_center", "启动中心"),
+    ("page.not_found", "页面不存在"),
+    ("action.open_settings", "打开设置"),
+    ("action.open_admin", "打开管理"),
+    ("action.back_home", "返回首页"),
+    ("action.open_command_palette", "打开命令面板"),
+    ("action.retry_connection", "重试连接"),
+    ("action.check_updates", "检查更新"),
+    ("connection.mode", "连接方式"),
+    ("connection.local", "本地（内嵌服务）"),
+    ("connection.remote", "远程服务器"),
+    ("connection.unknown", "连接方式不可用"),
+    ("connection.service_status", "服务状态"),
+    ("welcome.subtitle", "连接真实服务，选择下一步开始使用。"),
+    ("welcome.continue", "开始使用"),
+    ("welcome.status_title", "连接状态"),
+    (
+        "welcome.first_run_note",
+        "首次使用不会跳过真实登录与兼容性检查。",
+    ),
+    ("welcome.signed_in_as", "已登录为"),
+    ("server_meta.loading", "正在读取服务器信息…"),
+    ("server_meta.compatible", "协议兼容"),
+    ("server_meta.incompatible", "协议不兼容"),
+    ("server_meta.unavailable", "无法读取服务器信息"),
+    ("schema_mismatch.title", "服务器版本不兼容"),
+    (
+        "schema_mismatch.body",
+        "客户端与服务器协议不兼容，已停止进入应用。请重试连接、更新客户端，或在设置中更换服务器。",
+    ),
+    ("schema_mismatch.reason", "不兼容原因"),
+    ("server_meta.server_version", "服务端版本"),
+    ("server_meta.server_protocol", "服务端协议"),
+    ("server_meta.client_version", "客户端版本"),
+    ("server_meta.client_protocol", "客户端要求协议"),
+    (
+        "not_found.body",
+        "没有找到这个页面。链接可能已失效，或页面标识无效。",
+    ),
+    ("not_found.requested_route", "请求的页面"),
+    ("not_found.unknown_route", "未知"),
+    ("startup.version", "当前版本"),
+    ("startup.recent", "最近启动"),
+    ("startup.error", "最近错误"),
+    ("startup.diagnostics_unavailable", "宿主未提供启动诊断记录"),
+    ("startup.probe_pending", "正在读取服务器信息，暂无探测结果"),
+    ("startup.no_probe_error", "最近一次服务器探测未发现错误"),
+    (
+        "startup.diagnostics_detail",
+        "启动诊断来自宿主注入的连接设置与真实 /v1/meta 探测，不包含遥测。",
+    ),
+    (
+        "startup.update_hint",
+        "在设置页的更新区域执行真实检查与安装。",
+    ),
+    ("startup.server_info", "服务器信息"),
+    ("startup.embedded_service", "内嵌服务"),
+    ("startup.remote_service", "远程服务"),
+    ("startup.service_unknown", "服务状态不可用"),
+    ("startup.diagnostics", "启动诊断"),
 ];
 
 const TABLE_EN: Table = &[
@@ -929,6 +1169,78 @@ const TABLE_EN: Table = &[
         "A reply is in progress. Stop it before deleting.",
     ),
     ("chat.session.delete", "Delete session"),
+    ("page.startup_center", "Startup center"),
+    ("page.not_found", "Page not found"),
+    ("action.open_settings", "Open settings"),
+    ("action.open_admin", "Open admin"),
+    ("action.back_home", "Back to home"),
+    ("action.open_command_palette", "Open command palette"),
+    ("action.retry_connection", "Retry connection"),
+    ("action.check_updates", "Check for updates"),
+    ("connection.mode", "Connection mode"),
+    ("connection.local", "Local (embedded service)"),
+    ("connection.remote", "Remote server"),
+    ("connection.unknown", "Connection mode unavailable"),
+    ("connection.service_status", "Service status"),
+    (
+        "welcome.subtitle",
+        "Connect to a real service and choose your next step.",
+    ),
+    ("welcome.continue", "Get started"),
+    ("welcome.status_title", "Connection status"),
+    (
+        "welcome.first_run_note",
+        "First-run onboarding never skips real sign-in or compatibility checks.",
+    ),
+    ("welcome.signed_in_as", "Signed in as"),
+    ("server_meta.loading", "Loading server information…"),
+    ("server_meta.compatible", "Protocol compatible"),
+    ("server_meta.incompatible", "Protocol incompatible"),
+    ("server_meta.unavailable", "Server information unavailable"),
+    ("schema_mismatch.title", "Server version incompatible"),
+    (
+        "schema_mismatch.body",
+        "The client and server protocols are incompatible, so the app is blocked. Retry the connection, update the client, or switch servers in Settings.",
+    ),
+    ("schema_mismatch.reason", "Incompatibility reason"),
+    ("server_meta.server_version", "Server version"),
+    ("server_meta.server_protocol", "Server protocol"),
+    ("server_meta.client_version", "Client version"),
+    ("server_meta.client_protocol", "Client-required protocol"),
+    (
+        "not_found.body",
+        "This page doesn't exist. The link may be stale, or the page id is invalid.",
+    ),
+    ("not_found.requested_route", "Requested page"),
+    ("not_found.unknown_route", "Unknown"),
+    ("startup.version", "Current version"),
+    ("startup.recent", "Recent startup"),
+    ("startup.error", "Last error"),
+    (
+        "startup.diagnostics_unavailable",
+        "The host provides no startup diagnostics",
+    ),
+    (
+        "startup.probe_pending",
+        "Server information is loading; no probe result yet",
+    ),
+    (
+        "startup.no_probe_error",
+        "The latest server probe found no error",
+    ),
+    (
+        "startup.diagnostics_detail",
+        "Startup diagnostics come from host-injected connection settings and a real /v1/meta probe, with no telemetry.",
+    ),
+    (
+        "startup.update_hint",
+        "Run the real check and install flow in the Updates section of Settings.",
+    ),
+    ("startup.server_info", "Server information"),
+    ("startup.embedded_service", "Embedded service"),
+    ("startup.remote_service", "Remote service"),
+    ("startup.service_unknown", "Service status unavailable"),
+    ("startup.diagnostics", "Startup diagnostics"),
     (FALLBACK_PROBE_KEY, "English fallback"),
 ];
 
@@ -1093,6 +1405,75 @@ const TABLE_AR: Table = &[
         "يجري إنشاء رد. أوقفه أولًا قبل الحذف.",
     ),
     ("chat.session.delete", "حذف الجلسة"),
+    ("page.startup_center", "مركز التشغيل"),
+    ("page.not_found", "الصفحة غير موجودة"),
+    ("action.open_settings", "فتح الإعدادات"),
+    ("action.open_admin", "فتح الإدارة"),
+    ("action.back_home", "العودة إلى الرئيسية"),
+    ("action.open_command_palette", "فتح لوحة الأوامر"),
+    ("action.retry_connection", "إعادة محاولة الاتصال"),
+    ("action.check_updates", "التحقق من التحديثات"),
+    ("connection.mode", "وضع الاتصال"),
+    ("connection.local", "محلي (خدمة مدمجة)"),
+    ("connection.remote", "خادم بعيد"),
+    ("connection.unknown", "وضع الاتصال غير متاح"),
+    ("connection.service_status", "حالة الخدمة"),
+    (
+        "welcome.subtitle",
+        "اتصل بخدمة حقيقية واختر خطوتك التالية للبدء.",
+    ),
+    ("welcome.continue", "ابدأ الاستخدام"),
+    ("welcome.status_title", "حالة الاتصال"),
+    (
+        "welcome.first_run_note",
+        "لا يتخطى الإعداد الأولي تسجيل الدخول الحقيقي أو فحوصات التوافق.",
+    ),
+    ("welcome.signed_in_as", "تم تسجيل الدخول باسم"),
+    ("server_meta.loading", "جارٍ تحميل معلومات الخادم…"),
+    ("server_meta.compatible", "البروتوكول متوافق"),
+    ("server_meta.incompatible", "البروتوكول غير متوافق"),
+    ("server_meta.unavailable", "معلومات الخادم غير متاحة"),
+    ("schema_mismatch.title", "إصدار الخادم غير متوافق"),
+    (
+        "schema_mismatch.body",
+        "بروتوكول العميل والخادم غير متوافقين، لذلك تم إيقاف الدخول إلى التطبيق. أعد محاولة الاتصال أو حدّث العميل أو غيّر الخادم من الإعدادات.",
+    ),
+    ("schema_mismatch.reason", "سبب عدم التوافق"),
+    ("server_meta.server_version", "إصدار الخادم"),
+    ("server_meta.server_protocol", "بروتوكول الخادم"),
+    ("server_meta.client_version", "إصدار العميل"),
+    ("server_meta.client_protocol", "البروتوكول المطلوب للعميل"),
+    (
+        "not_found.body",
+        "هذه الصفحة غير موجودة. قد يكون الرابط قديمًا أو معرّف الصفحة غير صالح.",
+    ),
+    ("not_found.requested_route", "الصفحة المطلوبة"),
+    ("not_found.unknown_route", "غير معروف"),
+    ("startup.version", "الإصدار الحالي"),
+    ("startup.recent", "آخر تشغيل"),
+    ("startup.error", "آخر خطأ"),
+    (
+        "startup.diagnostics_unavailable",
+        "المضيف لا يوفّر سجلات تشخيصات التشغيل",
+    ),
+    (
+        "startup.probe_pending",
+        "جارٍ تحميل معلومات الخادم؛ لا توجد نتيجة فحص بعد",
+    ),
+    ("startup.no_probe_error", "لم يكتشف آخر فحص للخادم أي خطأ"),
+    (
+        "startup.diagnostics_detail",
+        "تشخيصات التشغيل تأتي من إعدادات الاتصال التي يوفّرها المضيف وفحص حقيقي لـ /v1/meta، دون أي تتبّع.",
+    ),
+    (
+        "startup.update_hint",
+        "نفّذ الفحص والتثبيت الحقيقيين من قسم التحديثات في الإعدادات.",
+    ),
+    ("startup.server_info", "معلومات الخادم"),
+    ("startup.embedded_service", "الخدمة المدمجة"),
+    ("startup.remote_service", "الخدمة البعيدة"),
+    ("startup.service_unknown", "حالة الخدمة غير متاحة"),
+    ("startup.diagnostics", "تشخيصات التشغيل"),
 ];
 
 const fn table_for(lang: Lang) -> Table {
@@ -1182,7 +1563,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(total, keys.len(), "Msg::ALL 存在重复 key");
-        assert_eq!(total, 127, "Msg 文案 key 数量与契约不一致");
+        assert_eq!(total, 172, "Msg 文案 key 数量与契约不一致");
     }
 
     #[test]

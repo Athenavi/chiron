@@ -1,9 +1,14 @@
 //! DTOs for the authenticated knowledge base / document API.
 //!
 //! The gateway exposes per-user, per-tenant knowledge bases containing plain UTF-8 text or
-//! Markdown documents (`/v1/knowledge/bases`). This first slice supports knowledge-base and
-//! document CRUD plus **keyword search** over titles and bodies (`/v1/knowledge/search`).
-//! There is no upload, attachment parsing, embedding, vector search, citation generation or
+//! Markdown documents (`/v1/knowledge/bases`). Besides knowledge-base and document CRUD and
+//! the legacy **document-level keyword search** (`GET /v1/knowledge/search`), this module
+//! describes real deterministic text ingestion into chunks, ingest-job polling, chunk
+//! listing, and chunk-level keyword / FTS5 / hybrid search.
+//!
+//! Ingestion only splits UTF-8 text (`text`, `markdown` or `json`, with `json` treated as
+//! plain text). PDF, Office and other binary payloads are explicitly rejected with HTTP 415;
+//! there is no attachment parsing, OCR, embedding, vector index, citation generation or
 //! sharing API, and none is implied by these types.
 //!
 //! The limits below mirror the gateway's validation. They are duplicated here (the client
@@ -36,13 +41,51 @@ pub const KNOWLEDGE_SEARCH_MAX_CHARS: usize = 200;
 pub const KNOWLEDGE_SEARCH_MAX_TERMS: usize = 8;
 /// Maximum character length (plus two ellipses) of a returned search snippet.
 pub const KNOWLEDGE_SNIPPET_MAX_CHARS: usize = 240;
+/// Maximum number of Unicode scalar values in one ingested chunk.
+pub const KNOWLEDGE_CHUNK_MAX_CHARS: usize = 800;
+/// Number of characters adjacent chunks may overlap (the server may overlap less).
+pub const KNOWLEDGE_CHUNK_OVERLAP_CHARS: usize = 100;
+/// Maximum number of chunks one document may contain.
+pub const KNOWLEDGE_CHUNK_MAX_PER_DOCUMENT: usize = 1024;
+/// Maximum character length of a chunk heading.
+pub const KNOWLEDGE_HEADING_MAX_CHARS: usize = 200;
+/// Maximum character length of the stored reason for a failed ingest job.
+pub const KNOWLEDGE_INGEST_ERROR_MAX_CHARS: usize = 500;
 /// Wire value of the Markdown document format.
 pub const KNOWLEDGE_FORMAT_MARKDOWN: &str = "markdown";
 /// Wire value of the plain-text document format.
 pub const KNOWLEDGE_FORMAT_TEXT: &str = "text";
+/// Wire value of the JSON upload format (chunked as plain text and stored as `text`).
+pub const KNOWLEDGE_FORMAT_JSON: &str = "json";
 /// Document formats accepted by the gateway.
 pub const AVAILABLE_KNOWLEDGE_FORMATS: [&str; 2] =
     [KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT];
+/// Upload formats accepted by the ingest endpoint.
+pub const AVAILABLE_KNOWLEDGE_INGEST_FORMATS: [&str; 3] = [
+    KNOWLEDGE_FORMAT_TEXT,
+    KNOWLEDGE_FORMAT_MARKDOWN,
+    KNOWLEDGE_FORMAT_JSON,
+];
+/// Ingest-job status: accepted and waiting to start.
+pub const KNOWLEDGE_INGEST_STATUS_QUEUED: &str = "queued";
+/// Ingest-job status: currently chunking.
+pub const KNOWLEDGE_INGEST_STATUS_RUNNING: &str = "running";
+/// Ingest-job status: finished successfully; chunks were replaced atomically.
+pub const KNOWLEDGE_INGEST_STATUS_SUCCEEDED: &str = "succeeded";
+/// Ingest-job status: failed; old chunks were kept and the job may be retried.
+pub const KNOWLEDGE_INGEST_STATUS_FAILED: &str = "failed";
+/// Chunk-search mode wire value: `LIKE` substring matching.
+pub const KNOWLEDGE_SEARCH_MODE_KEYWORD: &str = "keyword";
+/// Chunk-search mode wire value: FTS5 when available, otherwise `LIKE`.
+pub const KNOWLEDGE_SEARCH_MODE_CHUNK: &str = "chunk";
+/// Chunk-search mode wire value: reciprocal-rank fusion of FTS5 and `LIKE`.
+pub const KNOWLEDGE_SEARCH_MODE_HYBRID: &str = "hybrid";
+/// Search backend wire value: SQLite `LIKE`.
+pub const KNOWLEDGE_SEARCH_BACKEND_LIKE: &str = "like";
+/// Search backend wire value: SQLite FTS5.
+pub const KNOWLEDGE_SEARCH_BACKEND_FTS5: &str = "fts5";
+/// Search backend wire value: reciprocal-rank fusion over FTS5 and `LIKE`.
+pub const KNOWLEDGE_SEARCH_BACKEND_FTS5_LIKE: &str = "fts5+like";
 
 /// One knowledge base.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +236,265 @@ impl KnowledgeSearchPage {
     /// Whether another page exists after the items on this page.
     pub fn has_more(&self) -> bool {
         !self.items.is_empty() && u64::from(self.offset) + (self.items.len() as u64) < self.total
+    }
+}
+
+/// Chunk-level retrieval mode accepted by `POST /v1/knowledge/search`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KnowledgeSearchMode {
+    /// Case-insensitive substring matching with SQLite `LIKE`.
+    Keyword,
+    /// FTS5 when the SQLite build and query support it, otherwise `LIKE`.
+    Chunk,
+    /// FTS5 and `LIKE` candidates merged with reciprocal-rank fusion (or `LIKE` only).
+    Hybrid,
+}
+
+impl KnowledgeSearchMode {
+    /// All modes in display order.
+    pub const ALL: [Self; 3] = [Self::Keyword, Self::Chunk, Self::Hybrid];
+
+    /// Wire value of the mode (`keyword`, `chunk` or `hybrid`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyword => KNOWLEDGE_SEARCH_MODE_KEYWORD,
+            Self::Chunk => KNOWLEDGE_SEARCH_MODE_CHUNK,
+            Self::Hybrid => KNOWLEDGE_SEARCH_MODE_HYBRID,
+        }
+    }
+
+    /// Parse a mode name, ignoring surrounding whitespace and ASCII case.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            KNOWLEDGE_SEARCH_MODE_KEYWORD => Some(Self::Keyword),
+            KNOWLEDGE_SEARCH_MODE_CHUNK => Some(Self::Chunk),
+            KNOWLEDGE_SEARCH_MODE_HYBRID => Some(Self::Hybrid),
+            _ => None,
+        }
+    }
+}
+
+impl Default for KnowledgeSearchMode {
+    fn default() -> Self {
+        Self::Hybrid
+    }
+}
+
+/// One ingestion (or re-ingestion) job for a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeIngestJob {
+    /// Server-generated job id (`job_...`).
+    pub id: String,
+    /// Document whose chunks this job replaced.
+    pub document_id: String,
+    /// Knowledge base that owned the document.
+    pub kb_id: String,
+    /// `queued`, `running`, `succeeded` or `failed`.
+    pub status: String,
+    /// Total chunks produced (0 for queued / running / failed jobs).
+    pub total_chunks: u32,
+    /// Chunks processed so far (equal to `total_chunks` on success).
+    pub processed_chunks: u32,
+    /// Progress percentage in `0..=100` (100 on success, 0 on failure).
+    pub progress: u32,
+    /// Fixed, server-generated failure reason; never set for successful jobs.
+    pub error: Option<String>,
+    /// Creation time in Unix milliseconds.
+    pub created_at: i64,
+    /// Time the job started running, when it has started.
+    pub started_at: Option<i64>,
+    /// Time the job succeeded or failed, when it has finished.
+    pub finished_at: Option<i64>,
+    /// Last update time in Unix milliseconds.
+    pub updated_at: i64,
+}
+
+impl KnowledgeIngestJob {
+    /// Whether the job has finished (successfully or not).
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            KNOWLEDGE_INGEST_STATUS_SUCCEEDED | KNOWLEDGE_INGEST_STATUS_FAILED
+        )
+    }
+
+    /// Whether the job finished successfully.
+    pub fn is_succeeded(&self) -> bool {
+        self.status == KNOWLEDGE_INGEST_STATUS_SUCCEEDED
+    }
+
+    /// Whether the job failed and may be retried.
+    pub fn is_failed(&self) -> bool {
+        self.status == KNOWLEDGE_INGEST_STATUS_FAILED
+    }
+}
+
+/// One persisted text chunk of a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeChunk {
+    /// Server-generated chunk id (`chk_...`).
+    pub id: String,
+    /// Document that contains this chunk.
+    pub document_id: String,
+    /// Knowledge base that owns the document.
+    pub kb_id: String,
+    /// Zero-based position of the chunk within its document.
+    pub chunk_index: u32,
+    /// Verbatim chunk text (at most 800 characters).
+    pub content: String,
+    /// 16-character lowercase hexadecimal FNV-1a fingerprint of `content`.
+    pub content_hash: String,
+    /// Length of `content` in Unicode scalar values.
+    pub char_count: u32,
+    /// Length of `content` in UTF-8 bytes.
+    pub byte_count: u32,
+    /// Offset of this chunk in the document, in Unicode scalar values.
+    pub char_offset: u32,
+    /// Offset of this chunk in the document, in UTF-8 bytes.
+    pub byte_offset: u32,
+    /// Nearest preceding Markdown ATX heading, when any.
+    pub heading: Option<String>,
+    /// Creation time in Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// One page of a document's chunks, ordered by `chunk_index`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeChunkPage {
+    /// Chunks on this page.
+    pub items: Vec<KnowledgeChunk>,
+    /// Total chunks of the document.
+    pub total: u64,
+    /// Requested page size.
+    pub limit: u32,
+    /// Requested offset.
+    pub offset: u32,
+}
+
+impl KnowledgeChunkPage {
+    /// Whether another page exists after the chunks on this page.
+    pub fn has_more(&self) -> bool {
+        !self.items.is_empty() && u64::from(self.offset) + (self.items.len() as u64) < self.total
+    }
+}
+
+/// One chunk-level search hit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeChunkSearchHit {
+    /// Chunk id (`chk_...`).
+    pub chunk_id: String,
+    /// Document that contains the hit.
+    pub document_id: String,
+    /// Knowledge base that owns the document.
+    pub kb_id: String,
+    /// Title of the containing document.
+    pub title: String,
+    /// Zero-based chunk position within the document.
+    pub chunk_index: u32,
+    /// Nearest preceding Markdown ATX heading, when any.
+    pub heading: Option<String>,
+    /// Matching snippet cut from the chunk (up to 240 characters plus ellipses).
+    pub snippet: String,
+    /// Offset of the chunk in the document, in Unicode scalar values.
+    pub char_offset: u32,
+    /// Offset of the chunk in the document, in UTF-8 bytes.
+    pub byte_offset: u32,
+    /// Same value as `char_offset`; kept for clients that only read `offset`.
+    pub offset: u32,
+    /// Relevance score: term count for `LIKE`, `-bm25` for FTS5, RRF for hybrid.
+    /// Scores from different modes are not comparable.
+    pub score: f64,
+    /// One-based rank within the full result set.
+    pub rank: u64,
+}
+
+/// One page of chunk-level search hits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeChunkSearchPage {
+    /// Hits on this page, ordered by relevance.
+    pub items: Vec<KnowledgeChunkSearchHit>,
+    /// Total matching chunks.
+    pub total: u64,
+    /// Requested page size.
+    pub limit: u32,
+    /// Requested offset.
+    pub offset: u32,
+    /// Server-normalized (trimmed) query.
+    pub query: String,
+    /// Mode actually used (`keyword`, `chunk` or `hybrid`).
+    pub mode: String,
+    /// Backend actually used (`like`, `fts5` or `fts5+like`).
+    pub backend: String,
+}
+
+impl KnowledgeChunkSearchPage {
+    /// Whether another page exists after the hits on this page.
+    pub fn has_more(&self) -> bool {
+        !self.items.is_empty() && u64::from(self.offset) + (self.items.len() as u64) < self.total
+    }
+}
+
+/// Request for `POST /v1/knowledge/search` (chunk-level retrieval).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KnowledgeChunkSearchQuery {
+    /// Non-blank query, at most 200 characters and 8 whitespace-separated terms.
+    pub query: String,
+    /// Retrieval mode.
+    pub mode: KnowledgeSearchMode,
+    /// Optional knowledge-base id to restrict the search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kb_id: Option<String>,
+    /// Optional document id to restrict the search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<String>,
+    /// Page size (`1..=100`).
+    pub limit: u32,
+    /// Offset into the matching chunks.
+    pub offset: u32,
+}
+
+impl KnowledgeChunkSearchQuery {
+    /// Search all ingested chunks with the default page size.
+    pub fn new(query: impl Into<String>, mode: KnowledgeSearchMode) -> Self {
+        Self {
+            query: query.into(),
+            mode,
+            kb_id: None,
+            doc_id: None,
+            limit: KNOWLEDGE_DEFAULT_PAGE_LIMIT,
+            offset: 0,
+        }
+    }
+
+    /// Change the retrieval mode.
+    pub fn with_mode(mut self, mode: KnowledgeSearchMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Restrict the search to one knowledge base.
+    pub fn with_kb_id(mut self, kb_id: impl Into<String>) -> Self {
+        self.kb_id = Some(kb_id.into());
+        self
+    }
+
+    /// Restrict the search to one document.
+    pub fn with_doc_id(mut self, doc_id: impl Into<String>) -> Self {
+        self.doc_id = Some(doc_id.into());
+        self
+    }
+
+    /// Set the page size and offset.
+    pub fn with_pagination(mut self, limit: u32, offset: u32) -> Self {
+        self.limit = limit;
+        self.offset = offset;
+        self
     }
 }
 

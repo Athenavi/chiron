@@ -5,14 +5,18 @@
 //!
 //! 真实能力（本切片）：
 //! - 知识库：列表、分页加载更多、选择、创建、重命名、删除（确认后级联其文档）；
-//! - 文档：列表 / 分页、按标题与正文的关键词检索（真实 `/v1/knowledge/search`，带来源片段）、
-//!   新建（UTF-8 纯文本或 Markdown）、查看、编辑并真实保存、删除（确认）；
+//! - 文档：列表 / 分页、按标题与正文的关键词检索（真实 `GET /v1/knowledge/search`，带来源
+//!   片段）、新建（UTF-8 纯文本或 Markdown）、查看、编辑并真实保存、删除（确认）；
+//! - 分块摄取：对已保存正文真实调用 `POST /v1/knowledge/documents/{id}/ingest`，展示 job
+//!   状态 / 进度 / 错误并支持重试；分页查看已落库 chunks（chunkIndex、heading、偏移、预览）；
+//! - chunk 检索：`POST /v1/knowledge/search` 的 `keyword` / `chunk` / `hybrid` 模式，展示
+//!   标题、chunkIndex、snippet、score / rank / backend、offset，点击结果打开对应文档；
 //! - 加载 / 空 / 错误 / 未认证 / 重试状态；写入中禁用重复提交；401 通过
 //!   [`KnowledgeEvent::Unauthenticated`] 通知宿主清理会话并切到登录页。
 //!
 //! 明确**未提供**：附件上传、PDF / Office 解析、crawler、embedding、向量 / 语义检索、
-//! 引用生成、权限分享 / 协作、自动分块 / 索引任务；页面不显示这些按钮，也不把关键词检索
-//! 称为语义检索。正文查看显示 Markdown 原文（没有 Markdown 渲染器），页面明确标注。
+//! LLM 抽取、引用生成、权限分享 / 协作；页面不显示这些按钮，也不把 keyword / chunk /
+//! hybrid 检索称为语义检索。正文查看显示 Markdown 原文（没有 Markdown 渲染器），页面明确标注。
 //!
 //! # Shell 接入
 //!
@@ -39,8 +43,10 @@ use chiron_client::{
     CreateKnowledgeDocumentRequest, KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
     KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_NAME_MAX_CHARS,
     KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT,
-    KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage, KnowledgeDocument,
-    KnowledgeDocumentPage, KnowledgeDocumentSummary, KnowledgeSearchPage, KnowledgeSearchQuery,
+    KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage, KnowledgeChunk,
+    KnowledgeChunkPage, KnowledgeChunkSearchHit, KnowledgeChunkSearchPage,
+    KnowledgeChunkSearchQuery, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+    KnowledgeIngestJob, KnowledgeSearchMode, KnowledgeSearchPage, KnowledgeSearchQuery,
     TransportErrorKind, UpdateKnowledgeDocumentRequest,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
@@ -145,6 +151,62 @@ pub trait KnowledgeSource: Send + Sync {
         &self,
         query: KnowledgeSearchQuery,
     ) -> KnowledgeFuture<'_, Result<KnowledgeSearchPage, ClientError>>;
+    /// 对一篇文档触发 / 重试真实摄取；`None` 字段表示只重建当前已保存正文。
+    fn ingest_document(
+        &self,
+        doc_id: String,
+        content: Option<String>,
+        format: Option<String>,
+        filename: Option<String>,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeIngestJob, ClientError>> {
+        let _ = (doc_id, content, format, filename);
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "knowledge document ingestion is not supported by this client implementation"
+                    .to_owned(),
+            ))
+        })
+    }
+    /// 读取一篇文档最近一次摄取任务；未摄取时服务端返回 404。
+    fn latest_ingest_job(
+        &self,
+        doc_id: String,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeIngestJob, ClientError>> {
+        let _ = doc_id;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "knowledge ingest job reads are not supported by this client implementation"
+                    .to_owned(),
+            ))
+        })
+    }
+    /// 分页读取一篇文档已落库的 chunks。
+    fn list_document_chunks(
+        &self,
+        doc_id: String,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeChunkPage, ClientError>> {
+        let _ = (doc_id, limit, offset);
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "knowledge chunk listing is not supported by this client implementation".to_owned(),
+            ))
+        })
+    }
+    /// chunk 级真实检索（keyword / chunk / hybrid）。
+    fn search_knowledge_chunks(
+        &self,
+        query: KnowledgeChunkSearchQuery,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeChunkSearchPage, ClientError>> {
+        let _ = query;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "chunk-level knowledge search is not supported by this client implementation"
+                    .to_owned(),
+            ))
+        })
+    }
 }
 
 /// 用真实 [`ChironClient`] 实现 [`KnowledgeSource`] 的生产适配器。
@@ -253,6 +315,52 @@ impl KnowledgeSource for ClientKnowledgeSource {
     ) -> KnowledgeFuture<'_, Result<KnowledgeSearchPage, ClientError>> {
         Box::pin(async move { self.client.search_knowledge(&query).await })
     }
+
+    fn ingest_document(
+        &self,
+        doc_id: String,
+        content: Option<String>,
+        format: Option<String>,
+        filename: Option<String>,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeIngestJob, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .ingest_document(
+                    &doc_id,
+                    content.as_deref(),
+                    format.as_deref(),
+                    filename.as_deref(),
+                )
+                .await
+        })
+    }
+
+    fn latest_ingest_job(
+        &self,
+        doc_id: String,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeIngestJob, ClientError>> {
+        Box::pin(async move { self.client.get_latest_ingest_job(&doc_id).await })
+    }
+
+    fn list_document_chunks(
+        &self,
+        doc_id: String,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeChunkPage, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .list_document_chunks(&doc_id, limit, offset)
+                .await
+        })
+    }
+
+    fn search_knowledge_chunks(
+        &self,
+        query: KnowledgeChunkSearchQuery,
+    ) -> KnowledgeFuture<'_, Result<KnowledgeChunkSearchPage, ClientError>> {
+        Box::pin(async move { self.client.search_knowledge_chunks(&query).await })
+    }
 }
 
 impl From<Arc<dyn ChironClient>> for ClientKnowledgeSource {
@@ -278,6 +386,8 @@ pub enum KnowledgeErrorKind {
     Forbidden,
     /// 服务器 404（不存在或不属于当前用户）。
     NotFound,
+    /// 服务器 415（只接受 UTF-8 text / markdown / json；PDF / Office 等二进制不解析）。
+    UnsupportedMediaType,
     /// 服务器 429。
     RateLimited,
     /// 服务器 5xx。
@@ -316,6 +426,7 @@ impl KnowledgeError {
                     401 => KnowledgeErrorKind::Unauthenticated,
                     403 => KnowledgeErrorKind::Forbidden,
                     404 => KnowledgeErrorKind::NotFound,
+                    415 => KnowledgeErrorKind::UnsupportedMediaType,
                     429 => KnowledgeErrorKind::RateLimited,
                     500..=599 => KnowledgeErrorKind::Server,
                     _ => KnowledgeErrorKind::Http,
@@ -433,6 +544,10 @@ pub struct KnowledgeEffects {
     pub reload_documents: bool,
     /// 需要重新读取当前打开的文档。
     pub reload_document: bool,
+    /// 需要重新读取当前文档的 chunks。
+    pub reload_chunks: bool,
+    /// 需要重新读取当前文档最近一次摄取任务。
+    pub reload_ingest_job: bool,
     /// 需要发给宿主的事件。
     pub events: Vec<KnowledgeEvent>,
 }
@@ -490,8 +605,10 @@ pub struct KnowledgeSearchRequest {
 pub enum KnowledgeDocumentLoad {
     /// 普通列表（无检索词）。
     List(KnowledgeListRequest),
-    /// 关键词检索。
+    /// 旧文档级关键词检索。
     Search(KnowledgeSearchRequest),
+    /// chunk 级检索（keyword / chunk / hybrid）。
+    ChunkSearch(KnowledgeChunkSearchRequest),
 }
 
 /// 当前检索状态。
@@ -502,6 +619,60 @@ pub struct KnowledgeSearchState {
     /// 加载阶段。
     pub phase: KnowledgePhase<KnowledgeSearchPage>,
     ticket: Option<u64>,
+}
+
+/// 一次 chunk 级检索请求的票据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeChunkSearchRequest {
+    /// 请求票据。
+    pub ticket: u64,
+    /// 完整 chunk 检索查询。
+    pub query: KnowledgeChunkSearchQuery,
+    /// 是否追加到已加载结果。
+    pub append: bool,
+}
+
+/// 当前 chunk 检索状态。
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnowledgeChunkSearchState {
+    /// 服务端规范化后的查询词。
+    pub query: String,
+    /// 当前检索模式。
+    pub mode: KnowledgeSearchMode,
+    /// 加载阶段。
+    pub phase: KnowledgePhase<KnowledgeChunkSearchPage>,
+    ticket: Option<u64>,
+}
+
+/// 一次 chunk 分页读取。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeChunkLoad {
+    /// 请求票据。
+    pub ticket: u64,
+    /// 文档 id。
+    pub doc_id: String,
+    /// 每页条数。
+    pub limit: u32,
+    /// 偏移量。
+    pub offset: u32,
+}
+
+/// 一次最近摄取任务读取。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeIngestJobRequest {
+    /// 请求票据。
+    pub ticket: u64,
+    /// 文档 id。
+    pub doc_id: String,
+}
+
+/// 一次真实摄取（或重试）的票据与目标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeIngestPlan {
+    /// 请求票据。
+    pub ticket: u64,
+    /// 目标文档 id。
+    pub doc_id: String,
 }
 
 /// 一次文档读取的票据。
@@ -651,10 +822,18 @@ pub struct KnowledgeController {
     documents: KnowledgePhase<KnowledgeDocumentPage>,
     documents_ticket: Option<u64>,
     documents_search: String,
+    search_mode: Option<KnowledgeSearchMode>,
     search_state: Option<KnowledgeSearchState>,
+    chunk_search_state: Option<KnowledgeChunkSearchState>,
     selected_document: Option<String>,
     document: KnowledgePhase<KnowledgeDocument>,
     document_ticket: Option<u64>,
+    ingest_job: KnowledgePhase<Option<KnowledgeIngestJob>>,
+    ingest_job_ticket: Option<u64>,
+    chunks: KnowledgePhase<KnowledgeChunkPage>,
+    chunks_ticket: Option<u64>,
+    ingesting_doc: Option<String>,
+    ingest_error: Option<KnowledgeError>,
     editor: Option<KnowledgeEditor>,
     editor_save_target: Option<(String, Option<String>)>,
     mutation_ticket: Option<u64>,
@@ -677,10 +856,18 @@ impl KnowledgeController {
             documents: KnowledgePhase::Idle,
             documents_ticket: None,
             documents_search: String::new(),
+            search_mode: None,
             search_state: None,
+            chunk_search_state: None,
             selected_document: None,
             document: KnowledgePhase::Idle,
             document_ticket: None,
+            ingest_job: KnowledgePhase::Idle,
+            ingest_job_ticket: None,
+            chunks: KnowledgePhase::Idle,
+            chunks_ticket: None,
+            ingesting_doc: None,
+            ingest_error: None,
             editor: None,
             editor_save_target: None,
             mutation_ticket: None,
@@ -731,9 +918,39 @@ impl KnowledgeController {
         self.search_state.as_ref()
     }
 
+    /// 当前 chunk 检索模式；`None` 表示旧文档级检索（兼容保留）。
+    pub fn search_mode(&self) -> Option<KnowledgeSearchMode> {
+        self.search_mode
+    }
+
+    /// 当前 chunk 检索状态。
+    pub fn chunk_search_state(&self) -> Option<&KnowledgeChunkSearchState> {
+        self.chunk_search_state.as_ref()
+    }
+
     /// 是否处于关键词检索模式（输入非空）。
     pub fn is_search_active(&self) -> bool {
         !self.documents_search.trim().is_empty()
+    }
+
+    /// 当前文档最近一次摄取任务（`Ready(None)` 表示从未摄取）。
+    pub fn ingest_job(&self) -> &KnowledgePhase<Option<KnowledgeIngestJob>> {
+        &self.ingest_job
+    }
+
+    /// 当前文档 chunks 分页状态。
+    pub fn chunks(&self) -> &KnowledgePhase<KnowledgeChunkPage> {
+        &self.chunks
+    }
+
+    /// 最近一次摄取动作的脱敏错误。
+    pub fn ingest_error(&self) -> Option<&KnowledgeError> {
+        self.ingest_error.as_ref()
+    }
+
+    /// 是否有真实摄取请求在途。
+    pub fn is_ingesting(&self) -> bool {
+        self.ingesting_doc.is_some()
     }
 
     /// 当前打开的文档阶段。
@@ -783,7 +1000,7 @@ impl KnowledgeController {
         self.action_error.as_ref()
     }
 
-    /// 是否有写入 / 删除 / 重命名 / 保存请求在途。
+    /// 是否有写入 / 删除 / 重命名 / 保存 / 摄取请求在途。
     pub fn is_mutating(&self) -> bool {
         self.mutation_ticket.is_some()
     }
@@ -907,9 +1124,16 @@ impl KnowledgeController {
         self.documents_ticket = None;
         self.documents_search.clear();
         self.search_state = None;
+        self.chunk_search_state = None;
         self.selected_document = None;
         self.document = KnowledgePhase::Idle;
         self.document_ticket = None;
+        self.ingest_job = KnowledgePhase::Idle;
+        self.ingest_job_ticket = None;
+        self.chunks = KnowledgePhase::Idle;
+        self.chunks_ticket = None;
+        self.ingesting_doc = None;
+        self.ingest_error = None;
         self.editor = None;
         self.editor_save_target = None;
         self.renaming = None;
@@ -931,10 +1155,24 @@ impl KnowledgeController {
         true
     }
 
+    /// 切换 chunk 检索模式；`None` 回到旧文档级关键词检索（兼容保留）。
+    ///
+    /// 模式变化会丢弃旧的检索结果 / 状态，避免把上一个模式的结果标成新模式。
+    pub fn set_search_mode(&mut self, mode: Option<KnowledgeSearchMode>) -> bool {
+        if self.search_mode == mode {
+            return false;
+        }
+        self.search_mode = mode;
+        self.search_state = None;
+        self.chunk_search_state = None;
+        true
+    }
+
     /// 开始一次文档列表或关键词检索。
     ///
-    /// 输入为空时走真实列表接口；非空时走真实 `/v1/knowledge/search`（限定在当前知识库）。
-    /// `append == true` 需要当前显示的列表 / 检索结果还有下一页，否则返回 `None`。
+    /// 输入为空时走真实列表接口；非空时按 `search_mode` 走旧文档级检索（`GET`）或 chunk 级
+    /// 检索（`POST`，限定在当前知识库）。`append == true` 需要当前显示的列表 / 检索结果还有
+    /// 下一页，否则返回 `None`。
     pub fn begin_document_load(&mut self, append: bool) -> Option<KnowledgeDocumentLoad> {
         let kb_id = self.selected_base.clone()?;
         let search = self.documents_search.trim().to_owned();
@@ -952,6 +1190,7 @@ impl KnowledgeController {
             let ticket = self.next_ticket();
             self.documents_ticket = Some(ticket);
             self.search_state = None;
+            self.chunk_search_state = None;
             if !append {
                 self.documents = KnowledgePhase::Loading;
                 self.action_error = None;
@@ -963,6 +1202,45 @@ impl KnowledgeController {
                 offset,
                 append,
             }))
+        } else if let Some(mode) = self.search_mode {
+            let offset = if append {
+                let state = self.chunk_search_state.as_ref()?;
+                match &state.phase {
+                    KnowledgePhase::Ready(page) if page.has_more() => {
+                        page.offset.saturating_add(page.items.len() as u32)
+                    }
+                    _ => return None,
+                }
+            } else {
+                0
+            };
+            let ticket = self.next_ticket();
+            let query = KnowledgeChunkSearchQuery::new(search.clone(), mode)
+                .with_kb_id(kb_id)
+                .with_pagination(KNOWLEDGE_DEFAULT_PAGE_LIMIT, offset);
+            if append {
+                if let Some(state) = &mut self.chunk_search_state {
+                    state.ticket = Some(ticket);
+                    state.mode = mode;
+                }
+            } else {
+                self.chunk_search_state = Some(KnowledgeChunkSearchState {
+                    query: search,
+                    mode,
+                    phase: KnowledgePhase::Loading,
+                    ticket: Some(ticket),
+                });
+                self.action_error = None;
+            }
+            self.documents_ticket = None;
+            self.search_state = None;
+            Some(KnowledgeDocumentLoad::ChunkSearch(
+                KnowledgeChunkSearchRequest {
+                    ticket,
+                    query,
+                    append,
+                },
+            ))
         } else {
             let offset = if append {
                 let state = self.search_state.as_ref()?;
@@ -992,6 +1270,7 @@ impl KnowledgeController {
                 self.action_error = None;
             }
             self.documents_ticket = None;
+            self.chunk_search_state = None;
             Some(KnowledgeDocumentLoad::Search(KnowledgeSearchRequest {
                 ticket,
                 query,
@@ -1069,7 +1348,63 @@ impl KnowledgeController {
         effects
     }
 
+    /// 回填 chunk 级检索结果；模式 / 查询 / 分页回显与请求不一致时拒绝该结果。
+    pub fn finish_chunk_search(
+        &mut self,
+        ticket: u64,
+        load: &KnowledgeChunkSearchRequest,
+        result: Result<KnowledgeChunkSearchPage, ClientError>,
+    ) -> KnowledgeEffects {
+        let Some(state) = self.chunk_search_state.as_mut() else {
+            return KnowledgeEffects::default();
+        };
+        if state.ticket != Some(ticket) {
+            return KnowledgeEffects::default();
+        }
+        state.ticket = None;
+        let mut effects = KnowledgeEffects::default();
+        match result {
+            Ok(page) => {
+                let echo_matches = page.mode == load.query.mode.as_str()
+                    && page.query == load.query.query.trim()
+                    && page.limit == load.query.limit
+                    && page.offset == load.query.offset;
+                if !echo_matches {
+                    state.phase = KnowledgePhase::Failed(invalid_ui_response());
+                    return effects;
+                }
+                state.query = page.query.clone();
+                state.mode = load.query.mode;
+                state.phase = KnowledgePhase::Ready(match (&state.phase, load.append) {
+                    (KnowledgePhase::Ready(previous), true) => {
+                        merge_chunk_search_page(previous, page)
+                    }
+                    _ => page,
+                });
+            }
+            Err(error) => {
+                let error = KnowledgeError::from_client(&error);
+                let keep = load.append && matches!(state.phase, KnowledgePhase::Ready(_));
+                if keep {
+                    self.action_error = Some(error);
+                } else {
+                    state.phase = KnowledgePhase::Failed(error);
+                }
+                effects.events.extend(error_events(&error));
+            }
+        }
+        effects
+    }
+
     // ------------------------------------------------------------ 文档详情
+
+    fn reset_document_observation(&mut self) {
+        self.ingest_job = KnowledgePhase::Idle;
+        self.ingest_job_ticket = None;
+        self.chunks = KnowledgePhase::Idle;
+        self.chunks_ticket = None;
+        self.ingest_error = None;
+    }
 
     /// 选择并开始读取一篇文档；成功返回 `true`（之后调用 [`Self::begin_open_document`]）。
     /// 选择同一篇已就绪的文档也会重新读取。没有选中知识库时返回 `false`。
@@ -1080,6 +1415,7 @@ impl KnowledgeController {
         self.selected_document = Some(doc_id.to_owned());
         self.document = KnowledgePhase::Loading;
         self.document_ticket = None;
+        self.reset_document_observation();
         self.editor = None;
         self.editor_save_target = None;
         self.deleting = None;
@@ -1092,6 +1428,7 @@ impl KnowledgeController {
         self.selected_document = None;
         self.document = KnowledgePhase::Idle;
         self.document_ticket = None;
+        self.reset_document_observation();
         self.editor = None;
         self.editor_save_target = None;
         self.deleting = None;
@@ -1127,10 +1464,157 @@ impl KnowledgeController {
             Ok(document) => {
                 self.selected_document = Some(document.summary.id.clone());
                 self.document = KnowledgePhase::Ready(document);
+                effects.reload_ingest_job = true;
+                effects.reload_chunks = true;
             }
             Err(error) => {
                 let error = KnowledgeError::from_client(&error);
                 self.document = KnowledgePhase::Failed(error);
+                effects.events.extend(error_events(&error));
+            }
+        }
+        effects
+    }
+
+    /// 开始读取当前文档最近一次摄取任务。
+    pub fn begin_load_ingest_job(&mut self) -> Option<KnowledgeIngestJobRequest> {
+        let doc_id = self.selected_document.clone()?;
+        let ticket = self.next_ticket();
+        self.ingest_job_ticket = Some(ticket);
+        self.ingest_job = KnowledgePhase::Loading;
+        Some(KnowledgeIngestJobRequest { ticket, doc_id })
+    }
+
+    /// 回填最近一次摄取任务；404 表示文档从未摄取，转为 `Ready(None)`。
+    pub fn finish_load_ingest_job(
+        &mut self,
+        ticket: u64,
+        doc_id: &str,
+        result: Result<KnowledgeIngestJob, ClientError>,
+    ) -> KnowledgeEffects {
+        if self.ingest_job_ticket != Some(ticket)
+            || self.selected_document.as_deref() != Some(doc_id)
+        {
+            return KnowledgeEffects::default();
+        }
+        self.ingest_job_ticket = None;
+        let mut effects = KnowledgeEffects::default();
+        match result {
+            Ok(job) => {
+                if job.document_id != doc_id {
+                    self.ingest_job = KnowledgePhase::Failed(invalid_ui_response());
+                } else {
+                    self.ingest_job = KnowledgePhase::Ready(Some(job));
+                }
+            }
+            Err(error) => {
+                let error = KnowledgeError::from_client(&error);
+                if error.kind == KnowledgeErrorKind::NotFound && error.status == Some(404) {
+                    self.ingest_job = KnowledgePhase::Ready(None);
+                } else {
+                    self.ingest_job = KnowledgePhase::Failed(error);
+                    effects.events.extend(error_events(&error));
+                }
+            }
+        }
+        effects
+    }
+
+    /// 开始读取当前文档的一页 chunks。
+    pub fn begin_load_chunks(&mut self, offset: u32) -> Option<KnowledgeChunkLoad> {
+        let doc_id = self.selected_document.clone()?;
+        let ticket = self.next_ticket();
+        self.chunks_ticket = Some(ticket);
+        self.chunks = KnowledgePhase::Loading;
+        Some(KnowledgeChunkLoad {
+            ticket,
+            doc_id,
+            limit: KNOWLEDGE_DEFAULT_PAGE_LIMIT,
+            offset,
+        })
+    }
+
+    /// 回填一页 chunks；请求与响应的 limit / offset 必须一致。
+    pub fn finish_load_chunks(
+        &mut self,
+        ticket: u64,
+        load: &KnowledgeChunkLoad,
+        result: Result<KnowledgeChunkPage, ClientError>,
+    ) -> KnowledgeEffects {
+        if self.chunks_ticket != Some(ticket)
+            || self.selected_document.as_deref() != Some(load.doc_id.as_str())
+        {
+            return KnowledgeEffects::default();
+        }
+        self.chunks_ticket = None;
+        let mut effects = KnowledgeEffects::default();
+        match result {
+            Ok(page) => {
+                if page.limit != load.limit || page.offset != load.offset {
+                    self.chunks = KnowledgePhase::Failed(invalid_ui_response());
+                } else {
+                    self.chunks = KnowledgePhase::Ready(page);
+                }
+            }
+            Err(error) => {
+                let error = KnowledgeError::from_client(&error);
+                self.chunks = KnowledgePhase::Failed(error);
+                effects.events.extend(error_events(&error));
+            }
+        }
+        effects
+    }
+
+    /// 开始一次真实摄取（`None` 上传字段表示重建当前已保存正文的索引）。
+    pub fn begin_ingest(&mut self) -> Option<KnowledgeIngestPlan> {
+        if self.mutation_ticket.is_some() {
+            return None;
+        }
+        let doc_id = self.selected_document.clone()?;
+        let ticket = self.next_ticket();
+        self.mutation_ticket = Some(ticket);
+        self.ingesting_doc = Some(doc_id.clone());
+        self.ingest_error = None;
+        Some(KnowledgeIngestPlan { ticket, doc_id })
+    }
+
+    /// 回填摄取结果。成功时展示真实 job 并刷新 chunks；失败保留错误供重试，并尝试读取
+    /// 服务端落库的失败 job（500 时）或当前 job。
+    pub fn finish_ingest(
+        &mut self,
+        ticket: u64,
+        plan: &KnowledgeIngestPlan,
+        result: Result<KnowledgeIngestJob, ClientError>,
+    ) -> KnowledgeEffects {
+        if self.mutation_ticket != Some(ticket) {
+            return KnowledgeEffects::default();
+        }
+        self.mutation_ticket = None;
+        self.ingesting_doc = None;
+        let selected_same = self.selected_document.as_deref() == Some(plan.doc_id.as_str());
+        let mut effects = KnowledgeEffects::default();
+        match result {
+            Ok(job) => {
+                if job.document_id != plan.doc_id {
+                    if selected_same {
+                        self.ingest_error = Some(invalid_ui_response());
+                    }
+                    return effects;
+                }
+                if selected_same {
+                    self.ingest_error = None;
+                    let succeeded = job.status == "succeeded";
+                    self.ingest_job = KnowledgePhase::Ready(Some(job));
+                    effects.reload_chunks = succeeded;
+                }
+                effects.reload_documents = true;
+            }
+            Err(error) => {
+                let error = KnowledgeError::from_client(&error);
+                if selected_same {
+                    self.ingest_error = Some(error);
+                    effects.reload_ingest_job = true;
+                }
                 effects.events.extend(error_events(&error));
             }
         }
@@ -1316,6 +1800,8 @@ impl KnowledgeController {
                     self.selected_base = Some(kb_id);
                 }
                 effects.reload_documents = true;
+                effects.reload_ingest_job = true;
+                effects.reload_chunks = true;
                 effects
             }
             Err(error) => {
@@ -1673,6 +2159,37 @@ fn merge_search_page(
     }
 }
 
+fn merge_chunk_search_page(
+    previous: &KnowledgeChunkSearchPage,
+    next: KnowledgeChunkSearchPage,
+) -> KnowledgeChunkSearchPage {
+    let mut items = previous.items.clone();
+    for hit in next.items {
+        if !items
+            .iter()
+            .any(|existing| existing.chunk_id == hit.chunk_id)
+        {
+            items.push(hit);
+        }
+    }
+    KnowledgeChunkSearchPage {
+        items,
+        total: next.total,
+        limit: previous.limit,
+        offset: previous.offset,
+        query: next.query,
+        mode: next.mode,
+        backend: next.backend,
+    }
+}
+
+fn invalid_ui_response() -> KnowledgeError {
+    KnowledgeError {
+        kind: KnowledgeErrorKind::InvalidResponse,
+        status: None,
+    }
+}
+
 fn parse_tags(raw: &str) -> Result<Vec<String>, KnowledgeValidation> {
     let mut tags: Vec<String> = Vec::new();
     for part in raw.split(',') {
@@ -1761,6 +2278,34 @@ enum KnowledgeText {
     LoadMore,
     SourcePrefix,
     UpdatedPrefix,
+    SearchModeLabel,
+    SearchModeDocuments,
+    ChunkSearchHint,
+    IngestTitle,
+    IngestNote,
+    Ingest,
+    RebuildIndex,
+    RetryIngest,
+    Ingesting,
+    IngestNoJob,
+    LoadingIngestJob,
+    ChunksTitle,
+    ChunksNote,
+    LoadingChunks,
+    ChunksEmpty,
+    PrevPage,
+    NextPage,
+    EmptyChunkSearch,
+    EmptyChunkSearchBody,
+    BadRequestTitle,
+    BadRequestBody,
+    UnsupportedMediaTitle,
+    UnsupportedMediaBody,
+    ResponseTooLargeTitle,
+    ResponseTooLargeBody,
+    UnsupportedTitle,
+    UnsupportedBody,
+    StaleChunksNote,
 }
 
 fn kt(lang: Lang, key: KnowledgeText) -> &'static str {
@@ -1904,6 +2449,102 @@ fn kt(lang: Lang, key: KnowledgeText) -> &'static str {
         LoadMore => ["加载更多", "Load more", "تحميل المزيد"],
         SourcePrefix => ["来源", "Source", "المصدر"],
         UpdatedPrefix => ["更新于", "Updated", "آخر تحديث"],
+        SearchModeLabel => ["检索模式", "Search mode", "وضع البحث"],
+        SearchModeDocuments => [
+            "文档（兼容）",
+            "Documents (legacy)",
+            "المستندات (متوافق)",
+        ],
+        ChunkSearchHint => [
+            "chunk 检索只覆盖已摄取文档：keyword = LIKE；chunk = FTS5（不可用时回退 LIKE）；hybrid = FTS5 + LIKE 的倒数排名融合；不涉及 embedding / 向量。",
+            "Chunk search covers ingested documents only: keyword = LIKE; chunk = FTS5 (falls back to LIKE); hybrid = reciprocal-rank fusion of FTS5 + LIKE; no embeddings or vectors.",
+            "بحث المقاطع يغطي المستندات المفهرسة فقط: keyword = LIKE؛ chunk = FTS5 (أو LIKE عند عدم توفره)؛ hybrid = دمج FTS5 و LIKE؛ دون متجهات أو تضمينات.",
+        ],
+        IngestTitle => ["索引摄取", "Index ingestion", "فهرسة المستند"],
+        IngestNote => [
+            "只对已保存的 UTF-8 text / markdown / json 正文做确定性分块并原子替换旧分块；编辑器里未保存的内容不会包含；不会解析 PDF / Office，也不使用 embedding / 向量。",
+            "Deterministically chunks the saved UTF-8 text / markdown / json body and atomically replaces old chunks; unsaved editor content is not included, and PDF / Office or embeddings / vectors are never used.",
+            "يقسّم نص UTF-8 المحفوظ (text / markdown / json) إلى مقاطع ويستبدل المقاطع القديمة ذريًا؛ لا يتضمن ما لم يُحفظ في المحرر، ولا يحلل PDF / Office ولا يستخدم التضمينات أو المتجهات.",
+        ],
+        Ingest => ["摄取索引", "Ingest index", "فهرسة"],
+        RebuildIndex => ["重建索引", "Rebuild index", "إعادة بناء الفهرس"],
+        RetryIngest => ["重试摄取", "Retry ingestion", "إعادة محاولة الفهرسة"],
+        Ingesting => ["摄取中…", "Ingesting…", "جارٍ الفهرسة…"],
+        IngestNoJob => [
+            "尚未摄取（没有真实分块）。",
+            "Not ingested yet (no real chunks).",
+            "لم تتم الفهرسة بعد (لا توجد مقاطع).",
+        ],
+        LoadingIngestJob => [
+            "正在读取摄取状态…",
+            "Loading ingest status…",
+            "جارٍ تحميل حالة الفهرسة…",
+        ],
+        ChunksTitle => ["分块", "Chunks", "المقاطع"],
+        ChunksNote => [
+            "按 chunkIndex 分页显示；正文为最多 240 字符的预览，偏移是 chunk 在原文中的真实位置。",
+            "Paged by chunkIndex; the body is a preview of at most 240 characters and offsets are real positions in the source document.",
+            "تُعرض حسب chunkIndex؛ النص معاينة حتى 240 حرفًا والإزاحات مواضع حقيقية في المستند الأصلي.",
+        ],
+        LoadingChunks => ["正在加载分块…", "Loading chunks…", "جارٍ تحميل المقاطع…"],
+        ChunksEmpty => [
+            "尚未摄取，暂无分块。",
+            "No chunks yet; ingest this document first.",
+            "لا توجد مقاطع بعد؛ افهرس المستند أولًا.",
+        ],
+        PrevPage => ["上一页", "Previous page", "الصفحة السابقة"],
+        NextPage => ["下一页", "Next page", "الصفحة التالية"],
+        EmptyChunkSearch => [
+            "没有匹配的分块",
+            "No matching chunks",
+            "لا توجد مقاطع مطابقة",
+        ],
+        EmptyChunkSearchBody => [
+            "只有已摄取文档的 chunks 会参与检索；换一个关键词，或先对文档摄取索引。",
+            "Only chunks of ingested documents are searched. Try another query or ingest a document first.",
+            "تُبحث فقط مقاطع المستندات المفهرسة. جرّب عبارة أخرى أو افهرس مستندًا أولًا.",
+        ],
+        BadRequestTitle => ["请求无效", "Invalid request", "طلب غير صالح"],
+        BadRequestBody => [
+            "查询词、分页或文档格式不符合服务端校验，请检查后重试。",
+            "The server rejected the query, pagination, or document format. Check the input and retry.",
+            "رفض الخادم الاستعلام أو التقسيم أو صيغة المستند. تحقق ثم أعد المحاولة.",
+        ],
+        UnsupportedMediaTitle => [
+            "不支持的文档格式",
+            "Unsupported document format",
+            "صيغة مستند غير مدعومة",
+        ],
+        UnsupportedMediaBody => [
+            "只接受 UTF-8 text / markdown / json 摄取；PDF、Office 等二进制文档不会被解析或伪造。",
+            "Only UTF-8 text / markdown / json can be ingested; PDF, Office, and other binary documents are not parsed or faked.",
+            "يمكن فهرسة UTF-8 text / markdown / json فقط؛ لا تُحلل مستندات PDF وOffice والثنائيات الأخرى.",
+        ],
+        ResponseTooLargeTitle => [
+            "响应超过客户端上限",
+            "Response too large",
+            "الاستجابة أكبر من الحد",
+        ],
+        ResponseTooLargeBody => [
+            "服务端响应超过客户端上限，结果可能被截断；请缩小分页或查询范围后重试。",
+            "The server response exceeded the client limit and was not shown; reduce the page size or query scope and retry.",
+            "تجاوزت استجابة الخادم حد العميل؛ قلّل حجم الصفحة أو نطاق الاستعلام ثم أعد المحاولة.",
+        ],
+        UnsupportedTitle => [
+            "当前客户端不支持",
+            "Not available in this client",
+            "غير متاح في هذا العميل",
+        ],
+        UnsupportedBody => [
+            "当前客户端没有提供知识库 API，或尚未连接到网关。请登录 / 连接后重试；页面不会伪造数据。",
+            "This client does not provide the knowledge API or is not connected to the gateway. Sign in / connect and retry; no data is faked.",
+            "هذا العميل لا يوفر واجهة المعرفة أو غير متصل بالبوابة. سجّل الدخول أو اتصل ثم أعد المحاولة؛ لا تُعرض بيانات وهمية.",
+        ],
+        StaleChunksNote => [
+            "正文在最近一次摄取后有更新，现有分块可能已过期；请重建索引。",
+            "The document body changed after the latest ingestion; existing chunks may be stale. Rebuild the index.",
+            "تغيّر نص المستند بعد آخر فهرسة؛ قد تكون المقاطع قديمة. أعد بناء الفهرس.",
+        ],
     }
     .get(lang_index(lang))
     .copied()
@@ -1966,6 +2607,34 @@ struct KnowledgeTexts {
     load_more: &'static str,
     source_prefix: &'static str,
     updated_prefix: &'static str,
+    search_mode_label: &'static str,
+    search_mode_documents: &'static str,
+    chunk_search_hint: &'static str,
+    ingest_title: &'static str,
+    ingest_note: &'static str,
+    ingest: &'static str,
+    rebuild_index: &'static str,
+    retry_ingest: &'static str,
+    ingesting: &'static str,
+    ingest_no_job: &'static str,
+    loading_ingest_job: &'static str,
+    chunks_title: &'static str,
+    chunks_note: &'static str,
+    loading_chunks: &'static str,
+    chunks_empty: &'static str,
+    prev_page: &'static str,
+    next_page: &'static str,
+    empty_chunk_search: &'static str,
+    empty_chunk_search_body: &'static str,
+    bad_request_title: &'static str,
+    bad_request_body: &'static str,
+    unsupported_media_title: &'static str,
+    unsupported_media_body: &'static str,
+    response_too_large_title: &'static str,
+    response_too_large_body: &'static str,
+    unsupported_title: &'static str,
+    unsupported_body: &'static str,
+    stale_chunks_note: &'static str,
 }
 
 fn knowledge_texts(lang: Lang) -> KnowledgeTexts {
@@ -2017,6 +2686,34 @@ fn knowledge_texts(lang: Lang) -> KnowledgeTexts {
         load_more: kt(lang, LoadMore),
         source_prefix: kt(lang, SourcePrefix),
         updated_prefix: kt(lang, UpdatedPrefix),
+        search_mode_label: kt(lang, SearchModeLabel),
+        search_mode_documents: kt(lang, SearchModeDocuments),
+        chunk_search_hint: kt(lang, ChunkSearchHint),
+        ingest_title: kt(lang, IngestTitle),
+        ingest_note: kt(lang, IngestNote),
+        ingest: kt(lang, Ingest),
+        rebuild_index: kt(lang, RebuildIndex),
+        retry_ingest: kt(lang, RetryIngest),
+        ingesting: kt(lang, Ingesting),
+        ingest_no_job: kt(lang, IngestNoJob),
+        loading_ingest_job: kt(lang, LoadingIngestJob),
+        chunks_title: kt(lang, ChunksTitle),
+        chunks_note: kt(lang, ChunksNote),
+        loading_chunks: kt(lang, LoadingChunks),
+        chunks_empty: kt(lang, ChunksEmpty),
+        prev_page: kt(lang, PrevPage),
+        next_page: kt(lang, NextPage),
+        empty_chunk_search: kt(lang, EmptyChunkSearch),
+        empty_chunk_search_body: kt(lang, EmptyChunkSearchBody),
+        bad_request_title: kt(lang, BadRequestTitle),
+        bad_request_body: kt(lang, BadRequestBody),
+        unsupported_media_title: kt(lang, UnsupportedMediaTitle),
+        unsupported_media_body: kt(lang, UnsupportedMediaBody),
+        response_too_large_title: kt(lang, ResponseTooLargeTitle),
+        response_too_large_body: kt(lang, ResponseTooLargeBody),
+        unsupported_title: kt(lang, UnsupportedTitle),
+        unsupported_body: kt(lang, UnsupportedBody),
+        stale_chunks_note: kt(lang, StaleChunksNote),
     }
 }
 
@@ -2052,6 +2749,22 @@ fn error_copy(lang: Lang, error: &KnowledgeError) -> (&'static str, &'static str
             kt(lang, KnowledgeText::NotFoundTitle),
             kt(lang, KnowledgeText::NotFoundBody),
         ),
+        KnowledgeErrorKind::UnsupportedMediaType => (
+            kt(lang, KnowledgeText::UnsupportedMediaTitle),
+            kt(lang, KnowledgeText::UnsupportedMediaBody),
+        ),
+        KnowledgeErrorKind::Http if error.status == Some(400) => (
+            kt(lang, KnowledgeText::BadRequestTitle),
+            kt(lang, KnowledgeText::BadRequestBody),
+        ),
+        KnowledgeErrorKind::ResponseTooLarge => (
+            kt(lang, KnowledgeText::ResponseTooLargeTitle),
+            kt(lang, KnowledgeText::ResponseTooLargeBody),
+        ),
+        KnowledgeErrorKind::Unsupported => (
+            kt(lang, KnowledgeText::UnsupportedTitle),
+            kt(lang, KnowledgeText::UnsupportedBody),
+        ),
         _ => (
             kt(lang, KnowledgeText::ErrorTitle),
             kt(lang, KnowledgeText::ErrorBody),
@@ -2064,6 +2777,15 @@ fn form_error_text(lang: Lang, error: &KnowledgeFormError) -> String {
         KnowledgeFormError::Validation(validation) => validation_text(lang, *validation).to_owned(),
         KnowledgeFormError::Client(error) => error_copy(lang, error).1.to_owned(),
     }
+}
+
+fn preview_text(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    let mut preview: String = text.chars().take(max_chars).collect();
+    if total > max_chars {
+        preview.push('…');
+    }
+    preview
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -2240,6 +2962,16 @@ impl KnowledgePage {
                     cx.notify();
                 });
             }
+            KnowledgeDocumentLoad::ChunkSearch(request) => {
+                let result = source.search_knowledge_chunks(request.query.clone()).await;
+                let _ = this.update(cx, |page, cx| {
+                    let effects =
+                        page.controller
+                            .finish_chunk_search(request.ticket, &request, result);
+                    page.apply_effects(effects, cx);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -2256,6 +2988,65 @@ impl KnowledgePage {
                 .await;
             let _ = this.update(cx, |page, cx| {
                 let effects = page.controller.finish_open_document(request.ticket, result);
+                page.apply_effects(effects, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_load_ingest_job(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.controller.begin_load_ingest_job() else {
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.latest_ingest_job(request.doc_id.clone()).await;
+            let _ = this.update(cx, |page, cx| {
+                let effects =
+                    page.controller
+                        .finish_load_ingest_job(request.ticket, &request.doc_id, result);
+                page.apply_effects(effects, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_load_chunks(&mut self, offset: u32, cx: &mut Context<Self>) {
+        let Some(load) = self.controller.begin_load_chunks(offset) else {
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .list_document_chunks(load.doc_id.clone(), load.limit, load.offset)
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                let effects = page
+                    .controller
+                    .finish_load_chunks(load.ticket, &load, result);
+                page.apply_effects(effects, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_ingest(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.controller.begin_ingest() else {
+            return;
+        };
+        let source = self.controller.source().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .ingest_document(plan.doc_id.clone(), None, None, None)
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                let effects = page.controller.finish_ingest(plan.ticket, &plan, result);
                 page.apply_effects(effects, cx);
                 cx.notify();
             });
@@ -2352,6 +3143,12 @@ impl KnowledgePage {
         }
         if effects.reload_document {
             self.start_open_document(cx);
+        }
+        if effects.reload_ingest_job {
+            self.start_load_ingest_job(cx);
+        }
+        if effects.reload_chunks {
+            self.start_load_chunks(0, cx);
         }
     }
 
@@ -2667,6 +3464,14 @@ impl KnowledgePage {
         self.apply_search(cx);
     }
 
+    fn on_search_mode_click(&mut self, mode: Option<KnowledgeSearchMode>, cx: &mut Context<Self>) {
+        if self.controller.set_search_mode(mode) && self.controller.is_search_active() {
+            self.apply_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     fn on_clear_search_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.pending_search_clear = true;
         self.controller.set_documents_search("");
@@ -2684,6 +3489,47 @@ impl KnowledgePage {
 
     fn on_retry_documents_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.start_load_documents(false, cx);
+    }
+
+    fn on_ingest_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_ingest(cx);
+    }
+
+    fn on_retry_ingest_job_click(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_load_ingest_job(cx);
+    }
+
+    fn on_retry_chunks_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_load_chunks(0, cx);
+    }
+
+    fn on_chunks_prev_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let target = match self.controller.chunks() {
+            KnowledgePhase::Ready(page) if page.offset > 0 => {
+                Some(page.offset.saturating_sub(page.limit))
+            }
+            _ => None,
+        };
+        if let Some(offset) = target {
+            self.start_load_chunks(offset, cx);
+        }
+    }
+
+    fn on_chunks_next_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let target = match self.controller.chunks() {
+            KnowledgePhase::Ready(page) if page.has_more() => {
+                Some(page.offset.saturating_add(page.items.len() as u32))
+            }
+            _ => None,
+        };
+        if let Some(offset) = target {
+            self.start_load_chunks(offset, cx);
+        }
     }
 
     fn on_open_document(&mut self, doc_id: &str, cx: &mut Context<Self>) {
@@ -3234,6 +4080,116 @@ impl KnowledgePage {
         row.into_any_element()
     }
 
+    fn render_chunk_search_hit(
+        &self,
+        window: &mut Window,
+        palette: Palette,
+        hit: &KnowledgeChunkSearchHit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = keyed_focus_handle(
+            window,
+            cx,
+            ElementId::Name(format!("__chiron_knowledge_chunk_hit_{}", hit.chunk_id).into()),
+        );
+        let doc_id = hit.document_id.clone();
+        let mut row = div()
+            .id(ElementId::Name(
+                format!("knowledge-chunk-hit-{}", hit.chunk_id).into(),
+            ))
+            .role(Role::Button)
+            .tab_index(0)
+            .track_focus(&focus)
+            .aria_label(hit.title.clone())
+            .accessibility_id(format!("knowledge.chunk_hit.{}", hit.chunk_id))
+            .v_flex()
+            .gap(px(DSH_SPACE_4))
+            .w_full()
+            .min_w_0()
+            .px(px(DSH_SPACE_12))
+            .py(px(DSH_SPACE_10))
+            .rounded(px(DSH_RADIUS_LG))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(palette.border.l2))
+            .bg(color(palette.bg.layer_1))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(palette.interactive.hover)))
+            .on_click(cx.listener(move |this, _, _, cx| this.on_open_document(&doc_id, cx)))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_8))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconKind::FileText)
+                            .size(14.0)
+                            .color(color(palette.label.secondary)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL_STRONG,
+                        )
+                        .child(hit.title.clone()),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .flex_none()
+                                .px(px(DSH_SPACE_6))
+                                .py(px(2.0))
+                                .rounded(px(DSH_RADIUS_MD))
+                                .bg(color(palette.bg.layer_2))
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(format!("#{}", hit.chunk_index)),
+                    ),
+            );
+        if let Some(heading) = &hit.heading {
+            row = row.child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO,
+                )
+                .child(format!("heading: {heading}")),
+            );
+        }
+        row = row.child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(hit.snippet.clone()),
+        );
+        row = row.child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.tertiary)),
+                DSH_TYPE_MICRO,
+            )
+            .child(format!(
+                "rank {} · score {:.3} · offset {} (char {} / byte {}) · {}",
+                hit.rank, hit.score, hit.offset, hit.char_offset, hit.byte_offset, hit.chunk_id
+            )),
+        );
+        row.into_any_element()
+    }
+
     fn chip(
         key: String,
         label: impl Into<SharedString>,
@@ -3297,6 +4253,12 @@ impl KnowledgePage {
             .expect("inputs are initialized before render");
         let search_active = self.controller.is_search_active();
         let busy = self.controller.is_mutating();
+        let search_mode = self.controller.search_mode();
+        let hint = if search_mode.is_some() {
+            texts.chunk_search_hint
+        } else {
+            texts.keyword_hint
+        };
         let mut pane = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_10));
         pane = pane.child(
             div()
@@ -3334,6 +4296,58 @@ impl KnowledgePage {
         pane = pane.child(
             div()
                 .flex_row_dir(cx)
+                .flex_wrap()
+                .items_center()
+                .gap(px(DSH_SPACE_6))
+                .w_full()
+                .min_w_0()
+                .child(
+                    apply_type(
+                        div().flex_none().text_color(color(palette.label.tertiary)),
+                        DSH_TYPE_MICRO,
+                    )
+                    .child(texts.search_mode_label),
+                )
+                .child(self.render_search_mode_chip(
+                    window,
+                    palette,
+                    "documents",
+                    texts.search_mode_documents,
+                    None,
+                    search_mode,
+                    cx,
+                ))
+                .child(self.render_search_mode_chip(
+                    window,
+                    palette,
+                    "keyword",
+                    KnowledgeSearchMode::Keyword.as_str(),
+                    Some(KnowledgeSearchMode::Keyword),
+                    search_mode,
+                    cx,
+                ))
+                .child(self.render_search_mode_chip(
+                    window,
+                    palette,
+                    "chunk",
+                    KnowledgeSearchMode::Chunk.as_str(),
+                    Some(KnowledgeSearchMode::Chunk),
+                    search_mode,
+                    cx,
+                ))
+                .child(self.render_search_mode_chip(
+                    window,
+                    palette,
+                    "hybrid",
+                    KnowledgeSearchMode::Hybrid.as_str(),
+                    Some(KnowledgeSearchMode::Hybrid),
+                    search_mode,
+                    cx,
+                )),
+        );
+        pane = pane.child(
+            div()
+                .flex_row_dir(cx)
                 .items_center()
                 .justify_between()
                 .gap(px(DSH_SPACE_8))
@@ -3348,7 +4362,7 @@ impl KnowledgePage {
                             .text_color(color(palette.label.tertiary)),
                         DSH_TYPE_MICRO,
                     )
-                    .child(texts.keyword_hint),
+                    .child(hint),
                 )
                 .child(
                     Button::primary("knowledge-new-document", palette)
@@ -3366,57 +4380,124 @@ impl KnowledgePage {
         }
 
         let search_state = self.controller.search_state().cloned();
+        let chunk_search_state = self.controller.chunk_search_state().cloned();
         if search_active {
-            match search_state {
-                Some(state) => match state.phase {
-                    KnowledgePhase::Idle | KnowledgePhase::Loading => {
-                        pane = pane.child(Self::loading_card(palette, texts.loading_documents));
-                    }
-                    KnowledgePhase::Failed(error) => {
-                        let retry = Self::retry_button(
-                            "knowledge-search-retry",
-                            palette,
-                            lang,
-                            Self::on_retry_documents_click,
-                            cx,
-                        );
-                        pane = pane.child(Self::error_panel(palette, lang, &error, Some(retry)));
-                    }
-                    KnowledgePhase::Ready(page) => {
-                        if page.items.is_empty() {
-                            pane = pane.child(Self::state_card(
+            if search_mode.is_some() {
+                match chunk_search_state {
+                    Some(state) => match state.phase {
+                        KnowledgePhase::Idle | KnowledgePhase::Loading => {
+                            pane = pane.child(Self::loading_card(palette, texts.loading_documents));
+                        }
+                        KnowledgePhase::Failed(error) => {
+                            let retry = Self::retry_button(
+                                "knowledge-chunk-search-retry",
                                 palette,
-                                IconKind::Search,
-                                palette.label.secondary,
-                                texts.empty_search,
-                                texts.empty_search_body.to_owned(),
-                                None,
-                            ));
-                        } else {
-                            for hit in &page.items {
-                                let row = self.render_document_row(
-                                    window,
+                                lang,
+                                Self::on_retry_documents_click,
+                                cx,
+                            );
+                            pane =
+                                pane.child(Self::error_panel(palette, lang, &error, Some(retry)));
+                        }
+                        KnowledgePhase::Ready(page) => {
+                            if page.items.is_empty() {
+                                pane = pane.child(Self::state_card(
                                     palette,
-                                    &hit.document,
-                                    Some(&hit.snippet),
-                                    cx,
-                                );
-                                pane = pane.child(row);
-                            }
-                            if page.has_more() {
-                                pane = pane.child(
-                                    Button::outline("knowledge-search-more", palette)
-                                        .size(ButtonSize::Sm)
-                                        .label(texts.load_more)
-                                        .accessibility_id("knowledge.search.more")
-                                        .on_click(cx.listener(Self::on_load_more_documents_click)),
-                                );
+                                    IconKind::Search,
+                                    palette.label.secondary,
+                                    texts.empty_chunk_search,
+                                    texts.empty_chunk_search_body.to_owned(),
+                                    None,
+                                ));
+                            } else {
+                                pane = pane.child(Self::small_text(
+                                    format!(
+                                        "{} / {} · {} · {}",
+                                        page.items.len(),
+                                        page.total,
+                                        page.mode,
+                                        page.backend
+                                    ),
+                                    palette,
+                                ));
+                                for hit in &page.items {
+                                    pane = pane.child(
+                                        self.render_chunk_search_hit(window, palette, hit, cx),
+                                    );
+                                }
+                                if page.has_more() {
+                                    pane = pane.child(
+                                        Button::outline("knowledge-chunk-search-more", palette)
+                                            .size(ButtonSize::Sm)
+                                            .label(texts.load_more)
+                                            .accessibility_id("knowledge.chunk_search.more")
+                                            .on_click(
+                                                cx.listener(Self::on_load_more_documents_click),
+                                            ),
+                                    );
+                                }
                             }
                         }
+                    },
+                    None => {
+                        pane = pane.child(Self::loading_card(palette, texts.loading_documents));
                     }
-                },
-                None => {
-                    pane = pane.child(Self::loading_card(palette, texts.loading_documents));
+                }
+            } else {
+                match search_state {
+                    Some(state) => match state.phase {
+                        KnowledgePhase::Idle | KnowledgePhase::Loading => {
+                            pane = pane.child(Self::loading_card(palette, texts.loading_documents));
+                        }
+                        KnowledgePhase::Failed(error) => {
+                            let retry = Self::retry_button(
+                                "knowledge-search-retry",
+                                palette,
+                                lang,
+                                Self::on_retry_documents_click,
+                                cx,
+                            );
+                            pane =
+                                pane.child(Self::error_panel(palette, lang, &error, Some(retry)));
+                        }
+                        KnowledgePhase::Ready(page) => {
+                            if page.items.is_empty() {
+                                pane = pane.child(Self::state_card(
+                                    palette,
+                                    IconKind::Search,
+                                    palette.label.secondary,
+                                    texts.empty_search,
+                                    texts.empty_search_body.to_owned(),
+                                    None,
+                                ));
+                            } else {
+                                for hit in &page.items {
+                                    let row = self.render_document_row(
+                                        window,
+                                        palette,
+                                        &hit.document,
+                                        Some(&hit.snippet),
+                                        cx,
+                                    );
+                                    pane = pane.child(row);
+                                }
+                                if page.has_more() {
+                                    pane = pane.child(
+                                        Button::outline("knowledge-search-more", palette)
+                                            .size(ButtonSize::Sm)
+                                            .label(texts.load_more)
+                                            .accessibility_id("knowledge.search.more")
+                                            .on_click(
+                                                cx.listener(Self::on_load_more_documents_click),
+                                            ),
+                                    );
+                                }
+                            }
+                        }
+                    },
+                    None => {
+                        pane = pane.child(Self::loading_card(palette, texts.loading_documents));
+                    }
                 }
             }
         } else {
@@ -3570,6 +4651,33 @@ impl KnowledgePage {
         )
     }
 
+    fn render_search_mode_chip(
+        &self,
+        window: &mut Window,
+        palette: Palette,
+        key: &'static str,
+        label: &'static str,
+        mode: Option<KnowledgeSearchMode>,
+        current: Option<KnowledgeSearchMode>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = keyed_focus_handle(
+            window,
+            cx,
+            ElementId::Name(format!("__chiron_knowledge_search_mode_{key}").into()),
+        );
+        Self::chip(
+            format!("knowledge.search.mode.{key}"),
+            label,
+            current == mode,
+            palette,
+            focus,
+            cx.listener(move |this, _, _, cx| {
+                this.on_search_mode_click(mode, cx);
+            }),
+        )
+    }
+
     fn render_editor(
         &mut self,
         window: &mut Window,
@@ -3689,6 +4797,9 @@ impl KnowledgePage {
         if let Some(error) = &editor.error {
             card = card.child(Self::error_line(form_error_text(lang, error), palette));
         }
+        if editor.mode == KnowledgeEditorMode::Edit && editor.doc_id.is_some() {
+            card = card.child(self.render_ingest_panel(palette, lang, cx));
+        }
         card.child(
             div()
                 .flex_row_dir(cx)
@@ -3726,6 +4837,266 @@ impl KnowledgePage {
                 ),
         )
         .into_any_element()
+    }
+
+    fn render_ingest_panel(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let texts = knowledge_texts(lang);
+        let busy = self.controller.is_mutating();
+        let ingesting = self.controller.is_ingesting();
+        let job_state = self.controller.ingest_job();
+        let retryable = self.controller.ingest_error().is_some()
+            || matches!(job_state, KnowledgePhase::Ready(Some(job)) if job.is_failed());
+        let action_label = if ingesting {
+            texts.ingesting
+        } else if retryable {
+            texts.retry_ingest
+        } else if matches!(job_state, KnowledgePhase::Ready(Some(job)) if job.is_succeeded()) {
+            texts.rebuild_index
+        } else {
+            texts.ingest
+        };
+        let stale = match (self.controller.document(), job_state) {
+            (KnowledgePhase::Ready(document), KnowledgePhase::Ready(Some(job))) => {
+                document.summary.updated_at > job.updated_at
+            }
+            _ => false,
+        };
+        let mut card = Self::card(palette)
+            .gap(px(DSH_SPACE_8))
+            .p(px(DSH_SPACE_12))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(DSH_SPACE_8))
+                    .w_full()
+                    .min_w_0()
+                    .child(Self::section_label(texts.ingest_title, palette))
+                    .child(
+                        Button::primary("knowledge-ingest", palette)
+                            .size(ButtonSize::Sm)
+                            .icon(IconKind::Refresh)
+                            .label(action_label)
+                            .disabled(busy)
+                            .accessibility_id("knowledge.ingest")
+                            .on_click(cx.listener(Self::on_ingest_click)),
+                    ),
+            )
+            .child(Self::small_text(texts.ingest_note, palette));
+        if let Some(error) = self.controller.ingest_error() {
+            let (title, body) = error_copy(lang, error);
+            card = card.child(Self::error_line(format!("{title}: {body}"), palette));
+        }
+        match job_state {
+            KnowledgePhase::Idle | KnowledgePhase::Loading => {
+                card = card.child(Self::small_text(texts.loading_ingest_job, palette));
+            }
+            KnowledgePhase::Failed(error) => {
+                let (title, body) = error_copy(lang, error);
+                card = card.child(Self::error_line(format!("{title}: {body}"), palette));
+                card = card.child(Self::retry_button(
+                    "knowledge-ingest-job-retry",
+                    palette,
+                    lang,
+                    Self::on_retry_ingest_job_click,
+                    cx,
+                ));
+            }
+            KnowledgePhase::Ready(None) => {
+                card = card.child(Self::small_text(texts.ingest_no_job, palette));
+            }
+            KnowledgePhase::Ready(Some(job)) => {
+                card = card.child(Self::small_text(
+                    format!(
+                        "status: {} · progress: {}% · chunks: {}/{}",
+                        job.status, job.progress, job.processed_chunks, job.total_chunks
+                    ),
+                    palette,
+                ));
+                if let Some(error) = &job.error {
+                    card = card.child(Self::error_line(format!("error: {error}"), palette));
+                }
+            }
+        }
+        if stale {
+            card = card.child(Self::small_text(texts.stale_chunks_note, palette));
+        }
+        card.into_any_element()
+    }
+
+    fn render_chunk_row(
+        palette: Palette,
+        chunk: &KnowledgeChunk,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = div()
+            .v_flex()
+            .gap(px(DSH_SPACE_4))
+            .w_full()
+            .min_w_0()
+            .px(px(DSH_SPACE_10))
+            .py(px(DSH_SPACE_8))
+            .rounded(px(DSH_RADIUS_MD))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(palette.border.l2))
+            .bg(color(palette.bg.base))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_6))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        apply_type(
+                            div()
+                                .flex_none()
+                                .px(px(DSH_SPACE_6))
+                                .py(px(2.0))
+                                .rounded(px(DSH_RADIUS_MD))
+                                .bg(color(palette.bg.layer_2))
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_MICRO,
+                        )
+                        .child(format!("#{}", chunk.chunk_index)),
+                    )
+                    .when_some(chunk.heading.clone(), |this, heading| {
+                        this.child(
+                            apply_type(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(format!("heading: {heading}")),
+                        )
+                    }),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.primary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(preview_text(&chunk.content, 240)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_MICRO,
+                )
+                .child(format!(
+                    "chars {}–{} · bytes {}–{} · {} chars / {} bytes · offsets char {} / byte {}",
+                    chunk.char_offset,
+                    chunk.char_offset.saturating_add(chunk.char_count),
+                    chunk.byte_offset,
+                    chunk.byte_offset.saturating_add(chunk.byte_count),
+                    chunk.char_count,
+                    chunk.byte_count,
+                    chunk.char_offset,
+                    chunk.byte_offset
+                )),
+            );
+        row.into_any_element()
+    }
+
+    fn render_chunks_panel(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let texts = knowledge_texts(lang);
+        let busy = self.controller.is_mutating();
+        let mut card = Self::card(palette)
+            .gap(px(DSH_SPACE_8))
+            .p(px(DSH_SPACE_12))
+            .child(Self::section_label(texts.chunks_title, palette))
+            .child(Self::small_text(texts.chunks_note, palette));
+        match self.controller.chunks().clone() {
+            KnowledgePhase::Idle | KnowledgePhase::Loading => {
+                card = card.child(Self::small_text(texts.loading_chunks, palette));
+            }
+            KnowledgePhase::Failed(error) => {
+                let (title, body) = error_copy(lang, &error);
+                card = card.child(Self::error_line(format!("{title}: {body}"), palette));
+                card = card.child(Self::retry_button(
+                    "knowledge-chunks-retry",
+                    palette,
+                    lang,
+                    Self::on_retry_chunks_click,
+                    cx,
+                ));
+            }
+            KnowledgePhase::Ready(page) => {
+                if page.items.is_empty() {
+                    card = card.child(Self::small_text(texts.chunks_empty, palette));
+                } else {
+                    let start = page.offset.saturating_add(1);
+                    let end = page.offset.saturating_add(page.items.len() as u32);
+                    let first_index = page
+                        .items
+                        .first()
+                        .map(|chunk| chunk.chunk_index)
+                        .unwrap_or(0);
+                    let last_index = page
+                        .items
+                        .last()
+                        .map(|chunk| chunk.chunk_index)
+                        .unwrap_or(0);
+                    card = card.child(Self::small_text(
+                        format!(
+                            "{start}–{end} / {} · chunk #{first_index}–#{last_index}",
+                            page.total
+                        ),
+                        palette,
+                    ));
+                    for chunk in &page.items {
+                        card = card.child(Self::render_chunk_row(palette, chunk, cx));
+                    }
+                    card = card.child(
+                        div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap(px(DSH_SPACE_6))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                Button::ghost("knowledge-chunks-prev", palette)
+                                    .size(ButtonSize::Sm)
+                                    .icon(IconKind::ArrowLeft)
+                                    .label(texts.prev_page)
+                                    .disabled(busy || page.offset == 0)
+                                    .accessibility_id("knowledge.chunks.prev")
+                                    .on_click(cx.listener(Self::on_chunks_prev_click)),
+                            )
+                            .child(
+                                Button::ghost("knowledge-chunks-next", palette)
+                                    .size(ButtonSize::Sm)
+                                    .label(texts.next_page)
+                                    .disabled(busy || !page.has_more())
+                                    .accessibility_id("knowledge.chunks.next")
+                                    .on_click(cx.listener(Self::on_chunks_next_click)),
+                            ),
+                    );
+                }
+            }
+        }
+        card.into_any_element()
     }
 
     fn render_document_detail(
@@ -3859,6 +5230,8 @@ impl KnowledgePage {
         if let Some(confirm) = self.render_delete_confirm(palette, lang, cx) {
             column = column.child(confirm);
         }
+        column = column.child(self.render_ingest_panel(palette, lang, cx));
+        column = column.child(self.render_chunks_panel(palette, lang, cx));
         column = column.child(
             Self::card(palette)
                 .gap(px(DSH_SPACE_8))
@@ -4114,15 +5487,20 @@ impl Render for KnowledgePage {
 mod tests {
     use std::sync::Arc;
 
-    use chiron_client::{ClientError, KnowledgeSearchHit, TransportErrorKind};
+    use chiron_client::{
+        ClientError, KnowledgeChunk, KnowledgeChunkPage, KnowledgeChunkSearchHit,
+        KnowledgeChunkSearchPage, KnowledgeChunkSearchQuery, KnowledgeIngestJob,
+        KnowledgeSearchHit, KnowledgeSearchMode, TransportErrorKind,
+    };
 
     use super::{
-        KnowledgeBase, KnowledgeBasePage, KnowledgeController, KnowledgeDeleteTarget,
-        KnowledgeDocument, KnowledgeDocumentLoad, KnowledgeDocumentPage, KnowledgeDocumentSummary,
-        KnowledgeEditorInput, KnowledgeEditorMode, KnowledgeEffects, KnowledgeError,
-        KnowledgeErrorKind, KnowledgeEvent, KnowledgeFormError, KnowledgeFuture, KnowledgePhase,
-        KnowledgeSaveRequest, KnowledgeSearchPage, KnowledgeSource, KnowledgeText,
-        KnowledgeValidation, error_copy, form_error_text, knowledge_texts, kt, validation_text,
+        KnowledgeBase, KnowledgeBasePage, KnowledgeChunkLoad, KnowledgeController,
+        KnowledgeDeleteTarget, KnowledgeDocument, KnowledgeDocumentLoad, KnowledgeDocumentPage,
+        KnowledgeDocumentSummary, KnowledgeEditorInput, KnowledgeEditorMode, KnowledgeEffects,
+        KnowledgeError, KnowledgeErrorKind, KnowledgeEvent, KnowledgeFormError, KnowledgeFuture,
+        KnowledgeIngestJobRequest, KnowledgeIngestPlan, KnowledgePhase, KnowledgeSaveRequest,
+        KnowledgeSearchPage, KnowledgeSource, KnowledgeText, KnowledgeValidation, error_copy,
+        form_error_text, knowledge_texts, kt, preview_text, validation_text,
     };
     use crate::i18n::Lang;
 
@@ -4258,6 +5636,119 @@ mod tests {
         }
     }
 
+    fn succeeded_job(doc_id: &str, total_chunks: u32) -> KnowledgeIngestJob {
+        KnowledgeIngestJob {
+            id: "job_1".to_owned(),
+            document_id: doc_id.to_owned(),
+            kb_id: "kb_1".to_owned(),
+            status: "succeeded".to_owned(),
+            total_chunks,
+            processed_chunks: total_chunks,
+            progress: 100,
+            error: None,
+            created_at: 1_000,
+            started_at: Some(1_001),
+            finished_at: Some(1_002),
+            updated_at: 1_002,
+        }
+    }
+
+    fn failed_job(doc_id: &str) -> KnowledgeIngestJob {
+        KnowledgeIngestJob {
+            id: "job_2".to_owned(),
+            document_id: doc_id.to_owned(),
+            kb_id: "kb_1".to_owned(),
+            status: "failed".to_owned(),
+            total_chunks: 0,
+            processed_chunks: 0,
+            progress: 0,
+            error: Some("chunking failed".to_owned()),
+            created_at: 1_000,
+            started_at: Some(1_001),
+            finished_at: Some(1_002),
+            updated_at: 1_002,
+        }
+    }
+
+    fn chunk(
+        doc_id: &str,
+        index: u32,
+        content: &str,
+        offset: u32,
+        heading: Option<&str>,
+    ) -> KnowledgeChunk {
+        KnowledgeChunk {
+            id: format!("chk_{index}"),
+            document_id: doc_id.to_owned(),
+            kb_id: "kb_1".to_owned(),
+            chunk_index: index,
+            content: content.to_owned(),
+            content_hash: "0123456789abcdef".to_owned(),
+            char_count: content.chars().count() as u32,
+            byte_count: content.len() as u32,
+            char_offset: offset,
+            byte_offset: offset,
+            heading: heading.map(str::to_owned),
+            created_at: 1_000,
+        }
+    }
+
+    fn chunk_page(
+        items: Vec<KnowledgeChunk>,
+        total: u64,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeChunkPage {
+        KnowledgeChunkPage {
+            items,
+            total,
+            limit,
+            offset,
+        }
+    }
+
+    fn chunk_hit(
+        doc_id: &str,
+        rank: u64,
+        chunk_index: u32,
+        snippet: &str,
+    ) -> KnowledgeChunkSearchHit {
+        KnowledgeChunkSearchHit {
+            chunk_id: format!("chk_{chunk_index}"),
+            document_id: doc_id.to_owned(),
+            kb_id: "kb_1".to_owned(),
+            title: "Alpha".to_owned(),
+            chunk_index,
+            heading: Some("Runbook".to_owned()),
+            snippet: snippet.to_owned(),
+            char_offset: 100,
+            byte_offset: 100,
+            offset: 100,
+            score: 1.5,
+            rank,
+        }
+    }
+
+    fn chunk_search_page(
+        items: Vec<KnowledgeChunkSearchHit>,
+        total: u64,
+        limit: u32,
+        offset: u32,
+        query: &str,
+        mode: KnowledgeSearchMode,
+        backend: &str,
+    ) -> KnowledgeChunkSearchPage {
+        KnowledgeChunkSearchPage {
+            items,
+            total,
+            limit,
+            offset,
+            query: query.to_owned(),
+            mode: mode.as_str().to_owned(),
+            backend: backend.to_owned(),
+        }
+    }
+
     fn http(status: u16) -> ClientError {
         ClientError::HttpStatus {
             status,
@@ -4301,7 +5792,9 @@ mod tests {
                     Ok(document_page(items, total, request.limit, request.offset)),
                 )
             }
-            KnowledgeDocumentLoad::Search(_) => panic!("expected a plain list load"),
+            KnowledgeDocumentLoad::Search(_) | KnowledgeDocumentLoad::ChunkSearch(_) => {
+                panic!("expected a plain list load")
+            }
         }
     }
 
@@ -4342,6 +5835,11 @@ mod tests {
             (http(401), KnowledgeErrorKind::Unauthenticated, Some(401)),
             (http(403), KnowledgeErrorKind::Forbidden, Some(403)),
             (http(404), KnowledgeErrorKind::NotFound, Some(404)),
+            (
+                http(415),
+                KnowledgeErrorKind::UnsupportedMediaType,
+                Some(415),
+            ),
             (http(429), KnowledgeErrorKind::RateLimited, Some(429)),
             (http(500), KnowledgeErrorKind::Server, Some(500)),
             (http(503), KnowledgeErrorKind::Server, Some(503)),
@@ -5283,5 +6781,315 @@ mod tests {
         let effects = controller.finish_delete(plan.ticket, &plan, Err(http(401)));
         assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
         assert!(controller.deleting().is_some());
+    }
+
+    #[test]
+    fn ingest_job_chunks_and_retry_use_real_controller_state() {
+        let mut controller = seeded_controller();
+        let document = sample_document("kb_1", "doc_1", "Alpha", "alpha body");
+        let _ = load_documents(&mut controller, "kb_1", vec![document.summary.clone()], 1);
+        let _ = open_document(&mut controller, document.clone());
+        assert_eq!(controller.ingest_job(), &KnowledgePhase::Idle);
+        assert_eq!(controller.chunks(), &KnowledgePhase::Idle);
+        assert!(!controller.is_ingesting());
+
+        // Never-ingested documents answer 404 for the latest job; the page maps that to
+        // the real "no job yet" state instead of an error.
+        let request: KnowledgeIngestJobRequest =
+            controller.begin_load_ingest_job().expect("job load starts");
+        assert_eq!(request.doc_id, "doc_1");
+        assert!(controller.ingest_job().is_loading());
+        let effects =
+            controller.finish_load_ingest_job(request.ticket, &request.doc_id, Err(http(404)));
+        assert!(effects.events.is_empty());
+        assert_eq!(controller.ingest_job(), &KnowledgePhase::Ready(None));
+
+        let request = controller.begin_load_ingest_job().expect("job reload");
+        let job = succeeded_job("doc_1", 2);
+        let effects =
+            controller.finish_load_ingest_job(request.ticket, &request.doc_id, Ok(job.clone()));
+        assert!(effects.events.is_empty());
+        assert_eq!(
+            controller.ingest_job(),
+            &KnowledgePhase::Ready(Some(job.clone()))
+        );
+
+        // Chunk pages carry their real offset and reject stale tickets.
+        let first_page = chunk_page(
+            vec![
+                chunk("doc_1", 0, "alpha body", 0, Some("Runbook")),
+                chunk("doc_1", 1, "beta", 7, None),
+            ],
+            3,
+            20,
+            0,
+        );
+        let stale_load: KnowledgeChunkLoad = controller.begin_load_chunks(0).expect("stale load");
+        let load: KnowledgeChunkLoad = controller.begin_load_chunks(0).expect("chunk load");
+        assert_eq!(load.limit, 20);
+        assert_eq!(load.offset, 0);
+        assert!(controller.chunks().is_loading());
+        let ignored =
+            controller.finish_load_chunks(stale_load.ticket, &stale_load, Ok(first_page.clone()));
+        assert_eq!(ignored, KnowledgeEffects::default());
+        assert!(controller.chunks().is_loading());
+        let effects = controller.finish_load_chunks(load.ticket, &load, Ok(first_page.clone()));
+        assert!(effects.events.is_empty());
+        assert_eq!(controller.chunks(), &KnowledgePhase::Ready(first_page));
+
+        let append: KnowledgeChunkLoad = controller.begin_load_chunks(2).expect("next chunk page");
+        assert_eq!(append.offset, 2);
+        let second_page = chunk_page(vec![chunk("doc_1", 2, "gamma", 12, None)], 3, 20, 2);
+        let _ = controller.finish_load_chunks(append.ticket, &append, Ok(second_page));
+        let KnowledgePhase::Ready(page) = controller.chunks() else {
+            panic!("chunks should be ready");
+        };
+        assert_eq!(page.offset, 2);
+        assert_eq!(page.items[0].chunk_index, 2);
+        assert!(!page.has_more());
+
+        // Ingest is a real mutation: it blocks concurrent mutations, then clears on finish.
+        let stale_plan = controller.begin_ingest().expect("ingest starts");
+        assert!(controller.is_ingesting());
+        assert!(controller.is_mutating());
+        assert!(controller.begin_ingest().is_none());
+        assert!(
+            controller
+                .begin_save_editor(&KnowledgeEditorInput {
+                    title: "T".to_owned(),
+                    content: "C".to_owned(),
+                    ..KnowledgeEditorInput::default()
+                })
+                .is_err(),
+            "a save must not overlap an in-flight ingest"
+        );
+        let newer = succeeded_job("doc_1", 3);
+        let effects = controller.finish_ingest(stale_plan.ticket, &stale_plan, Ok(newer.clone()));
+        assert!(!controller.is_ingesting());
+        assert!(!controller.is_mutating());
+        assert_eq!(controller.ingest_job(), &KnowledgePhase::Ready(Some(newer)));
+        assert!(controller.ingest_error().is_none());
+        assert!(effects.reload_chunks);
+        assert!(effects.reload_documents);
+        assert!(!effects.reload_ingest_job);
+        let stale = controller.finish_ingest(stale_plan.ticket, &stale_plan, Ok(job));
+        assert_eq!(stale, KnowledgeEffects::default());
+
+        // 415 keeps the real classification and retryable error; a retry can then record
+        // the server's failed job and display its fixed reason.
+        let plan: KnowledgeIngestPlan = controller.begin_ingest().expect("retry starts");
+        let effects = controller.finish_ingest(plan.ticket, &plan, Err(http(415)));
+        assert!(effects.reload_ingest_job);
+        assert!(effects.events.is_empty());
+        assert_eq!(
+            controller.ingest_error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::UnsupportedMediaType)
+        );
+        assert!(!controller.is_ingesting());
+        assert!(!controller.is_mutating());
+        let plan = controller.begin_ingest().expect("second retry");
+        let failed = failed_job("doc_1");
+        let effects = controller.finish_ingest(plan.ticket, &plan, Ok(failed.clone()));
+        assert!(controller.ingest_error().is_none());
+        assert_eq!(
+            controller.ingest_job(),
+            &KnowledgePhase::Ready(Some(failed))
+        );
+        assert!(!effects.reload_chunks, "a failed job keeps existing chunks");
+
+        // 401 from the job or chunk read notifies the host.
+        let request = controller.begin_load_ingest_job().expect("job load");
+        let effects =
+            controller.finish_load_ingest_job(request.ticket, &request.doc_id, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        assert_eq!(
+            controller.ingest_job().error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Unauthenticated)
+        );
+        let load = controller.begin_load_chunks(0).expect("chunk reload");
+        let effects = controller.finish_load_chunks(load.ticket, &load, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        assert_eq!(
+            controller.chunks().error().map(|error| error.kind),
+            Some(KnowledgeErrorKind::Unauthenticated)
+        );
+
+        // Preview truncation is explicit (ellipsis), never silent.
+        assert_eq!(preview_text("abcdef", 4), "abcd…");
+        assert_eq!(preview_text("abc", 4), "abc");
+    }
+
+    #[test]
+    fn chunk_search_modes_paginate_and_mode_switch_keeps_legacy_search() {
+        let mut controller = seeded_controller();
+        let _ = load_documents(
+            &mut controller,
+            "kb_1",
+            vec![summary("kb_1", "doc_1", "Alpha", "alpha body")],
+            1,
+        );
+        assert_eq!(controller.search_mode(), None);
+        assert!(controller.set_search_mode(Some(KnowledgeSearchMode::Hybrid)));
+        assert!(!controller.set_search_mode(Some(KnowledgeSearchMode::Hybrid)));
+        assert!(controller.set_documents_search("  alpha  "));
+
+        let load = controller
+            .begin_document_load(false)
+            .expect("chunk search starts");
+        let request = match load {
+            KnowledgeDocumentLoad::ChunkSearch(request) => request,
+            other => panic!("expected chunk search, got {other:?}"),
+        };
+        assert_eq!(request.query.query, "alpha");
+        assert_eq!(request.query.mode, KnowledgeSearchMode::Hybrid);
+        assert_eq!(request.query.kb_id.as_deref(), Some("kb_1"));
+        assert_eq!(request.query.doc_id, None);
+        assert_eq!(request.query.limit, 20);
+        assert_eq!(request.query.offset, 0);
+        assert!(!request.append);
+        assert!(
+            controller
+                .chunk_search_state()
+                .expect("chunk search state")
+                .phase
+                .is_loading()
+        );
+        let first_page = chunk_search_page(
+            vec![chunk_hit("doc_1", 1, 0, "…alpha…")],
+            3,
+            20,
+            0,
+            "alpha",
+            KnowledgeSearchMode::Hybrid,
+            "fts5+like",
+        );
+        let effects = controller.finish_chunk_search(request.ticket, &request, Ok(first_page));
+        assert!(effects.events.is_empty());
+        let state = controller.chunk_search_state().expect("state");
+        assert_eq!(state.query, "alpha");
+        assert_eq!(state.mode, KnowledgeSearchMode::Hybrid);
+        let KnowledgePhase::Ready(page) = &state.phase else {
+            panic!("chunk search should be ready");
+        };
+        assert_eq!(page.mode, "hybrid");
+        assert_eq!(page.backend, "fts5+like");
+        assert!(page.has_more());
+
+        let load = controller
+            .begin_document_load(true)
+            .expect("chunk search append");
+        let append = match load {
+            KnowledgeDocumentLoad::ChunkSearch(request) => request,
+            other => panic!("expected chunk search append, got {other:?}"),
+        };
+        assert_eq!(append.query.offset, 1);
+        assert!(append.append);
+        let second_page = chunk_search_page(
+            vec![chunk_hit("doc_1", 2, 1, "second alpha")],
+            3,
+            20,
+            1,
+            "alpha",
+            KnowledgeSearchMode::Hybrid,
+            "fts5+like",
+        );
+        let _ = controller.finish_chunk_search(append.ticket, &append, Ok(second_page));
+        let state = controller.chunk_search_state().expect("state");
+        let KnowledgePhase::Ready(page) = &state.phase else {
+            panic!("chunk search should be ready");
+        };
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.offset, 0);
+        assert!(page.has_more());
+        assert_eq!(page.items[1].chunk_index, 1);
+
+        // A mismatched echoed mode is rejected, not relabeled.
+        let load = controller
+            .begin_document_load(false)
+            .expect("chunk search restart");
+        let request = match load {
+            KnowledgeDocumentLoad::ChunkSearch(request) => request,
+            other => panic!("expected chunk search, got {other:?}"),
+        };
+        let wrong_mode = chunk_search_page(
+            vec![chunk_hit("doc_1", 1, 0, "…alpha…")],
+            1,
+            20,
+            0,
+            "alpha",
+            KnowledgeSearchMode::Keyword,
+            "like",
+        );
+        let effects = controller.finish_chunk_search(request.ticket, &request, Ok(wrong_mode));
+        assert!(effects.events.is_empty());
+        assert_eq!(
+            controller
+                .chunk_search_state()
+                .expect("state")
+                .phase
+                .error()
+                .map(|error| error.kind),
+            Some(KnowledgeErrorKind::InvalidResponse)
+        );
+
+        // Switching mode clears old results; switching back to None uses the legacy search.
+        assert!(controller.set_search_mode(Some(KnowledgeSearchMode::Keyword)));
+        assert!(controller.chunk_search_state().is_none());
+        assert!(controller.set_search_mode(None));
+        assert!(controller.chunk_search_state().is_none());
+        let load = controller
+            .begin_document_load(false)
+            .expect("legacy document search");
+        let request = match load {
+            KnowledgeDocumentLoad::Search(request) => request,
+            other => panic!("expected legacy search, got {other:?}"),
+        };
+        assert_eq!(request.query.query, "alpha");
+        assert_eq!(request.query.kb_id.as_deref(), Some("kb_1"));
+        let legacy_hit = KnowledgeSearchHit {
+            document: summary("kb_1", "doc_1", "Alpha", "alpha body"),
+            snippet: "…alpha…".to_owned(),
+        };
+        let effects = controller.finish_document_search(
+            request.ticket,
+            &request,
+            Ok(KnowledgeSearchPage {
+                items: vec![legacy_hit],
+                total: 1,
+                limit: 20,
+                offset: 0,
+                query: "alpha".to_owned(),
+            }),
+        );
+        assert!(effects.events.is_empty());
+        assert!(
+            controller
+                .search_state()
+                .expect("legacy state")
+                .phase
+                .is_ready()
+        );
+        assert!(controller.chunk_search_state().is_none());
+
+        // Chunk search failures are classified and 401 still notifies the host.
+        assert!(controller.set_search_mode(Some(KnowledgeSearchMode::Chunk)));
+        let load = controller
+            .begin_document_load(false)
+            .expect("chunk search error");
+        let request = match load {
+            KnowledgeDocumentLoad::ChunkSearch(request) => request,
+            other => panic!("expected chunk search, got {other:?}"),
+        };
+        let effects = controller.finish_chunk_search(request.ticket, &request, Err(http(401)));
+        assert!(effects.events.contains(&KnowledgeEvent::Unauthenticated));
+        assert_eq!(
+            controller
+                .chunk_search_state()
+                .expect("state")
+                .phase
+                .error()
+                .map(|error| error.kind),
+            Some(KnowledgeErrorKind::Unauthenticated)
+        );
     }
 }

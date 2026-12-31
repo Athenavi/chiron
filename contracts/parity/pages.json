@@ -11,18 +11,20 @@
   },
   "rust_baseline": {
     "branch": "gpui-kit",
-    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
-    "commit_short": "6ea7b6e7eb",
-    "worktree_in_flight_counted": false,
-    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+    "commit": "b40b285f2711222742f6e2735bf688e9a7389a0b743b8b987972524a882bb469",
+    "commit_short": "b40b285",
+    "worktree_in_flight_counted": true,
+    "note": "2026-12-31 台账更新：以 gpui-kit HEAD b40b285 为基线，并计入当前工作树中相对 6ea7b6e 已真实落地且带测试的改动；这些工作树改动尚未 commit，合并/提交后应以提交内容复核。"
   },
   "counts": {
     "items": 38,
+    "top_level_views": 25,
+    "admin_named_routes": 13,
     "by_status": {
       "done": 0,
-      "partial": 18,
+      "partial": 19,
       "retired": 0,
-      "pending": 20
+      "pending": 19
     },
     "by_work_package": {
       "P0-1": 0,
@@ -33,9 +35,7 @@
       "P0-5B": 3,
       "P1": 32,
       "P2": 0
-    },
-    "top_level_views": 25,
-    "admin_named_routes": 13
+    }
   },
   "items": [
     {
@@ -292,16 +292,17 @@
       "status": "partial",
       "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "Rust page LoginView (login.rs) + AppShell wiring",
+      "rust_counterpart": "Rust page LoginView（口令 + TOTP/恢复码第二因素挑战）",
       "implementation": [
         "rust/crates/chiron-ui/src/pages/login.rs",
-        "rust/crates/chiron-ui/src/shell/page_host.rs"
+        "rust/crates/chiron-client/src/two_factor.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/login.rs"
+        "rust/crates/chiron-ui/src/pages/login.rs",
+        "rust/crates/chiron-gateway/tests/two_factor.rs"
       ],
       "retirement": null,
-      "notes": "密码登录/local bootstrap 已接线；2FA/恢复码/邀请/API key 登录等缺失。"
+      "notes": "Rust 登录页已有口令登录、session 检查/本地 bootstrap/错误分类，并新增 2FA 挑战（TOTP/恢复码、需要时展示、错误与本地免密隔离）；仍缺忘记密码/邀请/其他登录形态，且与旧 Vue 不完全等价，故 partial。"
     },
     {
       "id": "view:MarketView",
@@ -542,15 +543,18 @@
       "work_package": "P0-5B",
       "rust_counterpart": "Rust page ProfileView (profile.rs) + AppShell wiring",
       "implementation": [
+        "rust/crates/chiron-gateway/src/two_factor.rs",
         "rust/crates/chiron-ui/src/pages/profile.rs",
-        "rust/crates/chiron-ui/src/shell/page_host.rs",
-        "rust/crates/chiron-ui/src/shell/pages.rs"
+        "rust/crates/chiron-client/src/two_factor.rs",
+        "rust/crates/chiron-client/src/api_keys.rs"
       ],
       "tests": [
-        "rust/crates/chiron-ui/src/pages/profile.rs"
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-gateway/tests/two_factor.rs",
+        "rust/crates/chiron-gateway/tests/api_keys.rs"
       ],
       "retirement": null,
-      "notes": "身份/偏好/改名/改密与 logout 已接线；2FA/Hello/API keys/设备管理缺失。"
+      "notes": "Profile 页已真实接线身份/改名/改密、2FA（设置二维码、启用、恢复码展示、重新生成、停用确认）与 API Key 管理；旧页面其余分区（邮箱、Hello、设备列表、独立改密流程等）仍未等价，故 partial。"
     },
     {
       "id": "view:SchemaMismatchView",
@@ -669,14 +673,18 @@
           }
         ]
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "ProfileView 内的 API Key 区域（非独立 /api-keys 页面）",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/profile.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/profile.rs"
+      ],
       "retirement": null,
-      "notes": "Rust 无对应 UserApiKeysView 视图/路由；旧路由 UserApiKeys=/api-keys 当前未做。"
+      "notes": "API Key 列表/创建（scopes 选择、一次性明文展示与复制）/吊销确认已在 Profile 页真实接线并有多组页面测试；但旧 UserApiKeysView 是独立顶层页面且有自己的路由、说明与错误/过期状态，Rust 尚无独立页面或路由，故 partial。"
     },
     {
       "id": "view:WelcomeView",

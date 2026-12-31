@@ -11,18 +11,18 @@
   },
   "rust_baseline": {
     "branch": "gpui-kit",
-    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
-    "commit_short": "6ea7b6e7eb",
-    "worktree_in_flight_counted": false,
-    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+    "commit": "b40b285f2711222742f6e2735bf688e9a7389a0b743b8b987972524a882bb469",
+    "commit_short": "b40b285",
+    "worktree_in_flight_counted": true,
+    "note": "2026-12-31 台账更新：以 gpui-kit HEAD b40b285 为基线，并计入当前工作树中相对 6ea7b6e 已真实落地且带测试的改动；这些工作树改动尚未 commit，合并/提交后应以提交内容复核。"
   },
   "counts": {
     "items": 65,
     "by_status": {
       "done": 0,
-      "partial": 4,
+      "partial": 16,
       "retired": 0,
-      "pending": 61
+      "pending": 49
     },
     "by_work_package": {
       "P0-1": 0,
@@ -44,14 +44,24 @@
         "channel": "desktop:begin-two-factor",
         "method": "beginTwoFactor"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "登记/生成 TOTP 密钥：POST /v1/auth/two-factor/setup + Profile 安全区（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/two_factor.rs",
+        "rust/crates/chiron-client/src/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/two_factor.rs",
+        "rust/crates/chiron-client/tests/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
       "retirement": null,
-      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+      "notes": "旧 Electron 2FA channel 由 gateway HTTP + 原生 Profile/Login UI 替代：TOTP 密钥加密存储、一次性恢复码、重放拒绝、会话专用管理与本地 owner 禁绕行有集成/客户端/页面测试；未保留旧 channel 形态与旧 Electron 安全语义，故 partial。"
     },
     {
       "id": "ipc:desktop:browser-view-attach",
@@ -333,14 +343,21 @@
         "channel": "desktop:check-update",
         "method": "checkUpdate"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5A",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "原生 UpdateHost::check（启动检查 + Settings 更新区；无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/update_host.rs",
+        "rust/crates/chiron-desktop/src/main.rs",
+        "rust/crates/chiron-ui/src/pages/settings.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/update_host.rs",
+        "rust/crates/chiron-ui/src/pages/settings.rs"
+      ],
       "retirement": null,
-      "notes": "更新库存在但 HEAD 未接入桌面启动/设置页（在途工作树改动不计）。当前未做。"
+      "notes": "真实更新检查已注入桌面并在启动时后台执行、Settings 可手动检查（固定源/证书校验）；不是旧 renderer channel，且未在真实签名发布源上做端到端验证，故 partial。"
     },
     {
       "id": "ipc:desktop:clear-token",
@@ -372,14 +389,24 @@
         "channel": "desktop:confirm-two-factor",
         "method": null
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "启用 2FA：POST /v1/auth/two-factor/enable + Profile 安全区（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/two_factor.rs",
+        "rust/crates/chiron-client/src/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/two_factor.rs",
+        "rust/crates/chiron-client/tests/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
       "retirement": null,
-      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+      "notes": "旧 Electron 2FA channel 由 gateway HTTP + 原生 Profile/Login UI 替代：TOTP 密钥加密存储、一次性恢复码、重放拒绝、会话专用管理与本地 owner 禁绕行有集成/客户端/页面测试；未保留旧 channel 形态与旧 Electron 安全语义，故 partial。"
     },
     {
       "id": "ipc:desktop:copy-text",
@@ -406,14 +433,24 @@
         "channel": "desktop:disable-two-factor",
         "method": null
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "停用 2FA：POST /v1/auth/two-factor/disable + Profile 安全区（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/two_factor.rs",
+        "rust/crates/chiron-client/src/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/two_factor.rs",
+        "rust/crates/chiron-client/tests/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
       "retirement": null,
-      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+      "notes": "旧 Electron 2FA channel 由 gateway HTTP + 原生 Profile/Login UI 替代：TOTP 密钥加密存储、一次性恢复码、重放拒绝、会话专用管理与本地 owner 禁绕行有集成/客户端/页面测试；未保留旧 channel 形态与旧 Electron 安全语义，故 partial。"
     },
     {
       "id": "ipc:desktop:get-app-info",
@@ -440,14 +477,21 @@
         "channel": "desktop:get-device-bridge-status",
         "method": "getDeviceBridgeStatus"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-3",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "桌面 DeviceBridgeHandle/BridgeStatus（内部生命周期状态；无 Settings UI）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/device/mod.rs",
+        "rust/crates/chiron-desktop/src/device/client.rs",
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/device/tests.rs",
+        "rust/crates/chiron-desktop/src/device/real_server_tests.rs"
+      ],
       "retirement": null,
-      "notes": "设备桥桌面客户端/数据面未完成。当前未做。"
+      "notes": "远程模式已有真实设备桥生命周期（重连/换票/撤销/协议错误）和状态快照，但只写日志，尚未在 Settings 或任何页面展示，也无旧 channel；属于仅后端，故 partial。"
     },
     {
       "id": "ipc:desktop:get-device-id",
@@ -457,14 +501,19 @@
         "channel": "desktop:get-device-id",
         "method": "getDeviceId"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-3",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "桌面设备身份（按 server audience 的 DPAPI Ed25519 设备 id/key；无 UI 与 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/device/identity.rs",
+        "rust/crates/chiron-desktop/src/device/mod.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/device/tests.rs"
+      ],
       "retirement": null,
-      "notes": "设备桥桌面客户端/数据面未完成。当前未做。"
+      "notes": "设备 id 与 Ed25519 密钥已真实生成并只以 DPAPI 密文落盘、按 audience 隔离，测试覆盖存储/损坏不重建/不上传私钥；尚无设置页展示或旧 channel，属于仅后端，故 partial。"
     },
     {
       "id": "ipc:desktop:get-device-settings",
@@ -598,14 +647,24 @@
         "channel": "desktop:get-two-factor-status",
         "method": "getTwoFactorStatus"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "状态：GET /v1/auth/two-factor + Profile 状态/登录第二因素挑战（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/two_factor.rs",
+        "rust/crates/chiron-client/src/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/two_factor.rs",
+        "rust/crates/chiron-client/tests/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
       "retirement": null,
-      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+      "notes": "旧 Electron 2FA channel 由 gateway HTTP + 原生 Profile/Login UI 替代：TOTP 密钥加密存储、一次性恢复码、重放拒绝、会话专用管理与本地 owner 禁绕行有集成/客户端/页面测试；未保留旧 channel 形态与旧 Electron 安全语义，故 partial。"
     },
     {
       "id": "ipc:desktop:grant-project-root",
@@ -649,14 +708,21 @@
         "channel": "desktop:install-update",
         "method": "installUpdate"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5A",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "原生 UpdateHost::prepare/install_now（Settings 更新区；无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/update_host.rs",
+        "rust/crates/chiron-desktop/src/main.rs",
+        "rust/crates/chiron-ui/src/pages/settings.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/update_host.rs",
+        "rust/crates/chiron-ui/src/pages/settings.rs"
+      ],
       "retirement": null,
-      "notes": "更新库存在但 HEAD 未接入桌面启动/设置页（在途工作树改动不计）。当前未做。"
+      "notes": "下载/校验/解包/apply plan 与确认安装已由真实 UpdateHost 承接，安装前拒绝无校验计划；真实 updater 的替换/回滚 E2E 未在本轮运行，且无旧 channel，故 partial。"
     },
     {
       "id": "ipc:desktop:mount-deps-status",
@@ -683,14 +749,22 @@
         "channel": "desktop:notify-native",
         "method": null
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5A",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "原生 NotificationService/NotificationPoller + chiron-platform NativeNotifier（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/notification_service.rs",
+        "rust/crates/chiron-desktop/src/notifications.rs",
+        "rust/crates/chiron-platform/src/notify.rs",
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/notifications.rs",
+        "rust/crates/chiron-platform/src/notify.rs"
+      ],
       "retirement": null,
-      "notes": "chiron-platform 原生通知库存在但未接入桌面。当前未做。"
+      "notes": "后台线程按登录状态轮询服务端通知，新通知经真实 Windows NativeNotifier 投递，去重/静音/失败退避有测试；Windows 实际弹窗/点击路由未做 E2E，且无旧 channel，故 partial。"
     },
     {
       "id": "ipc:desktop:open-path",
@@ -785,14 +859,24 @@
         "channel": "desktop:regenerate-recovery-codes",
         "method": null
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5B",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "恢复码：POST /v1/auth/two-factor/recovery-codes/regenerate + Profile 安全区（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-gateway/src/two_factor.rs",
+        "rust/crates/chiron-client/src/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-gateway/tests/two_factor.rs",
+        "rust/crates/chiron-client/tests/two_factor.rs",
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
       "retirement": null,
-      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+      "notes": "旧 Electron 2FA channel 由 gateway HTTP + 原生 Profile/Login UI 替代：TOTP 密钥加密存储、一次性恢复码、重放拒绝、会话专用管理与本地 owner 禁绕行有集成/客户端/页面测试；未保留旧 channel 形态与旧 Electron 安全语义，故 partial。"
     },
     {
       "id": "ipc:desktop:relaunch-app",
@@ -1067,14 +1151,22 @@
         "channel": "desktop:tray-unread",
         "method": null
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5A",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "原生 TraySignal + NotificationService 未读同步（托盘线程；无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/tray_host.rs",
+        "rust/crates/chiron-desktop/src/notifications.rs",
+        "rust/crates/chiron-desktop/src/notification_service.rs",
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/notifications.rs",
+        "rust/crates/chiron-platform/src/tray.rs"
+      ],
       "retirement": null,
-      "notes": "托盘未接入桌面。当前未做。"
+      "notes": "桌面已启动真实托盘线程并把轮询得到的未读数投递给它；轮询/未读语义和托盘服务有测试，但托盘线程本身没有自动化 UI 测试，也没有旧 renderer channel，故 partial。"
     },
     {
       "id": "ipc:desktop:update-status",
@@ -1084,14 +1176,20 @@
         "channel": "desktop:update-status",
         "method": "getUpdateStatus"
       },
-      "status": "pending",
-      "disposition": "pending",
+      "status": "partial",
+      "disposition": "alternative",
       "work_package": "P0-5A",
-      "rust_counterpart": "",
-      "implementation": [],
-      "tests": [],
+      "rust_counterpart": "原生 UpdateHost::last_result/startup_result 注入 UpdateSettingsSource（无 renderer IPC）",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/update_host.rs",
+        "rust/crates/chiron-ui/src/pages/settings.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/update_host.rs",
+        "rust/crates/chiron-ui/src/pages/settings.rs"
+      ],
       "retirement": null,
-      "notes": "更新库存在但 HEAD 未接入桌面启动/设置页（在途工作树改动不计）。当前未做。"
+      "notes": "更新状态（空闲/检查中/可更新/下载进度/最近结果/上次 updater 结果）由原生状态机提供并在 Settings 展示；不是旧 channel 的即时返回值，真实安装后的状态回读未 E2E，故 partial。"
     },
     {
       "id": "ipc:desktop:verify-lock-password",

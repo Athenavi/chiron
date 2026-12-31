@@ -6,7 +6,10 @@
 //! - 显示名更新与改密调用真实 `update_profile` / `change_password`；成功后刷新页面内的
 //!   真实 `AuthUser`，并发出 `ProfileEvent::ProfileUpdated { user }` 供 Shell 同步当前用户
 //!   与 Chat 用户缓存。
-//! - 2FA / Windows Hello / API key 仍无后端，页面明确标注且不提供控件。
+//! - 两步验证（TOTP）由真实网关端点提供：状态加载、setup、enable、一次性恢复码展示、
+//!   口令复核后的重新生成与停用都在安全区完成；恢复码只在 enable/regenerate 响应后
+//!   展示一次，关闭即丢弃，不缓存、不写日志。Windows Hello / API key 仍无客户端接口，
+//!   页面继续明确标注且不提供控件。
 //!
 //! 本模块不引用 `AppShell` 或 `shell::*` 的私有状态，可在桌面与 wasm 复用。
 //!
@@ -49,8 +52,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chiron_client::{
-    AuthUser, ChangePasswordRequest, ChironClient, ClientError, PROFILE_NAME_MAX_CHARS,
-    TransportErrorKind, UpdateProfileRequest, UserPreferences,
+    API_KEY_ALLOWED_SCOPES, API_KEY_DEFAULT_SCOPE, API_KEY_NAME_MAX_CHARS, ApiKey, AuthUser,
+    ChangePasswordRequest, ChironClient, ClientError, CreatedApiKey, PROFILE_NAME_MAX_CHARS,
+    TWO_FACTOR_ALREADY_ENABLED_CODE, TWO_FACTOR_INVALID_CODE, TWO_FACTOR_KEY_UNAVAILABLE_CODE,
+    TWO_FACTOR_LOCAL_BOOTSTRAP_CODE, TWO_FACTOR_NOT_ENABLED_CODE, TWO_FACTOR_SETUP_REQUIRED_CODE,
+    TWO_FACTOR_UNAVAILABLE_CODE, TransportErrorKind, TwoFactorRecoveryCodes, TwoFactorSetup,
+    TwoFactorStatus, UpdateProfileRequest, UserPreferences, http_error_code,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -69,6 +76,7 @@ use crate::dsh_tokens::{
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
+use crate::pages::billing::format_utc_datetime;
 use crate::theme::ThemeName;
 
 /// DSH 设置内容列宽（720px）。
@@ -103,7 +111,7 @@ pub type ProfileFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// Profile 页的最小数据源。
 ///
 /// 当前会话、登出、偏好读取必须由实现提供；显示名更新与改密提供默认拒绝实现，只有真实
-/// 支持这些操作的 transport 才覆盖。故意没有偏好保存、2FA 或 API key 方法。
+/// 支持这些操作的 transport 才覆盖。故意没有偏好保存。
 pub trait ProfileSource: Send + Sync {
     /// 读取当前登录会话；401 必须映射为 [`ClientError::Unauthenticated`]。
     fn current_session(&self) -> ProfileFuture<'_, Result<AuthUser, ClientError>>;
@@ -136,6 +144,102 @@ pub trait ProfileSource: Send + Sync {
         Box::pin(async {
             Err(ClientError::Unsupported(
                 "password changes are not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 读取当前用户的两步验证状态；语义与 [`ChironClient::two_factor_status`] 一致。
+    ///
+    /// 默认实现声明不支持，避免测试替身或旧宿主被误认为支持 2FA。
+    fn two_factor_status(&self) -> ProfileFuture<'_, Result<TwoFactorStatus, ClientError>> {
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "two-factor status is not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 生成待启用的 TOTP 密钥与 otpauth URI（不会启用 2FA）。
+    fn setup_two_factor(&self) -> ProfileFuture<'_, Result<TwoFactorSetup, ClientError>> {
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "two-factor setup is not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 用 6 位 TOTP 启用 2FA；成功响应携带一次性明文恢复码。
+    fn enable_two_factor<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> ProfileFuture<'a, Result<TwoFactorRecoveryCodes, ClientError>> {
+        let _ = code;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "enabling two-factor authentication is not supported by this profile source"
+                    .to_owned(),
+            ))
+        })
+    }
+    /// 停用 2FA；有口令的账号必须提供当前口令，无口令账号传 `None`。
+    fn disable_two_factor<'a>(
+        &'a self,
+        password: Option<&'a str>,
+    ) -> ProfileFuture<'a, Result<TwoFactorStatus, ClientError>> {
+        let _ = password;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "disabling two-factor authentication is not supported by this profile source"
+                    .to_owned(),
+            ))
+        })
+    }
+    /// 重新生成恢复码；有口令的账号必须提供当前口令，无口令账号传 `None`。
+    fn regenerate_two_factor_recovery_codes<'a>(
+        &'a self,
+        password: Option<&'a str>,
+    ) -> ProfileFuture<'a, Result<TwoFactorRecoveryCodes, ClientError>> {
+        let _ = password;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "regenerating two-factor recovery codes is not supported by this profile source"
+                    .to_owned(),
+            ))
+        })
+    }
+    /// 读取当前用户的 API 密钥列表；语义与 [`ChironClient::list_api_keys`] 一致。
+    fn list_api_keys(&self) -> ProfileFuture<'_, Result<Vec<ApiKey>, ClientError>> {
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "api key listing is not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 创建 API 密钥；成功响应中的明文 key 只展示一次。
+    fn create_api_key<'a>(
+        &'a self,
+        name: &'a str,
+        scopes: &'a [String],
+    ) -> ProfileFuture<'a, Result<CreatedApiKey, ClientError>> {
+        let _ = (name, scopes);
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "api key creation is not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 读取当前用户的一把 API 密钥的脱敏元数据。
+    fn get_api_key<'a>(&'a self, id: &'a str) -> ProfileFuture<'a, Result<ApiKey, ClientError>> {
+        let _ = id;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "api key lookup is not supported by this profile source".to_owned(),
+            ))
+        })
+    }
+    /// 吊销当前用户的一把 API 密钥；成功只接受服务器回执。
+    fn revoke_api_key<'a>(&'a self, id: &'a str) -> ProfileFuture<'a, Result<ApiKey, ClientError>> {
+        let _ = id;
+        Box::pin(async {
+            Err(ClientError::Unsupported(
+                "api key revocation is not supported by this profile source".to_owned(),
             ))
         })
     }
@@ -187,6 +291,59 @@ impl ProfileSource for ClientProfileSource {
                 .change_password(&ChangePasswordRequest::new(old_password, new_password))
                 .await
         })
+    }
+
+    fn two_factor_status(&self) -> ProfileFuture<'_, Result<TwoFactorStatus, ClientError>> {
+        Box::pin(async move { self.client.two_factor_status().await })
+    }
+
+    fn setup_two_factor(&self) -> ProfileFuture<'_, Result<TwoFactorSetup, ClientError>> {
+        Box::pin(async move { self.client.setup_two_factor().await })
+    }
+
+    fn enable_two_factor<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> ProfileFuture<'a, Result<TwoFactorRecoveryCodes, ClientError>> {
+        Box::pin(async move { self.client.enable_two_factor(code).await })
+    }
+
+    fn disable_two_factor<'a>(
+        &'a self,
+        password: Option<&'a str>,
+    ) -> ProfileFuture<'a, Result<TwoFactorStatus, ClientError>> {
+        Box::pin(async move { self.client.disable_two_factor(password).await })
+    }
+
+    fn regenerate_two_factor_recovery_codes<'a>(
+        &'a self,
+        password: Option<&'a str>,
+    ) -> ProfileFuture<'a, Result<TwoFactorRecoveryCodes, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .regenerate_two_factor_recovery_codes(password)
+                .await
+        })
+    }
+
+    fn list_api_keys(&self) -> ProfileFuture<'_, Result<Vec<ApiKey>, ClientError>> {
+        Box::pin(async move { self.client.list_api_keys().await })
+    }
+
+    fn create_api_key<'a>(
+        &'a self,
+        name: &'a str,
+        scopes: &'a [String],
+    ) -> ProfileFuture<'a, Result<CreatedApiKey, ClientError>> {
+        Box::pin(async move { self.client.create_api_key(name, scopes).await })
+    }
+
+    fn get_api_key<'a>(&'a self, id: &'a str) -> ProfileFuture<'a, Result<ApiKey, ClientError>> {
+        Box::pin(async move { self.client.get_api_key(id).await })
+    }
+
+    fn revoke_api_key<'a>(&'a self, id: &'a str) -> ProfileFuture<'a, Result<ApiKey, ClientError>> {
+        Box::pin(async move { self.client.revoke_api_key(id).await })
     }
 }
 
@@ -474,6 +631,167 @@ pub enum PasswordChangePhase {
     Failed(PasswordChangeError),
 }
 
+/// 两步验证状态的加载阶段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TwoFactorStatusPhase {
+    /// 尚未请求（身份就绪后自动开始一次）。
+    NotLoaded,
+    /// 正在调用 `two_factor_status`。
+    Loading,
+    /// 已拿到服务器返回的真实状态。
+    Loaded(TwoFactorStatus),
+    /// 读取失败（非 401）；可显式重试。
+    Failed(ProfileError),
+}
+
+/// 进行中的两步验证动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoFactorOperation {
+    /// 生成待启用的密钥。
+    Setup,
+    /// 提交 TOTP 启用。
+    Enable,
+    /// 重新生成恢复码。
+    Regenerate,
+    /// 停用 2FA。
+    Disable,
+}
+
+/// 两步验证动作的稳定失败分类（不携带服务器消息、密码或验证码）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TwoFactorActionError {
+    /// 本地校验或服务器 400 `two_factor_invalid`：验证码错误或已过期。
+    InvalidCode,
+    /// 服务器 409 `two_factor_already_enabled`。
+    AlreadyEnabled,
+    /// 服务器 409 `two_factor_not_enabled`。
+    NotEnabled,
+    /// 服务器 409 `two_factor_setup_required`。
+    SetupRequired,
+    /// 服务器 409 / 403 `local_bootstrap_two_factor_forbidden`。
+    LocalBootstrapForbidden,
+    /// 有口令账号本地未填写当前口令。
+    CurrentPasswordRequired,
+    /// 服务器 400 `invalid_current_password`。
+    CurrentPasswordIncorrect,
+    /// 服务器 429。
+    RateLimited,
+    /// 服务器 503 `two_factor_key_unavailable`。
+    KeyUnavailable,
+    /// 服务器 503 `two_factor_unavailable`。
+    Unavailable,
+    /// 服务器 403（例如 API 密钥不能管理 2FA）。
+    Forbidden,
+    /// 服务器 409（非上述稳定错误码）。
+    Conflict,
+    /// 会话缺失或失效；页面会同时切换到未认证状态。
+    Unauthenticated,
+    /// 其他错误；只保留脱敏后的类别与状态码。
+    Client(ProfileError),
+}
+
+impl TwoFactorActionError {
+    /// 把真实的客户端错误归类；丢弃服务器消息、密码与验证码文本。
+    pub fn from_client(error: &ClientError) -> Self {
+        let code = http_error_code(error);
+        if let Some(code) = code {
+            match code {
+                TWO_FACTOR_INVALID_CODE => return Self::InvalidCode,
+                TWO_FACTOR_ALREADY_ENABLED_CODE => return Self::AlreadyEnabled,
+                TWO_FACTOR_NOT_ENABLED_CODE => return Self::NotEnabled,
+                TWO_FACTOR_SETUP_REQUIRED_CODE => return Self::SetupRequired,
+                TWO_FACTOR_LOCAL_BOOTSTRAP_CODE => return Self::LocalBootstrapForbidden,
+                "invalid_current_password" => return Self::CurrentPasswordIncorrect,
+                TWO_FACTOR_KEY_UNAVAILABLE_CODE => return Self::KeyUnavailable,
+                TWO_FACTOR_UNAVAILABLE_CODE => return Self::Unavailable,
+                _ => {}
+            }
+        }
+        match error {
+            ClientError::Unauthenticated(_) => Self::Unauthenticated,
+            ClientError::HttpStatus { status, .. } => match status {
+                401 => Self::Unauthenticated,
+                403 => Self::Forbidden,
+                409 => Self::Conflict,
+                429 => Self::RateLimited,
+                _ => Self::Client(ProfileError::from_client(error)),
+            },
+            other => Self::Client(ProfileError::from_client(other)),
+        }
+    }
+}
+
+/// API 密钥列表的加载阶段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiKeysPhase {
+    /// 尚未请求（身份就绪后自动开始一次）。
+    NotLoaded,
+    /// 正在调用 `list_api_keys`。
+    Loading,
+    /// 已拿到服务器返回的脱敏元数据列表。
+    Loaded(Vec<ApiKey>),
+    /// 读取失败（非 401）；可显式重试。
+    Failed(ApiKeyActionError),
+}
+
+/// 进行中的 API 密钥写操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyOperation {
+    /// 创建一把新密钥。
+    Create,
+    /// 吊销一把已有密钥。
+    Revoke,
+}
+
+/// API 密钥操作的稳定失败分类（不携带服务器原文或明文 key）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiKeyActionError {
+    /// 本地校验：名称为空。
+    NameRequired,
+    /// 本地校验：名称超过 128 个字符。
+    NameTooLong,
+    /// 本地校验：至少选择一个 scope。
+    ScopesRequired,
+    /// 本地校验：包含白名单之外的 scope。
+    InvalidScope,
+    /// 服务器 400。
+    BadRequest,
+    /// 服务器 403（例如使用 API Key 访问管理端点）。
+    Forbidden,
+    /// 服务器 404（不存在、不属于当前用户或已吊销）。
+    NotFound,
+    /// 服务器 409。
+    Conflict,
+    /// 服务器 429。
+    RateLimited,
+    /// 服务器 503。
+    ServiceUnavailable,
+    /// 会话缺失或失效；页面会同时切换到未认证状态。
+    Unauthenticated,
+    /// 其他错误；只保留脱敏后的类别与状态码。
+    Client(ProfileError),
+}
+
+impl ApiKeyActionError {
+    /// 把真实客户端错误归类；丢弃服务器消息与任何凭据文本。
+    pub fn from_client(error: &ClientError) -> Self {
+        match error {
+            ClientError::Unauthenticated(_) => Self::Unauthenticated,
+            ClientError::HttpStatus { status, .. } => match status {
+                400 => Self::BadRequest,
+                401 => Self::Unauthenticated,
+                403 => Self::Forbidden,
+                404 => Self::NotFound,
+                409 => Self::Conflict,
+                429 => Self::RateLimited,
+                503 => Self::ServiceUnavailable,
+                _ => Self::Client(ProfileError::from_client(error)),
+            },
+            other => Self::Client(ProfileError::from_client(other)),
+        }
+    }
+}
+
 /// 登出结束时本地会话的终结原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogoutReason {
@@ -548,6 +866,8 @@ enum ProfileTicketKind {
     Load,
     Preferences,
     Logout,
+    TwoFactorLoad,
+    ApiKeysLoad,
 }
 
 /// 异步请求票据；必须由发起该请求的同一个控制器实例收回。
@@ -565,6 +885,12 @@ pub struct ProfileTicket {
 enum ProfileFormTicketKind {
     Name,
     Password,
+    TwoFactorSetup,
+    TwoFactorEnable,
+    TwoFactorRegenerate,
+    TwoFactorDisable,
+    ApiKeyCreate,
+    ApiKeyRevoke,
 }
 
 /// 表单异步请求票据；用于丢弃过期的显示名/口令修改结果。
@@ -595,6 +921,19 @@ pub struct ProfileController {
     logout_reason: Option<LogoutReason>,
     name_update: NameUpdatePhase,
     password_change: PasswordChangePhase,
+    two_factor_status: TwoFactorStatusPhase,
+    two_factor_setup: Option<TwoFactorSetup>,
+    two_factor_pending: Option<TwoFactorOperation>,
+    two_factor_error: Option<TwoFactorActionError>,
+    two_factor_recovery: Option<Vec<String>>,
+    api_keys: ApiKeysPhase,
+    api_key_pending: Option<ApiKeyOperation>,
+    api_key_error: Option<ApiKeyActionError>,
+    created_api_key: Option<CreatedApiKey>,
+    api_key_scope_selection: [bool; 3],
+    api_key_revoke_confirm: Option<String>,
+    api_key_revoke_target: Option<String>,
+    api_key_refresh_required: bool,
 }
 
 impl Default for ProfileController {
@@ -617,6 +956,19 @@ impl ProfileController {
             logout_reason: None,
             name_update: NameUpdatePhase::Idle,
             password_change: PasswordChangePhase::Idle,
+            two_factor_status: TwoFactorStatusPhase::NotLoaded,
+            two_factor_setup: None,
+            two_factor_pending: None,
+            two_factor_error: None,
+            two_factor_recovery: None,
+            api_keys: ApiKeysPhase::NotLoaded,
+            api_key_pending: None,
+            api_key_error: None,
+            created_api_key: None,
+            api_key_scope_selection: default_api_key_scope_selection(),
+            api_key_revoke_confirm: None,
+            api_key_revoke_target: None,
+            api_key_refresh_required: false,
         }
     }
 
@@ -676,6 +1028,105 @@ impl ProfileController {
         &self.password_change
     }
 
+    /// 两步验证状态的加载阶段。
+    pub fn two_factor_status_phase(&self) -> &TwoFactorStatusPhase {
+        &self.two_factor_status
+    }
+
+    /// 当前待启用的设置材料（仅 setup 成功后、enable 成功前存在）。
+    pub fn two_factor_setup(&self) -> Option<&TwoFactorSetup> {
+        self.two_factor_setup.as_ref()
+    }
+
+    /// 正在进行的两步验证动作。
+    pub fn two_factor_pending(&self) -> Option<TwoFactorOperation> {
+        self.two_factor_pending
+    }
+
+    /// 最近一次两步验证动作的失败分类（输入变化或新动作开始时清除）。
+    pub fn two_factor_action_error(&self) -> Option<&TwoFactorActionError> {
+        self.two_factor_error.as_ref()
+    }
+
+    /// 由 enable / regenerate 返回的一次性明文恢复码；关闭后不再存在。
+    pub fn two_factor_recovery_codes(&self) -> Option<&[String]> {
+        self.two_factor_recovery.as_deref()
+    }
+
+    /// 是否有两步验证动作在途。
+    pub fn two_factor_busy(&self) -> bool {
+        self.two_factor_pending.is_some()
+    }
+
+    /// API 密钥列表的加载阶段。
+    pub fn api_keys_phase(&self) -> &ApiKeysPhase {
+        &self.api_keys
+    }
+
+    /// 正在进行的 API 密钥写操作。
+    pub fn api_key_pending(&self) -> Option<ApiKeyOperation> {
+        self.api_key_pending
+    }
+
+    /// 最近一次 API 密钥操作的失败分类（新操作开始时清除）。
+    pub fn api_key_action_error(&self) -> Option<&ApiKeyActionError> {
+        self.api_key_error.as_ref()
+    }
+
+    /// 当前仅应展示一次的创建结果（含明文 key）；关闭、刷新或新操作后为空。
+    pub fn api_key_created(&self) -> Option<&CreatedApiKey> {
+        self.created_api_key.as_ref()
+    }
+
+    /// 创建表单的三个 scope 勾选状态，顺序与 [`API_KEY_ALLOWED_SCOPES`] 一致。
+    pub fn api_key_scope_selection(&self) -> [bool; 3] {
+        self.api_key_scope_selection
+    }
+
+    /// 当前勾选 scopes（按网关白名单顺序）。
+    pub fn selected_api_key_scopes(&self) -> Vec<String> {
+        API_KEY_ALLOWED_SCOPES
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.api_key_scope_selection[*index])
+            .map(|(_, scope)| (*scope).to_owned())
+            .collect()
+    }
+
+    /// 已请求但尚未确认吊销的 key id。
+    pub fn api_key_revoke_confirm(&self) -> Option<&str> {
+        self.api_key_revoke_confirm.as_deref()
+    }
+
+    /// 正在吊销请求中的 key id。
+    pub fn api_key_revoke_target(&self) -> Option<&str> {
+        self.api_key_revoke_target.as_deref()
+    }
+
+    /// 是否有 API 密钥写操作在途。
+    pub fn api_key_busy(&self) -> bool {
+        self.api_key_pending.is_some()
+    }
+
+    /// 调用方提供的复制回调；只有在一次性密钥仍被展示时才调用，并传入完整明文。
+    ///
+    /// 返回是否确实执行了复制回调。页面用它写入剪贴板，测试用它断言调用而不触碰系统剪贴板。
+    pub fn copy_created_api_key<F>(&self, copy: F) -> bool
+    where
+        F: FnOnce(&str),
+    {
+        let Some(created) = &self.created_api_key else {
+            return false;
+        };
+        copy(&created.key);
+        true
+    }
+
+    /// 吊销回执成功后，页面应重新读取列表以取得服务器的完整最新状态。
+    pub fn take_api_key_refresh_request(&mut self) -> bool {
+        std::mem::take(&mut self.api_key_refresh_required)
+    }
+
     /// 是否有任何账号写操作（显示名、改密或登出）正在进行。
     ///
     /// 页面据此禁用三个动作及表单输入，避免并发改密/登出和重复提交。
@@ -686,12 +1137,27 @@ impl ProfileController {
     fn forms_submitting(&self) -> bool {
         self.name_update == NameUpdatePhase::Submitting
             || self.password_change == PasswordChangePhase::Submitting
+            || self.two_factor_pending.is_some()
+            || self.api_key_pending.is_some()
     }
 
     fn invalidate_forms(&mut self) {
         self.form_generation = self.form_generation.wrapping_add(1);
         self.name_update = NameUpdatePhase::Idle;
         self.password_change = PasswordChangePhase::Idle;
+        self.two_factor_status = TwoFactorStatusPhase::NotLoaded;
+        self.two_factor_setup = None;
+        self.two_factor_pending = None;
+        self.two_factor_error = None;
+        self.two_factor_recovery = None;
+        self.api_keys = ApiKeysPhase::NotLoaded;
+        self.api_key_pending = None;
+        self.api_key_error = None;
+        self.created_api_key = None;
+        self.api_key_scope_selection = default_api_key_scope_selection();
+        self.api_key_revoke_confirm = None;
+        self.api_key_revoke_target = None;
+        self.api_key_refresh_required = false;
     }
 
     /// 由调用方提供真实 `AuthUser`（例如复用 Shell 已加载的会话用户），直接进入 Ready。
@@ -1041,6 +1507,10 @@ impl ProfileController {
                 if self.preferences == PreferencesPhase::Loading {
                     self.preferences = PreferencesPhase::NotLoaded;
                 }
+                if matches!(self.two_factor_status, TwoFactorStatusPhase::Loading) {
+                    // 旧令牌下发出的 2FA 状态响应不再可信；重新读取会使用当前令牌。
+                    self.two_factor_status = TwoFactorStatusPhase::NotLoaded;
+                }
                 vec![ProfileEvent::ProfileUpdated { user: event_user }]
             }
             Err(error) => {
@@ -1059,6 +1529,619 @@ impl ProfileController {
                 }
             }
         }
+    }
+
+    /// 开始读取两步验证状态；仅在 Ready 且没有其他账号写操作/2FA 动作时允许。
+    ///
+    /// 重新读取会丢弃旧的待启用密钥和尚未关闭的一次性恢复码显示，避免把旧材料当成
+    /// 当前状态。读取结果本身不包含密钥或恢复码。
+    pub fn begin_two_factor_load(&mut self) -> Option<ProfileTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        self.two_factor_status = TwoFactorStatusPhase::Loading;
+        self.two_factor_setup = None;
+        self.two_factor_error = None;
+        self.two_factor_recovery = None;
+        Some(ProfileTicket {
+            session: self.session_generation,
+            logout: self.logout_generation,
+            kind: ProfileTicketKind::TwoFactorLoad,
+        })
+    }
+
+    /// 应用 `two_factor_status` 的结果。
+    ///
+    /// 401 会把整个页面切换到未认证并发出事件；其他失败只标记安全区，身份保持可用，
+    /// 可显式重试。过期票据被忽略。
+    pub fn finish_two_factor_load(
+        &mut self,
+        ticket: ProfileTicket,
+        result: Result<TwoFactorStatus, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileTicketKind::TwoFactorLoad
+            || ticket.session != self.session_generation
+            || self.phase != ProfilePhase::Ready
+            || self.two_factor_status != TwoFactorStatusPhase::Loading
+            || self.logout_pending()
+        {
+            return Vec::new();
+        }
+        match result {
+            Ok(status) => {
+                self.two_factor_status = TwoFactorStatusPhase::Loaded(status);
+                Vec::new()
+            }
+            Err(error) => {
+                let error = ProfileError::from_client(&error);
+                if error.is_unauthenticated() {
+                    self.fail_unauthenticated()
+                } else {
+                    self.two_factor_status = TwoFactorStatusPhase::Failed(error);
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// 开始生成待启用的 TOTP 密钥（`setup_two_factor`）；仅已加载且未启用时允许。
+    pub fn begin_two_factor_setup(&mut self) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        if !matches!(
+            &self.two_factor_status,
+            TwoFactorStatusPhase::Loaded(status) if !status.enabled
+        ) {
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.two_factor_pending = Some(TwoFactorOperation::Setup);
+        self.two_factor_setup = None;
+        self.two_factor_error = None;
+        self.two_factor_recovery = None;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::TwoFactorSetup,
+        })
+    }
+
+    /// 应用 setup 结果：成功后展示服务器返回的密钥与 URI（仍未启用）。
+    pub fn finish_two_factor_setup(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<TwoFactorSetup, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::TwoFactorSetup
+            || ticket.form != self.form_generation
+            || self.two_factor_pending != Some(TwoFactorOperation::Setup)
+        {
+            return Vec::new();
+        }
+        self.two_factor_pending = None;
+        match result {
+            Ok(setup) => {
+                self.two_factor_setup = Some(setup);
+                self.two_factor_error = None;
+                Vec::new()
+            }
+            Err(error) => {
+                if matches!(
+                    TwoFactorActionError::from_client(&error),
+                    TwoFactorActionError::Unauthenticated
+                ) {
+                    return self.fail_unauthenticated();
+                }
+                self.two_factor_error = Some(TwoFactorActionError::from_client(&error));
+                Vec::new()
+            }
+        }
+    }
+
+    /// 开始用 6 位 TOTP 启用 2FA；必须在 setup 成功之后。
+    ///
+    /// 非 6 位数字会在本地失败并写入 [`TwoFactorActionError::InvalidCode`]，不发送请求。
+    pub fn begin_two_factor_enable(&mut self, code: &str) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        if !matches!(
+            &self.two_factor_status,
+            TwoFactorStatusPhase::Loaded(status) if !status.enabled
+        ) {
+            return None;
+        }
+        if self.two_factor_setup.is_none() {
+            self.two_factor_error = Some(TwoFactorActionError::SetupRequired);
+            return None;
+        }
+        let code = code.trim();
+        if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+            self.two_factor_error = Some(TwoFactorActionError::InvalidCode);
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.two_factor_pending = Some(TwoFactorOperation::Enable);
+        self.two_factor_error = None;
+        self.two_factor_recovery = None;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::TwoFactorEnable,
+        })
+    }
+
+    /// 应用 enable 结果：成功时 2FA 才被视为已启用，并保留本次响应的一次性恢复码。
+    ///
+    /// 失败不改变"未启用"状态，保留待启用密钥以便重试；409 `setup_required` 或
+    /// `already_enabled` 会丢弃已失效的本地 setup，要求重新开始或刷新。
+    pub fn finish_two_factor_enable(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<TwoFactorRecoveryCodes, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::TwoFactorEnable
+            || ticket.form != self.form_generation
+            || self.two_factor_pending != Some(TwoFactorOperation::Enable)
+        {
+            return Vec::new();
+        }
+        self.two_factor_pending = None;
+        match result {
+            Ok(codes) => {
+                self.record_recovery_codes(codes);
+                Vec::new()
+            }
+            Err(error) => {
+                let error = TwoFactorActionError::from_client(&error);
+                match error {
+                    TwoFactorActionError::Unauthenticated => self.fail_unauthenticated(),
+                    TwoFactorActionError::SetupRequired | TwoFactorActionError::AlreadyEnabled => {
+                        self.two_factor_setup = None;
+                        self.two_factor_error = Some(error);
+                        Vec::new()
+                    }
+                    error => {
+                        self.two_factor_error = Some(error);
+                        Vec::new()
+                    }
+                }
+            }
+        }
+    }
+
+    /// 开始重新生成恢复码；有口令账号必须先在本地提供当前口令。
+    pub fn begin_two_factor_regenerate(&mut self, password: &str) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        if !matches!(
+            &self.two_factor_status,
+            TwoFactorStatusPhase::Loaded(status) if status.enabled
+        ) {
+            return None;
+        }
+        if self.current_password_required() && password.is_empty() {
+            self.two_factor_error = Some(TwoFactorActionError::CurrentPasswordRequired);
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.two_factor_pending = Some(TwoFactorOperation::Regenerate);
+        self.two_factor_error = None;
+        // 旧的一次性恢复码显示在发起新动作时立即丢弃；成功响应会带来新的一组。
+        self.two_factor_recovery = None;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::TwoFactorRegenerate,
+        })
+    }
+
+    /// 应用 regenerate 结果：成功时旧恢复码已由服务器作废，新的一组只在此处交给界面。
+    pub fn finish_two_factor_regenerate(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<TwoFactorRecoveryCodes, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::TwoFactorRegenerate
+            || ticket.form != self.form_generation
+            || self.two_factor_pending != Some(TwoFactorOperation::Regenerate)
+        {
+            return Vec::new();
+        }
+        self.two_factor_pending = None;
+        match result {
+            Ok(codes) => {
+                self.record_recovery_codes(codes);
+                Vec::new()
+            }
+            Err(error) => {
+                if matches!(
+                    TwoFactorActionError::from_client(&error),
+                    TwoFactorActionError::Unauthenticated
+                ) {
+                    return self.fail_unauthenticated();
+                }
+                self.two_factor_error = Some(TwoFactorActionError::from_client(&error));
+                Vec::new()
+            }
+        }
+    }
+
+    /// 开始停用 2FA；有口令账号必须先在本地提供当前口令。
+    pub fn begin_two_factor_disable(&mut self, password: &str) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        if !matches!(
+            &self.two_factor_status,
+            TwoFactorStatusPhase::Loaded(status) if status.enabled
+        ) {
+            return None;
+        }
+        if self.current_password_required() && password.is_empty() {
+            self.two_factor_error = Some(TwoFactorActionError::CurrentPasswordRequired);
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.two_factor_pending = Some(TwoFactorOperation::Disable);
+        self.two_factor_error = None;
+        self.two_factor_recovery = None;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::TwoFactorDisable,
+        })
+    }
+
+    /// 应用停用结果：成功时采用服务器返回的停用状态并丢弃所有恢复码显示。
+    pub fn finish_two_factor_disable(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<TwoFactorStatus, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::TwoFactorDisable
+            || ticket.form != self.form_generation
+            || self.two_factor_pending != Some(TwoFactorOperation::Disable)
+        {
+            return Vec::new();
+        }
+        self.two_factor_pending = None;
+        match result {
+            Ok(status) => {
+                self.two_factor_status = TwoFactorStatusPhase::Loaded(status);
+                self.two_factor_setup = None;
+                self.two_factor_recovery = None;
+                self.two_factor_error = None;
+                Vec::new()
+            }
+            Err(error) => {
+                if matches!(
+                    TwoFactorActionError::from_client(&error),
+                    TwoFactorActionError::Unauthenticated
+                ) {
+                    return self.fail_unauthenticated();
+                }
+                self.two_factor_error = Some(TwoFactorActionError::from_client(&error));
+                Vec::new()
+            }
+        }
+    }
+
+    /// 关闭一次性恢复码显示；返回是否确实有恢复码被丢弃。
+    pub fn dismiss_two_factor_recovery_codes(&mut self) -> bool {
+        self.two_factor_recovery.take().is_some()
+    }
+
+    /// 输入变化时清除两步验证动作失败反馈；返回是否发生变化。
+    pub fn clear_two_factor_action_error(&mut self) -> bool {
+        self.two_factor_error.take().is_some()
+    }
+
+    /// 开始读取 API 密钥列表；重新读取会丢弃尚未关闭的一次性明文 key。
+    pub fn begin_api_keys_load(&mut self) -> Option<ProfileTicket> {
+        if self.phase != ProfilePhase::Ready
+            || self.logout_pending()
+            || self.forms_submitting()
+            || self.api_keys == ApiKeysPhase::Loading
+        {
+            return None;
+        }
+        self.api_keys = ApiKeysPhase::Loading;
+        self.api_key_error = None;
+        self.created_api_key = None;
+        self.api_key_revoke_confirm = None;
+        self.api_key_revoke_target = None;
+        self.api_key_refresh_required = false;
+        Some(ProfileTicket {
+            session: self.session_generation,
+            logout: self.logout_generation,
+            kind: ProfileTicketKind::ApiKeysLoad,
+        })
+    }
+
+    /// 应用 `list_api_keys` 的结果；401 结束整个页面会话，其余失败可重试。
+    pub fn finish_api_keys_load(
+        &mut self,
+        ticket: ProfileTicket,
+        result: Result<Vec<ApiKey>, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileTicketKind::ApiKeysLoad
+            || ticket.session != self.session_generation
+            || self.phase != ProfilePhase::Ready
+            || self.api_keys != ApiKeysPhase::Loading
+            || self.logout_pending()
+        {
+            return Vec::new();
+        }
+        match result {
+            Ok(keys) => {
+                self.api_keys = ApiKeysPhase::Loaded(keys);
+                self.api_key_error = None;
+                Vec::new()
+            }
+            Err(error) => {
+                let error = ApiKeyActionError::from_client(&error);
+                if error == ApiKeyActionError::Unauthenticated {
+                    self.fail_unauthenticated()
+                } else {
+                    self.api_keys = ApiKeysPhase::Failed(error);
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// 在创建表单中切换一个白名单 scope；忙碌或未知 scope 时返回 `false`。
+    pub fn toggle_api_key_scope(&mut self, scope: &str) -> bool {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return false;
+        }
+        let Some(index) = API_KEY_ALLOWED_SCOPES
+            .iter()
+            .position(|allowed| *allowed == scope)
+        else {
+            return false;
+        };
+        self.api_key_scope_selection[index] = !self.api_key_scope_selection[index];
+        self.api_key_error = None;
+        self.created_api_key = None;
+        true
+    }
+
+    /// 关闭/丢弃一次性明文 key；返回是否确实丢弃了一个已展示的 key。
+    pub fn dismiss_created_api_key(&mut self) -> bool {
+        self.created_api_key.take().is_some()
+    }
+
+    /// 清除上一次 API 密钥操作失败反馈；返回是否发生变化。
+    pub fn clear_api_key_action_error(&mut self) -> bool {
+        self.api_key_error.take().is_some()
+    }
+
+    /// 开始创建 API 密钥；要求列表已成功加载且没有其他账号写操作。
+    ///
+    /// 本地校验失败会写入 [`ApiKeyActionError`] 且不发请求。任何新创建尝试都会先丢弃
+    /// 上一次尚未关闭的一次性明文 key。
+    pub fn begin_api_key_create(
+        &mut self,
+        raw_name: &str,
+        scopes: &[String],
+    ) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready
+            || self.logout_pending()
+            || self.forms_submitting()
+            || !matches!(self.api_keys, ApiKeysPhase::Loaded(_))
+        {
+            return None;
+        }
+        self.created_api_key = None;
+        self.api_key_revoke_confirm = None;
+        self.api_key_revoke_target = None;
+        if let Err(error) = normalize_api_key_name_input(raw_name) {
+            self.api_key_error = Some(error);
+            return None;
+        }
+        if let Err(error) = normalize_api_key_scopes_input(scopes) {
+            self.api_key_error = Some(error);
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.api_key_pending = Some(ApiKeyOperation::Create);
+        self.api_key_error = None;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::ApiKeyCreate,
+        })
+    }
+
+    /// 应用 `create_api_key` 的结果；成功后保留元数据与一次性明文供界面展示。
+    pub fn finish_api_key_create(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<CreatedApiKey, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::ApiKeyCreate
+            || ticket.form != self.form_generation
+            || self.api_key_pending != Some(ApiKeyOperation::Create)
+        {
+            return Vec::new();
+        }
+        self.api_key_pending = None;
+        match result {
+            Ok(created) => {
+                if !displayable_created_api_key(&created) {
+                    self.api_key_error = Some(ApiKeyActionError::Client(ProfileError {
+                        kind: ProfileErrorKind::InvalidResponse,
+                        status: None,
+                    }));
+                    return Vec::new();
+                }
+                let metadata = created.api_key.clone();
+                if let ApiKeysPhase::Loaded(keys) = &mut self.api_keys {
+                    keys.retain(|key| key.id != metadata.id);
+                    keys.insert(0, metadata);
+                }
+                self.api_key_scope_selection = default_api_key_scope_selection();
+                self.created_api_key = Some(created);
+                self.api_key_error = None;
+                self.api_key_revoke_confirm = None;
+                Vec::new()
+            }
+            Err(error) => {
+                let error = ApiKeyActionError::from_client(&error);
+                if error == ApiKeyActionError::Unauthenticated {
+                    self.fail_unauthenticated()
+                } else {
+                    self.api_key_error = Some(error);
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// 第一次点击“吊销”：只进入待确认状态，不发送请求，同时丢弃一次性明文。
+    pub fn request_api_key_revoke(&mut self, id: &str) -> bool {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return false;
+        }
+        let Some(keys) = (match &self.api_keys {
+            ApiKeysPhase::Loaded(keys) => Some(keys),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if !keys.iter().any(|key| key.id == id && !key.revoked) {
+            return false;
+        }
+        if self.api_key_revoke_confirm.as_deref() == Some(id) {
+            return false;
+        }
+        self.created_api_key = None;
+        self.api_key_error = None;
+        self.api_key_revoke_confirm = Some(id.to_owned());
+        true
+    }
+
+    /// 取消尚未确认的吊销；请求在途时不可取消。
+    pub fn cancel_api_key_revoke(&mut self) -> bool {
+        if self.api_key_pending.is_some() {
+            return false;
+        }
+        self.api_key_revoke_confirm.take().is_some()
+    }
+
+    /// 第二次确认后开始吊销请求；没有待确认 id 或忙碌时返回 `None`。
+    pub fn begin_api_key_revoke(&mut self) -> Option<ProfileFormTicket> {
+        if self.phase != ProfilePhase::Ready || self.logout_pending() || self.forms_submitting() {
+            return None;
+        }
+        let id = self.api_key_revoke_confirm.clone()?;
+        let active = match &self.api_keys {
+            ApiKeysPhase::Loaded(keys) => keys.iter().any(|key| key.id == id && !key.revoked),
+            _ => false,
+        };
+        if !active {
+            return None;
+        }
+        self.form_generation = self.form_generation.wrapping_add(1);
+        self.created_api_key = None;
+        self.api_key_pending = Some(ApiKeyOperation::Revoke);
+        self.api_key_revoke_target = Some(id);
+        self.api_key_error = None;
+        Some(ProfileFormTicket {
+            form: self.form_generation,
+            kind: ProfileFormTicketKind::ApiKeyRevoke,
+        })
+    }
+
+    /// 应用吊销结果；只有匹配目标且带 `revokedAt` 的服务器回执才会更新列表。
+    ///
+    /// 成功时列表项被服务器回执替换（包含已吊销标记与时间），并请求页面再刷新一次列表。
+    /// 失败不乐观修改列表；401 会结束整个页面会话。
+    pub fn finish_api_key_revoke(
+        &mut self,
+        ticket: ProfileFormTicket,
+        result: Result<ApiKey, ClientError>,
+    ) -> Vec<ProfileEvent> {
+        if ticket.kind != ProfileFormTicketKind::ApiKeyRevoke
+            || ticket.form != self.form_generation
+            || self.api_key_pending != Some(ApiKeyOperation::Revoke)
+        {
+            return Vec::new();
+        }
+        self.api_key_pending = None;
+        let target = self.api_key_revoke_target.take().unwrap_or_default();
+        match result {
+            Ok(receipt) => {
+                let valid = receipt.id == target && receipt.revoked && receipt.revoked_at.is_some();
+                let target_index = match &self.api_keys {
+                    ApiKeysPhase::Loaded(keys) => keys.iter().position(|key| key.id == target),
+                    _ => None,
+                };
+                let Some(index) = target_index else {
+                    self.api_key_error = Some(ApiKeyActionError::Client(ProfileError {
+                        kind: ProfileErrorKind::InvalidResponse,
+                        status: None,
+                    }));
+                    return Vec::new();
+                };
+                if !valid {
+                    self.api_key_error = Some(ApiKeyActionError::Client(ProfileError {
+                        kind: ProfileErrorKind::InvalidResponse,
+                        status: None,
+                    }));
+                    return Vec::new();
+                }
+                if let ApiKeysPhase::Loaded(keys) = &mut self.api_keys {
+                    keys[index] = receipt;
+                }
+                self.api_key_revoke_confirm = None;
+                self.api_key_error = None;
+                self.api_key_refresh_required = true;
+                Vec::new()
+            }
+            Err(error) => {
+                let error = ApiKeyActionError::from_client(&error);
+                if error == ApiKeyActionError::Unauthenticated {
+                    self.fail_unauthenticated()
+                } else {
+                    self.api_key_error = Some(error);
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    fn current_password_required(&self) -> bool {
+        self.user
+            .as_ref()
+            .and_then(|user| user.password_set)
+            .unwrap_or(true)
+    }
+
+    fn record_recovery_codes(&mut self, codes: TwoFactorRecoveryCodes) {
+        let (enabled_at, key_available) = match &self.two_factor_status {
+            TwoFactorStatusPhase::Loaded(status) => (status.enabled_at, status.key_available),
+            _ => (None, false),
+        };
+        self.two_factor_status = TwoFactorStatusPhase::Loaded(TwoFactorStatus {
+            enabled: true,
+            pending: false,
+            recovery_codes_left: codes.recovery_codes_left,
+            enabled_at,
+            key_available,
+        });
+        self.two_factor_setup = None;
+        self.two_factor_error = None;
+        self.two_factor_recovery = Some(codes.recovery_codes);
+    }
+
+    fn fail_unauthenticated(&mut self) -> Vec<ProfileEvent> {
+        self.phase = ProfilePhase::Unauthenticated;
+        self.user = None;
+        self.preferences = PreferencesPhase::NotLoaded;
+        self.logout = LogoutPhase::Idle;
+        self.logout_reason = None;
+        self.invalidate_forms();
+        vec![ProfileEvent::Unauthenticated]
     }
 
     /// 输入变化时清除上一次显示名更新的失败反馈；返回是否发生变化。
@@ -1217,9 +2300,9 @@ profile_text! {
     LanguageUnknown => ("未知语言", "Unknown language", "لغة غير معروفة"),
     SecurityTitle => ("账户与安全", "Account and security", "الحساب والأمان"),
     SecurityNote => (
-        "以下能力尚未提供后端接口，因此此处只做说明，不提供按钮或保存。",
-        "These capabilities have no backend yet; this page only documents them and offers no controls.",
-        "هذه الإمكانات لا تملك واجهة خلفية بعد؛ تعرض هذه الصفحة شرحًا فقط دون أزرار."
+        "两步验证与 API 密钥均由服务器真实提供；Windows Hello 仍没有客户端接口。API 密钥管理仅接受交互式登录会话，API Key 本身不能管理密钥。",
+        "Two-factor authentication and API keys are provided by the server. Windows Hello still has no client interface. API key management accepts only interactive sessions; API keys themselves cannot manage keys.",
+        "توفّر المصادقة الثنائية ومفاتيح API من الخادم. ما زالت Windows Hello بلا واجهة في العميل. تتطلب إدارة مفاتيح API جلسات تفاعلية فقط، ولا تستطيع مفاتيح API إدارة المفاتيح."
     ),
     EditProfile => ("编辑资料", "Edit profile", "تعديل الملف الشخصي"),
     EditDescription => (
@@ -1349,7 +2432,298 @@ profile_text! {
         "The server rejected the new password.",
         "رفض الخادم كلمة المرور الجديدة."
     ),
-    TwoFactor => ("双重验证（2FA）", "Two-factor authentication (2FA)", "المصادقة الثنائية (2FA)"),
+    TwoFactor => ("两步验证（2FA）", "Two-factor authentication (2FA)", "المصادقة الثنائية (2FA)"),
+    TwoFactorDescription => (
+        "使用身份验证器应用生成的一次性验证码保护登录。设置密钥和恢复码只在当前页面显示。",
+        "Protect sign-in with one-time codes from an authenticator app. The setup secret and recovery codes are only shown on this page.",
+        "احمِ تسجيل الدخول برموز مؤقتة من تطبيق مصادقة. يُعرض مفتاح الإعداد ورموز الاستعادة في هذه الصفحة فقط."
+    ),
+    TwoFactorLoading => (
+        "正在加载两步验证状态…",
+        "Loading two-factor status...",
+        "جارٍ تحميل حالة المصادقة الثنائية..."
+    ),
+    TwoFactorLoadFailed => (
+        "无法读取两步验证状态。",
+        "Could not load the two-factor status.",
+        "تعذّر تحميل حالة المصادقة الثنائية."
+    ),
+    TwoFactorEnabled => ("已启用", "Enabled", "مفعّلة"),
+    TwoFactorDisabled => ("未启用", "Not enabled", "غير مفعّلة"),
+    TwoFactorPending => ("设置待完成", "Setup pending", "الإعداد معلّق"),
+    TwoFactorStatusLabel => ("当前状态", "Current status", "الحالة الحالية"),
+    TwoFactorRemainingLabel => ("剩余恢复码", "Recovery codes left", "رموز الاستعادة المتبقية"),
+    TwoFactorRefresh => ("刷新状态", "Refresh status", "تحديث الحالة"),
+    TwoFactorStartSetup => ("开始设置", "Start setup", "بدء الإعداد"),
+    TwoFactorRestartSetup => ("重新生成设置密钥", "Generate a new setup secret", "إنشاء مفتاح إعداد جديد"),
+    TwoFactorSetupSubmitting => (
+        "正在生成设置密钥…",
+        "Generating setup secret...",
+        "جارٍ إنشاء مفتاح الإعداد..."
+    ),
+    TwoFactorPendingHint => (
+        "此账号已有待启用的设置，但服务器不会再次返回旧密钥。重新开始设置会生成新密钥，旧的待启用设置随即失效。",
+        "This account has a pending setup, but the server will not return the old secret again. Starting setup again generates a new secret and invalidates the pending one.",
+        "لهذا الحساب إعداد معلّق، لكن الخادم لن يعيد إرسال المفتاح القديم. بدء الإعداد مجددًا ينشئ مفتاحًا جديدًا ويُبطل الإعداد المعلّق."
+    ),
+    TwoFactorSetupTitle => ("1. 添加到身份验证器", "1. Add to your authenticator", "1. أضفها إلى تطبيق المصادقة"),
+    TwoFactorSetupDescription => (
+        "在身份验证器中手动输入下面的密钥，或导入 otpauth URI。请勿向他人分享该密钥。",
+        "Enter the secret below in your authenticator app, or import the otpauth URI. Do not share this secret.",
+        "أدخل المفتاح أدناه في تطبيق المصادقة، أو استورد عنوان otpauth URI. لا تشارك هذا المفتاح."
+    ),
+    TwoFactorSecretLabel => ("设置密钥", "Setup secret", "مفتاح الإعداد"),
+    TwoFactorUriLabel => ("otpauth URI", "otpauth URI", "عنوان otpauth URI"),
+    TwoFactorCopy => ("复制", "Copy", "نسخ"),
+    TwoFactorCopyHint => (
+        "密钥和 URI 不会自动复制，也不会保存到本机。复制操作只在你点击按钮时发生。",
+        "The secret and URI are not copied automatically and are not saved on this device. Copying only happens when you press the button.",
+        "لا يُنسخ المفتاح والعنوان تلقائيًا ولا يُحفظان على هذا الجهاز. يحدث النسخ فقط عند الضغط على الزر."
+    ),
+    TwoFactorEnableTitle => ("2. 输入验证码以启用", "2. Enter a code to enable", "2. أدخل رمزًا للتفعيل"),
+    TwoFactorCodeLabel => ("6 位验证码", "6-digit code", "رمز من 6 أرقام"),
+    TwoFactorCodePlaceholder => (
+        "身份验证器中的 6 位数字",
+        "6 digits from your authenticator",
+        "6 أرقام من تطبيق المصادقة"
+    ),
+    TwoFactorEnable => ("启用两步验证", "Enable two-factor authentication", "تفعيل المصادقة الثنائية"),
+    TwoFactorEnabling => ("正在启用…", "Enabling...", "جارٍ التفعيل..."),
+    TwoFactorRecoveryTitle => ("恢复码", "Recovery codes", "رموز الاستعادة"),
+    TwoFactorRecoveryWarning => (
+        "这些恢复码仅显示这一次。请立即保存到安全的地方；关闭后无法再次查看。",
+        "These recovery codes are shown only once. Save them somewhere safe now; after you close them they cannot be shown again.",
+        "تُعرض رموز الاستعادة هذه مرة واحدة فقط. احفظها في مكان آمن الآن؛ بعد إغلاقها لا يمكن عرضها مجددًا."
+    ),
+    TwoFactorRecoveryDismiss => (
+        "我已保存，关闭恢复码",
+        "I saved them, close recovery codes",
+        "حفظتها، أغلق رموز الاستعادة"
+    ),
+    TwoFactorRegenerate => ("重新生成恢复码", "Regenerate recovery codes", "إعادة إنشاء رموز الاستعادة"),
+    TwoFactorRegenerating => ("正在重新生成…", "Regenerating...", "جارٍ إعادة الإنشاء..."),
+    TwoFactorRegenerateHint => (
+        "重新生成后，旧恢复码立即全部失效。",
+        "Regenerating immediately invalidates all old recovery codes.",
+        "إعادة الإنشاء تُبطل جميع رموز الاستعادة القديمة فورًا."
+    ),
+    TwoFactorDisable => ("停用两步验证", "Disable two-factor authentication", "تعطيل المصادقة الثنائية"),
+    TwoFactorDisabling => ("正在停用…", "Disabling...", "جارٍ التعطيل..."),
+    TwoFactorDisableHint => (
+        "停用后，登录只需密码，现有恢复码全部失效。",
+        "After disabling, sign-in only needs a password and all recovery codes stop working.",
+        "بعد التعطيل، يكفي تسجيل الدخول بكلمة المرور فقط وتتوقف جميع رموز الاستعادة عن العمل."
+    ),
+    TwoFactorPasswordLabel => ("当前密码", "Current password", "كلمة المرور الحالية"),
+    TwoFactorPasswordPlaceholder => (
+        "输入当前密码以继续",
+        "Enter your current password to continue",
+        "أدخل كلمة المرور الحالية للمتابعة"
+    ),
+    TwoFactorPasswordRequiredHint => (
+        "重新生成恢复码或停用需要验证当前密码。密码只随本次请求发送，不会保存。",
+        "Regenerating recovery codes or disabling requires your current password. The password is sent only with this request and is not saved.",
+        "تتطلب إعادة إنشاء رموز الاستعادة أو التعطيل كلمة المرور الحالية. تُرسل كلمة المرور مع هذا الطلب فقط ولا تُحفظ."
+    ),
+    TwoFactorPasswordlessHint => (
+        "此账号没有密码，服务器会跳过口令复核。",
+        "This account has no password, so the server skips password re-authentication.",
+        "لا توجد كلمة مرور لهذا الحساب، لذا يتخطى الخادم إعادة التحقق بكلمة المرور."
+    ),
+    TwoFactorNoKeyHint => (
+        "服务器当前没有可用的两步验证加密密钥：无法设置或启用 TOTP。已启用的账号仍可使用恢复码登录、重新生成恢复码或停用。",
+        "The server has no usable two-factor encryption key right now, so TOTP setup and enabling are unavailable. Accounts with 2FA already enabled can still sign in with recovery codes, regenerate codes, or disable it.",
+        "لا يوجد لدى الخادم حاليًا مفتاح تشفير صالح للمصادقة الثنائية، لذا يتعذّر إعداد TOTP أو تفعيله. يمكن للحسابات المفعّلة تسجيل الدخول برموز الاستعادة أو إعادة إنشائها أو تعطيل المصادقة."
+    ),
+    TwoFactorInvalidCode => (
+        "验证码错误或已过期。请确认身份验证器的时间后重试。",
+        "That verification code is wrong or expired. Check your authenticator's clock and try again.",
+        "رمز التحقق غير صحيح أو منتهي الصلاحية. تحقّق من وقت تطبيق المصادقة وحاول مرة أخرى."
+    ),
+    TwoFactorAlreadyEnabled => (
+        "两步验证已经启用。请刷新状态。",
+        "Two-factor authentication is already enabled. Refresh the status.",
+        "المصادقة الثنائية مفعّلة بالفعل. حدّث الحالة."
+    ),
+    TwoFactorNotEnabled => (
+        "两步验证当前未启用。请刷新状态。",
+        "Two-factor authentication is not enabled. Refresh the status.",
+        "المصادقة الثنائية غير مفعّلة. حدّث الحالة."
+    ),
+    TwoFactorSetupRequired => (
+        "请先开始设置，再输入验证码启用。",
+        "Start setup first, then enter the code to enable it.",
+        "ابدأ الإعداد أولًا ثم أدخل الرمز للتفعيل."
+    ),
+    TwoFactorLocalBootstrapForbidden => (
+        "本地免密登录（local bootstrap）已开启，本地 owner 不能启用两步验证。请先关闭本地免密登录，为该账号设置密码，再用“密码 + 验证码”登录后启用。",
+        "Local passwordless sign-in (local bootstrap) is active, so the local owner cannot enable two-factor authentication. Turn off local bootstrap, set a password for the account, then sign in with a password and verification code before enabling it.",
+        "تسجيل الدخول المحلي بدون كلمة مرور (local bootstrap) مفعّل، لذا لا يمكن للمالك المحلي تفعيل المصادقة الثنائية. عطّل local bootstrap وعيّن كلمة مرور للحساب ثم سجّل الدخول بكلمة المرور ورمز التحقق قبل التفعيل."
+    ),
+    TwoFactorCurrentPasswordRequired => (
+        "请输入当前密码。",
+        "Enter your current password.",
+        "أدخل كلمة المرور الحالية."
+    ),
+    TwoFactorCurrentPasswordIncorrect => (
+        "当前密码不正确。",
+        "Current password is incorrect.",
+        "كلمة المرور الحالية غير صحيحة."
+    ),
+    TwoFactorRateLimited => (
+        "操作过于频繁，请稍后再试。",
+        "Too many attempts. Wait a moment and try again.",
+        "محاولات كثيرة جدًا. انتظر قليلًا ثم حاول مرة أخرى."
+    ),
+    TwoFactorKeyUnavailable => (
+        "服务器没有可用的两步验证加密密钥，无法完成该操作。",
+        "The server's two-factor encryption key is unavailable, so this action cannot be completed.",
+        "مفتاح تشفير المصادقة الثنائية غير متاح على الخادم، لذا يتعذّر إكمال هذا الإجراء."
+    ),
+    TwoFactorUnavailable => (
+        "当前部署没有可用的两步验证存储，无法完成该操作。",
+        "This deployment has no usable two-factor storage, so this action cannot be completed.",
+        "لا يتوفر تخزين للمصادقة الثنائية في هذا النشر، لذا يتعذّر إكمال هذا الإجراء."
+    ),
+    TwoFactorForbidden => (
+        "当前会话无权管理两步验证。API 密钥不能管理两步验证，请使用登录会话。",
+        "This session cannot manage two-factor authentication. API keys cannot manage 2FA; use a signed-in session.",
+        "لا تملك هذه الجلسة صلاحية إدارة المصادقة الثنائية. لا يمكن لمفاتيح API إدارة 2FA؛ استخدم جلسة تسجيل دخول."
+    ),
+    TwoFactorConflict => (
+        "两步验证状态已变化，请刷新后重试。",
+        "The two-factor state has changed. Refresh and try again.",
+        "تغيّرت حالة المصادقة الثنائية. حدّث الحالة وحاول مرة أخرى."
+    ),
+    ApiKeysDescription => (
+        "创建和管理此账号的 API 密钥。脚本只能使用所选权限；管理密钥需要交互式登录会话。",
+        "Create and manage API keys for this account. Scripts receive only the selected scopes; managing keys requires an interactive signed-in session.",
+        "أنشئ مفاتيح API لهذا الحساب وأدرها. تتلقى البرامج النصية النطاقات المختارة فقط، وتتطلب إدارة المفاتيح جلسة تسجيل دخول تفاعلية."
+    ),
+    ApiKeysSessionOnlyHint => (
+        "管理操作仅接受交互式登录会话；使用 API Key 访问会返回 403。",
+        "Management accepts only interactive sign-in sessions; an API key gets 403 here.",
+        "تقبل الإدارة جلسات تسجيل الدخول التفاعلية فقط؛ ويحصل مفتاح API على 403 هنا."
+    ),
+    ApiKeysNoAdminHint => (
+        "只提供 chat:read、chat:write、tools:execute，不提供管理员权限。",
+        "Only chat:read, chat:write, and tools:execute are available; administrative permissions are never offered.",
+        "تتوفر فقط chat:read وchat:write وtools:execute؛ ولا تُعرض صلاحيات إدارية أبدًا."
+    ),
+    ApiKeysLoading => (
+        "正在加载 API 密钥…",
+        "Loading API keys…",
+        "جارٍ تحميل مفاتيح API…"
+    ),
+    ApiKeysLoadFailed => (
+        "无法加载 API 密钥列表。",
+        "Could not load the API key list.",
+        "تعذّر تحميل قائمة مفاتيح API."
+    ),
+    ApiKeysEmpty => (
+        "还没有 API 密钥。使用下方表单创建第一把。",
+        "No API keys yet. Create your first key with the form below.",
+        "لا توجد مفاتيح API بعد. أنشئ أول مفتاح باستخدام النموذج أدناه."
+    ),
+    ApiKeysRefresh => ("刷新列表", "Refresh list", "تحديث القائمة"),
+    ApiKeysCreateTitle => ("创建 API 密钥", "Create an API key", "إنشاء مفتاح API"),
+    ApiKeysNameLabel => ("密钥名称", "Key name", "اسم المفتاح"),
+    ApiKeysNamePlaceholder => (
+        "例如：笔记本电脑",
+        "For example: laptop",
+        "مثلًا: حاسوب محمول"
+    ),
+    ApiKeysScopesLabel => ("权限范围（scopes）", "Scopes", "النطاقات"),
+    ApiKeysScopesHint => (
+        "默认仅勾选 chat:read。只勾选脚本真正需要的权限。",
+        "chat:read is selected by default. Select only the scopes your script actually needs.",
+        "chat:read محدّد افتراضيًا. اختر فقط النطاقات التي يحتاجها البرنامج النصي فعلًا."
+    ),
+    ApiKeysCreate => ("创建密钥", "Create key", "إنشاء المفتاح"),
+    ApiKeysCreating => ("正在创建…", "Creating…", "جارٍ الإنشاء…"),
+    ApiKeysCreatedTitle => (
+        "新 API 密钥（仅显示一次）",
+        "New API key (shown once)",
+        "مفتاح API الجديد (يُعرض مرة واحدة)"
+    ),
+    ApiKeysCreatedWarning => (
+        "请立即复制并安全保存。关闭此面板、刷新或开始新的操作后，将无法再次查看完整密钥。",
+        "Copy and store it securely now. Once you close this panel, refresh, or start another action, the full key cannot be viewed again.",
+        "انسخه واحفظه بأمان الآن. بعد إغلاق هذه اللوحة أو التحديث أو بدء إجراء آخر، لن يمكن عرض المفتاح الكامل مرة أخرى."
+    ),
+    ApiKeysCreatedLabel => ("完整密钥", "Full key", "المفتاح الكامل"),
+    ApiKeysCopy => ("复制密钥", "Copy key", "نسخ المفتاح"),
+    ApiKeysDismiss => (
+        "我已保存，关闭",
+        "I saved it, close",
+        "حفظته، أغلق"
+    ),
+    ApiKeysStatusActive => ("有效", "Active", "نشط"),
+    ApiKeysStatusRevoked => ("已吊销", "Revoked", "ملغى"),
+    ApiKeysScopes => ("权限范围", "Scopes", "النطاقات"),
+    ApiKeysCreatedAt => ("创建时间", "Created", "تاريخ الإنشاء"),
+    ApiKeysLastUsedAt => ("最近使用", "Last used", "آخر استخدام"),
+    ApiKeysNeverUsed => ("从未使用", "Never used", "لم يُستخدم أبدًا"),
+    ApiKeysRevokedAt => ("吊销时间", "Revoked at", "وقت الإلغاء"),
+    ApiKeysRevoke => ("吊销", "Revoke", "إلغاء"),
+    ApiKeysRevoking => ("正在吊销…", "Revoking…", "جارٍ الإلغاء…"),
+    ApiKeysRevokeConfirmWarning => (
+        "吊销会立即生效且不可恢复。确认吊销这把密钥？",
+        "Revocation takes effect immediately and cannot be undone. Revoke this key?",
+        "يسري الإلغاء فورًا ولا يمكن التراجع عنه. هل تريد إلغاء هذا المفتاح؟"
+    ),
+    ApiKeysRevokeConfirm => ("确认吊销", "Confirm revoke", "تأكيد الإلغاء"),
+    ApiKeysRevokeCancel => ("取消", "Cancel", "إلغاء"),
+    ApiKeysNameRequired => (
+        "请输入密钥名称。",
+        "Enter a key name.",
+        "أدخل اسم المفتاح."
+    ),
+    ApiKeysNameTooLong => (
+        "密钥名称不能超过 128 个字符。",
+        "Key name must be at most 128 characters.",
+        "يجب ألا يتجاوز اسم المفتاح 128 حرفًا."
+    ),
+    ApiKeysScopesRequired => (
+        "至少选择一个权限范围。",
+        "Select at least one scope.",
+        "اختر نطاقًا واحدًا على الأقل."
+    ),
+    ApiKeysScopesInvalid => (
+        "包含不支持的权限范围。",
+        "The selection contains an unsupported scope.",
+        "يتضمن الاختيار نطاقًا غير مدعوم."
+    ),
+    ApiKeysErrorBadRequest => (
+        "服务器拒绝了该请求（例如达到有效密钥上限）。请检查输入后重试。",
+        "The server rejected the request (for example, the active-key limit was reached). Check the input and try again.",
+        "رفض الخادم الطلب (مثلًا بلغ عدد المفاتيح النشطة الحد). تحقّق من الإدخال وحاول مرة أخرى."
+    ),
+    ApiKeysErrorForbidden => (
+        "当前会话无权管理 API 密钥；请使用交互式登录会话。",
+        "This session cannot manage API keys; sign in with an interactive session.",
+        "لا تستطيع هذه الجلسة إدارة مفاتيح API؛ سجّل الدخول بجلسة تفاعلية."
+    ),
+    ApiKeysErrorNotFound => (
+        "找不到该 API 密钥，它可能已被吊销或删除。",
+        "The API key could not be found; it may already be revoked or deleted.",
+        "تعذّر العثور على مفتاح API؛ ربما أُلغي أو حُذف بالفعل."
+    ),
+    ApiKeysErrorConflict => (
+        "API 密钥状态已变化，请刷新列表后重试。",
+        "The API key state changed. Refresh the list and try again.",
+        "تغيّرت حالة مفتاح API. حدّث القائمة وحاول مرة أخرى."
+    ),
+    ApiKeysErrorRateLimited => (
+        "请求过于频繁，请稍后再试。",
+        "Too many requests. Try again shortly.",
+        "طلبات كثيرة جدًا. حاول مرة أخرى بعد قليل."
+    ),
+    ApiKeysErrorServiceUnavailable => (
+        "API 密钥服务暂时不可用，请稍后重试。",
+        "The API key service is temporarily unavailable. Try again later.",
+        "خدمة مفاتيح API غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا."
+    ),
     WindowsHello => ("Windows Hello", "Windows Hello", "Windows Hello"),
     ApiKeys => ("API 密钥", "API keys", "مفاتيح API"),
     NotSupported => ("尚未支持", "Not supported yet", "غير مدعوم بعد"),
@@ -1484,6 +2858,146 @@ fn error_text(lang: Lang, error: &ProfileError) -> String {
         ProfileErrorKind::Unsupported => ProfileText::ErrorUnsupported,
     };
     text(lang, key).to_owned()
+}
+
+/// 两步验证动作失败的可读文案；只使用稳定分类，不回显服务器原文、密码或验证码。
+fn two_factor_action_message(lang: Lang, error: &TwoFactorActionError) -> String {
+    match error {
+        TwoFactorActionError::InvalidCode => {
+            text(lang, ProfileText::TwoFactorInvalidCode).to_owned()
+        }
+        TwoFactorActionError::AlreadyEnabled => {
+            text(lang, ProfileText::TwoFactorAlreadyEnabled).to_owned()
+        }
+        TwoFactorActionError::NotEnabled => text(lang, ProfileText::TwoFactorNotEnabled).to_owned(),
+        TwoFactorActionError::SetupRequired => {
+            text(lang, ProfileText::TwoFactorSetupRequired).to_owned()
+        }
+        TwoFactorActionError::LocalBootstrapForbidden => {
+            text(lang, ProfileText::TwoFactorLocalBootstrapForbidden).to_owned()
+        }
+        TwoFactorActionError::CurrentPasswordRequired => {
+            text(lang, ProfileText::TwoFactorCurrentPasswordRequired).to_owned()
+        }
+        TwoFactorActionError::CurrentPasswordIncorrect => {
+            text(lang, ProfileText::TwoFactorCurrentPasswordIncorrect).to_owned()
+        }
+        TwoFactorActionError::RateLimited => {
+            text(lang, ProfileText::TwoFactorRateLimited).to_owned()
+        }
+        TwoFactorActionError::KeyUnavailable => {
+            text(lang, ProfileText::TwoFactorKeyUnavailable).to_owned()
+        }
+        TwoFactorActionError::Unavailable => {
+            text(lang, ProfileText::TwoFactorUnavailable).to_owned()
+        }
+        TwoFactorActionError::Forbidden => text(lang, ProfileText::TwoFactorForbidden).to_owned(),
+        TwoFactorActionError::Conflict => text(lang, ProfileText::TwoFactorConflict).to_owned(),
+        TwoFactorActionError::Unauthenticated => {
+            text(lang, ProfileText::ErrorUnauthenticated).to_owned()
+        }
+        TwoFactorActionError::Client(error) => error_text(lang, error),
+    }
+}
+
+fn default_api_key_scope_selection() -> [bool; 3] {
+    let mut selected = [false; 3];
+    if let Some(index) = API_KEY_ALLOWED_SCOPES
+        .iter()
+        .position(|scope| *scope == API_KEY_DEFAULT_SCOPE)
+    {
+        selected[index] = true;
+    }
+    selected
+}
+
+fn normalize_api_key_name_input(raw: &str) -> Result<String, ApiKeyActionError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ApiKeyActionError::NameRequired);
+    }
+    if name.chars().count() > API_KEY_NAME_MAX_CHARS {
+        return Err(ApiKeyActionError::NameTooLong);
+    }
+    Ok(name.to_owned())
+}
+
+fn normalize_api_key_scopes_input(scopes: &[String]) -> Result<Vec<String>, ApiKeyActionError> {
+    if scopes.is_empty() {
+        return Err(ApiKeyActionError::ScopesRequired);
+    }
+    if scopes
+        .iter()
+        .any(|scope| !API_KEY_ALLOWED_SCOPES.contains(&scope.as_str()))
+    {
+        return Err(ApiKeyActionError::InvalidScope);
+    }
+    Ok(API_KEY_ALLOWED_SCOPES
+        .iter()
+        .filter(|allowed| scopes.iter().any(|scope| scope == *allowed))
+        .map(|allowed| (*allowed).to_owned())
+        .collect())
+}
+
+fn lower_hex_byte(byte: u8) -> bool {
+    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+}
+
+fn displayable_created_api_key(created: &CreatedApiKey) -> bool {
+    const PREFIX: &str = "chiron_ak_";
+    let key = &created.key;
+    key.len() == PREFIX.len() + 64
+        && key.starts_with(PREFIX)
+        && key[PREFIX.len()..].bytes().all(lower_hex_byte)
+        && created.api_key.key_prefix == key[..16]
+        && created.api_key.key_suffix == key[key.len() - 4..]
+        && created.api_key.masked_key
+            == format!(
+                "{}...{}",
+                created.api_key.key_prefix, created.api_key.key_suffix
+            )
+        && !created.api_key.id.trim().is_empty()
+        && !created.api_key.name.trim().is_empty()
+        && !created.api_key.scopes.is_empty()
+        && created
+            .api_key
+            .scopes
+            .iter()
+            .all(|scope| API_KEY_ALLOWED_SCOPES.contains(&scope.as_str()))
+        && !created.api_key.revoked
+}
+
+fn api_key_last_used_text(lang: Lang, last_used_at: Option<i64>) -> String {
+    match last_used_at {
+        Some(timestamp) => format_utc_datetime(timestamp),
+        None => text(lang, ProfileText::ApiKeysNeverUsed).to_owned(),
+    }
+}
+
+/// API 密钥操作失败的可读文案；只使用稳定分类，不回显服务器原文或 key。
+fn api_key_action_message(lang: Lang, error: &ApiKeyActionError) -> String {
+    match error {
+        ApiKeyActionError::NameRequired => text(lang, ProfileText::ApiKeysNameRequired).to_owned(),
+        ApiKeyActionError::NameTooLong => text(lang, ProfileText::ApiKeysNameTooLong).to_owned(),
+        ApiKeyActionError::ScopesRequired => {
+            text(lang, ProfileText::ApiKeysScopesRequired).to_owned()
+        }
+        ApiKeyActionError::InvalidScope => text(lang, ProfileText::ApiKeysScopesInvalid).to_owned(),
+        ApiKeyActionError::BadRequest => text(lang, ProfileText::ApiKeysErrorBadRequest).to_owned(),
+        ApiKeyActionError::Forbidden => text(lang, ProfileText::ApiKeysErrorForbidden).to_owned(),
+        ApiKeyActionError::NotFound => text(lang, ProfileText::ApiKeysErrorNotFound).to_owned(),
+        ApiKeyActionError::Conflict => text(lang, ProfileText::ApiKeysErrorConflict).to_owned(),
+        ApiKeyActionError::RateLimited => {
+            text(lang, ProfileText::ApiKeysErrorRateLimited).to_owned()
+        }
+        ApiKeyActionError::ServiceUnavailable => {
+            text(lang, ProfileText::ApiKeysErrorServiceUnavailable).to_owned()
+        }
+        ApiKeyActionError::Unauthenticated => {
+            text(lang, ProfileText::ErrorUnauthenticated).to_owned()
+        }
+        ApiKeyActionError::Client(error) => error_text(lang, error),
+    }
 }
 
 /// 将显示名输入归一化并校验；规则与网关一致（trim、非空、最多 128 字符）。
@@ -1648,8 +3162,11 @@ struct ProfileInputs {
     current_password: Entity<InputState>,
     new_password: Entity<InputState>,
     confirm_password: Entity<InputState>,
+    two_factor_code: Entity<InputState>,
+    two_factor_password: Entity<InputState>,
+    api_key_name: Entity<InputState>,
     placeholder_lang: Lang,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 7],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1658,6 +3175,9 @@ enum ProfileInputKind {
     CurrentPassword,
     NewPassword,
     ConfirmPassword,
+    TwoFactorCode,
+    TwoFactorPassword,
+    ApiKeyName,
 }
 
 /// 可独立挂载的 Profile 页面实体。
@@ -1783,6 +3303,61 @@ impl ProfilePage {
     /// 口令修改表单状态。
     pub fn password_change_phase(&self) -> &PasswordChangePhase {
         self.controller.password_change_phase()
+    }
+
+    /// 两步验证状态的加载阶段。
+    pub fn two_factor_status_phase(&self) -> &TwoFactorStatusPhase {
+        self.controller.two_factor_status_phase()
+    }
+
+    /// 当前待启用的两步验证设置材料（setup 成功后、enable 成功前）。
+    pub fn two_factor_setup(&self) -> Option<&TwoFactorSetup> {
+        self.controller.two_factor_setup()
+    }
+
+    /// 正在进行的两步验证动作。
+    pub fn two_factor_pending(&self) -> Option<TwoFactorOperation> {
+        self.controller.two_factor_pending()
+    }
+
+    /// 最近一次两步验证动作的失败分类。
+    pub fn two_factor_action_error(&self) -> Option<&TwoFactorActionError> {
+        self.controller.two_factor_action_error()
+    }
+
+    /// 一次性恢复码（仅 enable / regenerate 成功后存在，关闭或刷新即丢弃）。
+    pub fn two_factor_recovery_codes(&self) -> Option<&[String]> {
+        self.controller.two_factor_recovery_codes()
+    }
+
+    /// API 密钥列表的加载阶段。
+    pub fn api_keys_phase(&self) -> &ApiKeysPhase {
+        self.controller.api_keys_phase()
+    }
+
+    /// 正在进行中的 API 密钥写操作。
+    pub fn api_key_pending(&self) -> Option<ApiKeyOperation> {
+        self.controller.api_key_pending()
+    }
+
+    /// 最近一次 API 密钥操作失败分类（不含服务器原文或明文）。
+    pub fn api_key_action_error(&self) -> Option<&ApiKeyActionError> {
+        self.controller.api_key_action_error()
+    }
+
+    /// 当前仅应展示一次的创建结果；关闭、刷新或新操作后为空。
+    pub fn created_api_key(&self) -> Option<&CreatedApiKey> {
+        self.controller.api_key_created()
+    }
+
+    /// 当前勾选且将随创建请求发送的 scopes。
+    pub fn selected_api_key_scopes(&self) -> Vec<String> {
+        self.controller.selected_api_key_scopes()
+    }
+
+    /// 已经请求吊销、等待二次确认的 key id。
+    pub fn api_key_revoke_confirm(&self) -> Option<&str> {
+        self.controller.api_key_revoke_confirm()
     }
 
     /// 是否有账号写操作（显示名、改密或登出）正在进行。
@@ -1937,6 +3512,9 @@ impl ProfilePage {
         let current_placeholder = text(lang, ProfileText::CurrentPasswordPlaceholder);
         let new_placeholder = text(lang, ProfileText::NewPasswordPlaceholder);
         let confirm_placeholder = text(lang, ProfileText::ConfirmPasswordPlaceholder);
+        let two_factor_code_placeholder = text(lang, ProfileText::TwoFactorCodePlaceholder);
+        let two_factor_password_placeholder = text(lang, ProfileText::TwoFactorPasswordPlaceholder);
+        let api_key_name_placeholder = text(lang, ProfileText::ApiKeysNamePlaceholder);
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(name_placeholder)
@@ -1957,6 +3535,15 @@ impl ProfilePage {
                 .placeholder(confirm_placeholder)
                 .masked(true)
         });
+        let two_factor_code =
+            cx.new(|cx| InputState::new(window, cx).placeholder(two_factor_code_placeholder));
+        let two_factor_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(two_factor_password_placeholder)
+                .masked(true)
+        });
+        let api_key_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(api_key_name_placeholder));
         let name_subscription = cx.subscribe(&name, |this: &mut Self, _input, event, cx| {
             this.on_form_input_event(ProfileInputKind::Name, event, cx);
         });
@@ -1971,17 +3558,37 @@ impl ProfilePage {
             cx.subscribe(&confirm_password, |this: &mut Self, _input, event, cx| {
                 this.on_form_input_event(ProfileInputKind::ConfirmPassword, event, cx);
             });
+        let two_factor_code_subscription =
+            cx.subscribe(&two_factor_code, |this: &mut Self, _input, event, cx| {
+                this.on_form_input_event(ProfileInputKind::TwoFactorCode, event, cx);
+            });
+        let two_factor_password_subscription = cx.subscribe(
+            &two_factor_password,
+            |this: &mut Self, _input, event, cx| {
+                this.on_form_input_event(ProfileInputKind::TwoFactorPassword, event, cx);
+            },
+        );
+        let api_key_name_subscription =
+            cx.subscribe(&api_key_name, |this: &mut Self, _input, event, cx| {
+                this.on_form_input_event(ProfileInputKind::ApiKeyName, event, cx);
+            });
         self.inputs = Some(ProfileInputs {
             name,
             current_password,
             new_password,
             confirm_password,
+            two_factor_code,
+            two_factor_password,
+            api_key_name,
             placeholder_lang: lang,
             _subscriptions: [
                 name_subscription,
                 current_subscription,
                 new_subscription,
                 confirm_subscription,
+                two_factor_code_subscription,
+                two_factor_password_subscription,
+                api_key_name_subscription,
             ],
         });
     }
@@ -2004,6 +3611,9 @@ impl ProfilePage {
         let current_password = inputs.current_password.clone();
         let new_password = inputs.new_password.clone();
         let confirm_password = inputs.confirm_password.clone();
+        let two_factor_code = inputs.two_factor_code.clone();
+        let two_factor_password = inputs.two_factor_password.clone();
+        let api_key_name = inputs.api_key_name.clone();
         cx.defer_in(window, move |_page, window, cx| {
             if let Some(value) = name_sync {
                 name.update(cx, |state, cx| {
@@ -2017,6 +3627,16 @@ impl ProfilePage {
                         state.set_masked(true, window, cx);
                     });
                 }
+                two_factor_code.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                two_factor_password.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                    state.set_masked(true, window, cx);
+                });
+                api_key_name.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
             }
         });
     }
@@ -2035,10 +3655,16 @@ impl ProfilePage {
         let current_password = inputs.current_password.clone();
         let new_password = inputs.new_password.clone();
         let confirm_password = inputs.confirm_password.clone();
+        let two_factor_code = inputs.two_factor_code.clone();
+        let two_factor_password = inputs.two_factor_password.clone();
+        let api_key_name = inputs.api_key_name.clone();
         let name_placeholder = text(lang, ProfileText::NamePlaceholder);
         let current_placeholder = text(lang, ProfileText::CurrentPasswordPlaceholder);
         let new_placeholder = text(lang, ProfileText::NewPasswordPlaceholder);
         let confirm_placeholder = text(lang, ProfileText::ConfirmPasswordPlaceholder);
+        let two_factor_code_placeholder = text(lang, ProfileText::TwoFactorCodePlaceholder);
+        let two_factor_password_placeholder = text(lang, ProfileText::TwoFactorPasswordPlaceholder);
+        let api_key_name_placeholder = text(lang, ProfileText::ApiKeysNamePlaceholder);
         cx.defer_in(window, move |_page, window, cx| {
             name.update(cx, |state, cx| {
                 state.set_placeholder(name_placeholder, window, cx);
@@ -2051,6 +3677,15 @@ impl ProfilePage {
             });
             confirm_password.update(cx, |state, cx| {
                 state.set_placeholder(confirm_placeholder, window, cx);
+            });
+            two_factor_code.update(cx, |state, cx| {
+                state.set_placeholder(two_factor_code_placeholder, window, cx);
+            });
+            two_factor_password.update(cx, |state, cx| {
+                state.set_placeholder(two_factor_password_placeholder, window, cx);
+            });
+            api_key_name.update(cx, |state, cx| {
+                state.set_placeholder(api_key_name_placeholder, window, cx);
             });
         });
     }
@@ -2067,10 +3702,22 @@ impl ProfilePage {
                 ProfileInputKind::CurrentPassword
                 | ProfileInputKind::NewPassword
                 | ProfileInputKind::ConfirmPassword => self.submit_password_form(cx),
+                ProfileInputKind::TwoFactorCode => self.submit_two_factor_enable(cx),
+                // 停用/重新生成有破坏性，必须由按钮显式触发，不因回车误操作。
+                ProfileInputKind::TwoFactorPassword => {}
+                ProfileInputKind::ApiKeyName => self.submit_api_key_create(cx),
             },
             InputEvent::Change => {
                 let changed = match kind {
                     ProfileInputKind::Name => self.controller.clear_name_error(),
+                    ProfileInputKind::TwoFactorCode | ProfileInputKind::TwoFactorPassword => {
+                        self.controller.clear_two_factor_action_error()
+                    }
+                    ProfileInputKind::ApiKeyName => {
+                        let error_cleared = self.controller.clear_api_key_action_error();
+                        let key_cleared = self.controller.dismiss_created_api_key();
+                        error_cleared || key_cleared
+                    }
                     _ => self.controller.clear_password_error(),
                 };
                 if changed {
@@ -2173,6 +3820,332 @@ impl ProfilePage {
         .detach();
     }
 
+    /// 显式读取/刷新两步验证状态；有其他账号写操作或 2FA 动作时拒绝。
+    pub fn reload_two_factor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ticket) = self.controller.begin_two_factor_load() else {
+            return false;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.two_factor_status().await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_two_factor_load(ticket, result);
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// 生成待启用的 TOTP 密钥并展示给当前用户；不会自动复制或保存。
+    fn submit_two_factor_setup(&mut self, cx: &mut Context<Self>) {
+        let Some(ticket) = self.controller.begin_two_factor_setup() else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.setup_two_factor().await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_two_factor_setup(ticket, result);
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 提交 6 位 TOTP 启用 2FA；成功后恢复码只进入页面内存供一次性展示。
+    fn submit_two_factor_enable(&mut self, cx: &mut Context<Self>) {
+        let Some(code) = self
+            .inputs
+            .as_ref()
+            .map(|inputs| inputs.two_factor_code.read(cx).value().trim().to_owned())
+        else {
+            return;
+        };
+        let Some(ticket) = self.controller.begin_two_factor_enable(&code) else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.enable_two_factor(&code).await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_two_factor_enable(ticket, result);
+                let auth_ended = events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated));
+                if auth_ended || page.controller.two_factor_recovery_codes().is_some() {
+                    page.pending_password_clear = true;
+                }
+                if auth_ended {
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 重新生成恢复码：仅在有口令账号且输入了口令，或账号无口令时发起请求。
+    fn submit_two_factor_regenerate(&mut self, cx: &mut Context<Self>) {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return;
+        };
+        let requires_password = self
+            .controller
+            .user()
+            .and_then(|user| user.password_set)
+            .unwrap_or(true);
+        let password = inputs.two_factor_password.read(cx).value().to_string();
+        let Some(ticket) = self.controller.begin_two_factor_regenerate(&password) else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = if requires_password {
+                source
+                    .regenerate_two_factor_recovery_codes(Some(&password))
+                    .await
+            } else {
+                source.regenerate_two_factor_recovery_codes(None).await
+            };
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_two_factor_regenerate(ticket, result);
+                let auth_ended = events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated));
+                if auth_ended || page.controller.two_factor_recovery_codes().is_some() {
+                    page.pending_password_clear = true;
+                }
+                if auth_ended {
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 停用 2FA：口令只随本次请求发送；成功后清空安全区的本地秘密与输入。
+    fn submit_two_factor_disable(&mut self, cx: &mut Context<Self>) {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return;
+        };
+        let requires_password = self
+            .controller
+            .user()
+            .and_then(|user| user.password_set)
+            .unwrap_or(true);
+        let password = inputs.two_factor_password.read(cx).value().to_string();
+        let Some(ticket) = self.controller.begin_two_factor_disable(&password) else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = if requires_password {
+                source.disable_two_factor(Some(&password)).await
+            } else {
+                source.disable_two_factor(None).await
+            };
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_two_factor_disable(ticket, result);
+                let auth_ended = events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated));
+                if auth_ended
+                    || (page.controller.two_factor_pending().is_none()
+                        && page.controller.two_factor_action_error().is_none())
+                {
+                    page.pending_password_clear = true;
+                }
+                if auth_ended {
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 关闭一次性恢复码展示；之后状态刷新不会把它们带回来。
+    fn dismiss_two_factor_recovery_codes(&mut self, cx: &mut Context<Self>) {
+        if self.controller.dismiss_two_factor_recovery_codes() {
+            cx.notify();
+        }
+    }
+
+    /// 显式读取/刷新 API 密钥列表；加载中、账号写操作中或未就绪时返回 `false`。
+    pub fn reload_api_keys(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ticket) = self.controller.begin_api_keys_load() else {
+            return false;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.list_api_keys().await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_api_keys_load(ticket, result);
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// 创建 API 密钥：成功后仅把一次性明文保留在页面状态中，供本次展示与复制。
+    fn submit_api_key_create(&mut self, cx: &mut Context<Self>) {
+        let Some(name_input) = self
+            .inputs
+            .as_ref()
+            .map(|inputs| inputs.api_key_name.clone())
+        else {
+            return;
+        };
+        let name = name_input.read(cx).value().trim().to_owned();
+        let scopes = self.controller.selected_api_key_scopes();
+        let Some(ticket) = self.controller.begin_api_key_create(&name, &scopes) else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.create_api_key(&name, &scopes).await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_api_key_create(ticket, result);
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_api_key_scope(&mut self, scope: &str, cx: &mut Context<Self>) {
+        if self.controller.toggle_api_key_scope(scope) {
+            cx.notify();
+        }
+    }
+
+    /// 复制当前仍展示的一次性 key；没有展示项时不触碰剪贴板。
+    fn copy_created_api_key(&mut self, cx: &mut Context<Self>) {
+        let copied = self.controller.copy_created_api_key(|key| {
+            cx.write_to_clipboard(ClipboardItem::new_string(key.to_owned()))
+        });
+        if copied {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_created_api_key(&mut self, cx: &mut Context<Self>) {
+        if self.controller.dismiss_created_api_key() {
+            cx.notify();
+        }
+    }
+
+    /// 第一次点击吊销：只记录待确认 id，不发出网络请求。
+    fn request_api_key_revoke(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.controller.request_api_key_revoke(id) {
+            cx.notify();
+        }
+    }
+
+    fn cancel_api_key_revoke(&mut self, cx: &mut Context<Self>) {
+        if self.controller.cancel_api_key_revoke() {
+            cx.notify();
+        }
+    }
+
+    /// 二次确认后发送真实吊销请求；只有服务器回执成功才更新列表并再刷新一次。
+    fn confirm_api_key_revoke(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.controller.api_key_revoke_confirm().map(str::to_owned) else {
+            return;
+        };
+        let Some(ticket) = self.controller.begin_api_key_revoke() else {
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.revoke_api_key(&id).await;
+            let _ = this.update(cx, |page, cx| {
+                let events = page.controller.finish_api_key_revoke(ticket, result);
+                let refresh = page.controller.take_api_key_refresh_request();
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ProfileEvent::Unauthenticated))
+                {
+                    page.pending_password_clear = true;
+                    page.pending_name_sync = None;
+                }
+                for event in events {
+                    cx.emit(event);
+                }
+                if refresh {
+                    page.reload_api_keys(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 首次渲染触发一次身份加载；身份 Ready 后自动读取一次偏好（失败不会自动重试）。
     fn ensure_auto_actions(&mut self, cx: &mut Context<Self>) {
         if self.auto_load_identity && self.controller.phase() == &ProfilePhase::Idle {
@@ -2183,6 +4156,18 @@ impl ProfilePage {
             && !self.controller.account_busy()
         {
             self.load_preferences(cx, false);
+        }
+        if self.controller.phase() == &ProfilePhase::Ready
+            && self.controller.two_factor_status_phase() == &TwoFactorStatusPhase::NotLoaded
+            && !self.controller.account_busy()
+        {
+            self.reload_two_factor(cx);
+        }
+        if self.controller.phase() == &ProfilePhase::Ready
+            && self.controller.api_keys_phase() == &ApiKeysPhase::NotLoaded
+            && !self.controller.account_busy()
+        {
+            self.reload_api_keys(cx);
         }
     }
 
@@ -3061,24 +5046,21 @@ impl ProfilePage {
     }
 
     fn security_card(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
-        let labels = [
-            text(lang, ProfileText::TwoFactor),
-            text(lang, ProfileText::WindowsHello),
-            text(lang, ProfileText::ApiKeys),
-        ];
-        let mut rows = div().v_flex().w_full().min_w_0();
-        for (index, label) in labels.into_iter().enumerate() {
-            if index > 0 {
-                rows = rows.child(Self::divider(palette));
-            }
-            rows = rows.child(Self::unsupported_row(palette, lang, label, cx));
-        }
         Self::card(palette)
             .id("profile-security-card")
             .accessibility_id("profile-security-card")
             .p(px(DSH_SPACE_20))
             .gap(px(DSH_SPACE_16))
-            .child(rows)
+            .child(self.two_factor_section(palette, lang, cx))
+            .child(Self::divider(palette))
+            .child(self.api_keys_section(palette, lang, cx))
+            .child(Self::divider(palette))
+            .child(Self::unsupported_row(
+                palette,
+                lang,
+                text(lang, ProfileText::WindowsHello),
+                cx,
+            ))
             .child(
                 apply_type(
                     div()
@@ -3091,6 +5073,1179 @@ impl ProfilePage {
                 .child(text(lang, ProfileText::SecurityNote)),
             )
             .into_any_element()
+    }
+
+    /// 真实的两步验证安全区：状态、setup、enable、一次性恢复码、重新生成与停用。
+    ///
+    /// 所有状态来自 [`ProfileController`] 中的真实异步结果；未启用时不会显示"已启用"，
+    /// 恢复码只在 enable / regenerate 成功后展示一次，关闭或重新加载后不再出现。
+    fn two_factor_section(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status_phase = self.controller.two_factor_status_phase().clone();
+        let setup = self.controller.two_factor_setup().cloned();
+        let recovery = self
+            .controller
+            .two_factor_recovery_codes()
+            .map(<[String]>::to_vec);
+        let action_error = self.controller.two_factor_action_error().cloned();
+        let account_busy = self.controller.account_busy();
+        let requires_password = self
+            .controller
+            .user()
+            .and_then(|user| user.password_set)
+            .unwrap_or(true);
+
+        let badges = match &status_phase {
+            TwoFactorStatusPhase::Loaded(status) => {
+                let (label, tone) = if status.enabled {
+                    (ProfileText::TwoFactorEnabled, BadgeTone::Success)
+                } else {
+                    (ProfileText::TwoFactorDisabled, BadgeTone::Neutral)
+                };
+                let mut badges = div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_6))
+                    .flex_none()
+                    .child(Badge::new(palette, text(lang, label)).tone(tone));
+                if status.pending {
+                    badges = badges.child(
+                        Badge::new(palette, text(lang, ProfileText::TwoFactorPending))
+                            .tone(BadgeTone::Warning),
+                    );
+                }
+                badges.into_any_element()
+            }
+            _ => div().into_any_element(),
+        };
+
+        let mut section = div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_12))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(DSH_SPACE_16))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        apply_type(
+                            div().min_w_0().text_color(color(palette.label.primary)),
+                            DSH_TYPE_BASE_16_STRONG,
+                        )
+                        .child(text(lang, ProfileText::TwoFactor)),
+                    )
+                    .child(badges),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::TwoFactorDescription)),
+            );
+
+        if let Some(error) = &action_error {
+            section = section.child(self.form_feedback(
+                palette,
+                false,
+                two_factor_action_message(lang, error),
+                cx,
+            ));
+        }
+
+        match status_phase {
+            TwoFactorStatusPhase::NotLoaded | TwoFactorStatusPhase::Loading => {
+                section = section.child(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap(px(DSH_SPACE_8))
+                        .w_full()
+                        .min_w_0()
+                        .min_h(px(PROFILE_ROW_MIN_HEIGHT))
+                        .child(
+                            Icon::new(IconKind::Spinner)
+                                .size(16.0)
+                                .color(color(palette.label.tertiary)),
+                        )
+                        .child(
+                            apply_type(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(text(lang, ProfileText::TwoFactorLoading)),
+                        ),
+                );
+            }
+            TwoFactorStatusPhase::Failed(error) => {
+                let retry = Button::outline("profile-two-factor-retry", palette)
+                    .label(tr(lang, Msg::Retry))
+                    .size(ButtonSize::Sm)
+                    .disabled(account_busy)
+                    .accessibility_id("profile-two-factor-retry")
+                    .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                        page.reload_two_factor(cx);
+                    }));
+                section = section.child(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap(px(DSH_SPACE_8))
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            Icon::new(IconKind::TriangleAlert)
+                                .size(16.0)
+                                .color(color(palette.accessible.error)),
+                        )
+                        .child(
+                            div()
+                                .v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(DSH_SPACE_2))
+                                .child(
+                                    apply_type(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_color(color(palette.label.primary)),
+                                        DSH_TYPE_SMALL_STRONG,
+                                    )
+                                    .child(text(lang, ProfileText::TwoFactorLoadFailed)),
+                                )
+                                .child(
+                                    apply_type(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_color(color(palette.label.secondary)),
+                                        DSH_TYPE_SMALL,
+                                    )
+                                    .child(error_text(lang, &error)),
+                                ),
+                        )
+                        .child(div().flex_none().child(retry)),
+                );
+            }
+            TwoFactorStatusPhase::Loaded(status) => {
+                section = section.child(Self::preference_row(
+                    palette,
+                    text(lang, ProfileText::TwoFactorStatusLabel),
+                    text(
+                        lang,
+                        if status.enabled {
+                            ProfileText::TwoFactorEnabled
+                        } else {
+                            ProfileText::TwoFactorDisabled
+                        },
+                    )
+                    .to_owned(),
+                    cx,
+                ));
+                if status.enabled {
+                    section = section.child(Self::preference_row(
+                        palette,
+                        text(lang, ProfileText::TwoFactorRemainingLabel),
+                        status.recovery_codes_left.to_string(),
+                        cx,
+                    ));
+                }
+                if !status.key_available {
+                    section = section.child(
+                        apply_type(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.warning)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(lang, ProfileText::TwoFactorNoKeyHint)),
+                    );
+                }
+
+                let refresh = Button::outline("profile-two-factor-refresh", palette)
+                    .label(text(lang, ProfileText::TwoFactorRefresh))
+                    .size(ButtonSize::Sm)
+                    .disabled(account_busy)
+                    .accessibility_id("profile-two-factor-refresh")
+                    .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                        page.reload_two_factor(cx);
+                    }));
+
+                if status.enabled {
+                    if let Some(codes) = &recovery {
+                        let mut list = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_4));
+                        for code in codes {
+                            list = list.child(
+                                apply_type(
+                                    div().min_w_0().text_color(color(palette.label.primary)),
+                                    DSH_TYPE_CONTROL_STRONG,
+                                )
+                                .child(code.clone()),
+                            );
+                        }
+                        let dismiss =
+                            Button::outline("profile-two-factor-recovery-dismiss", palette)
+                                .label(text(lang, ProfileText::TwoFactorRecoveryDismiss))
+                                .size(ButtonSize::Sm)
+                                .accessibility_id("profile-two-factor-recovery-dismiss")
+                                .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                                    page.dismiss_two_factor_recovery_codes(cx);
+                                }));
+                        section = section.child(
+                            div()
+                                .v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(DSH_SPACE_8))
+                                .p(px(DSH_SPACE_12))
+                                .rounded(px(DSH_RADIUS_MD))
+                                .bg(color(palette.bg.layer_2))
+                                .child(
+                                    apply_type(
+                                        div().min_w_0().text_color(color(palette.label.primary)),
+                                        DSH_TYPE_SMALL_STRONG,
+                                    )
+                                    .child(text(lang, ProfileText::TwoFactorRecoveryTitle)),
+                                )
+                                .child(
+                                    apply_type(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_color(color(palette.accessible.warning)),
+                                        DSH_TYPE_SMALL_STRONG,
+                                    )
+                                    .child(text(lang, ProfileText::TwoFactorRecoveryWarning)),
+                                )
+                                .child(list)
+                                .child(div().flex_none().child(dismiss)),
+                        );
+                    }
+
+                    if let Some(inputs) = self.inputs.as_ref() {
+                        if requires_password {
+                            let password = InputField::new(&inputs.two_factor_password, palette)
+                                .disabled(account_busy)
+                                .aria_label(text(lang, ProfileText::TwoFactorPasswordLabel))
+                                .accessibility_id("profile-two-factor-password");
+                            section = section.child(Self::form_field(
+                                palette,
+                                text(lang, ProfileText::TwoFactorPasswordLabel),
+                                password,
+                            ));
+                        }
+                    }
+                    section = section.child(
+                        apply_type(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.tertiary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(
+                            lang,
+                            if requires_password {
+                                ProfileText::TwoFactorPasswordRequiredHint
+                            } else {
+                                ProfileText::TwoFactorPasswordlessHint
+                            },
+                        )),
+                    );
+
+                    let regenerating = self.controller.two_factor_pending()
+                        == Some(TwoFactorOperation::Regenerate);
+                    let disabling =
+                        self.controller.two_factor_pending() == Some(TwoFactorOperation::Disable);
+                    let mut regenerate = Button::outline("profile-two-factor-regenerate", palette)
+                        .label(if regenerating {
+                            text(lang, ProfileText::TwoFactorRegenerating)
+                        } else {
+                            text(lang, ProfileText::TwoFactorRegenerate)
+                        })
+                        .size(ButtonSize::Sm)
+                        .disabled(account_busy)
+                        .accessibility_id("profile-two-factor-regenerate")
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.submit_two_factor_regenerate(cx);
+                        }));
+                    if regenerating {
+                        regenerate = regenerate.icon(IconKind::Spinner);
+                    }
+                    let mut disable = Button::danger("profile-two-factor-disable", palette)
+                        .label(if disabling {
+                            text(lang, ProfileText::TwoFactorDisabling)
+                        } else {
+                            text(lang, ProfileText::TwoFactorDisable)
+                        })
+                        .size(ButtonSize::Sm)
+                        .disabled(account_busy)
+                        .accessibility_id("profile-two-factor-disable")
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.submit_two_factor_disable(cx);
+                        }));
+                    if disabling {
+                        disable = disable.icon(IconKind::Spinner);
+                    }
+                    section = section.child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(DSH_SPACE_4))
+                            .child(
+                                apply_type(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.tertiary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(text(lang, ProfileText::TwoFactorRegenerateHint)),
+                            )
+                            .child(
+                                apply_type(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.tertiary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(text(lang, ProfileText::TwoFactorDisableHint)),
+                            )
+                            .child(
+                                div()
+                                    .flex_row_dir(cx)
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(DSH_SPACE_8))
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(div().flex_none().child(regenerate))
+                                    .child(div().flex_none().child(disable))
+                                    .child(div().flex_none().child(refresh)),
+                            ),
+                    );
+                } else {
+                    if status.pending && setup.is_none() {
+                        section = section.child(
+                            apply_type(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(color(palette.label.secondary)),
+                                DSH_TYPE_SMALL,
+                            )
+                            .child(text(lang, ProfileText::TwoFactorPendingHint)),
+                        );
+                    }
+
+                    if let Some(setup) = &setup {
+                        let secret = setup.secret.clone();
+                        let uri = setup.otpauth_uri.clone();
+                        let copy_secret =
+                            Button::outline("profile-two-factor-copy-secret", palette)
+                                .label(text(lang, ProfileText::TwoFactorCopy))
+                                .size(ButtonSize::Sm)
+                                .disabled(account_busy)
+                                .accessibility_id("profile-two-factor-copy-secret")
+                                .on_click(cx.listener(move |_page, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        secret.clone(),
+                                    ));
+                                    cx.notify();
+                                }));
+                        let copy_uri = Button::outline("profile-two-factor-copy-uri", palette)
+                            .label(text(lang, ProfileText::TwoFactorCopy))
+                            .size(ButtonSize::Sm)
+                            .disabled(account_busy)
+                            .accessibility_id("profile-two-factor-copy-uri")
+                            .on_click(cx.listener(move |_page, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(uri.clone()));
+                                cx.notify();
+                            }));
+                        let secret_value = div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap(px(DSH_SPACE_8))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                apply_type(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.primary)),
+                                    DSH_TYPE_CONTROL_STRONG,
+                                )
+                                .child(setup.secret.clone()),
+                            )
+                            .child(div().flex_none().child(copy_secret));
+                        let uri_value = div()
+                            .flex_row_dir(cx)
+                            .items_start()
+                            .gap(px(DSH_SPACE_8))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                apply_type(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.primary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(setup.otpauth_uri.clone()),
+                            )
+                            .child(div().flex_none().child(copy_uri));
+                        section = section
+                            .child(
+                                apply_type(
+                                    div().min_w_0().text_color(color(palette.label.primary)),
+                                    DSH_TYPE_SMALL_STRONG,
+                                )
+                                .child(text(lang, ProfileText::TwoFactorSetupTitle)),
+                            )
+                            .child(
+                                apply_type(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.secondary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(text(lang, ProfileText::TwoFactorSetupDescription)),
+                            )
+                            .child(Self::form_field(
+                                palette,
+                                text(lang, ProfileText::TwoFactorSecretLabel),
+                                secret_value,
+                            ))
+                            .child(Self::form_field(
+                                palette,
+                                text(lang, ProfileText::TwoFactorUriLabel),
+                                uri_value,
+                            ))
+                            .child(
+                                apply_type(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.tertiary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(text(lang, ProfileText::TwoFactorCopyHint)),
+                            )
+                            .child(
+                                apply_type(
+                                    div().min_w_0().text_color(color(palette.label.primary)),
+                                    DSH_TYPE_SMALL_STRONG,
+                                )
+                                .child(text(lang, ProfileText::TwoFactorEnableTitle)),
+                            );
+                        if let Some(inputs) = self.inputs.as_ref() {
+                            let code = InputField::new(&inputs.two_factor_code, palette)
+                                .disabled(account_busy)
+                                .aria_label(text(lang, ProfileText::TwoFactorCodeLabel))
+                                .accessibility_id("profile-two-factor-code");
+                            section = section.child(Self::form_field(
+                                palette,
+                                text(lang, ProfileText::TwoFactorCodeLabel),
+                                code,
+                            ));
+                        }
+                    }
+
+                    let enabling =
+                        self.controller.two_factor_pending() == Some(TwoFactorOperation::Enable);
+                    let setting_up =
+                        self.controller.two_factor_pending() == Some(TwoFactorOperation::Setup);
+                    let setup_unavailable = !status.key_available;
+                    let mut setup_button = Button::outline("profile-two-factor-setup", palette)
+                        .label(if setting_up {
+                            text(lang, ProfileText::TwoFactorSetupSubmitting)
+                        } else if setup.is_some() || status.pending {
+                            text(lang, ProfileText::TwoFactorRestartSetup)
+                        } else {
+                            text(lang, ProfileText::TwoFactorStartSetup)
+                        })
+                        .size(ButtonSize::Sm)
+                        .disabled(account_busy || setup_unavailable)
+                        .accessibility_id("profile-two-factor-setup")
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.submit_two_factor_setup(cx);
+                        }));
+                    if setting_up {
+                        setup_button = setup_button.icon(IconKind::Spinner);
+                    }
+                    let mut actions = div()
+                        .flex_row_dir(cx)
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(DSH_SPACE_8))
+                        .w_full()
+                        .min_w_0()
+                        .child(div().flex_none().child(refresh))
+                        .child(div().flex_none().child(setup_button));
+                    if setup.is_some() {
+                        let mut enable = Button::primary("profile-two-factor-enable", palette)
+                            .label(if enabling {
+                                text(lang, ProfileText::TwoFactorEnabling)
+                            } else {
+                                text(lang, ProfileText::TwoFactorEnable)
+                            })
+                            .size(ButtonSize::Sm)
+                            .disabled(account_busy || setup_unavailable)
+                            .accessibility_id("profile-two-factor-enable")
+                            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                                page.submit_two_factor_enable(cx);
+                            }));
+                        if enabling {
+                            enable = enable.icon(IconKind::Spinner);
+                        }
+                        actions = actions.child(div().flex_none().child(enable));
+                    }
+                    section = section.child(actions);
+                }
+            }
+        }
+        section.into_any_element()
+    }
+
+    /// 单把 API 密钥的脱敏元数据卡片，操作严格限于“吊销”且已吊销项没有按钮。
+    fn api_key_item(
+        &self,
+        palette: Palette,
+        lang: Lang,
+        key: &ApiKey,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let busy = self.controller.account_busy();
+        let pending_revoke = self.controller.api_key_pending() == Some(ApiKeyOperation::Revoke);
+        let revoking_this =
+            pending_revoke && self.controller.api_key_revoke_target() == Some(key.id.as_str());
+        let confirming = self.controller.api_key_revoke_confirm() == Some(key.id.as_str());
+        let (status_key, status_tone) = if key.revoked {
+            (ProfileText::ApiKeysStatusRevoked, BadgeTone::Neutral)
+        } else {
+            (ProfileText::ApiKeysStatusActive, BadgeTone::Success)
+        };
+
+        let mut fields = div()
+            .flex_row_dir(cx)
+            .flex_wrap()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_16))
+            .child(Self::field(
+                palette,
+                text(lang, ProfileText::ApiKeysScopes),
+                key.scopes.join(" · "),
+            ))
+            .child(Self::field(
+                palette,
+                text(lang, ProfileText::ApiKeysCreatedAt),
+                format_utc_datetime(key.created_at),
+            ))
+            .child(Self::field(
+                palette,
+                text(lang, ProfileText::ApiKeysLastUsedAt),
+                api_key_last_used_text(lang, key.last_used_at),
+            ));
+        if let Some(revoked_at) = key.revoked_at {
+            fields = fields.child(Self::field(
+                palette,
+                text(lang, ProfileText::ApiKeysRevokedAt),
+                format_utc_datetime(revoked_at),
+            ));
+        }
+
+        let mut card = div()
+            .id(format!("profile-api-key-item-{}", key.id))
+            .accessibility_id(format!("profile-api-key-item-{}", key.id))
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .p(px(DSH_SPACE_12))
+            .rounded(px(DSH_RADIUS_MD))
+            .border(px(DSH_HAIRLINE_WIDTH))
+            .border_color(color(palette.border.l1))
+            .bg(color(palette.bg.layer_2))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(DSH_SPACE_12))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL_STRONG,
+                        )
+                        .child(key.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(Badge::new(palette, text(lang, status_key)).tone(status_tone)),
+                    ),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL_STRONG,
+                )
+                .child(key.masked_key.clone()),
+            )
+            .child(fields);
+
+        if !key.revoked {
+            let id = key.id.clone();
+            let action = if revoking_this {
+                Button::danger(format!("profile-api-key-revoke-{}", key.id), palette)
+                    .label(text(lang, ProfileText::ApiKeysRevoking))
+                    .size(ButtonSize::Sm)
+                    .icon(IconKind::Spinner)
+                    .disabled(true)
+                    .accessibility_id(format!("profile-api-key-revoke-{}", key.id))
+                    .into_any_element()
+            } else if confirming {
+                let confirm = Button::danger(
+                    format!("profile-api-key-revoke-confirm-{}", key.id),
+                    palette,
+                )
+                .label(text(lang, ProfileText::ApiKeysRevokeConfirm))
+                .size(ButtonSize::Sm)
+                .disabled(busy)
+                .accessibility_id(format!("profile-api-key-revoke-confirm-{}", key.id))
+                .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
+                    page.confirm_api_key_revoke(cx);
+                }));
+                let cancel =
+                    Button::outline(format!("profile-api-key-revoke-cancel-{}", key.id), palette)
+                        .label(text(lang, ProfileText::ApiKeysRevokeCancel))
+                        .size(ButtonSize::Sm)
+                        .disabled(busy)
+                        .accessibility_id(format!("profile-api-key-revoke-cancel-{}", key.id))
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.cancel_api_key_revoke(cx);
+                        }));
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_8))
+                    .p(px(DSH_SPACE_10))
+                    .rounded(px(DSH_RADIUS_MD))
+                    .bg(color(palette.interactive.hover_danger))
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.primary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(text(lang, ProfileText::ApiKeysRevokeConfirmWarning)),
+                    )
+                    .child(
+                        div()
+                            .flex_row_dir(cx)
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(DSH_SPACE_8))
+                            .w_full()
+                            .min_w_0()
+                            .child(div().flex_none().child(cancel))
+                            .child(div().flex_none().child(confirm)),
+                    )
+                    .into_any_element()
+            } else {
+                Button::outline(format!("profile-api-key-revoke-{}", key.id), palette)
+                    .label(text(lang, ProfileText::ApiKeysRevoke))
+                    .size(ButtonSize::Sm)
+                    .disabled(busy)
+                    .accessibility_id(format!("profile-api-key-revoke-{}", key.id))
+                    .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
+                        page.request_api_key_revoke(&id, cx);
+                    }))
+                    .into_any_element()
+            };
+            card = card.child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_end()
+                    .w_full()
+                    .min_w_0()
+                    .child(div().flex_none().child(action)),
+            );
+        }
+
+        card.into_any_element()
+    }
+
+    /// 真实的 API 密钥安全区：加载、空状态、创建、一次性明文、确认吊销与刷新。
+    fn api_keys_section(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
+        let phase = self.controller.api_keys_phase().clone();
+        let pending = self.controller.api_key_pending();
+        let action_error = self.controller.api_key_action_error().cloned();
+        let created = self.controller.api_key_created().cloned();
+        let busy = self.controller.account_busy();
+        let loading = matches!(phase, ApiKeysPhase::Loading);
+
+        let refresh = Button::outline("profile-api-keys-refresh", palette)
+            .label(text(lang, ProfileText::ApiKeysRefresh))
+            .size(ButtonSize::Sm)
+            .disabled(busy || loading)
+            .accessibility_id("profile-api-keys-refresh")
+            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                page.reload_api_keys(cx);
+            }));
+        let mut section = div()
+            .id("profile-api-keys-section")
+            .accessibility_id("profile-api-keys-section")
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_12))
+            .child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(DSH_SPACE_16))
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        apply_type(
+                            div().min_w_0().text_color(color(palette.label.primary)),
+                            DSH_TYPE_BASE_16_STRONG,
+                        )
+                        .child(text(lang, ProfileText::ApiKeys)),
+                    )
+                    .child(div().flex_none().child(refresh)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.secondary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::ApiKeysDescription)),
+            )
+            .child(
+                apply_type(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color(palette.label.tertiary)),
+                    DSH_TYPE_SMALL,
+                )
+                .child(text(lang, ProfileText::ApiKeysSessionOnlyHint))
+                .child(" ")
+                .child(text(lang, ProfileText::ApiKeysNoAdminHint)),
+            );
+
+        if let Some(error) = &action_error {
+            section = section.child(self.form_feedback(
+                palette,
+                false,
+                api_key_action_message(lang, error),
+                cx,
+            ));
+        }
+
+        if let Some(created) = &created {
+            let copy = Button::outline("profile-api-key-created-copy", palette)
+                .label(text(lang, ProfileText::ApiKeysCopy))
+                .size(ButtonSize::Sm)
+                .icon(IconKind::Copy)
+                .accessibility_id("profile-api-key-created-copy")
+                .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                    page.copy_created_api_key(cx);
+                }));
+            let dismiss = Button::outline("profile-api-key-created-dismiss", palette)
+                .label(text(lang, ProfileText::ApiKeysDismiss))
+                .size(ButtonSize::Sm)
+                .accessibility_id("profile-api-key-created-dismiss")
+                .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                    page.dismiss_created_api_key(cx);
+                }));
+            section = section.child(
+                div()
+                    .id("profile-api-key-created-panel")
+                    .accessibility_id("profile-api-key-created-panel")
+                    .v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(DSH_SPACE_8))
+                    .p(px(DSH_SPACE_12))
+                    .rounded(px(DSH_RADIUS_MD))
+                    .border(px(DSH_HAIRLINE_WIDTH))
+                    .border_color(color(palette.border.l2))
+                    .bg(color(palette.bg.layer_2))
+                    .child(
+                        apply_type(
+                            div().min_w_0().text_color(color(palette.label.primary)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(text(lang, ProfileText::ApiKeysCreatedTitle)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.accessible.warning)),
+                            DSH_TYPE_SMALL_STRONG,
+                        )
+                        .child(text(lang, ProfileText::ApiKeysCreatedWarning)),
+                    )
+                    .child(Self::form_field(
+                        palette,
+                        text(lang, ProfileText::ApiKeysCreatedLabel),
+                        div()
+                            .flex_row_dir(cx)
+                            .items_start()
+                            .gap(px(DSH_SPACE_8))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                apply_type(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.primary)),
+                                    DSH_TYPE_SMALL_STRONG,
+                                )
+                                .child(created.key.clone()),
+                            )
+                            .child(div().flex_none().child(copy)),
+                    ))
+                    .child(
+                        div()
+                            .flex_row_dir(cx)
+                            .justify_end()
+                            .w_full()
+                            .min_w_0()
+                            .child(div().flex_none().child(dismiss)),
+                    ),
+            );
+        }
+
+        section = match phase {
+            ApiKeysPhase::NotLoaded | ApiKeysPhase::Loading => section.child(
+                div()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap(px(DSH_SPACE_8))
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(PROFILE_ROW_MIN_HEIGHT))
+                    .child(
+                        Icon::new(IconKind::Spinner)
+                            .size(16.0)
+                            .color(color(palette.label.tertiary)),
+                    )
+                    .child(
+                        apply_type(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(color(palette.label.secondary)),
+                            DSH_TYPE_SMALL,
+                        )
+                        .child(text(lang, ProfileText::ApiKeysLoading)),
+                    ),
+            ),
+            ApiKeysPhase::Failed(error) => {
+                let retry = Button::outline("profile-api-keys-retry", palette)
+                    .label(tr(lang, Msg::Retry))
+                    .size(ButtonSize::Sm)
+                    .disabled(busy)
+                    .accessibility_id("profile-api-keys-retry")
+                    .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                        page.reload_api_keys(cx);
+                    }));
+                section.child(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap(px(DSH_SPACE_8))
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            Icon::new(IconKind::TriangleAlert)
+                                .size(16.0)
+                                .color(color(palette.accessible.error)),
+                        )
+                        .child(
+                            div()
+                                .v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(DSH_SPACE_2))
+                                .child(
+                                    apply_type(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_color(color(palette.label.primary)),
+                                        DSH_TYPE_SMALL_STRONG,
+                                    )
+                                    .child(text(lang, ProfileText::ApiKeysLoadFailed)),
+                                )
+                                .child(
+                                    apply_type(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_color(color(palette.label.secondary)),
+                                        DSH_TYPE_SMALL,
+                                    )
+                                    .child(api_key_action_message(lang, &error)),
+                                ),
+                        )
+                        .child(div().flex_none().child(retry)),
+                )
+            }
+            ApiKeysPhase::Loaded(keys) => {
+                let mut body = div().v_flex().w_full().min_w_0().gap(px(DSH_SPACE_10));
+                if keys.is_empty() {
+                    body = body.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .p(px(DSH_SPACE_12))
+                            .rounded(px(DSH_RADIUS_MD))
+                            .bg(color(palette.bg.layer_2))
+                            .child(
+                                apply_type(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_color(color(palette.label.secondary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(text(lang, ProfileText::ApiKeysEmpty)),
+                            ),
+                    );
+                } else {
+                    for key in &keys {
+                        body = body.child(self.api_key_item(palette, lang, key, cx));
+                    }
+                }
+
+                if let Some(inputs) = self.inputs.as_ref() {
+                    let name_input = InputField::new(&inputs.api_key_name, palette)
+                        .disabled(busy)
+                        .aria_label(text(lang, ProfileText::ApiKeysNameLabel))
+                        .accessibility_id("profile-api-key-name-input");
+                    let selection = self.controller.api_key_scope_selection();
+                    let mut scope_row = div()
+                        .flex_row_dir(cx)
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(DSH_SPACE_8))
+                        .w_full()
+                        .min_w_0();
+                    for (index, scope) in API_KEY_ALLOWED_SCOPES.iter().enumerate() {
+                        let selected = selection[index];
+                        let scope_for_click = *scope;
+                        let mark = if selected {
+                            div()
+                                .size(px(16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.0))
+                                .bg(color(palette.button.primary_fill))
+                                .child(
+                                    Icon::new(IconKind::Check)
+                                        .size(12.0)
+                                        .color(color(palette.bg.base)),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size(px(16.0))
+                                .rounded(px(4.0))
+                                .border(px(DSH_HAIRLINE_WIDTH))
+                                .border_color(color(palette.border.l3))
+                                .into_any_element()
+                        };
+                        let checkbox = div()
+                            .id(format!("profile-api-key-scope-{scope}"))
+                            .accessibility_id(format!("profile-api-key-scope-{scope}"))
+                            .role(Role::CheckBox)
+                            .aria_label(*scope)
+                            .aria_toggled(if selected {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap(px(DSH_SPACE_6))
+                            .px(px(DSH_SPACE_8))
+                            .py(px(DSH_SPACE_6))
+                            .rounded(px(DSH_RADIUS_MD))
+                            .border(px(DSH_HAIRLINE_WIDTH))
+                            .border_color(color(if selected {
+                                palette.interactive.selected_border
+                            } else {
+                                palette.border.l2
+                            }))
+                            .bg(color(if selected {
+                                palette.interactive.selected_fill
+                            } else {
+                                palette.bg.layer_1
+                            }))
+                            .child(mark)
+                            .child(
+                                apply_type(
+                                    div().min_w_0().text_color(color(palette.label.primary)),
+                                    DSH_TYPE_SMALL,
+                                )
+                                .child(*scope),
+                            );
+                        let checkbox = if busy {
+                            checkbox.opacity(0.4)
+                        } else {
+                            checkbox.cursor_pointer().on_click(cx.listener(
+                                move |page, _: &ClickEvent, _, cx| {
+                                    page.toggle_api_key_scope(scope_for_click, cx);
+                                },
+                            ))
+                        };
+                        scope_row = scope_row.child(checkbox);
+                    }
+
+                    let creating = pending == Some(ApiKeyOperation::Create);
+                    let mut create = Button::primary("profile-api-key-create", palette)
+                        .label(if creating {
+                            text(lang, ProfileText::ApiKeysCreating)
+                        } else {
+                            text(lang, ProfileText::ApiKeysCreate)
+                        })
+                        .size(ButtonSize::Sm)
+                        .disabled(busy)
+                        .accessibility_id("profile-api-key-create")
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.submit_api_key_create(cx);
+                        }));
+                    if creating {
+                        create = create.icon(IconKind::Spinner);
+                    }
+                    body = body.child(
+                        div()
+                            .id("profile-api-key-create-form")
+                            .accessibility_id("profile-api-key-create-form")
+                            .v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(DSH_SPACE_10))
+                            .p(px(DSH_SPACE_12))
+                            .rounded(px(DSH_RADIUS_MD))
+                            .border(px(DSH_HAIRLINE_WIDTH))
+                            .border_color(color(palette.border.l1))
+                            .child(
+                                apply_type(
+                                    div().min_w_0().text_color(color(palette.label.primary)),
+                                    DSH_TYPE_SMALL_STRONG,
+                                )
+                                .child(text(lang, ProfileText::ApiKeysCreateTitle)),
+                            )
+                            .child(Self::form_field(
+                                palette,
+                                text(lang, ProfileText::ApiKeysNameLabel),
+                                name_input,
+                            ))
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(DSH_SPACE_4))
+                                    .child(
+                                        apply_type(
+                                            div()
+                                                .min_w_0()
+                                                .text_color(color(palette.label.tertiary)),
+                                            DSH_TYPE_SMALL,
+                                        )
+                                        .child(text(lang, ProfileText::ApiKeysScopesLabel)),
+                                    )
+                                    .child(scope_row)
+                                    .child(
+                                        apply_type(
+                                            div()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_color(color(palette.label.tertiary)),
+                                            DSH_TYPE_SMALL,
+                                        )
+                                        .child(text(lang, ProfileText::ApiKeysScopesHint)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_row_dir(cx)
+                                    .justify_end()
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(div().flex_none().child(create)),
+                            ),
+                    );
+                }
+                section.child(body)
+            }
+        };
+        section.into_any_element()
     }
 
     fn ready_view(&self, palette: Palette, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
@@ -3230,16 +6385,24 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, Waker};
 
-    use chiron_client::{AuthUser, ClientError, TransportErrorKind, UserPreferences};
+    use chiron_client::{
+        API_KEY_ALLOWED_SCOPES, ApiKey, AuthUser, ClientError, CreatedApiKey,
+        TWO_FACTOR_ALREADY_ENABLED_CODE, TWO_FACTOR_INVALID_CODE, TWO_FACTOR_KEY_UNAVAILABLE_CODE,
+        TWO_FACTOR_LOCAL_BOOTSTRAP_CODE, TWO_FACTOR_NOT_ENABLED_CODE,
+        TWO_FACTOR_SETUP_REQUIRED_CODE, TWO_FACTOR_UNAVAILABLE_CODE, TransportErrorKind,
+        TwoFactorRecoveryCodes, TwoFactorSetup, TwoFactorStatus, UserPreferences,
+    };
 
     // 不 `use super::*`：gpui-kit 的 glob 会在测试构建中带入同名 `test` 宏并导致递归。
     use super::{
-        LogoutOutcome, LogoutPhase, LogoutReason, NameUpdateError, NameUpdatePhase,
-        PasswordChangeError, PasswordChangePhase, PasswordPolicyIssue, PreferencesPhase,
-        ProfileController, ProfileError, ProfileErrorKind, ProfileEvent, ProfileFuture,
-        ProfilePage, ProfilePhase, ProfileSource, ProfileText, contact_text, display_name_text,
-        language_text, name_update_message, password_change_message, perform_logout, role_text,
-        text, theme_text, value_or_placeholder,
+        ApiKeyActionError, ApiKeyOperation, ApiKeysPhase, LogoutOutcome, LogoutPhase, LogoutReason,
+        NameUpdateError, NameUpdatePhase, PasswordChangeError, PasswordChangePhase,
+        PasswordPolicyIssue, PreferencesPhase, ProfileController, ProfileError, ProfileErrorKind,
+        ProfileEvent, ProfileFuture, ProfilePage, ProfilePhase, ProfileSource, ProfileText,
+        TwoFactorActionError, TwoFactorOperation, TwoFactorStatusPhase, api_key_action_message,
+        api_key_last_used_text, contact_text, display_name_text, language_text,
+        name_update_message, password_change_message, perform_logout, role_text, text, theme_text,
+        two_factor_action_message, value_or_placeholder,
     };
     use crate::dsh_theme::dsh_theme_for;
     use crate::i18n::Lang;
@@ -3255,6 +6418,22 @@ mod tests {
         current_session_calls: u32,
         logout_calls: u32,
         preference_calls: u32,
+        two_factor_status: Result<TwoFactorStatus, ClientError>,
+        two_factor_setup: Result<TwoFactorSetup, ClientError>,
+        two_factor_enable: Result<TwoFactorRecoveryCodes, ClientError>,
+        two_factor_regenerate: Result<TwoFactorRecoveryCodes, ClientError>,
+        two_factor_disable: Result<TwoFactorStatus, ClientError>,
+        two_factor_status_calls: u32,
+        two_factor_setup_calls: u32,
+        two_factor_enable_calls: Vec<String>,
+        two_factor_regenerate_calls: Vec<Option<String>>,
+        two_factor_disable_calls: Vec<Option<String>>,
+        api_keys: Result<Vec<ApiKey>, ClientError>,
+        api_key_create: Result<CreatedApiKey, ClientError>,
+        api_key_revoke: Result<ApiKey, ClientError>,
+        api_key_list_calls: u32,
+        api_key_create_calls: Vec<(String, Vec<String>)>,
+        api_key_revoke_calls: Vec<String>,
     }
 
     struct FakeSource {
@@ -3273,6 +6452,22 @@ mod tests {
                     current_session_calls: 0,
                     logout_calls: 0,
                     preference_calls: 0,
+                    two_factor_status: Ok(disabled_status()),
+                    two_factor_setup: Ok(setup_fixture()),
+                    two_factor_enable: Ok(recovery_fixture(&["REC1-AAAA-BBBB", "REC2-CCCC-DDDD"])),
+                    two_factor_regenerate: Ok(recovery_fixture(&["NEW1-AAAA-BBBB"])),
+                    two_factor_disable: Ok(disabled_status()),
+                    two_factor_status_calls: 0,
+                    two_factor_setup_calls: 0,
+                    two_factor_enable_calls: Vec::new(),
+                    two_factor_regenerate_calls: Vec::new(),
+                    two_factor_disable_calls: Vec::new(),
+                    api_keys: Ok(Vec::new()),
+                    api_key_create: Ok(created_api_key_fixture("ak_created", "laptop")),
+                    api_key_revoke: Ok(revoked_api_key_fixture("ak_active", "laptop")),
+                    api_key_list_calls: 0,
+                    api_key_create_calls: Vec::new(),
+                    api_key_revoke_calls: Vec::new(),
                 }),
             }
         }
@@ -3303,6 +6498,91 @@ mod tests {
 
         fn preference_calls(&self) -> u32 {
             self.state.lock().expect("fake state").preference_calls
+        }
+
+        fn set_two_factor_status(&self, result: Result<TwoFactorStatus, ClientError>) {
+            self.state.lock().expect("fake state").two_factor_status = result;
+        }
+
+        fn set_two_factor_enable_result(
+            &self,
+            result: Result<TwoFactorRecoveryCodes, ClientError>,
+        ) {
+            self.state.lock().expect("fake state").two_factor_enable = result;
+        }
+
+        fn set_two_factor_regenerate_result(
+            &self,
+            result: Result<TwoFactorRecoveryCodes, ClientError>,
+        ) {
+            self.state.lock().expect("fake state").two_factor_regenerate = result;
+        }
+
+        fn set_two_factor_disable_result(&self, result: Result<TwoFactorStatus, ClientError>) {
+            self.state.lock().expect("fake state").two_factor_disable = result;
+        }
+
+        fn two_factor_setup_calls(&self) -> u32 {
+            self.state
+                .lock()
+                .expect("fake state")
+                .two_factor_setup_calls
+        }
+
+        fn two_factor_enable_calls(&self) -> Vec<String> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .two_factor_enable_calls
+                .clone()
+        }
+
+        fn two_factor_regenerate_calls(&self) -> Vec<Option<String>> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .two_factor_regenerate_calls
+                .clone()
+        }
+
+        fn two_factor_disable_calls(&self) -> Vec<Option<String>> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .two_factor_disable_calls
+                .clone()
+        }
+
+        fn set_api_keys_result(&self, result: Result<Vec<ApiKey>, ClientError>) {
+            self.state.lock().expect("fake state").api_keys = result;
+        }
+
+        fn set_api_key_create_result(&self, result: Result<CreatedApiKey, ClientError>) {
+            self.state.lock().expect("fake state").api_key_create = result;
+        }
+
+        fn set_api_key_revoke_result(&self, result: Result<ApiKey, ClientError>) {
+            self.state.lock().expect("fake state").api_key_revoke = result;
+        }
+
+        fn api_key_list_calls(&self) -> u32 {
+            self.state.lock().expect("fake state").api_key_list_calls
+        }
+
+        fn api_key_create_calls(&self) -> Vec<(String, Vec<String>)> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .api_key_create_calls
+                .clone()
+        }
+
+        fn api_key_revoke_calls(&self) -> Vec<String> {
+            self.state
+                .lock()
+                .expect("fake state")
+                .api_key_revoke_calls
+                .clone()
         }
     }
 
@@ -3344,6 +6624,213 @@ mod tests {
                 state.preferences.clone()
             })
         }
+
+        fn two_factor_status(&self) -> ProfileFuture<'_, Result<TwoFactorStatus, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.two_factor_status_calls += 1;
+                state.two_factor_status.clone()
+            })
+        }
+
+        fn setup_two_factor(&self) -> ProfileFuture<'_, Result<TwoFactorSetup, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.two_factor_setup_calls += 1;
+                state.two_factor_setup.clone()
+            })
+        }
+
+        fn enable_two_factor<'a>(
+            &'a self,
+            code: &'a str,
+        ) -> ProfileFuture<'a, Result<TwoFactorRecoveryCodes, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.two_factor_enable_calls.push(code.to_owned());
+                state.two_factor_enable.clone()
+            })
+        }
+
+        fn disable_two_factor<'a>(
+            &'a self,
+            password: Option<&'a str>,
+        ) -> ProfileFuture<'a, Result<TwoFactorStatus, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state
+                    .two_factor_disable_calls
+                    .push(password.map(str::to_owned));
+                state.two_factor_disable.clone()
+            })
+        }
+
+        fn regenerate_two_factor_recovery_codes<'a>(
+            &'a self,
+            password: Option<&'a str>,
+        ) -> ProfileFuture<'a, Result<TwoFactorRecoveryCodes, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state
+                    .two_factor_regenerate_calls
+                    .push(password.map(str::to_owned));
+                state.two_factor_regenerate.clone()
+            })
+        }
+
+        fn list_api_keys(&self) -> ProfileFuture<'_, Result<Vec<ApiKey>, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.api_key_list_calls += 1;
+                state.api_keys.clone()
+            })
+        }
+
+        fn create_api_key<'a>(
+            &'a self,
+            name: &'a str,
+            scopes: &'a [String],
+        ) -> ProfileFuture<'a, Result<CreatedApiKey, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state
+                    .api_key_create_calls
+                    .push((name.to_owned(), scopes.to_vec()));
+                state.api_key_create.clone()
+            })
+        }
+
+        fn revoke_api_key<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> ProfileFuture<'a, Result<ApiKey, ClientError>> {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.api_key_revoke_calls.push(id.to_owned());
+                state.api_key_revoke.clone()
+            })
+        }
+    }
+
+    fn disabled_status() -> TwoFactorStatus {
+        TwoFactorStatus {
+            enabled: false,
+            pending: false,
+            recovery_codes_left: 0,
+            enabled_at: None,
+            key_available: true,
+        }
+    }
+
+    fn enabled_status() -> TwoFactorStatus {
+        TwoFactorStatus {
+            enabled: true,
+            pending: false,
+            recovery_codes_left: 2,
+            enabled_at: Some(1_700_000_000_000),
+            key_available: true,
+        }
+    }
+
+    fn setup_fixture() -> TwoFactorSetup {
+        TwoFactorSetup {
+            secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP".to_owned(),
+            otpauth_uri:
+                "otpauth://totp/Chiron:ada?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Chiron"
+                    .to_owned(),
+            period: 30,
+            digits: 6,
+            algorithm: "SHA1".to_owned(),
+        }
+    }
+
+    fn recovery_fixture(codes: &[&str]) -> TwoFactorRecoveryCodes {
+        TwoFactorRecoveryCodes {
+            enabled: true,
+            recovery_codes: codes.iter().map(|code| (*code).to_owned()).collect(),
+            recovery_codes_left: codes.len() as i64,
+        }
+    }
+
+    const API_KEY_FIXTURE: &str =
+        "chiron_ak_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn api_key_fixture(id: &str, name: &str, revoked_at: Option<i64>) -> ApiKey {
+        let prefix = &API_KEY_FIXTURE[..16];
+        let suffix = &API_KEY_FIXTURE[API_KEY_FIXTURE.len() - 4..];
+        ApiKey {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            key_prefix: prefix.to_owned(),
+            key_suffix: suffix.to_owned(),
+            masked_key: format!("{prefix}...{suffix}"),
+            scopes: vec!["chat:read".to_owned()],
+            created_at: 1_700_000_000_000,
+            last_used_at: None,
+            revoked_at,
+            revoked: revoked_at.is_some(),
+        }
+    }
+
+    fn created_api_key_fixture(id: &str, name: &str) -> CreatedApiKey {
+        CreatedApiKey {
+            api_key: api_key_fixture(id, name, None),
+            key: API_KEY_FIXTURE.to_owned(),
+        }
+    }
+
+    fn revoked_api_key_fixture(id: &str, name: &str) -> ApiKey {
+        api_key_fixture(id, name, Some(1_700_000_000_500))
+    }
+
+    fn api_key_http(status: u16, code: &str) -> ClientError {
+        ClientError::HttpStatus {
+            status,
+            code: Some(code.to_owned()),
+            message: Some("raw-server-marker".to_owned()),
+        }
+    }
+
+    fn ready_api_keys_controller(source: &Arc<FakeSource>) -> ProfileController {
+        let mut controller = ready_controller(source);
+        let ticket = controller
+            .begin_api_keys_load()
+            .expect("api keys load starts");
+        let result = block_on(source.list_api_keys());
+        assert!(controller.finish_api_keys_load(ticket, result).is_empty());
+        controller
+    }
+
+    fn create_api_key_through_controller(
+        controller: &mut ProfileController,
+        source: &FakeSource,
+        raw_name: &str,
+        scopes: &[String],
+    ) {
+        let ticket = controller
+            .begin_api_key_create(raw_name, scopes)
+            .expect("valid create starts");
+        let name = raw_name.trim();
+        let result = block_on(source.create_api_key(name, scopes));
+        assert!(controller.finish_api_key_create(ticket, result).is_empty());
+    }
+
+    fn two_factor_http(status: u16, code: &str) -> ClientError {
+        ClientError::HttpStatus {
+            status,
+            code: Some(code.to_owned()),
+            message: Some("raw-server-marker".to_owned()),
+        }
+    }
+
+    fn ready_two_factor_controller(source: &Arc<FakeSource>) -> ProfileController {
+        let mut controller = ready_controller(source);
+        let ticket = controller
+            .begin_two_factor_load()
+            .expect("two-factor load starts");
+        let result = block_on(source.two_factor_status());
+        assert!(controller.finish_two_factor_load(ticket, result).is_empty());
+        controller
     }
 
     fn user() -> AuthUser {
@@ -4526,6 +8013,938 @@ mod tests {
         assert!(
             matches!(password, Err(ClientError::Unsupported(_))),
             "unexpected password result: {password:?}"
+        );
+    }
+
+    #[test]
+    fn two_factor_status_setup_enable_reveals_recovery_codes_exactly_once() {
+        let source = Arc::new(FakeSource::new(user()));
+        let mut controller = ready_two_factor_controller(&source);
+        assert_eq!(
+            controller.two_factor_status_phase(),
+            &TwoFactorStatusPhase::Loaded(disabled_status())
+        );
+        assert_eq!(
+            source
+                .state
+                .lock()
+                .expect("fake state")
+                .two_factor_status_calls,
+            1
+        );
+        assert!(controller.two_factor_setup().is_none());
+        assert!(controller.two_factor_recovery_codes().is_none());
+
+        let ticket = controller
+            .begin_two_factor_setup()
+            .expect("setup starts from a loaded, disabled status");
+        assert_eq!(
+            controller.two_factor_pending(),
+            Some(TwoFactorOperation::Setup)
+        );
+        assert!(controller.account_busy());
+        assert!(
+            controller.begin_two_factor_setup().is_none(),
+            "duplicate setup submission is rejected while busy"
+        );
+        let result = block_on(source.setup_two_factor());
+        assert!(
+            controller
+                .finish_two_factor_setup(ticket, result)
+                .is_empty()
+        );
+        assert_eq!(controller.two_factor_pending(), None);
+        assert_eq!(controller.two_factor_setup(), Some(&setup_fixture()));
+        assert!(
+            matches!(controller.two_factor_status_phase(), TwoFactorStatusPhase::Loaded(status) if !status.enabled),
+            "a pending setup must not be shown as enabled"
+        );
+        let setup_debug = format!("{:?}", controller.two_factor_setup());
+        assert!(
+            !setup_debug.contains("JBSWY3DPEHPK3PXP"),
+            "setup debug leaked: {setup_debug}"
+        );
+
+        // Local validation: only six ASCII digits can start an enable request.
+        for invalid in ["", "12345", "1234567", "12a456"] {
+            assert!(controller.begin_two_factor_enable(invalid).is_none());
+            assert_eq!(
+                controller.two_factor_action_error(),
+                Some(&TwoFactorActionError::InvalidCode)
+            );
+        }
+        assert!(source.two_factor_enable_calls().is_empty());
+
+        let ticket = controller
+            .begin_two_factor_enable(" 123456 ")
+            .expect("six digits start enable");
+        assert_eq!(controller.two_factor_action_error(), None);
+        assert_eq!(
+            controller.two_factor_pending(),
+            Some(TwoFactorOperation::Enable)
+        );
+        let result = block_on(source.enable_two_factor("123456"));
+        assert!(
+            controller
+                .finish_two_factor_enable(ticket, result)
+                .is_empty()
+        );
+        assert_eq!(source.two_factor_enable_calls(), vec!["123456"]);
+        assert!(matches!(
+            controller.two_factor_status_phase(),
+            TwoFactorStatusPhase::Loaded(status)
+                if status.enabled
+                    && status.recovery_codes_left == 2
+                    && status.enabled_at.is_none()
+        ));
+        assert_eq!(
+            controller.two_factor_recovery_codes(),
+            Some(&["REC1-AAAA-BBBB".to_owned(), "REC2-CCCC-DDDD".to_owned()][..])
+        );
+        assert!(controller.two_factor_setup().is_none());
+        assert_eq!(controller.two_factor_action_error(), None);
+
+        // Closing the one-time display discards the codes for the rest of the session.
+        assert!(controller.dismiss_two_factor_recovery_codes());
+        assert!(controller.two_factor_recovery_codes().is_none());
+        assert!(!controller.dismiss_two_factor_recovery_codes());
+
+        // A later refresh shows the server's enabled status but never replays old codes.
+        source.state.lock().expect("fake state").two_factor_status = Ok(TwoFactorStatus {
+            recovery_codes_left: 1,
+            ..enabled_status()
+        });
+        let ticket = controller.begin_two_factor_load().expect("refresh starts");
+        let result = block_on(source.two_factor_status());
+        assert!(controller.finish_two_factor_load(ticket, result).is_empty());
+        assert!(controller.two_factor_recovery_codes().is_none());
+        assert!(
+            matches!(controller.two_factor_status_phase(), TwoFactorStatusPhase::Loaded(status) if status.enabled && status.recovery_codes_left == 1)
+        );
+    }
+
+    #[test]
+    fn two_factor_actions_classify_errors_and_leave_the_section_retryable() {
+        let cases = [
+            (
+                two_factor_http(400, TWO_FACTOR_INVALID_CODE),
+                TwoFactorActionError::InvalidCode,
+            ),
+            (
+                two_factor_http(409, TWO_FACTOR_ALREADY_ENABLED_CODE),
+                TwoFactorActionError::AlreadyEnabled,
+            ),
+            (
+                two_factor_http(409, TWO_FACTOR_NOT_ENABLED_CODE),
+                TwoFactorActionError::NotEnabled,
+            ),
+            (
+                two_factor_http(409, TWO_FACTOR_SETUP_REQUIRED_CODE),
+                TwoFactorActionError::SetupRequired,
+            ),
+            (
+                two_factor_http(409, TWO_FACTOR_LOCAL_BOOTSTRAP_CODE),
+                TwoFactorActionError::LocalBootstrapForbidden,
+            ),
+            (
+                two_factor_http(403, TWO_FACTOR_LOCAL_BOOTSTRAP_CODE),
+                TwoFactorActionError::LocalBootstrapForbidden,
+            ),
+            (
+                two_factor_http(400, "invalid_current_password"),
+                TwoFactorActionError::CurrentPasswordIncorrect,
+            ),
+            (
+                two_factor_http(429, "too_many_requests"),
+                TwoFactorActionError::RateLimited,
+            ),
+            (
+                two_factor_http(503, TWO_FACTOR_KEY_UNAVAILABLE_CODE),
+                TwoFactorActionError::KeyUnavailable,
+            ),
+            (
+                two_factor_http(503, TWO_FACTOR_UNAVAILABLE_CODE),
+                TwoFactorActionError::Unavailable,
+            ),
+            (
+                two_factor_http(403, "forbidden"),
+                TwoFactorActionError::Forbidden,
+            ),
+            (
+                two_factor_http(409, "conflict"),
+                TwoFactorActionError::Conflict,
+            ),
+            (
+                ClientError::Unauthenticated("expired".to_owned()),
+                TwoFactorActionError::Unauthenticated,
+            ),
+            (
+                two_factor_http(500, "internal_error"),
+                TwoFactorActionError::Client(ProfileError {
+                    kind: ProfileErrorKind::Server,
+                    status: Some(500),
+                }),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(
+                TwoFactorActionError::from_client(&error),
+                expected,
+                "{error:?}"
+            );
+            for lang in [Lang::ZhCn, Lang::EnUs, Lang::Ar] {
+                let message = two_factor_action_message(lang, &expected);
+                assert!(!message.is_empty());
+                assert!(!message.contains("raw-server-marker"));
+            }
+        }
+        let english_enabled =
+            two_factor_action_message(Lang::EnUs, &TwoFactorActionError::AlreadyEnabled);
+        let english_local =
+            two_factor_action_message(Lang::EnUs, &TwoFactorActionError::LocalBootstrapForbidden);
+        assert!(
+            english_enabled.contains("already enabled"),
+            "{english_enabled}"
+        );
+        assert!(
+            english_local.contains("local bootstrap") && english_local.contains("password"),
+            "{english_local}"
+        );
+
+        // A rate-limited enable keeps the pending setup and reports the failure.
+        let source = Arc::new(FakeSource::new(user()));
+        let mut controller = ready_two_factor_controller(&source);
+        let setup_ticket = controller.begin_two_factor_setup().expect("setup starts");
+        let result = block_on(source.setup_two_factor());
+        controller.finish_two_factor_setup(setup_ticket, result);
+        source.state.lock().expect("fake state").two_factor_enable =
+            Err(two_factor_http(429, "too_many_requests"));
+        let ticket = controller
+            .begin_two_factor_enable("123456")
+            .expect("enable starts");
+        let result = block_on(source.enable_two_factor("123456"));
+        assert!(
+            controller
+                .finish_two_factor_enable(ticket, result)
+                .is_empty()
+        );
+        assert_eq!(
+            controller.two_factor_action_error(),
+            Some(&TwoFactorActionError::RateLimited)
+        );
+        assert_eq!(controller.two_factor_pending(), None);
+        assert!(
+            controller.two_factor_setup().is_some(),
+            "setup survives a retryable failure"
+        );
+        assert!(
+            matches!(controller.two_factor_status_phase(), TwoFactorStatusPhase::Loaded(status) if !status.enabled)
+        );
+
+        // 503 key unavailable is equally visible and retryable.
+        source.state.lock().expect("fake state").two_factor_enable =
+            Err(two_factor_http(503, TWO_FACTOR_KEY_UNAVAILABLE_CODE));
+        let ticket = controller
+            .begin_two_factor_enable("123456")
+            .expect("enable retries");
+        let result = block_on(source.enable_two_factor("123456"));
+        controller.finish_two_factor_enable(ticket, result);
+        assert_eq!(
+            controller.two_factor_action_error(),
+            Some(&TwoFactorActionError::KeyUnavailable)
+        );
+        assert!(controller.two_factor_setup().is_some());
+        assert!(controller.clear_two_factor_action_error());
+        assert!(!controller.clear_two_factor_action_error());
+
+        // A 409 setup_required means the local setup is stale and must be dropped.
+        source.state.lock().expect("fake state").two_factor_enable =
+            Err(two_factor_http(409, TWO_FACTOR_SETUP_REQUIRED_CODE));
+        let ticket = controller
+            .begin_two_factor_enable("123456")
+            .expect("enable retries");
+        let result = block_on(source.enable_two_factor("123456"));
+        controller.finish_two_factor_enable(ticket, result);
+        assert_eq!(
+            controller.two_factor_action_error(),
+            Some(&TwoFactorActionError::SetupRequired)
+        );
+        assert!(controller.two_factor_setup().is_none());
+        assert!(
+            matches!(controller.two_factor_status_phase(), TwoFactorStatusPhase::Loaded(status) if !status.enabled)
+        );
+    }
+
+    #[test]
+    fn two_factor_regenerate_and_disable_verify_the_password_only_when_one_exists() {
+        let source = Arc::new(FakeSource::new(user()));
+        source.state.lock().expect("fake state").two_factor_status = Ok(enabled_status());
+        let mut controller = ready_two_factor_controller(&source);
+        assert!(matches!(
+            controller.two_factor_status_phase(),
+            TwoFactorStatusPhase::Loaded(status) if status.enabled
+        ));
+
+        // Password-protected account: missing password fails locally with no request.
+        assert!(controller.begin_two_factor_regenerate("").is_none());
+        assert_eq!(
+            controller.two_factor_action_error(),
+            Some(&TwoFactorActionError::CurrentPasswordRequired)
+        );
+        assert!(source.two_factor_regenerate_calls().is_empty());
+
+        let ticket = controller
+            .begin_two_factor_regenerate("Confirm-Pass1!")
+            .expect("password starts regenerate");
+        assert_eq!(
+            controller.two_factor_pending(),
+            Some(TwoFactorOperation::Regenerate)
+        );
+        let result = block_on(source.regenerate_two_factor_recovery_codes(Some("Confirm-Pass1!")));
+        assert!(
+            controller
+                .finish_two_factor_regenerate(ticket, result)
+                .is_empty()
+        );
+        assert_eq!(
+            source.two_factor_regenerate_calls(),
+            vec![Some("Confirm-Pass1!".to_owned())]
+        );
+        assert_eq!(
+            controller.two_factor_recovery_codes(),
+            Some(&["NEW1-AAAA-BBBB".to_owned()][..])
+        );
+        assert!(matches!(
+            controller.two_factor_status_phase(),
+            TwoFactorStatusPhase::Loaded(status) if status.enabled && status.recovery_codes_left == 1
+        ));
+
+        // Disable also requires the password; 401 ends the whole session.
+        assert!(controller.begin_two_factor_disable("").is_none());
+        assert_eq!(
+            controller.two_factor_action_error(),
+            Some(&TwoFactorActionError::CurrentPasswordRequired)
+        );
+        assert!(source.two_factor_disable_calls().is_empty());
+        source.state.lock().expect("fake state").two_factor_disable =
+            Err(two_factor_http(401, "unauthorized"));
+        let ticket = controller
+            .begin_two_factor_disable("Confirm-Pass1!")
+            .expect("password starts disable");
+        let result = block_on(source.disable_two_factor(Some("Confirm-Pass1!")));
+        let events = controller.finish_two_factor_disable(ticket, result);
+        assert_eq!(events, vec![ProfileEvent::Unauthenticated]);
+        assert_eq!(controller.phase(), &ProfilePhase::Unauthenticated);
+        assert_eq!(
+            controller.two_factor_status_phase(),
+            &TwoFactorStatusPhase::NotLoaded
+        );
+        assert!(controller.two_factor_recovery_codes().is_none());
+
+        // A fresh controller with a passwordless account skips re-authentication.
+        let mut passwordless = user();
+        passwordless.password_set = Some(false);
+        let source = Arc::new(FakeSource::new(passwordless));
+        source.state.lock().expect("fake state").two_factor_status = Ok(enabled_status());
+        let mut controller = ready_two_factor_controller(&source);
+        let ticket = controller
+            .begin_two_factor_regenerate("")
+            .expect("passwordless regenerate starts with no password");
+        let result = block_on(source.regenerate_two_factor_recovery_codes(None));
+        assert!(
+            controller
+                .finish_two_factor_regenerate(ticket, result)
+                .is_empty()
+        );
+        let ticket = controller
+            .begin_two_factor_disable("")
+            .expect("passwordless disable starts with no password");
+        let result = block_on(source.disable_two_factor(None));
+        let events = controller.finish_two_factor_disable(ticket, result);
+        assert!(events.is_empty());
+        assert_eq!(controller.phase(), &ProfilePhase::Ready);
+        assert!(matches!(
+            controller.two_factor_status_phase(),
+            TwoFactorStatusPhase::Loaded(status) if !status.enabled
+        ));
+        assert!(controller.two_factor_recovery_codes().is_none());
+        assert_eq!(
+            source.two_factor_regenerate_calls(),
+            vec![None],
+            "the passwordless path sends None"
+        );
+        assert_eq!(source.two_factor_disable_calls(), vec![None]);
+    }
+
+    #[test]
+    fn two_factor_load_failures_are_retryable_and_401_ends_the_session() {
+        let source = Arc::new(FakeSource::new(user()));
+        let mut controller = ready_controller(&source);
+        source.state.lock().expect("fake state").two_factor_status =
+            Err(two_factor_http(429, "too_many_requests"));
+        let ticket = controller.begin_two_factor_load().expect("load starts");
+        let result = block_on(source.two_factor_status());
+        assert!(controller.finish_two_factor_load(ticket, result).is_empty());
+        assert_eq!(
+            controller.two_factor_status_phase(),
+            &TwoFactorStatusPhase::Failed(ProfileError {
+                kind: ProfileErrorKind::RateLimited,
+                status: Some(429),
+            })
+        );
+        assert_eq!(controller.phase(), &ProfilePhase::Ready);
+        assert!(
+            controller.begin_two_factor_setup().is_none(),
+            "setup is unavailable until a real status is loaded"
+        );
+
+        // Retry with a 503 key outage: still a visible, retryable status failure.
+        source.state.lock().expect("fake state").two_factor_status =
+            Err(two_factor_http(503, TWO_FACTOR_KEY_UNAVAILABLE_CODE));
+        let ticket = controller.begin_two_factor_load().expect("retry starts");
+        let result = block_on(source.two_factor_status());
+        controller.finish_two_factor_load(ticket, result);
+        assert!(matches!(
+            controller.two_factor_status_phase(),
+            TwoFactorStatusPhase::Failed(ProfileError {
+                kind: ProfileErrorKind::Server,
+                status: Some(503),
+            })
+        ));
+        assert_eq!(controller.phase(), &ProfilePhase::Ready);
+
+        // Retry succeeds and reports pending separately from enabled.
+        source.state.lock().expect("fake state").two_factor_status = Ok(TwoFactorStatus {
+            pending: true,
+            key_available: false,
+            ..disabled_status()
+        });
+        let ticket = controller.begin_two_factor_load().expect("retry starts");
+        let result = block_on(source.two_factor_status());
+        controller.finish_two_factor_load(ticket, result);
+        assert!(matches!(
+            controller.two_factor_status_phase(),
+            TwoFactorStatusPhase::Loaded(status) if status.pending && !status.enabled && !status.key_available
+        ));
+
+        // A 401 on the status load ends the session and emits the auth event.
+        let ticket = controller.begin_two_factor_load().expect("refresh starts");
+        let events =
+            controller.finish_two_factor_load(ticket, Err(two_factor_http(401, "unauthorized")));
+        assert_eq!(events, vec![ProfileEvent::Unauthenticated]);
+        assert_eq!(controller.phase(), &ProfilePhase::Unauthenticated);
+        assert!(controller.user().is_none());
+        assert_eq!(
+            controller.two_factor_status_phase(),
+            &TwoFactorStatusPhase::NotLoaded
+        );
+        assert!(controller.two_factor_recovery_codes().is_none());
+    }
+
+    #[test]
+    fn api_keys_load_and_create_reveal_the_plaintext_only_until_closed() {
+        let source = Arc::new(FakeSource::new(user()));
+        source.set_api_keys_result(Ok(vec![
+            api_key_fixture("ak_active", "laptop", None),
+            revoked_api_key_fixture("ak_revoked", "old laptop"),
+        ]));
+        let mut controller = ready_controller(&source);
+        assert_eq!(controller.api_keys_phase(), &ApiKeysPhase::NotLoaded);
+        assert_eq!(controller.api_key_scope_selection(), [true, false, false]);
+
+        let ticket = controller
+            .begin_api_keys_load()
+            .expect("ready controller can load API keys");
+        assert_eq!(controller.api_keys_phase(), &ApiKeysPhase::Loading);
+        assert!(
+            controller.begin_api_keys_load().is_none(),
+            "duplicate list loads are rejected while one is in flight"
+        );
+        let result = block_on(source.list_api_keys());
+        assert!(controller.finish_api_keys_load(ticket, result).is_empty());
+        assert_eq!(source.api_key_list_calls(), 1);
+        match controller.api_keys_phase() {
+            ApiKeysPhase::Loaded(keys) => {
+                assert_eq!(keys.len(), 2);
+                assert!(!keys[0].is_revoked());
+                assert!(keys[1].is_revoked());
+                assert_eq!(keys[0].name, "laptop");
+                assert!(!keys[0].masked_key.is_empty());
+                let debug = format!("{keys:?}");
+                assert!(!debug.contains(API_KEY_FIXTURE));
+                assert!(!debug.to_ascii_lowercase().contains("keyhash"));
+                assert!(!debug.to_ascii_lowercase().contains("key_hash"));
+            }
+            other => panic!("expected loaded API keys, got {other:?}"),
+        }
+        assert_eq!(controller.selected_api_key_scopes(), ["chat:read"]);
+
+        let scopes = controller.selected_api_key_scopes();
+        let ticket = controller
+            .begin_api_key_create("  laptop  ", &scopes)
+            .expect("create starts with the default least-privilege scope");
+        assert_eq!(controller.api_key_pending(), Some(ApiKeyOperation::Create));
+        assert!(controller.account_busy());
+        assert!(controller.api_key_created().is_none());
+        assert!(
+            controller
+                .begin_api_key_create("another", &scopes)
+                .is_none(),
+            "duplicate create submission is rejected while busy"
+        );
+        assert!(
+            controller.begin_api_keys_load().is_none(),
+            "refresh is rejected while a create is in flight"
+        );
+        assert!(!controller.request_api_key_revoke("ak_active"));
+
+        let result = block_on(source.create_api_key("laptop", &scopes));
+        assert!(controller.finish_api_key_create(ticket, result).is_empty());
+        assert_eq!(
+            source.api_key_create_calls(),
+            vec![("laptop".to_owned(), vec!["chat:read".to_owned()])]
+        );
+        assert_eq!(controller.api_key_pending(), None);
+        assert!(!controller.account_busy());
+        assert_eq!(controller.api_key_action_error(), None);
+        let created = controller
+            .api_key_created()
+            .expect("successful create keeps the one-time key for display");
+        assert_eq!(created.key, API_KEY_FIXTURE);
+        assert_eq!(created.api_key.id, "ak_created");
+        let created_debug = format!("{created:?}");
+        assert!(!created_debug.contains(API_KEY_FIXTURE));
+        assert!(created_debug.contains("<redacted>"));
+        assert_eq!(controller.api_key_scope_selection(), [true, false, false]);
+        match controller.api_keys_phase() {
+            ApiKeysPhase::Loaded(keys) => {
+                assert_eq!(keys.len(), 3);
+                assert_eq!(keys[0].id, "ak_created");
+                assert!(keys.iter().all(|key| key.id != "missing"));
+            }
+            other => panic!("created metadata must appear in the loaded list, got {other:?}"),
+        }
+
+        let mut copied = Vec::new();
+        assert!(controller.copy_created_api_key(|key| copied.push(key.to_owned())));
+        assert_eq!(copied, [API_KEY_FIXTURE.to_owned()]);
+
+        assert!(controller.dismiss_created_api_key());
+        assert!(controller.api_key_created().is_none());
+        assert!(!controller.dismiss_created_api_key());
+        let mut called = false;
+        assert!(!controller.copy_created_api_key(|_| called = true));
+        assert!(
+            !called,
+            "copy must not run after the one-time key is closed"
+        );
+
+        let ticket = controller
+            .begin_api_keys_load()
+            .expect("refresh after closing starts");
+        let result = block_on(source.list_api_keys());
+        controller.finish_api_keys_load(ticket, result);
+        assert!(
+            controller.api_key_created().is_none(),
+            "a refreshed list must never replay a plaintext key"
+        );
+    }
+
+    #[test]
+    fn api_key_selection_validation_refresh_and_failures_never_reveal_a_key() {
+        let source = Arc::new(FakeSource::new(user()));
+        let mut controller = ready_api_keys_controller(&source);
+        assert_eq!(
+            controller.api_keys_phase(),
+            &ApiKeysPhase::Loaded(Vec::new())
+        );
+        assert_eq!(controller.api_key_scope_selection(), [true, false, false]);
+
+        assert!(controller.toggle_api_key_scope("tools:execute"));
+        assert_eq!(controller.api_key_scope_selection(), [true, false, true]);
+        assert_eq!(
+            controller.selected_api_key_scopes(),
+            ["chat:read", "tools:execute"]
+        );
+        assert!(controller.toggle_api_key_scope("chat:read"));
+        assert_eq!(controller.api_key_scope_selection(), [false, false, true]);
+        assert!(
+            !controller.toggle_api_key_scope("admin:write"),
+            "unknown or administrative scopes are not selectable"
+        );
+        assert_eq!(controller.api_key_scope_selection(), [false, false, true]);
+        assert!(controller.toggle_api_key_scope("tools:execute"));
+        assert_eq!(controller.selected_api_key_scopes(), Vec::<String>::new());
+
+        assert!(
+            controller.begin_api_key_create("laptop", &[]).is_none(),
+            "a create with no scopes fails locally"
+        );
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::ScopesRequired)
+        );
+        assert!(source.api_key_create_calls().is_empty());
+        assert!(controller.api_key_created().is_none());
+
+        assert!(controller.toggle_api_key_scope("chat:read"));
+        let scopes = controller.selected_api_key_scopes();
+        create_api_key_through_controller(&mut controller, &source, "  laptop  ", &scopes);
+        assert!(controller.api_key_created().is_some());
+
+        assert!(
+            controller.toggle_api_key_scope("chat:write"),
+            "changing the next operation's scopes clears the old reveal"
+        );
+        assert!(controller.api_key_created().is_none());
+        assert_eq!(controller.api_key_scope_selection(), [true, true, false]);
+
+        let scopes = controller.selected_api_key_scopes();
+        create_api_key_through_controller(&mut controller, &source, "laptop", &scopes);
+        assert!(controller.api_key_created().is_some());
+        let ticket = controller.begin_api_keys_load().expect("refresh starts");
+        assert!(
+            controller.api_key_created().is_none(),
+            "starting a refresh immediately drops the plaintext"
+        );
+        let result = block_on(source.list_api_keys());
+        controller.finish_api_keys_load(ticket, result);
+        assert_eq!(source.api_key_list_calls(), 2);
+
+        let scopes = controller.selected_api_key_scopes();
+        create_api_key_through_controller(&mut controller, &source, "laptop", &scopes);
+        assert!(controller.api_key_created().is_some());
+        let scopes = controller.selected_api_key_scopes();
+        let ticket = controller
+            .begin_api_key_create("second", &scopes)
+            .expect("new create starts");
+        assert!(
+            controller.api_key_created().is_none(),
+            "starting a new operation discards the prior plaintext"
+        );
+        source.set_api_key_create_result(Err(api_key_http(429, "too_many_requests")));
+        let result = block_on(source.create_api_key("second", &scopes));
+        assert!(controller.finish_api_key_create(ticket, result).is_empty());
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::RateLimited)
+        );
+        assert!(controller.api_key_created().is_none());
+        assert!(!controller.copy_created_api_key(|_| panic!("must not copy")));
+
+        let calls_before_local_validation = source.api_key_create_calls().len();
+        let scopes = controller.selected_api_key_scopes();
+        assert!(controller.begin_api_key_create("   ", &scopes).is_none());
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::NameRequired)
+        );
+        let too_long = "n".repeat(129);
+        assert!(
+            controller
+                .begin_api_key_create(&too_long, &scopes)
+                .is_none()
+        );
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::NameTooLong)
+        );
+        assert_eq!(
+            source.api_key_create_calls().len(),
+            calls_before_local_validation,
+            "invalid names fail locally without a request"
+        );
+
+        source.set_api_key_create_result(Ok(CreatedApiKey {
+            api_key: api_key_fixture("ak_bad", "bad", None),
+            key: "chiron_ak_not_a_complete_key".to_owned(),
+        }));
+        let ticket = controller
+            .begin_api_key_create("bad", &scopes)
+            .expect("create starts so the malformed result can be rejected");
+        let result = block_on(source.create_api_key("bad", &scopes));
+        assert!(controller.finish_api_key_create(ticket, result).is_empty());
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::Client(ProfileError {
+                kind: ProfileErrorKind::InvalidResponse,
+                status: None,
+            }))
+        );
+        assert!(
+            controller.api_key_created().is_none(),
+            "a malformed create response with no valid complete key must not be revealed"
+        );
+        assert!(!controller.copy_created_api_key(|_| panic!("must not copy")));
+    }
+
+    #[test]
+    fn api_key_revoke_requires_confirmation_and_only_applies_a_matching_server_receipt() {
+        let source = Arc::new(FakeSource::new(user()));
+        source.set_api_keys_result(Ok(vec![
+            api_key_fixture("ak_active", "laptop", None),
+            revoked_api_key_fixture("ak_revoked", "old laptop"),
+            api_key_fixture("ak_second", "desktop", None),
+        ]));
+        let mut controller = ready_api_keys_controller(&source);
+
+        assert!(
+            !controller.request_api_key_revoke("ak_revoked"),
+            "an already revoked key cannot enter the revoke flow"
+        );
+        assert!(controller.api_key_revoke_confirm().is_none());
+        assert!(
+            !controller.request_api_key_revoke("ak_missing"),
+            "unknown ids cannot enter the revoke flow"
+        );
+        assert!(controller.request_api_key_revoke("ak_active"));
+        assert_eq!(controller.api_key_revoke_confirm(), Some("ak_active"));
+        assert!(
+            source.api_key_revoke_calls().is_empty(),
+            "the first click must not send a network request"
+        );
+        assert!(
+            !controller.request_api_key_revoke("ak_active"),
+            "the same pending confirmation is not queued twice"
+        );
+
+        let ticket = controller
+            .begin_api_key_revoke()
+            .expect("second confirmation starts the request");
+        assert_eq!(controller.api_key_pending(), Some(ApiKeyOperation::Revoke));
+        assert_eq!(controller.api_key_revoke_target(), Some("ak_active"));
+        assert!(controller.account_busy());
+        assert!(controller.begin_api_key_revoke().is_none());
+        assert!(controller.begin_api_keys_load().is_none());
+        assert!(!controller.cancel_api_key_revoke());
+        assert!(!controller.request_api_key_revoke("ak_second"));
+
+        let result = block_on(source.revoke_api_key("ak_active"));
+        assert!(controller.finish_api_key_revoke(ticket, result).is_empty());
+        assert_eq!(source.api_key_revoke_calls(), ["ak_active"]);
+        assert_eq!(controller.api_key_pending(), None);
+        assert_eq!(controller.api_key_revoke_confirm(), None);
+        assert_eq!(controller.api_key_revoke_target(), None);
+        assert!(controller.take_api_key_refresh_request());
+        assert!(!controller.take_api_key_refresh_request());
+        match controller.api_keys_phase() {
+            ApiKeysPhase::Loaded(keys) => {
+                let key = keys
+                    .iter()
+                    .find(|key| key.id == "ak_active")
+                    .expect("revoked key stays in the server-backed list");
+                assert!(key.revoked);
+                assert_eq!(key.revoked_at, Some(1_700_000_000_500));
+                assert!(!keys.iter().all(|key| key.revoked));
+            }
+            other => panic!("expected loaded list after receipt, got {other:?}"),
+        }
+
+        // A success-shaped response that does not actually confirm this revocation is rejected.
+        assert!(controller.request_api_key_revoke("ak_second"));
+        let ticket = controller.begin_api_key_revoke().expect("starts");
+        source.set_api_key_revoke_result(Ok(api_key_fixture("ak_second", "desktop", None)));
+        let result = block_on(source.revoke_api_key("ak_second"));
+        assert!(controller.finish_api_key_revoke(ticket, result).is_empty());
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::Client(ProfileError {
+                kind: ProfileErrorKind::InvalidResponse,
+                status: None,
+            }))
+        );
+        assert_eq!(controller.api_key_revoke_confirm(), Some("ak_second"));
+        assert!(!controller.take_api_key_refresh_request());
+        match controller.api_keys_phase() {
+            ApiKeysPhase::Loaded(keys) => {
+                let key = keys.iter().find(|key| key.id == "ak_second").expect("key");
+                assert!(!key.revoked, "list must not change without a real receipt");
+                assert!(key.revoked_at.is_none());
+            }
+            other => panic!("unexpected phase {other:?}"),
+        }
+
+        // A real 404 keeps the key active and surfaces its stable classification.
+        controller.clear_api_key_action_error();
+        let ticket = controller.begin_api_key_revoke().expect("retry starts");
+        source.set_api_key_revoke_result(Err(api_key_http(404, "not_found")));
+        let result = block_on(source.revoke_api_key("ak_second"));
+        controller.finish_api_key_revoke(ticket, result);
+        assert_eq!(
+            controller.api_key_action_error(),
+            Some(&ApiKeyActionError::NotFound)
+        );
+        assert_eq!(controller.api_key_revoke_confirm(), Some("ak_second"));
+        assert!(
+            matches!(controller.api_keys_phase(), ApiKeysPhase::Loaded(keys) if !keys.iter().any(|key| key.id == "ak_second" && key.revoked)),
+            "a failed revoke never shows the key as revoked"
+        );
+
+        // 401 on revoke ends the whole session and clears the confirmation.
+        controller.clear_api_key_action_error();
+        let ticket = controller.begin_api_key_revoke().expect("next try starts");
+        source.set_api_key_revoke_result(Err(ClientError::Unauthenticated(
+            "session expired".to_owned(),
+        )));
+        let result = block_on(source.revoke_api_key("ak_second"));
+        let events = controller.finish_api_key_revoke(ticket, result);
+        assert_eq!(events, vec![ProfileEvent::Unauthenticated]);
+        assert_eq!(controller.phase(), &ProfilePhase::Unauthenticated);
+        assert_eq!(controller.api_key_pending(), None);
+        assert_eq!(controller.api_key_revoke_confirm(), None);
+        assert_eq!(controller.api_key_revoke_target(), None);
+        assert_eq!(controller.api_keys_phase(), &ApiKeysPhase::NotLoaded);
+        assert!(controller.api_key_created().is_none());
+        assert!(!controller.take_api_key_refresh_request());
+    }
+
+    #[test]
+    fn api_key_list_handles_empty_failures_retries_and_401() {
+        let source = Arc::new(FakeSource::new(user()));
+        source.set_api_keys_result(Ok(Vec::new()));
+        let mut controller = ready_api_keys_controller(&source);
+        assert_eq!(
+            controller.api_keys_phase(),
+            &ApiKeysPhase::Loaded(Vec::new())
+        );
+        assert!(matches!(
+            controller.api_keys_phase(),
+            ApiKeysPhase::Loaded(keys) if keys.is_empty()
+        ));
+
+        source.set_api_keys_result(Err(api_key_http(429, "too_many_requests")));
+        let ticket = controller.begin_api_keys_load().expect("refresh starts");
+        let result = block_on(source.list_api_keys());
+        controller.finish_api_keys_load(ticket, result);
+        assert_eq!(
+            controller.api_keys_phase(),
+            &ApiKeysPhase::Failed(ApiKeyActionError::RateLimited)
+        );
+        assert_eq!(controller.phase(), &ProfilePhase::Ready);
+        assert!(
+            controller
+                .begin_api_key_create("laptop", &["chat:read".to_owned()])
+                .is_none(),
+            "create is unavailable until the list loads"
+        );
+
+        source.set_api_keys_result(Err(api_key_http(503, "service_unavailable")));
+        let ticket = controller.begin_api_keys_load().expect("retry starts");
+        let result = block_on(source.list_api_keys());
+        controller.finish_api_keys_load(ticket, result);
+        assert_eq!(
+            controller.api_keys_phase(),
+            &ApiKeysPhase::Failed(ApiKeyActionError::ServiceUnavailable)
+        );
+        assert_eq!(controller.phase(), &ProfilePhase::Ready);
+
+        source.set_api_keys_result(Ok(vec![api_key_fixture("ak_active", "laptop", None)]));
+        let ticket = controller.begin_api_keys_load().expect("retry starts");
+        let result = block_on(source.list_api_keys());
+        controller.finish_api_keys_load(ticket, result);
+        assert!(matches!(
+            controller.api_keys_phase(),
+            ApiKeysPhase::Loaded(keys) if keys.len() == 1
+        ));
+        assert_eq!(source.api_key_list_calls(), 4);
+
+        source.set_api_keys_result(Err(ClientError::Unauthenticated(
+            "session expired".to_owned(),
+        )));
+        let ticket = controller.begin_api_keys_load().expect("refresh starts");
+        let result = block_on(source.list_api_keys());
+        let events = controller.finish_api_keys_load(ticket, result);
+        assert_eq!(events, vec![ProfileEvent::Unauthenticated]);
+        assert_eq!(controller.phase(), &ProfilePhase::Unauthenticated);
+        assert_eq!(controller.api_keys_phase(), &ApiKeysPhase::NotLoaded);
+        assert!(controller.api_key_created().is_none());
+        assert!(controller.user().is_none());
+    }
+
+    #[test]
+    fn api_key_errors_are_classified_and_localized_without_echoing_server_text() {
+        let cases = [
+            (400, "bad_request", ApiKeyActionError::BadRequest),
+            (403, "forbidden", ApiKeyActionError::Forbidden),
+            (404, "not_found", ApiKeyActionError::NotFound),
+            (409, "conflict", ApiKeyActionError::Conflict),
+            (429, "too_many_requests", ApiKeyActionError::RateLimited),
+            (
+                503,
+                "service_unavailable",
+                ApiKeyActionError::ServiceUnavailable,
+            ),
+            (401, "unauthorized", ApiKeyActionError::Unauthenticated),
+            (
+                500,
+                "internal_error",
+                ApiKeyActionError::Client(ProfileError {
+                    kind: ProfileErrorKind::Server,
+                    status: Some(500),
+                }),
+            ),
+        ];
+        for (status, code, expected) in cases {
+            let error = api_key_http(status, code);
+            assert_eq!(ApiKeyActionError::from_client(&error), expected);
+            assert_eq!(ApiKeyActionError::from_client(&error), expected);
+            for lang in [Lang::ZhCn, Lang::EnUs, Lang::Ar] {
+                let message = api_key_action_message(lang, &expected);
+                assert!(!message.trim().is_empty());
+                assert!(
+                    !message.contains("raw-server-marker"),
+                    "server text leaked: {message}"
+                );
+                assert!(
+                    !message.contains("sk-live-"),
+                    "credential leaked: {message}"
+                );
+            }
+        }
+        assert!(
+            api_key_action_message(Lang::EnUs, &ApiKeyActionError::Forbidden)
+                .contains("manage API keys")
+        );
+        assert!(
+            api_key_action_message(Lang::EnUs, &ApiKeyActionError::NotFound)
+                .contains("could not be found")
+        );
+        assert!(
+            api_key_action_message(Lang::EnUs, &ApiKeyActionError::RateLimited)
+                .contains("Too many requests")
+        );
+        assert!(
+            api_key_action_message(Lang::EnUs, &ApiKeyActionError::ServiceUnavailable)
+                .contains("temporarily unavailable")
+        );
+        assert!(
+            api_key_action_message(Lang::EnUs, &ApiKeyActionError::BadRequest)
+                .contains("rejected the request")
+        );
+        assert_eq!(
+            api_key_last_used_text(Lang::EnUs, Some(0)),
+            "1970-01-01 00:00:00 UTC"
+        );
+        for lang in [Lang::ZhCn, Lang::EnUs, Lang::Ar] {
+            assert_eq!(
+                api_key_last_used_text(lang, None),
+                text(lang, ProfileText::ApiKeysNeverUsed)
+            );
+        }
+        assert_eq!(API_KEY_ALLOWED_SCOPES.len(), 3);
+        assert!(API_KEY_ALLOWED_SCOPES.contains(&"chat:read"));
+        assert!(API_KEY_ALLOWED_SCOPES.contains(&"chat:write"));
+        assert!(API_KEY_ALLOWED_SCOPES.contains(&"tools:execute"));
+        assert!(!API_KEY_ALLOWED_SCOPES.contains(&"admin:write"));
+    }
+
+    #[test]
+    fn profile_source_api_key_get_default_fails_closed_as_unsupported() {
+        let source = FakeSource::new(user());
+        let result = block_on(source.get_api_key("ak_active"));
+        assert!(
+            matches!(result, Err(ClientError::Unsupported(_))),
+            "unexpected API key get result: {result:?}"
         );
     }
 }

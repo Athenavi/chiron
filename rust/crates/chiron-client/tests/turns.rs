@@ -112,6 +112,7 @@ async fn run_turn_posts_an_empty_object_and_maps_the_completed_turn() {
                 }],
                 tool_call_id: None,
                 is_error: None,
+                attachments: Vec::new(),
             },
             MessageSummary {
                 id: "msg_4".to_owned(),
@@ -123,6 +124,7 @@ async fn run_turn_posts_an_empty_object_and_maps_the_completed_turn() {
                 tool_calls: Vec::new(),
                 tool_call_id: Some("call_1".to_owned()),
                 is_error: Some(false),
+                attachments: Vec::new(),
             },
         ]
     );
@@ -197,6 +199,7 @@ async fn run_turn_accepts_camel_case_and_base_paths_but_requires_zero_or_more_me
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 is_error: None,
+                attachments: Vec::new(),
             }],
             input_tokens: 3,
             output_tokens: 4,

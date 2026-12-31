@@ -34,7 +34,9 @@
 //! - **进程退出/清理**：stdout EOF、读错误、写超时、帧/协议错误都会让所有在途请求得到结构化
 //!   错误并设置 [`McpClient::stop_error`]；子进程被 kill 并 reap。`shutdown()` 先关闭 stdin，
 //!   最多等 `shutdown_timeout`（默认 2s）再强杀。所有 [`McpClient`] 句柄被丢弃时通道关闭，
-//!   后台任务会终止子进程；`kill_on_drop(true)` 作为额外兜底。
+//!   后台任务会终止子进程；`kill_on_drop(true)` 作为额外兜底。Windows 上服务端以挂起状态
+//!   启动，加入 kill-on-close Job Object 后才恢复；创建/分配/恢复失败会让连接失败（fail-closed），
+//!   正常结束时 Job 关闭会一并终止后代进程。
 //! - **脱敏**：错误与 `Debug` 不包含环境变量值、参数、原始帧内容；JSON-RPC 错误文案经过控制字符
 //!   过滤、空白折叠与长度截断，`data` 字段被丢弃；I/O 错误只保留错误类别与 OS 错误码，不拼接
 //!   服务端输出。模块本身不写日志。
@@ -42,8 +44,8 @@
 //! # 未包含（后续切片）
 //!
 //! MCP HTTP/OAuth、工具审批映射与 `use_capability`、风险分类、遥测关闭/版本哈希校验、
-//! `cua-driver` 集成、`tools/list_changed` 刷新、自动重启、Windows Job Object 进程树终止、
-//! 审计日志。本模块不会内嵌或查找 `cua-driver`：路径、参数、环境全部由调用方显式提供。
+//! `cua-driver` 集成、`tools/list_changed` 刷新、自动重启、审计日志。本模块不会内嵌或查找
+//! `cua-driver`：路径、参数、环境全部由调用方显式提供。
 //!
 //! # 接线点（本次未接入）
 //!
@@ -137,6 +139,10 @@ const INBOUND_CHANNEL_CAPACITY: usize = 64;
 /// `CREATE_NO_WINDOW`，避免 Windows 控制台程序闪窗。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// `CREATE_SUSPENDED`：先以挂起状态启动，放入 Job Object 后再恢复，消除子进程在入 Job
+/// 之前自行派生的逃逸窗口。
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// 允许从父进程继承的环境变量白名单（只按名字继承，不继承其它任何变量）。
 ///
@@ -557,6 +563,11 @@ impl McpClient {
     pub async fn connect(config: McpClientConfig) -> Result<Self, McpError> {
         config.validate()?;
 
+        // 先创建 Job Object；创建失败直接 fail-closed，不启动不受进程树约束的 server。
+        #[cfg(windows)]
+        let prepared_tree =
+            ChildTreeGuard::prepare().map_err(|message| McpError::Spawn { message })?;
+
         let mut command = Command::new(&config.program);
         command
             .args(&config.args)
@@ -577,11 +588,31 @@ impl McpClient {
             command.current_dir(directory);
         }
         #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
 
         let mut child = command.spawn().map_err(|error| McpError::Spawn {
             message: describe_io_error(&error),
         })?;
+        // Windows: the server starts suspended, so it cannot spawn any descendant (for example
+        // the cua-driver-uia helper) before it is assigned to the kill-on-close Job Object.
+        // The guard is owned by the driver task; stop/cancel/crash/drop close the job and reap
+        // the whole tree. Failure to create the job, assign the process, or resume it is
+        // fail-closed: the child is killed and connect fails instead of running a process tree
+        // outside control.
+        #[cfg(windows)]
+        let tree_guard = match prepared_tree.attach_and_resume(&child) {
+            Ok(()) => prepared_tree,
+            Err(message) => {
+                // Close the Job first so an already-assigned but still-suspended child is
+                // terminated even if start_kill below fails; then reap the direct child.
+                drop(prepared_tree);
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(McpError::Spawn { message });
+            }
+        };
+        #[cfg(not(windows))]
+        let tree_guard = ChildTreeGuard::attach(&child);
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn {
             message: "server stdin was not piped".to_owned(),
         })?;
@@ -616,6 +647,7 @@ impl McpClient {
             shared,
             command_receiver,
             event_receiver,
+            tree_guard,
         ));
 
         let request = json!({
@@ -1094,6 +1126,7 @@ async fn driver_task(
     shared: Arc<Shared>,
     mut commands: mpsc::Receiver<SessionCommand>,
     mut events: mpsc::Receiver<InboundEvent>,
+    _tree: ChildTreeGuard,
 ) {
     let mut pending: HashMap<u64, PendingReply> = HashMap::new();
     let mut shutdown_reply: Option<oneshot::Sender<()>> = None;
@@ -1248,6 +1281,138 @@ async fn driver_task(
         }
         shared.mark_stopped(exit);
         shared.clear_tools();
+    }
+}
+
+/// Windows 进程树守卫：把 MCP 服务端进程放进一个 `KILL_ON_JOB_CLOSE` 的 Job Object。
+///
+/// 句柄必须在整个子进程生命周期内保持打开；本值由 [`driver_task`] 持有，任务退出（正常
+/// shutdown、取消、超时、崩溃、future 被丢弃）时随之 drop，Job 关闭会终止服务端以及所有仍在
+/// Job 内的后代进程（例如 `cua-driver-uia.exe`）。
+///
+/// Windows 上先创建 Job，再以 `CREATE_SUSPENDED` 启动进程、加入 Job 后才恢复执行；创建、
+/// 分配或恢复任一步失败都会终止子进程并让 [`McpClient::connect`] 失败（fail-closed），不会
+/// 退化为“只杀直接子进程”而放过后代。非 Windows 平台为空操作。
+struct ChildTreeGuard {
+    #[cfg(windows)]
+    #[allow(dead_code)] // held for its Drop (closing the Job handle kills descendants)
+    job: Option<job_object::KillOnCloseJob>,
+}
+
+impl ChildTreeGuard {
+    #[cfg(windows)]
+    fn prepare() -> Result<Self, String> {
+        let job = job_object::KillOnCloseJob::create().ok_or_else(|| {
+            "failed to create a kill-on-close Windows Job Object for the MCP server process tree"
+                .to_owned()
+        })?;
+        Ok(Self { job: Some(job) })
+    }
+
+    /// 把仍处于挂起状态的子进程加入 Job 后恢复执行；失败时返回错误，调用方负责终止子进程。
+    #[cfg(windows)]
+    fn attach_and_resume(&self, child: &Child) -> Result<(), String> {
+        let some_job = self
+            .job
+            .as_ref()
+            .ok_or_else(|| "MCP server process-tree Job Object is unavailable".to_owned())?;
+        let process = child.raw_handle().ok_or_else(|| {
+            "MCP server process handle is unavailable for Job Object assignment".to_owned()
+        })?;
+        if !some_job.assign(process) {
+            return Err(
+                "failed to assign the MCP server to the kill-on-close Windows Job Object"
+                    .to_owned(),
+            );
+        }
+        if !some_job.resume(process) {
+            return Err(
+                "failed to resume the MCP server after joining the Windows Job Object".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn attach(_child: &Child) -> Self {
+        Self {}
+    }
+}
+
+#[cfg(windows)]
+mod job_object {
+    use std::os::windows::io::RawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        /// `NtResumeProcess` 恢复整个进程的所有线程；用于在子进程加入 Job 后解除
+        /// `CREATE_SUSPENDED`。返回 NTSTATUS（>= 0 表示成功）。
+        fn NtResumeProcess(process_handle: RawHandle) -> i32;
+    }
+
+    /// 关闭句柄即终止 Job 内所有进程的 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）。
+    pub(super) struct KillOnCloseJob {
+        handle: HANDLE,
+    }
+
+    // HANDLE 可安全地跨线程移动（只在 Drop 时关闭一次）。
+    unsafe impl Send for KillOnCloseJob {}
+
+    impl KillOnCloseJob {
+        /// 创建 Job 并设置 `KILL_ON_JOB_CLOSE`；失败返回 `None`，调用方据此 fail-closed。
+        pub(super) fn create() -> Option<Self> {
+            // SAFETY: 空安全描述符/空名字创建匿名 Job；结构体由系统读取，长度匹配。
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let configured = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&information).cast(),
+                    u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                        .unwrap_or(u32::MAX),
+                );
+                if configured == 0 {
+                    CloseHandle(handle);
+                    return None;
+                }
+                Some(Self { handle })
+            }
+        }
+
+        /// 把已启动的子进程（及其之后创建的后代）加入 Job；失败返回 `false`，调用方据此
+        /// fail-closed 终止子进程，不会让进程继续在 Job 之外运行。
+        pub(super) fn assign(&self, process: RawHandle) -> bool {
+            // SAFETY: 两个句柄都由调用方保证在本调用期间有效；失败由调用方 fail-closed。
+            unsafe { AssignProcessToJobObject(self.handle, process) != 0 }
+        }
+
+        /// 恢复一个以 `CREATE_SUSPENDED` 启动的进程；必须在 [`Self::assign`] 成功之后调用。
+        pub(super) fn resume(&self, process: RawHandle) -> bool {
+            // SAFETY: 进程句柄由调用方保证有效；NtResumeProcess 是 ntdll 的进程级恢复入口，
+            // 与 std/tokio 的 Child 句柄兼容，返回 NTSTATUS。
+            unsafe { NtResumeProcess(process) >= 0 }
+        }
+    }
+
+    impl Drop for KillOnCloseJob {
+        fn drop(&mut self) {
+            // SAFETY: handle 由本结构独占，且只会在这里关闭一次。
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
     }
 }
 

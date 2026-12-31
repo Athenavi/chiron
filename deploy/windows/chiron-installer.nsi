@@ -20,6 +20,8 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Chiron Desktop"
 InstallDirRegKey HKCU "Software\Chiron\Desktop" "InstallDir"
 RequestExecutionLevel user
+; cua-driver adds ~88 MB of pinned binaries. Solid LZMA keeps the installer
+; compact; the files are still installed as ordinary files under $INSTDIR.
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
@@ -60,6 +62,8 @@ Section "Install"
   File "${STAGE_DIR}\licenses\Apache-2.0.txt"
   File "${STAGE_DIR}\licenses\BSD-2-Clause.txt"
   File "${STAGE_DIR}\licenses\BSD-3-Clause.txt"
+  File "${STAGE_DIR}\licenses\cua-driver-MIT.txt"
+  File "${STAGE_DIR}\licenses\cua-driver-node-runtime-NOTICE.md"
   File "${STAGE_DIR}\licenses\LGPL-3.0.txt"
   File "${STAGE_DIR}\licenses\MIT.txt"
   File "${STAGE_DIR}\licenses\MPL-2.0.txt"
@@ -68,6 +72,12 @@ Section "Install"
   File "${STAGE_DIR}\licenses\README.md"
   File "${STAGE_DIR}\licenses\overrides.json"
   File "${STAGE_DIR}\licenses\pe-sign-MIT.txt"
+  SetOutPath "$INSTDIR\resources\cua-driver"
+  ; Keep the driver tree intact: the host resolves cua-driver.exe relative to
+  ; the installed application. This is the whole staged resources\cua-driver
+  ; tree (manifest, README, LICENSE, node-runtime notice, win32-x64\*); the
+  ; upstream archive and Sigstore evidence are intentionally not staged.
+  File /r "${STAGE_DIR}\resources\cua-driver\*.*"
   SetOutPath "$INSTDIR"
   File "${STAGE_DIR}\chiron-release-codesign.cer"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -101,6 +111,8 @@ Section "Uninstall"
   Delete "$INSTDIR\licenses\Apache-2.0.txt"
   Delete "$INSTDIR\licenses\BSD-2-Clause.txt"
   Delete "$INSTDIR\licenses\BSD-3-Clause.txt"
+  Delete "$INSTDIR\licenses\cua-driver-MIT.txt"
+  Delete "$INSTDIR\licenses\cua-driver-node-runtime-NOTICE.md"
   Delete "$INSTDIR\licenses\LGPL-3.0.txt"
   Delete "$INSTDIR\licenses\MIT.txt"
   Delete "$INSTDIR\licenses\MPL-2.0.txt"
@@ -110,6 +122,8 @@ Section "Uninstall"
   Delete "$INSTDIR\licenses\overrides.json"
   Delete "$INSTDIR\licenses\pe-sign-MIT.txt"
   RMDir "$INSTDIR\licenses"
+  RMDir /r "$INSTDIR\resources\cua-driver"
+  RMDir "$INSTDIR\resources"
   Delete "$INSTDIR\chiron-release-codesign.cer"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

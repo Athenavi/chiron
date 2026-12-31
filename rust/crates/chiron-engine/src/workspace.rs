@@ -9,21 +9,39 @@
 //! 实际落点并确认仍在已规范化的工作区根内，因此符号链接/目录联接无法把访问带出根目录。
 //! 工具输出与错误只包含工作区相对路径，不包含宿主机绝对路径。
 //!
-//! 这里刻意不提供 shell、网络、删除或任意外部路径工具。`write_file` 与 `edit_file` 在注册
-//! 时标记为需要审批，由 engine 的运行时在调用前等待用户决定；`list_files`、`read_file`
-//! 与 `search_files` 无需审批。
+//! 内置代理工具不提供 shell、网络、删除或任意外部路径操作。`write_file` 与 `edit_file`
+//! 在注册时标记为需要审批，由 engine 的运行时在调用前等待用户决定；`list_files`、
+//! `read_file` 与 `search_files` 无需审批。工作台 HTTP API 另使用
+//! [`Workspace::create_text_file`]、[`Workspace::create_directory`]、
+//! [`Workspace::rename_entry`] 与 [`Workspace::delete_entry`] 提供受守卫的文件管理能力：
+//! 这些方法不覆盖既有目标、不跟随符号链接/目录联接、拒绝敏感路径，并把所有错误限制为
+//! 工作区相对路径；它们不会注册为模型工具。
 //!
-//! 除三个工具外，[`Workspace::list_entries`] 与 [`Workspace::read_text_file`] 以带类别的
-//! [`WorkspaceAccessError`] 暴露同一套受守卫的只读能力，供网关的 `/v1/workspace/*` 路由
-//! 使用；两者与工具共享路径守卫、符号链接逃逸检查、大小上限与“不返回宿主机绝对路径”
-//! 的约束。
+//! 除工具外，[`Workspace::list_entries`]、[`Workspace::read_text_file`]、
+//! [`Workspace::write_text_file`] 与 [`Workspace::search_files`] 以带类别的
+//! [`WorkspaceAccessError`] 暴露同一套受守卫的读写能力，供网关的 `/v1/workspace/*` 路由使用。
+//! 所有路径先经过引擎共享的敏感路径 helper：`.git`、`.ssh` 等目录，`.env`/`.env.*`、
+//! `id_rsa*`、`credentials*`、`secrets.*`、点文件凭据与私钥/密钥库扩展名一律拒绝读取、
+//! 写入、编辑、创建、改名、删除或搜索；目录列举隐藏敏感项，遍历与搜索不会进入敏感目录，
+//! Git 状态隐藏敏感条目，Git diff 在 pathspec 中排除敏感路径。它们与工具共享路径守卫、
+//! 符号链接/目录联接拒绝、大小上限与“不返回宿主机绝对路径”的约束。搜索跳过二进制/
+//! 非 UTF-8/超限文件。
+//!
+//! [`Workspace::git_status`] 与 [`Workspace::git_diff`] 只读地调用系统 `git` CLI：可执行文件
+//! 名与子命令/参数固定，不经过 shell；仅以工作区根为 `-C` 目标，禁用可选锁、外部 diff、
+//! textconv、fsmonitor 与全局/系统配置，要求仓库顶层就是工作区根，并施加超时与输出上限。
+//! 本机没有 git、目标不是仓库或仓库根在工作区之外时返回明确错误，绝不返回假成功；
+//! 不提供任何 Git 写操作。Git 输出不会包含敏感路径的名称（status）或内容（diff）。
 
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use chiron_platform::PlatformError;
 use chiron_platform::paths::{atomic_write, is_within, safe_join};
@@ -83,6 +101,82 @@ pub const LIST_DEFAULT_LIMIT: usize = 100;
 pub const LIST_MAX_LIMIT: usize = 500;
 /// 目录列举 JSON 结果的最大字节数（32 KiB）。
 pub const LIST_MAX_RESULT_BYTES: usize = 32 * 1024;
+/// 工作台文件管理操作允许的最大相对路径段数（含文件名）。
+pub const WORKSPACE_MUTATION_MAX_SEGMENTS: usize = 64;
+/// 工作台文件管理操作允许的最大相对路径字节数。
+pub const WORKSPACE_MUTATION_MAX_PATH_BYTES: usize = 4096;
+
+/// 只读 Git 状态/差异命令的整体超时（含仓库根预检）。
+pub const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// `git status --porcelain=v2` 原始输出字节上限（256 KiB）。
+pub const GIT_MAX_STATUS_BYTES: usize = 256 * 1024;
+/// Git 状态最多返回的变更条目数；超出时截断并标记 `truncated`。
+pub const GIT_MAX_STATUS_ENTRIES: usize = 500;
+/// `git diff` 输出的最大字节数（512 KiB）；超出返回 [`WorkspaceAccessError::TooLarge`]。
+pub const GIT_MAX_DIFF_BYTES: usize = 512 * 1024;
+/// Git 标准错误最多保留的字节数（只用于错误分类，不返回给调用方）。
+const GIT_MAX_STDERR_BYTES: usize = 8 * 1024;
+/// 仓库根预检输出的最大字节数。
+const GIT_MAX_TOPLEVEL_BYTES: usize = 8 * 1024;
+
+/// 所有工作区操作共享的敏感目录名（小写比较；名称末尾的点/空格先按 Windows 语义忽略）。
+const SENSITIVE_DIRECTORIES: &[&str] = &[
+    ".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".svn", ".hg",
+];
+/// 所有工作区操作共享的敏感文件名（小写比较；名称末尾的点/空格先按 Windows 语义忽略）。
+const SENSITIVE_FILE_NAMES: &[&str] = &[
+    ".env",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".git-credentials",
+    ".htpasswd",
+    "secrets",
+];
+/// 所有工作区操作共享的敏感文件名前缀（小写比较）：`.env.*`、`id_rsa*`、`id_ed25519*`、
+/// `credentials*`、`secrets.*` 等均在任意深度拒绝。
+const SENSITIVE_FILE_PREFIXES: &[&str] = &[
+    ".env.",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "credentials",
+    "secrets.",
+];
+/// 所有工作区操作共享的敏感文件扩展名（小写比较）。
+const SENSITIVE_FILE_EXTENSIONS: &[&str] =
+    &["pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk"];
+
+/// 从 git 子进程环境中移除的变量：防止调用方环境把 Git 指向工作区之外、注入配置或
+/// 触发外部程序/交互提示。
+const GIT_ENV_REMOVE: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_PAGER",
+    "PAGER",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_ATTR_NOSYSTEM",
+    "GIT_OPTIONAL_LOCKS",
+];
 
 /// 工作区初始化失败原因；不包含工作区路径或文件内容。
 #[derive(Debug, thiserror::Error)]
@@ -125,6 +219,12 @@ pub enum WorkspaceAccessError {
     /// 目标不存在。
     #[error("{0}")]
     NotFound(String),
+    /// 目标已存在，操作拒绝覆盖。
+    #[error("{0}")]
+    AlreadyExists(String),
+    /// 目录非空，拒绝删除。
+    #[error("{0}")]
+    NotEmpty(String),
     /// 目标文件或列举结果超过大小上限。
     #[error("{0}")]
     TooLarge(String),
@@ -134,6 +234,15 @@ pub enum WorkspaceAccessError {
     /// 其他文件系统 I/O 失败。
     #[error("{0}")]
     Io(String),
+    /// 本机没有可用的 git，或 git 无法检查该工作区仓库（不会返回假成功）。
+    #[error("{0}")]
+    GitUnavailable(String),
+    /// 工作区根不是 git 仓库的顶层，或仓库根位于工作区之外。
+    #[error("{0}")]
+    NotARepository(String),
+    /// 只读 git 子命令在超时时间内没有完成。
+    #[error("{0}")]
+    GitTimeout(String),
 }
 
 /// 工作区文件树条目类型。
@@ -193,10 +302,80 @@ pub struct WorkspaceTextFile {
     pub limit: usize,
 }
 
+/// 工作区内重命名/移动的成功结果；两个路径都是工作区相对路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceRename {
+    /// 源路径。
+    pub from: String,
+    /// 目标路径。
+    pub to: String,
+    /// 被移动条目的类型（`file` 或 `directory`）。
+    #[serde(rename = "type")]
+    pub kind: WorkspaceEntryKind,
+}
+
+/// 工作区内永久删除的成功结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceDeletion {
+    /// 被删除条目的原路径（工作区相对路径）。
+    pub path: String,
+    /// 被删除条目的类型（`file` 或 `directory`）。
+    #[serde(rename = "type")]
+    pub kind: WorkspaceEntryKind,
+    /// 删除是否真实发生；成功响应恒为 `true`。
+    pub deleted: bool,
+}
+
+/// 只读 Git 状态中的一个变更条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitStatusEntry {
+    /// 两字符的 porcelain v2 状态（例如未暂存修改 `.M`、已暂存修改 `M.`、新增 `A.` 或未跟踪 `??`）。
+    pub status: String,
+    /// 工作区相对路径（`/` 分隔；仓库顶层等于工作区根）。
+    pub path: String,
+    /// 重命名/复制前的路径；当前实现使用 `--no-renames`，通常为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
+    /// 是否为未跟踪文件/目录。
+    pub untracked: bool,
+    /// 是否存在未合并冲突。
+    pub conflicted: bool,
+}
+
+/// 只读 Git 状态（`git status --porcelain=v2 --branch`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitStatus {
+    /// 当前分支名；分离 HEAD 或无法读取时为 `None`。
+    pub branch: Option<String>,
+    /// `HEAD` 指向的提交；尚未提交任何内容的初始仓库为 `None`。
+    pub head: Option<String>,
+    /// `HEAD` 是否处于分离状态。
+    pub detached: bool,
+    /// 没有任何可返回的变更（且未被截断或隐藏敏感条目）。
+    pub clean: bool,
+    /// 变更条目，按 git 输出顺序；路径均为工作区相对路径，敏感路径条目不会返回。
+    pub entries: Vec<GitStatusEntry>,
+    /// 是否因 [`GIT_MAX_STATUS_ENTRIES`] 截断条目，或因过滤敏感路径而隐藏了条目。
+    pub truncated: bool,
+}
+
+/// 只读 Git 差异结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitDiff {
+    /// 请求的是否为已暂存（index 与 HEAD 之间）的差异。
+    pub staged: bool,
+    /// 统一 diff 文本；路径为仓库相对路径（等于工作区相对路径），敏感路径已被排除。
+    pub diff: String,
+    /// diff 文本字节数。
+    pub bytes: usize,
+    /// [`GIT_MAX_DIFF_BYTES`]。
+    pub limit: usize,
+}
+
 /// 搜索匹配类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum SearchMatchKind {
+pub enum SearchMatchKind {
     /// 文件名包含查询字符串。
     Name,
     /// 文件某一行包含查询字符串。
@@ -205,26 +384,38 @@ enum SearchMatchKind {
 
 /// 一个工作区搜索匹配；路径始终是工作区相对的 `/` 分隔路径。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct SearchMatch {
-    kind: SearchMatchKind,
-    path: String,
+pub struct SearchMatch {
+    /// 匹配类别：文件名或文件内容。
+    pub kind: SearchMatchKind,
+    /// 工作区相对路径。
+    pub path: String,
+    /// 内容匹配的 1 起始行号；文件名匹配为 `None`。
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<usize>,
+    pub line: Option<usize>,
+    /// 内容匹配的（截断后的）行文本；文件名匹配为 `None`。
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
+    pub text: Option<String>,
 }
 
 /// 工作区搜索工具的结果形状。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct SearchResults {
-    query: String,
-    path: String,
-    depth: usize,
-    limit: usize,
-    case_sensitive: bool,
-    matches: Vec<SearchMatch>,
-    truncated: bool,
-    files_scanned: usize,
+pub struct SearchResults {
+    /// 搜索的字面量查询。
+    pub query: String,
+    /// 搜索起始目录或文件的工作区相对路径；根目录为 `.`。
+    pub path: String,
+    /// 请求的遍历深度。
+    pub depth: usize,
+    /// 请求的匹配数上限。
+    pub limit: usize,
+    /// 是否区分大小写。
+    pub case_sensitive: bool,
+    /// 匹配列表，按先序扫描顺序；敏感路径不会出现。
+    pub matches: Vec<SearchMatch>,
+    /// 是否因匹配数、结果字节数、遍历深度或扫描文件数上限而截断。
+    pub truncated: bool,
+    /// 实际尝试扫描的普通文件数（不含被跳过的敏感路径）。
+    pub files_scanned: usize,
 }
 
 /// 已创建并 canonicalize 的工作区根目录。
@@ -327,8 +518,9 @@ impl Workspace {
     ///
     /// `rel` 必须是工作区相对路径，根目录用 `"."`；`depth` 必须在
     /// `1..=LIST_MAX_DEPTH`，`limit` 必须在 `1..=LIST_MAX_LIMIT`。与 `list_files` 工具
-    /// 共用同一套路径守卫、符号链接逃逸检查与结果大小上限；返回的路径均为工作区相对路径，
-    /// 不包含宿主机绝对路径。
+    /// 共用同一套路径守卫、符号链接拒绝、敏感路径 helper 与结果大小上限；敏感条目被隐藏，
+    /// 显式列举敏感目录返回 [`WorkspaceAccessError::InvalidPath`]。返回的路径均为工作区
+    /// 相对路径，不包含宿主机绝对路径。
     pub fn list_entries(
         &self,
         rel: &str,
@@ -351,9 +543,19 @@ impl Workspace {
             )));
         }
         let target = self.join(rel)?;
+        let mut relative = self.relative_components(&target);
+        reject_sensitive_path("list", rel, &relative)?;
         let canonical = fs::canonicalize(&target).map_err(|error| io_error("list", rel, &error))?;
         if !is_within(&self.root, &canonical) {
             return Err(escape_error("list", rel, "path"));
+        }
+        if self
+            .has_symlink_component(&target)
+            .map_err(|error| io_error("list", rel, &error))?
+        {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot list '{rel}': refusing to follow a symbolic link or junction"
+            )));
         }
         let metadata = fs::metadata(&canonical).map_err(|error| io_error("list", rel, &error))?;
         if !metadata.is_dir() {
@@ -361,7 +563,6 @@ impl Workspace {
                 "cannot list '{rel}': not a directory"
             )));
         }
-        let mut relative = self.relative_components(&target);
         let listed_path = display_relative(&relative);
         let mut entries = Vec::new();
         let mut truncated = false;
@@ -401,9 +602,10 @@ impl Workspace {
 
     /// 读取工作区内的一个 UTF-8 文本文件。
     ///
-    /// `rel` 必须是工作区相对路径。与 `read_file` 工具共用路径守卫与符号链接逃逸检查；
-    /// 大于 [`READ_FILE_MAX_BYTES`] 的文件返回 [`WorkspaceAccessError::TooLarge`]，包含
-    /// NUL 字节或非 UTF-8 的文件返回 [`WorkspaceAccessError::NotText`]。
+    /// `rel` 必须是工作区相对路径。与 `read_file` 工具共用路径守卫、敏感路径 helper 与
+    /// 符号链接/目录联接拒绝；大于 [`READ_FILE_MAX_BYTES`] 的文件返回
+    /// [`WorkspaceAccessError::TooLarge`]，包含 NUL 字节或非 UTF-8 的文件返回
+    /// [`WorkspaceAccessError::NotText`]。
     pub fn read_text_file(&self, rel: &str) -> Result<WorkspaceTextFile, WorkspaceAccessError> {
         if rel.is_empty() {
             return Err(WorkspaceAccessError::InvalidPath(
@@ -411,9 +613,19 @@ impl Workspace {
             ));
         }
         let target = self.join(rel)?;
+        let relative = self.relative_components(&target);
+        reject_sensitive_path("read", rel, &relative)?;
         let canonical = fs::canonicalize(&target).map_err(|error| io_error("read", rel, &error))?;
         if !is_within(&self.root, &canonical) {
             return Err(escape_error("read", rel, "path"));
+        }
+        if self
+            .has_symlink_component(&target)
+            .map_err(|error| io_error("read", rel, &error))?
+        {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot read '{rel}': refusing to follow a symbolic link or junction"
+            )));
         }
         let metadata = fs::metadata(&canonical).map_err(|error| io_error("read", rel, &error))?;
         if !metadata.is_file() {
@@ -448,11 +660,420 @@ impl Workspace {
             ))
         })?;
         Ok(WorkspaceTextFile {
-            path: display_relative(&self.relative_components(&target)),
+            path: display_relative(&relative),
             bytes: content.len(),
             limit: READ_FILE_MAX_BYTES,
             content,
         })
+    }
+
+    /// 原子替换工作区中一个已存在的 UTF-8 文本文件。
+    ///
+    /// 只接受已存在、可读且不超过 [`READ_FILE_MAX_BYTES`] 的普通文本文件；内容上限为
+    /// [`WRITE_FILE_MAX_BYTES`]，包含 NUL 返回 [`WorkspaceAccessError::NotText`]。与所有
+    /// 工作区操作共用敏感路径 helper，拒绝 `.git`、`.ssh`、`.env`、凭据、私钥与密钥库等
+    /// 路径；拒绝工作区根、越界/非法路径与任何符号链接/目录联接组件。目标已存在，因此
+    /// 不会创建文件或缺失的父目录。写入使用同目录临时文件、尽力 `fsync` 后 rename 覆盖，
+    /// 成功返回写后重新读取的真实文件；错误只含工作区相对路径。
+    pub fn write_text_file(
+        &self,
+        rel: &str,
+        content: &str,
+    ) -> Result<WorkspaceTextFile, WorkspaceAccessError> {
+        if content.len() > WRITE_FILE_MAX_BYTES {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "cannot write '{rel}': content is too large ({} bytes; limit is {WRITE_FILE_MAX_BYTES} bytes)",
+                content.len()
+            )));
+        }
+        if content.contains('\0') {
+            return Err(WorkspaceAccessError::NotText(format!(
+                "cannot write '{rel}': content must not contain NUL bytes"
+            )));
+        }
+        let target = self.join(rel)?;
+        if target == self.root {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot write '{rel}': path must name an existing file inside the workspace, not the workspace root"
+            )));
+        }
+        reject_sensitive_path("write", rel, &self.relative_components(&target))?;
+        self.ensure_no_link_components("write", rel, &target)?;
+        // 复用公开读取守卫：必须已存在、是普通文本文件，并受大小与敏感路径检查约束。
+        self.read_text_file(rel)?;
+        atomic_write(&target, content.as_bytes())
+            .map_err(|error| platform_error("write", rel, error))?;
+        self.read_text_file(rel)
+    }
+
+    /// 在已存在的工作区目录内新建一个 UTF-8 文本文件，绝不覆盖既有条目。
+    ///
+    /// `rel` 必须是工作区相对路径，父目录必须已存在并真实位于工作区内。目标已存在返回
+    /// [`WorkspaceAccessError::AlreadyExists`]，父目录不存在返回
+    /// [`WorkspaceAccessError::NotFound`]。内容上限与 `write_file` 相同
+    /// （[`WRITE_FILE_MAX_BYTES`]），包含 NUL 返回 [`WorkspaceAccessError::NotText`]。
+    /// `..`、绝对/盘符/UNC 路径、NTFS 备用数据流、Windows 保留名、尾点/尾空格、控制或
+    /// 不可移植字符、过深路径、符号链接/目录联接组件与敏感路径（`.git`、`.ssh`、`.env`、
+    /// 私钥、凭据等）都会被拒绝；错误只含工作区相对路径。创建使用 `create_new`，并发创建
+    /// 同名文件只有一个能成功。成功返回写入后重新读取的真实文件。
+    pub fn create_text_file(
+        &self,
+        rel: &str,
+        content: &str,
+    ) -> Result<WorkspaceTextFile, WorkspaceAccessError> {
+        if content.len() > WRITE_FILE_MAX_BYTES {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "cannot create '{rel}': content is too large ({} bytes; limit is {WRITE_FILE_MAX_BYTES} bytes)",
+                content.len()
+            )));
+        }
+        if content.contains('\0') {
+            return Err(WorkspaceAccessError::NotText(format!(
+                "cannot create '{rel}': content must not contain NUL bytes"
+            )));
+        }
+        let final_target = self.prepare_new_entry("create", rel)?;
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&final_target)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(already_exists("create", rel));
+            }
+            Err(error) => return Err(mutation_io_error("create", rel, &error)),
+        };
+        let wrote = file.write_all(content.as_bytes());
+        let _ = file.sync_all();
+        drop(file);
+        if let Err(error) = wrote {
+            let _ = fs::remove_file(&final_target);
+            return Err(mutation_io_error("create", rel, &error));
+        }
+        if let Err(error) = self.verify_mutation_target("create", rel, &final_target) {
+            let _ = fs::remove_file(&final_target);
+            return Err(error);
+        }
+        self.read_text_file(rel)
+    }
+
+    /// 新建一个空文件（等价于 `create_text_file(rel, "")`），绝不覆盖既有条目。
+    pub fn create_empty_file(&self, rel: &str) -> Result<WorkspaceTextFile, WorkspaceAccessError> {
+        self.create_text_file(rel, "")
+    }
+
+    /// 在已存在的工作区目录内新建一个目录，绝不覆盖既有条目。
+    ///
+    /// 路径与敏感路径守卫与 [`Workspace::create_text_file`] 相同；父目录必须已存在。
+    /// 成功返回新建目录的工作区相对条目摘要。
+    pub fn create_directory(&self, rel: &str) -> Result<WorkspaceEntry, WorkspaceAccessError> {
+        let final_target = self.prepare_new_entry("create", rel)?;
+        match fs::create_dir(&final_target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(already_exists("create", rel));
+            }
+            Err(error) => return Err(mutation_io_error("create", rel, &error)),
+        }
+        if let Err(error) = self.verify_mutation_target("create", rel, &final_target) {
+            let _ = fs::remove_dir(&final_target);
+            return Err(error);
+        }
+        Ok(WorkspaceEntry {
+            name: final_target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: display_relative(&self.relative_components(&final_target)),
+            kind: WorkspaceEntryKind::Directory,
+            size: None,
+        })
+    }
+
+    /// 在同一工作区内重命名/移动普通文件或目录，绝不覆盖既有目标。
+    ///
+    /// 源必须是真实存在的普通文件或目录（符号链接/目录联接被拒绝），目标父目录必须已存在
+    /// 并位于工作区内，目标不得存在。目录不能被移动进自身；敏感路径、跨出工作区的路径与
+    /// 路径中的任何符号链接/目录联接组件都会被拒绝。成功返回源、目标的工作区相对路径与
+    /// 条目类型；错误只含工作区相对路径，不包含宿主机绝对路径或文件内容。
+    pub fn rename_entry(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<WorkspaceRename, WorkspaceAccessError> {
+        let source_target = self.mutation_target("rename", from)?;
+        let dest_target = self.mutation_target("rename", to)?;
+        let source_relative = self.relative_components(&source_target);
+        let dest_relative = self.relative_components(&dest_target);
+        reject_sensitive_path("rename", from, &source_relative)?;
+        reject_sensitive_path("rename", to, &dest_relative)?;
+        self.ensure_no_link_components("rename", from, &source_target)?;
+
+        let source_canonical = match fs::canonicalize(&source_target) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(WorkspaceAccessError::NotFound(format!(
+                    "cannot rename '{from}': not found"
+                )));
+            }
+            Err(error) => return Err(mutation_io_error("rename", from, &error)),
+        };
+        if !is_within(&self.root, &source_canonical) {
+            return Err(escape_error("rename", from, "source"));
+        }
+        let metadata = fs::symlink_metadata(&source_target)
+            .map_err(|error| mutation_io_error("rename", from, &error))?;
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot rename '{from}': refusing to move a symbolic link or junction"
+            )));
+        }
+        let kind = if file_type.is_file() {
+            WorkspaceEntryKind::File
+        } else if file_type.is_dir() {
+            WorkspaceEntryKind::Directory
+        } else {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot rename '{from}': source is not a regular file or directory"
+            )));
+        };
+
+        let dest_final = self.prepare_new_entry("rename", to)?;
+        if kind == WorkspaceEntryKind::Directory && is_within(&source_canonical, &dest_final) {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot rename '{from}' to '{to}': a directory cannot be moved into itself"
+            )));
+        }
+        fs::rename(&source_canonical, &dest_final)
+            .map_err(|error| mutation_io_error("rename", from, &error))?;
+        self.verify_mutation_target("rename", to, &dest_final)?;
+        Ok(WorkspaceRename {
+            from: display_relative(&source_relative),
+            to: display_relative(&dest_relative),
+            kind,
+        })
+    }
+
+    /// 永久删除工作区内的一个普通文件或空目录。
+    ///
+    /// 仅接受真实存在的普通文件或空目录；符号链接/目录联接、非空目录、工作区根与敏感路径
+    /// （`.git`、`.ssh`、`.env`、私钥、凭据等）返回错误且不触碰目标。此方法直接调用
+    /// `remove_file` / `remove_dir`，是真实永久删除，**不经过**回收站或 checkpoint 数据
+    /// 目录（[`Workspace`] 不持有数据目录引用，无法安全取得工作区外的 checkpoint 根）；
+    /// 需要可撤销删除的调用方必须在 UI 中显式确认或自行先备份。错误只含工作区相对路径。
+    pub fn delete_entry(&self, rel: &str) -> Result<WorkspaceDeletion, WorkspaceAccessError> {
+        let target = self.mutation_target("delete", rel)?;
+        let relative = self.relative_components(&target);
+        reject_sensitive_path("delete", rel, &relative)?;
+        self.ensure_no_link_components("delete", rel, &target)?;
+
+        let source_canonical = match fs::canonicalize(&target) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(WorkspaceAccessError::NotFound(format!(
+                    "cannot delete '{rel}': not found"
+                )));
+            }
+            Err(error) => return Err(mutation_io_error("delete", rel, &error)),
+        };
+        if !is_within(&self.root, &source_canonical) {
+            return Err(escape_error("delete", rel, "path"));
+        }
+        let metadata = fs::symlink_metadata(&target)
+            .map_err(|error| mutation_io_error("delete", rel, &error))?;
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot delete '{rel}': refusing to delete a symbolic link or junction"
+            )));
+        }
+        let kind = if file_type.is_file() {
+            WorkspaceEntryKind::File
+        } else if file_type.is_dir() {
+            WorkspaceEntryKind::Directory
+        } else {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot delete '{rel}': target is not a regular file or directory"
+            )));
+        };
+
+        if kind == WorkspaceEntryKind::File {
+            fs::remove_file(&source_canonical)
+                .map_err(|error| mutation_io_error("delete", rel, &error))?;
+        } else {
+            let mut entries = fs::read_dir(&source_canonical)
+                .map_err(|error| mutation_io_error("delete", rel, &error))?;
+            match entries.next() {
+                Some(Ok(_)) => {
+                    return Err(WorkspaceAccessError::NotEmpty(format!(
+                        "cannot delete '{rel}': directory is not empty"
+                    )));
+                }
+                Some(Err(error)) => return Err(mutation_io_error("delete", rel, &error)),
+                None => {}
+            }
+            fs::remove_dir(&source_canonical)
+                .map_err(|error| mutation_io_error("delete", rel, &error))?;
+        }
+        Ok(WorkspaceDeletion {
+            path: display_relative(&relative),
+            kind,
+            deleted: true,
+        })
+    }
+
+    /// 校验一个待新建/重命名目标的工作区相对路径，返回（目标父目录的规范化真实路径上的
+    /// 最终目标，工作区相对段）。
+    fn prepare_new_entry(&self, action: &str, rel: &str) -> Result<PathBuf, WorkspaceAccessError> {
+        let target = self.mutation_target(action, rel)?;
+        let relative = self.relative_components(&target);
+        reject_sensitive_path(action, rel, &relative)?;
+        self.ensure_no_link_components(action, rel, &target)?;
+        let parent = target.parent().ok_or_else(|| {
+            WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path has no parent directory"
+            ))
+        })?;
+        let canonical_parent = match fs::canonicalize(parent) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(WorkspaceAccessError::NotFound(format!(
+                    "cannot {action} '{rel}': parent directory not found"
+                )));
+            }
+            Err(error) => return Err(mutation_io_error(action, rel, &error)),
+        };
+        if !is_within(&self.root, &canonical_parent) {
+            return Err(escape_error(action, rel, "parent directory"));
+        }
+        let metadata = fs::metadata(&canonical_parent)
+            .map_err(|error| mutation_io_error(action, rel, &error))?;
+        if !metadata.is_dir() {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': parent path is not a directory"
+            )));
+        }
+        let name = target.file_name().ok_or_else(|| {
+            WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path has no file name"
+            ))
+        })?;
+        let final_target = canonical_parent.join(name);
+        match fs::symlink_metadata(&final_target) {
+            Ok(_) => return Err(already_exists(action, rel)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(mutation_io_error(action, rel, &error)),
+        }
+        Ok(final_target)
+    }
+
+    /// 校验并返回工作区内的写操作目标；拒绝根目录、过深/过长路径、尾点/尾空格、
+    /// 控制与不可移植字符。
+    fn mutation_target(&self, action: &str, rel: &str) -> Result<PathBuf, WorkspaceAccessError> {
+        if rel.len() > WORKSPACE_MUTATION_MAX_PATH_BYTES {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path is too long (limit is {WORKSPACE_MUTATION_MAX_PATH_BYTES} bytes)"
+            )));
+        }
+        let target = self.join(rel)?;
+        if target == self.root {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path must name an entry inside the workspace, not the workspace root"
+            )));
+        }
+        let relative = target.strip_prefix(&self.root).map_err(|_| {
+            WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path must stay inside the workspace"
+            ))
+        })?;
+        let mut segments = 0usize;
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(WorkspaceAccessError::InvalidPath(format!(
+                    "cannot {action} '{rel}': path contains a component that is not allowed"
+                )));
+            };
+            segments += 1;
+            let Some(name) = name.to_str() else {
+                return Err(WorkspaceAccessError::InvalidPath(format!(
+                    "cannot {action} '{rel}': path must be valid UTF-8"
+                )));
+            };
+            if name.ends_with('.') || name.ends_with(' ') {
+                return Err(WorkspaceAccessError::InvalidPath(format!(
+                    "cannot {action} '{rel}': names must not end with a dot or space"
+                )));
+            }
+            if name.chars().any(|character| {
+                character.is_control() || matches!(character, '<' | '>' | '"' | '|' | '?' | '*')
+            }) {
+                return Err(WorkspaceAccessError::InvalidPath(format!(
+                    "cannot {action} '{rel}': name contains characters that are not allowed"
+                )));
+            }
+        }
+        if segments == 0 {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path must name an entry inside the workspace"
+            )));
+        }
+        if segments > WORKSPACE_MUTATION_MAX_SEGMENTS {
+            return Err(WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path is too deep (limit is {WORKSPACE_MUTATION_MAX_SEGMENTS} segments)"
+            )));
+        }
+        Ok(target)
+    }
+
+    /// 拒绝路径中任何已存在的符号链接/目录联接组件（目标尚不存在的尾部会被跳过）。
+    fn ensure_no_link_components(
+        &self,
+        action: &str,
+        rel: &str,
+        target: &Path,
+    ) -> Result<(), WorkspaceAccessError> {
+        let relative = target.strip_prefix(&self.root).map_err(|_| {
+            WorkspaceAccessError::InvalidPath(format!(
+                "cannot {action} '{rel}': path must stay inside the workspace"
+            ))
+        })?;
+        let mut current = self.root.clone();
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(WorkspaceAccessError::InvalidPath(format!(
+                    "cannot {action} '{rel}': path contains a component that is not allowed"
+                )));
+            };
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(WorkspaceAccessError::InvalidPath(format!(
+                        "cannot {action} '{rel}': refusing to follow or replace a symbolic link or junction"
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(mutation_io_error(action, rel, &error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// 规范化已完成写入/重命名的真实目标，并确认它仍在工作区根内。
+    fn verify_mutation_target(
+        &self,
+        action: &str,
+        rel: &str,
+        target: &Path,
+    ) -> Result<(), WorkspaceAccessError> {
+        let canonical =
+            fs::canonicalize(target).map_err(|error| mutation_io_error(action, rel, &error))?;
+        if !is_within(&self.root, &canonical) {
+            return Err(escape_error(action, rel, "path"));
+        }
+        Ok(())
     }
 
     /// 在 `rel` 下按字面量子串搜索文件名与 UTF-8 文本内容。
@@ -460,8 +1081,14 @@ impl Workspace {
     /// 只遍历工作区内的真实普通文件与目录；符号链接/目录联接不会被跟随。二进制、非 UTF-8、
     /// 超过 [`SEARCH_MAX_FILE_BYTES`] 或读取失败的文件会被跳过。返回数量受 `limit`、结果
     /// 字节数受 [`SEARCH_MAX_RESULT_BYTES`]、遍历深度受 `depth`、扫描文件数受
-    /// [`SEARCH_MAX_FILES`] 限制；结果中只有工作区相对路径。
-    fn search_files(
+    /// [`SEARCH_MAX_FILES`] 限制；结果中只有工作区相对路径，不包含宿主机绝对路径。
+    ///
+    /// `rel` 必须是工作区相对路径（根目录用 `"."`）。敏感目录（`.git`、`.ssh`、`.gnupg`
+    /// 等）与敏感文件（`.env`、`.env.*`、私钥、证书/密钥库、凭据文件）会被完整跳过：既不
+    /// 返回文件名匹配，也不读取内容；显式把 `rel` 指向敏感路径返回 [`WorkspaceAccessError::InvalidPath`]。
+    /// `depth` 在 `0..=SEARCH_MAX_DEPTH`，`limit` 在 `1..=SEARCH_MAX_LIMIT`，查询不能为空、
+    /// 不能包含 NUL/换行且不超过 [`SEARCH_MAX_QUERY_BYTES`]。
+    pub fn search_files(
         &self,
         rel: &str,
         query: &str,
@@ -503,6 +1130,7 @@ impl Workspace {
 
         let target = self.join(rel)?;
         let relative = self.relative_components(&target);
+        reject_sensitive_path("search", rel, &relative)?;
         let search_path = display_relative(&relative);
         let canonical =
             fs::canonicalize(&target).map_err(|error| io_error("search", rel, &error))?;
@@ -523,7 +1151,6 @@ impl Workspace {
                 "cannot search '{rel}': target is not a regular file or directory"
             )));
         }
-
         let needle = if case_sensitive {
             None
         } else {
@@ -574,6 +1201,128 @@ impl Workspace {
         }
     }
 
+    /// 只读查询工作区仓库的 Git 状态。
+    ///
+    /// 要求工作区根本身是 Git 仓库的顶层：不会向上发现工作区外的仓库，也不会接受
+    /// `core.worktree` 指向其他目录的布局。命令固定为
+    /// `git status --porcelain=v2 --branch -z --untracked-files=normal --ignored=no --no-renames --ignore-submodules=all`，
+    /// 不经过 shell，不使用外部 diff/textconv/fsmonitor。输出超过 [`GIT_MAX_STATUS_BYTES`]
+    /// 返回 [`WorkspaceAccessError::TooLarge`]；条目超过 [`GIT_MAX_STATUS_ENTRIES`] 时截断并
+    /// 标记 `truncated`；敏感路径条目被隐藏，同样标记 `truncated`（`clean` 为 `false`），
+    /// 避免泄露路径名或把仓库误报为干净。本机没有 git 返回
+    /// [`WorkspaceAccessError::GitUnavailable`]，工作区不是仓库顶层返回
+    /// [`WorkspaceAccessError::NotARepository`]，超时返回 [`WorkspaceAccessError::GitTimeout`]。
+    pub fn git_status(&self) -> Result<GitStatus, WorkspaceAccessError> {
+        let deadline = Instant::now() + GIT_COMMAND_TIMEOUT;
+        self.ensure_git_repository(deadline)?;
+        let output = run_git(
+            self.root(),
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--untracked-files=normal",
+                "--ignored=no",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ],
+            GIT_MAX_STATUS_BYTES,
+            deadline,
+        )?;
+        if !output.success {
+            return Err(git_failure("status", &output.stderr));
+        }
+        parse_git_status(&output.stdout)
+    }
+
+    /// 只读查询工作区仓库的差异。
+    ///
+    /// `staged` 为 `true` 时返回已暂存差异（`--cached`），否则返回工作区相对 index 的未暂存
+    /// 差异。固定使用 `--no-ext-diff --no-textconv --no-color --no-renames
+    /// --ignore-submodules=all`，不经过 shell，不执行仓库配置或 `.gitattributes` 指定的外部
+    /// 程序。与共享敏感路径 helper 相同的目录、文件名、前缀与扩展名通过大小写不敏感的 git
+    /// pathspec 排除，因此 diff 不会包含 `.git`、`.env`、私钥、凭据或密钥库内容；输出前再
+    /// 检查 diff 文件头，若仍出现敏感组件则拒绝整份结果（不回传内容）。输出超过
+    /// [`GIT_MAX_DIFF_BYTES`] 返回 [`WorkspaceAccessError::TooLarge`]，不会截断成误导性的
+    /// 不完整补丁。错误语义与 [`Workspace::git_status`] 相同。
+    pub fn git_diff(&self, staged: bool) -> Result<GitDiff, WorkspaceAccessError> {
+        let deadline = Instant::now() + GIT_COMMAND_TIMEOUT;
+        self.ensure_git_repository(deadline)?;
+        let mut args = vec![
+            "diff".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned(),
+            "--no-color".to_owned(),
+            "--no-renames".to_owned(),
+            "--ignore-submodules=all".to_owned(),
+        ];
+        if staged {
+            args.push("--cached".to_owned());
+        }
+        args.push("--".to_owned());
+        args.extend(git_sensitive_exclude_pathspecs());
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = run_git(self.root(), &arg_refs, GIT_MAX_DIFF_BYTES, deadline)?;
+        if !output.success {
+            return Err(git_failure("diff", &output.stderr));
+        }
+        let diff = String::from_utf8(output.stdout).map_err(|_| {
+            WorkspaceAccessError::Io("git diff output is not valid UTF-8".to_owned())
+        })?;
+        if diff
+            .lines()
+            .filter(|line| line.starts_with("diff --git "))
+            .any(git_diff_header_has_sensitive_path)
+        {
+            return Err(WorkspaceAccessError::InvalidPath(
+                "git diff output contains a sensitive path".to_owned(),
+            ));
+        }
+        Ok(GitDiff {
+            staged,
+            bytes: diff.len(),
+            limit: GIT_MAX_DIFF_BYTES,
+            diff,
+        })
+    }
+
+    /// 确认 git 可用，且工作区根就是仓库顶层；绝不接受工作区之外或包含工作区的外层仓库。
+    fn ensure_git_repository(&self, deadline: Instant) -> Result<(), WorkspaceAccessError> {
+        let output = run_git(
+            self.root(),
+            &["rev-parse", "--show-toplevel"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !output.success {
+            return Err(if not_a_repository(&output.stderr) {
+                WorkspaceAccessError::NotARepository("workspace is not a git repository".to_owned())
+            } else {
+                WorkspaceAccessError::GitUnavailable(
+                    "git cannot inspect the workspace repository".to_owned(),
+                )
+            });
+        }
+        let reported = String::from_utf8_lossy(&output.stdout);
+        let reported = reported.trim();
+        if reported.is_empty() {
+            return Err(WorkspaceAccessError::NotARepository(
+                "workspace is not a git repository".to_owned(),
+            ));
+        }
+        let outside = || {
+            WorkspaceAccessError::NotARepository(
+                "the git repository root must equal the workspace root".to_owned(),
+            )
+        };
+        let canonical = fs::canonicalize(reported).map_err(|_| outside())?;
+        if canonical != self.root() {
+            return Err(outside());
+        }
+        Ok(())
+    }
+
     /// 在现有 UTF-8 文件内做唯一字面量替换，并原子写回。
     ///
     /// 不创建目录、不覆盖符号链接/目录联接；仅纯换行（所有换行均为 CRLF）时按 CRLF 写回，
@@ -607,6 +1356,7 @@ impl Workspace {
                 "cannot edit '{rel}': path must name a file inside the workspace, not the workspace root"
             )));
         }
+        reject_sensitive_path("edit", rel, &self.relative_components(&target))?;
         let parent = target.parent().ok_or_else(|| {
             WorkspaceAccessError::InvalidPath(format!(
                 "cannot edit '{rel}': path has no parent directory"
@@ -743,6 +1493,7 @@ impl Workspace {
                 "cannot write '{rel}': path must name a file inside the workspace, not the workspace root"
             )));
         }
+        reject_sensitive_path("write", rel, &self.relative_components(&target))?;
         let parent = target.parent().ok_or_else(|| {
             WorkspaceAccessError::InvalidPath(format!(
                 "cannot write '{rel}': path has no parent directory"
@@ -837,6 +1588,407 @@ impl Workspace {
         }
         Ok(canonical)
     }
+}
+
+/// 敏感名称比较前的小写化：忽略大小写，并按 Windows 文件系统语义忽略末尾的点/空格。
+fn normalize_sensitive_component(name: &str) -> String {
+    name.trim_end_matches(|character| matches!(character, ' ' | '.'))
+        .to_ascii_lowercase()
+}
+
+/// 判断名称是否为敏感目录（目录段在任意深度都生效）。
+fn is_sensitive_directory_name(name: &str) -> bool {
+    let lower = normalize_sensitive_component(name);
+    SENSITIVE_DIRECTORIES.contains(&lower.as_str())
+}
+
+/// 判断名称是否为敏感文件：精确名称、前缀（`.env.*`、`id_rsa*`、`credentials*`、
+/// `secrets.*` 等）或敏感扩展名，大小写不敏感。
+fn is_sensitive_file_name(name: &str) -> bool {
+    let lower = normalize_sensitive_component(name);
+    if SENSITIVE_FILE_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    if SENSITIVE_FILE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(*prefix))
+    {
+        return true;
+    }
+    matches!(
+        lower.rsplit_once('.'),
+        Some((_, extension)) if SENSITIVE_FILE_EXTENSIONS.contains(&extension)
+    )
+}
+
+/// 单个路径组件是否敏感：既按敏感目录名判断，也按敏感文件名判断，因此任意祖先组件为
+/// `.git`、`.ssh`、`secrets.json` 等时都会命中。
+fn is_sensitive_component(name: &str) -> bool {
+    is_sensitive_directory_name(name) || is_sensitive_file_name(name)
+}
+
+/// 相对路径（组件列表）是否包含任何敏感组件。
+fn is_sensitive_path(relative: &[String]) -> bool {
+    relative.iter().any(|name| is_sensitive_component(name))
+}
+
+/// Git 输出中的 `/` 或 `\` 分隔相对路径是否包含敏感组件。
+fn is_sensitive_git_path(path: &str) -> bool {
+    path.split(['/', '\\']).any(is_sensitive_component)
+}
+
+/// 防御性检查 Git diff 文件头：按空白、斜杠、反斜杠与引号切分后，任何片段命中共享敏感
+/// 规则都视为不安全（覆盖带尾点/尾空格的路径变体）。只检查 `diff --git ` 头，不扫描普通
+/// 补丁行，避免把普通文件内容误判成路径。
+fn git_diff_header_has_sensitive_path(line: &str) -> bool {
+    line.split([' ', '\t', '/', '\\', '"'])
+        .filter(|part| !part.is_empty())
+        .any(is_sensitive_component)
+}
+
+/// 与读写/列举/搜索一致的 git pathspec 排除列表。`icase` + `glob` 让大小写不敏感的前缀/
+/// 扩展名在任意深度生效；`**` 匹配工作区根与任意子目录，根目录的 `.env` 也不会漏掉。
+fn git_sensitive_exclude_pathspecs() -> Vec<String> {
+    let exclude = |pattern: &str| format!(":(exclude,icase,glob){pattern}");
+    let mut pathspecs = Vec::new();
+    for name in SENSITIVE_DIRECTORIES {
+        pathspecs.push(exclude(&format!("**/{name}")));
+        pathspecs.push(exclude(&format!("**/{name}/**")));
+    }
+    for name in SENSITIVE_FILE_NAMES {
+        pathspecs.push(exclude(&format!("**/{name}")));
+    }
+    for prefix in SENSITIVE_FILE_PREFIXES {
+        pathspecs.push(exclude(&format!("**/{prefix}*")));
+    }
+    for extension in SENSITIVE_FILE_EXTENSIONS {
+        pathspecs.push(exclude(&format!("**/*.{extension}")));
+    }
+    pathspecs
+}
+
+/// 所有工作区操作拒绝敏感路径：任一组件命中敏感目录/文件名都返回稳定的
+/// [`WorkspaceAccessError::InvalidPath`]；错误文案只含工作区相对路径，不含宿主路径或内容。
+fn reject_sensitive_path(
+    action: &str,
+    rel: &str,
+    relative: &[String],
+) -> Result<(), WorkspaceAccessError> {
+    if is_sensitive_path(relative) {
+        Err(WorkspaceAccessError::InvalidPath(format!(
+            "cannot {action} '{rel}': sensitive paths are not allowed"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+/// 固定文案的“目标已存在”错误：不包含宿主机路径。
+fn already_exists(action: &str, rel: &str) -> WorkspaceAccessError {
+    WorkspaceAccessError::AlreadyExists(format!("cannot {action} '{rel}': already exists"))
+}
+
+/// 写操作的 I/O 错误分类：只返回固定原因，不回显操作系统错误文案（可能含绝对路径）。
+fn mutation_io_error(action: &str, rel: &str, error: &io::Error) -> WorkspaceAccessError {
+    let message = format!(
+        "cannot {action} '{rel}': {}",
+        match error.kind() {
+            io::ErrorKind::NotFound => "not found",
+            io::ErrorKind::PermissionDenied => "permission denied",
+            io::ErrorKind::AlreadyExists => "already exists",
+            io::ErrorKind::InvalidInput => "invalid path",
+            io::ErrorKind::DirectoryNotEmpty => "directory is not empty",
+            _ => "the filesystem rejected the operation",
+        }
+    );
+    match error.kind() {
+        io::ErrorKind::NotFound => WorkspaceAccessError::NotFound(message),
+        io::ErrorKind::AlreadyExists => WorkspaceAccessError::AlreadyExists(message),
+        io::ErrorKind::DirectoryNotEmpty => WorkspaceAccessError::NotEmpty(message),
+        _ => WorkspaceAccessError::Io(message),
+    }
+}
+
+/// 只读 git 子命令的原始输出（不直接返回给调用方）。
+struct GitOutput {
+    success: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn git_timeout() -> WorkspaceAccessError {
+    WorkspaceAccessError::GitTimeout(format!(
+        "git command did not finish within {} seconds",
+        GIT_COMMAND_TIMEOUT.as_secs()
+    ))
+}
+
+fn not_a_repository(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr)
+        .to_ascii_lowercase()
+        .contains("not a git repository")
+}
+
+/// 把预检通过后的 git 失败归类：绝不把 stderr（可能含宿主机路径）返回给调用方。
+fn git_failure(action: &str, stderr: &[u8]) -> WorkspaceAccessError {
+    if not_a_repository(stderr) {
+        WorkspaceAccessError::NotARepository("workspace is not a git repository".to_owned())
+    } else {
+        WorkspaceAccessError::Io(format!("git {action} failed"))
+    }
+}
+
+/// 运行固定参数的只读 git 子命令：不经过 shell，stdin 关闭，stdout/stderr 由线程限长读取，
+/// 整体受 `deadline` 约束；超时会终止子进程并等待其退出。
+fn run_git(
+    root: &Path,
+    args: &[&str],
+    max_stdout: usize,
+    deadline: Instant,
+) -> Result<GitOutput, WorkspaceAccessError> {
+    if Instant::now() >= deadline {
+        return Err(git_timeout());
+    }
+    let mut command = Command::new("git");
+    command
+        .arg("--no-pager")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(git_compatible_path(root))
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in GIT_ENV_REMOVE {
+        command.env_remove(key);
+    }
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_device())
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_PAGER", "cat")
+        .env("LC_ALL", "C");
+    // 只允许从工作区根开始向上发现仓库：工作区父目录作为 ceiling；返回的顶层随后仍会与
+    // 工作区根做 canonicalize 比较，外层仓库不会被当作工作区仓库。
+    if let Some(parent) = root.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", git_compatible_path(parent));
+    }
+    let mut child = command.spawn().map_err(|error| {
+        let reason = if error.kind() == io::ErrorKind::NotFound {
+            "the git executable was not found"
+        } else {
+            "the git executable could not be started"
+        };
+        WorkspaceAccessError::GitUnavailable(format!("git is unavailable: {reason}"))
+    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| WorkspaceAccessError::Io("cannot capture git output".to_owned()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| WorkspaceAccessError::Io("cannot capture git output".to_owned()))?;
+    let stdout_handle = thread::spawn(move || read_git_pipe(stdout, max_stdout));
+    let stderr_handle = thread::spawn(move || read_git_pipe(stderr, GIT_MAX_STDERR_BYTES));
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+    };
+    let (stdout, stdout_exceeded) = stdout_handle.join().unwrap_or((Vec::new(), false));
+    let (stderr, _) = stderr_handle.join().unwrap_or((Vec::new(), false));
+    if timed_out {
+        return Err(git_timeout());
+    }
+    if stdout_exceeded {
+        return Err(WorkspaceAccessError::TooLarge(format!(
+            "git output exceeds the {max_stdout}-byte limit"
+        )));
+    }
+    let Some(status) = status else {
+        return Err(WorkspaceAccessError::Io(
+            "git command did not return an exit status".to_owned(),
+        ));
+    };
+    Ok(GitOutput {
+        success: status.success(),
+        stdout,
+        stderr,
+    })
+}
+
+/// 最多读取 `limit` 字节；超出时丢弃剩余输出并返回 `exceeded = true`（读端关闭后子进程会
+/// 收到 broken pipe 并退出，不会无限阻塞）。
+fn read_git_pipe<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return (data, false),
+            Ok(count) => {
+                let remaining = limit.saturating_sub(data.len());
+                if count > remaining {
+                    data.extend_from_slice(&buffer[..remaining]);
+                    return (data, true);
+                }
+                data.extend_from_slice(&buffer[..count]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return (data, false),
+        }
+    }
+}
+
+fn null_device() -> &'static str {
+    if cfg!(windows) { "NUL" } else { "/dev/null" }
+}
+
+/// 把 canonicalize 得到的 Windows `\\?\` 前缀路径还原成 git 可接受的普通路径。
+fn git_compatible_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 解析一条 porcelain v2 的已跟踪/未合并条目；`rest` 已去掉记录类型与类型后的空格。
+fn status_entry(rest: &str, renamed: bool, conflicted: bool) -> Option<GitStatusEntry> {
+    let field_count = if renamed {
+        9
+    } else if conflicted {
+        10
+    } else {
+        8
+    };
+    let mut fields = rest.splitn(field_count, ' ');
+    let status = fields.next()?.to_owned();
+    if status.len() != 2 {
+        return None;
+    }
+    let path = fields.last()?.to_owned();
+    if path.is_empty() {
+        return None;
+    }
+    Some(GitStatusEntry {
+        status,
+        path,
+        orig_path: None,
+        untracked: false,
+        conflicted,
+    })
+}
+
+/// 解析 `git status --porcelain=v2 --branch -z` 输出。
+fn parse_git_status(stdout: &[u8]) -> Result<GitStatus, WorkspaceAccessError> {
+    let text = String::from_utf8(stdout.to_vec())
+        .map_err(|_| WorkspaceAccessError::Io("git status output is not valid UTF-8".to_owned()))?;
+    let mut branch = None;
+    let mut head = None;
+    let mut detached = false;
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut hidden_sensitive = false;
+    let mut records = text.split('\0');
+    while let Some(record) = records.next() {
+        if record.is_empty() {
+            continue;
+        }
+        if let Some(header) = record.strip_prefix("# ") {
+            if let Some(oid) = header.strip_prefix("branch.oid ") {
+                if oid != "(initial)" {
+                    head = Some(oid.to_owned());
+                }
+            } else if let Some(name) = header.strip_prefix("branch.head ") {
+                if name == "(detached)" {
+                    detached = true;
+                } else {
+                    branch = Some(name.to_owned());
+                }
+            }
+            continue;
+        }
+        let entry = if let Some(path) = record.strip_prefix("? ") {
+            Some(GitStatusEntry {
+                status: "??".to_owned(),
+                path: path.to_owned(),
+                orig_path: None,
+                untracked: true,
+                conflicted: false,
+            })
+        } else if let Some(rest) = record.strip_prefix("1 ") {
+            status_entry(rest, false, false)
+        } else if let Some(rest) = record.strip_prefix("u ") {
+            status_entry(rest, false, true)
+        } else if let Some(rest) = record.strip_prefix("2 ") {
+            // --no-renames 下不会出现；防御性解析：原始路径是下一个 NUL 记录。
+            let original = records.next().map(str::to_owned);
+            status_entry(rest, true, false).map(|mut entry| {
+                entry.orig_path = original;
+                entry
+            })
+        } else {
+            None
+        };
+        let Some(entry) = entry else {
+            continue;
+        };
+        if is_sensitive_git_path(&entry.path)
+            || entry
+                .orig_path
+                .as_deref()
+                .is_some_and(is_sensitive_git_path)
+        {
+            hidden_sensitive = true;
+            continue;
+        }
+        if entries.len() >= GIT_MAX_STATUS_ENTRIES {
+            truncated = true;
+            break;
+        }
+        entries.push(entry);
+    }
+    // 客户端的 clean 不变量是 entries.is_empty() && !truncated；隐藏敏感条目时用 truncated
+    // 表示结果不完整，既不会错误地声称仓库干净，也保持现有协议校验通过。
+    if hidden_sensitive {
+        truncated = true;
+    }
+    Ok(GitStatus {
+        branch,
+        head,
+        detached,
+        clean: entries.is_empty() && !truncated,
+        entries,
+        truncated,
+    })
 }
 
 /// 解析工作区候选根目录（环境值优先，其次 `<data_dir>/workspace`），不创建目录。
@@ -1012,6 +2164,9 @@ impl SearchState<'_> {
             let Some(name) = file_name.to_str() else {
                 continue;
             };
+            if is_sensitive_component(name) {
+                continue;
+            }
             relative.push(name.to_owned());
             let child_display = relative.join("/");
             let metadata = match fs::symlink_metadata(entry.path()) {
@@ -1124,6 +2279,9 @@ fn collect_entries(
             continue;
         };
         let name = name.to_owned();
+        if is_sensitive_component(&name) {
+            continue;
+        }
         relative.push(name.clone());
         let child_display = relative.join("/");
         let metadata = match fs::symlink_metadata(entry.path()) {
@@ -1339,7 +2497,7 @@ impl Tool for SearchFilesTool {
         ToolDefinition {
             name: SEARCH_FILES_TOOL.to_owned(),
             description: format!(
-                "Search file names and UTF-8 text contents inside the local workspace using a literal case-insensitive substring (set case_sensitive=true for an exact-case match; this is not a regex). Paths are relative to the workspace root and cannot leave it. Returns up to `limit` matches (default {SEARCH_DEFAULT_LIMIT}, max {SEARCH_MAX_LIMIT}) from at most `depth` directory levels below `path` (0 scans only files directly in it; default {SEARCH_DEFAULT_DEPTH}, max {SEARCH_MAX_DEPTH}), caps the JSON result at {} KiB, scans at most {SEARCH_MAX_FILES} files, and clips long matching lines. Content matching skips binary files, invalid UTF-8 files, files larger than {} KiB, and unreadable files; file name matches still work for those files. Symlinks and junctions are never followed or matched, and links are skipped during traversal. Each match has kind (name or content), workspace-relative path, and for content matches the 1-based line and clipped line text.",
+                "Search file names and UTF-8 text contents inside the local workspace using a literal case-insensitive substring (set case_sensitive=true for an exact-case match; this is not a regex). Paths are relative to the workspace root and cannot leave it. Returns up to `limit` matches (default {SEARCH_DEFAULT_LIMIT}, max {SEARCH_MAX_LIMIT}) from at most `depth` directory levels below `path` (0 scans only files directly in it; default {SEARCH_DEFAULT_DEPTH}, max {SEARCH_MAX_DEPTH}), caps the JSON result at {} KiB, scans at most {SEARCH_MAX_FILES} files, and clips long matching lines. Content matching skips binary files, invalid UTF-8 files, files larger than {} KiB, and unreadable files; file name matches still work for those files. Symlinks and junctions are never followed or matched, and links are skipped during traversal. Sensitive paths are also skipped entirely (neither name nor content is matched): .git, .ssh, .gnupg, .aws, .azure, .kube, .svn and .hg directories; .env, .env.*, private key files, certificate/keystore extensions and credential files. Each match has kind (name or content), workspace-relative path, and for content matches the 1-based line and clipped line text.",
                 SEARCH_MAX_RESULT_BYTES / 1024,
                 SEARCH_MAX_FILE_BYTES / 1024
             ),
@@ -1630,7 +2788,7 @@ fn io_error(action: &str, rel: &str, error: &io::Error) -> WorkspaceAccessError 
         io::ErrorKind::AlreadyExists => "already exists".to_owned(),
         io::ErrorKind::InvalidInput => "invalid path".to_owned(),
         io::ErrorKind::InvalidData => "invalid data".to_owned(),
-        _ => error.to_string(),
+        _ => "the filesystem rejected the operation".to_owned(),
     };
     let message = format!("cannot {action} '{rel}': {reason}");
     if error.kind() == io::ErrorKind::NotFound {
@@ -1756,6 +2914,224 @@ mod tests {
             workspace: Arc::clone(workspace),
         }
         .call(args(arguments))
+    }
+
+    #[test]
+    fn sensitive_path_helper_covers_required_names_prefixes_and_extensions() {
+        for name in [
+            ".git",
+            ".SSH",
+            ".gnupg",
+            ".aws",
+            ".azure",
+            ".kube",
+            ".svn",
+            ".hg",
+            ".env",
+            ".env.local",
+            ".ENV.production",
+            ".npmrc",
+            ".netrc",
+            ".pypirc",
+            ".git-credentials",
+            ".htpasswd",
+            "id_rsa",
+            "id_rsa.pub",
+            "ID_ED25519",
+            "id_dsa.backup",
+            "id_ecdsa",
+            "credentials",
+            "credentials.json",
+            "credentials-copy.txt",
+            "secrets",
+            "secrets.json",
+            "secrets.toml",
+            "foo.pem",
+            "foo.KEY",
+            "foo.p12",
+            "foo.pfx",
+            "foo.jks",
+            "foo.keystore",
+            "foo.kdbx",
+            "foo.ppk",
+            ".git.",
+            ".env ",
+        ] {
+            assert!(is_sensitive_component(name), "{name:?} must be sensitive");
+        }
+        for name in [
+            "src",
+            "README.md",
+            "notes.txt",
+            "monkey.pem.txt",
+            "server.key.txt",
+            "environment.txt",
+            ".envrc",
+            "secretsmanager.txt",
+            "mycredentials.txt",
+        ] {
+            assert!(
+                !is_sensitive_component(name),
+                "{name:?} must remain an ordinary path component"
+            );
+        }
+        assert!(is_sensitive_git_path("src/.env"));
+        assert!(is_sensitive_git_path("keys/server.pem"));
+        assert!(!is_sensitive_git_path("src/main.rs"));
+        assert!(git_diff_header_has_sensitive_path(
+            "diff --git a/.env  b/.env "
+        ));
+        assert!(git_diff_header_has_sensitive_path(
+            "diff --git a/foo.pem. b/foo.pem."
+        ));
+        assert!(git_diff_header_has_sensitive_path(
+            "diff --git \"a/my dir/.ssh/config\" \"b/my dir/.ssh/config\""
+        ));
+        assert!(!git_diff_header_has_sensitive_path(
+            "diff --git a/src/keep.txt b/src/keep.txt"
+        ));
+        assert!(!git_diff_header_has_sensitive_path(
+            "diff --git a/foo.pem.bak b/foo.pem.bak"
+        ));
+    }
+
+    #[test]
+    fn workspace_tools_reject_sensitive_paths_and_hide_them_from_lists_and_search() {
+        let (_dir, workspace) = prepared_workspace();
+        let root = workspace.root().to_path_buf();
+        let sensitive = [
+            (".git/config", "GIT-TOOL-SECRET"),
+            (".env", "ENV-TOOL-SECRET"),
+            (".ssh/id_rsa", "SSH-TOOL-SECRET"),
+            ("secrets.json", "SECRETS-TOOL-SECRET"),
+            ("foo.pem", "PEM-TOOL-SECRET"),
+            ("notes/.env", "NESTED-ENV-TOOL-SECRET"),
+        ];
+        for &(path, marker) in &sensitive {
+            let target = root.join(path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).expect("create sensitive parent");
+            }
+            fs::write(&target, marker).expect("write sensitive fixture");
+        }
+        fs::write(root.join("safe.txt"), "safe-before\n").expect("write ordinary fixture");
+
+        for &(path, marker) in &sensitive {
+            let read = call_read(&workspace, json!({"path": path}))
+                .expect_err("read_file must reject a sensitive path");
+            assert!(
+                read.message.contains("sensitive"),
+                "{path}: {}",
+                read.message
+            );
+            assert!(!read.message.contains(marker), "{path}: {}", read.message);
+
+            let write = call_write(&workspace, json!({"path": path, "content": "pwned"}))
+                .expect_err("write_file must reject a sensitive path");
+            assert!(
+                write.message.contains("sensitive"),
+                "{path}: {}",
+                write.message
+            );
+
+            let edit = call_edit(
+                &workspace,
+                json!({"path": path, "old_text": "TOOL-SECRET", "new_text": "pwned"}),
+            )
+            .expect_err("edit_file must reject a sensitive path");
+            assert!(
+                edit.message.contains("sensitive"),
+                "{path}: {}",
+                edit.message
+            );
+
+            let list = call_list(&workspace, json!({"path": path}))
+                .expect_err("list_files must reject a sensitive path");
+            assert!(
+                list.message.contains("sensitive"),
+                "{path}: {}",
+                list.message
+            );
+
+            let search = call_search(&workspace, json!({"query": "TOOL-SECRET", "path": path}))
+                .expect_err("search_files must reject a sensitive path");
+            assert!(
+                search.message.contains("sensitive"),
+                "{path}: {}",
+                search.message
+            );
+
+            assert_eq!(
+                fs::read_to_string(root.join(path)).expect("read sensitive fixture"),
+                marker,
+                "{path} must not be modified"
+            );
+        }
+
+        let listing = call_list(&workspace, json!({"depth": 3})).expect("list ordinary workspace");
+        assert!(listing.contains("\"path\":\"safe.txt\""), "{listing}");
+        for &(path, marker) in &sensitive {
+            assert!(
+                !listing.contains(path),
+                "{path} leaked in list output: {listing}"
+            );
+            assert!(
+                !listing.contains(marker),
+                "sensitive content leaked in listing"
+            );
+        }
+        for forbidden in [".git", ".ssh", ".env", "secrets.json", "foo.pem", "id_rsa"] {
+            assert!(
+                !listing.contains(forbidden),
+                "{forbidden} leaked in listing"
+            );
+        }
+
+        let search = call_search(
+            &workspace,
+            json!({"query": "TOOL-SECRET", "depth": SEARCH_MAX_DEPTH}),
+        )
+        .expect("search ordinary workspace");
+        for &(path, marker) in &sensitive {
+            assert!(!search.contains(path), "{path} leaked in search output");
+            assert!(
+                !search.contains(marker),
+                "sensitive content leaked in search"
+            );
+        }
+
+        // 普通工具读写/编辑/搜索仍正常。
+        assert_eq!(
+            call_read(&workspace, json!({"path": "safe.txt"})).expect("read ordinary file"),
+            "safe-before\n"
+        );
+        let written: Value = serde_json::from_str(
+            &call_write(
+                &workspace,
+                json!({"path": "safe.txt", "content": "safe-write\n"}),
+            )
+            .expect("write ordinary file"),
+        )
+        .expect("write result JSON");
+        assert_eq!(written["path"], "safe.txt");
+        assert_eq!(written["replaced"], true);
+        let edited: Value = serde_json::from_str(
+            &call_edit(
+                &workspace,
+                json!({"path": "safe.txt", "old_text": "safe-write", "new_text": "safe-edited"}),
+            )
+            .expect("edit ordinary file"),
+        )
+        .expect("edit result JSON");
+        assert_eq!(edited["replacements"], 1);
+        let found: Value = serde_json::from_str(
+            &call_search(&workspace, json!({"query": "safe-edited"}))
+                .expect("search ordinary file"),
+        )
+        .expect("search result JSON");
+        let matches = found["matches"].as_array().expect("matches array");
+        assert_eq!(matches.len(), 1, "{found}");
+        assert_eq!(matches[0]["path"], "safe.txt");
     }
 
     #[test]

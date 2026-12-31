@@ -37,6 +37,12 @@ use crate::admin::{AdminUser, AdminUserPage, AdminUserQuery, AuditPage, AuditQue
 use crate::agents::{
     AgentPage, AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
 };
+use crate::api_keys::{
+    ApiKey, CreatedApiKey, api_key_endpoint, api_keys_endpoint, create_api_key_body,
+    ensure_api_key_id, parse_api_key, parse_api_key_list, parse_created_api_key,
+    parse_revoked_api_key,
+};
+use crate::attachments::{Attachment, AttachmentList, UploadAttachmentRequest};
 use crate::client::{
     ChangePasswordRequest, ChironClient, EventStream, MessageListResponse, MessageSummary,
     ModelProbeResult, ModelProviderInput, ModelProviderList, ModelProviderRecord, ModelsInfo,
@@ -48,10 +54,12 @@ use crate::config::{
     ClientConfig, ClientTransportPolicy, sse_backoff_delay, sse_idle_timeout_error,
     sse_jitter_seed, sse_reconnect_base,
 };
+use crate::devices::{DeviceList, RevokeDeviceResult};
 use crate::error::{ClientError, TransportErrorKind};
 use crate::knowledge::{
     CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest, KnowledgeBase, KnowledgeBasePage,
-    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSearchPage, KnowledgeSearchQuery,
+    KnowledgeChunkPage, KnowledgeChunkSearchPage, KnowledgeChunkSearchQuery, KnowledgeDocument,
+    KnowledgeDocumentPage, KnowledgeIngestJob, KnowledgeSearchPage, KnowledgeSearchQuery,
     UpdateKnowledgeDocumentRequest,
 };
 use crate::market::{MarketPage, MarketQuery};
@@ -64,19 +72,28 @@ use crate::plugins::{PluginsInfo, parse_plugins_info};
 use crate::protocol::{
     self, AuthState, EVENT_STREAM_MIME, LAST_EVENT_ID_HEADER, RequestAuth, Token, parse_agent,
     parse_agent_page, parse_agent_run_result, parse_auth_payload, parse_json_body,
-    parse_knowledge_base, parse_knowledge_base_page, parse_knowledge_document,
-    parse_knowledge_document_page, parse_knowledge_search_page, parse_market_page,
-    parse_media_asset, parse_media_content, parse_media_page, parse_memory, parse_memory_list,
-    parse_memory_purge, parse_message, parse_message_list, parse_model_probe, parse_models,
-    parse_notification_delete, parse_notification_list, parse_notification_read,
-    parse_notifications_read_all, parse_preferences, parse_provider_list, parse_provider_record,
-    parse_session, parse_session_list, parse_skill, parse_skill_page, parse_turn_result,
-    parse_usage, parse_workspace_file, parse_workspace_tree,
+    parse_knowledge_base, parse_knowledge_base_page, parse_knowledge_chunk_page,
+    parse_knowledge_chunk_search_page, parse_knowledge_document, parse_knowledge_document_page,
+    parse_knowledge_ingest_job, parse_knowledge_search_page, parse_market_page, parse_media_asset,
+    parse_media_content, parse_media_page, parse_memory, parse_memory_list, parse_memory_purge,
+    parse_message, parse_message_list, parse_model_probe, parse_models, parse_notification_delete,
+    parse_notification_list, parse_notification_read, parse_notifications_read_all,
+    parse_preferences, parse_provider_list, parse_provider_record, parse_session,
+    parse_session_list, parse_skill, parse_skill_page, parse_turn_result, parse_usage,
+    parse_workspace_file, parse_workspace_git_diff, parse_workspace_git_status,
+    parse_workspace_search_results, parse_workspace_tree,
 };
 use crate::runtime_settings;
 use crate::skills::{CreateSkillRequest, Skill, SkillPage, SkillQuery, UpdateSkillRequest};
 use crate::sse::{SseEvent, SseParser};
-use crate::workspace::{WorkspaceFile, WorkspaceTree};
+use crate::two_factor::{
+    TwoFactorRecoveryCodes, TwoFactorSetup, TwoFactorStatus, enable_body, parse_recovery_codes,
+    parse_setup, parse_status, password_confirm_body,
+};
+use crate::workspace::{
+    WorkspaceDeletion, WorkspaceEntry, WorkspaceFile, WorkspaceGitDiff, WorkspaceGitStatus,
+    WorkspaceRename, WorkspaceSearchQuery, WorkspaceSearchResults, WorkspaceTree,
+};
 
 /// Browser HTTP transport implementing [`ChironClient`] with Fetch and `ReadableStream`.
 ///
@@ -152,6 +169,7 @@ impl HttpChironClient {
         timeout: Duration,
     ) -> Result<Option<Vec<u8>>, ClientError> {
         let window = browser_window()?;
+        let login = matches!(auth, RequestAuth::Login);
         let used_token = auth.resolve(&self.auth)?;
         let secrets = collect_secrets(used_token.as_ref(), extra_secrets);
         let headers =
@@ -182,12 +200,20 @@ impl HttpChironClient {
             let error_body = read_body_limited(&response, error_limit, &pending, &secrets)
                 .await
                 .ok();
-            Err(self.auth.map_http_error(
-                response.status(),
-                error_body.as_deref(),
-                used_token.as_ref(),
-                extra_secrets,
-            ))
+            if login {
+                Err(self.auth.map_login_http_error(
+                    response.status(),
+                    error_body.as_deref(),
+                    extra_secrets,
+                ))
+            } else {
+                Err(self.auth.map_http_error(
+                    response.status(),
+                    error_body.as_deref(),
+                    used_token.as_ref(),
+                    extra_secrets,
+                ))
+            }
         }
     }
 
@@ -253,6 +279,31 @@ impl HttpChironClient {
             .await?
             .unwrap_or_default();
         parse_json_body(&bytes)
+    }
+
+    /// Send an authenticated request and return the raw success body bytes.
+    ///
+    /// Used for the attachment content endpoint, which answers real bytes (not the JSON
+    /// envelope). Non-success responses go through the shared error mapping, including
+    /// clearing the token on 401; body reads stay bounded by the configured response limit.
+    async fn fetch_bytes(
+        &self,
+        method: &str,
+        url: Url,
+        auth: RequestAuth<'_>,
+    ) -> Result<Vec<u8>, ClientError> {
+        Ok(self
+            .execute(
+                method,
+                url.as_str(),
+                auth,
+                None,
+                &[],
+                true,
+                self.config.request_timeout(),
+            )
+            .await?
+            .unwrap_or_default())
     }
 
     async fn send_no_content(
@@ -321,9 +372,30 @@ impl ChironClient for HttpChironClient {
             .send_json(
                 "POST",
                 protocol::auth_endpoint(&self.config),
-                RequestAuth::None,
+                RequestAuth::Login,
                 body,
                 &[password],
+            )
+            .await?;
+        let (token, user) = parse_auth_payload(value)?;
+        self.auth.store_issued_token(token, user)
+    }
+
+    async fn login_with_second_factor(
+        &self,
+        identifier: &str,
+        password: &str,
+        code: &str,
+    ) -> Result<AuthUser, ClientError> {
+        let code = code.trim();
+        let body = protocol::second_factor_login_body(identifier, password, code)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::auth_endpoint(&self.config),
+                RequestAuth::Login,
+                body,
+                &[password, code],
             )
             .await?;
         let (token, user) = parse_auth_payload(value)?;
@@ -402,6 +474,81 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         protocol::parse_profile_payload(value)
+    }
+
+    async fn two_factor_status(&self) -> Result<TwoFactorStatus, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::two_factor::status_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_status(value)
+    }
+
+    async fn setup_two_factor(&self) -> Result<TwoFactorSetup, ClientError> {
+        let value = self
+            .send_json(
+                "POST",
+                crate::two_factor::setup_endpoint(&self.config),
+                RequestAuth::Stored,
+                b"{}".to_vec(),
+                &[],
+            )
+            .await?;
+        parse_setup(value)
+    }
+
+    async fn enable_two_factor(&self, code: &str) -> Result<TwoFactorRecoveryCodes, ClientError> {
+        let code = crate::two_factor::normalize_enable_code(code)?;
+        let body = enable_body(&code)?;
+        let value = self
+            .send_json(
+                "POST",
+                crate::two_factor::enable_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[code.as_str()],
+            )
+            .await?;
+        parse_recovery_codes(value)
+    }
+
+    async fn disable_two_factor(
+        &self,
+        password: Option<&str>,
+    ) -> Result<TwoFactorStatus, ClientError> {
+        let body = password_confirm_body(password)?;
+        let extra_secrets: Vec<&str> = password.into_iter().collect();
+        let value = self
+            .send_json(
+                "POST",
+                crate::two_factor::disable_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &extra_secrets,
+            )
+            .await?;
+        parse_status(value)
+    }
+
+    async fn regenerate_two_factor_recovery_codes(
+        &self,
+        password: Option<&str>,
+    ) -> Result<TwoFactorRecoveryCodes, ClientError> {
+        let body = password_confirm_body(password)?;
+        let extra_secrets: Vec<&str> = password.into_iter().collect();
+        let value = self
+            .send_json(
+                "POST",
+                crate::two_factor::regenerate_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &extra_secrets,
+            )
+            .await?;
+        parse_recovery_codes(value)
     }
 
     async fn list_sessions(
@@ -685,6 +832,103 @@ impl ChironClient for HttpChironClient {
         parse_workspace_file(value)
     }
 
+    async fn create_workspace_file(
+        &self,
+        path: &str,
+        content: &str,
+    ) -> Result<WorkspaceFile, ClientError> {
+        let body = crate::workspace::workspace_create_file_body(content)?;
+        let value = self
+            .send_json(
+                "POST",
+                crate::workspace::workspace_create_file_endpoint(&self.config, path),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        crate::workspace::parse_created_workspace_file(value)
+    }
+
+    async fn create_workspace_directory(&self, path: &str) -> Result<WorkspaceEntry, ClientError> {
+        let value = self
+            .fetch_json(
+                "POST",
+                crate::workspace::workspace_directory_endpoint(&self.config, path),
+                RequestAuth::Stored,
+            )
+            .await?;
+        crate::workspace::parse_created_workspace_directory(value)
+    }
+
+    async fn rename_workspace_entry(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<WorkspaceRename, ClientError> {
+        let body = crate::workspace::workspace_rename_body(from, to)?;
+        let value = self
+            .send_json(
+                "POST",
+                crate::workspace::workspace_rename_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        crate::workspace::parse_workspace_rename(value)
+    }
+
+    async fn delete_workspace_entry(&self, path: &str) -> Result<WorkspaceDeletion, ClientError> {
+        let body = crate::workspace::workspace_delete_body(path)?;
+        let value = self
+            .send_json(
+                "POST",
+                crate::workspace::workspace_delete_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        crate::workspace::parse_workspace_deletion(value)
+    }
+
+    async fn search_workspace(
+        &self,
+        query: &WorkspaceSearchQuery,
+    ) -> Result<WorkspaceSearchResults, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::workspace_search_endpoint(&self.config, query),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_workspace_search_results(value)
+    }
+
+    async fn workspace_git_status(&self) -> Result<WorkspaceGitStatus, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::workspace_git_status_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_workspace_git_status(value)
+    }
+
+    async fn workspace_git_diff(&self, staged: bool) -> Result<WorkspaceGitDiff, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::workspace_git_diff_endpoint(&self.config, staged),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_workspace_git_diff(value)
+    }
+
     async fn list_notifications(
         &self,
         limit: u32,
@@ -939,6 +1183,81 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_knowledge_search_page(value)
+    }
+
+    async fn ingest_document(
+        &self,
+        doc_id: &str,
+        content: Option<&str>,
+        format: Option<&str>,
+        filename: Option<&str>,
+    ) -> Result<KnowledgeIngestJob, ClientError> {
+        let body = protocol::ingest_knowledge_document_body(content, format, filename)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::knowledge_document_ingest_endpoint(&self.config, doc_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_knowledge_ingest_job(value)
+    }
+
+    async fn get_latest_ingest_job(&self, doc_id: &str) -> Result<KnowledgeIngestJob, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_document_ingest_endpoint(&self.config, doc_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_ingest_job(value)
+    }
+
+    async fn get_ingest_job(&self, job_id: &str) -> Result<KnowledgeIngestJob, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_ingest_job_endpoint(&self.config, job_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_ingest_job(value)
+    }
+
+    async fn list_document_chunks(
+        &self,
+        doc_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<KnowledgeChunkPage, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::knowledge_document_chunks_endpoint(&self.config, doc_id, limit, offset),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_knowledge_chunk_page(value)
+    }
+
+    async fn search_knowledge_chunks(
+        &self,
+        query: &KnowledgeChunkSearchQuery,
+    ) -> Result<KnowledgeChunkSearchPage, ClientError> {
+        let body = protocol::search_knowledge_chunks_body(query)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::knowledge_chunk_search_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_knowledge_chunk_search_page(value)
     }
 
     async fn list_memories(&self, query: &MemoryQuery) -> Result<MemoryListResponse, ClientError> {
@@ -1249,6 +1568,78 @@ impl ChironClient for HttpChironClient {
         protocol::parse_admin_audit_page(value)
     }
 
+    async fn list_devices(&self) -> Result<DeviceList, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::devices_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        protocol::parse_device_list(value)
+    }
+
+    async fn revoke_device(&self, device_id: &str) -> Result<RevokeDeviceResult, ClientError> {
+        protocol::ensure_device_id(device_id)?;
+        let value = self
+            .fetch_json(
+                "DELETE",
+                protocol::device_endpoint(&self.config, device_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        protocol::parse_revoke_device_result(value)
+    }
+
+    async fn list_api_keys(&self) -> Result<Vec<ApiKey>, ClientError> {
+        let value = self
+            .fetch_json("GET", api_keys_endpoint(&self.config), RequestAuth::Stored)
+            .await?;
+        parse_api_key_list(value)
+    }
+
+    async fn create_api_key(
+        &self,
+        name: &str,
+        scopes: &[String],
+    ) -> Result<CreatedApiKey, ClientError> {
+        let body = create_api_key_body(name, scopes)?;
+        let value = self
+            .send_json(
+                "POST",
+                api_keys_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_created_api_key(value)
+    }
+
+    async fn get_api_key(&self, id: &str) -> Result<ApiKey, ClientError> {
+        ensure_api_key_id(id)?;
+        let value = self
+            .fetch_json(
+                "GET",
+                api_key_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_api_key(value)
+    }
+
+    async fn revoke_api_key(&self, id: &str) -> Result<ApiKey, ClientError> {
+        ensure_api_key_id(id)?;
+        let value = self
+            .fetch_json(
+                "DELETE",
+                api_key_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_revoked_api_key(value)
+    }
+
     async fn get_runtime_settings(
         &self,
     ) -> Result<crate::runtime_settings::RuntimeSettingsView, ClientError> {
@@ -1355,6 +1746,117 @@ impl ChironClient for HttpChironClient {
             RequestAuth::Stored,
         )
         .await
+    }
+
+    async fn upload_attachment(
+        &self,
+        session_id: &str,
+        request: &UploadAttachmentRequest,
+    ) -> Result<Attachment, ClientError> {
+        let body = protocol::upload_attachment_body(request)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::attachments_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        protocol::parse_attachment(value, session_id)
+    }
+
+    async fn list_session_attachments(
+        &self,
+        session_id: &str,
+    ) -> Result<AttachmentList, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::attachments_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        protocol::parse_attachment_list(value, session_id)
+    }
+
+    async fn get_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Attachment, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                protocol::attachment_endpoint(&self.config, session_id, attachment_id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        protocol::parse_attachment(value, session_id)
+    }
+
+    async fn get_attachment_content(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>, ClientError> {
+        self.fetch_bytes(
+            "GET",
+            protocol::attachment_content_endpoint(&self.config, session_id, attachment_id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn delete_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            protocol::attachment_endpoint(&self.config, session_id, attachment_id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn send_message_with_attachments(
+        &self,
+        session_id: &str,
+        content: &str,
+        attachment_ids: &[String],
+    ) -> Result<MessageSummary, ClientError> {
+        let body = protocol::send_message_with_attachments_body(content, attachment_ids)?;
+        let value = self
+            .send_json(
+                "POST",
+                protocol::messages_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_message(value)
+    }
+
+    async fn run_turn_with_attachments(
+        &self,
+        session_id: &str,
+        attachment_ids: &[String],
+    ) -> Result<TurnResult, ClientError> {
+        let body = protocol::run_turn_with_attachments_body(attachment_ids)?;
+        let value = self
+            .send_json_with_timeout(
+                "POST",
+                protocol::turns_endpoint(&self.config, session_id),
+                RequestAuth::Stored,
+                body,
+                &[],
+                self.config.turn_timeout(),
+            )
+            .await?;
+        parse_turn_result(value)
     }
 
     async fn list_messages(&self, session_id: &str) -> Result<MessageListResponse, ClientError> {

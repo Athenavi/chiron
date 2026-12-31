@@ -9,7 +9,9 @@ name = "chiron-desktop"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = "0.1"
 axum = "0.8"
+base64 = "0.22"
 chiron-client = { path = "../chiron-client" }
 chiron-contract = { path = "../chiron-contract" }
 chiron-engine = { path = "../chiron-engine" }
@@ -17,15 +19,40 @@ chiron-gateway = { path = "../chiron-gateway" }
 chiron-platform = { path = "../chiron-platform" }
 chiron-store = { path = "../chiron-store" }
 chiron-ui = { path = "../chiron-ui" }
+chiron-update = { path = "../chiron-update" }
+futures-util = "0.3"
 gpui-kit = { workspace = true }
+raw-window-handle = "0.6"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+ring = "0.17"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
+axum = { version = "0.8", features = ["ws"] }
+chiron-server = { path = "../chiron-server" }
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2"] }
 tempfile = "3"
 
 [build-dependencies]

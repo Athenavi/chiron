@@ -1,14 +1,22 @@
 mod agent;
 mod config;
+mod device;
+mod hotkey_host;
 mod logging;
+mod notification_service;
+mod notifications;
+mod quick_ask;
 mod runtime;
 mod token_store;
+mod tray_host;
 mod ui_runtime;
+mod update_host;
 
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::AtomicIsize;
 use std::time::Duration;
 use std::{env, thread};
 
@@ -22,12 +30,21 @@ use chiron_ui::pages::settings::{
 use chiron_ui::shell::AppShell;
 use chiron_ui::{Lang, ThemeName};
 use config::{APP_NAME, ConfigPaths, DesktopSettings, LoadedDesktopConfig, StartupSettings};
-use gpui_kit::{AppContext, QuitMode, TaskExt, TitlebarOptions, WindowOptions};
+use gpui_kit::{
+    AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
 use runtime::{ServiceError, ServiceInfo, ServiceRuntime};
 use tracing::{error, info, warn};
 use ui_runtime::UiRuntime;
 
 const INSTANCE_NAME: &str = "chiron-desktop";
+/// 默认窗口逻辑尺寸（1440×900）。`Bounds::centered` 会按主显示器可见区域收缩，
+/// 因此 150% DPI / 小工作区下也不会把标题栏放到屏幕外。
+const DEFAULT_WINDOW_WIDTH: f32 = 1440.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 900.0;
+/// 最小可用逻辑尺寸；小于常见显示器可见区域，避免窗口无法完整显示。
+const MIN_WINDOW_WIDTH: f32 = 960.0;
+const MIN_WINDOW_HEIGHT: f32 = 640.0;
 
 /// Real desktop `config.json` connection editor used by the Settings page.
 ///
@@ -140,6 +157,10 @@ fn main() -> ExitCode {
         .into_guard()
         .expect("guard presence was checked before loading configuration");
 
+    // 在创建任何窗口/投递通知之前设置进程 AUMID 并注册当前用户的 AppUserModelId 键；
+    // 失败只记录日志，不阻止启动（Windows 通知可能因此不显示）。
+    notifications::configure_native_notifications();
+
     if let Err(error) = loaded.settings.ensure_runtime_supported() {
         error!(%error, "configured desktop connection mode is not available");
         return fail_after_logging(&paths.data_dir, &error.to_string());
@@ -168,6 +189,7 @@ fn main() -> ExitCode {
     }
 
     let mut local_runtime: Option<ServiceRuntime> = None;
+    let mut device_bridge: Option<device::DeviceBridgeHandle> = None;
     let client: Arc<dyn ChironClient> = match loaded.settings.connection.mode {
         config::ConnectionMode::Local => {
             let agent = agent::resolve(&loaded.settings.provider_fallback, &paths.data_dir);
@@ -236,6 +258,47 @@ fn main() -> ExitCode {
                 contract_version = meta.contract_version,
                 "remote connection mode selected; embedded local service is not started"
             );
+            // Remote mode owns the P0-3 device bridge. It is disabled unless the user explicitly
+            // opts in to workspace sharing (CHIRON_DEVICE_FS=1) or to local CUA
+            // (CHIRON_CUA=1, with a verified bundled driver and a local consent prompt).
+            // Construction/spawn never blocks the UI or login; all failures stay visible in the
+            // background status/logs and do not prevent signing in.
+            let cua: Arc<dyn device::CuaExecutor> = Arc::new(device::RealCuaExecutor::new(
+                device::DeviceBridgeConfig::executable_install_root(&paths.data_dir),
+            ));
+            device::log_cua_availability(&cua);
+            if !device::device_bridge_opted_in(&cua) {
+                info!(
+                    env = device::DEVICE_FS_OPT_IN_ENV,
+                    cua_env = device::CUA_OPT_IN_ENV,
+                    "device bridge not started: set CHIRON_DEVICE_FS=1 and/or CHIRON_CUA=1 and restart"
+                );
+            } else {
+                match device::DeviceBridgeConfig::for_remote(
+                    &loaded.settings,
+                    &loaded.paths.config_path,
+                    &paths.data_dir,
+                    Arc::clone(&cua),
+                ) {
+                    Some(bridge_config) => match device::DeviceBridgeHandle::spawn(bridge_config) {
+                        Ok(handle) => {
+                            info!(
+                                root_id = device::WORKSPACE_ROOT_ID,
+                                cua = cua.available(),
+                                "device bridge background service started"
+                            );
+                            device_bridge = Some(handle);
+                        }
+                        Err(error) => warn!(
+                            %error,
+                            "failed to spawn the device bridge; remote sessions continue without device capabilities"
+                        ),
+                    },
+                    None => {
+                        warn!("device bridge not started: remote mode has no connection.api_url")
+                    }
+                }
+            }
             client
         }
     };
@@ -252,6 +315,16 @@ fn main() -> ExitCode {
                     "local service exceeded the shutdown timeout during UI runtime failure handling"
                 );
             }
+            if let Some(mut bridge) = device_bridge.take() {
+                let shutdown_timeout =
+                    Duration::from_secs(loaded.settings.startup.shutdown_timeout_secs);
+                if !bridge.shutdown(shutdown_timeout) {
+                    error!(
+                        timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+                        "device bridge exceeded the shutdown timeout during UI runtime failure handling"
+                    );
+                }
+            }
             return fail_after_logging(
                 &paths.data_dir,
                 &format!("failed to create the UI network runtime: {error}"),
@@ -267,6 +340,26 @@ fn main() -> ExitCode {
         "chiron-desktop starting"
     );
 
+    // 托盘运行在独立的 OS 线程上：窗口过程只入队事件，TrayService 在创建线程上持有。
+    // 托盘不可用不阻止启动；通知轮询仍会记录真实投递结果，只是没有托盘角标。
+    let main_window_hwnd = Arc::new(AtomicIsize::new(0));
+    let (mut tray_handle, tray_signal) =
+        match tray_host::TrayHandle::spawn(Arc::clone(&main_window_hwnd)) {
+            Ok(handle) => {
+                info!(hwnd = handle.hwnd(), "desktop tray icon registered");
+                let signal = handle.signal();
+                (Some(handle), Some(signal))
+            }
+            Err(error) => {
+                warn!(%error, "desktop tray is unavailable; continuing without a tray icon");
+                (None, None)
+            }
+        };
+    // 后台线程每 20s 轮询当前登录用户的通知；未登录时只做本地检查，不访问网关。新通知
+    // 通过 NativeNotifier 真实投递，未读数变化通过 TraySignal 投递给托盘线程。
+    let mut notification_service =
+        notification_service::NotificationService::start(Arc::clone(&client), tray_signal);
+
     let allow_local_owner = matches!(
         loaded.settings.connection.mode,
         config::ConnectionMode::Local
@@ -275,7 +368,24 @@ fn main() -> ExitCode {
         Arc::new(DesktopConnectionSettingsSource {
             paths: loaded.paths.clone(),
         });
+    // 记录本进程真正使用的连接，供 Settings 在保存/重建页面后判断设置是否需要重启才生效。
+    if !chiron_ui::pages::settings::install_running_connection(connection_from_config(
+        &loaded.settings.connection,
+    )) {
+        warn!("the running connection was already recorded; keeping the first value");
+    }
+    // 更新服务只在这里注入真实宿主；初始化失败不会阻止应用启动，Settings 会如实显示
+    // “未接入更新服务”。启动检查在下面的 runtime 上下文中异步排队，不阻塞窗口创建。
+    let update_host = update_host::install_desktop_update_source();
+    // 全局快捷键：注册失败只告警，应用继续启动。事件由主窗口构造时启动的 GPUI 前台
+    // 轮询任务消费（见 hotkey_host::spawn_event_poller）。
+    let hotkeys = hotkey_host::HotkeyHost::start(&loaded.settings.hotkeys);
     ui_runtime.run(|| {
+        if let Some(host) = update_host.as_ref()
+            && host.spawn_startup_check()
+        {
+            info!("startup update check scheduled in the background");
+        }
         gpui_kit::application()
             .with_assets(gpui_kit::assets::Assets)
             .with_quit_mode(QuitMode::LastWindowClosed)
@@ -288,22 +398,86 @@ fn main() -> ExitCode {
                             title: Some(APP_NAME.into()),
                             ..TitlebarOptions::default()
                         }),
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                            None,
+                            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                            cx,
+                        ))),
+                        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                         ..WindowOptions::default()
                     },
                     cx,
-                    move |_, cx| {
+                    move |window, cx| {
+                        let main_window_handle = window.window_handle();
+                        // 记录 GPUI 主窗口的真实 HWND，供托盘线程恢复/关闭窗口（无需它猜窗口）。
+                        #[cfg(windows)]
+                        {
+                            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                            match HasWindowHandle::window_handle(&*window) {
+                                Ok(handle) => match handle.as_raw() {
+                                    RawWindowHandle::Win32(win32) => {
+                                        let hwnd = win32.hwnd.get();
+                                        main_window_hwnd.store(
+                                            hwnd,
+                                            std::sync::atomic::Ordering::SeqCst,
+                                        );
+                                        info!(hwnd, "GPUI main window handle captured for the tray");
+                                    }
+                                    other => warn!(
+                                        ?other,
+                                        "unexpected raw window handle for the GPUI main window"
+                                    ),
+                                },
+                                Err(error) => warn!(
+                                    %error,
+                                    "failed to read the GPUI main window handle; the tray will fall back to window enumeration"
+                                ),
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = &main_window_hwnd;
                         let mut shell =
-                            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, client);
+                            AppShell::with_client(ThemeName::ChironDark, Lang::ZhCn, Arc::clone(&client));
                         shell.set_local_owner_login_enabled(allow_local_owner);
                         shell.set_connection_settings_source(connection_source);
-                        cx.new(|_| shell)
+                        let shell = cx.new(|_| shell);
+                        // 热键事件在主线程轮询；Quick Ask 与主窗口共享同一个客户端/认证会话。
+                        hotkey_host::spawn_event_poller(
+                            cx,
+                            hotkeys,
+                            client,
+                            Arc::clone(&main_window_hwnd),
+                            main_window_handle,
+                            shell.clone(),
+                        );
+                        shell
                     },
                 )
                 .detach_and_log_err(cx);
             });
     });
+    // 窗口循环结束（用户关闭窗口或托盘“退出”发送 WM_CLOSE）后，先停止通知轮询与托盘
+    // 线程（后者注销图标并在其创建线程上析构 TrayService），再关闭网络 runtime。
+    info!("desktop window loop ended; stopping notification polling and tray");
+    notification_service.stop();
+    if let Some(mut tray) = tray_handle.take() {
+        tray.shutdown();
+        info!("desktop tray stopped after the window loop ended");
+    }
     // 先关闭 UI 网络 runtime，再停止内嵌网关，避免关闭期间还有新的客户端请求。
     drop(ui_runtime);
+
+    if let Some(mut bridge) = device_bridge.take() {
+        let shutdown_timeout = Duration::from_secs(loaded.settings.startup.shutdown_timeout_secs);
+        if bridge.shutdown(shutdown_timeout) {
+            info!("device bridge stopped on exit");
+        } else {
+            error!(
+                timeout_secs = loaded.settings.startup.shutdown_timeout_secs,
+                "device bridge exceeded the shutdown timeout"
+            );
+        }
+    }
 
     if let Some(runtime) = local_runtime.as_mut() {
         let shutdown_complete = runtime.shutdown();
@@ -549,6 +723,18 @@ mod tests {
             format!("Chiron {}", env!("CARGO_PKG_VERSION"))
         );
         assert_eq!(env!("CARGO_PKG_VERSION"), "2.270101.1");
+    }
+
+    #[test]
+    fn default_window_size_fits_the_centered_bounds_and_common_displays() {
+        assert!(DEFAULT_WINDOW_WIDTH <= 1440.0);
+        assert!(DEFAULT_WINDOW_HEIGHT <= 900.0);
+        assert!(DEFAULT_WINDOW_WIDTH > 0.0 && DEFAULT_WINDOW_HEIGHT > 0.0);
+        assert!(MIN_WINDOW_WIDTH > 0.0 && MIN_WINDOW_WIDTH < DEFAULT_WINDOW_WIDTH);
+        assert!(MIN_WINDOW_HEIGHT > 0.0 && MIN_WINDOW_HEIGHT < DEFAULT_WINDOW_HEIGHT);
+        // 1366×768 是仍常见的 Windows 笔记本逻辑/物理分辨率；最小尺寸必须能完整放下。
+        assert!(MIN_WINDOW_WIDTH <= 1366.0);
+        assert!(MIN_WINDOW_HEIGHT <= 768.0);
     }
 
     fn test_startup() -> StartupSettings {

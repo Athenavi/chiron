@@ -593,36 +593,51 @@ impl AppShell {
             .min_w_0()
             .flex_none();
         match role.as_str() {
-            "user" => outer.child(
-                div()
-                    .w_full()
+            "user" => {
+                // 带附件的用户消息正文里含网关渲染的附件上下文块；气泡只展示用户输入的文字，
+                // 附件本身由元数据 + 真实内容端点渲染。没有附件的消息保持原文不变。
+                let visible_text = crate::chat::chat_attachments::user_message_text(
+                    &message.content,
+                    &message.attachments,
+                );
+                let mut bubble = div()
                     .min_w_0()
-                    .flex()
-                    .flex_row_dir(cx)
-                    .justify_end()
-                    .child(
-                        div()
-                            .max_w(relative(DSH_USER_BUBBLE_MAX_WIDTH_RATIO))
-                            .flex()
-                            .flex_row_dir(cx)
-                            .justify_end()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .rounded(px(DSH_RADIUS_XL))
-                                    .bg(color(palette.bg.bubble))
-                                    .px(px(16.0))
-                                    .py(px(10.0))
-                                    .child(flat_text(
-                                        apply_type(
-                                            div().text_color(color(palette.label.primary)),
-                                            DSH_TYPE_CONTROL,
-                                        )
-                                        .child(message.content.clone()),
-                                    )),
-                            ),
-                    ),
-            ),
+                    .rounded(px(DSH_RADIUS_XL))
+                    .bg(color(palette.bg.bubble))
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .v_flex()
+                    .gap(px(6.0));
+                if !visible_text.is_empty() {
+                    bubble = bubble.child(flat_text(
+                        apply_type(
+                            div().text_color(color(palette.label.primary)),
+                            DSH_TYPE_CONTROL,
+                        )
+                        .child(visible_text.to_owned()),
+                    ));
+                }
+                if !message.attachments.is_empty() {
+                    bubble =
+                        bubble.child(self.chat_user_attachments(index, &message.attachments, cx));
+                }
+                outer.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_row_dir(cx)
+                        .justify_end()
+                        .child(
+                            div()
+                                .max_w(relative(DSH_USER_BUBBLE_MAX_WIDTH_RATIO))
+                                .flex()
+                                .flex_row_dir(cx)
+                                .justify_end()
+                                .child(bubble),
+                        ),
+                )
+            }
             "assistant" => outer.child(
                 div()
                     .id(("message-markdown", index))

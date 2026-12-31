@@ -46,7 +46,9 @@ WORK_PACKAGES = ("P0-1", "P0-2", "P0-3", "P0-4", "P0-5A", "P0-5B", "P1", "P2")
 CODE_SUFFIXES = (".rs", ".py", ".ts", ".tsx", ".vue", ".go", ".cjs", ".mjs", ".js")
 TEST_SUFFIXES = (".rs", ".py", ".ts", ".tsx", ".vue", ".go", ".cjs", ".mjs", ".js")
 
-RUST_TEST_RE = re.compile(r"#\s*\[\s*(?:[A-Za-z_]\w*::)*test\s*\]")
+# Rust test attributes may carry arguments, e.g.
+# `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`.
+RUST_TEST_RE = re.compile(r"#\s*\[\s*(?:[A-Za-z_]\w*::)*test(?:\s*\([^\)]*\))?\s*\]")
 PY_TEST_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_[A-Za-z0-9_]*\s*\(", re.MULTILINE)
 JS_TEST_RE = re.compile(r"\b(?:it|test)\s*\(")
 

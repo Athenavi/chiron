@@ -7,8 +7,8 @@
 //! IMMEDIATE 事务中完成。
 //!
 //! 生效语义：
-//! - `local_bootstrap`、登录限流三项、`turn_timeout_secs`、`sse_heartbeat_secs` 热更新，
-//!   后续请求/回合/SSE 连接按新值读取；
+//! - `local_bootstrap`、登录限流三项、`turn_timeout_secs`、`sse_heartbeat_secs` 与
+//!   `context_policy` 热更新，后续请求/回合/SSE 连接按新值读取；
 //! - `max_body_bytes`、`media_upload_body_max_bytes`、`request_timeout_secs`、
 //!   `cors_origins` 需要重建 tower 层，标 `requiresRestart`；写入后 `effective` 仍是当前
 //!   进程值，`stored` 是新值、`restartPending` 为真，下次启动按 `stored` 构建。
@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use chiron_engine::ContextPolicy;
 use chiron_store::{
     AUDIT_ACTION_SETTING_UPDATED, AUDIT_TARGET_SETTING, NewAuditEvent, Setting, SettingCasOutcome,
     SqliteStore, StoreError,
@@ -36,6 +37,13 @@ use crate::config::{
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 /// 运行时设置在 `settings` 表中的键前缀。
 pub const SETTINGS_DB_PREFIX: &str = "chiron.runtime.v1.";
+
+/// `context_policy` 中字节 / 估算 token / 单条工具结果上限允许的最大值（1e9）。
+///
+/// 只用于拒绝明显错误或溢出的配置；真正的预算语义由引擎的 [`ContextPolicy`] 决定。
+const CONTEXT_POLICY_MAX_LIMIT: u64 = 1_000_000_000;
+/// `context_policy.keep_recent_turns` 允许的最大值。
+const CONTEXT_POLICY_MAX_KEEP_RECENT_TURNS: u64 = 10_000;
 
 /// 允许通过管理 API 写入的全部设置键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,11 +68,13 @@ pub enum SettingKey {
     LoginRateLimitWindowSecs,
     /// 口令登录限流表最大键数。
     LoginRateLimitMaxKeys,
+    /// 每个 Agent 回合的上下文预算策略（JSON 对象，见 [`ContextPolicy`]）。
+    ContextPolicy,
 }
 
 impl SettingKey {
     /// 全部白名单键（视图与测试按此顺序）。
-    pub const ALL: [SettingKey; 10] = [
+    pub const ALL: [SettingKey; 11] = [
         Self::LocalBootstrap,
         Self::MaxBodyBytes,
         Self::MediaUploadBodyMaxBytes,
@@ -75,6 +85,7 @@ impl SettingKey {
         Self::LoginRateLimitMaxAttempts,
         Self::LoginRateLimitWindowSecs,
         Self::LoginRateLimitMaxKeys,
+        Self::ContextPolicy,
     ];
 
     /// 稳定的配置键名（管理 API / 配置文件使用）。
@@ -90,6 +101,7 @@ impl SettingKey {
             Self::LoginRateLimitMaxAttempts => "login_rate_limit_max_attempts",
             Self::LoginRateLimitWindowSecs => "login_rate_limit_window_secs",
             Self::LoginRateLimitMaxKeys => "login_rate_limit_max_keys",
+            Self::ContextPolicy => "context_policy",
         }
     }
 
@@ -201,6 +213,7 @@ struct SettingValues {
     login_rate_limit_max_attempts: u32,
     login_rate_limit_window: Duration,
     login_rate_limit_max_keys: usize,
+    context_policy: ContextPolicy,
 }
 
 impl SettingValues {
@@ -216,6 +229,7 @@ impl SettingValues {
             login_rate_limit_max_attempts: config.login_rate_limit_max_attempts,
             login_rate_limit_window: config.login_rate_limit_window,
             login_rate_limit_max_keys: config.login_rate_limit_max_keys,
+            context_policy: config.context_policy.clone(),
         }
     }
 
@@ -235,6 +249,9 @@ impl SettingValues {
             SettingKey::LoginRateLimitMaxAttempts => json!(self.login_rate_limit_max_attempts),
             SettingKey::LoginRateLimitWindowSecs => json!(self.login_rate_limit_window.as_secs()),
             SettingKey::LoginRateLimitMaxKeys => json!(self.login_rate_limit_max_keys),
+            SettingKey::ContextPolicy => {
+                serde_json::to_value(&self.context_policy).unwrap_or(Value::Null)
+            }
         }
     }
 
@@ -269,6 +286,11 @@ impl SettingValues {
             SettingKey::LoginRateLimitMaxKeys => {
                 self.login_rate_limit_max_keys = normalized.usize;
             }
+            SettingKey::ContextPolicy => {
+                self.context_policy = normalized.context_policy.ok_or_else(|| {
+                    SettingsError::InvalidValue("expected a context policy object".to_owned())
+                })?;
+            }
         }
         Ok(())
     }
@@ -284,6 +306,7 @@ impl SettingValues {
         config.login_rate_limit_max_attempts = self.login_rate_limit_max_attempts;
         config.login_rate_limit_window = self.login_rate_limit_window;
         config.login_rate_limit_max_keys = self.login_rate_limit_max_keys;
+        config.context_policy = self.context_policy.clone();
     }
 }
 
@@ -349,6 +372,7 @@ fn validate_setting_value(key: SettingKey, value: &Value) -> Result<Normalized, 
             }
             normalize_usize(number, "key capacity out of range")
         }
+        SettingKey::ContextPolicy => validate_context_policy(value),
     }
 }
 
@@ -364,6 +388,11 @@ fn normalized_to_json(key: SettingKey, normalized: Normalized) -> Value {
         | SettingKey::TurnTimeoutSecs
         | SettingKey::SseHeartbeatSecs
         | SettingKey::LoginRateLimitWindowSecs => json!(normalized.u64),
+        SettingKey::ContextPolicy => normalized
+            .context_policy
+            .as_ref()
+            .and_then(|policy| serde_json::to_value(policy).ok())
+            .unwrap_or(Value::Null),
     }
 }
 
@@ -387,6 +416,7 @@ struct Normalized {
     u32: u32,
     u64: u64,
     origins: Vec<String>,
+    context_policy: Option<ContextPolicy>,
 }
 
 impl Normalized {
@@ -397,6 +427,7 @@ impl Normalized {
             u32: 0,
             u64: 0,
             origins: Vec::new(),
+            context_policy: None,
         }
     }
 
@@ -407,6 +438,7 @@ impl Normalized {
             u32: 0,
             u64: 0,
             origins: Vec::new(),
+            context_policy: None,
         }
     }
 
@@ -417,6 +449,7 @@ impl Normalized {
             u32: value,
             u64: 0,
             origins: Vec::new(),
+            context_policy: None,
         }
     }
 
@@ -427,6 +460,7 @@ impl Normalized {
             u32: 0,
             u64: value,
             origins: Vec::new(),
+            context_policy: None,
         }
     }
 
@@ -437,6 +471,18 @@ impl Normalized {
             u32: 0,
             u64: 0,
             origins: value,
+            context_policy: None,
+        }
+    }
+
+    fn context_policy(value: ContextPolicy) -> Self {
+        Self {
+            bool: None,
+            usize: 0,
+            u32: 0,
+            u64: 0,
+            origins: Vec::new(),
+            context_policy: Some(value),
         }
     }
 }
@@ -498,6 +544,68 @@ fn validate_origins(value: &Value) -> Result<Normalized, SettingsError> {
         }
     }
     Ok(Normalized::origins(origins))
+}
+
+/// 校验并规范化一个上下文预算策略 JSON 对象。
+///
+/// 只接受引擎 [`ContextPolicy`] 的六个字段；省略的字段取引擎默认值（全部不限额、摘要
+/// 占位开启、超预算失败）。`null` 表示不限额；数值限额必须为正且在安全上界内，未知字段
+/// 一律拒绝（避免拼错字段名被静默忽略而误以为已生效）。
+fn validate_context_policy(value: &Value) -> Result<Normalized, SettingsError> {
+    let Some(object) = value.as_object() else {
+        return Err(SettingsError::InvalidValue(
+            "context_policy must be a JSON object".to_owned(),
+        ));
+    };
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "max_total_bytes"
+                | "max_estimated_tokens"
+                | "max_tool_result_bytes"
+                | "keep_recent_turns"
+                | "summary_placeholder"
+                | "overflow_behavior"
+        ) {
+            return Err(SettingsError::InvalidValue(
+                "context_policy contains an unknown field".to_owned(),
+            ));
+        }
+    }
+    let policy: ContextPolicy = serde_json::from_value(value.clone()).map_err(|_| {
+        SettingsError::InvalidValue(
+            "context_policy fields must have the documented JSON types".to_owned(),
+        )
+    })?;
+    if let Some(total) = policy.max_total_bytes
+        && (total == 0 || total as u64 > CONTEXT_POLICY_MAX_LIMIT)
+    {
+        return Err(SettingsError::InvalidValue(format!(
+            "max_total_bytes must be between 1 and {CONTEXT_POLICY_MAX_LIMIT}"
+        )));
+    }
+    if let Some(tokens) = policy.max_estimated_tokens
+        && (tokens == 0 || tokens > CONTEXT_POLICY_MAX_LIMIT)
+    {
+        return Err(SettingsError::InvalidValue(format!(
+            "max_estimated_tokens must be between 1 and {CONTEXT_POLICY_MAX_LIMIT}"
+        )));
+    }
+    if let Some(tool_bytes) = policy.max_tool_result_bytes
+        && (tool_bytes == 0 || tool_bytes as u64 > CONTEXT_POLICY_MAX_LIMIT)
+    {
+        return Err(SettingsError::InvalidValue(format!(
+            "max_tool_result_bytes must be between 1 and {CONTEXT_POLICY_MAX_LIMIT}"
+        )));
+    }
+    if let Some(turns) = policy.keep_recent_turns
+        && (turns == 0 || turns as u64 > CONTEXT_POLICY_MAX_KEEP_RECENT_TURNS)
+    {
+        return Err(SettingsError::InvalidValue(format!(
+            "keep_recent_turns must be between 1 and {CONTEXT_POLICY_MAX_KEEP_RECENT_TURNS}"
+        )));
+    }
+    Ok(Normalized::context_policy(policy))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -613,6 +721,13 @@ impl RuntimeSettings {
     /// 当前生效的 Agent 回合超时（热更新）。
     pub fn turn_timeout(&self) -> Duration {
         self.effective.turn_timeout
+    }
+
+    /// 当前生效的上下文预算策略（热更新，默认不限额）。
+    ///
+    /// 每个新回合在启动运行时读取一次；之后的管理端更新不影响已经开始的回合。
+    pub fn context_policy(&self) -> &ContextPolicy {
+        &self.effective.context_policy
     }
 
     /// 当前生效的 SSE 心跳间隔，带下限（热更新）。
@@ -973,5 +1088,84 @@ mod tests {
         assert_eq!(turn.effective, json!(600));
         assert!(!turn.restart_pending);
         assert_eq!(settings.turn_timeout(), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn context_policy_defaults_to_unlimited_and_validates_the_documented_shape() {
+        let key = SettingKey::ContextPolicy;
+        assert_eq!(key.as_str(), "context_policy");
+        assert!(SettingKey::parse("context_policy").is_some());
+        assert!(!key.requires_restart());
+
+        let default_json = key
+            .normalize_value(&json!({}))
+            .expect("an empty object keeps the unlimited defaults");
+        assert_eq!(
+            default_json,
+            json!({
+                "max_total_bytes": null,
+                "max_estimated_tokens": null,
+                "max_tool_result_bytes": null,
+                "keep_recent_turns": null,
+                "summary_placeholder": true,
+                "overflow_behavior": "fail",
+            })
+        );
+        let configured = key
+            .normalize_value(&json!({
+                "max_total_bytes": 4096,
+                "max_estimated_tokens": 1024,
+                "max_tool_result_bytes": 512,
+                "keep_recent_turns": 2,
+                "summary_placeholder": false,
+                "overflow_behavior": "send"
+            }))
+            .expect("documented fields are accepted");
+        assert_eq!(configured["max_total_bytes"], json!(4096));
+        assert_eq!(configured["keep_recent_turns"], json!(2));
+        assert_eq!(configured["summary_placeholder"], json!(false));
+        assert_eq!(configured["overflow_behavior"], json!("send"));
+
+        for invalid in [
+            json!("unlimited"),
+            json!([]),
+            json!({"max_total_bytes": "4096"}),
+            json!({"max_total_bytes": -1}),
+            json!({"max_total_bytes": 0}),
+            json!({"max_total_bytes": 1.5}),
+            json!({"max_estimated_tokens": 0}),
+            json!({"max_tool_result_bytes": 0}),
+            json!({"keep_recent_turns": 0}),
+            json!({"keep_recent_turns": CONTEXT_POLICY_MAX_KEEP_RECENT_TURNS + 1}),
+            json!({"max_total_bytes": CONTEXT_POLICY_MAX_LIMIT + 1}),
+            json!({"summary_placeholder": "false"}),
+            json!({"overflow_behavior": "drop"}),
+            json!({"unknown_field": 1}),
+        ] {
+            assert!(
+                key.normalize_value(&invalid).is_err(),
+                "invalid context policy must be rejected: {invalid}"
+            );
+        }
+
+        let mut settings = RuntimeSettings::from_config(&Config::default());
+        let update = key
+            .normalize_value(&json!({"keep_recent_turns": 1, "max_total_bytes": 2048}))
+            .expect("valid update");
+        settings.apply_update(SettingKey::ContextPolicy, update, 1, 123);
+        // Hot key: effective reflects the update immediately and the view reports no restart.
+        let policy = settings.context_policy();
+        assert_eq!(policy.keep_recent_turns, Some(1));
+        assert_eq!(policy.max_total_bytes, Some(2048));
+        let view = settings
+            .view_all()
+            .settings
+            .into_iter()
+            .find(|item| item.key == "context_policy")
+            .expect("context policy view");
+        assert_eq!(view.effective["keep_recent_turns"], json!(1));
+        assert!(!view.requires_restart);
+        assert!(!view.restart_pending);
+        assert_eq!(view.source, "database");
     }
 }

@@ -18,6 +18,10 @@ use crate::dsh_tokens::{
 };
 use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
+use crate::pages::not_found::render_not_found;
+use crate::pages::schema_mismatch::{ServerMetaProbe, render_schema_mismatch};
+use crate::pages::startup_center::render_startup_center;
+use crate::pages::welcome::render_welcome;
 use crate::theme::ThemeName;
 
 use super::layout::nav_icon;
@@ -34,69 +38,77 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.dsh.palette;
-        let content: AnyElement = match self.active {
-            Msg::NavHome => match self.pages.home.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.home_page(cx).into_any_element(),
-            },
-            Msg::NavChat => self.chat_page(window, cx).into_any_element(),
-            Msg::NavWorkbench => match self.pages.workbench.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.workbench_page(cx).into_any_element(),
-            },
-            Msg::NavKnowledge => match self.pages.knowledge.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavMemory => match self.pages.memory.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavSkills => match self.pages.skills.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavAgents => match self.pages.agents.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavPlugins => match self.pages.plugins.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavMarket => match self.pages.market.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavSettings => match self.pages.settings.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.settings_page(cx).into_any_element(),
-            },
-            Msg::NavProfile => match self.pages.profile.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavBilling => match self.pages.billing.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavNotifications => match self.pages.notifications.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavModels => match self.pages.models.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavAdmin => match self.pages.admin.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            Msg::NavMedia => match self.pages.media.as_ref() {
-                Some(slot) => self.hosted_page(slot.entity.clone()),
-                None => self.empty_page(cx).into_any_element(),
-            },
-            _ => self.empty_page(cx).into_any_element(),
+        // 协议不兼容时阻塞所有普通页面；只有真实 Settings 页仍可打开，用于修改连接。
+        let content: AnyElement = if self.schema_blocked && self.active != Msg::NavSettings {
+            self.schema_mismatch_page(cx).into_any_element()
+        } else {
+            match self.active {
+                Msg::NavHome => match self.pages.home.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.home_page(cx).into_any_element(),
+                },
+                Msg::NavChat => self.chat_page(window, cx).into_any_element(),
+                Msg::NavWorkbench => match self.pages.workbench.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.workbench_page(cx).into_any_element(),
+                },
+                Msg::NavKnowledge => match self.pages.knowledge.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavMemory => match self.pages.memory.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavSkills => match self.pages.skills.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavAgents => match self.pages.agents.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavPlugins => match self.pages.plugins.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavMarket => match self.pages.market.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavSettings => match self.pages.settings.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.settings_page(cx).into_any_element(),
+                },
+                Msg::NavProfile => match self.pages.profile.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavBilling => match self.pages.billing.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavNotifications => match self.pages.notifications.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavModels => match self.pages.models.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavAdmin => match self.pages.admin.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::NavMedia => match self.pages.media.as_ref() {
+                    Some(slot) => self.hosted_page(slot.entity.clone()),
+                    None => self.empty_page(cx).into_any_element(),
+                },
+                Msg::Welcome => self.welcome_page(cx).into_any_element(),
+                Msg::StartupCenter => self.startup_center_page(cx).into_any_element(),
+                Msg::NotFound => self.not_found_page(cx).into_any_element(),
+                _ => self.empty_page(cx).into_any_element(),
+            }
         };
         div()
             .id("shell-main")
@@ -134,6 +146,116 @@ impl AppShell {
             .overflow_hidden()
             .child(page)
             .into_any_element()
+    }
+
+    /// 内建 Welcome/Onboarding 页：根级未认证引导与已认证零会话引导共用。
+    ///
+    /// 主按钮在未认证时只离开欢迎页进入真实登录页；已认证时进入 Chat。重试会重新请求
+    /// `/v1/meta`；设置按钮在未认证根视图打开预认证 Settings，在已认证壳里导航到 Settings。
+    pub(super) fn welcome_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let state = self.welcome_state();
+        let on_primary = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if this.auth_required {
+                this.welcome_dismissed = true;
+                // 根级欢迎页已经承担过首次引导，登录后不再自动抢占到 Welcome。
+                this.welcome_auto_shown = true;
+            } else {
+                this.navigate_to(Msg::NavChat);
+            }
+            cx.notify();
+        });
+        let on_retry = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.start_server_meta_probe(cx);
+        });
+        let on_settings = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if this.auth_required {
+                if !this.open_pre_auth_settings() {
+                    return;
+                }
+            } else {
+                this.navigate_to(Msg::NavSettings);
+            }
+            cx.notify();
+        });
+        let on_admin = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if !this.auth_required {
+                this.navigate_to(Msg::NavAdmin);
+                cx.notify();
+            }
+        });
+        render_welcome(
+            &state,
+            palette,
+            lang,
+            cx,
+            on_primary,
+            on_retry,
+            on_settings,
+            on_admin,
+        )
+    }
+
+    /// 启动中心：展示真实版本/连接/元信息探测结果；重试与更新/设置入口由 Shell 接入。
+    pub(super) fn startup_center_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let state = self.startup_center_state();
+        let on_retry = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.start_server_meta_probe(cx);
+        });
+        let on_settings = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.navigate_to(Msg::NavSettings);
+            cx.notify();
+        });
+        // “检查更新”复用现有 Settings 页的真实更新区域（桌面宿主注入更新源后可用）。
+        let on_updates = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.navigate_to(Msg::NavSettings);
+            cx.notify();
+        });
+        render_startup_center(&state, palette, lang, cx, on_retry, on_settings, on_updates)
+    }
+
+    /// 协议不兼容阻塞页；重试会重新探测 `/v1/meta`，设置入口在根级/壳内分别落位。
+    pub(super) fn schema_mismatch_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let probe = self.server_meta.clone();
+        let refreshing =
+            self.server_meta_refreshing || matches!(&self.server_meta, ServerMetaProbe::Loading);
+        let on_retry = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.start_server_meta_probe(cx);
+        });
+        let on_settings = cx.listener(|this, _: &ClickEvent, _, cx| {
+            // 整页阻塞时设置是唯一允许的整页出口；保存连接后仍需重试并重新探测。
+            if this.auth_required || this.schema_blocked {
+                if !this.open_pre_auth_settings() {
+                    return;
+                }
+            } else {
+                this.navigate_to(Msg::NavSettings);
+            }
+            cx.notify();
+        });
+        render_schema_mismatch(&probe, refreshing, palette, lang, cx, on_retry, on_settings)
+    }
+
+    /// 404 页面：显示未知路由，提供返回首页与命令面板的真实动作。
+    pub(super) fn not_found_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.dsh.palette;
+        let lang = self.lang;
+        let state = self.not_found.clone();
+        let on_back_home = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.navigate_to(Msg::NavHome);
+            cx.notify();
+        });
+        let on_open_palette = cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.open_palette();
+            this.focus_root(window, cx);
+            cx.notify();
+        });
+        render_not_found(&state, palette, lang, cx, on_back_home, on_open_palette)
     }
 
     fn home_page(&self, cx: &mut Context<Self>) -> impl IntoElement {

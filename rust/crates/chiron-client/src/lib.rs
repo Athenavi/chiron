@@ -37,6 +37,16 @@
 //! counts are reported as missing and never estimated. It contains no price, currency, budget,
 //! or cost fields.
 //!
+//! Chat attachments (`POST`/`GET`/`DELETE /v1/sessions/{id}/attachments*`) are uploaded as
+//! canonical base64 of real bytes (text, Markdown, JSON, PNG/JPEG/WebP/GIF; 512 KiB each, at
+//! most 8 per message and 1 MiB combined). The client validates names, types, base64, sizes
+//! and content structure locally, strictly parses safe metadata, downloads content as raw
+//! bytes, and binds pending attachments through
+//! [`ChironClient::send_message_with_attachments`] or
+//! [`ChironClient::run_turn_with_attachments`] while the legacy send / turn methods keep their
+//! original wire shape. User-message history exposes only attachment metadata; the attachment
+//! context rendered into the stored message body is not treated as user-visible text by the UI.
+//!
 //! `GET /v1/workspace/tree` and `GET`/`PUT /v1/workspace/file` (via
 //! [`ChironClient::list_workspace`] / [`ChironClient::read_workspace_file`] /
 //! [`ChironClient::write_workspace_file`]) read and edit the deployment-configured
@@ -45,6 +55,24 @@
 //! `chat:write`), enforces path and symlink guards, size limits, and rejects binary content;
 //! a deployment without a configured workspace answers 503 `workspace_unavailable`. The
 //! workspace is a shared deployment resource, not a per-user project selector.
+//!
+//! File management (via [`ChironClient::create_workspace_file`],
+//! [`ChironClient::create_workspace_directory`], [`ChironClient::rename_workspace_entry`]
+//! and [`ChironClient::delete_workspace_entry`]) creates new UTF-8 text files and
+//! directories, renames/moves regular files or directories, and permanently deletes a
+//! regular file or an empty directory. Creation and rename never overwrite an existing
+//! entry (409 `already_exists`); deleting a non-empty directory answers 409 `not_empty`.
+//! Deletion is real and irreversible: there is no recycle bin, checkpoint or undo route.
+//! Success payloads are parsed strictly and a mismatched receipt is rejected with
+//! [`ClientError::InvalidResponse`]; 401 responses clear the stored token.
+//!
+//! `GET /v1/workspace/search` (via [`ChironClient::search_workspace`]) searches file names
+//! and UTF-8 text literally. `GET /v1/workspace/git/status` and `GET /v1/workspace/git/diff`
+//! (via [`ChironClient::workspace_git_status`] / [`ChironClient::workspace_git_diff`])
+//! expose read-only Git state: branch, HEAD and change entries, and staged/unstaged unified
+//! diffs. Successful payloads are validated against the documented bounds and rejected as
+//! [`ClientError::InvalidResponse`] when malformed. There are no workspace Git write
+//! operations (stage, commit, restore or branch switch) in the client.
 //!
 //! Security properties of the transport:
 //!
@@ -80,8 +108,11 @@
 
 mod admin;
 mod agents;
+mod api_keys;
+mod attachments;
 mod client;
 mod config;
+mod devices;
 mod error;
 mod knowledge;
 mod market;
@@ -93,6 +124,7 @@ mod runtime_settings;
 mod server_meta;
 mod skills;
 mod sse;
+mod two_factor;
 mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -117,6 +149,16 @@ pub use crate::agents::{
     AGENT_TOOLS_MAX_COUNT, AGENT_VISIBILITY_PRIVATE, AVAILABLE_AGENT_VISIBILITIES, AgentPage,
     AgentProfile, AgentQuery, AgentRunResult, CreateAgentRequest, UpdateAgentRequest,
 };
+pub use crate::api_keys::{
+    API_KEY_ALLOWED_SCOPES, API_KEY_DEFAULT_SCOPE, API_KEY_NAME_MAX_CHARS, ApiKey, CreatedApiKey,
+};
+pub use crate::attachments::{
+    ATTACHMENT_ALLOWED_TYPES, ATTACHMENT_ID_MAX_CHARS, ATTACHMENT_MAX_BYTES,
+    ATTACHMENT_MAX_FILENAME_CHARS, ATTACHMENT_STATE_BOUND, ATTACHMENT_STATE_PENDING,
+    ATTACHMENT_UPLOAD_MAX_BASE64_BYTES, ATTACHMENTS_MAX_PER_MESSAGE, ATTACHMENTS_MAX_TOTAL_BYTES,
+    Attachment, AttachmentList, MessageAttachment, UploadAttachmentRequest,
+    attachment_bytes_match_media_type,
+};
 pub use crate::client::{
     AVAILABLE_LANGUAGES, AVAILABLE_NOTIFICATION_KINDS, AVAILABLE_THEMES, ChangePasswordRequest,
     ChironClient, DEFAULT_LANGUAGE, DEFAULT_THEME, EventStream, LANGUAGE_AR, LANGUAGE_EN_US,
@@ -135,16 +177,25 @@ pub use crate::config::{
     DEFAULT_REQUEST_TIMEOUT, DEFAULT_SSE_IDLE_TIMEOUT, DEFAULT_SSE_RECONNECT_DELAY,
     DEFAULT_SSE_RECONNECT_MAX_ATTEMPTS, DEFAULT_SSE_RECONNECT_MAX_DELAY, DEFAULT_TURN_TIMEOUT,
 };
+pub use crate::devices::{Device, DeviceList, RevokeDeviceResult};
 pub use crate::error::{ClientError, TransportErrorKind};
 pub use crate::knowledge::{
-    AVAILABLE_KNOWLEDGE_FORMATS, CreateKnowledgeBaseRequest, CreateKnowledgeDocumentRequest,
-    KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
-    KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_FORMAT_MARKDOWN, KNOWLEDGE_FORMAT_TEXT,
-    KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_MAX_CHARS,
-    KNOWLEDGE_SEARCH_MAX_TERMS, KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS,
-    KNOWLEDGE_TAG_MAX_CHARS, KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase,
-    KnowledgeBasePage, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
-    KnowledgeSearchHit, KnowledgeSearchPage, KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
+    AVAILABLE_KNOWLEDGE_FORMATS, AVAILABLE_KNOWLEDGE_INGEST_FORMATS, CreateKnowledgeBaseRequest,
+    CreateKnowledgeDocumentRequest, KNOWLEDGE_CHUNK_MAX_CHARS, KNOWLEDGE_CHUNK_MAX_PER_DOCUMENT,
+    KNOWLEDGE_CHUNK_OVERLAP_CHARS, KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
+    KNOWLEDGE_DOCUMENT_CONTENT_MAX_BYTES, KNOWLEDGE_FORMAT_JSON, KNOWLEDGE_FORMAT_MARKDOWN,
+    KNOWLEDGE_FORMAT_TEXT, KNOWLEDGE_HEADING_MAX_CHARS, KNOWLEDGE_INGEST_ERROR_MAX_CHARS,
+    KNOWLEDGE_INGEST_STATUS_FAILED, KNOWLEDGE_INGEST_STATUS_QUEUED,
+    KNOWLEDGE_INGEST_STATUS_RUNNING, KNOWLEDGE_INGEST_STATUS_SUCCEEDED, KNOWLEDGE_NAME_MAX_CHARS,
+    KNOWLEDGE_PAGE_MAX_LIMIT, KNOWLEDGE_SEARCH_BACKEND_FTS5, KNOWLEDGE_SEARCH_BACKEND_FTS5_LIKE,
+    KNOWLEDGE_SEARCH_BACKEND_LIKE, KNOWLEDGE_SEARCH_MAX_CHARS, KNOWLEDGE_SEARCH_MAX_TERMS,
+    KNOWLEDGE_SEARCH_MODE_CHUNK, KNOWLEDGE_SEARCH_MODE_HYBRID, KNOWLEDGE_SEARCH_MODE_KEYWORD,
+    KNOWLEDGE_SNIPPET_MAX_CHARS, KNOWLEDGE_SOURCE_MAX_CHARS, KNOWLEDGE_TAG_MAX_CHARS,
+    KNOWLEDGE_TAGS_MAX_COUNT, KNOWLEDGE_TITLE_MAX_CHARS, KnowledgeBase, KnowledgeBasePage,
+    KnowledgeChunk, KnowledgeChunkPage, KnowledgeChunkSearchHit, KnowledgeChunkSearchPage,
+    KnowledgeChunkSearchQuery, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentSummary,
+    KnowledgeIngestJob, KnowledgeSearchHit, KnowledgeSearchMode, KnowledgeSearchPage,
+    KnowledgeSearchQuery, UpdateKnowledgeDocumentRequest,
 };
 pub use crate::market::{
     MARKET_CHECKSUM_HEX_CHARS, MARKET_CHECKSUM_PREFIX, MARKET_DEFAULT_PAGE_LIMIT,
@@ -179,10 +230,23 @@ pub use crate::skills::{
     SKILL_TAG_MAX_CHARS, SKILL_TAGS_MAX_COUNT, Skill, SkillPage, SkillQuery, UpdateSkillRequest,
 };
 pub use crate::sse::SseEvent;
+pub use crate::two_factor::{
+    TWO_FACTOR_ALREADY_ENABLED_CODE, TWO_FACTOR_INVALID_CODE, TWO_FACTOR_KEY_UNAVAILABLE_CODE,
+    TWO_FACTOR_LOCAL_BOOTSTRAP_CODE, TWO_FACTOR_NOT_ENABLED_CODE, TWO_FACTOR_REPLAYED_CODE,
+    TWO_FACTOR_REQUIRED_CODE, TWO_FACTOR_SETUP_REQUIRED_CODE, TWO_FACTOR_UNAVAILABLE_CODE,
+    TwoFactorRecoveryCodes, TwoFactorSetup, TwoFactorStatus, http_error_code,
+    is_second_factor_required,
+};
 pub use crate::workspace::{
-    WORKSPACE_TREE_DEFAULT_DEPTH, WORKSPACE_TREE_DEFAULT_LIMIT, WORKSPACE_TREE_MAX_DEPTH,
-    WORKSPACE_TREE_MAX_LIMIT, WORKSPACE_WRITE_MAX_BYTES, WorkspaceEntry, WorkspaceEntryKind,
-    WorkspaceFile, WorkspaceTree, WorkspaceWriteRequest,
+    WORKSPACE_GIT_MAX_DIFF_BYTES, WORKSPACE_GIT_MAX_STATUS_ENTRIES, WORKSPACE_SEARCH_DEFAULT_DEPTH,
+    WORKSPACE_SEARCH_DEFAULT_LIMIT, WORKSPACE_SEARCH_MAX_DEPTH, WORKSPACE_SEARCH_MAX_FILES,
+    WORKSPACE_SEARCH_MAX_LIMIT, WORKSPACE_SEARCH_MAX_QUERY_BYTES, WORKSPACE_TREE_DEFAULT_DEPTH,
+    WORKSPACE_TREE_DEFAULT_LIMIT, WORKSPACE_TREE_MAX_DEPTH, WORKSPACE_TREE_MAX_LIMIT,
+    WORKSPACE_WRITE_MAX_BYTES, WorkspaceDeleteRequest, WorkspaceDeletion, WorkspaceEntry,
+    WorkspaceEntryKind, WorkspaceFile, WorkspaceGitDiff, WorkspaceGitStatus,
+    WorkspaceGitStatusEntry, WorkspaceRename, WorkspaceRenameRequest, WorkspaceSearchMatch,
+    WorkspaceSearchMatchKind, WorkspaceSearchQuery, WorkspaceSearchResults, WorkspaceTree,
+    WorkspaceWriteRequest,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

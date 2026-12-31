@@ -43,8 +43,9 @@ use crate::config::{
 };
 use crate::id::{prefixed_id, random_hex};
 use crate::knowledge::{
-    KnowledgeBase, KnowledgeBasePage, KnowledgeDocument, KnowledgeDocumentPage,
-    KnowledgeDocumentUpdate, KnowledgeOutcome, KnowledgeSearchPage, KnowledgeStore,
+    KnowledgeBase, KnowledgeBasePage, KnowledgeChunkPage, KnowledgeChunkSearchPage,
+    KnowledgeDocument, KnowledgeDocumentPage, KnowledgeDocumentUpdate, KnowledgeIngestContent,
+    KnowledgeIngestJob, KnowledgeOutcome, KnowledgeSearchMode, KnowledgeSearchPage, KnowledgeStore,
     NewKnowledgeBase, NewKnowledgeDocument,
 };
 use crate::notifications::{
@@ -615,6 +616,7 @@ impl NotificationStore for SqliteNotificationStore {
 #[derive(Clone)]
 pub struct SqliteSessionStore {
     store: Arc<SqliteStore>,
+    attachments: Option<Arc<chiron_store::AttachmentVault>>,
 }
 
 impl fmt::Debug for SqliteSessionStore {
@@ -626,7 +628,16 @@ impl fmt::Debug for SqliteSessionStore {
 impl SqliteSessionStore {
     /// 用调用方打开的 SQLite 存储构造；不会迁移或另开连接。
     pub fn new(store: Arc<SqliteStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            attachments: None,
+        }
+    }
+
+    /// 绑定会话附件仓储：删除会话时一并删除该会话附件的磁盘文件（行随外键级联删除）。
+    pub fn with_attachment_vault(mut self, vault: Arc<chiron_store::AttachmentVault>) -> Self {
+        self.attachments = Some(vault);
+        self
     }
 
     /// 共享的底层 SQLite 存储。
@@ -723,6 +734,15 @@ impl SessionStore for SqliteSessionStore {
     }
 
     fn delete(&self, user: &AuthUser, id: &str) -> bool {
+        if let Some(vault) = &self.attachments {
+            return match vault.delete_session(&store_scope(user), id) {
+                Ok(deleted) => deleted,
+                Err(_) => {
+                    tracing::error!("sqlite session store: failed to delete session attachments");
+                    false
+                }
+            };
+        }
         self.store
             .delete_session_scoped(&store_scope(user), id)
             .unwrap_or(false)
@@ -1015,7 +1035,7 @@ fn session_record_from_store(session: StoreSession) -> SessionRecord {
 
 /// SQLite 消息记录 → 网关消息视图：毫秒时间戳映射为 RFC 3339 UTC（秒精度），并按角色从
 /// `messages.metadata` 投影白名单工具字段；原始 metadata 不进入返回值。
-fn message_record_from_store(message: StoreMessage) -> MessageRecord {
+pub(crate) fn message_record_from_store(message: StoreMessage) -> MessageRecord {
     let metadata = message.metadata;
     let mut record = MessageRecord {
         id: message.id,
@@ -1027,6 +1047,7 @@ fn message_record_from_store(message: StoreMessage) -> MessageRecord {
         tool_calls: Vec::new(),
         tool_call_id: None,
         is_error: None,
+        attachments: Vec::new(),
     };
     record.project_tool_metadata(metadata.as_deref());
     record
@@ -1305,6 +1326,81 @@ impl KnowledgeStore for SqliteKnowledgeStore {
                 &store_knowledge_owner(user),
                 query,
                 kb_id,
+                limit,
+                offset,
+            ),
+        )
+    }
+
+    fn try_ingest_document(
+        &self,
+        user: &AuthUser,
+        doc_id: &str,
+        upload: Option<KnowledgeIngestContent>,
+    ) -> KnowledgeOutcome<KnowledgeIngestJob> {
+        knowledge_optional(
+            "ingest knowledge document",
+            self.store
+                .ingest_knowledge_document(&store_knowledge_owner(user), doc_id, upload),
+        )
+    }
+
+    fn try_latest_ingest_job(
+        &self,
+        user: &AuthUser,
+        doc_id: &str,
+    ) -> KnowledgeOutcome<KnowledgeIngestJob> {
+        knowledge_optional(
+            "latest knowledge ingest job",
+            self.store
+                .latest_knowledge_ingest_job(&store_knowledge_owner(user), doc_id),
+        )
+    }
+
+    fn try_get_ingest_job(
+        &self,
+        user: &AuthUser,
+        job_id: &str,
+    ) -> KnowledgeOutcome<KnowledgeIngestJob> {
+        knowledge_optional(
+            "get knowledge ingest job",
+            self.store
+                .get_knowledge_ingest_job(&store_knowledge_owner(user), job_id),
+        )
+    }
+
+    fn try_list_chunks(
+        &self,
+        user: &AuthUser,
+        doc_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeOutcome<KnowledgeChunkPage> {
+        knowledge_optional(
+            "list knowledge chunks",
+            self.store
+                .list_knowledge_chunks(&store_knowledge_owner(user), doc_id, limit, offset),
+        )
+    }
+
+    fn try_search_chunks(
+        &self,
+        user: &AuthUser,
+        query: &str,
+        kb_id: Option<&str>,
+        doc_id: Option<&str>,
+        mode: KnowledgeSearchMode,
+        limit: u32,
+        offset: u32,
+    ) -> KnowledgeOutcome<KnowledgeChunkSearchPage> {
+        knowledge_optional(
+            "search knowledge chunks",
+            self.store.search_knowledge_chunks(
+                &store_knowledge_owner(user),
+                query,
+                kb_id,
+                doc_id,
+                mode,
                 limit,
                 offset,
             ),
