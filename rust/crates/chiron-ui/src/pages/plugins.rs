@@ -16,8 +16,13 @@
 //!   是否由网关注入，只表示“已挂载”，不是健康检查。
 //! - 网关没有注入 Agent 服务（没有 Provider/工具注册表）时显示明确的未配置状态，不报错、
 //!   不伪造工具。
-//! - **MCP、动态插件安装/移除、OAuth 与 allowlist 仍未实现**：页面没有安装、连接或授权
-//!   按钮；可点击的动作只有刷新清单与已注册工具的启停。
+//! - **MCP 服务器管理区**（[`mcp`] 子模块）：管理员在 Plugins 页内真实管理
+//!   `/v1/plugins/mcp` 配置——列表、创建/编辑、二次确认删除、健康检查与工具发现，
+//!   并展示真实 phase/error、工具清单、输入 schema 与审批要求。仅带 `admin:write` 的
+//!   交互式会话可用；非管理员看到网关真实的 403，不显示可编辑的列表。MCP 调用的审批
+//!   弹窗由 Chat 页根据网关事件驱动，本页没有审批、OAuth 或安装按钮。
+//! - **动态插件安装/移除、OAuth、allowlist 与 MCP 审批仍未实现**：页面没有安装、连接
+//!   或授权按钮；工具启停只影响当前用户下一次 Agent 回合。
 //!
 //! 未注入 client 时显示真实的 Unsupported 状态，不伪装成空清单。
 //!
@@ -70,6 +75,12 @@ use crate::dsh_tokens::{
 };
 use crate::i18n::Lang;
 use crate::icons::{Icon, IconKind};
+
+mod mcp;
+pub use mcp::{
+    ClientMcpSource, McpAction, McpController, McpEditor, McpEffect, McpFormProblem, McpFormValues,
+    McpListPhase, McpSource, McpState, McpUiError, McpView, build_mcp_server_input,
+};
 
 /// 内容列最大宽度（DSH PluginManagerPage 的 960 列）。
 const PLUGINS_CONTENT_WIDTH: f32 = 960.0;
@@ -409,6 +420,15 @@ impl PluginsController {
             toggling: self.toggling.clone(),
             action_error: self.action_error,
         }
+    }
+
+    /// MCP 管理区收到 401：整个会话已失效，页面切到未认证状态并清空旧清单。
+    pub fn mark_unauthenticated(&mut self) {
+        self.phase = PluginsPhase::Unauthenticated;
+        self.info = None;
+        self.in_flight = false;
+        self.toggling = None;
+        self.action_error = None;
     }
 
     /// 没有 client/store 时标记为不可用；之后的刷新都会被拒绝。
@@ -933,6 +953,7 @@ fn error_icon(error: PluginsError) -> IconKind {
 /// 启停/安装/连接/授权控件。
 pub struct PluginsPage {
     controller: PluginsController,
+    mcp: McpView,
     palette: DshPalette,
     lang: Lang,
     started: bool,
@@ -943,20 +964,44 @@ impl EventEmitter<PluginsEvent> for PluginsPage {}
 impl PluginsPage {
     /// 用真实客户端创建页面；`None` 时显示真实的 Unsupported 状态，不发起请求。
     ///
-    /// `client` 为 `Some` 时内部包装为 [`ClientPluginsSource`]。
+    /// `client` 为 `Some` 时内部包装为 [`ClientPluginsSource`]，MCP 管理区同时包装为
+    /// [`ClientMcpSource`]（两个数据源共享同一个客户端/令牌）。
     pub fn new(client: Option<Arc<dyn ChironClient>>, palette: DshPalette, lang: Lang) -> Self {
         match client {
-            Some(client) => {
-                Self::with_source(Arc::new(ClientPluginsSource::new(client)), palette, lang)
-            }
+            Some(client) => Self::with_sources(
+                Arc::new(ClientPluginsSource::new(client.clone())),
+                Arc::new(ClientMcpSource::new(client)),
+                palette,
+                lang,
+            ),
             None => Self::without_source(palette, lang),
         }
     }
 
     /// 用任意 [`PluginsSource`] 创建页面（测试或宿主自定义 transport）。
+    ///
+    /// MCP 管理区此时没有数据源，会显示真实的 Unsupported 状态；需要 MCP 时使用
+    /// [`PluginsPage::with_sources`]。
     pub fn with_source(source: Arc<dyn PluginsSource>, palette: DshPalette, lang: Lang) -> Self {
         Self {
             controller: PluginsController::new(Some(source)),
+            mcp: McpView::new(None),
+            palette,
+            lang,
+            started: false,
+        }
+    }
+
+    /// 用独立的插件清单数据源与 MCP 管理数据源创建页面（测试或宿主自定义 transport）。
+    pub fn with_sources(
+        source: Arc<dyn PluginsSource>,
+        mcp_source: Arc<dyn McpSource>,
+        palette: DshPalette,
+        lang: Lang,
+    ) -> Self {
+        Self {
+            controller: PluginsController::new(Some(source)),
+            mcp: McpView::new(Some(mcp_source)),
             palette,
             lang,
             started: false,
@@ -966,6 +1011,7 @@ impl PluginsPage {
     fn without_source(palette: DshPalette, lang: Lang) -> Self {
         Self {
             controller: PluginsController::new(None),
+            mcp: McpView::new(None),
             palette,
             lang,
             started: false,
@@ -1010,6 +1056,8 @@ impl PluginsPage {
         let Some(source) = self.controller.source().cloned() else {
             return false;
         };
+        // 页头刷新同时重新读取 MCP 管理区；MCP 有独立的数据源与状态机。
+        let _ = self.mcp_refresh(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = source
@@ -1845,6 +1893,7 @@ impl PluginsPage {
         if !info.agent_configured {
             content = content.child(self.unconfigured_banner(cx));
         }
+        content = content.child(self.mcp_section(cx));
         content = content.child(self.tools_section(state, info, cx));
         content = content.child(self.provider_section(info, cx));
         content = content.child(self.capabilities_section(&info.capabilities, cx));
@@ -1891,12 +1940,14 @@ impl PluginsPage {
 }
 
 impl Render for PluginsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 首屏只加载一次；重试/刷新由按钮或宿主显式触发。
         if !self.started {
             self.started = true;
             self.refresh(cx);
         }
+        // 创建 MCP 输入框并把编辑中的服务器一次性填入（之后不覆盖用户输入）。
+        self.mcp_prepare(window, cx);
         let palette = self.palette;
         let state = self.state();
         div()

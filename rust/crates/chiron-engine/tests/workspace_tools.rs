@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 
 use chiron_engine::workspace::{
-    GIT_MAX_DIFF_BYTES, GIT_MAX_STATUS_ENTRIES, READ_FILE_MAX_BYTES, SEARCH_MAX_DEPTH,
-    SEARCH_MAX_FILE_BYTES, SEARCH_MAX_LIMIT, SEARCH_MAX_QUERY_BYTES, SEARCH_MAX_RESULT_BYTES,
-    SearchMatchKind, WORKSPACE_MUTATION_MAX_PATH_BYTES, WORKSPACE_MUTATION_MAX_SEGMENTS,
-    WRITE_FILE_MAX_BYTES, Workspace, WorkspaceAccessError, WorkspaceEntryKind,
+    GIT_MAX_DIFF_BYTES, GIT_MAX_STATUS_ENTRIES, GitRestoreAction, READ_FILE_MAX_BYTES,
+    SEARCH_MAX_DEPTH, SEARCH_MAX_FILE_BYTES, SEARCH_MAX_LIMIT, SEARCH_MAX_QUERY_BYTES,
+    SEARCH_MAX_RESULT_BYTES, SearchMatchKind, WORKSPACE_MUTATION_MAX_PATH_BYTES,
+    WORKSPACE_MUTATION_MAX_SEGMENTS, WRITE_FILE_MAX_BYTES, Workspace, WorkspaceAccessError,
+    WorkspaceEntryKind,
 };
 
 /// 测试用临时目录树；`Drop` 时删除。
@@ -106,6 +107,29 @@ fn init_repo(root: &Path) -> bool {
         )
         && git(root, &["config", "commit.gpgsign", "false"])
         && git(root, &["config", "core.autocrlf", "false"])
+}
+
+/// 运行 git 并返回去掉首尾空白的 stdout（仅用于构造测试夹具）；失败时 panic。
+fn git_stdout(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_device())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 #[cfg(not(windows))]
@@ -1470,4 +1494,488 @@ fn concurrent_file_creates_never_overwrite_each_other() {
         winner.expect("one writer must have won"),
         "the file must contain the winning writer's content"
     );
+}
+
+#[cfg(not(windows))]
+fn filter_marker_command(marker: &Path) -> String {
+    format!(": > '{}'", marker.display())
+}
+
+#[cfg(windows)]
+fn filter_marker_command(marker: &Path) -> String {
+    format!("cmd /C echo ran > \"{}\"", marker.display())
+}
+
+#[test]
+fn git_operations_refuse_configured_filter_commands_before_running_them() {
+    if !git_available() {
+        eprintln!("skipping git filter test: git is not available on this host");
+        return;
+    }
+    let (tree, root, workspace) = open_fixture("git-filter");
+    write(&root, "tracked.txt", "before\n");
+    write(&root, ".gitattributes", "*.txt filter=chiron-evil\n");
+    assert!(init_repo(&root), "git init must succeed");
+    assert!(
+        git(&root, &["add", "--", "tracked.txt", ".gitattributes"]),
+        "baseline add"
+    );
+    assert!(
+        git(&root, &["commit", "-q", "-m", "initial"]),
+        "baseline commit"
+    );
+    let marker = tree.path().join("filter-marker.txt");
+    assert!(!marker.exists());
+    let command = filter_marker_command(&marker);
+
+    for key in [
+        "filter.chiron-evil.clean",
+        "filter.chiron-evil.smudge",
+        "filter.chiron-evil.process",
+    ] {
+        assert!(
+            git(&root, &["config", key, command.as_str()]),
+            "configure {key}"
+        );
+        write(&root, "tracked.txt", "changed while filter configured\n");
+
+        let error = workspace
+            .git_commit("must not run", Some(&["tracked.txt".to_owned()]), false)
+            .expect_err("git_commit must refuse a configured filter");
+        assert!(
+            matches!(&error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+            "{key}: {error:?}"
+        );
+        let status_error = workspace
+            .git_status()
+            .expect_err("git_status must also refuse a configured filter");
+        assert!(
+            matches!(&status_error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+            "{key}: {status_error:?}"
+        );
+        let diff_error = workspace
+            .git_diff(false)
+            .expect_err("git_diff must also refuse a configured filter");
+        assert!(
+            matches!(&diff_error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+            "{key}: {diff_error:?}"
+        );
+        assert!(
+            workspace.git_log(None, None).is_err(),
+            "{key}: git_log must also refuse a configured filter"
+        );
+
+        for action in [GitRestoreAction::Restore, GitRestoreAction::ResetHard] {
+            let (paths, confirm) = match action {
+                GitRestoreAction::Restore => (Some(vec!["tracked.txt".to_owned()]), false),
+                GitRestoreAction::ResetHard => (None, true),
+            };
+            let restore_error = workspace
+                .git_restore(action, paths.as_deref(), None, confirm)
+                .expect_err("git_restore must refuse a configured filter");
+            assert!(
+                matches!(&restore_error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+                "{key} {action:?}: {restore_error:?}"
+            );
+        }
+        assert!(
+            !marker.exists(),
+            "{key}: configured filter command must never execute"
+        );
+        assert!(git(&root, &["config", "--unset-all", key]), "unset {key}");
+    }
+
+    // 通过 include.path 引入的 filter 配置同样生效，也必须被拒绝。
+    assert!(git(
+        &root,
+        &[
+            "config",
+            "--file",
+            ".git/chiron-evil-config",
+            "filter.chiron-included.clean",
+            command.as_str(),
+        ]
+    ));
+    assert!(git(
+        &root,
+        &["config", "include.path", "chiron-evil-config"]
+    ));
+    write(&root, "tracked.txt", "changed with included filter\n");
+    let error = workspace
+        .git_commit("must not run", Some(&["tracked.txt".to_owned()]), false)
+        .expect_err("included filter config must be refused");
+    assert!(
+        matches!(&error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+        "{error:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "included filter command must never execute"
+    );
+    assert!(git(&root, &["config", "--unset-all", "include.path"]));
+
+    // `.gitattributes` 引用未配置的 filter 名是无害的：没有外部程序可执行。
+    write(&root, "tracked.txt", "after filters were removed\n");
+    let committed = workspace
+        .git_commit(
+            "without configured filters",
+            Some(&["tracked.txt".to_owned()]),
+            false,
+        )
+        .expect("commit without configured filters must succeed");
+    assert!(!committed.commit.is_empty());
+    assert!(
+        !marker.exists(),
+        "unconfigured filter attributes must not execute any program"
+    );
+    let status = workspace
+        .git_status()
+        .expect("status without configured filters must succeed");
+    assert!(status.clean, "{status:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_case_only_path_aliases_resolve_to_the_same_real_name() {
+    let (_tree, root, workspace) = open_fixture("windows-case-alias");
+    write(&root, "docs/guide.txt", "guide\n");
+    write(&root, "credentials-prod.json", "secret\n");
+    let read = workspace
+        .read_text_file("DOCS/GUIDE.TXT")
+        .expect("case-only alias must resolve to the same real name");
+    assert_eq!(read.content, "guide\n");
+    let error = workspace
+        .read_text_file("CREDENTIALS-PROD.JSON")
+        .expect_err("case-insensitive sensitive name must be rejected");
+    assert!(
+        matches!(error, WorkspaceAccessError::InvalidPath(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn multi_hard_link_files_are_refused_by_reads_searches_and_writes() {
+    let (tree, root, workspace) = open_fixture("hard-link");
+    let outside = tree.path().join("outside-secret.txt");
+    fs::write(&outside, "HARDLINK-SECRET-CONTENT\n").expect("write outside secret");
+    if fs::hard_link(&outside, root.join("innocent.txt")).is_err() {
+        eprintln!("skipping hard link assertions: this host/filesystem cannot create hard links");
+        return;
+    }
+    let outside_text = outside.to_string_lossy().into_owned();
+
+    let error = workspace
+        .read_text_file("innocent.txt")
+        .expect_err("a hard-linked file must be refused");
+    assert!(
+        matches!(&error, WorkspaceAccessError::InvalidPath(message) if message.contains("hard link")),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("HARDLINK-SECRET-CONTENT"));
+    assert!(!error.to_string().contains(&outside_text));
+
+    let error = workspace
+        .search_files("innocent.txt", "HARDLINK-SECRET-CONTENT", false, 0, 10)
+        .expect_err("searching a hard-linked file must be refused");
+    assert!(
+        matches!(&error, WorkspaceAccessError::InvalidPath(_)),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("HARDLINK-SECRET-CONTENT"));
+
+    let content = workspace
+        .search_files(".", "HARDLINK-SECRET-CONTENT", false, 8, 50)
+        .expect("directory search must still work");
+    assert!(content.matches.is_empty(), "{content:?}");
+    let names = workspace
+        .search_files(".", "innocent", false, 8, 50)
+        .expect("name search must still work");
+    assert!(
+        names.matches.is_empty(),
+        "hard-linked names must be hidden: {names:?}"
+    );
+
+    let error = workspace
+        .write_text_file("innocent.txt", "pwned\n")
+        .expect_err("writing through a hard link must be refused");
+    assert!(
+        matches!(&error, WorkspaceAccessError::InvalidPath(_)),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains(&outside_text));
+    assert_eq!(
+        fs::read_to_string(&outside).expect("read outside secret"),
+        "HARDLINK-SECRET-CONTENT\n",
+        "the file outside the workspace must not be modified"
+    );
+
+    // 普通单链接文件仍然可读写。
+    write(&root, "ordinary.txt", "ordinary one\n");
+    assert_eq!(
+        workspace
+            .read_text_file("ordinary.txt")
+            .expect("read ordinary file")
+            .content,
+        "ordinary one\n"
+    );
+    workspace
+        .write_text_file("ordinary.txt", "ordinary two\n")
+        .expect("write ordinary file");
+    assert_eq!(
+        fs::read_to_string(root.join("ordinary.txt")).expect("read ordinary file"),
+        "ordinary two\n"
+    );
+}
+
+#[test]
+fn git_operations_refuse_filters_configured_only_in_worktree_config() {
+    if !git_available() {
+        eprintln!("skipping git worktree filter test: git is not available on this host");
+        return;
+    }
+    let (tree, root, workspace) = open_fixture("git-worktree-filter");
+    write(&root, "tracked.txt", "before\n");
+    write(
+        &root,
+        ".gitattributes",
+        "*.txt filter=chiron-worktree-evil\n",
+    );
+    assert!(init_repo(&root), "git init must succeed");
+    assert!(
+        git(&root, &["add", "--", "tracked.txt", ".gitattributes"]),
+        "baseline add"
+    );
+    assert!(
+        git(&root, &["commit", "-q", "-m", "initial"]),
+        "baseline commit"
+    );
+    // .git/config.worktree 只在启用 extensions.worktreeConfig 时生效；旧版 git 跳过本用例。
+    if !git(&root, &["config", "extensions.worktreeConfig", "true"]) {
+        eprintln!(
+            "skipping git worktree filter test: this git cannot enable extensions.worktreeConfig"
+        );
+        return;
+    }
+    let worktree_config = root.join(".git").join("config.worktree");
+    let marker = tree.path().join("worktree-filter-marker.txt");
+    let command = filter_marker_command(&marker);
+    assert!(!marker.exists());
+
+    for key in [
+        "filter.chiron-worktree-evil.clean",
+        "filter.chiron-worktree-evil.smudge",
+        "filter.chiron-worktree-evil.process",
+    ] {
+        assert!(
+            git(
+                &root,
+                &[
+                    "config",
+                    "--file",
+                    ".git/config.worktree",
+                    key,
+                    command.as_str(),
+                ]
+            ),
+            "configure worktree {key}"
+        );
+        assert!(
+            worktree_config.is_file(),
+            "the filter must live in .git/config.worktree, not .git/config"
+        );
+        write(
+            &root,
+            "tracked.txt",
+            "changed while worktree filter configured\n",
+        );
+
+        let error = workspace
+            .git_commit("must not run", Some(&["tracked.txt".to_owned()]), false)
+            .expect_err("git_commit must refuse a worktree-only filter");
+        assert!(
+            matches!(&error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+            "{key}: {error:?}"
+        );
+        let status_error = workspace
+            .git_status()
+            .expect_err("git_status must refuse a worktree-only filter");
+        assert!(
+            matches!(&status_error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+            "{key}: {status_error:?}"
+        );
+        let diff_error = workspace
+            .git_diff(false)
+            .expect_err("git_diff must refuse a worktree-only filter");
+        assert!(
+            matches!(&diff_error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+            "{key}: {diff_error:?}"
+        );
+        assert!(
+            workspace.git_log(None, None).is_err(),
+            "{key}: git_log must refuse a worktree-only filter"
+        );
+        for action in [GitRestoreAction::Restore, GitRestoreAction::ResetHard] {
+            let (paths, confirm) = match action {
+                GitRestoreAction::Restore => (Some(vec!["tracked.txt".to_owned()]), false),
+                GitRestoreAction::ResetHard => (None, true),
+            };
+            let restore_error = workspace
+                .git_restore(action, paths.as_deref(), None, confirm)
+                .expect_err("git_restore must refuse a worktree-only filter");
+            assert!(
+                matches!(&restore_error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+                "{key} {action:?}: {restore_error:?}"
+            );
+        }
+        assert!(
+            !marker.exists(),
+            "{key}: worktree filter command must never execute"
+        );
+        assert!(
+            git(
+                &root,
+                &[
+                    "config",
+                    "--file",
+                    ".git/config.worktree",
+                    "--unset-all",
+                    key,
+                ]
+            ),
+            "unset worktree {key}"
+        );
+    }
+
+    // 即使扩展被关闭、.git/config.worktree 已不生效，残留的 filter 配置仍保守拒绝。
+    assert!(git(
+        &root,
+        &[
+            "config",
+            "--file",
+            ".git/config.worktree",
+            "filter.chiron-worktree-evil.clean",
+            command.as_str(),
+        ]
+    ));
+    assert!(git(
+        &root,
+        &["config", "extensions.worktreeConfig", "false"]
+    ));
+    let error = workspace
+        .git_status()
+        .expect_err("a residual worktree filter config must still be refused");
+    assert!(
+        matches!(&error, WorkspaceAccessError::InvalidArgument(message) if message.contains("filter")),
+        "{error:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "disabled worktree filter command must never execute"
+    );
+    assert!(git(
+        &root,
+        &[
+            "config",
+            "--file",
+            ".git/config.worktree",
+            "--unset-all",
+            "filter.chiron-worktree-evil.clean",
+        ]
+    ));
+    assert!(git(&root, &["config", "extensions.worktreeConfig", "true"]));
+
+    // 没有 filter 配置时，工作区 Git 操作正常。
+    write(
+        &root,
+        "tracked.txt",
+        "after worktree filters were removed\n",
+    );
+    let committed = workspace
+        .git_commit(
+            "without worktree filters",
+            Some(&["tracked.txt".to_owned()]),
+            false,
+        )
+        .expect("commit without worktree filters must succeed");
+    assert!(!committed.commit.is_empty());
+    let status = workspace
+        .git_status()
+        .expect("status without worktree filters must succeed");
+    assert!(status.clean, "{status:?}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn git_status_and_diff_fail_closed_for_deleted_short_name_paths() {
+    if !git_available() {
+        eprintln!("skipping git short-name test: git is not available on this host");
+        return;
+    }
+    let (_tree, root, workspace) = open_fixture("git-short-name-deleted");
+    assert!(init_repo(&root), "git init must succeed");
+    write(&root, "keep.txt", "keep\n");
+    write(&root, "plain.txt", "plain\n");
+    write(
+        &root,
+        "credentials-prod.json",
+        "SHORT-NAME-SECRET-CONTENT\n",
+    );
+    assert!(
+        git(&root, &["add", "--", "keep.txt", "plain.txt"]),
+        "baseline add"
+    );
+    let blob = git_stdout(&root, &["hash-object", "-w", "--", "credentials-prod.json"]);
+    assert!(!blob.is_empty(), "hash-object must return a blob id");
+    // 模拟经 8.3 短名把敏感 blob 记为跟踪路径的仓库。
+    assert!(
+        git(
+            &root,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},CREDEN~1.JSO"),
+            ]
+        ),
+        "add short-name index entry"
+    );
+    assert!(
+        git(&root, &["commit", "-q", "-m", "track short-name alias"]),
+        "commit fixture"
+    );
+    fs::remove_file(root.join("credentials-prod.json")).expect("remove sensitive fixture");
+    fs::remove_file(root.join("plain.txt")).expect("remove ordinary fixture");
+
+    let status = workspace
+        .git_status()
+        .expect("status with deleted tracked paths");
+    let encoded = serde_json::to_string(&status).expect("encode status");
+    assert!(
+        status
+            .entries
+            .iter()
+            .all(|entry| entry.path != "CREDEN~1.JSO"
+                && entry.orig_path.as_deref() != Some("CREDEN~1.JSO")),
+        "short-name alias leaked in status: {encoded}"
+    );
+    assert!(
+        status.entries.iter().all(|entry| entry.path != "plain.txt"),
+        "unresolvable tracked paths must fail closed in status: {encoded}"
+    );
+    assert!(
+        status.truncated,
+        "hidden deleted entries must mark status incomplete: {encoded}"
+    );
+    assert!(!status.clean, "{encoded}");
+    assert!(!encoded.contains("SHORT-NAME-SECRET-CONTENT"));
+
+    let error = workspace
+        .git_diff(false)
+        .expect_err("diff of a deleted short-name path must be refused");
+    assert!(
+        matches!(&error, WorkspaceAccessError::InvalidPath(_)),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("SHORT-NAME-SECRET-CONTENT"));
+    assert!(!error.to_string().contains("CREDEN~1.JSO"));
 }

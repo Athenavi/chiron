@@ -12,6 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicIsize;
 use std::thread::JoinHandle;
 
+#[cfg(any(windows, test))]
+use chiron_platform::tray::{StockIcon, TrayIconSource};
+
 /// 托盘线程的控制信号（可克隆、可在线程间传递）。
 #[derive(Debug, Clone, Copy)]
 pub struct TraySignal {
@@ -125,6 +128,40 @@ impl Drop for TrayHandle {
     }
 }
 
+/// 由 `build.rs` 以 `1 ICON` 嵌进 exe 的品牌图标资源 ID（必须与 `build.rs` 中的常量一致）。
+///
+/// 用编译进 exe 的资源而不是安装目录里的松散文件：路径与安装位置无关，stage/安装器
+/// 无需额外携带或迁移一份图标，也不会出现“装完以后图标文件丢了”的退化。
+#[cfg(any(windows, test))]
+pub(crate) const APP_ICON_RESOURCE_ID: u16 = 1;
+
+/// 托盘图标候选，按优先级排列：品牌图标优先，系统默认应用图标兜底。
+#[cfg(any(windows, test))]
+pub(crate) fn tray_icon_candidates() -> [TrayIconSource; 2] {
+    [
+        TrayIconSource::Resource(APP_ICON_RESOURCE_ID),
+        TrayIconSource::Stock(StockIcon::Application),
+    ]
+}
+
+/// 依次尝试候选图标，返回第一个成功的结果及其候选下标；全部失败时返回最后一次错误。
+///
+/// 真正的创建由调用方闭包完成，因此这里是可以在没有 Win32 环境时直接单元测试的纯选择逻辑。
+#[cfg(any(windows, test))]
+fn select_available_icon<T, E>(
+    candidates: &[TrayIconSource],
+    mut try_create: impl FnMut(&TrayIconSource) -> Result<T, E>,
+) -> Result<(T, usize), E> {
+    let mut last_error = None;
+    for (index, candidate) in candidates.iter().enumerate() {
+        match try_create(candidate) {
+            Ok(value) => return Ok((value, index)),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.expect("tray icon candidates must not be empty"))
+}
+
 #[cfg(windows)]
 mod windows_tray {
     use std::cell::RefCell;
@@ -138,8 +175,7 @@ mod windows_tray {
     use std::time::Duration;
 
     use chiron_platform::tray::{
-        DEFAULT_CALLBACK_MESSAGE, StockIcon, TrayConfig, TrayEvent, TrayHost, TrayIconSource,
-        TrayMenu, TrayService,
+        DEFAULT_CALLBACK_MESSAGE, TrayConfig, TrayEvent, TrayHost, TrayMenu, TrayService,
     };
     use tracing::{info, warn};
     use windows_sys::Win32::Foundation::{
@@ -155,7 +191,7 @@ mod windows_tray {
     };
     use windows_sys::core::BOOL;
 
-    use super::{TrayHandle, TraySignal};
+    use super::{TrayHandle, TraySignal, select_available_icon, tray_icon_candidates};
 
     pub(super) const TRAY_COMMAND_MESSAGE: u32 = WM_APP + 0x60;
     const TRAY_WINDOW_CLASS: &str = "ChironTrayHiddenWindow";
@@ -260,10 +296,29 @@ mod windows_tray {
             return;
         }
 
-        let config =
-            TrayConfig::new(TrayIconSource::Stock(StockIcon::Application)).with_tooltip("Chiron");
-        let mut service = match TrayService::new(TrayHost::from_raw(hwnd as isize), config) {
-            Ok(service) => service,
+        let host = TrayHost::from_raw(hwnd as isize);
+        let candidates = tray_icon_candidates();
+        let registration = select_available_icon(&candidates, |source| {
+            TrayService::new(host, TrayConfig::new(source.clone()).with_tooltip("Chiron"))
+                .inspect_err(|error| {
+                    warn!(
+                        icon = ?source,
+                        %error,
+                        "tray icon candidate failed; trying the next fallback"
+                    );
+                })
+        });
+        let mut service = match registration {
+            Ok((service, used_index)) => {
+                if used_index > 0 {
+                    let fallback = &candidates[used_index];
+                    warn!(
+                        icon = ?fallback,
+                        "using the fallback tray icon because the embedded brand icon could not be registered"
+                    );
+                }
+                service
+            }
             Err(error) => {
                 // SAFETY: the window was created by this thread and has never been shown.
                 unsafe {
@@ -524,5 +579,109 @@ mod windows_tray {
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_icon_candidates_prefer_embedded_brand_icon_and_end_with_stock() {
+        let candidates = tray_icon_candidates();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            candidates[0],
+            TrayIconSource::Resource(APP_ICON_RESOURCE_ID)
+        );
+        assert_eq!(candidates[1], TrayIconSource::Stock(StockIcon::Application));
+    }
+
+    #[test]
+    fn brand_icon_is_selected_without_consulting_the_fallback() {
+        let candidates = tray_icon_candidates();
+        let mut attempted = Vec::new();
+        let selected = select_available_icon(&candidates, |source| {
+            attempted.push(source.clone());
+            Ok::<_, &'static str>("brand tray service")
+        });
+        let (service, index) = selected.expect("the brand icon must register");
+        assert_eq!(service, "brand tray service");
+        assert_eq!(index, 0);
+        assert_eq!(attempted, vec![candidates[0].clone()]);
+    }
+
+    #[test]
+    fn missing_brand_icon_falls_back_to_the_stock_application_icon() {
+        let candidates = tray_icon_candidates();
+        let mut attempted = Vec::new();
+        let selected = select_available_icon(&candidates, |source| {
+            attempted.push(source.clone());
+            if matches!(source, TrayIconSource::Resource(_)) {
+                // 模拟 exe 缺少图标资源 / LoadImageW 失败。
+                Err("icon resource is not loadable")
+            } else {
+                Ok("stock tray service")
+            }
+        });
+        let (service, index) = selected.expect("the stock fallback must still register the tray");
+        assert_eq!(service, "stock tray service");
+        assert_eq!(index, 1);
+        assert_eq!(attempted, candidates.to_vec());
+    }
+
+    #[test]
+    fn all_candidates_failing_returns_the_last_error_for_diagnostics() {
+        let candidates = tray_icon_candidates();
+        let selected = select_available_icon(&candidates, |source| {
+            if matches!(source, TrayIconSource::Resource(_)) {
+                Err("missing resource")
+            } else {
+                Err("Shell_NotifyIconW failed")
+            }
+        });
+        assert_eq!(selected, Err("Shell_NotifyIconW failed"));
+    }
+
+    #[test]
+    fn bundled_icon_is_a_valid_multi_size_ico() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("icon.ico");
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        // 保留字段 0、类型 1（ICO）、7 个图像目录项。
+        assert_eq!(&bytes[..6], &[0u8, 0, 1, 0, 7, 0]);
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let mut sizes = Vec::with_capacity(count);
+        for index in 0..count {
+            let entry = 6 + index * 16;
+            let width = usize::from(bytes[entry]);
+            let height = usize::from(bytes[entry + 1]);
+            let width = if width == 0 { 256 } else { width };
+            let height = if height == 0 { 256 } else { height };
+            let bpp = u16::from_le_bytes([bytes[entry + 6], bytes[entry + 7]]);
+            let size =
+                u32::from_le_bytes(bytes[entry + 8..entry + 12].try_into().unwrap()) as usize;
+            let offset =
+                u32::from_le_bytes(bytes[entry + 12..entry + 16].try_into().unwrap()) as usize;
+            let end = offset.checked_add(size).expect("ICO entry offset overflow");
+            assert!(end <= bytes.len(), "ICO entry {index} is out of bounds");
+            assert_eq!(&bytes[offset..offset + 4], b"\x89PNG".as_slice());
+            assert_eq!(bpp, 32, "ICO entry {index} must be 32-bit");
+            sizes.push((width, height));
+        }
+        assert_eq!(
+            sizes,
+            vec![
+                (16, 16),
+                (24, 24),
+                (32, 32),
+                (48, 48),
+                (64, 64),
+                (128, 128),
+                (256, 256),
+            ]
+        );
     }
 }

@@ -440,7 +440,7 @@ async fn sqlite_gateway_client_agents_round_trip_and_real_run() {
         .create_agent(
             &CreateAgentRequest::new("  Code Reviewer  ", instructions)
                 .with_description("  reviews pull requests  ")
-                .with_model("  saved-model-not-wired  ")
+                .with_model("  mock-model  ")
                 .with_tools([" read_file ", "", "read_file", "grep"]),
         )
         .await
@@ -449,7 +449,7 @@ async fn sqlite_gateway_client_agents_round_trip_and_real_run() {
     assert_eq!(created.name, "Code Reviewer");
     assert_eq!(created.description, "reviews pull requests");
     assert_eq!(created.instructions, instructions);
-    assert_eq!(created.model.as_deref(), Some("saved-model-not-wired"));
+    assert_eq!(created.model.as_deref(), Some("mock-model"));
     assert_eq!(
         created.tools,
         vec!["read_file".to_owned(), "grep".to_owned()]

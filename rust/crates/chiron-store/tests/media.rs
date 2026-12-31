@@ -1,6 +1,6 @@
 //! Store-side media coverage: v12 migration / upgrade / rollback, per-user + per-tenant
 //! isolation, real file bytes in a temporary media root, validation & sniffing, read-time
-//! integrity checks, fail-closed corrupt rows, and delete semantics (file first, then row).
+//! integrity checks, fail-closed corrupt rows, and recoverable staged delete semantics.
 //!
 //! Everything runs in local temporary directories and temporary SQLite files; no network,
 //! no production data or paths.

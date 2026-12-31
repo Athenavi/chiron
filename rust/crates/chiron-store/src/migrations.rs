@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::error::{StoreError, StoreResult};
 
 /// 本 crate 支持的最高 schema 版本。
-pub const SCHEMA_VERSION: u32 = 21;
+pub const SCHEMA_VERSION: u32 = 23;
 
 /// 版本 1：会话 / 消息 / 回合 / 运行事件。
 const MIGRATION_V1: &str = include_str!("schema.sql");
@@ -69,6 +69,44 @@ const MIGRATION_V20: &str = include_str!("schema_v20.sql");
 
 /// 版本 21：工具审批的持久记录（`turn_approvals`）、索引与状态机/作用域触发器。
 const MIGRATION_V21: &str = include_str!("schema_v21.sql");
+
+/// 版本 22：媒体库的文件夹、标签与媒体关联、分享链接（`media_folders` / `media_tags` /
+/// `media_asset_tags` / `media_shares`），以及可选的 `media_assets.folder_id` 列。
+const MIGRATION_V22: &str = include_str!("schema_v22.sql");
+
+/// 版本 23：Memory 自动化的来源快照、审核候选表、索引与触发器（不含 `memories` 的重建，
+/// `memories` 由 [`apply_v23`] 先重建再执行本脚本）。
+const MIGRATION_V23: &str = include_str!("schema_v23.sql");
+
+/// 版本 23 的 `memories` 最终表结构。相比 v7：`source` 允许 `extraction` / `import`，
+/// 新增可空的 `superseded_by`（被哪条记忆替代）与 `content_hash`（规范化内容摘要）。
+/// 旧行复制时新列为 `NULL`；`superseded_by` 不设外键（同一表自引用），由仓储与触发器约束。
+const MEMORIES_TABLE_V23: &str = "
+CREATE TABLE memories (
+    id TEXT NOT NULL PRIMARY KEY CHECK (length(trim(id)) > 0),
+    tenant_id INTEGER NOT NULL CHECK (tenant_id > 0),
+    user_id TEXT NOT NULL CHECK (length(trim(user_id)) > 0),
+    content TEXT NOT NULL CHECK (length(trim(content)) > 0 AND length(content) <= 4000),
+    kind TEXT NOT NULL CHECK (kind IN ('fact', 'preference', 'summary', 'note')),
+    scope TEXT NOT NULL CHECK (scope IN ('user', 'session')),
+    session_id TEXT CHECK (session_id IS NULL OR length(trim(session_id)) > 0),
+    tags TEXT NOT NULL DEFAULT '[]' CHECK (
+        json_valid(tags) AND json_type(tags) = 'array' AND json_array_length(tags) <= 16
+    ),
+    source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'extraction', 'import')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
+    superseded_by TEXT CHECK (superseded_by IS NULL OR length(trim(superseded_by)) > 0),
+    content_hash TEXT CHECK (
+        content_hash IS NULL
+        OR (length(content_hash) = 64 AND content_hash NOT GLOB '*[^0-9a-f]*')
+    ),
+    CHECK (
+        (scope = 'session' AND session_id IS NOT NULL)
+        OR (scope = 'user' AND session_id IS NULL)
+    )
+);
+";
 
 /// 版本 3 为 `users` 增加的列（列名、列定义）。
 ///
@@ -194,8 +232,14 @@ pub(crate) fn apply(conn: &mut Connection) -> StoreResult<u32> {
     if current < 21 {
         apply_v21(conn)?;
     }
+    if current < 22 {
+        apply_v22(conn)?;
+    }
+    if current < 23 {
+        apply_v23(conn)?;
+    }
     // PRAGMA 不支持参数绑定，各版本迁移用写死的字面量推进版本号；升级版本时必须同步 SCHEMA_VERSION。
-    debug_assert_eq!(SCHEMA_VERSION, 21, "同步更新 user_version 字面量");
+    debug_assert_eq!(SCHEMA_VERSION, 23, "同步更新 user_version 字面量");
     Ok(SCHEMA_VERSION)
 }
 
@@ -411,6 +455,90 @@ fn apply_v20(conn: &mut Connection) -> StoreResult<()> {
 /// 可恢复的待审批调用，旧回合的遗留审批只会在启动恢复时被显式标为 `expired`。
 fn apply_v21(conn: &mut Connection) -> StoreResult<()> {
     apply_script(conn, MIGRATION_V21, "PRAGMA user_version = 21;")
+}
+
+/// 应用版本 22：新建媒体文件夹 / 标签 / 标签关联 / 分享表、索引与归属触发器，并为
+/// `media_assets` 补齐可空的 `folder_id` 列。
+///
+/// 建表脚本只使用 `IF NOT EXISTS`；补列前先读取 `PRAGMA table_info(media_assets)`，使升级在
+/// 版本号丢失或列已存在时仍可重放。整个升级在单个事务内完成，失败时不留下表、列或版本号，
+/// 也不触碰 v1–v21 的任何数据。
+fn apply_v22(conn: &mut Connection) -> StoreResult<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(MIGRATION_V22)?;
+    let has_folder_id = {
+        let mut stmt = tx.prepare("PRAGMA table_info(media_assets)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|name| name == "folder_id")
+    };
+    if !has_folder_id {
+        tx.execute_batch(
+            "ALTER TABLE media_assets
+                 ADD COLUMN folder_id TEXT REFERENCES media_folders (id) ON DELETE SET NULL;",
+        )?;
+    }
+    // 新建 / 移动媒体时的文件夹过滤与清理按归属 + 文件夹扫描。
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_media_library_owner_folder_created
+             ON media_assets (tenant_id, user_id, folder_id, created_at DESC, id DESC);",
+    )?;
+    tx.execute_batch("PRAGMA user_version = 22;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 应用版本 23：重建 `memories`（扩展来源 / 替代关系 / 内容 hash）并新建 Memory 自动化的
+/// 来源快照与候选表、索引、触发器。
+///
+/// 整个升级（改名、新建、复制、删除旧表、重建索引与触发器、推进版本号）在单个事务内完成，
+/// 失败不留下半成品；`memories` 的全部旧行（含 v22 数据）按原 id 与时间戳复制，新增列先置
+/// `NULL`。复制语句按旧表实际列布局选择（`superseded_by` / `content_hash` 可能不存在），
+/// 因此版本号丢失后重放也不会丢列或丢数据。`memory_source` / 内存候选表刻意不引用
+/// `memories` 外键，所以重命名旧表不会改写它们。
+fn apply_v23(conn: &mut Connection) -> StoreResult<()> {
+    let tx = conn.transaction()?;
+    let has_superseded_by = table_has_column(&tx, "memories", "superseded_by")?;
+    let has_content_hash = table_has_column(&tx, "memories", "content_hash")?;
+    tx.execute_batch("ALTER TABLE memories RENAME TO memories_v23_rebuild_old;")?;
+    tx.execute_batch(MEMORIES_TABLE_V23)?;
+    let superseded_by = if has_superseded_by {
+        "superseded_by"
+    } else {
+        "NULL"
+    };
+    let content_hash = if has_content_hash {
+        "content_hash"
+    } else {
+        "NULL"
+    };
+    // 列名与表达式都是本函数内的内部常量，不包含调用方输入。
+    tx.execute_batch(&format!(
+        "INSERT INTO memories
+             (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+              created_at, updated_at, superseded_by, content_hash)
+         SELECT id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+                created_at, updated_at, {superseded_by}, {content_hash}
+         FROM memories_v23_rebuild_old;"
+    ))?;
+    tx.execute_batch("DROP TABLE memories_v23_rebuild_old;")?;
+    tx.execute_batch(MIGRATION_V23)?;
+    tx.execute_batch("PRAGMA user_version = 23;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 读取表是否已有某列（用于 v23 重放时的列布局判断）。表名 / 列名只来自内部常量。
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> StoreResult<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in rows {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 在单个事务内执行一个版本的建表脚本并推进 `user_version`。
@@ -1817,7 +1945,7 @@ mod tests {
                 ),
             ),
             (
-                "automatic source",
+                "unknown source",
                 (
                     "m13".to_owned(),
                     1,
@@ -1827,7 +1955,7 @@ mod tests {
                     "user",
                     None,
                     "[]",
-                    "extraction",
+                    "automatic",
                     1,
                     1,
                 ),
@@ -2798,7 +2926,7 @@ mod tests {
     fn v12_to_v13_adds_tool_preferences_without_touching_existing_data() {
         let mut conn = open_v12_for_tool_preferences();
         assert_eq!(current_version(&conn).expect("v12 version"), 12);
-        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -2933,7 +3061,7 @@ mod tests {
     fn v13_to_v14_adds_model_providers_without_touching_existing_data() {
         let mut conn = open_v13_for_model_providers();
         assert_eq!(current_version(&conn).expect("v13 version"), 13);
-        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -3111,7 +3239,7 @@ mod tests {
     fn v14_to_v15_adds_device_identity_tables_without_touching_existing_data() {
         let mut conn = open_v14_for_devices();
         assert_eq!(current_version(&conn).expect("v14 version"), 14);
-        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -3286,7 +3414,7 @@ mod tests {
     fn v15_to_v16_adds_api_keys_without_touching_existing_data() {
         let mut conn = open_v15_for_api_keys();
         assert_eq!(current_version(&conn).expect("v15 version"), 15);
-        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
 
         conn.execute_batch(
             "INSERT INTO users
@@ -3432,7 +3560,7 @@ mod tests {
         apply_v16(&mut conn).expect("v16");
         apply_v17(&mut conn).expect("v17");
         assert_eq!(current_version(&conn).expect("v17 version"), 17);
-        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
 
         // v17 数据：用户、带归属的会话与消息。
         conn.execute(
@@ -3606,7 +3734,7 @@ mod tests {
         apply_v19(&mut conn).expect("v19");
         apply_v20(&mut conn).expect("v20");
         assert_eq!(current_version(&conn).expect("v20 version"), 20);
-        assert_eq!(SCHEMA_VERSION, 21, "v21 must be the latest schema version");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
 
         // v20 数据：用户、带归属的会话、消息与回合。
         conn.execute(
@@ -3792,5 +3920,296 @@ mod tests {
             2,
             "replaying v21 must keep existing approval rows"
         );
+    }
+
+    #[test]
+    fn v22_adds_media_library_and_preserves_v21_data() {
+        let mut conn = open_v6();
+        apply_v7(&mut conn).expect("apply v7");
+        apply_v8(&mut conn).expect("apply v8");
+        apply_v9(&mut conn).expect("apply v9");
+        apply_v10(&mut conn).expect("apply v10");
+        apply_v11(&mut conn).expect("apply v11");
+        apply_v12(&mut conn).expect("apply v12");
+        apply_v13(&mut conn).expect("apply v13");
+        apply_v14(&mut conn).expect("apply v14");
+        apply_v15(&mut conn).expect("apply v15");
+        apply_v16(&mut conn).expect("apply v16");
+        apply_v17(&mut conn).expect("apply v17");
+        apply_v18(&mut conn).expect("apply v18");
+        apply_v19(&mut conn).expect("apply v19");
+        apply_v20(&mut conn).expect("apply v20");
+        apply_v21(&mut conn).expect("apply v21");
+        assert_eq!(current_version(&conn).expect("v21 version"), 21);
+        conn.execute(
+            "INSERT INTO media_assets
+                 (id, tenant_id, user_id, filename, media_type, size, sha256, storage_key, created_at)
+             VALUES ('media_old', 1, 'u22', 'old.txt', 'text/plain', 3,
+                     'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3',
+                     'blob_old', 10)",
+            [],
+        )
+        .expect("seed v12 media row");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to latest"), SCHEMA_VERSION);
+        let (filename, folder_id): (String, Option<String>) = conn
+            .query_row(
+                "SELECT filename, folder_id FROM media_assets WHERE id = 'media_old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("v21 media row survives");
+        assert_eq!(filename, "old.txt");
+        assert!(folder_id.is_none(), "legacy media starts unfiled");
+
+        // v22 对象已建立；跨归属父目录 / 跨归属媒体标签 / 跨归属分享都会被触发器拒绝。
+        conn.execute_batch(
+            "INSERT INTO media_folders (id, tenant_id, user_id, name, created_at, updated_at)
+                 VALUES ('folder_a', 1, 'u22', 'Docs', 11, 11);
+             INSERT INTO media_tags (id, tenant_id, user_id, name, created_at, updated_at)
+                 VALUES ('tag_a', 1, 'u22', 'work', 12, 12);",
+        )
+        .expect("insert v22 owner rows");
+        assert!(
+            conn.execute(
+                "INSERT INTO media_folders (id, tenant_id, user_id, parent_id, name, created_at, updated_at)
+                 VALUES ('folder_evil', 1, 'other', 'folder_a', 'Child', 13, 13)",
+                [],
+            )
+            .is_err(),
+            "cross-owner parent must be rejected"
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO media_asset_tags (media_id, tag_id, tenant_id, user_id, created_at)
+                 VALUES ('media_old', 'tag_a', 1, 'other', 14)",
+                [],
+            )
+            .is_err(),
+            "cross-owner asset tag must be rejected"
+        );
+        // 兄弟重名（大小写不敏感）由唯一索引拒绝。
+        assert!(
+            conn.execute(
+                "INSERT INTO media_folders (id, tenant_id, user_id, name, created_at, updated_at)
+                 VALUES ('folder_dup', 1, 'u22', 'docs', 15, 15)",
+                [],
+            )
+            .is_err(),
+            "duplicate root folder name must be rejected"
+        );
+
+        // 重复应用 / 从 v21 重放都幂等，且保留已有 v22 行。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 21;")
+            .expect("rewind version to 21");
+        assert_eq!(apply(&mut conn).expect("replay from v21"), SCHEMA_VERSION);
+        let folders: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_folders", [], |row| row.get(0))
+            .expect("count kept folders");
+        assert_eq!(folders, 1, "replaying v22 must keep existing folders");
+    }
+
+    #[test]
+    fn v23_rebuilds_memories_with_automation_tables_and_preserves_v22_data() {
+        let mut conn = open_v6();
+        apply_v7(&mut conn).expect("apply v7");
+        apply_v8(&mut conn).expect("apply v8");
+        apply_v9(&mut conn).expect("apply v9");
+        apply_v10(&mut conn).expect("apply v10");
+        apply_v11(&mut conn).expect("apply v11");
+        apply_v12(&mut conn).expect("apply v12");
+        apply_v13(&mut conn).expect("apply v13");
+        apply_v14(&mut conn).expect("apply v14");
+        apply_v15(&mut conn).expect("apply v15");
+        apply_v16(&mut conn).expect("apply v16");
+        apply_v17(&mut conn).expect("apply v17");
+        apply_v18(&mut conn).expect("apply v18");
+        apply_v19(&mut conn).expect("apply v19");
+        apply_v20(&mut conn).expect("apply v20");
+        apply_v21(&mut conn).expect("apply v21");
+        apply_v22(&mut conn).expect("apply v22");
+        assert_eq!(current_version(&conn).expect("v22 version"), 22);
+        conn.execute_batch(
+            "INSERT INTO sessions
+                 (id, title, model, created_at, updated_at, archived, owner_id, tenant_id)
+             VALUES ('sess_1', 'kept', 'm', 1, 2, 0, 'u23', 1);
+             INSERT INTO memories
+                 (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+                  created_at, updated_at)
+             VALUES ('mem_user', 1, 'u23', 'prefers dark mode', 'preference', 'user', NULL,
+                     '[\"ui\"]', 'manual', 10, 11),
+                    ('mem_session', 1, 'u23', 'session fact', 'fact', 'session', 'sess_1',
+                     '[]', 'manual', 12, 13),
+                    ('mem_other', 2, 'u23', 'other tenant', 'note', 'user', NULL,
+                     '[]', 'manual', 14, 15);",
+        )
+        .expect("seed v22 memories");
+        assert_eq!(SCHEMA_VERSION, 23, "v23 must be the latest schema version");
+
+        assert_eq!(apply(&mut conn).expect("upgrade to latest"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&conn).expect("latest version"),
+            SCHEMA_VERSION
+        );
+
+        // 旧行逐一保留：内容 / 种类 / 作用域 / 会话 / 标签 / 来源 / 时间戳不变，新列为 NULL。
+        let (content, kind, scope, session_id, tags, source, created, updated, superseded, hash): (
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT content, kind, scope, session_id, tags, source, created_at, updated_at,
+                        superseded_by, content_hash
+                 FROM memories WHERE id = 'mem_session'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                    ))
+                },
+            )
+            .expect("v22 memory survives v23 rebuild");
+        assert_eq!(content, "session fact");
+        assert_eq!(kind, "fact");
+        assert_eq!(scope, "session");
+        assert_eq!(session_id.as_deref(), Some("sess_1"));
+        assert_eq!(tags, "[]");
+        assert_eq!(source, "manual");
+        assert_eq!((created, updated), (12, 13));
+        assert!(superseded.is_none());
+        assert!(hash.is_none());
+        let preserved: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+            .expect("count kept memories");
+        assert_eq!(preserved, 3, "all owners' v22 memories must survive");
+
+        // 新来源值（extraction / import）被接受，未知来源仍被拒绝。
+        conn.execute(
+            "INSERT INTO memories
+                 (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+                  created_at, updated_at, content_hash)
+             VALUES ('mem_extracted', 1, 'u23', 'extracted fact', 'fact', 'user', NULL, '[]',
+                     'extraction', 20, 20, ?1)",
+            params!["a".repeat(64)],
+        )
+        .expect("v23 allows extracted source");
+        conn.execute(
+            "INSERT INTO memories
+                 (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+                  created_at, updated_at)
+             VALUES ('mem_imported', 1, 'u23', 'imported note', 'note', 'user', NULL, '[]',
+                     'import', 21, 21)",
+            [],
+        )
+        .expect("v23 allows import source");
+        assert!(
+            conn.execute(
+                "INSERT INTO memories
+                     (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
+                      created_at, updated_at)
+                 VALUES ('mem_bad_source', 1, 'u23', 'x', 'note', 'user', NULL, '[]',
+                         'automatic', 22, 22)",
+                [],
+            )
+            .is_err(),
+            "unknown sources must still be rejected"
+        );
+
+        // 自动化对象已建立；没有伪造的 embedding / 向量表。
+        for table in ["memory_sources", "memory_candidates"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count v23 table");
+            assert_eq!(exists, 1, "missing v23 table {table}");
+        }
+        let embeddings: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name LIKE 'memory_embedding%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count embedding tables");
+        assert_eq!(embeddings, 0, "v23 must not fake an embedding table");
+        conn.execute(
+            "INSERT INTO memory_sources
+                 (id, tenant_id, user_id, memory_id, candidate_id, session_id, message_id,
+                  message_seq, message_role, excerpt, created_at)
+             VALUES ('src_1', 1, 'u23', 'mem_extracted', NULL, 'sess_1', 'msg_1', 1, 'user',
+                     'extracted fact', 23)",
+            [],
+        )
+        .expect("source snapshot row must be accepted");
+
+        // superseded_by 只能指向同一 owner 的活跃记忆。
+        assert!(
+            conn.execute(
+                "UPDATE memories SET superseded_by = 'mem_other' WHERE id = 'mem_session'",
+                [],
+            )
+            .is_err(),
+            "cross-owner supersede must be rejected by the trigger"
+        );
+        conn.execute(
+            "UPDATE memories SET superseded_by = 'mem_user', content_hash = ?1
+             WHERE id = 'mem_session'",
+            params!["b".repeat(64)],
+        )
+        .expect("same-owner supersede must be accepted");
+
+        // 重复应用是无害空操作；版本号丢失后从 v22 重放（再次重建 memories）仍保留数据与关联列。
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn).expect("re-apply latest"), SCHEMA_VERSION);
+        }
+        conn.execute_batch("PRAGMA user_version = 22;")
+            .expect("rewind version to 22");
+        assert_eq!(apply(&mut conn).expect("replay from v22"), SCHEMA_VERSION);
+        let (superseded_by, content_hash): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT superseded_by, content_hash FROM memories WHERE id = 'mem_session'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("rebuilt row keeps new columns");
+        assert_eq!(superseded_by.as_deref(), Some("mem_user"));
+        let expected_hash = "b".repeat(64);
+        assert_eq!(content_hash.as_deref(), Some(expected_hash.as_str()));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+            .expect("count memories after replay");
+        assert_eq!(count, 5, "replaying v23 must keep every memory row");
+        let source: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_sources WHERE id = 'src_1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count kept sources");
+        assert_eq!(source, 1, "replaying v23 must keep source snapshots");
     }
 }

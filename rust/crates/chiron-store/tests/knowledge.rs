@@ -109,7 +109,9 @@ fn schema_v8_migration_is_idempotent_and_preserves_v7_data() {
     {
         let conn = Connection::open(db.path()).expect("open raw sqlite");
         conn.execute_batch(
-            "DROP TABLE knowledge_documents;
+            "DROP TABLE IF EXISTS knowledge_chunks;
+             DROP TABLE IF EXISTS ingest_jobs;
+             DROP TABLE knowledge_documents;
              DROP TABLE knowledge_bases;
              PRAGMA user_version = 7;",
         )

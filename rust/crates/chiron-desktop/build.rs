@@ -1,6 +1,50 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// 可执行文件内应用图标的资源 ID（`RT_GROUP_ICON`，数值 ID 1）。
+///
+/// 必须保持为 1：Explorer 取 exe 的首个图标作为快捷方式/文件图标；gpui-fast-windows 的
+/// `load_icon()` 也硬编码加载资源 ID 1 作为窗口类图标；托盘用 `TrayIconSource::Resource(1)`。
+/// 与下面 `1 VERSIONINFO` 不冲突：Windows 的资源 ID 只在同一资源类型内唯一。
+const APP_ICON_RESOURCE_ID: u16 = 1;
+const APP_ICON_RELATIVE_PATH: &str = "resources/icon.ico";
+
+/// 在把图标交给 rc.exe 之前，只校验 ICO 头和目录是否完整；具体图像格式由 rc.exe 再校验。
+fn validate_icon(path: &Path) -> Result<(), String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if bytes.len() < 6 {
+        return Err(format!(
+            "{}: shorter than the 6-byte ICO header",
+            path.display()
+        ));
+    }
+    let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let kind = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let images = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if reserved != 0 || kind != 1 || images == 0 {
+        return Err(format!(
+            "{}: not a valid ICO (reserved={reserved}, type={kind}, images={images})",
+            path.display()
+        ));
+    }
+    let directory_end = 6 + 16 * usize::from(images);
+    if bytes.len() < directory_end {
+        return Err(format!(
+            "{}: truncated ICO directory ({images} entries need {directory_end} bytes, file has {})",
+            path.display(),
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
+
+/// 生成 RC 语句里的文件名。RC 把反斜杠当转义符，因此统一用 rc.exe 也接受的 `/`，
+/// 避免每级目录都要写成 `\\`。
+fn rc_filename(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
 
 /// Must match `chiron_update::version::windows_file_version` and the release
 /// checks. Windows fixed version fields are four 16-bit numbers, so the
@@ -42,13 +86,15 @@ fn windows_file_version(raw: &str) -> Result<[u16; 4], String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=resources/icon.ico");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
     let [major, yy, mmdd, seq] = windows_file_version(&version)
         .unwrap_or_else(|error| panic!("invalid workspace version: {error}"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let rc_path = out_dir.join("chiron-desktop.rc");
-    let rc = format!(
+    let rc_file = out_dir.join("chiron-desktop.rc");
+    let mut rc = format!(
         "1 VERSIONINFO\n\
          FILEVERSION {major},{yy},{mmdd},{seq}\n\
          PRODUCTVERSION {major},{yy},{mmdd},{seq}\n\
@@ -78,6 +124,23 @@ fn main() {
            END\n\
          END\n"
     );
-    fs::write(&rc_path, rc).expect("write generated rc");
-    let _ = embed_resource::compile(&rc_path, embed_resource::NONE);
+    if target_os == "windows" {
+        let manifest_dir =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        let icon_path = manifest_dir.join(APP_ICON_RELATIVE_PATH);
+        validate_icon(&icon_path)
+            .unwrap_or_else(|error| panic!("invalid application icon: {error}"));
+        rc.push_str(&format!(
+            "\n{APP_ICON_RESOURCE_ID} ICON \"{}\"\n",
+            rc_filename(&icon_path)
+        ));
+    }
+    fs::write(&rc_file, rc).expect("write generated rc");
+    // 非 Windows 目标不编译资源；Windows 目标则必须真的嵌进去，否则 exe 会静默退回系统默认图标。
+    if target_os == "windows"
+        && let Err(error) =
+            embed_resource::compile(&rc_file, embed_resource::NONE).manifest_required()
+    {
+        panic!("failed to compile the Windows resource script (VERSIONINFO + icon): {error}");
+    }
 }

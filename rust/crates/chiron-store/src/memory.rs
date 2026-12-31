@@ -1,8 +1,10 @@
-//! 按 `(tenant_id, user_id)` 隔离的手动记忆（Memory）仓储。
+//! 按 `(tenant_id, user_id)` 隔离的记忆（Memory）仓储：手动 CRUD / 关键词检索 / 清理。
 //!
-//! 当前切片只支持用户手动创建 / 编辑 / 删除 / 清理，**不**实现 LLM 自动抽取、摘要生成、
-//! embedding、向量检索、冲突合并或“整理”。因此条目 [`MemoryRecord::source`] 恒为
-//! [`MEMORY_SOURCE_MANUAL`]。
+//! 自动抽取、候选审核、整理去重、导入导出与保留策略在
+//! [`crate::memory_automation`]；这里只保留手动路径与两边共用的校验 / 过滤辅助函数。
+//! [`MemoryRecord::source`] 对手动创建恒为 [`MEMORY_SOURCE_MANUAL`]；自动化路径写入的条目
+//! 来源为 `extraction` / `import`（见 schema v23）。**不**存在 LLM 语义抽取或 embedding /
+//! 向量检索；关键词检索仍是 SQLite `LIKE` 子串匹配。
 //!
 //! - 归属作用域由 [`MemoryOwner`]（已认证用户的 `user_id` + `tenant_id`）给出，所有读写
 //!   SQL 都同时匹配这两列；跨用户 / 跨租户的 id 读取返回 `None`，更新 / 删除返回未命中。
@@ -17,6 +19,9 @@
 //!   [`StoreError::InvalidInput`]（网关映射为 400），不会静默截断。
 //! - 会话删除不会自动删除引用它的会话级记忆（`session_id` 不是外键，以免让既有会话删除
 //!   因外键失败）；如需清理请按 `session_id` 过滤并调用 `purge_memories`。
+//! - v23 起 `superseded_by` 非空的记忆（被整理合并替代）对读取 / 列表 / 检索 / 更新 /
+//!   删除 / 导出不可见，也不计入 500 条上限；`purge_memories` 仍可按条件清理它们。删除记忆会
+//!   在同一事务内删除其来源快照与派生的已接受候选。
 
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, params, params_from_iter};
@@ -42,7 +47,7 @@ pub const MEMORY_SEARCH_MAX_CHARS: usize = 100;
 /// 当前唯一可用的来源：手动创建 / 编辑。
 pub const MEMORY_SOURCE_MANUAL: &str = "manual";
 
-const SELECT_MEMORY_COLUMNS: &str =
+pub(crate) const SELECT_MEMORY_COLUMNS: &str =
     "id, content, kind, scope, session_id, tags, source, created_at, updated_at";
 
 /// 记忆种类（用户可手动选择，不代表任何自动生成语义）。
@@ -346,6 +351,8 @@ pub struct MemoryPurge {
     pub scope: Option<MemoryLevel>,
     /// 只清理该会话的条目（必须非空白；不能与 `scope = User` 同时使用）。
     pub session_id: Option<String>,
+    /// 只清理 `updated_at` 严格早于该 Unix 毫秒时间戳的条目；必须是不晚于当前时间的正数。
+    pub older_than: Option<i64>,
 }
 
 impl MemoryPurge {
@@ -371,10 +378,16 @@ impl MemoryPurge {
         self.session_id = Some(session_id.into());
         self
     }
+
+    /// 限定只清理 `updated_at` 早于给定 Unix 毫秒时间戳的条目。
+    pub fn with_older_than(mut self, older_than: i64) -> Self {
+        self.older_than = Some(older_than);
+        self
+    }
 }
 
 /// 校验归属：用户 id 不能为空白，租户必须为正。
-fn validate_owner(owner: &MemoryOwner) -> StoreResult<()> {
+pub(crate) fn validate_owner(owner: &MemoryOwner) -> StoreResult<()> {
     if owner.user_id().trim().is_empty() {
         return Err(StoreError::InvalidInput(
             "memory owner user_id must not be blank".to_owned(),
@@ -389,7 +402,7 @@ fn validate_owner(owner: &MemoryOwner) -> StoreResult<()> {
 }
 
 /// 校验并规范化内容：trim 后非空，且不超过 [`MEMORY_CONTENT_MAX_CHARS`] 字符。
-fn normalize_content(raw: &str) -> StoreResult<String> {
+pub(crate) fn normalize_content(raw: &str) -> StoreResult<String> {
     let content = raw.trim();
     if content.is_empty() {
         return Err(StoreError::InvalidInput(
@@ -405,7 +418,7 @@ fn normalize_content(raw: &str) -> StoreResult<String> {
 }
 
 /// 校验并规范化标签：去空白、去前导 `#`、拒绝空标签/控制字符/超长，按 ASCII 大小写去重。
-fn normalize_tags(raw: &[String]) -> StoreResult<Vec<String>> {
+pub(crate) fn normalize_tags(raw: &[String]) -> StoreResult<Vec<String>> {
     if raw.len() > MEMORY_MAX_TAGS {
         return Err(StoreError::InvalidInput(format!(
             "a memory may have at most {MEMORY_MAX_TAGS} tags"
@@ -477,7 +490,7 @@ fn normalize_session(
 }
 
 /// 校验关键词查询串：trim 后非空（空视为未提供），不超过 [`MEMORY_SEARCH_MAX_CHARS`] 字符。
-fn normalize_search(raw: Option<&str>) -> StoreResult<Option<String>> {
+pub(crate) fn normalize_search(raw: Option<&str>) -> StoreResult<Option<String>> {
     let Some(raw) = raw else {
         return Ok(None);
     };
@@ -505,7 +518,7 @@ fn validate_page(limit: u32, offset: u32) -> StoreResult<()> {
 }
 
 /// 把关键词拆成空白分隔的词，并转义 SQLite `LIKE` 通配符（`\`、`%`、`_`）。
-fn like_patterns(search: &str) -> Vec<String> {
+pub(crate) fn like_patterns(search: &str) -> Vec<String> {
     search
         .split_whitespace()
         .map(|term| {
@@ -524,12 +537,12 @@ fn like_patterns(search: &str) -> Vec<String> {
 }
 
 /// 构建列表 / 计数共用的 `WHERE` 子句与绑定值；返回子句（从 `tenant_id = ?1` 开始）。
-fn build_filter(
+pub(crate) fn build_filter(
     owner: &MemoryOwner,
     query: &MemoryQuery,
     search: &[String],
 ) -> (String, Vec<Value>) {
-    let mut sql = String::from("tenant_id = ?1 AND user_id = ?2");
+    let mut sql = String::from("tenant_id = ?1 AND user_id = ?2 AND superseded_by IS NULL");
     let mut values = vec![
         Value::Integer(owner.tenant_id()),
         Value::Text(owner.user_id().to_owned()),
@@ -557,7 +570,7 @@ fn build_filter(
 }
 
 /// 从一行恢复 [`MemoryRecord`]。
-fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
+pub(crate) fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
     let kind: String = row.get(2)?;
     let scope: String = row.get(3)?;
     let tags: String = row.get(5)?;
@@ -584,11 +597,13 @@ impl SqliteStore {
         let content = normalize_content(&new.content)?;
         let tags = normalize_tags(&new.tags)?;
         let tags_json = serde_json::to_string(&tags)?;
+        let content_hash = crate::memory_automation::memory_content_hash(&content);
         let mut conn = self.lock()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let session_id = normalize_session(&tx, owner, new.scope, new.session_id.as_deref())?;
         let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM memories WHERE tenant_id = ?1 AND user_id = ?2",
+            "SELECT COUNT(*) FROM memories
+             WHERE tenant_id = ?1 AND user_id = ?2 AND superseded_by IS NULL",
             params![owner.tenant_id(), owner.user_id()],
             |row| row.get(0),
         )?;
@@ -613,8 +628,8 @@ impl SqliteStore {
         tx.execute(
             "INSERT INTO memories
                 (id, tenant_id, user_id, content, kind, scope, session_id, tags, source,
-                 created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 created_at, updated_at, content_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 record.id,
                 owner.tenant_id(),
@@ -627,6 +642,7 @@ impl SqliteStore {
                 record.source,
                 record.created_at,
                 record.updated_at,
+                content_hash,
             ],
         )?;
         tx.commit()?;
@@ -640,7 +656,7 @@ impl SqliteStore {
         conn.query_row(
             &format!(
                 "SELECT {SELECT_MEMORY_COLUMNS} FROM memories
-                 WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3"
+                 WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3 AND superseded_by IS NULL"
             ),
             params![id, owner.tenant_id(), owner.user_id()],
             memory_from_row,
@@ -726,7 +742,8 @@ impl SqliteStore {
             .query_row(
                 &format!(
                     "SELECT {SELECT_MEMORY_COLUMNS} FROM memories
-                     WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3"
+                     WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3
+                       AND superseded_by IS NULL"
                 ),
                 params![id, owner.tenant_id(), owner.user_id()],
                 memory_from_row,
@@ -749,15 +766,17 @@ impl SqliteStore {
         }
         record.updated_at = now_ms().max(record.created_at).max(record.updated_at);
         let tags_json = serde_json::to_string(&record.tags)?;
+        let content_hash = crate::memory_automation::memory_content_hash(&record.content);
         tx.execute(
             "UPDATE memories
-             SET content = ?1, kind = ?2, tags = ?3, updated_at = ?4
-             WHERE id = ?5 AND tenant_id = ?6 AND user_id = ?7",
+             SET content = ?1, kind = ?2, tags = ?3, updated_at = ?4, content_hash = ?5
+             WHERE id = ?6 AND tenant_id = ?7 AND user_id = ?8 AND superseded_by IS NULL",
             params![
                 record.content,
                 record.kind.as_str(),
                 tags_json,
                 record.updated_at,
+                content_hash,
                 record.id,
                 owner.tenant_id(),
                 owner.user_id(),
@@ -768,52 +787,127 @@ impl SqliteStore {
     }
 
     /// 删除当前 owner 的一条记忆；返回是否真的删除了一行（不存在 / 属于他人时为 `false`）。
+    ///
+    /// 同一事务内删除它的来源快照（`memory_sources`）与派生的已接受候选；失败整体回滚。
+    /// 被整理替代（`superseded_by` 非空）的行对删除同样不可见，返回 `false`；它们可由
+    /// `purge_memories` / 保留策略物理清理。
     pub fn delete_memory(&self, owner: &MemoryOwner, id: &str) -> StoreResult<bool> {
         validate_owner(owner)?;
-        let conn = self.lock()?;
-        let deleted = conn.execute(
-            "DELETE FROM memories WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3",
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM memory_sources WHERE tenant_id = ?1 AND user_id = ?2 AND memory_id = ?3",
+            params![owner.tenant_id(), owner.user_id(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM memory_candidates WHERE tenant_id = ?1 AND user_id = ?2 AND memory_id = ?3",
+            params![owner.tenant_id(), owner.user_id(), id],
+        )?;
+        let deleted = tx.execute(
+            "DELETE FROM memories
+             WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3 AND superseded_by IS NULL",
             params![id, owner.tenant_id(), owner.user_id()],
         )?;
+        tx.commit()?;
         Ok(deleted > 0)
     }
 
-    /// 清理当前 owner 记忆：可按种类 / 级别 / 会话过滤，全部为 `None` 时清空全部。
+    /// 清理当前 owner 记忆：可按种类 / 级别 / 会话 / `older_than` 过滤，全部为 `None` 时清空全部。
+    ///
+    /// `older_than` 只匹配 `updated_at` 严格早于该 Unix 毫秒时间戳的记忆，且该时间戳必须是
+    /// 正数、不晚于当前时间（防止误传未来时间导致清空）。被清理记忆的来源快照与派生的已接受
+    /// 候选在同一事务内删除；待审核 / 已拒绝候选不在此接口清理（由保留策略按过期处理）。
     ///
     /// 返回删除的行数；只影响与 owner 的 `(tenant_id, user_id)` 精确匹配的记录。
     pub fn purge_memories(&self, owner: &MemoryOwner, purge: &MemoryPurge) -> StoreResult<u64> {
-        validate_owner(owner)?;
-        if let Some(session_id) = &purge.session_id
-            && session_id.trim().is_empty()
-        {
-            return Err(StoreError::InvalidInput(
-                "memory session_id filter must not be blank".to_owned(),
-            ));
-        }
-        if purge.session_id.is_some() && purge.scope == Some(MemoryLevel::User) {
-            return Err(StoreError::InvalidInput(
-                "user-scoped memories never belong to a session".to_owned(),
-            ));
-        }
-        let mut sql = String::from("DELETE FROM memories WHERE tenant_id = ?1 AND user_id = ?2");
-        let mut values = vec![
-            Value::Integer(owner.tenant_id()),
-            Value::Text(owner.user_id().to_owned()),
-        ];
-        if let Some(kind) = purge.kind {
-            values.push(Value::Text(kind.as_str().to_owned()));
-            sql.push_str(&format!(" AND kind = ?{}", values.len()));
-        }
-        if let Some(scope) = purge.scope {
-            values.push(Value::Text(scope.as_str().to_owned()));
-            sql.push_str(&format!(" AND scope = ?{}", values.len()));
-        }
-        if let Some(session_id) = &purge.session_id {
-            values.push(Value::Text(session_id.trim().to_owned()));
-            sql.push_str(&format!(" AND session_id = ?{}", values.len()));
-        }
-        let conn = self.lock()?;
-        let deleted = conn.execute(&sql, params_from_iter(values.iter()))?;
-        Ok(deleted as u64)
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let deleted = purge_memories_in_tx(&tx, owner, purge)?;
+        tx.commit()?;
+        Ok(deleted)
     }
+}
+
+/// 构建记忆清理的 `WHERE` 子句与绑定值（以 `tenant_id = ?1 AND user_id = ?2` 开头）；
+/// 同时校验 owner、会话过滤、`older_than` 的取值范围。`purge` 的 `scope = User` 不能带会话。
+pub(crate) fn build_purge_filter(
+    owner: &MemoryOwner,
+    purge: &MemoryPurge,
+) -> StoreResult<(String, Vec<Value>)> {
+    validate_owner(owner)?;
+    if let Some(session_id) = &purge.session_id
+        && session_id.trim().is_empty()
+    {
+        return Err(StoreError::InvalidInput(
+            "memory session_id filter must not be blank".to_owned(),
+        ));
+    }
+    if purge.session_id.is_some() && purge.scope == Some(MemoryLevel::User) {
+        return Err(StoreError::InvalidInput(
+            "user-scoped memories never belong to a session".to_owned(),
+        ));
+    }
+    if let Some(cutoff) = purge.older_than
+        && (cutoff <= 0 || cutoff > now_ms())
+    {
+        return Err(StoreError::InvalidInput(
+            "memory older_than must be a positive Unix millisecond timestamp not in the future"
+                .to_owned(),
+        ));
+    }
+    let mut sql = String::from("tenant_id = ?1 AND user_id = ?2");
+    let mut values = vec![
+        Value::Integer(owner.tenant_id()),
+        Value::Text(owner.user_id().to_owned()),
+    ];
+    if let Some(kind) = purge.kind {
+        values.push(Value::Text(kind.as_str().to_owned()));
+        sql.push_str(&format!(" AND kind = ?{}", values.len()));
+    }
+    if let Some(scope) = purge.scope {
+        values.push(Value::Text(scope.as_str().to_owned()));
+        sql.push_str(&format!(" AND scope = ?{}", values.len()));
+    }
+    if let Some(session_id) = &purge.session_id {
+        values.push(Value::Text(session_id.trim().to_owned()));
+        sql.push_str(&format!(" AND session_id = ?{}", values.len()));
+    }
+    if let Some(cutoff) = purge.older_than {
+        values.push(Value::Integer(cutoff));
+        sql.push_str(&format!(" AND updated_at < ?{}", values.len()));
+    }
+    Ok((sql, values))
+}
+
+/// 在调用方事务内清理匹配的记忆及其来源快照 / 派生的已接受候选，返回删除的记忆行数。
+///
+/// 供 [`SqliteStore::purge_memories`] 与保留策略共用；`purge` 的过滤条件由
+/// [`build_purge_filter`] 校验。待审核 / 已拒绝候选不在此处删除。
+pub(crate) fn purge_memories_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    owner: &MemoryOwner,
+    purge: &MemoryPurge,
+) -> StoreResult<u64> {
+    let (where_sql, values) = build_purge_filter(owner, purge)?;
+    tx.execute(
+        &format!(
+            "DELETE FROM memory_sources
+             WHERE tenant_id = ?1 AND user_id = ?2
+               AND memory_id IN (SELECT id FROM memories WHERE {where_sql})"
+        ),
+        params_from_iter(values.iter()),
+    )?;
+    tx.execute(
+        &format!(
+            "DELETE FROM memory_candidates
+             WHERE tenant_id = ?1 AND user_id = ?2
+               AND memory_id IN (SELECT id FROM memories WHERE {where_sql})"
+        ),
+        params_from_iter(values.iter()),
+    )?;
+    let deleted = tx.execute(
+        &format!("DELETE FROM memories WHERE {where_sql}"),
+        params_from_iter(values.iter()),
+    )?;
+    Ok(deleted as u64)
 }

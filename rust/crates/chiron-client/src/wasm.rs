@@ -63,7 +63,16 @@ use crate::knowledge::{
     UpdateKnowledgeDocumentRequest,
 };
 use crate::market::{MarketPage, MarketQuery};
+use crate::mcp_plugins::{
+    McpServer, McpServerInput, McpServerList, McpServerStatus, McpServerTools,
+    create_mcp_server_body, parse_mcp_server, parse_mcp_server_list, parse_mcp_server_status,
+    parse_mcp_server_tools, update_mcp_server_body,
+};
 use crate::media::{MediaAsset, MediaContent, MediaPage, MediaQuery, UploadMediaRequest};
+use crate::media_library::{
+    self, MediaCopyConflict, MediaFolder, MediaFolderDeleted, MediaFolderUpdate, MediaProperties,
+    MediaShare, MediaShareCreated, MediaTag, MediaTagMode,
+};
 use crate::memory::{
     MemoryCreateRequest, MemoryItem, MemoryListResponse, MemoryPurgeRequest, MemoryQuery,
     MemoryUpdateRequest,
@@ -774,6 +783,102 @@ impl ChironClient for HttpChironClient {
             )
             .await?;
         parse_plugins_info(value)
+    }
+
+    async fn list_mcp_servers(&self) -> Result<McpServerList, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::mcp_plugins::mcp_servers_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_mcp_server_list(value)
+    }
+
+    async fn create_mcp_server(&self, input: &McpServerInput) -> Result<McpServer, ClientError> {
+        let body = create_mcp_server_body(input)?;
+        let value = self
+            .send_json(
+                "POST",
+                crate::mcp_plugins::mcp_servers_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_mcp_server(value)
+    }
+
+    async fn get_mcp_server(&self, id: &str) -> Result<McpServer, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::mcp_plugins::mcp_server_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_mcp_server(value)
+    }
+
+    async fn update_mcp_server(
+        &self,
+        id: &str,
+        input: &McpServerInput,
+    ) -> Result<McpServer, ClientError> {
+        let body = update_mcp_server_body(id, input)?;
+        let value = self
+            .send_json(
+                "PUT",
+                crate::mcp_plugins::mcp_server_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_mcp_server(value)
+    }
+
+    async fn delete_mcp_server(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            crate::mcp_plugins::mcp_server_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn get_mcp_server_status(&self, id: &str) -> Result<McpServerStatus, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::mcp_plugins::mcp_server_status_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_mcp_server_status(value)
+    }
+
+    async fn check_mcp_server_health(&self, id: &str) -> Result<McpServerStatus, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::mcp_plugins::mcp_server_health_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_mcp_server_status(value)
+    }
+
+    async fn list_mcp_server_tools(&self, id: &str) -> Result<McpServerTools, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                crate::mcp_plugins::mcp_server_tools_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_mcp_server_tools(value)
     }
 
     async fn get_usage(&self, query: &UsageQuery) -> Result<UsageSummary, ClientError> {
@@ -1696,7 +1801,7 @@ impl ChironClient for HttpChironClient {
         let value = self
             .fetch_json(
                 "GET",
-                protocol::media_endpoint(&self.config, query),
+                media_library::list_media_endpoint(&self.config, query),
                 RequestAuth::Stored,
             )
             .await?;
@@ -1726,7 +1831,7 @@ impl ChironClient for HttpChironClient {
     }
 
     async fn upload_media(&self, request: &UploadMediaRequest) -> Result<MediaAsset, ClientError> {
-        let body = protocol::upload_media_body(request)?;
+        let body = media_library::upload_media_body(request)?;
         let value = self
             .send_json(
                 "POST",
@@ -1743,6 +1848,250 @@ impl ChironClient for HttpChironClient {
         self.send_no_content(
             "DELETE",
             protocol::media_item_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn list_folders(&self) -> Result<Vec<MediaFolder>, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                media_library::folders_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        media_library::parse_folders(value)
+    }
+
+    async fn create_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<MediaFolder, ClientError> {
+        let body = media_library::create_folder_body(name, parent_id)?;
+        let value = self
+            .send_json(
+                "POST",
+                media_library::folders_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        media_library::parse_folder(value)
+    }
+
+    async fn update_folder(
+        &self,
+        id: &str,
+        update: &MediaFolderUpdate,
+    ) -> Result<MediaFolder, ClientError> {
+        let body = media_library::update_folder_body(update)?;
+        let value = self
+            .send_json(
+                "PUT",
+                media_library::folder_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        media_library::parse_folder(value)
+    }
+
+    async fn delete_folder(
+        &self,
+        id: &str,
+        cascade: bool,
+    ) -> Result<MediaFolderDeleted, ClientError> {
+        let mut url = media_library::folder_endpoint(&self.config, id);
+        if cascade {
+            url.query_pairs_mut().append_pair("cascade", "1");
+        }
+        let value = self.fetch_json("DELETE", url, RequestAuth::Stored).await?;
+        media_library::parse_folder_deleted(value)
+    }
+
+    async fn list_tags(&self) -> Result<Vec<MediaTag>, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                media_library::tags_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        media_library::parse_tags(value)
+    }
+
+    async fn create_tag(&self, name: &str) -> Result<MediaTag, ClientError> {
+        let body = media_library::tag_name_body(name)?;
+        let value = self
+            .send_json(
+                "POST",
+                media_library::tags_endpoint(&self.config),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        media_library::parse_tag(value)
+    }
+
+    async fn update_tag(&self, id: &str, name: &str) -> Result<MediaTag, ClientError> {
+        let body = media_library::tag_name_body(name)?;
+        let value = self
+            .send_json(
+                "PUT",
+                media_library::tag_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        media_library::parse_tag(value)
+    }
+
+    async fn delete_tag(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            media_library::tag_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn get_media_tags(&self, id: &str) -> Result<Vec<MediaTag>, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                media_library::media_tags_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        media_library::parse_tags(value)
+    }
+
+    async fn set_media_tags(
+        &self,
+        id: &str,
+        tags: &[String],
+        mode: MediaTagMode,
+    ) -> Result<Vec<MediaTag>, ClientError> {
+        let body = media_library::set_media_tags_body(tags, mode)?;
+        let value = self
+            .send_json(
+                "POST",
+                media_library::media_tags_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        media_library::parse_tags(value)
+    }
+
+    async fn get_media_properties(&self, id: &str) -> Result<MediaProperties, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                media_library::media_properties_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        media_library::parse_properties(value)
+    }
+
+    async fn download_media(&self, id: &str) -> Result<MediaContent, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                media_library::media_download_endpoint(&self.config, id),
+                RequestAuth::Stored,
+            )
+            .await?;
+        parse_media_content(value)
+    }
+
+    async fn move_media(
+        &self,
+        id: &str,
+        folder_id: Option<&str>,
+    ) -> Result<MediaAsset, ClientError> {
+        let body = media_library::move_media_body(folder_id)?;
+        let value = self
+            .send_json(
+                "POST",
+                media_library::media_move_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_media_asset(value)
+    }
+
+    async fn copy_media(
+        &self,
+        id: &str,
+        folder_id: Option<&str>,
+        conflict: MediaCopyConflict,
+    ) -> Result<MediaAsset, ClientError> {
+        let body = media_library::copy_media_body(folder_id, conflict)?;
+        let value = self
+            .send_json(
+                "POST",
+                media_library::media_copy_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        parse_media_asset(value)
+    }
+
+    async fn create_share(
+        &self,
+        id: &str,
+        ttl_seconds: Option<u64>,
+    ) -> Result<MediaShareCreated, ClientError> {
+        let body = media_library::create_share_body(ttl_seconds)?;
+        let value = self
+            .send_json(
+                "POST",
+                media_library::media_shares_endpoint(&self.config, id),
+                RequestAuth::Stored,
+                body,
+                &[],
+            )
+            .await?;
+        media_library::parse_share_created(value)
+    }
+
+    async fn list_shares(&self) -> Result<Vec<MediaShare>, ClientError> {
+        let value = self
+            .fetch_json(
+                "GET",
+                media_library::shares_endpoint(&self.config),
+                RequestAuth::Stored,
+            )
+            .await?;
+        media_library::parse_shares(value)
+    }
+
+    async fn revoke_share(&self, id: &str) -> Result<(), ClientError> {
+        self.send_no_content(
+            "DELETE",
+            media_library::share_endpoint(&self.config, id),
+            RequestAuth::Stored,
+        )
+        .await
+    }
+
+    async fn get_media_thumbnail(&self, id: &str) -> Result<Vec<u8>, ClientError> {
+        self.fetch_bytes(
+            "GET",
+            media_library::media_thumbnail_endpoint(&self.config, id),
             RequestAuth::Stored,
         )
         .await

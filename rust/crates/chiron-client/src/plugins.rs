@@ -5,8 +5,11 @@
 //! descriptions (never parameter schemas), a credential-free provider description, and booleans
 //! for the backing stores that are injected. Each registered tool also carries the current
 //! user's persisted enabled/disabled choice; a missing preference row means enabled. The only
-//! write operation is toggling one already-registered tool for the signed-in user. There is no
-//! install/uninstall, OAuth, or MCP operation in the client API; those are not implemented.
+//! write operation here is toggling one already-registered tool for the signed-in user.
+//! Install/uninstall and OAuth are not implemented. Admin-only MCP server configuration,
+//! health and tool discovery live in the dedicated [`crate::mcp_plugins`] DTOs and the
+//! `ChironClient::*_mcp_server*` methods (`/v1/plugins/mcp`); they are not part of this
+//! inventory response.
 
 use std::collections::HashSet;
 

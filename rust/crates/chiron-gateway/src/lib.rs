@@ -79,7 +79,9 @@ mod login_rate_limit;
 pub mod market;
 pub mod mcp_plugins;
 pub mod media;
+pub mod media_complete;
 pub mod memory;
+pub mod memory_automation;
 pub mod models;
 pub mod notifications;
 pub mod plugins;
@@ -92,11 +94,13 @@ pub mod session;
 pub mod settings;
 pub mod skills;
 pub mod sqlite;
+pub mod system_admin;
 pub mod two_factor;
 pub mod usage;
 pub mod workspace;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use chiron_engine::Provider;
 use chiron_engine::workspace::Workspace;
@@ -145,6 +149,10 @@ pub use skills::{SkillOutcome, SkillStore};
 pub use sqlite::{
     SqliteAuthStore, SqliteKnowledgeStore, SqliteNotificationStore, SqlitePreferencesStore,
     SqliteSessionStore, SqliteSkillStore, SqliteUsageStore,
+};
+pub use system_admin::{
+    ADMIN_DATABASE_STATUS_PATH, ADMIN_DIAGNOSTICS_PATH, ADMIN_DIAGNOSTICS_SUMMARY_PATH,
+    ADMIN_MONITOR_OVERVIEW_PATH, ADMIN_SERVICE_PATH, ADMIN_SYSTEM_PATH,
 };
 pub use two_factor::{TwoFactorKeyring, TwoFactorService, TwoFactorStatus};
 pub use usage::{
@@ -201,6 +209,8 @@ pub struct AppState {
     agent: Option<Arc<AgentService>>,
     probe: Arc<models::ProbeGate>,
     sqlite_backed: bool,
+    started_at: Instant,
+    started_at_unix_ms: i64,
     login_limiter: Arc<LoginRateLimiter>,
     two_factor: Option<Arc<TwoFactorService>>,
 }
@@ -218,6 +228,8 @@ impl AppState {
             &config,
         )));
         let login_limiter = Arc::new(LoginRateLimiter::new(Arc::clone(&runtime_settings)));
+        let started_at = Instant::now();
+        let started_at_unix_ms = chiron_store::now_ms();
         Self {
             events: EventBus::new(config::SSE_BROADCAST_CAPACITY),
             config,
@@ -243,6 +255,8 @@ impl AppState {
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
             sqlite_backed: false,
+            started_at,
+            started_at_unix_ms,
             login_limiter,
             two_factor: None,
         }
@@ -428,6 +442,8 @@ impl AppState {
         runtime_settings: Arc<std::sync::RwLock<RuntimeSettings>>,
     ) -> Self {
         let login_limiter = Arc::new(LoginRateLimiter::new(Arc::clone(&runtime_settings)));
+        let started_at = Instant::now();
+        let started_at_unix_ms = chiron_store::now_ms();
         Self {
             config,
             events,
@@ -453,6 +469,8 @@ impl AppState {
             agent: None,
             probe: Arc::new(models::ProbeGate::new()),
             sqlite_backed: false,
+            started_at,
+            started_at_unix_ms,
             login_limiter,
             two_factor: None,
         }
@@ -694,6 +712,26 @@ impl AppState {
     /// 运行时配置。
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// 状态构造时的单调时钟起点，用于计算真实运行时长。
+    pub fn started_at(&self) -> Instant {
+        self.started_at
+    }
+
+    /// 状态构造时的 Unix 毫秒时间（墙钟）。
+    pub fn started_at_unix_ms(&self) -> i64 {
+        self.started_at_unix_ms
+    }
+
+    /// 自状态构造以来经过的时间。
+    pub fn uptime(&self) -> std::time::Duration {
+        self.started_at.elapsed()
+    }
+
+    /// 当前状态是否由 SQLite 持久化存储构造。
+    pub fn is_sqlite_backed(&self) -> bool {
+        self.sqlite_backed
     }
 
     /// 共享的类型化运行时设置（热更新项按请求读取；重启项保留当前生效值）。

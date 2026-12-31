@@ -34,9 +34,9 @@ pub const CUA_DRIVER_UIA_RELATIVE_PATH: &str = "win32-x64/cua-driver-uia.exe";
 pub const CUA_DRIVER_VERSION_OUTPUT: &str = "cua-driver 0.73.7";
 /// 固定清单（`resources/cua-driver/manifest.json`，6388 字节）的 SHA-256。
 pub const CUA_DRIVER_MANIFEST_SHA256: &str =
-    "b66a0bc239dea6d4f09a318f0ef4af68372d86be245b9b02b1e737f6d041ffae";
+    "7b6385a90ef758c81d878f30e52010ef035a733d80104c561d82b2033f5ec65e";
 /// 固定清单的字节数。
-pub const CUA_DRIVER_MANIFEST_BYTES: u64 = 6388;
+pub const CUA_DRIVER_MANIFEST_BYTES: u64 = 4608;
 /// 固定清单里的主程序字节数（`win32-x64/cua-driver.exe`）。
 pub const CUA_DRIVER_EXE_BYTES: u64 = 33_989_968;
 /// 固定清单里的主程序 SHA-256。

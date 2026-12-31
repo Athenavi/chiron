@@ -36,10 +36,13 @@
 //! - [`tools`]：受控的 Agent 核心工具包：需要审批的 `shell_exec` / `execute_python`（真实
 //!   本机 Python 3，非沙箱，工作区 cwd、最小环境、输出上限、超时/取消杀进程树）/
 //!   `run_in_background` / `job_kill`，只读的 `web_fetch`（SSRF/重定向/类型/大小/超时/取消）、
-//!   `git_status` / `git_diff`（复用 `workspace` 的只读实现）与 `job_output` / `job_list`
-//!   （会话隔离、输出上限、回合结束清理），以及免审批的 `todo_write`（会话级任务清单：
-//!   整份替换、校验、上限、进程内保留、工具结果回显状态）。[`tools::new_tool_registry`]
-//!   只含新工具，[`tools::agent_tool_registry`] 含既有文件工具与全部新工具。
+//!   `git_status` / `git_diff` / `git_log`（复用 `workspace` 的只读实现）、需要审批的
+//!   `git_commit`（显式 paths 或 all；`--no-verify`、禁用 hooks/签名、失败回滚 index）/
+//!   `git_branch`（create/switch/delete，禁止删除当前/主分支）/ `git_restore`（按路径恢复或
+//!   `confirm=true` 的 `reset --hard`）与 `job_output` / `job_list`（会话隔离、输出上限、回合
+//!   结束清理），以及免审批的 `todo_write`（会话级任务清单：整份替换、校验、上限、进程内保留、
+//!   工具结果回显状态）。[`tools::new_tool_registry`] 只含新工具，
+//!   [`tools::agent_tool_registry`] 含既有文件工具与全部新工具。
 //! - [`runtime`]：[`AgentRuntime`] 回合循环（流式思考/文本 → 工具调用 → 审批 → 回灌续跑 →
 //!   唯一终态）及 `run_event` 字段映射说明。
 //! - [`context`]：[`ContextPolicy`] / [`apply_context_policy`]：每次模型请求前的上下文预算与

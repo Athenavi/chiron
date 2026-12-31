@@ -148,8 +148,8 @@ fn execute_python_contract_declares_real_python_risk_limits_and_approval_policy(
     let full = agent_tool_registry(workspace);
     assert_eq!(
         full.definitions().len(),
-        15,
-        "5 file tools + 8 core tools + 2 new tools"
+        19,
+        "5 file tools + 8 core tools + 2 new tools + 4 git tools"
     );
     assert_eq!(full.approval_required(EXECUTE_PYTHON_TOOL), Some(true));
     assert_eq!(full.approval_required(TODO_WRITE_TOOL), Some(false));

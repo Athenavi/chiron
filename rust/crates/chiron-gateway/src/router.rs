@@ -192,6 +192,20 @@ pub fn router(state: AppState) -> Router {
     let media_path = crate::media::MEDIA_PATH.to_owned();
     let media_item_path = format!("{media_path}/{{id}}");
     let media_content_path = format!("{media_path}/{{id}}/content");
+    // 媒体库管理（v22）：文件夹、标签、移动 / 复制、属性、分享、缩略图。
+    let media_folders_path = format!("{media_path}/folders");
+    let media_folder_item_path = format!("{media_folders_path}/{{id}}");
+    let media_tags_path = format!("{media_path}/tags");
+    let media_tag_item_path = format!("{media_tags_path}/{{id}}");
+    let media_move_path = format!("{media_path}/{{id}}/move");
+    let media_copy_path = format!("{media_path}/{{id}}/copy");
+    let media_item_tags_path = format!("{media_path}/{{id}}/tags");
+    let media_properties_path = format!("{media_path}/{{id}}/properties");
+    let media_thumbnail_path = format!("{media_path}/{{id}}/thumbnail");
+    let media_shares_path = format!("{media_path}/shares");
+    let media_share_item_path = format!("{media_shares_path}/{{id}}");
+    let media_item_shares_path = format!("{media_path}/{{id}}/shares");
+    let media_share_public_path = format!("{media_path}/share/{{token}}");
     let workspace_path = DEFAULT_WORKSPACE_PATH;
     let workspace_tree_path = format!("{}/tree", workspace_path.trim_end_matches('/'));
     let workspace_file_path = format!("{}/file", workspace_path.trim_end_matches('/'));
@@ -341,7 +355,9 @@ pub fn router(state: AppState) -> Router {
         .route(&notifications_path, get(list_notifications))
         .route(
             &memories_path,
-            get(crate::memory::list_memories).post(crate::memory::create_memory),
+            get(crate::memory::list_memories)
+                .post(crate::memory::create_memory)
+                .delete(crate::memory_automation::delete_memories),
         )
         .route(
             &memory_item_path,
@@ -350,6 +366,42 @@ pub fn router(state: AppState) -> Router {
                 .delete(crate::memory::delete_memory),
         )
         .route(&memories_purge_path, post(crate::memory::purge_memories))
+        .route(
+            crate::memory_automation::MEMORIES_EXTRACT_PATH,
+            post(crate::memory_automation::extract_memories),
+        )
+        .route(
+            crate::memory_automation::MEMORIES_CANDIDATES_PATH,
+            get(crate::memory_automation::list_memory_candidates),
+        )
+        .route(
+            crate::memory_automation::MEMORY_CANDIDATE_ACCEPT_PATH,
+            post(crate::memory_automation::accept_memory_candidate),
+        )
+        .route(
+            crate::memory_automation::MEMORY_CANDIDATE_REJECT_PATH,
+            post(crate::memory_automation::reject_memory_candidate),
+        )
+        .route(
+            crate::memory_automation::MEMORIES_CONSOLIDATE_PATH,
+            post(crate::memory_automation::consolidate_memories),
+        )
+        .route(
+            crate::memory_automation::MEMORIES_EXPORT_PATH,
+            get(crate::memory_automation::export_memories),
+        )
+        .route(
+            crate::memory_automation::MEMORIES_IMPORT_PATH,
+            post(crate::memory_automation::import_memories),
+        )
+        .route(
+            crate::memory_automation::MEMORIES_RETENTION_PATH,
+            post(crate::memory_automation::retention_memories),
+        )
+        .route(
+            crate::memory_automation::MEMORY_SOURCES_PATH,
+            get(crate::memory_automation::read_memory_sources),
+        )
         .route(
             &skills_path,
             get(crate::skills::list_skills).post(crate::skills::create_skill),
@@ -383,6 +435,30 @@ pub fn router(state: AppState) -> Router {
         .route(
             crate::admin::ADMIN_SETTING_ITEM_PATH,
             put(crate::admin::update_admin_setting),
+        )
+        .route(
+            crate::system_admin::ADMIN_SYSTEM_PATH,
+            get(crate::system_admin::read_admin_system),
+        )
+        .route(
+            crate::system_admin::ADMIN_DIAGNOSTICS_PATH,
+            get(crate::system_admin::read_admin_diagnostics),
+        )
+        .route(
+            crate::system_admin::ADMIN_DIAGNOSTICS_SUMMARY_PATH,
+            get(crate::system_admin::read_admin_diagnostics_summary),
+        )
+        .route(
+            crate::system_admin::ADMIN_MONITOR_OVERVIEW_PATH,
+            get(crate::system_admin::read_admin_monitor_overview),
+        )
+        .route(
+            crate::system_admin::ADMIN_SERVICE_PATH,
+            get(crate::system_admin::read_admin_service),
+        )
+        .route(
+            crate::system_admin::ADMIN_DATABASE_STATUS_PATH,
+            get(crate::system_admin::read_admin_database_status),
         )
         .route(
             &agent_item_path,
@@ -493,6 +569,53 @@ pub fn router(state: AppState) -> Router {
             get(crate::media::get_media).delete(crate::media::delete_media),
         )
         .route(&media_content_path, get(crate::media::get_media_content))
+        .route(
+            &media_folders_path,
+            get(crate::media_complete::list_folders).post(crate::media_complete::create_folder),
+        )
+        .route(
+            &media_folder_item_path,
+            put(crate::media_complete::update_folder).delete(crate::media_complete::delete_folder),
+        )
+        .route(
+            &media_tags_path,
+            get(crate::media_complete::list_tags).post(crate::media_complete::create_tag),
+        )
+        .route(
+            &media_tag_item_path,
+            put(crate::media_complete::update_tag).delete(crate::media_complete::delete_tag),
+        )
+        .route(
+            &media_item_tags_path,
+            get(crate::media_complete::get_media_tags).post(crate::media_complete::set_media_tags),
+        )
+        .route(&media_move_path, post(crate::media_complete::move_media))
+        .route(&media_copy_path, post(crate::media_complete::copy_media))
+        .route(
+            &media_properties_path,
+            get(crate::media_complete::get_media_properties),
+        )
+        .route(
+            &media_thumbnail_path,
+            get(crate::media_complete::get_media_thumbnail),
+        )
+        .route(&media_shares_path, get(crate::media_complete::list_shares))
+        .route(
+            &media_item_shares_path,
+            post(crate::media_complete::create_share),
+        )
+        .route(
+            &media_share_item_path,
+            delete(crate::media_complete::revoke_share),
+        )
+        .route(
+            &media_share_public_path,
+            get(crate::media_complete::read_public_share),
+        )
+        .route(
+            "/media/s/{token}",
+            get(crate::media_complete::read_public_share),
+        )
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             timeout,

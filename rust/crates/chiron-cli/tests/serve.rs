@@ -770,9 +770,23 @@ async fn cli_workspace_tools_run_tool_call_approval_write_and_final_reply() {
             names,
             vec![
                 "edit_file",
+                "execute_python",
+                "git_branch",
+                "git_commit",
+                "git_diff",
+                "git_log",
+                "git_restore",
+                "git_status",
+                "job_kill",
+                "job_list",
+                "job_output",
                 "list_files",
                 "read_file",
+                "run_in_background",
                 "search_files",
+                "shell_exec",
+                "todo_write",
+                "web_fetch",
                 "write_file"
             ]
         );

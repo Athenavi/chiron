@@ -345,6 +345,108 @@ async fn high_risk_allow_once_is_consumed_and_the_next_call_asks_again() {
 }
 
 #[tokio::test]
+async fn credential_like_values_are_hidden_in_prompt_and_absent_from_audit() {
+    let github = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";
+    let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let userinfo = "https://user:pass@example.com/private";
+    let query = "https://example.com/callback?access_token=AbCdEf0123456789";
+    let hex = "9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e";
+    let text = format!("{github} {jwt}");
+    let arguments = object(json!({
+        "text": text,
+        "url": userinfo,
+        "callback": query,
+        "blob": hex,
+        "note": "hello world"
+    }));
+    let action_preview = preview("cua-driver_type_text", &arguments);
+    assert!(action_preview.redacted);
+    assert!(action_preview.sensitive_input);
+    for secret in [github, jwt, userinfo, query, hex] {
+        assert!(
+            !action_preview.summary.contains(secret),
+            "summary must not leak {secret:?}: {}",
+            action_preview.summary
+        );
+    }
+    for hidden_field in ["text", "url", "callback", "blob"] {
+        assert!(
+            action_preview
+                .summary
+                .contains(&format!("{hidden_field}: <redacted: credential-like text>")),
+            "{hidden_field} must be completely hidden: {}",
+            action_preview.summary
+        );
+    }
+    assert!(action_preview.summary.contains("note: \"hello world\""));
+    let warning = action_preview.warning.as_deref().expect("warning");
+    assert!(warning.contains("HIGH RISK"));
+    assert!(warning.contains("credential-like text"));
+
+    let audit = Arc::new(MemoryAudit::new());
+    let gate = Arc::new(
+        ConsentGate::new(
+            Arc::new(MemoryConsentStore::new()),
+            policy(&["cua-driver_type_text"]),
+            audit_sink(&audit),
+        )
+        .expect("gate"),
+    );
+    let prompt = ScriptedPrompt::new([ConsentDecision::Allow(ConsentScope::Once)]);
+    let authorization = gate
+        .authorize_with_prompt(
+            &subject("cua-driver_type_text"),
+            "call-credential",
+            "hash-credential",
+            128,
+            keys(&arguments),
+            action_preview.clone(),
+            prompt.as_ref(),
+            &CancelHandle::new(),
+        )
+        .await
+        .expect("allow once");
+    assert_eq!(authorization, Authorization::Once);
+    assert!(
+        gate.grants().is_empty(),
+        "once is consumed by the authorize even with credential-like text"
+    );
+    assert_eq!(prompt.count(), 1);
+
+    let requests = prompt.requests();
+    let request = &requests[0];
+    assert!(request.high_risk);
+    assert_eq!(request.allowed_scopes, vec![ConsentScope::Once]);
+    assert_eq!(request.default_scope, ConsentScope::Once);
+    assert_eq!(request.action_preview, action_preview);
+    for secret in [github, jwt, userinfo, query, hex] {
+        assert!(
+            !request.action_preview.summary.contains(secret),
+            "prompt preview must not leak {secret:?}"
+        );
+    }
+
+    let audit_json = audit.events_json();
+    assert!(audit_json.contains("consent_granted"));
+    for forbidden in [
+        github,
+        jwt,
+        userinfo,
+        query,
+        hex,
+        "<redacted",
+        "credential-like",
+        "Action: type_text",
+        "hello world",
+    ] {
+        assert!(
+            !audit_json.contains(forbidden),
+            "audit must not contain {forbidden:?}: {audit_json}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn high_risk_tool_without_the_once_scope_is_denied_without_prompting() {
     // 策略只允许 session/permanent（没有 once）：高风险工具必须整体拒绝，不弹窗、不授权。
     let mut policy = CuaPolicy::allowing(["cua-driver_type_text"])

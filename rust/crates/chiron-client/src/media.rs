@@ -10,10 +10,11 @@
 //!   size, magic-byte and UTF-8 validation;
 //! - `DELETE /v1/media/{id}` removes the metadata row and the stored bytes.
 //!
-//! **Not implied by these types**: original binary downloads, signed URLs, thumbnails, image
-//! decoding / transcoding, folders, tags, rename / move / copy, chunked uploads, sharing, or
-//! attachment injection into Chat. The size / type limits below mirror the server so invalid
-//! input fails locally; the server remains the authority and answers 400 / 413 / 404.
+//! The media library management slice (folders, tags, filters, move / copy, properties,
+//! downloads, shares, thumbnails) lives in [`crate::media_library`]; its methods use these
+//! base types and keep the same safe-metadata contract (never storage keys or server paths).
+//! The size / type limits below mirror the server so invalid input fails locally; the server
+//! remains the authority and answers 400 / 413 / 404 / 409 / 501.
 
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,10 @@ pub struct MediaAsset {
     pub sha256: String,
     /// Creation time in Unix milliseconds.
     pub created_at: i64,
+    /// Folder id, or `None` for the implicit root / unfiled bucket. Older gateways omit this
+    /// field; it then parses as `None`.
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 /// One page of media metadata from `GET /v1/media`.
@@ -88,6 +93,13 @@ pub struct MediaQuery {
     pub offset: u32,
     /// Optional real type filter; must be one of [`MEDIA_ALLOWED_TYPES`].
     pub media_type: Option<String>,
+    /// Optional folder filter: a concrete folder id, or `"root"` / `"unfiled"` for unfiled
+    /// assets. `None` means no folder filter.
+    pub folder_id: Option<String>,
+    /// Optional tag filter (normalized tag name). `None` means no tag filter.
+    pub tag: Option<String>,
+    /// Optional filename search keyword (1..=200 characters when set).
+    pub query: Option<String>,
 }
 
 impl Default for MediaQuery {
@@ -96,6 +108,9 @@ impl Default for MediaQuery {
             limit: MEDIA_DEFAULT_PAGE_LIMIT,
             offset: 0,
             media_type: None,
+            folder_id: None,
+            tag: None,
+            query: None,
         }
     }
 }
@@ -118,11 +133,29 @@ impl MediaQuery {
         self.media_type = media_type.map(str::to_owned);
         self
     }
+
+    /// Set or clear the folder filter (`Some("root")` / `Some("unfiled")` for unfiled assets).
+    pub fn with_folder(mut self, folder_id: Option<&str>) -> Self {
+        self.folder_id = folder_id.map(str::to_owned);
+        self
+    }
+
+    /// Set or clear the tag filter (normalized tag name).
+    pub fn with_tag(mut self, tag: Option<&str>) -> Self {
+        self.tag = tag.map(str::to_owned);
+        self
+    }
+
+    /// Set or clear the filename search keyword.
+    pub fn with_query(mut self, query: Option<&str>) -> Self {
+        self.query = query.map(str::to_owned);
+        self
+    }
 }
 
 /// Request body for `POST /v1/media`.
 ///
-/// The wire shape is `{filename, mediaType, dataBase64}`. Use [`UploadMediaRequest::from_bytes`]
+/// The wire shape is `{filename, mediaType, dataBase64, folderId?}`. Use [`UploadMediaRequest::from_bytes`]
 /// to encode raw bytes (for example the text of a real text asset) without hand-writing base64.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +166,9 @@ pub struct UploadMediaRequest {
     pub media_type: String,
     /// Canonical standard base64 of the real bytes.
     pub data_base64: String,
+    /// Optional target folder id; `None` uploads to the implicit root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 impl UploadMediaRequest {
@@ -146,6 +182,7 @@ impl UploadMediaRequest {
             filename: filename.into(),
             media_type: media_type.into(),
             data_base64: data_base64.into(),
+            folder_id: None,
         }
     }
 
@@ -159,7 +196,14 @@ impl UploadMediaRequest {
             filename: filename.into(),
             media_type: media_type.into(),
             data_base64: base64_encode(data),
+            folder_id: None,
         }
+    }
+
+    /// Set or clear the target folder (`Some("folder_...")`); `None` keeps the implicit root.
+    pub fn with_folder(mut self, folder_id: Option<&str>) -> Self {
+        self.folder_id = folder_id.map(str::to_owned);
+        self
     }
 }
 

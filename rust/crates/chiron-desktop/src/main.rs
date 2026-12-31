@@ -1,6 +1,7 @@
 mod agent;
 mod config;
 mod device;
+mod device_status;
 mod hotkey_host;
 mod logging;
 mod notification_service;
@@ -190,6 +191,9 @@ fn main() -> ExitCode {
 
     let mut local_runtime: Option<ServiceRuntime> = None;
     let mut device_bridge: Option<device::DeviceBridgeHandle> = None;
+    // Settings 的“设备桥与远程能力”状态源：local 时如实报告“本地模式不启用设备桥”；
+    // remote 时在下面替换为真实 opt-in/CUA 可用性，并在桥启动后接入其状态 watch 通道。
+    let mut device_source = device_status::DesktopDeviceStatusSource::local();
     let client: Arc<dyn ChironClient> = match loaded.settings.connection.mode {
         config::ConnectionMode::Local => {
             let agent = agent::resolve(&loaded.settings.provider_fallback, &paths.data_dir);
@@ -267,6 +271,7 @@ fn main() -> ExitCode {
                 device::DeviceBridgeConfig::executable_install_root(&paths.data_dir),
             ));
             device::log_cua_availability(&cua);
+            device_source = device_status::DesktopDeviceStatusSource::remote(cua.as_ref());
             if !device::device_bridge_opted_in(&cua) {
                 info!(
                     env = device::DEVICE_FS_OPT_IN_ENV,
@@ -282,6 +287,7 @@ fn main() -> ExitCode {
                 ) {
                     Some(bridge_config) => match device::DeviceBridgeHandle::spawn(bridge_config) {
                         Ok(handle) => {
+                            device_source.attach_bridge(&handle);
                             info!(
                                 root_id = device::WORKSPACE_ROOT_ID,
                                 cua = cua.available(),
@@ -289,12 +295,16 @@ fn main() -> ExitCode {
                             );
                             device_bridge = Some(handle);
                         }
-                        Err(error) => warn!(
-                            %error,
-                            "failed to spawn the device bridge; remote sessions continue without device capabilities"
-                        ),
+                        Err(error) => {
+                            device_source.record_start_failure(device_status::BRIDGE_SPAWN_FAILED);
+                            warn!(
+                                %error,
+                                "failed to spawn the device bridge; remote sessions continue without device capabilities"
+                            );
+                        }
                     },
                     None => {
+                        device_source.record_start_failure(device_status::BRIDGE_NOT_CONFIGURED);
                         warn!("device bridge not started: remote mode has no connection.api_url")
                     }
                 }
@@ -373,6 +383,14 @@ fn main() -> ExitCode {
         &loaded.settings.connection,
     )) {
         warn!("the running connection was already recorded; keeping the first value");
+    }
+    // 设备桥/CUA 状态以只读快照注入 Settings：source 在窗口创建前安装一次；它读取桥的
+    // 状态 watch 通道当前值或真实的未启用/启动失败原因，不访问网络、不阻塞 UI，也不含
+    // token/票据/私钥。桥句柄仍由本函数持有，退出时在这里负责 shutdown。
+    if let Err(error) =
+        chiron_ui::pages::settings::install_device_status_source(Arc::new(device_source))
+    {
+        warn!(%error, "failed to install the device status source for Settings");
     }
     // 更新服务只在这里注入真实宿主；初始化失败不会阻止应用启动，Settings 会如实显示
     // “未接入更新服务”。启动检查在下面的 runtime 上下文中异步排队，不阻塞窗口创建。

@@ -8,12 +8,16 @@
 //! - `DELETE /v1/memories/{id}`：删除一条记忆；
 //! - `POST /v1/memories/purge`：显式确认后按 kind / scope / session 清理（`confirm: true`）。
 //!
+//! 自动化（规则抽取 / 候选审核 / 整理 / 导入导出 / 保留）的路由与处理器见
+//! [`crate::memory_automation`]；它们通过本文件的 [`MemoryStore`] 扩展方法访问同一个存储。
+//!
 //! 读取需要 `chat:read`，写入需要 `chat:write`。作用域只来自已认证的
 //! [`AuthUser::id`] + [`AuthUser::tenant_id`]，请求没有“指定用户 / 租户”的参数；跨用户 /
 //! 跨租户的 id 一律按不存在（404）处理，不泄漏存在性。
 //!
-//! 这是**手动记忆**切片：没有 LLM 自动抽取、摘要生成、embedding、向量检索、冲突合并或
-//! "整理"接口。关键词检索由 store 的 SQLite `LIKE` 子串匹配实现（见 `chiron_store::memory`）。
+//! 本文件保留手动记忆切片；关键词检索由 store 的 SQLite `LIKE` 子串匹配实现（见
+//! `chiron_store::memory`）。自动化仅限确定性规则抽取（不是 LLM 语义抽取）与内容 hash 分组，
+//! 没有 embedding / 向量检索。
 //! 存储未注入（默认内存状态）时所有路由返回 500；存储故障同样 500，不伪装成空列表。
 
 use std::collections::HashMap;
@@ -23,6 +27,12 @@ use axum::body::to_bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use chiron_store::{
+    MemoryCandidateAcceptance, MemoryCandidatePage, MemoryCandidateQuery, MemoryCandidateRecord,
+    MemoryConsolidationRequest, MemoryConsolidationResult, MemoryExport, MemoryExtractionRequest,
+    MemoryExtractionResult, MemoryImportRequest, MemoryImportResult, MemoryRetentionRequest,
+    MemoryRetentionResult, MemorySourceRecord,
+};
 pub use chiron_store::{
     MemoryKind, MemoryLevel, MemoryOwner, MemoryPage, MemoryPurge, MemoryQuery, MemoryRecord,
     MemoryUpdate, NewMemory,
@@ -92,6 +102,62 @@ pub trait MemoryStore: Send + Sync {
 
     /// 清理当前用户 / 租户的记忆并返回真实删除行数。
     fn try_purge(&self, user: &AuthUser, purge: &MemoryPurge) -> MemoryOutcome<u64>;
+
+    /// 规则抽取候选（不写入记忆；由用户 accept / reject）。
+    fn try_extract(
+        &self,
+        user: &AuthUser,
+        request: MemoryExtractionRequest,
+    ) -> MemoryOutcome<MemoryExtractionResult>;
+
+    /// 分页列出候选；`None` 表示存储故障。
+    fn try_list_candidates(
+        &self,
+        user: &AuthUser,
+        query: &MemoryCandidateQuery,
+    ) -> Option<MemoryCandidatePage>;
+
+    /// 接受候选，真实写入记忆并挂接来源。
+    fn try_accept_candidate(
+        &self,
+        user: &AuthUser,
+        id: &str,
+    ) -> MemoryOutcome<MemoryCandidateAcceptance>;
+
+    /// 拒绝候选（不写入记忆）。
+    fn try_reject_candidate(
+        &self,
+        user: &AuthUser,
+        id: &str,
+        reason: Option<&str>,
+    ) -> MemoryOutcome<MemoryCandidateRecord>;
+
+    /// 合并重复记忆并标记 superseded。
+    fn try_consolidate(
+        &self,
+        user: &AuthUser,
+        request: MemoryConsolidationRequest,
+    ) -> MemoryOutcome<MemoryConsolidationResult>;
+
+    /// 导出活跃记忆的一页。
+    fn try_export(&self, user: &AuthUser, query: &MemoryQuery) -> MemoryOutcome<MemoryExport>;
+
+    /// 原子导入一批记忆。
+    fn try_import(
+        &self,
+        user: &AuthUser,
+        request: MemoryImportRequest,
+    ) -> MemoryOutcome<MemoryImportResult>;
+
+    /// 保留策略（清扫过期候选 + 按条件清理记忆）。
+    fn try_retention(
+        &self,
+        user: &AuthUser,
+        request: MemoryRetentionRequest,
+    ) -> MemoryOutcome<MemoryRetentionResult>;
+
+    /// 读取一条活跃记忆的来源快照。
+    fn try_sources(&self, user: &AuthUser, id: &str) -> MemoryOutcome<Vec<MemorySourceRecord>>;
 }
 
 /// 使用 [`SqliteStore`] 的记忆存储。
@@ -198,10 +264,128 @@ impl MemoryStore for SqliteMemoryStore {
             "purge",
         )
     }
+
+    fn try_extract(
+        &self,
+        user: &AuthUser,
+        request: MemoryExtractionRequest,
+    ) -> MemoryOutcome<MemoryExtractionResult> {
+        classify(
+            self.store
+                .extract_memory_candidates(&memory_owner(user), &request),
+            "extract",
+        )
+    }
+
+    fn try_list_candidates(
+        &self,
+        user: &AuthUser,
+        query: &MemoryCandidateQuery,
+    ) -> Option<MemoryCandidatePage> {
+        match self
+            .store
+            .list_memory_candidates(&memory_owner(user), query)
+        {
+            Ok(page) => Some(page),
+            Err(error) => {
+                tracing::error!(%error, "sqlite memory store: list candidates failed");
+                None
+            }
+        }
+    }
+
+    fn try_accept_candidate(
+        &self,
+        user: &AuthUser,
+        id: &str,
+    ) -> MemoryOutcome<MemoryCandidateAcceptance> {
+        match self.store.accept_memory_candidate(&memory_owner(user), id) {
+            Ok(Some(acceptance)) => MemoryOutcome::Ok(acceptance),
+            Ok(None) => MemoryOutcome::NotFound,
+            Err(StoreError::InvalidInput(_)) => MemoryOutcome::Invalid,
+            Err(error) => {
+                tracing::error!(%error, "sqlite memory store: accept candidate failed");
+                MemoryOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_reject_candidate(
+        &self,
+        user: &AuthUser,
+        id: &str,
+        reason: Option<&str>,
+    ) -> MemoryOutcome<MemoryCandidateRecord> {
+        match self
+            .store
+            .reject_memory_candidate(&memory_owner(user), id, reason)
+        {
+            Ok(Some(record)) => MemoryOutcome::Ok(record),
+            Ok(None) => MemoryOutcome::NotFound,
+            Err(StoreError::InvalidInput(_)) => MemoryOutcome::Invalid,
+            Err(error) => {
+                tracing::error!(%error, "sqlite memory store: reject candidate failed");
+                MemoryOutcome::Unavailable
+            }
+        }
+    }
+
+    fn try_consolidate(
+        &self,
+        user: &AuthUser,
+        request: MemoryConsolidationRequest,
+    ) -> MemoryOutcome<MemoryConsolidationResult> {
+        classify(
+            self.store
+                .consolidate_memories(&memory_owner(user), &request),
+            "consolidate",
+        )
+    }
+
+    fn try_export(&self, user: &AuthUser, query: &MemoryQuery) -> MemoryOutcome<MemoryExport> {
+        classify(
+            self.store.export_memories(&memory_owner(user), query),
+            "export",
+        )
+    }
+
+    fn try_import(
+        &self,
+        user: &AuthUser,
+        request: MemoryImportRequest,
+    ) -> MemoryOutcome<MemoryImportResult> {
+        classify(
+            self.store.import_memories(&memory_owner(user), &request),
+            "import",
+        )
+    }
+
+    fn try_retention(
+        &self,
+        user: &AuthUser,
+        request: MemoryRetentionRequest,
+    ) -> MemoryOutcome<MemoryRetentionResult> {
+        classify(
+            self.store.retention_memories(&memory_owner(user), &request),
+            "retention",
+        )
+    }
+
+    fn try_sources(&self, user: &AuthUser, id: &str) -> MemoryOutcome<Vec<MemorySourceRecord>> {
+        match self.store.list_memory_sources(&memory_owner(user), id) {
+            Ok(Some(sources)) => MemoryOutcome::Ok(sources),
+            Ok(None) => MemoryOutcome::NotFound,
+            Err(StoreError::InvalidInput(_)) => MemoryOutcome::Invalid,
+            Err(error) => {
+                tracing::error!(%error, "sqlite memory store: sources failed");
+                MemoryOutcome::Unavailable
+            }
+        }
+    }
 }
 
 /// 400：记忆请求体非法。
-fn invalid_memory() -> Response {
+pub(crate) fn invalid_memory() -> Response {
     error_response(
         StatusCode::BAD_REQUEST,
         ERROR_CODE_BAD_REQUEST,
@@ -210,7 +394,7 @@ fn invalid_memory() -> Response {
 }
 
 /// 400：记忆过滤参数非法。
-fn invalid_memory_filter() -> Response {
+pub(crate) fn invalid_memory_filter() -> Response {
     error_response(
         StatusCode::BAD_REQUEST,
         ERROR_CODE_BAD_REQUEST,
@@ -219,7 +403,7 @@ fn invalid_memory_filter() -> Response {
 }
 
 /// 400：分页参数非法（沿用网关既有分页错误文案）。
-fn bad_pagination() -> Response {
+pub(crate) fn bad_pagination() -> Response {
     error_response(
         StatusCode::BAD_REQUEST,
         ERROR_CODE_BAD_REQUEST,
@@ -228,7 +412,7 @@ fn bad_pagination() -> Response {
 }
 
 /// 404：记忆不存在或不属于当前用户 / 租户（不泄漏存在性）。
-fn memory_not_found() -> Response {
+pub(crate) fn memory_not_found() -> Response {
     error_response(
         StatusCode::NOT_FOUND,
         ERROR_CODE_NOT_FOUND,
@@ -237,7 +421,7 @@ fn memory_not_found() -> Response {
 }
 
 /// 500：存储未注入或故障；不携带内部细节。
-fn internal_error() -> Response {
+pub(crate) fn internal_error() -> Response {
     error_response(
         StatusCode::INTERNAL_SERVER_ERROR,
         ERROR_CODE_INTERNAL,
@@ -246,7 +430,7 @@ fn internal_error() -> Response {
 }
 
 /// 读取并解析 JSON 请求体：空白体视为 `null`，非法 JSON 400，超限 413。
-async fn read_json_body(
+pub(crate) async fn read_json_body(
     request: axum::extract::Request,
     max_body_bytes: usize,
 ) -> Result<serde_json::Value, Response> {
@@ -381,6 +565,8 @@ pub(crate) struct PurgeMemoriesRequest {
     scope: Option<MemoryLevel>,
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default, alias = "older_than")]
+    older_than: Option<i64>,
 }
 
 /// 清理响应：真实删除行数。
@@ -577,6 +763,7 @@ pub(crate) async fn purge_memories(
         kind: payload.kind,
         scope: payload.scope,
         session_id,
+        older_than: payload.older_than,
     };
     match store.try_purge(&user, &purge) {
         MemoryOutcome::Ok(deleted) => success_json(StatusCode::OK, PurgeResult { deleted }),
@@ -586,7 +773,7 @@ pub(crate) async fn purge_memories(
 }
 
 /// 记忆请求体必须是非空 JSON 对象；`null` / 空体 / 非对象 / 未知字段均为 400。
-fn parse_required_memory_body<T: serde::de::DeserializeOwned>(
+pub(crate) fn parse_required_memory_body<T: serde::de::DeserializeOwned>(
     value: serde_json::Value,
 ) -> Result<T, Response> {
     if value.is_null() {

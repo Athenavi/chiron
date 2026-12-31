@@ -461,7 +461,9 @@ fn ingest_persists_chunks_replaces_them_atomically_and_supports_text_uploads() {
         "markdown"
     );
     assert_eq!(
-        chunks(&store, &alice, &doc.summary.id)[0].heading.as_deref(),
+        chunks(&store, &alice, &doc.summary.id)[0]
+            .heading
+            .as_deref(),
         Some("Markdown upload")
     );
 }
@@ -1522,7 +1524,10 @@ fn v20_migration_creates_ingest_tables_preserves_v19_data_and_is_idempotent() {
     for _ in 0..3 {
         assert_eq!(store.migrate().expect("migrate"), SCHEMA_VERSION);
     }
-    assert_eq!(chunks(&store, &alice, &doc.summary.id).len(), search.total as usize);
+    assert_eq!(
+        chunks(&store, &alice, &doc.summary.id).len(),
+        search.total as usize
+    );
     assert_eq!(
         store
             .get_knowledge_document(&alice, &kb.id, &doc.summary.id)

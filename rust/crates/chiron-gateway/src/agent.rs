@@ -69,11 +69,15 @@
 //! - `approve` 按原参数执行，`edit` 用编辑后的完整参数对象执行，`reject` 不执行并把拒绝理由
 //!   回灌模型；这三个决定都由 `AgentRuntime` 生成对应的 `tool_result` 事件。取消等待审批的
 //!   回合会丢弃审批 Future、清理票据，并以 `cancelled` 事件终止。
-//! - 进程内 active 登记与审批票据只负责交付决定；每个待审批工具调用在进入审批时**先**把
-//!   `waiting_approval` 记录（含 tool_call_id、工具名、原始参数与回合关联）写入 SQLite 的
-//!   `turn_approvals`，落库失败即 fail-closed。决定、工具结果与回合终态分别把记录推进为
-//!   `running` / `completed` / `failed` / `cancelled` / `expired`；等待超时、进程重启或回合
-//!   结束时遗留的等待/执行中记录一律 `expired`（不自动重放工具）。进程重启后未决审批与
+//! - 进程内 active 登记与审批票据只负责交付决定；每个待审批工具调用在进入审批时**先**登记
+//!   本回合的内存票据，再把 `waiting_approval` 记录（含 tool_call_id、工具名、原始参数与
+//!   回合关联）写入 SQLite 的 `turn_approvals`；落库失败时立即撤销刚登记的票据并 fail-closed
+//!   （不等待决定、不执行工具）。顺序不能反过来：若先落库，并发决定可能在票据登记前消费
+//!   记录并交付失败，随后登记的票据将无人决定而等到回合超时。落库完成前到达的决定按
+//!   `NotFound`（404）处理，不消费内存票据，落库后重试即可正常交付。决定、工具结果与
+//!   回合终态分别把记录推进为 `running` / `completed` / `failed` / `cancelled` /
+//!   `expired`；等待超时、进程重启或回合结束时遗留的等待/执行中记录一律 `expired`
+//!   （不自动重放工具）。进程重启后未决审批与
 //!   取消能力不会恢复：遗留的 `running` 回合由网关启动时
 //!   [`AppState::with_sqlite_store`] 调用 `SqliteStore::recover_running_turns` 标记为
 //!   `failed`（不自动续跑），同一事务把遗留审批标记为 `expired`，此后该会话可以正常发起新回合。
@@ -257,6 +261,12 @@ impl AgentService {
     /// （HTTP 路由）从已验证的请求路径提供，票据的租户与用户来自已认证的 `user`。返回
     /// `true` 表示票据存在、等待者仍存活且决定已送达（票据随即被消费）；票据不存在、已被
     /// 消费/清理、属于其他作用域或等待者已退出时返回 `false`。
+    ///
+    /// 安全约束：本方法只交付进程内票据，不读写 SQLite。配有持久存储的回合，决定必须先由
+    /// [`approvals_recovery::decide_persisted_approval`] 原子消费 `waiting_approval` 成功
+    /// （`ApprovalDecisionOutcome::Decided`）后才能调用这里；store 返回 `NotFound` / `Expired`
+    /// 时调用方不得回退到本方法，否则可能把已持久拒绝或已终结的审批重新批准给等待中的工具，
+    /// 造成“持久拒绝但工具已执行”或双重决定。
     pub fn decide_approval(
         &self,
         user: &AuthUser,
@@ -336,6 +346,8 @@ impl AgentService {
             turn_id: Arc::new(OnceLock::new()),
             store: approval_store,
             approval_ttl_ms,
+            #[cfg(test)]
+            race_hook: OnceLock::new(),
         });
         Some((registration, gate))
     }
@@ -632,12 +644,21 @@ struct TurnApprovalGate {
     store: Option<Arc<SqliteStore>>,
     /// 审批等待的存活时长（毫秒），用于写 `expires_at`（与回合超时对齐）。
     approval_ttl_ms: i64,
+    /// 测试专用钩子：在“内存票据已登记、`waiting_approval` 尚未落库”的窗口内运行，
+    /// 用于确定性复现并发决定；生产构建不包含该字段。
+    #[cfg(test)]
+    race_hook: OnceLock<Arc<ApprovalRaceHook>>,
 }
 
+/// 测试钩子类型（仅 `cfg(test)`）：同步阻塞在内存票据登记与落库之间。
+#[cfg(test)]
+type ApprovalRaceHook = dyn Fn() + Send + Sync;
+
 impl TurnApprovalGate {
-    /// 工具调用进入审批时先持久化一条 `waiting_approval` 记录（含原始参数与回合关联）。
+    /// 在内存票据登记之后持久化一条 `waiting_approval` 记录（含原始参数与回合关联）。
     ///
-    /// 写库失败时返回失败文案，调用方据此 fail-closed：不登记等待者、不等待决定、不执行工具。
+    /// 写库失败时返回失败文案，调用方必须撤销已登记的票据并 fail-closed：不等待决定、
+    /// 不执行工具。调用前票据必须已经登记，使任何已持久化的决定都有等待者可交付。
     fn persist_waiting(
         &self,
         tool_call_id: &str,
@@ -676,23 +697,6 @@ impl TurnApprovalGate {
                 AGENT_APPROVAL_PERSIST_FAILED_MESSAGE.to_owned()
             })
     }
-
-    /// 落库成功但进程内票据登记失败时收敛刚写入的等待记录，避免留下虚假的 waiting。
-    fn abandon_waiting(&self, tool_call_id: &str, reason: &str) {
-        let Some(store) = &self.store else {
-            return;
-        };
-        let scope = SessionScope::new(self.scope.user_id.clone(), self.scope.tenant_id);
-        if let Err(error) =
-            store.abandon_turn_approval_for(&scope, &self.scope.session_id, tool_call_id, reason)
-        {
-            warn!(
-                tool_call = %tool_call_id,
-                %error,
-                "failed to expire an abandoned approval record"
-            );
-        }
-    }
 }
 
 impl ApprovalGate for TurnApprovalGate {
@@ -700,38 +704,52 @@ impl ApprovalGate for TurnApprovalGate {
         if request.session_id != self.scope.session_id {
             return Box::pin(async { Err(ApprovalError::new(AGENT_APPROVAL_UNAVAILABLE_MESSAGE)) });
         }
-        // 先落 waiting_approval（含 tool_call_id、工具名、原始参数与回合关联），再登记等待者；
-        // 落库失败时 fail-closed，绝不等待或执行一个没有持久记录的审批。
+        // 先登记本回合的内存票据，再落 waiting_approval（含 tool_call_id、工具名、原始参数与
+        // 回合关联）。顺序不能反过来：若先落库，并发的 decide 可能在票据登记前消费记录并交付
+        // 失败（approve/edit 被 abandon、reject 已 completed），随后才登记的票据将无人决定，
+        // 一直等到回合超时。
+        let receiver =
+            match self
+                .registry
+                .register_approval(&self.scope, &request.call.id, self.turn)
+            {
+                Ok(receiver) => receiver,
+                Err(message) => {
+                    // 票据尚未登记、也没有写库：回合已结束或同键已有票据时直接 fail-closed，
+                    // 不触碰任何已有记录。
+                    return Box::pin(async move { Err(ApprovalError::new(message)) });
+                }
+            };
+        let ticket = PendingTicket {
+            registry: Arc::clone(&self.registry),
+            key: ApprovalKey::new(self.scope.clone(), &request.call.id),
+            turn: self.turn,
+        };
+        // 落库前到达的 decide 在 store 看到 NotFound（404），不消费内存票据；票据保持等待，
+        // 落库成功后重试即可正常交付。测试钩子只在“已登记、未落库”的窗口内阻塞。
+        #[cfg(test)]
+        {
+            if let Some(hook) = self.race_hook.get() {
+                hook();
+            }
+        }
+        // 落库失败：撤销刚登记的票据（drop 守卫），返回错误让运行时 fail-closed，绝不等待
+        // 或执行一个没有持久记录的审批。
         if let Err(message) = self.persist_waiting(
             &request.call.id,
             &request.call.name,
             &request.call.arguments,
         ) {
+            drop(ticket);
             return Box::pin(async move { Err(ApprovalError::new(message)) });
         }
-        match self
-            .registry
-            .register_approval(&self.scope, &request.call.id, self.turn)
-        {
-            Ok(receiver) => {
-                let ticket = PendingTicket {
-                    registry: Arc::clone(&self.registry),
-                    key: ApprovalKey::new(self.scope.clone(), &request.call.id),
-                    turn: self.turn,
-                };
-                Box::pin(async move {
-                    let _ticket = ticket;
-                    match receiver.await {
-                        Ok(approval) => Ok(approval),
-                        Err(_) => Err(ApprovalError::new(AGENT_APPROVAL_WAITER_CLOSED_MESSAGE)),
-                    }
-                })
+        Box::pin(async move {
+            let _ticket = ticket;
+            match receiver.await {
+                Ok(approval) => Ok(approval),
+                Err(_) => Err(ApprovalError::new(AGENT_APPROVAL_WAITER_CLOSED_MESSAGE)),
             }
-            Err(message) => {
-                self.abandon_waiting(&request.call.id, "approval could not be registered");
-                Box::pin(async move { Err(ApprovalError::new(message)) })
-            }
-        }
+        })
     }
 }
 
@@ -791,67 +809,71 @@ impl McpApprovalGate for TurnMcpApprovalGate {
         if let Some(turn_id) = turn.turn_id.get() {
             event = event.with_id(format!("{turn_id}:mcp:{}", request.call_id));
         }
-        // 与 Chat 审批相同：先持久化 waiting_approval（工具名为代理名，参数为能力 + 原始参数），
-        // 再登记票据并发送 approval 事件；落库失败即 fail-closed。
+        // 与 Chat 审批共用同一顺序：先登记本回合的内存票据，再持久化 waiting_approval
+        // （工具名为代理名，参数为能力 + 原始参数），最后发送 approval 事件；任何提前失败
+        // 都撤销票据并 fail-closed。
+        let receiver =
+            match turn
+                .registry
+                .register_approval(&turn.scope, &request.call_id, turn.turn)
+            {
+                Ok(receiver) => receiver,
+                Err(_) => return mcp_approval_unavailable(),
+            };
+        let ticket = PendingTicket {
+            registry: Arc::clone(&turn.registry),
+            key: ApprovalKey::new(turn.scope.clone(), &request.call_id),
+            turn: turn.turn,
+        };
+        #[cfg(test)]
+        {
+            if let Some(hook) = turn.race_hook.get() {
+                hook();
+            }
+        }
         if let Err(message) =
             turn.persist_waiting(&request.call_id, MCP_TOOL_PROXY_NAME, &arguments)
         {
+            // 落库失败：撤销刚登记的票据，绝不发送 approval 事件或等待决定。
+            drop(ticket);
             return Box::pin(async move { Err(McpApprovalError::new(message)) });
         }
-        match turn
-            .registry
-            .register_approval(&turn.scope, &request.call_id, turn.turn)
-        {
-            Ok(receiver) => {
-                let ticket = PendingTicket {
-                    registry: Arc::clone(&turn.registry),
-                    key: ApprovalKey::new(turn.scope.clone(), &request.call_id),
-                    turn: turn.turn,
-                };
-                let call_id = request.call_id;
-                let session_id = request.session_id;
-                Box::pin(async move {
-                    let _ticket = ticket;
-                    if events.send(event).await.is_err() {
-                        return Err(McpApprovalError::new(
-                            "the approval event channel is closed",
-                        ));
-                    }
-                    let approval = match receiver.await {
-                        Ok(approval) => approval,
-                        Err(_) => {
-                            return Err(McpApprovalError::new(
-                                "the approval ticket was closed before a decision",
-                            ));
-                        }
-                    };
-                    if approval.session_id != session_id || approval.tool_call_id != call_id {
-                        return Err(McpApprovalError::new(
-                            "the approval does not match the pending MCP call",
-                        ));
-                    }
-                    match approval.effective_decision() {
-                        Some(ApprovalDecision::Approve) => Ok(McpApprovalDecision::Approve),
-                        Some(ApprovalDecision::Reject) => Ok(McpApprovalDecision::Reject {
-                            reason: approval.reason.clone(),
-                        }),
-                        Some(ApprovalDecision::Edit) => {
-                            Ok(McpApprovalDecision::Reject {
-                                reason: Some(
-                                    "MCP approvals do not support edited arguments; the call was not executed"
-                                        .to_owned(),
-                                ),
-                            })
-                        }
-                        None => Err(McpApprovalError::new("the approval has no decision")),
-                    }
-                })
+        let call_id = request.call_id;
+        let session_id = request.session_id;
+        Box::pin(async move {
+            let _ticket = ticket;
+            if events.send(event).await.is_err() {
+                return Err(McpApprovalError::new(
+                    "the approval event channel is closed",
+                ));
             }
-            Err(_) => {
-                turn.abandon_waiting(&request.call_id, "approval could not be registered");
-                mcp_approval_unavailable()
+            let approval = match receiver.await {
+                Ok(approval) => approval,
+                Err(_) => {
+                    return Err(McpApprovalError::new(
+                        "the approval ticket was closed before a decision",
+                    ));
+                }
+            };
+            if approval.session_id != session_id || approval.tool_call_id != call_id {
+                return Err(McpApprovalError::new(
+                    "the approval does not match the pending MCP call",
+                ));
             }
-        }
+            match approval.effective_decision() {
+                Some(ApprovalDecision::Approve) => Ok(McpApprovalDecision::Approve),
+                Some(ApprovalDecision::Reject) => Ok(McpApprovalDecision::Reject {
+                    reason: approval.reason.clone(),
+                }),
+                Some(ApprovalDecision::Edit) => Ok(McpApprovalDecision::Reject {
+                    reason: Some(
+                        "MCP approvals do not support edited arguments; the call was not executed"
+                            .to_owned(),
+                    ),
+                }),
+                None => Err(McpApprovalError::new("the approval has no decision")),
+            }
+        })
     }
 }
 

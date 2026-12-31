@@ -176,7 +176,7 @@ async fn settings_list_get_and_set_round_trip_against_a_real_gateway() {
     assert!(list.status.success(), "stdout: {out}\nstderr: {err}");
     assert!(err.is_empty(), "stderr: {err}");
     assert!(out.contains("schemaVersion: 1"), "{out}");
-    assert!(out.contains("settings: 10"), "{out}");
+    assert!(out.contains("settings: 11"), "{out}");
     for key in [
         "local_bootstrap",
         "max_body_bytes",
@@ -188,6 +188,7 @@ async fn settings_list_get_and_set_round_trip_against_a_real_gateway() {
         "login_rate_limit_max_attempts",
         "login_rate_limit_window_secs",
         "login_rate_limit_max_keys",
+        "context_policy",
     ] {
         assert!(
             out.contains(&format!("key: {key}\n")),

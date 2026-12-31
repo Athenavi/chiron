@@ -40,12 +40,14 @@ mod approval_recovery;
 mod attachments;
 mod audit;
 mod devices;
+mod diagnostics;
 mod error;
 mod knowledge;
 mod knowledge_ingest;
 mod mcp_plugins;
 mod media;
 mod memory;
+mod memory_automation;
 mod migrations;
 mod model;
 mod models;
@@ -97,6 +99,9 @@ pub use devices::{
     DEVICE_ALGORITHM_ED25519, DEVICE_ID_MAX_CHARS, DEVICE_KEY_ID_CHARS, DEVICE_NONCE_HASH_CHARS,
     DEVICE_PUBLIC_KEY_MAX_CHARS, DeviceBindOutcome, DeviceRecord, DeviceRevokeOutcome,
 };
+pub use diagnostics::{
+    DatabaseDiagnostics, STORE_VERSION, StoreDiagnostics, TenantDiagnostics, TenantTableCounts,
+};
 pub use error::{StoreError, StoreResult};
 pub use knowledge::{
     AVAILABLE_KNOWLEDGE_FORMATS, KNOWLEDGE_DEFAULT_PAGE_LIMIT, KNOWLEDGE_DESCRIPTION_MAX_CHARS,
@@ -135,15 +140,34 @@ pub use mcp_plugins::{
     is_valid_mcp_server_id, is_valid_mcp_tool_name, validate_mcp_server_input,
 };
 pub use media::{
-    MEDIA_ALLOWED_TYPES, MEDIA_DEFAULT_PAGE_LIMIT, MEDIA_MAX_BYTES, MEDIA_MAX_FILENAME_CHARS,
-    MEDIA_PAGE_MAX_LIMIT, MEDIA_STORAGE_KEY_MAX_CHARS, MediaAsset, MediaContent, MediaError,
-    MediaOwner, MediaPage, MediaQuery, MediaResult, MediaVault, NewMedia, validate_media_content,
+    MEDIA_ALLOWED_TYPES, MEDIA_DEFAULT_PAGE_LIMIT, MEDIA_FOLDER_NAME_MAX_CHARS, MEDIA_MAX_BYTES,
+    MEDIA_MAX_FILENAME_CHARS, MEDIA_MAX_TAGS_PER_ASSET, MEDIA_PAGE_MAX_LIMIT,
+    MEDIA_SEARCH_MAX_CHARS, MEDIA_SHARE_DEFAULT_TTL_MS, MEDIA_SHARE_MAX_TTL_MS,
+    MEDIA_SHARE_MIN_TTL_MS, MEDIA_STORAGE_KEY_MAX_CHARS, MEDIA_TAG_NAME_MAX_CHARS, MediaAsset,
+    MediaContent, MediaCopyConflict, MediaError, MediaFolder, MediaOwner, MediaPage, MediaQuery,
+    MediaResult, MediaShare, MediaTag, MediaTagMode, MediaVault, NewMedia, normalize_media_tag,
+    validate_media_content,
 };
 pub use memory::{
     MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT, MEMORY_MAX_PER_OWNER, MEMORY_MAX_TAGS,
     MEMORY_PAGE_MAX_LIMIT, MEMORY_SEARCH_MAX_CHARS, MEMORY_SOURCE_MANUAL, MEMORY_TAG_MAX_CHARS,
     MemoryKind, MemoryLevel, MemoryOwner, MemoryPage, MemoryPurge, MemoryQuery, MemoryRecord,
     MemoryUpdate, NewMemory,
+};
+pub use memory_automation::{
+    MEMORY_CANDIDATE_ACCEPTED, MEMORY_CANDIDATE_CONTENT_MAX_CHARS,
+    MEMORY_CANDIDATE_CONTENT_MIN_CHARS, MEMORY_CANDIDATE_PAGE_DEFAULT_LIMIT,
+    MEMORY_CANDIDATE_PAGE_MAX_LIMIT, MEMORY_CANDIDATE_PENDING,
+    MEMORY_CANDIDATE_REJECT_REASON_MAX_CHARS, MEMORY_CANDIDATE_REJECTED, MEMORY_CANDIDATE_TTL_MS,
+    MEMORY_EXPORT_DEFAULT_LIMIT, MEMORY_EXPORT_FORMAT, MEMORY_EXPORT_MAX_LIMIT,
+    MEMORY_EXPORT_VERSION, MEMORY_EXTRACT_DEFAULT_MESSAGES, MEMORY_EXTRACT_MAX_CANDIDATES,
+    MEMORY_EXTRACT_MAX_MESSAGES, MEMORY_EXTRACT_MAX_PER_MESSAGE, MEMORY_EXTRACTION_ALGORITHM,
+    MEMORY_IMPORT_MAX_ITEMS, MEMORY_SESSION_ID_MAX_CHARS, MEMORY_SOURCE_EXCERPT_MAX_CHARS,
+    MEMORY_SOURCE_EXTRACTION, MEMORY_SOURCE_IMPORT, MEMORY_SOURCE_MAX_ATTACHMENTS_PER_MESSAGE,
+    MemoryCandidateAcceptance, MemoryCandidatePage, MemoryCandidateQuery, MemoryCandidateRecord,
+    MemoryConsolidationGroup, MemoryConsolidationRequest, MemoryConsolidationResult, MemoryExport,
+    MemoryExtractionRequest, MemoryExtractionResult, MemoryImportItem, MemoryImportRequest,
+    MemoryImportResult, MemoryRetentionRequest, MemoryRetentionResult, MemorySourceRecord,
 };
 pub use migrations::SCHEMA_VERSION;
 pub use model::{

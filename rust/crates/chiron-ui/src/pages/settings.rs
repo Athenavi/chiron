@@ -49,7 +49,9 @@
 //!
 //! 2FA、字体缩放、键盘快捷键没有真实后端；页面不渲染假开关，只在页尾说明。
 //! Provider/模型配置不在本页重复，真实入口是独立的 Models 页面。
-//! 账户编辑、登出、头像上传与安全设置属于 Profile/登录流程，未在此页实现。
+//! 账户编辑、登出、头像上传与 2FA 属于 Profile/登录流程，未在此页实现。
+//! 本地免密登录（`local_bootstrap`）是真实的安全区：只读写这一个运行时设置键，
+//! 见本目录的 `settings_security.rs`。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -82,6 +84,26 @@ use crate::dsh_tokens::{
 use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
 use crate::theme::ThemeName;
+
+// 设备桥/CUA 状态：DTO、数据源注入、三语展示模型与测试放在独立小模块，`settings.rs`
+// 只保留页面接线与 GPUI 渲染（不改共享 `i18n.rs`）。
+#[path = "settings_device.rs"]
+mod device_status;
+
+#[path = "settings_security.rs"]
+mod local_bootstrap;
+
+pub use device_status::{
+    DeviceBridgeMode, DeviceBridgeModel, DeviceBridgePhase, DeviceBridgeSnapshot,
+    DeviceBridgeState, DeviceBridgeStatusSource, DeviceBridgeSummary,
+    DeviceStatusSourceInstallError, clear_installed_device_status_source,
+    install_device_status_source,
+};
+use device_status::{DeviceSectionContent, DeviceText, device_section_content, device_text};
+use local_bootstrap::{
+    ClientLocalBootstrapSource, ErrorAction as SecurityErrorAction, LocalBootstrapModel,
+    LocalBootstrapSettingsSource, LocalBootstrapState, SecuritySaveFollowUp, SecurityText,
+};
 
 /// Settings 内容列最大宽度（DSH `ModelsSection`/General section 的 720px）。
 const SETTINGS_CONTENT_WIDTH: f32 = 720.0;
@@ -1695,6 +1717,10 @@ pub struct SettingsPage {
     server_meta: ServerMetaModel,
     update_source: Option<Arc<dyn UpdateSettingsSource>>,
     update: UpdateModel,
+    device_status_source: Option<Arc<dyn DeviceBridgeStatusSource>>,
+    device_status: DeviceBridgeModel,
+    security_source: Option<Arc<dyn LocalBootstrapSettingsSource>>,
+    security: LocalBootstrapModel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1831,9 +1857,13 @@ impl SettingsPage {
         lang: Lang,
         cx: &mut Context<Self>,
     ) -> Self {
+        let security_source = client.as_ref().map(|client| {
+            Arc::new(ClientLocalBootstrapSource::new(Arc::clone(client)))
+                as Arc<dyn LocalBootstrapSettingsSource>
+        });
         let source = client
             .map(|client| Arc::new(ClientSettingsSource(client)) as Arc<dyn SettingsDataSource>);
-        Self::with_source(source, theme, lang, cx)
+        Self::with_security_sources(source, security_source, None, theme, lang, cx)
     }
 
     /// 桌面构造：偏好来源与连接配置来源均由宿主注入。
@@ -1846,9 +1876,13 @@ impl SettingsPage {
         connection_source: Option<Arc<dyn ConnectionSettingsSource>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let security_source = client.as_ref().map(|client| {
+            Arc::new(ClientLocalBootstrapSource::new(Arc::clone(client)))
+                as Arc<dyn LocalBootstrapSettingsSource>
+        });
         let source = client
             .map(|client| Arc::new(ClientSettingsSource(client)) as Arc<dyn SettingsDataSource>);
-        Self::with_sources(source, connection_source, theme, lang, cx)
+        Self::with_security_sources(source, security_source, connection_source, theme, lang, cx)
     }
 
     /// 可注入数据源的构造（Shell 嵌入/测试替身用）；行为同 [`Self::new`]。
@@ -1863,6 +1897,17 @@ impl SettingsPage {
 
     fn with_sources(
         source: Option<Arc<dyn SettingsDataSource>>,
+        connection_source: Option<Arc<dyn ConnectionSettingsSource>>,
+        theme: ThemeName,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_security_sources(source, None, connection_source, theme, lang, cx)
+    }
+
+    fn with_security_sources(
+        source: Option<Arc<dyn SettingsDataSource>>,
+        security_source: Option<Arc<dyn LocalBootstrapSettingsSource>>,
         connection_source: Option<Arc<dyn ConnectionSettingsSource>>,
         theme: ThemeName,
         lang: Lang,
@@ -1885,6 +1930,13 @@ impl SettingsPage {
             Some(source) => UpdateModel::for_source(source),
             None => UpdateModel::unsupported(),
         };
+        // 设备桥状态源：优先页面实例注入，其次进程级安装槽（桌面宿主在打开窗口前安装）。
+        // 没有 source 时保持 NotProvided，只显示“此构建未提供设备状态”。
+        let device_status_source = device_status::resolve_device_status_source(None);
+        let device_status = match device_status_source.as_deref() {
+            Some(source) => DeviceBridgeModel::for_source(source),
+            None => DeviceBridgeModel::unsupported(),
+        };
         let mut page = Self {
             state: SettingsState::new(theme, lang),
             source,
@@ -1897,10 +1949,17 @@ impl SettingsPage {
             server_meta,
             update_source,
             update,
+            device_status_source,
+            device_status,
+            security: LocalBootstrapModel::new(security_source.is_some()),
+            security_source,
         };
         page.reload(cx);
         if matches!(page.server_meta.state(), ServerMetaState::Loading) {
             page.start_server_meta_load(cx);
+        }
+        if page.security_source.is_some() {
+            page.start_security_load(false, cx);
         }
         page
     }
@@ -2073,6 +2132,116 @@ impl SettingsPage {
         }
         self.update = UpdateModel::for_source(source.as_ref());
         cx.notify();
+    }
+
+    /// 页面实例注入设备状态源；优先于进程级安装槽（测试/嵌入方使用）。
+    ///
+    /// 立即读取一次真实快照；读取失败显示本地化错误，不显示旧状态或假状态。
+    pub fn set_device_status_source(
+        &mut self,
+        source: Arc<dyn DeviceBridgeStatusSource>,
+        cx: &mut Context<Self>,
+    ) {
+        self.device_status = DeviceBridgeModel::for_source(source.as_ref());
+        self.device_status_source = Some(source);
+        cx.notify();
+    }
+
+    /// 重新读取设备桥真实状态：只读 source 的当前内存快照，不启动桥、不发网络请求。
+    pub fn refresh_device_status(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.device_status_source.clone() else {
+            self.device_status = DeviceBridgeModel::unsupported();
+            cx.notify();
+            return;
+        };
+        self.device_status.refresh(source.as_ref());
+        cx.notify();
+    }
+
+    /// 读取本地免密登录的真实运行时设置；`after_conflict` 为真时是 409 后的自动刷新，
+    /// 保留冲突提示。读取失败只显示真实错误，不保留旧值或伪造开关。
+    fn start_security_load(&mut self, after_conflict: bool, cx: &mut Context<Self>) {
+        let token = if after_conflict {
+            self.security.begin_refresh()
+        } else {
+            self.security.begin_load()
+        };
+        let Some(token) = token else {
+            return;
+        };
+        let Some(source) = self.security_source.clone() else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .get_local_bootstrap()
+                .await
+                .map_err(SettingsError::from);
+            let _ = this.update(cx, |page, cx| {
+                let auth_required = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(SettingsError::requires_auth);
+                if page.security.apply_load(token, result) {
+                    if auth_required {
+                        cx.emit(SettingsEvent::AuthRequired);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 用户点击切换按钮：只进入二次确认，不发出请求。
+    fn request_security_toggle(&mut self, cx: &mut Context<Self>) {
+        if self.security.request_toggle().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 取消待确认的切换。
+    fn cancel_security_confirmation(&mut self, cx: &mut Context<Self>) {
+        if self.security.cancel_confirmation() {
+            cx.notify();
+        }
+    }
+
+    /// 用户在二次确认中明确同意后，发出带 `expectedRevision` 的真实 PUT；
+    /// 只有服务端返回的视图才会更新界面，409 时重新读取并保留冲突提示。
+    fn confirm_security_toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(save) = self.security.begin_save() else {
+            return;
+        };
+        let Some(source) = self.security_source.clone() else {
+            return;
+        };
+        let token = save.token;
+        let enabled = save.enabled;
+        let expected_revision = save.expected_revision;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source
+                .update_local_bootstrap(enabled, expected_revision)
+                .await
+                .map_err(SettingsError::from);
+            let _ = this.update(cx, |page, cx| {
+                let auth_required = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(SettingsError::requires_auth);
+                let follow_up = page.security.apply_save(token, result);
+                if follow_up == SecuritySaveFollowUp::Refresh {
+                    page.start_security_load(true, cx);
+                }
+                if auth_required {
+                    cx.emit(SettingsEvent::AuthRequired);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 开始一次真实检查；检查/准备/安装进行中或已准备好待安装时忽略。
@@ -2326,6 +2495,8 @@ impl SettingsPage {
                 self.connection_section(palette, lang, cx),
                 |this, section| this.child(section),
             )
+            .child(self.device_section(palette, lang, cx))
+            .child(self.security_section(palette, lang, cx))
             .child(self.about_section(palette, lang))
             .child(self.update_section(palette, lang, cx))
             .when_some(account, |this, account| this.child(account))
@@ -2796,6 +2967,425 @@ impl SettingsPage {
 
         section = section.child(card);
         Some(section.into_any_element())
+    }
+
+    /// “设备桥与远程能力”区块：只读展示宿主注入的真实快照，不提供未实现的开关，
+    /// 也不显示猜测的在线/远程控制按钮；唯一交互是重新读取 source 的刷新按钮。
+    fn device_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let heading = apply_type(
+            div().min_w_0().text_color(color(palette.label.primary)),
+            DSH_TYPE_COMPACT_STRONG,
+        )
+        .child(device_text(lang, DeviceText::SectionTitle));
+        let mut card = settings_card(palette);
+        match device_section_content(self.device_status.state(), lang) {
+            DeviceSectionContent::Notice {
+                title,
+                hint,
+                detail,
+                is_error,
+            } => {
+                let title_color = if is_error {
+                    palette.accessible.error
+                } else {
+                    palette.label.primary
+                };
+                let mut notice = device_notice(palette, title_color, &title, &hint);
+                if let Some(detail) = detail {
+                    notice = notice.child(device_detail(palette, detail));
+                }
+                card = card.child(notice);
+            }
+            DeviceSectionContent::Snapshot(view) => {
+                let (icon, foreground) = device_status_icon(palette, view.summary);
+                card = card.child(device_status_line(
+                    cx,
+                    icon,
+                    view.status_text.clone(),
+                    foreground,
+                ));
+                for row in &view.rows {
+                    card = card.child(device_info_line(
+                        palette,
+                        cx,
+                        row.label.clone(),
+                        row.value.clone(),
+                    ));
+                }
+                for note in &view.notes {
+                    card = card.child(settings_note(palette, note.clone()));
+                }
+                card = card.child(settings_note(palette, view.privacy_note.clone()));
+            }
+        }
+        if self.device_status_source.is_some() {
+            let label = device_text(lang, DeviceText::Refresh);
+            card = card.child(
+                Button::outline("settings-device-refresh", palette)
+                    .label(label)
+                    .size(ButtonSize::Sm)
+                    .accessibility_id("settings-device-refresh")
+                    .aria_label(label)
+                    .on_click(cx.listener(
+                        |this: &mut SettingsPage,
+                         _event: &ClickEvent,
+                         _window: &mut Window,
+                         cx: &mut Context<SettingsPage>| {
+                            this.refresh_device_status(cx);
+                        },
+                    )),
+            );
+        }
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(heading)
+            .child(settings_note(
+                palette,
+                device_text(lang, DeviceText::SectionDescription),
+            ))
+            .child(card)
+            .into_any_element()
+    }
+
+    /// “本地免密登录（local_bootstrap）”安全区：只展示服务端返回的该键真实字段。
+    ///
+    /// - 没有 client 时只显示“不可用”，不渲染开关；
+    /// - 读取失败（401/403/400/503/…）只显示本地化的真实错误，不显示旧值或开关；
+    /// - 切换必须先经过二次确认；确认后才发 PUT，并显示服务端返回的生效/待重启状态；
+    /// - 409 由 [`SettingsPage::confirm_security_toggle`] 触发刷新并保留冲突提示。
+    #[allow(clippy::too_many_lines)]
+    fn security_section(
+        &self,
+        palette: DshPalette,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let heading = apply_type(
+            div().min_w_0().text_color(color(palette.label.primary)),
+            DSH_TYPE_COMPACT_STRONG,
+        )
+        .child(local_bootstrap::text(lang, SecurityText::SectionTitle));
+        let mut card = settings_card(palette);
+        match self.security.state() {
+            LocalBootstrapState::NotProvided => {
+                card = card.child(device_notice(
+                    palette,
+                    palette.label.primary,
+                    local_bootstrap::text(lang, SecurityText::NoSourceTitle),
+                    local_bootstrap::text(lang, SecurityText::NoSourceHint),
+                ));
+            }
+            LocalBootstrapState::Loading => {
+                card = card.child(device_status_line(
+                    cx,
+                    IconKind::Spinner,
+                    local_bootstrap::text(lang, SecurityText::Loading).to_owned(),
+                    palette.label.secondary,
+                ));
+            }
+            LocalBootstrapState::Failed(error) => {
+                let (title, hint) =
+                    local_bootstrap::error_notice(lang, error, SecurityErrorAction::Load);
+                card = card.child(device_notice(
+                    palette,
+                    palette.accessible.error,
+                    &title,
+                    hint,
+                ));
+            }
+            LocalBootstrapState::Ready(view) => {
+                // 当前是否允许本地免密只由服务端的 effective 决定；开启是高风险状态，
+                // 用警告色而不是成功色。
+                let (icon, foreground, effective_text) = if view.effective {
+                    (
+                        IconKind::TriangleAlert,
+                        palette.accessible.warning,
+                        local_bootstrap::text(lang, SecurityText::ValueEffectiveEnabled),
+                    )
+                } else {
+                    (
+                        IconKind::CircleCheck,
+                        palette.accessible.success,
+                        local_bootstrap::text(lang, SecurityText::ValueEffectiveDisabled),
+                    )
+                };
+                card = card.child(device_status_line(
+                    cx,
+                    icon,
+                    effective_text.to_owned(),
+                    foreground,
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::EffectiveLabel).to_owned(),
+                    effective_text.to_owned(),
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::StoredLabel).to_owned(),
+                    local_bootstrap::on_off(lang, view.stored).to_owned(),
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::DefaultLabel).to_owned(),
+                    local_bootstrap::on_off(lang, view.default).to_owned(),
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::SourceLabel).to_owned(),
+                    local_bootstrap::source_label(lang, view.source).to_owned(),
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::RequiresRestartLabel).to_owned(),
+                    local_bootstrap::yes_no(lang, view.requires_restart).to_owned(),
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::RestartPendingLabel).to_owned(),
+                    local_bootstrap::yes_no(lang, view.restart_pending).to_owned(),
+                ));
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::RevisionLabel).to_owned(),
+                    view.revision.to_string(),
+                ));
+                let updated_at = local_bootstrap::format_updated_at(view.updated_at)
+                    .unwrap_or_else(|| {
+                        local_bootstrap::text(lang, SecurityText::NeverSaved).to_owned()
+                    });
+                card = card.child(device_info_line(
+                    palette,
+                    cx,
+                    local_bootstrap::text(lang, SecurityText::UpdatedAtLabel).to_owned(),
+                    updated_at,
+                ));
+                if view.pending_restart() {
+                    let pending_key = if view.stored {
+                        SecurityText::PendingNoticeEnable
+                    } else {
+                        SecurityText::PendingNoticeDisable
+                    };
+                    card = card.child(device_status_line(
+                        cx,
+                        IconKind::TriangleAlert,
+                        local_bootstrap::text(lang, pending_key).to_owned(),
+                        palette.accessible.warning,
+                    ));
+                }
+                if view.requires_restart {
+                    card = card.child(settings_note(
+                        palette,
+                        local_bootstrap::text(lang, SecurityText::RequiresRestartNote),
+                    ));
+                }
+                card = card.child(settings_note(
+                    palette,
+                    local_bootstrap::text(lang, SecurityText::RiskEnabled),
+                ));
+                card = card.child(settings_note(
+                    palette,
+                    local_bootstrap::text(lang, SecurityText::RiskDisabled),
+                ));
+                card = card.child(settings_note(
+                    palette,
+                    local_bootstrap::text(lang, SecurityText::RiskRemote),
+                ));
+                card = card.child(settings_note(
+                    palette,
+                    local_bootstrap::text(lang, SecurityText::PrivacyNote),
+                ));
+                if self.security.saved() {
+                    let (icon, foreground) = if view.pending_restart() {
+                        (IconKind::TriangleAlert, palette.accessible.warning)
+                    } else {
+                        (IconKind::CircleCheck, palette.accessible.success)
+                    };
+                    card = card.child(device_status_line(
+                        cx,
+                        icon,
+                        local_bootstrap::text(lang, local_bootstrap::saved_notice(view)).to_owned(),
+                        foreground,
+                    ));
+                }
+                if let Some(target) = self.security.confirmation_target() {
+                    let (title_key, body_key, button_key) = if target {
+                        (
+                            SecurityText::ConfirmEnableTitle,
+                            SecurityText::ConfirmEnableBody,
+                            SecurityText::ConfirmEnableButton,
+                        )
+                    } else {
+                        (
+                            SecurityText::ConfirmDisableTitle,
+                            SecurityText::ConfirmDisableBody,
+                            SecurityText::ConfirmDisableButton,
+                        )
+                    };
+                    let mut confirm = device_notice(
+                        palette,
+                        palette.accessible.warning,
+                        local_bootstrap::text(lang, title_key),
+                        local_bootstrap::text(lang, body_key),
+                    );
+                    confirm = confirm.child(device_detail(
+                        palette,
+                        local_bootstrap::text(lang, SecurityText::ConfirmCasNote).to_owned(),
+                    ));
+                    if view.pending_restart() {
+                        confirm = confirm.child(device_detail(
+                            palette,
+                            local_bootstrap::text(lang, SecurityText::ConfirmPendingClearsNote)
+                                .to_owned(),
+                        ));
+                    }
+                    let confirm_button = if target {
+                        Button::primary("settings-local-bootstrap-confirm", palette)
+                    } else {
+                        Button::danger("settings-local-bootstrap-confirm", palette)
+                    };
+                    confirm = confirm.child(
+                        div()
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap(px(DSH_SPACE_8))
+                            .child(
+                                confirm_button
+                                    .label(local_bootstrap::text(lang, button_key))
+                                    .size(ButtonSize::Sm)
+                                    .accessibility_id("settings-local-bootstrap-confirm")
+                                    .on_click(cx.listener(
+                                        |this: &mut SettingsPage,
+                                         _event: &ClickEvent,
+                                         _window: &mut Window,
+                                         cx: &mut Context<SettingsPage>| {
+                                            this.confirm_security_toggle(cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::outline("settings-local-bootstrap-cancel", palette)
+                                    .label(local_bootstrap::text(lang, SecurityText::Cancel))
+                                    .size(ButtonSize::Sm)
+                                    .accessibility_id("settings-local-bootstrap-cancel")
+                                    .on_click(cx.listener(
+                                        |this: &mut SettingsPage,
+                                         _event: &ClickEvent,
+                                         _window: &mut Window,
+                                         cx: &mut Context<SettingsPage>| {
+                                            this.cancel_security_confirmation(cx);
+                                        },
+                                    )),
+                            ),
+                    );
+                    card = card.child(confirm);
+                } else {
+                    let target = self
+                        .security
+                        .view()
+                        .map(|ready| ready.next_value())
+                        .unwrap_or(false);
+                    let toggle_key = local_bootstrap::toggle_action_notice(view);
+                    let toggle_label = local_bootstrap::text(lang, toggle_key);
+                    let toggle_button = if target {
+                        Button::primary("settings-local-bootstrap-toggle", palette)
+                    } else {
+                        Button::outline("settings-local-bootstrap-toggle", palette)
+                    };
+                    card = card.child(
+                        toggle_button
+                            .label(toggle_label)
+                            .size(ButtonSize::Sm)
+                            .disabled(!self.security.can_request_change())
+                            .accessibility_id("settings-local-bootstrap-toggle")
+                            .aria_label(toggle_label)
+                            .on_click(cx.listener(
+                                |this: &mut SettingsPage,
+                                 _event: &ClickEvent,
+                                 _window: &mut Window,
+                                 cx: &mut Context<SettingsPage>| {
+                                    this.request_security_toggle(cx);
+                                },
+                            )),
+                    );
+                }
+                if self.security.is_saving() {
+                    card = card.child(device_status_line(
+                        cx,
+                        IconKind::Spinner,
+                        local_bootstrap::text(lang, SecurityText::Saving).to_owned(),
+                        palette.label.secondary,
+                    ));
+                }
+            }
+        }
+        // 保存失败的提示在 Ready（保留旧视图）与 409 刷新中的 Loading 都会显示；
+        // 读取本身失败时由上面的状态分支给出错误，避免重复。
+        if let Some(error) = self.security.save_error()
+            && !matches!(self.security.state(), LocalBootstrapState::Failed(_))
+        {
+            let (title, hint) =
+                local_bootstrap::error_notice(lang, error, SecurityErrorAction::Save);
+            card = card.child(device_notice(
+                palette,
+                palette.accessible.error,
+                &title,
+                hint,
+            ));
+        }
+        if self.security_source.is_some()
+            && !self.security.is_saving()
+            && !matches!(self.security.state(), LocalBootstrapState::Loading)
+        {
+            let label_key = if matches!(self.security.state(), LocalBootstrapState::Failed(_)) {
+                SecurityText::Retry
+            } else {
+                SecurityText::Refresh
+            };
+            let label = local_bootstrap::text(lang, label_key);
+            card = card.child(
+                Button::outline("settings-local-bootstrap-refresh", palette)
+                    .label(label)
+                    .size(ButtonSize::Sm)
+                    .accessibility_id("settings-local-bootstrap-refresh")
+                    .aria_label(label)
+                    .on_click(cx.listener(
+                        |this: &mut SettingsPage,
+                         _event: &ClickEvent,
+                         _window: &mut Window,
+                         cx: &mut Context<SettingsPage>| {
+                            this.start_security_load(false, cx);
+                        },
+                    )),
+            );
+        }
+        div()
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(DSH_SPACE_10))
+            .child(heading)
+            .child(settings_note(
+                palette,
+                local_bootstrap::text(lang, SecurityText::SectionDescription),
+            ))
+            .child(card)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3643,6 +4233,126 @@ fn status_line(
                 DSH_TYPE_SMALL,
             )
             .child(text(lang, key)),
+        )
+        .into_any_element()
+}
+
+/// 设备状态的图标与前景色：只有真实在线才用成功色，错误用错误色，其余为中性/提示色。
+fn device_status_icon(
+    palette: DshPalette,
+    summary: DeviceBridgeSummary,
+) -> (IconKind, &'static str) {
+    match summary {
+        DeviceBridgeSummary::Connected => (IconKind::CircleCheck, palette.accessible.success),
+        DeviceBridgeSummary::Failed => (IconKind::CircleAlert, palette.accessible.error),
+        DeviceBridgeSummary::Revoked
+        | DeviceBridgeSummary::Unauthorized
+        | DeviceBridgeSummary::Incompatible
+        | DeviceBridgeSummary::Replaced
+        | DeviceBridgeSummary::RestartRequired => {
+            (IconKind::TriangleAlert, palette.accessible.warning)
+        }
+        DeviceBridgeSummary::Starting
+        | DeviceBridgeSummary::Connecting
+        | DeviceBridgeSummary::Retrying => (IconKind::Spinner, palette.label.secondary),
+        DeviceBridgeSummary::LocalMode
+        | DeviceBridgeSummary::Disabled
+        | DeviceBridgeSummary::WaitingForSignIn
+        | DeviceBridgeSummary::Stopped
+        | DeviceBridgeSummary::NotStarted => (IconKind::Info, palette.label.secondary),
+    }
+}
+
+fn device_status_line(
+    cx: &App,
+    icon: IconKind,
+    label: String,
+    foreground: &'static str,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap(px(DSH_SPACE_8))
+        .child(Icon::new(icon).size(14.0).color(color(foreground)))
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(foreground)),
+                DSH_TYPE_SMALL,
+            )
+            .child(label),
+        )
+        .into_any_element()
+}
+
+fn device_detail(palette: DshPalette, detail: String) -> AnyElement {
+    apply_type(
+        div()
+            .min_w_0()
+            .whitespace_normal()
+            .text_color(color(palette.label.tertiary)),
+        DSH_TYPE_MICRO,
+    )
+    .child(detail)
+    .into_any_element()
+}
+
+fn device_notice(palette: DshPalette, title_color: &'static str, title: &str, hint: &str) -> Div {
+    div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(DSH_SPACE_4))
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(title_color)),
+                DSH_TYPE_SMALL_STRONG,
+            )
+            .child(title.to_owned()),
+        )
+        .child(
+            apply_type(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(hint.to_owned()),
+        )
+}
+
+fn device_info_line(palette: DshPalette, cx: &App, label: String, value: String) -> AnyElement {
+    div()
+        .flex_row_dir(cx)
+        .items_start()
+        .gap(px(DSH_SPACE_8))
+        .w_full()
+        .min_w_0()
+        .child(
+            apply_type(
+                div().flex_none().text_color(color(palette.label.secondary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(label),
+        )
+        .child(
+            apply_type(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(color(palette.label.primary)),
+                DSH_TYPE_SMALL,
+            )
+            .child(value),
         )
         .into_any_element()
 }

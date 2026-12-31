@@ -19,7 +19,14 @@ use crate::knowledge::{
     UpdateKnowledgeDocumentRequest,
 };
 use crate::market::{MarketPage, MarketQuery};
+use crate::mcp_plugins::{
+    McpServer, McpServerInput, McpServerList, McpServerStatus, McpServerTools,
+};
 use crate::media::{MediaAsset, MediaContent, MediaPage, MediaQuery, UploadMediaRequest};
+use crate::media_library::{
+    MediaCopyConflict, MediaFolder, MediaFolderDeleted, MediaFolderUpdate, MediaProperties,
+    MediaShare, MediaShareCreated, MediaTag, MediaTagMode,
+};
 use crate::memory::{
     MemoryCreateRequest, MemoryItem, MemoryListResponse, MemoryPurgeRequest, MemoryQuery,
     MemoryUpdateRequest,
@@ -1163,7 +1170,9 @@ pub trait ChironClient: Send + Sync {
     /// `capabilities` reports which backing stores are injected; it is presence only, not a
     /// health check. `capabilities.tool_preferences` says whether enable/disable can be saved.
     ///
-    /// There is no install/uninstall, OAuth, or MCP operation here: those are not implemented.
+    /// There is no install/uninstall or OAuth operation here. MCP server management is a
+    /// separate admin API (`/v1/plugins/mcp`, see [`ChironClient::list_mcp_servers`] and
+    /// friends); this inventory only reports the `use_mcp` proxy tool when it is registered.
     /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
     /// failures keep the token and map to [`ClientError::HttpStatus`], and a malformed or
     /// inconsistent payload maps to [`ClientError::InvalidResponse`].
@@ -1185,8 +1194,10 @@ pub trait ChironClient: Send + Sync {
     /// freshly merged inventory (with every registered tool's enabled state and the same safe
     /// provider/capability fields as [`ChironClient::get_plugins`]), so callers can re-render
     /// from an authoritative server response. A gateway without a preference store answers 503;
-    /// without an agent service it answers 503 as well. There is no bulk, install, or MCP
-    /// operation.
+    /// without an agent service it answers 503 as well. There is no bulk or install operation;
+    /// MCP server management is the separate admin `/v1/plugins/mcp` API. Tool names are
+    /// treated as one opaque path segment, so `use_mcp` and `mcp:<server>/<tool>` preference
+    /// keys are percent-encoded and routed unchanged.
     ///
     /// A 401 drops the stored token and returns [`ClientError::Unauthenticated`]; other gateway
     /// failures keep the token and map to [`ClientError::HttpStatus`]; a malformed payload maps
@@ -1202,6 +1213,118 @@ pub trait ChironClient: Send + Sync {
         let _ = (name, enabled);
         Err(ClientError::Unsupported(
             "tool enable/disable is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the tenant's real MCP server configurations: `GET /v1/plugins/mcp`.
+    ///
+    /// Admin only: the gateway requires an interactive session with `admin:write`; an API key
+    /// or insufficient role is HTTP 403, which keeps the token. A 401 drops the stored token
+    /// and returns [`ClientError::Unauthenticated`]. Other failures map to
+    /// [`ClientError::HttpStatus`] (503 `mcp_store_unavailable` when the gateway has no MCP
+    /// store injected). Unknown/missing response fields or duplicate server ids map to
+    /// [`ClientError::InvalidResponse`]. `env` contains environment variable names only;
+    /// values are never returned by the gateway.
+    ///
+    /// Implementations that do not support this endpoint inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_mcp_servers(&self) -> Result<McpServerList, ClientError> {
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create one MCP server configuration: `POST /v1/plugins/mcp`.
+    ///
+    /// [`McpServerInput::id`] is required (a missing id is rejected locally with
+    /// [`ClientError::Config`] without sending a request). The gateway answers 201 with the
+    /// stored view, 400 for invalid configuration (for example a relative `program`, a script
+    /// extension, malformed env/tool names, out-of-range limits, or an env name that does not
+    /// exist in the gateway process), 409 for a duplicate id or the per-tenant limit, 403 for
+    /// non-admin / API-key callers and 503 without a store. The gateway stores the approval
+    /// policy as `require_for_all`; `env` must list variable names, never values.
+    async fn create_mcp_server(&self, input: &McpServerInput) -> Result<McpServer, ClientError> {
+        let _ = input;
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one MCP server configuration: `GET /v1/plugins/mcp/{id}`.
+    ///
+    /// A missing server (or one owned by another tenant) answers 404 `not_found`.
+    async fn get_mcp_server(&self, id: &str) -> Result<McpServer, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Replace one MCP server configuration: `PUT /v1/plugins/mcp/{id}`.
+    ///
+    /// The body is a full replacement. When [`McpServerInput::id`] is present it must equal
+    /// `id` (a mismatch is rejected locally with [`ClientError::Config`] and sends nothing);
+    /// when equal it is omitted from the wire body. Errors follow
+    /// [`ChironClient::create_mcp_server`]; an unknown `id` answers 404.
+    async fn update_mcp_server(
+        &self,
+        id: &str,
+        input: &McpServerInput,
+    ) -> Result<McpServer, ClientError> {
+        let _ = (id, input);
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one MCP server configuration: `DELETE /v1/plugins/mcp/{id}`.
+    ///
+    /// The gateway answers 204 (real irreversible delete, audited); an unknown `id` answers
+    /// 404. A non-204 success payload is not interpreted.
+    async fn delete_mcp_server(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read the real MCP server status snapshot: `GET /v1/plugins/mcp/{id}/status`.
+    ///
+    /// This does **not** trigger a connection: an enabled server reports `idle` (or the
+    /// engine's real last phase) and a disabled one reports `disabled`. `phase` is never
+    /// guessed; unknown phase strings are preserved in `McpServerPhase::Unknown`.
+    async fn get_mcp_server_status(&self, id: &str) -> Result<McpServerStatus, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Trigger one real MCP server health check: `GET /v1/plugins/mcp/{id}/health`.
+    ///
+    /// The gateway launches the configured program once, runs lazy discovery, returns the
+    /// real phase/error (`unavailable` plus a redacted `error` when the server cannot start
+    /// or discovery fails) and shuts the child process down before answering. A failed
+    /// server is still HTTP 200 with `phase = unavailable`; only auth/not-found/store
+    /// failures are [`ClientError::HttpStatus`].
+    async fn check_mcp_server_health(&self, id: &str) -> Result<McpServerStatus, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Discover the real tools of one MCP server: `GET /v1/plugins/mcp/{id}/tools`.
+    ///
+    /// The gateway triggers real `list_capabilities`, returns the allowed/discovered tools
+    /// (name, capability `mcp:<server>/<tool>`, description, JSON input schema, advisory
+    /// read-only/destructive hints, and whether approval is required) together with the
+    /// phase/error observed afterwards, then shuts the child process down. An unavailable
+    /// server is still HTTP 200 with `phase = unavailable`, an error and an empty tool list.
+    async fn list_mcp_server_tools(&self, id: &str) -> Result<McpServerTools, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "MCP server management is not supported by this client implementation".to_owned(),
         ))
     }
 
@@ -2361,6 +2484,273 @@ pub trait ChironClient: Send + Sync {
         let _ = id;
         Err(ClientError::Unsupported(
             "media deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's media folders: `GET /v1/media/folders`.
+    ///
+    /// The response `{items, total}` must be internally consistent (no duplicate ids, every
+    /// folder valid). A 401 drops the stored token; other failures keep it and map to
+    /// [`ClientError::HttpStatus`].
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_folders(&self) -> Result<Vec<MediaFolder>, ClientError> {
+        Err(ClientError::Unsupported(
+            "media folder listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a media folder: `POST /v1/media/folders` with `{name, parentId?}`.
+    ///
+    /// `parent_id = None` creates a folder directly under the root. Duplicate sibling names
+    /// answer 409, invalid names 400, and a missing parent 404. A 401 drops the stored token.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<MediaFolder, ClientError> {
+        let _ = (name, parent_id);
+        Err(ClientError::Unsupported(
+            "media folder creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Rename / move a media folder: `PUT /v1/media/folders/{id}`.
+    ///
+    /// Omitted update fields stay unchanged; `parent_id = Some(None)` moves the folder to the
+    /// root. Conflicts (duplicate sibling name, cycle) answer 409; invalid input 400.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn update_folder(
+        &self,
+        id: &str,
+        update: &MediaFolderUpdate,
+    ) -> Result<MediaFolder, ClientError> {
+        let _ = (id, update);
+        Err(ClientError::Unsupported(
+            "media folder updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete one media folder: `DELETE /v1/media/folders/{id}[?cascade=1]`.
+    ///
+    /// Without `cascade` a non-empty folder answers 409. With `cascade = true` the server
+    /// deletes the folder, its subfolders and all contained assets, and reports the real
+    /// number of deleted assets; callers must obtain explicit user confirmation first.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_folder(
+        &self,
+        id: &str,
+        cascade: bool,
+    ) -> Result<MediaFolderDeleted, ClientError> {
+        let _ = (id, cascade);
+        Err(ClientError::Unsupported(
+            "media folder deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's tags: `GET /v1/media/tags`.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_tags(&self) -> Result<Vec<MediaTag>, ClientError> {
+        Err(ClientError::Unsupported(
+            "media tag listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a tag: `POST /v1/media/tags` with `{name}` (the server normalizes the name and
+    /// answers 409 for a duplicate).
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_tag(&self, name: &str) -> Result<MediaTag, ClientError> {
+        let _ = name;
+        Err(ClientError::Unsupported(
+            "media tag creation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Rename a tag: `PUT /v1/media/tags/{id}` with `{name}`.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn update_tag(&self, id: &str, name: &str) -> Result<MediaTag, ClientError> {
+        let _ = (id, name);
+        Err(ClientError::Unsupported(
+            "media tag updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Delete a tag: `DELETE /v1/media/tags/{id}` (associations are removed with it, 204).
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn delete_tag(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media tag deletion is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read the tags currently attached to one asset: `GET /v1/media/{id}/tags`.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_media_tags(&self, id: &str) -> Result<Vec<MediaTag>, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media tag reads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Set / add / remove tags on one asset: `POST /v1/media/{id}/tags` with `{tags, mode}`.
+    ///
+    /// Returns the asset's complete tag list after the change. Unknown names in `remove` mode
+    /// are ignored; other modes create missing tags. More than 50 tags answer 400.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn set_media_tags(
+        &self,
+        id: &str,
+        tags: &[String],
+        mode: MediaTagMode,
+    ) -> Result<Vec<MediaTag>, ClientError> {
+        let _ = (id, tags, mode);
+        Err(ClientError::Unsupported(
+            "media tag updates are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Read one asset's safe properties: `GET /v1/media/{id}/properties`.
+    ///
+    /// Returns filename, MIME / media type, size, SHA-256, folder id + display path, tags and
+    /// creation time; never the storage key or a server path. Unknown / foreign ids answer 404.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_media_properties(&self, id: &str) -> Result<MediaProperties, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media properties are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Download one asset's real content: `GET /v1/media/{id}/content?download=1`.
+    ///
+    /// The gateway answers JSON + canonical base64 even with `download=1` (the query only adds
+    /// `Content-Disposition: attachment`); the client strictly decodes it into
+    /// [`MediaContent::data`] and checks the decoded size. Missing / foreign ids answer 404; a
+    /// 401 drops the stored token.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn download_media(&self, id: &str) -> Result<MediaContent, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media downloads are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Move one asset: `POST /v1/media/{id}/move` with `{folderId}` (`None` = root).
+    ///
+    /// Returns the updated asset metadata (with its new `folderId`). A missing target folder
+    /// answers 404; no asset bytes are copied.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn move_media(
+        &self,
+        id: &str,
+        folder_id: Option<&str>,
+    ) -> Result<MediaAsset, ClientError> {
+        let _ = (id, folder_id);
+        Err(ClientError::Unsupported(
+            "media moves are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Copy one asset as a new asset: `POST /v1/media/{id}/copy` with `{folderId?, conflict}`.
+    ///
+    /// The server copies the real bytes. `conflict = Fail` answers 409 for a same-named asset
+    /// in the target folder; `Rename` produces `stem (1).ext`; `Overwrite` deletes the
+    /// same-named asset in the target folder and must be explicitly confirmed by the caller.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn copy_media(
+        &self,
+        id: &str,
+        folder_id: Option<&str>,
+        conflict: MediaCopyConflict,
+    ) -> Result<MediaAsset, ClientError> {
+        let _ = (id, folder_id, conflict);
+        Err(ClientError::Unsupported(
+            "media copies are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Create a read-only share: `POST /v1/media/{id}/shares` with `{ttlSeconds?}`.
+    ///
+    /// The returned [`MediaShareCreated`] carries the plaintext token / URL exactly once; list
+    /// calls never expose them. TTL defaults to 7 days and must be within 60 seconds and 30
+    /// days (the gateway answers 400 / 404 otherwise).
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn create_share(
+        &self,
+        id: &str,
+        ttl_seconds: Option<u64>,
+    ) -> Result<MediaShareCreated, ClientError> {
+        let _ = (id, ttl_seconds);
+        Err(ClientError::Unsupported(
+            "media shares are not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// List the signed-in user's shares: `GET /v1/media/shares` (never contains tokens).
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn list_shares(&self) -> Result<Vec<MediaShare>, ClientError> {
+        Err(ClientError::Unsupported(
+            "media share listing is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Revoke a share: `DELETE /v1/media/shares/{id}` (idempotent, 204).
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn revoke_share(&self, id: &str) -> Result<(), ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media share revocation is not supported by this client implementation".to_owned(),
+        ))
+    }
+
+    /// Fetch a thumbnail: `GET /v1/media/{id}/thumbnail`.
+    ///
+    /// The current gateway answers 501 `not_implemented`; callers must show that the server
+    /// does not support thumbnails instead of fabricating an image. If a future gateway returns
+    /// raw image bytes, they are returned verbatim. A 401 drops the stored token; missing /
+    /// foreign ids answer 404.
+    ///
+    /// Implementations that do not support media inherit a default that returns
+    /// [`ClientError::Unsupported`]; the built-in native and wasm clients override it.
+    async fn get_media_thumbnail(&self, id: &str) -> Result<Vec<u8>, ClientError> {
+        let _ = id;
+        Err(ClientError::Unsupported(
+            "media thumbnails are not supported by this client implementation".to_owned(),
         ))
     }
 

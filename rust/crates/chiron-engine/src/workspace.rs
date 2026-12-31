@@ -25,13 +25,25 @@
 //! 写入、编辑、创建、改名、删除或搜索；目录列举隐藏敏感项，遍历与搜索不会进入敏感目录，
 //! Git 状态隐藏敏感条目，Git diff 在 pathspec 中排除敏感路径。它们与工具共享路径守卫、
 //! 符号链接/目录联接拒绝、大小上限与“不返回宿主机绝对路径”的约束。搜索跳过二进制/
-//! 非 UTF-8/超限文件。
+//! 非 UTF-8/超限文件。任何路径在 canonicalize 之后都会对真实的工作区相对组件再次执行
+//! 同一套敏感规则，并拒绝真实名称与请求名称不一致的别名（大小写除外），因此 Windows
+//! 8.3 短名（如 `CREDEN~1.JSO`）、尾点/尾空格与重解析别名不能绕过敏感路径限制。
+//! 文件打开后还会按句柄元数据校验硬链接数：多于一个硬链接即拒绝读取、搜索、写入或编辑，
+//! 因为普通文件名可能通过硬链接指向工作区外的敏感文件（如 `.ssh/id_rsa`）。
 //!
-//! [`Workspace::git_status`] 与 [`Workspace::git_diff`] 只读地调用系统 `git` CLI：可执行文件
-//! 名与子命令/参数固定，不经过 shell；仅以工作区根为 `-C` 目标，禁用可选锁、外部 diff、
-//! textconv、fsmonitor 与全局/系统配置，要求仓库顶层就是工作区根，并施加超时与输出上限。
-//! 本机没有 git、目标不是仓库或仓库根在工作区之外时返回明确错误，绝不返回假成功；
-//! 不提供任何 Git 写操作。Git 输出不会包含敏感路径的名称（status）或内容（diff）。
+//! [`Workspace::git_status`]、[`Workspace::git_diff`] 与 [`Workspace::git_log`] 只读地调用系统
+//! `git` CLI：可执行文件名与子命令/参数固定，不经过 shell；仅以工作区根为 `-C` 目标，禁用
+//! 可选锁、外部 diff、textconv、fsmonitor 与全局/系统配置，要求仓库顶层就是工作区根，并施加
+//! 超时与输出上限。本机没有 git、目标不是仓库或仓库根在工作区之外时返回明确错误，绝不返回
+//! 假成功。[`Workspace::git_commit`]、[`Workspace::git_branch`] 与 [`Workspace::git_restore`]
+//! 提供受守卫的 Git 写操作（注册为需要审批的工具）：固定子命令、不经过 shell、禁用 hooks/
+//! 签名/外部 diff，拒绝越界与敏感路径，`git_commit` 失败时恢复 index 快照。Git 输出不会包含
+//! 敏感路径的名称（status/log 过滤）或内容（diff）。执行任何 git 子命令前还会读取仓库本地
+//! 生效配置（含 include、仓库本地配置与存在的 `.git/config.worktree`）；只要存在
+//! `filter.*.clean`、`filter.*.smudge` 或 `filter.*.process` 就拒绝该操作，避免 git
+//! add/restore/commit 等触发仓库指定的外部程序。配置检查与随后的 git 子命令之间仍存在
+//! 仓库配置被并发改写的 TOCTOU 窗口（见 `reject_configured_git_filters`）。
+//! status/diff 报告或输出的路径同样按真实（canonical）名称复检，短名别名条目会被隐藏或拒绝。
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -106,14 +118,28 @@ pub const WORKSPACE_MUTATION_MAX_SEGMENTS: usize = 64;
 /// 工作台文件管理操作允许的最大相对路径字节数。
 pub const WORKSPACE_MUTATION_MAX_PATH_BYTES: usize = 4096;
 
-/// 只读 Git 状态/差异命令的整体超时（含仓库根预检）。
+/// 只读 Git 命令（status/diff/log 等）的整体超时（含仓库根预检）。
 pub const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Git 写操作（commit/branch/restore）的整体超时。
+pub const GIT_WRITE_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// `git status --porcelain=v2` 原始输出字节上限（256 KiB）。
 pub const GIT_MAX_STATUS_BYTES: usize = 256 * 1024;
 /// Git 状态最多返回的变更条目数；超出时截断并标记 `truncated`。
 pub const GIT_MAX_STATUS_ENTRIES: usize = 500;
 /// `git diff` 输出的最大字节数（512 KiB）；超出返回 [`WorkspaceAccessError::TooLarge`]。
 pub const GIT_MAX_DIFF_BYTES: usize = 512 * 1024;
+/// `git log` 默认返回的提交数。
+pub const GIT_LOG_DEFAULT_LIMIT: usize = 20;
+/// `git log` 允许的最大提交数。
+pub const GIT_LOG_MAX_LIMIT: usize = 100;
+/// `git log` 原始输出字节上限（256 KiB）；超出返回 [`WorkspaceAccessError::TooLarge`]。
+pub const GIT_MAX_LOG_BYTES: usize = 256 * 1024;
+/// `git_commit` 提交信息最大字节数。
+pub const GIT_COMMIT_MESSAGE_MAX_BYTES: usize = 4096;
+/// 单个 Git 写操作（commit 路径列表、restore 路径列表）允许的最大显式路径数。
+pub const GIT_WRITE_MAX_PATHS: usize = 100;
+/// Git 写操作快照 index 的最大字节数（64 MiB）；超出返回 [`WorkspaceAccessError::TooLarge`]。
+pub const GIT_MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
 /// Git 标准错误最多保留的字节数（只用于错误分类，不返回给调用方）。
 const GIT_MAX_STDERR_BYTES: usize = 8 * 1024;
 /// 仓库根预检输出的最大字节数。
@@ -240,7 +266,7 @@ pub enum WorkspaceAccessError {
     /// 工作区根不是 git 仓库的顶层，或仓库根位于工作区之外。
     #[error("{0}")]
     NotARepository(String),
-    /// 只读 git 子命令在超时时间内没有完成。
+    /// git 子命令在超时时间内没有完成。
     #[error("{0}")]
     GitTimeout(String),
 }
@@ -370,6 +396,104 @@ pub struct GitDiff {
     pub bytes: usize,
     /// [`GIT_MAX_DIFF_BYTES`]。
     pub limit: usize,
+}
+
+/// `git log` 中的一条提交摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitCommit {
+    /// 完整提交哈希。
+    pub hash: String,
+    /// 缩写提交哈希。
+    pub short_hash: String,
+    /// 作者名。
+    pub author: String,
+    /// 作者邮箱。
+    pub email: String,
+    /// 作者时间（ISO 8601）。
+    pub date: String,
+    /// 提交主题（第一行）。
+    pub subject: String,
+}
+
+/// 只读 Git 历史（`git log`）结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitLog {
+    /// 请求的提交数上限。
+    pub limit: usize,
+    /// 路径过滤（工作区相对路径）；未过滤时为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// 提交摘要，从新到旧；敏感路径不会作为过滤结果返回。
+    pub commits: Vec<GitCommit>,
+    /// 是否还有更多提交未返回（达到 `limit` 且历史更长）。
+    pub truncated: bool,
+}
+
+/// `git_branch` 的操作类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitBranchAction {
+    /// 创建分支（不切换）。
+    Create,
+    /// 切换到已存在的本地分支。
+    Switch,
+    /// 安全删除已合并的本地分支。
+    Delete,
+}
+
+/// 分支操作结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitBranchResult {
+    /// 执行的操作。
+    pub action: GitBranchAction,
+    /// 目标分支名。
+    pub branch: String,
+    /// 操作前的当前分支；分离 HEAD 时为 `None`。
+    pub previous: Option<String>,
+    /// 操作后的当前分支；分离 HEAD 时为 `None`。
+    pub current: Option<String>,
+    /// 是否真实删除了分支。
+    pub deleted: bool,
+}
+
+/// `git_restore` 的操作类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitRestoreAction {
+    /// 把指定工作区路径恢复到 HEAD 或指定提交（同时恢复 index 与工作树）。
+    Restore,
+    /// `git reset --hard`：丢弃所有未提交的已跟踪改动；需要 `confirm=true`。
+    ResetHard,
+}
+
+/// 恢复操作结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitRestoreResult {
+    /// 执行的操作。
+    pub action: GitRestoreAction,
+    /// 解析后的完整提交哈希。
+    pub commit: String,
+    /// 被恢复的工作区相对路径；`reset_hard` 为空。
+    pub paths: Vec<String>,
+    /// 是否执行了 `reset --hard`。
+    pub reset: bool,
+}
+
+/// 提交结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitCommitResult {
+    /// 新提交的完整哈希。
+    pub commit: String,
+    /// 新提交的缩写哈希。
+    pub short_commit: String,
+    /// 提交主题（第一行）。
+    pub subject: String,
+    /// 提交后的当前分支；分离 HEAD 时为 `None`。
+    pub branch: Option<String>,
+    /// 本次提交包含的工作区相对路径（不含敏感路径）。
+    pub files: Vec<String>,
+    /// 是否跳过了 hooks；当前实现恒为 `true`（`--no-verify` + 禁用 hooksPath）。
+    pub hooks_skipped: bool,
 }
 
 /// 搜索匹配类别。
@@ -549,6 +673,7 @@ impl Workspace {
         if !is_within(&self.root, &canonical) {
             return Err(escape_error("list", rel, "path"));
         }
+        self.reject_resolved_path_alias("list", rel, &relative, &canonical)?;
         if self
             .has_symlink_component(&target)
             .map_err(|error| io_error("list", rel, &error))?
@@ -603,7 +728,8 @@ impl Workspace {
     /// 读取工作区内的一个 UTF-8 文本文件。
     ///
     /// `rel` 必须是工作区相对路径。与 `read_file` 工具共用路径守卫、敏感路径 helper 与
-    /// 符号链接/目录联接拒绝；大于 [`READ_FILE_MAX_BYTES`] 的文件返回
+    /// 符号链接/目录联接拒绝；多硬链接文件按打开的句柄元数据判定并拒绝（可能经普通名字
+    /// 指向工作区外的敏感文件）。大于 [`READ_FILE_MAX_BYTES`] 的文件返回
     /// [`WorkspaceAccessError::TooLarge`]，包含 NUL 字节或非 UTF-8 的文件返回
     /// [`WorkspaceAccessError::NotText`]。
     pub fn read_text_file(&self, rel: &str) -> Result<WorkspaceTextFile, WorkspaceAccessError> {
@@ -619,6 +745,7 @@ impl Workspace {
         if !is_within(&self.root, &canonical) {
             return Err(escape_error("read", rel, "path"));
         }
+        self.reject_resolved_path_alias("read", rel, &relative, &canonical)?;
         if self
             .has_symlink_component(&target)
             .map_err(|error| io_error("read", rel, &error))?
@@ -640,6 +767,7 @@ impl Workspace {
             )));
         }
         let file = File::open(&canonical).map_err(|error| io_error("read", rel, &error))?;
+        reject_hard_link_file("read", rel, &file)?;
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         file.take(READ_FILE_MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
@@ -699,6 +827,17 @@ impl Workspace {
         }
         reject_sensitive_path("write", rel, &self.relative_components(&target))?;
         self.ensure_no_link_components("write", rel, &target)?;
+        let canonical =
+            fs::canonicalize(&target).map_err(|error| io_error("write", rel, &error))?;
+        if !is_within(&self.root, &canonical) {
+            return Err(escape_error("write", rel, "path"));
+        }
+        self.reject_resolved_path_alias(
+            "write",
+            rel,
+            &self.relative_components(&target),
+            &canonical,
+        )?;
         // 复用公开读取守卫：必须已存在、是普通文本文件，并受大小与敏感路径检查约束。
         self.read_text_file(rel)?;
         atomic_write(&target, content.as_bytes())
@@ -822,6 +961,7 @@ impl Workspace {
         if !is_within(&self.root, &source_canonical) {
             return Err(escape_error("rename", from, "source"));
         }
+        self.reject_resolved_path_alias("rename", from, &source_relative, &source_canonical)?;
         let metadata = fs::symlink_metadata(&source_target)
             .map_err(|error| mutation_io_error("rename", from, &error))?;
         let file_type = metadata.file_type();
@@ -881,6 +1021,7 @@ impl Workspace {
         if !is_within(&self.root, &source_canonical) {
             return Err(escape_error("delete", rel, "path"));
         }
+        self.reject_resolved_path_alias("delete", rel, &relative, &source_canonical)?;
         let metadata = fs::symlink_metadata(&target)
             .map_err(|error| mutation_io_error("delete", rel, &error))?;
         let file_type = metadata.file_type();
@@ -948,6 +1089,8 @@ impl Workspace {
         if !is_within(&self.root, &canonical_parent) {
             return Err(escape_error(action, rel, "parent directory"));
         }
+        let parent_relative = &relative[..relative.len() - 1];
+        self.reject_resolved_path_alias(action, rel, parent_relative, &canonical_parent)?;
         let metadata = fs::metadata(&canonical_parent)
             .map_err(|error| mutation_io_error(action, rel, &error))?;
         if !metadata.is_dir() {
@@ -1073,6 +1216,12 @@ impl Workspace {
         if !is_within(&self.root, &canonical) {
             return Err(escape_error(action, rel, "path"));
         }
+        self.reject_resolved_path_alias(
+            action,
+            rel,
+            &self.relative_components(target),
+            &canonical,
+        )?;
         Ok(())
     }
 
@@ -1137,6 +1286,7 @@ impl Workspace {
         if !is_within(&self.root, &canonical) {
             return Err(escape_error("search", rel, "path"));
         }
+        self.reject_resolved_path_alias("search", rel, &relative, &canonical)?;
         if self
             .has_symlink_component(&target)
             .map_err(|error| io_error("search", rel, &error))?
@@ -1168,6 +1318,9 @@ impl Workspace {
         };
         let mut current_relative = relative;
         if metadata.is_file() {
+            // 显式指向多硬链接文件时拒绝；目录遍历中遇到则跳过（见 `SearchState::search_file`）。
+            let opened = File::open(&canonical).map_err(|error| io_error("search", rel, &error))?;
+            reject_hard_link_file("search", rel, &opened)?;
             state.search_file(&canonical, &mut current_relative);
         } else {
             state.walk_dir(&canonical, &mut current_relative, depth)?;
@@ -1233,7 +1386,20 @@ impl Workspace {
         if !output.success {
             return Err(git_failure("status", &output.stderr));
         }
-        parse_git_status(&output.stdout)
+        let mut status = parse_git_status(&output.stdout)?;
+        let before = status.entries.len();
+        status.entries.retain(|entry| {
+            !self.git_path_is_sensitive(&entry.path)
+                && !entry
+                    .orig_path
+                    .as_deref()
+                    .is_some_and(|path| self.git_path_is_sensitive(path))
+        });
+        if status.entries.len() != before {
+            status.truncated = true;
+            status.clean = false;
+        }
+        Ok(status)
     }
 
     /// 只读查询工作区仓库的差异。
@@ -1273,7 +1439,7 @@ impl Workspace {
         if diff
             .lines()
             .filter(|line| line.starts_with("diff --git "))
-            .any(git_diff_header_has_sensitive_path)
+            .any(|line| self.git_diff_header_has_sensitive_path(line))
         {
             return Err(WorkspaceAccessError::InvalidPath(
                 "git diff output contains a sensitive path".to_owned(),
@@ -1320,7 +1486,702 @@ impl Workspace {
         if canonical != self.root() {
             return Err(outside());
         }
+        self.reject_configured_git_filters(deadline)?;
         Ok(())
+    }
+
+    /// 只读查询工作区仓库的提交历史（`git log`）。
+    ///
+    /// 固定使用 `--no-color --no-decorate --no-notes` 与固定字段格式，不经过 shell，不启用
+    /// pager 或仓库外部配置；`limit` 在 `1..=GIT_LOG_MAX_LIMIT`，缺省
+    /// [`GIT_LOG_DEFAULT_LIMIT`]。多取一条用于判断 `truncated`。`path` 可选，必须是工作区
+    /// 相对路径（文件或目录），拒绝越界、敏感路径与符号链接/目录联接组件；目录过滤时通过
+    /// 共享的排除 pathspec 隐藏敏感路径，因此不会返回仅涉及敏感文件的提交。输出超过
+    /// [`GIT_MAX_LOG_BYTES`] 返回 [`WorkspaceAccessError::TooLarge`]；本机没有 git 返回
+    /// [`WorkspaceAccessError::GitUnavailable`]，不是仓库顶层返回
+    /// [`WorkspaceAccessError::NotARepository`]，超时返回 [`WorkspaceAccessError::GitTimeout`]。
+    /// 错误只含固定文案，不回显 stderr 中的宿主机绝对路径。尚无提交的空仓库返回空列表。
+    pub fn git_log(
+        &self,
+        limit: Option<usize>,
+        path: Option<&str>,
+    ) -> Result<GitLog, WorkspaceAccessError> {
+        let limit = limit.unwrap_or(GIT_LOG_DEFAULT_LIMIT);
+        if !(1..=GIT_LOG_MAX_LIMIT).contains(&limit) {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "limit must be between 1 and {GIT_LOG_MAX_LIMIT}"
+            )));
+        }
+        let deadline = Instant::now() + GIT_COMMAND_TIMEOUT;
+        self.ensure_git_repository(deadline)?;
+        let mut normalized_path = None;
+        let mut args = vec![
+            "log".to_owned(),
+            "--no-color".to_owned(),
+            "--no-decorate".to_owned(),
+            "--no-notes".to_owned(),
+            format!("--format={GIT_LOG_FORMAT}"),
+            "-z".to_owned(),
+            format!("-n{}", limit.saturating_add(1)),
+        ];
+        if let Some(path) = path {
+            let target = self.mutation_target("log", path)?;
+            let relative = self.relative_components(&target);
+            reject_sensitive_path("log", path, &relative)?;
+            self.ensure_no_link_components("log", path, &target)?;
+            let relative = self.guarded_resolve_path("log", path, &target, &relative)?;
+            let normalized = display_relative(&relative);
+            args.push("--".to_owned());
+            args.push(git_literal_pathspec(&normalized));
+            args.extend(git_sensitive_exclude_pathspecs());
+            normalized_path = Some(normalized);
+        }
+        // 空仓库（尚无 HEAD）不是错误：明确返回空历史。
+        let head = run_git(
+            self.root(),
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !head.success {
+            return Ok(GitLog {
+                limit,
+                path: normalized_path,
+                commits: Vec::new(),
+                truncated: false,
+            });
+        }
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = run_git(self.root(), &arg_refs, GIT_MAX_LOG_BYTES, deadline)?;
+        if !output.success {
+            return Err(git_failure("log", &output.stderr));
+        }
+        let mut commits = parse_git_log(&output.stdout)?;
+        let truncated = commits.len() > limit;
+        if truncated {
+            commits.truncate(limit);
+        }
+        Ok(GitLog {
+            limit,
+            path: normalized_path,
+            commits,
+            truncated,
+        })
+    }
+
+    /// 在真实工作区仓库中显式暂存并提交。
+    ///
+    /// 调用方必须显式给出非空的 `paths` 列表或 `all=true`（二者不能同时给出）。`message`
+    /// 不能为空/纯空白、不能超过 [`GIT_COMMIT_MESSAGE_MAX_BYTES`] 字节，且不能包含换行与
+    /// 制表符以外的控制字符。每个 `paths` 条目都必须是工作区内相对路径，拒绝 `..`、绝对
+    /// 路径、敏感路径与符号链接/目录联接组件；`all=true` 或目录路径通过共享的排除
+    /// pathspec 排除敏感路径，并在暂存后再次检查 `git diff --cached`，若仍有敏感路径被
+    /// 暂存（例如调用前已暂存）则拒绝提交。提交始终包含整个当前 index（包括调用前已经
+    /// 暂存的改动），`paths`/`all` 只决定本次额外暂存什么。命令固定为 `git add -A -- <paths> <excludes>`
+    /// 与 `git commit --no-verify --no-gpg-sign -m <message>`：不经过 shell，pager/外部 diff 关闭，仓库与
+    /// 系统级 `GIT_CONFIG_*` 被移除，`core.hooksPath` 指向空设备、`commit.gpgsign=false`，
+    /// 因此不运行 hooks（包括 post-commit）且不签名。全局/系统配置被忽略，提交身份必须来自
+    /// 仓库本地配置（`user.name`/`user.email`）或继承的 `GIT_AUTHOR_*`/`GIT_COMMITTER_*` 环境。
+    ///
+    /// 暂存前把 index 快照读入内存；暂存、暂存校验或提交任一步失败（超时、I/O、无改动、
+    /// 敏感路径等）都会把 index 恢复为快照，成功则保留新 index。已写入对象库的悬空对象
+    /// 不回滚。成功返回新提交哈希、缩写、主题、当前分支、提交包含的文件与
+    /// `hooks_skipped=true`。
+    pub fn git_commit(
+        &self,
+        message: &str,
+        paths: Option<&[String]>,
+        all: bool,
+    ) -> Result<GitCommitResult, WorkspaceAccessError> {
+        validate_commit_message(message)?;
+        let paths = paths.filter(|paths| !paths.is_empty());
+        if all && paths.is_some() {
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "choose either an explicit paths list or all=true, not both".to_owned(),
+            ));
+        }
+        if !all && paths.is_none() {
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "git_commit requires an explicit non-empty paths list or all=true".to_owned(),
+            ));
+        }
+        let deadline = Instant::now() + GIT_WRITE_COMMAND_TIMEOUT;
+        self.ensure_git_repository(deadline)?;
+        let mut normalized_paths: Vec<String> = Vec::new();
+        if let Some(paths) = paths {
+            if paths.len() > GIT_WRITE_MAX_PATHS {
+                return Err(WorkspaceAccessError::InvalidArgument(format!(
+                    "paths must contain at most {GIT_WRITE_MAX_PATHS} entries"
+                )));
+            }
+            for raw in paths {
+                let target = self.mutation_target("commit", raw)?;
+                let relative = self.relative_components(&target);
+                reject_sensitive_path("commit", raw, &relative)?;
+                self.ensure_no_link_components("commit", raw, &target)?;
+                let relative = self.guarded_resolve_path("commit", raw, &target, &relative)?;
+                let normalized = display_relative(&relative);
+                if !normalized_paths.contains(&normalized) {
+                    normalized_paths.push(normalized);
+                }
+            }
+        }
+        let index = self.git_index_path(deadline)?;
+        let snapshot = snapshot_git_index(&index)?;
+
+        let mut add_args = vec!["add".to_owned(), "-A".to_owned(), "--".to_owned()];
+        if all {
+            add_args.push(".".to_owned());
+        } else {
+            add_args.extend(
+                normalized_paths
+                    .iter()
+                    .map(|path| git_literal_pathspec(path)),
+            );
+        }
+        add_args.extend(git_sensitive_exclude_pathspecs());
+        let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
+        let add_output = match run_git(self.root(), &add_refs, GIT_MAX_TOPLEVEL_BYTES, deadline) {
+            Ok(output) => output,
+            Err(error) => {
+                restore_git_index(&index, &snapshot)?;
+                return Err(error);
+            }
+        };
+        if !add_output.success {
+            let error = git_failure("add", &add_output.stderr);
+            restore_git_index(&index, &snapshot)?;
+            return Err(error);
+        }
+
+        // 暂存后校验：任何敏感路径都不得进入提交，且必须确有改动。
+        let staged_output = match run_git(
+            self.root(),
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ],
+            GIT_MAX_STATUS_BYTES,
+            deadline,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                restore_git_index(&index, &snapshot)?;
+                return Err(error);
+            }
+        };
+        if !staged_output.success {
+            let error = git_failure("commit", &staged_output.stderr);
+            restore_git_index(&index, &snapshot)?;
+            return Err(error);
+        }
+        let staged_text = String::from_utf8_lossy(&staged_output.stdout);
+        let staged_paths: Vec<&str> = staged_text
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect();
+        if staged_paths
+            .iter()
+            .any(|path| self.git_path_is_sensitive(path))
+        {
+            restore_git_index(&index, &snapshot)?;
+            return Err(WorkspaceAccessError::InvalidPath(
+                "cannot commit: sensitive paths are staged".to_owned(),
+            ));
+        }
+        if staged_paths.is_empty() {
+            restore_git_index(&index, &snapshot)?;
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "nothing staged to commit".to_owned(),
+            ));
+        }
+
+        let commit_output = match run_git(
+            self.root(),
+            &["commit", "--no-verify", "--no-gpg-sign", "-m", message],
+            GIT_MAX_STATUS_BYTES,
+            deadline,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                restore_git_index(&index, &snapshot)?;
+                return Err(error);
+            }
+        };
+        if !commit_output.success {
+            let error = git_failure("commit", &commit_output.stderr);
+            restore_git_index(&index, &snapshot)?;
+            return Err(error);
+        }
+
+        // 提交已成功；后续只读取元数据，失败时不再回滚 index（提交不可撤销）。元数据查询使用
+        // 新的 deadline，并除 HEAD 哈希外尽力而为，避免提交成功却因元数据超时/超限报错。
+        let metadata_deadline = Instant::now() + GIT_COMMAND_TIMEOUT;
+        let head_output = match run_git(
+            self.root(),
+            &["rev-parse", "HEAD"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            metadata_deadline,
+        ) {
+            Ok(output) if output.success => output,
+            _ => {
+                return Err(WorkspaceAccessError::Io(
+                    "git commit succeeded but the new commit hash could not be read".to_owned(),
+                ));
+            }
+        };
+        let commit = String::from_utf8_lossy(&head_output.stdout)
+            .trim()
+            .to_owned();
+        let short_commit = match run_git(
+            self.root(),
+            &["rev-parse", "--short", "HEAD"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            metadata_deadline,
+        ) {
+            Ok(output) if output.success => {
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            }
+            _ => commit.chars().take(7).collect(),
+        };
+        let subject = match run_git(
+            self.root(),
+            &["log", "-1", "--no-color", "--format=%s", "HEAD"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            metadata_deadline,
+        ) {
+            Ok(output) if output.success => {
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            }
+            _ => message.lines().next().unwrap_or("").trim().to_owned(),
+        };
+        let files = match run_git(
+            self.root(),
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "-z",
+                "HEAD",
+            ],
+            GIT_MAX_STATUS_BYTES,
+            metadata_deadline,
+        ) {
+            Ok(output) if output.success => String::from_utf8_lossy(&output.stdout)
+                .split('\0')
+                .filter(|path| !path.is_empty() && !self.git_path_is_sensitive(path))
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let branch = self.current_git_branch(metadata_deadline).unwrap_or(None);
+        Ok(GitCommitResult {
+            commit,
+            short_commit,
+            subject,
+            branch,
+            files,
+            hooks_skipped: true,
+        })
+    }
+
+    /// 创建、切换或安全删除本地分支。
+    ///
+    /// `name` 经过与 git 一致的字符/结构校验，并由 `git check-ref-format --branch` 复核；
+    /// 拒绝以 `-` 开头、`HEAD`、`@`、空串、含空格/控制字符/`..`/`@{`/`~`/`^`/`:`/`?`/`*`/
+    /// `[`/`\` 或 `.lock` 结尾等非法名称。`create` 运行 `git branch <name>`（不切换），
+    /// `switch` 运行 `git switch --no-guess <name>`，`delete` 运行 `git branch -d <name>`
+    /// （安全删除，不强制）。删除当前分支与主分支（`main`/`master`，大小写不敏感）一律
+    /// 拒绝；`create` 已存在返回 [`WorkspaceAccessError::AlreadyExists`]，`switch`/`delete`
+    /// 不存在返回 [`WorkspaceAccessError::NotFound`]。所有命令都是固定的 git 子命令，不经过
+    /// shell，不执行任意外部命令（hooks 通过共享 `core.hooksPath` 禁用）。
+    pub fn git_branch(
+        &self,
+        action: GitBranchAction,
+        name: &str,
+    ) -> Result<GitBranchResult, WorkspaceAccessError> {
+        validate_branch_name(name)?;
+        let deadline = Instant::now() + GIT_WRITE_COMMAND_TIMEOUT;
+        self.ensure_git_repository(deadline)?;
+        let format_output = run_git(
+            self.root(),
+            &["check-ref-format", "--branch", name],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !format_output.success {
+            return Err(WorkspaceAccessError::InvalidArgument(format!(
+                "invalid branch name '{name}'"
+            )));
+        }
+        let previous = self.current_git_branch(deadline)?;
+        let exists = self.git_branch_exists(name, deadline)?;
+        match action {
+            GitBranchAction::Create => {
+                if exists {
+                    return Err(WorkspaceAccessError::AlreadyExists(format!(
+                        "branch '{name}' already exists"
+                    )));
+                }
+                let output = run_git(
+                    self.root(),
+                    &["branch", name],
+                    GIT_MAX_TOPLEVEL_BYTES,
+                    deadline,
+                )?;
+                if !output.success {
+                    return Err(git_failure("branch", &output.stderr));
+                }
+            }
+            GitBranchAction::Switch => {
+                if !exists {
+                    return Err(WorkspaceAccessError::NotFound(format!(
+                        "branch '{name}' does not exist"
+                    )));
+                }
+                if previous.as_deref() != Some(name) {
+                    let output = run_git(
+                        self.root(),
+                        &["switch", "--no-guess", name],
+                        GIT_MAX_TOPLEVEL_BYTES,
+                        deadline,
+                    )?;
+                    if !output.success {
+                        return Err(git_failure("switch", &output.stderr));
+                    }
+                }
+            }
+            GitBranchAction::Delete => {
+                if previous.as_deref() == Some(name) {
+                    return Err(WorkspaceAccessError::InvalidArgument(format!(
+                        "cannot delete the current branch '{name}'"
+                    )));
+                }
+                if is_primary_branch(name) {
+                    return Err(WorkspaceAccessError::InvalidArgument(format!(
+                        "cannot delete the primary branch '{name}'"
+                    )));
+                }
+                if !exists {
+                    return Err(WorkspaceAccessError::NotFound(format!(
+                        "branch '{name}' does not exist"
+                    )));
+                }
+                let output = run_git(
+                    self.root(),
+                    &["branch", "-d", name],
+                    GIT_MAX_TOPLEVEL_BYTES,
+                    deadline,
+                )?;
+                if !output.success {
+                    return Err(git_failure("branch", &output.stderr));
+                }
+            }
+        }
+        let current = self.current_git_branch(deadline)?;
+        Ok(GitBranchResult {
+            action,
+            branch: name.to_owned(),
+            previous,
+            current,
+            deleted: action == GitBranchAction::Delete,
+        })
+    }
+
+    /// 恢复工作区文件到 `HEAD` 或指定提交，或执行需要二次确认的 `reset --hard`。
+    ///
+    /// `action = restore` 时必须给出非空 `paths`：每个路径都是工作区相对路径，拒绝越界、
+    /// 敏感路径与符号链接/目录联接组件；`commit` 可选，缺省 `HEAD`，只接受 `HEAD` 或
+    /// 4–40 位十六进制提交 ID，并由 `git rev-parse --verify` 解析为完整哈希。执行前用
+    /// `git ls-tree` 与 `git ls-files` 检查目标树和当前 index 在该路径下是否含敏感文件，
+    /// 若有则整次拒绝；命令固定为
+    /// `git restore --source=<sha> --staged --worktree -- <paths>`，同时恢复 index 与工作树。
+    /// 恢复前快照 index，命令失败时恢复快照；已经部分写出的工作树文件无法回滚。
+    ///
+    /// `action = reset_hard` 必须显式 `confirm=true` 且不得给出 `paths`；命令固定为
+    /// `git reset --hard <sha>`，丢弃所有未提交的已跟踪改动（不删除无关的未跟踪文件）。
+    /// 若当前 index 或目标提交树跟踪了任何敏感路径，则拒绝执行，避免覆盖/写出敏感文件。
+    /// 与 `restore` 一样，失败时尽力恢复 index 快照，但已改动的工作树文件无法回滚。
+    pub fn git_restore(
+        &self,
+        action: GitRestoreAction,
+        paths: Option<&[String]>,
+        commit: Option<&str>,
+        confirm: bool,
+    ) -> Result<GitRestoreResult, WorkspaceAccessError> {
+        let deadline = Instant::now() + GIT_WRITE_COMMAND_TIMEOUT;
+        self.ensure_git_repository(deadline)?;
+        let sha = self.resolve_git_commit(commit.unwrap_or("HEAD"), deadline)?;
+        match action {
+            GitRestoreAction::Restore => {
+                let paths = paths.filter(|paths| !paths.is_empty()).ok_or_else(|| {
+                    WorkspaceAccessError::InvalidArgument(
+                        "git_restore action=restore requires a non-empty paths list".to_owned(),
+                    )
+                })?;
+                if paths.len() > GIT_WRITE_MAX_PATHS {
+                    return Err(WorkspaceAccessError::InvalidArgument(format!(
+                        "paths must contain at most {GIT_WRITE_MAX_PATHS} entries"
+                    )));
+                }
+                let mut normalized: Vec<String> = Vec::new();
+                for raw in paths {
+                    let target = self.mutation_target("restore", raw)?;
+                    let relative = self.relative_components(&target);
+                    reject_sensitive_path("restore", raw, &relative)?;
+                    self.ensure_no_link_components("restore", raw, &target)?;
+                    let relative = self.guarded_resolve_path("restore", raw, &target, &relative)?;
+                    let path = display_relative(&relative);
+                    if !normalized.contains(&path) {
+                        normalized.push(path);
+                    }
+                }
+                // 目标树在该路径下若含敏感文件，整次拒绝（目录路径可能覆盖敏感文件）。
+                let mut tree_args = vec![
+                    "ls-tree".to_owned(),
+                    "-r".to_owned(),
+                    "--name-only".to_owned(),
+                    "-z".to_owned(),
+                    sha.clone(),
+                    "--".to_owned(),
+                ];
+                tree_args.extend(normalized.iter().map(|path| git_literal_pathspec(path)));
+                let tree_refs: Vec<&str> = tree_args.iter().map(String::as_str).collect();
+                let tree_output = run_git(self.root(), &tree_refs, GIT_MAX_STATUS_BYTES, deadline)?;
+                if !tree_output.success {
+                    return Err(git_failure("restore", &tree_output.stderr));
+                }
+                if String::from_utf8_lossy(&tree_output.stdout)
+                    .split('\0')
+                    .filter(|path| !path.is_empty())
+                    .any(|path| self.git_path_is_sensitive(path))
+                {
+                    return Err(WorkspaceAccessError::InvalidPath(
+                        "cannot restore: the selected paths include sensitive files".to_owned(),
+                    ));
+                }
+                // 当前 index 中若存在目标树没有的敏感文件（例如已暂存的新增文件），恢复目录会把
+                // 它们从 index/工作树移除；因此同样整次拒绝。
+                let mut index_args = vec!["ls-files".to_owned(), "-z".to_owned(), "--".to_owned()];
+                index_args.extend(normalized.iter().map(|path| git_literal_pathspec(path)));
+                let index_refs: Vec<&str> = index_args.iter().map(String::as_str).collect();
+                let index_output =
+                    run_git(self.root(), &index_refs, GIT_MAX_STATUS_BYTES, deadline)?;
+                if !index_output.success {
+                    return Err(git_failure("restore", &index_output.stderr));
+                }
+                if String::from_utf8_lossy(&index_output.stdout)
+                    .split('\0')
+                    .filter(|path| !path.is_empty())
+                    .any(|path| self.git_path_is_sensitive(path))
+                {
+                    return Err(WorkspaceAccessError::InvalidPath(
+                        "cannot restore: the selected paths include sensitive files".to_owned(),
+                    ));
+                }
+                let index = self.git_index_path(deadline)?;
+                let snapshot = snapshot_git_index(&index)?;
+                let mut restore_args = vec![
+                    "restore".to_owned(),
+                    format!("--source={sha}"),
+                    "--staged".to_owned(),
+                    "--worktree".to_owned(),
+                    "--".to_owned(),
+                ];
+                restore_args.extend(normalized.iter().map(|path| git_literal_pathspec(path)));
+                let restore_refs: Vec<&str> = restore_args.iter().map(String::as_str).collect();
+                let output =
+                    match run_git(self.root(), &restore_refs, GIT_MAX_TOPLEVEL_BYTES, deadline) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            restore_git_index(&index, &snapshot)?;
+                            return Err(error);
+                        }
+                    };
+                if !output.success {
+                    let error = git_failure("restore", &output.stderr);
+                    restore_git_index(&index, &snapshot)?;
+                    return Err(error);
+                }
+                Ok(GitRestoreResult {
+                    action,
+                    commit: sha,
+                    paths: normalized,
+                    reset: false,
+                })
+            }
+            GitRestoreAction::ResetHard => {
+                if paths.is_some_and(|paths| !paths.is_empty()) {
+                    return Err(WorkspaceAccessError::InvalidArgument(
+                        "git_restore action=reset_hard does not accept paths".to_owned(),
+                    ));
+                }
+                if !confirm {
+                    return Err(WorkspaceAccessError::InvalidArgument(
+                        "git_restore action=reset_hard requires confirm=true".to_owned(),
+                    ));
+                }
+                // index 与目标树均不得跟踪敏感路径；否则 reset --hard 会覆盖/写出它们。
+                let index_output = run_git(
+                    self.root(),
+                    &["ls-files", "-z"],
+                    GIT_MAX_STATUS_BYTES,
+                    deadline,
+                )?;
+                if !index_output.success {
+                    return Err(git_failure("reset", &index_output.stderr));
+                }
+                let target_output = run_git(
+                    self.root(),
+                    &["ls-tree", "-r", "--name-only", "-z", &sha],
+                    GIT_MAX_STATUS_BYTES,
+                    deadline,
+                )?;
+                if !target_output.success {
+                    return Err(git_failure("reset", &target_output.stderr));
+                }
+                let touches_sensitive = [
+                    index_output.stdout.as_slice(),
+                    target_output.stdout.as_slice(),
+                ]
+                .iter()
+                .any(|stdout| {
+                    String::from_utf8_lossy(stdout)
+                        .split('\0')
+                        .filter(|path| !path.is_empty())
+                        .any(|path| self.git_path_is_sensitive(path))
+                });
+                if touches_sensitive {
+                    return Err(WorkspaceAccessError::InvalidPath(
+                        "cannot reset --hard: the repository tracks sensitive paths".to_owned(),
+                    ));
+                }
+                let index = self.git_index_path(deadline)?;
+                let snapshot = snapshot_git_index(&index)?;
+                let output = match run_git(
+                    self.root(),
+                    &["reset", "--hard", &sha],
+                    GIT_MAX_TOPLEVEL_BYTES,
+                    deadline,
+                ) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        restore_git_index(&index, &snapshot)?;
+                        return Err(error);
+                    }
+                };
+                if !output.success {
+                    let error = git_failure("reset", &output.stderr);
+                    restore_git_index(&index, &snapshot)?;
+                    return Err(error);
+                }
+                Ok(GitRestoreResult {
+                    action,
+                    commit: sha,
+                    paths: Vec::new(),
+                    reset: true,
+                })
+            }
+        }
+    }
+
+    /// 解析写操作要使用的 index 路径；要求 git 目录位于工作区根内，避免把快照写回工作区外。
+    fn git_index_path(&self, deadline: Instant) -> Result<PathBuf, WorkspaceAccessError> {
+        let output = run_git(
+            self.root(),
+            &["rev-parse", "--absolute-git-dir"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !output.success {
+            return Err(git_failure("rev-parse", &output.stderr));
+        }
+        let reported = String::from_utf8_lossy(&output.stdout);
+        let git_dir = fs::canonicalize(reported.trim())
+            .map_err(|_| WorkspaceAccessError::Io("cannot resolve the git directory".to_owned()))?;
+        if !is_within(self.root(), &git_dir) {
+            return Err(WorkspaceAccessError::NotARepository(
+                "the git directory must be inside the workspace for write operations".to_owned(),
+            ));
+        }
+        Ok(git_dir.join("index"))
+    }
+
+    /// 当前分支名；分离 HEAD（或无法读取）时为 `None`。
+    fn current_git_branch(
+        &self,
+        deadline: Instant,
+    ) -> Result<Option<String>, WorkspaceAccessError> {
+        let output = run_git(
+            self.root(),
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !output.success {
+            return Ok(None);
+        }
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok(if name.is_empty() { None } else { Some(name) })
+    }
+
+    /// 本地分支是否存在。
+    fn git_branch_exists(
+        &self,
+        name: &str,
+        deadline: Instant,
+    ) -> Result<bool, WorkspaceAccessError> {
+        let reference = format!("refs/heads/{name}");
+        let output = run_git(
+            self.root(),
+            &["rev-parse", "--verify", "--quiet", &reference],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        Ok(output.success)
+    }
+
+    /// 把 `HEAD` 或 4–40 位十六进制提交 ID 解析为完整提交哈希。
+    fn resolve_git_commit(
+        &self,
+        commit: &str,
+        deadline: Instant,
+    ) -> Result<String, WorkspaceAccessError> {
+        let spec = commit.trim();
+        let valid = spec == "HEAD"
+            || (spec.len() >= 4
+                && spec.len() <= 40
+                && spec.chars().all(|character| character.is_ascii_hexdigit()));
+        if !valid {
+            return Err(WorkspaceAccessError::InvalidArgument(
+                "commit must be 'HEAD' or a 4-40 character hexadecimal commit id".to_owned(),
+            ));
+        }
+        let argument = format!("{spec}^{{commit}}");
+        let output = run_git(
+            self.root(),
+            &["rev-parse", "--verify", "--quiet", &argument],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !output.success {
+            return Err(WorkspaceAccessError::NotFound(
+                "the requested commit was not found".to_owned(),
+            ));
+        }
+        let sha = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if sha.len() != 40 || !sha.chars().all(|character| character.is_ascii_hexdigit()) {
+            return Err(WorkspaceAccessError::NotFound(
+                "the requested commit was not found".to_owned(),
+            ));
+        }
+        Ok(sha)
     }
 
     /// 在现有 UTF-8 文件内做唯一字面量替换，并原子写回。
@@ -1398,6 +2259,12 @@ impl Workspace {
         if !is_within(&self.root, &canonical_target) {
             return Err(escape_error("edit", rel, "path"));
         }
+        self.reject_resolved_path_alias(
+            "edit",
+            rel,
+            &self.relative_components(&target),
+            &canonical_target,
+        )?;
         if self
             .has_symlink_component(&target)
             .map_err(|error| io_error("edit", rel, &error))?
@@ -1414,6 +2281,7 @@ impl Workspace {
         }
 
         let file = File::open(&final_target).map_err(|error| io_error("edit", rel, &error))?;
+        reject_hard_link_file("edit", rel, &file)?;
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         file.take(EDIT_FILE_MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
@@ -1499,7 +2367,21 @@ impl Workspace {
                 "cannot write '{rel}': path has no parent directory"
             ))
         })?;
+        let requested_relative = self.relative_components(&target);
+        // 先对最近的已存在祖先做真实名称复检，避免在别名路径下创建目录后才拒绝。
+        self.guarded_resolve_path(
+            "write",
+            rel,
+            parent,
+            &requested_relative[..requested_relative.len() - 1],
+        )?;
         let canonical_parent = self.ensure_parent_directories(parent, rel)?;
+        self.reject_resolved_path_alias(
+            "write",
+            rel,
+            &requested_relative[..requested_relative.len() - 1],
+            &canonical_parent,
+        )?;
         let file_name = target.file_name().ok_or_else(|| {
             WorkspaceAccessError::InvalidPath(format!(
                 "cannot write '{rel}': path has no file name"
@@ -1537,6 +2419,17 @@ impl Workspace {
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(io_error("write", rel, &error)),
         };
+        if existed {
+            let canonical_target =
+                fs::canonicalize(&final_target).map_err(|error| io_error("write", rel, &error))?;
+            if !is_within(&self.root, &canonical_target) {
+                return Err(escape_error("write", rel, "path"));
+            }
+            self.reject_resolved_path_alias("write", rel, &requested_relative, &canonical_target)?;
+            let opened =
+                File::open(&canonical_target).map_err(|error| io_error("write", rel, &error))?;
+            reject_hard_link_file("write", rel, &opened)?;
+        }
         atomic_write(&final_target, content.as_bytes())
             .map_err(|error| platform_error("write", rel, error))?;
         Ok(json!({
@@ -1588,6 +2481,233 @@ impl Workspace {
         }
         Ok(canonical)
     }
+
+    /// canonicalize 之后复检真实名称：真实组件命中敏感规则，或与请求名不一致（大小写除外）
+    /// 时拒绝。返回真实的工作区相对组件。Windows 8.3 短名与尾点/空格别名都会在这里暴露。
+    fn reject_resolved_path_alias(
+        &self,
+        action: &str,
+        rel: &str,
+        requested: &[String],
+        canonical: &Path,
+    ) -> Result<Vec<String>, WorkspaceAccessError> {
+        let resolved = self.relative_components(canonical);
+        reject_resolved_alias(action, rel, requested, &resolved)?;
+        Ok(resolved)
+    }
+
+    /// 目标存在时按真实名称复检；目标尚不存在时对其最近的已存在祖先做同样复检，
+    /// 不存在的尾部直接保留请求名（不存在即不可能是别名）。供 git 路径与写入父目录使用。
+    fn guarded_resolve_path(
+        &self,
+        action: &str,
+        rel: &str,
+        target: &Path,
+        requested: &[String],
+    ) -> Result<Vec<String>, WorkspaceAccessError> {
+        match fs::canonicalize(target) {
+            Ok(canonical) => {
+                if !is_within(&self.root, &canonical) {
+                    return Err(escape_error(action, rel, "path"));
+                }
+                self.reject_resolved_path_alias(action, rel, requested, &canonical)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut depth = requested.len().saturating_sub(1);
+                let mut ancestor = target.parent();
+                while let Some(current) = ancestor {
+                    match fs::canonicalize(current) {
+                        Ok(canonical) => {
+                            if !is_within(&self.root, &canonical) {
+                                return Err(escape_error(action, rel, "path"));
+                            }
+                            let split = depth.min(requested.len());
+                            let mut resolved = self.reject_resolved_path_alias(
+                                action,
+                                rel,
+                                &requested[..split],
+                                &canonical,
+                            )?;
+                            resolved.extend(requested[split..].iter().cloned());
+                            return Ok(resolved);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            ancestor = current.parent();
+                            depth = depth.saturating_sub(1);
+                        }
+                        Err(error) => return Err(io_error(action, rel, &error)),
+                    }
+                }
+                Ok(requested.to_vec())
+            }
+            Err(error) => Err(io_error(action, rel, &error)),
+        }
+    }
+
+    /// Git 报告的工作区相对路径是否应按敏感路径处理：字符串规则命中，或其真实（canonical）
+    /// 名称命中敏感规则/与报告名称不一致（Windows 8.3 短名/别名）时都视为敏感。
+    /// 路径无法解析时保守地视为敏感：已删除的跟踪文件无法确认真实名称，其 8.3 短名别名
+    /// 可能指向敏感文件，因此 status 隐藏条目、diff 拒绝输出、commit/restore 拒绝执行。
+    fn git_path_is_sensitive(&self, path: &str) -> bool {
+        if is_sensitive_git_path(path) {
+            return true;
+        }
+        let Ok(canonical) = fs::canonicalize(self.root.join(path)) else {
+            return true;
+        };
+        if !is_within(&self.root, &canonical) {
+            return true;
+        }
+        let requested: Vec<String> = path
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(str::to_owned)
+            .collect();
+        let resolved = self.relative_components(&canonical);
+        if is_sensitive_path(&resolved) {
+            return true;
+        }
+        requested.len() != resolved.len()
+            || requested
+                .iter()
+                .zip(resolved.iter())
+                .any(|(requested, resolved)| requested.to_lowercase() != resolved.to_lowercase())
+    }
+
+    /// 检查一行 `diff --git` 文件头：先做共享字符串规则检查，再把带引号/不带引号的路径
+    /// 候选按真实名称复检，覆盖 Windows 8.3 短名别名。
+    fn git_diff_header_has_sensitive_path(&self, line: &str) -> bool {
+        if git_diff_header_has_sensitive_path(line) {
+            return true;
+        }
+        let check = |token: &str| {
+            let path = token
+                .strip_prefix("a/")
+                .or_else(|| token.strip_prefix("b/"))
+                .unwrap_or(token);
+            !path.is_empty()
+                && path != "--git"
+                && path != "diff"
+                && self.git_path_is_sensitive(path)
+        };
+        let quoted = line
+            .split('"')
+            .enumerate()
+            .filter(|(index, _)| index % 2 == 1)
+            .map(|(_, part)| part);
+        let unquoted = line
+            .split('"')
+            .enumerate()
+            .filter(|(index, _)| index % 2 == 0)
+            .flat_map(|(_, part)| part.split([' ', '\t']))
+            .filter(|part| !part.is_empty());
+        quoted.chain(unquoted).any(check)
+    }
+
+    /// 在任何 git 子命令之前拒绝仓库生效的 filter.*.clean/smudge/process 配置。
+    /// 系统/全局配置已通过环境变量禁用；`--includes` 让仓库配置的 include 文件也参与检查。
+    /// 除本地配置外还直接检查存在的 `$GIT_DIR/config.worktree`，因此即使
+    /// `extensions.worktreeConfig` 未启用，遗留的 filter 配置也会被保守拒绝。
+    /// `git config --get-regexp` 没有匹配时以 1 退出且无 stderr，其他失败必须拒绝。
+    ///
+    /// shortcut: 检查与随后的 git 子命令之间仓库配置仍可被并发改写（TOCTOU），
+    /// 需要抵抗并发改写时升级为只读挂载或文件系统层沙箱。
+    fn reject_configured_git_filters(&self, deadline: Instant) -> Result<(), WorkspaceAccessError> {
+        let local = run_git(
+            self.root(),
+            &[
+                "config",
+                "--includes",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\.",
+            ],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        let worktree = match self.existing_git_worktree_config(deadline)? {
+            Some(path) => Some(run_git(
+                self.root(),
+                &[
+                    "config",
+                    "--includes",
+                    "--file",
+                    &path,
+                    "--name-only",
+                    "--get-regexp",
+                    r"^filter\.",
+                ],
+                GIT_MAX_TOPLEVEL_BYTES,
+                deadline,
+            )?),
+            None => None,
+        };
+        for output in [Some(local), worktree].into_iter().flatten() {
+            if !output.success {
+                if output.stderr.is_empty() {
+                    continue;
+                }
+                return Err(WorkspaceAccessError::GitUnavailable(
+                    "git configuration could not be inspected for filter commands".to_owned(),
+                ));
+            }
+            let configured = String::from_utf8_lossy(&output.stdout);
+            let dangerous = configured
+                .lines()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .any(|key| {
+                    let lower = key.to_ascii_lowercase();
+                    lower.starts_with("filter.")
+                        && (lower.ends_with(".clean")
+                            || lower.ends_with(".smudge")
+                            || lower.ends_with(".process"))
+                });
+            if dangerous {
+                return Err(WorkspaceAccessError::InvalidArgument(
+                    "git operation refused: the repository configures a filter clean/smudge/process command that could execute an external program".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 返回存在的 worktree 配置（`git rev-parse --git-path config.worktree`）路径，供
+    /// `git config --file` 使用；不存在返回 `None`，无法定位或探明是否存在时必须拒绝。
+    fn existing_git_worktree_config(
+        &self,
+        deadline: Instant,
+    ) -> Result<Option<String>, WorkspaceAccessError> {
+        let unavailable = || {
+            WorkspaceAccessError::GitUnavailable(
+                "git worktree configuration could not be inspected for filter commands".to_owned(),
+            )
+        };
+        let output = run_git(
+            self.root(),
+            &["rev-parse", "--git-path", "config.worktree"],
+            GIT_MAX_TOPLEVEL_BYTES,
+            deadline,
+        )?;
+        if !output.success {
+            return Err(unavailable());
+        }
+        let reported = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if reported.is_empty() {
+            return Err(unavailable());
+        }
+        let candidate = PathBuf::from(&reported);
+        let path = if candidate.is_absolute() {
+            candidate
+        } else {
+            self.root().join(candidate)
+        };
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Ok(Some(reported)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(unavailable()),
+        }
+    }
 }
 
 /// 敏感名称比较前的小写化：忽略大小写，并按 Windows 文件系统语义忽略末尾的点/空格。
@@ -1632,6 +2752,32 @@ fn is_sensitive_path(relative: &[String]) -> bool {
     relative.iter().any(|name| is_sensitive_component(name))
 }
 
+/// canonicalize 之后的真实组件复检：真实名称命中敏感规则时即使请求名普通也拒绝；真实名称
+/// 与请求名称除大小写外不一致（Windows 8.3 短名、尾点/空格别名、重解析别名）同样拒绝。
+fn reject_resolved_alias(
+    action: &str,
+    rel: &str,
+    requested: &[String],
+    resolved: &[String],
+) -> Result<(), WorkspaceAccessError> {
+    if is_sensitive_path(resolved) {
+        return Err(WorkspaceAccessError::InvalidPath(format!(
+            "cannot {action} '{rel}': resolved path is sensitive and is not allowed"
+        )));
+    }
+    if requested.len() != resolved.len()
+        || requested
+            .iter()
+            .zip(resolved.iter())
+            .any(|(requested, resolved)| requested.to_lowercase() != resolved.to_lowercase())
+    {
+        return Err(WorkspaceAccessError::InvalidPath(format!(
+            "cannot {action} '{rel}': path resolves to a different real name (short name or alias) and is not allowed"
+        )));
+    }
+    Ok(())
+}
+
 /// Git 输出中的 `/` 或 `\` 分隔相对路径是否包含敏感组件。
 fn is_sensitive_git_path(path: &str) -> bool {
     path.split(['/', '\\']).any(is_sensitive_component)
@@ -1644,6 +2790,11 @@ fn git_diff_header_has_sensitive_path(line: &str) -> bool {
     line.split([' ', '\t', '/', '\\', '"'])
         .filter(|part| !part.is_empty())
         .any(is_sensitive_component)
+}
+
+/// 把工作区相对路径包装为字面量 git pathspec，避免路径中的 `[`、`*` 等被当成通配符。
+fn git_literal_pathspec(path: &str) -> String {
+    format!(":(literal){path}")
 }
 
 /// 与读写/列举/搜索一致的 git pathspec 排除列表。`icase` + `glob` 让大小写不敏感的前缀/
@@ -1665,6 +2816,74 @@ fn git_sensitive_exclude_pathspecs() -> Vec<String> {
         pathspecs.push(exclude(&format!("**/*.{extension}")));
     }
     pathspecs
+}
+
+/// 已打开文件的硬链接数；取不到时返回 `None`（调用方按 fail-closed 拒绝）。
+/// Unix 用句柄元数据的 `nlink`；Windows 用 `GetFileInformationByHandle` 的
+/// `nNumberOfLinks`（std 的 `MetadataExt::number_of_links` 仍不稳定）；其他平台假定为单链接。
+#[cfg(unix)]
+fn opened_file_link_count(file: &File) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|metadata| metadata.nlink())
+}
+
+#[cfg(windows)]
+/// `BY_HANDLE_FILE_INFORMATION` 的布局（全部字段均为 4 字节整数，`FILETIME` 是同宽的
+/// 两个字段）。
+#[repr(C)]
+struct ByHandleFileInformation {
+    file_attributes: u32,
+    creation_time: [u32; 2],
+    last_access_time: [u32; 2],
+    last_write_time: [u32; 2],
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[allow(non_snake_case)]
+    fn GetFileInformationByHandle(
+        file: *mut std::ffi::c_void,
+        information: *mut ByHandleFileInformation,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn opened_file_link_count(file: &File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+
+    // SAFETY: 全零的结构体是 `BY_HANDLE_FILE_INFORMATION` 的合法值，内核会完整写入它。
+    let mut information: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` 持有有效的已打开句柄，调用期间不会关闭。
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
+    if ok == 0 {
+        None
+    } else {
+        Some(u64::from(information.number_of_links))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn opened_file_link_count(_file: &File) -> Option<u64> {
+    Some(1)
+}
+
+/// 多硬链接文件可能通过普通名字指向工作区外的敏感文件（canonicalize 只看得到工作区内的
+/// 名字），所以只有确认恰好 1 个硬链接才放行，其余（含取不到链接数）一律拒绝。应传入
+/// 打开后的句柄以缩小替换窗口；错误只含工作区相对路径与固定原因。
+fn reject_hard_link_file(action: &str, rel: &str, file: &File) -> Result<(), WorkspaceAccessError> {
+    if opened_file_link_count(file) != Some(1) {
+        return Err(WorkspaceAccessError::InvalidPath(format!(
+            "cannot {action} '{rel}': refusing to access a file with multiple hard links"
+        )));
+    }
+    Ok(())
 }
 
 /// 所有工作区操作拒绝敏感路径：任一组件命中敏感目录/文件名都返回稳定的
@@ -1709,18 +2928,169 @@ fn mutation_io_error(action: &str, rel: &str, error: &io::Error) -> WorkspaceAcc
     }
 }
 
-/// 只读 git 子命令的原始输出（不直接返回给调用方）。
+/// git 子命令的原始输出（不直接返回给调用方）。
 struct GitOutput {
     success: bool,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
+/// `git log` 的固定字段格式：哈希、缩写、作者、邮箱、作者时间、主题，字段以 NUL 分隔。
+/// 配合 `-z` 时每个提交以 NUL 结尾，因此输出可按每 6 个 NUL 字段解析。
+const GIT_LOG_FORMAT: &str = "%H%x00%h%x00%an%x00%ae%x00%aI%x00%s";
+
+/// 解析 `git log -z --format=<GIT_LOG_FORMAT>` 的输出。
+fn parse_git_log(stdout: &[u8]) -> Result<Vec<GitCommit>, WorkspaceAccessError> {
+    let text = String::from_utf8(stdout.to_vec())
+        .map_err(|_| WorkspaceAccessError::Io("git log output is not valid UTF-8".to_owned()))?;
+    let mut parts: Vec<&str> = text.split('\0').collect();
+    if parts.last() == Some(&"") {
+        parts.pop();
+    }
+    if parts.len() % 6 != 0 {
+        return Err(WorkspaceAccessError::Io(
+            "git log output is malformed".to_owned(),
+        ));
+    }
+    let mut commits = Vec::with_capacity(parts.len() / 6);
+    for chunk in parts.chunks_exact(6) {
+        commits.push(GitCommit {
+            hash: chunk[0].to_owned(),
+            short_hash: chunk[1].to_owned(),
+            author: chunk[2].to_owned(),
+            email: chunk[3].to_owned(),
+            date: chunk[4].to_owned(),
+            subject: chunk[5].trim_end_matches(['\n', '\r']).to_owned(),
+        });
+    }
+    Ok(commits)
+}
+
+/// 校验提交信息：非空/非纯空白、长度上限、禁止换行与制表符以外的控制字符。
+fn validate_commit_message(message: &str) -> Result<(), WorkspaceAccessError> {
+    if message.trim().is_empty() {
+        return Err(WorkspaceAccessError::InvalidArgument(
+            "commit message must not be empty".to_owned(),
+        ));
+    }
+    if message.len() > GIT_COMMIT_MESSAGE_MAX_BYTES {
+        return Err(WorkspaceAccessError::InvalidArgument(format!(
+            "commit message is too long ({} bytes; limit is {GIT_COMMIT_MESSAGE_MAX_BYTES} bytes)",
+            message.len()
+        )));
+    }
+    if message
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+    {
+        return Err(WorkspaceAccessError::InvalidArgument(
+            "commit message must not contain control characters (except newline and tab)"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// 按 git 的分支名规则做结构与字符校验（`git check-ref-format --branch` 还会在运行时复核）。
+fn validate_branch_name(name: &str) -> Result<(), WorkspaceAccessError> {
+    let invalid = || {
+        WorkspaceAccessError::InvalidArgument(format!(
+            "invalid branch name '{name}': branch names must be plain local names"
+        ))
+    };
+    if name.is_empty() || name.len() > 255 {
+        return Err(invalid());
+    }
+    if name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.ends_with(".lock")
+        || name.eq_ignore_ascii_case("HEAD")
+        || name == "@"
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+        || name.contains('\\')
+    {
+        return Err(invalid());
+    }
+    if name.chars().any(|character| {
+        character.is_control()
+            || character == ' '
+            || matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | ']')
+    }) {
+        return Err(invalid());
+    }
+    if name
+        .split('/')
+        .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with('.'))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// 主分支（禁止删除）：`main` 与 `master`，大小写不敏感。
+fn is_primary_branch(name: &str) -> bool {
+    name.eq_ignore_ascii_case("main") || name.eq_ignore_ascii_case("master")
+}
+
+/// 读取 index 快照；index 尚不存在（空仓库/首次暂存前）时为 `None`。
+fn snapshot_git_index(index: &Path) -> Result<Option<Vec<u8>>, WorkspaceAccessError> {
+    match fs::metadata(index) {
+        Ok(metadata) if metadata.len() > GIT_MAX_INDEX_BYTES as u64 => {
+            return Err(WorkspaceAccessError::TooLarge(format!(
+                "the git index is too large to snapshot ({} bytes; limit is {GIT_MAX_INDEX_BYTES} bytes)",
+                metadata.len()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(WorkspaceAccessError::Io(
+                "cannot read the git index".to_owned(),
+            ));
+        }
+    }
+    let file = match File::open(index) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(WorkspaceAccessError::Io(
+                "cannot read the git index".to_owned(),
+            ));
+        }
+    };
+    let mut bytes = Vec::new();
+    file.take(GIT_MAX_INDEX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| WorkspaceAccessError::Io("cannot read the git index".to_owned()))?;
+    if bytes.len() > GIT_MAX_INDEX_BYTES {
+        return Err(WorkspaceAccessError::TooLarge(format!(
+            "the git index is too large to snapshot (limit is {GIT_MAX_INDEX_BYTES} bytes)"
+        )));
+    }
+    Ok(Some(bytes))
+}
+
+/// 把 index 恢复为快照（原子替换；快照为 `None` 时删除新生成的 index）。
+fn restore_git_index(index: &Path, snapshot: &Option<Vec<u8>>) -> Result<(), WorkspaceAccessError> {
+    let restored = match snapshot {
+        Some(bytes) => atomic_write(index, bytes).map_err(|_| ()),
+        None => match fs::remove_file(index) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(()),
+        },
+    };
+    restored.map_err(|_| {
+        WorkspaceAccessError::Io("cannot restore the git index after a failed operation".to_owned())
+    })
+}
+
 fn git_timeout() -> WorkspaceAccessError {
-    WorkspaceAccessError::GitTimeout(format!(
-        "git command did not finish within {} seconds",
-        GIT_COMMAND_TIMEOUT.as_secs()
-    ))
+    WorkspaceAccessError::GitTimeout("git command did not finish before the timeout".to_owned())
 }
 
 fn not_a_repository(stderr: &[u8]) -> bool {
@@ -1738,7 +3108,7 @@ fn git_failure(action: &str, stderr: &[u8]) -> WorkspaceAccessError {
     }
 }
 
-/// 运行固定参数的只读 git 子命令：不经过 shell，stdin 关闭，stdout/stderr 由线程限长读取，
+/// 运行固定参数的 git 子命令：不经过 shell，stdin 关闭，stdout/stderr 由线程限长读取，
 /// 整体受 `deadline` 约束；超时会终止子进程并等待其退出。
 fn run_git(
     root: &Path,
@@ -1757,6 +3127,13 @@ fn run_git(
         .arg(git_compatible_path(root))
         .arg("-c")
         .arg("core.fsmonitor=false")
+        // 写操作也复用此入口：禁用签名、签名日志显示与全部 hooks（--no-verify 之外的兜底）。
+        .arg("-c")
+        .arg("commit.gpgsign=false")
+        .arg("-c")
+        .arg("log.showSignature=false")
+        .arg("-c")
+        .arg(format!("core.hooksPath={}", null_device()))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2111,6 +3488,17 @@ impl SearchState<'_> {
             return;
         };
         let path = display_relative(relative);
+        // 打开失败的文件仍可按名字匹配（与旧行为一致），只是不读内容。
+        let mut readable = None;
+        if let Ok(opened) = File::open(file)
+            && let Ok(metadata) = opened.metadata()
+        {
+            // 多硬链接文件可能指向工作区外的敏感文件：名字与内容都不返回。
+            if opened_file_link_count(&opened) != Some(1) {
+                return;
+            }
+            readable = Some((opened, metadata));
+        }
         if self.matches_text(&name)
             && !self.push_match(SearchMatch {
                 kind: SearchMatchKind::Name,
@@ -2121,7 +3509,10 @@ impl SearchState<'_> {
         {
             return;
         }
-        let Ok(Some(text)) = read_search_text(file) else {
+        let Some((opened, metadata)) = readable else {
+            return;
+        };
+        let Ok(Some(text)) = read_search_text(opened, &metadata) else {
             return;
         };
         for (index, line) in text.lines().enumerate() {
@@ -2196,9 +3587,7 @@ impl SearchState<'_> {
     }
 }
 
-fn read_search_text(path: &Path) -> io::Result<Option<String>> {
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
+fn read_search_text(file: File, metadata: &fs::Metadata) -> io::Result<Option<String>> {
     if metadata.len() > SEARCH_MAX_FILE_BYTES as u64 {
         return Ok(None);
     }
@@ -2993,6 +4382,155 @@ mod tests {
         assert!(!git_diff_header_has_sensitive_path(
             "diff --git a/foo.pem.bak b/foo.pem.bak"
         ));
+    }
+
+    #[test]
+    fn resolved_real_names_are_rechecked_and_aliases_are_rejected() {
+        let (_dir, workspace) = prepared_workspace();
+        let root = workspace.root().to_path_buf();
+        let sensitive = root.join("credentials-prod.json");
+        fs::write(&sensitive, "secret").expect("write sensitive fixture");
+        let canonical = fs::canonicalize(&sensitive).expect("canonicalize sensitive fixture");
+        // Windows 8.3 短名本身不命中共享敏感规则，只有 canonicalize 后的真实名称才命中。
+        assert!(!is_sensitive_component("CREDEN~1.JSO"));
+        assert_eq!(
+            workspace.relative_components(&canonical),
+            vec!["credentials-prod.json".to_owned()]
+        );
+        let error = workspace
+            .reject_resolved_path_alias(
+                "read",
+                "CREDEN~1.JSO",
+                &["CREDEN~1.JSO".to_owned()],
+                &canonical,
+            )
+            .expect_err("sensitive real name must be rejected");
+        assert!(
+            matches!(&error, WorkspaceAccessError::InvalidPath(message) if message.contains("sensitive")),
+            "{error:?}"
+        );
+
+        let ordinary = root.join("Guide.txt");
+        fs::write(&ordinary, "guide").expect("write ordinary fixture");
+        let canonical = fs::canonicalize(&ordinary).expect("canonicalize ordinary fixture");
+        workspace
+            .reject_resolved_path_alias("read", "GUIDE.TXT", &["GUIDE.TXT".to_owned()], &canonical)
+            .expect("case-only difference is the same name");
+        let error = workspace
+            .reject_resolved_path_alias(
+                "read",
+                "GUIDE~1.TXT",
+                &["GUIDE~1.TXT".to_owned()],
+                &canonical,
+            )
+            .expect_err("alias mismatch must be rejected");
+        assert!(
+            matches!(&error, WorkspaceAccessError::InvalidPath(message) if message.contains("alias")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn git_paths_that_cannot_be_resolved_are_treated_as_sensitive() {
+        let (_dir, workspace) = prepared_workspace();
+        // 已删除的 8.3 短名跟踪路径无法 canonicalize，不能因此放行。
+        assert!(workspace.git_path_is_sensitive("CREDEN~1.JSO"));
+        assert!(workspace.git_path_is_sensitive("notes/deleted-file.txt"));
+    }
+
+    #[test]
+    fn workspace_tools_refuse_multi_hard_link_files() {
+        let (dir, workspace) = prepared_workspace();
+        let root = workspace.root().to_path_buf();
+        let outside = dir.path().join("outside-hard-link.txt");
+        fs::write(&outside, "HARDLINK-TOOL-SECRET\n").expect("write outside hard link target");
+        if fs::hard_link(&outside, root.join("linked.txt")).is_err() {
+            eprintln!("skipping multi hard link tool test: this host cannot create hard links");
+            return;
+        }
+
+        for (name, result) in [
+            (
+                "read_file",
+                call_read(&workspace, json!({"path": "linked.txt"})),
+            ),
+            (
+                "search_files",
+                call_search(
+                    &workspace,
+                    json!({"path": "linked.txt", "query": "HARDLINK-TOOL-SECRET"}),
+                ),
+            ),
+            (
+                "write_file",
+                call_write(
+                    &workspace,
+                    json!({"path": "linked.txt", "content": "pwned\n"}),
+                ),
+            ),
+            (
+                "edit_file",
+                call_edit(
+                    &workspace,
+                    json!({"path": "linked.txt", "old_text": "HARDLINK", "new_text": "PWNED"}),
+                ),
+            ),
+        ] {
+            let error = result.expect_err("a multi hard link file must be refused");
+            assert!(
+                error.message.contains("hard link"),
+                "{name}: {}",
+                error.message
+            );
+            assert!(!error.message.contains("HARDLINK-TOOL-SECRET"), "{name}");
+            assert!(
+                !error
+                    .message
+                    .contains(&dir.path().to_string_lossy().into_owned()),
+                "{name}: {}",
+                error.message
+            );
+        }
+
+        // 目录搜索既不返回硬链接文件的内容，也不返回它的名字。
+        let content =
+            call_search(&workspace, json!({"query": "HARDLINK-TOOL-SECRET"})).expect("search");
+        assert!(!content.contains("HARDLINK-TOOL-SECRET"), "{content}");
+        assert!(!content.contains("linked.txt"), "{content}");
+        let names = call_search(&workspace, json!({"query": "linked"})).expect("name search");
+        assert!(!names.contains("linked.txt"), "{names}");
+        assert_eq!(
+            fs::read_to_string(&outside).expect("read outside hard link target"),
+            "HARDLINK-TOOL-SECRET\n",
+            "write_file/edit_file must not modify the file outside the workspace"
+        );
+
+        // 普通单链接文件仍然可以读、搜索、写与编辑。
+        fs::write(root.join("plain.txt"), "plain one\n").expect("write ordinary fixture");
+        assert_eq!(
+            call_read(&workspace, json!({"path": "plain.txt"})).expect("read ordinary file"),
+            "plain one\n"
+        );
+        call_write(
+            &workspace,
+            json!({"path": "plain.txt", "content": "plain two\n"}),
+        )
+        .expect("write ordinary file");
+        call_edit(
+            &workspace,
+            json!({"path": "plain.txt", "old_text": "plain two", "new_text": "plain three"}),
+        )
+        .expect("edit ordinary file");
+        assert_eq!(
+            fs::read_to_string(root.join("plain.txt")).expect("read ordinary file"),
+            "plain three\n"
+        );
+        let plain = call_search(
+            &workspace,
+            json!({"path": "plain.txt", "query": "plain three"}),
+        )
+        .expect("search ordinary file");
+        assert!(plain.contains("plain three"), "{plain}");
     }
 
     #[test]

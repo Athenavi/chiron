@@ -116,7 +116,9 @@ mod devices;
 mod error;
 mod knowledge;
 mod market;
+mod mcp_plugins;
 mod media;
+mod media_library;
 mod memory;
 mod plugins;
 mod protocol;
@@ -204,10 +206,24 @@ pub use crate::market::{
     MARKET_TAGS_MAX_COUNT, MARKET_VERSION_MAX_CHARS, MarketEntry, MarketKind, MarketPage,
     MarketQuery,
 };
+pub use crate::mcp_plugins::{
+    MCP_APPROVAL_LEGACY_ALLOW_ANNOTATED_READ_ONLY, MCP_APPROVAL_REQUIRE_FOR_ALL,
+    MCP_ENV_NAME_MAX_CHARS, MCP_PLUGINS_PATH, MCP_PROGRAM_MAX_CHARS, MCP_SERVER_ID_MAX_CHARS,
+    MCP_TOOL_NAME_MAX_CHARS, McpApprovalPolicy, McpServer, McpServerInput, McpServerList,
+    McpServerPhase, McpServerStatus, McpServerTools, McpTool, is_valid_mcp_env_name,
+    is_valid_mcp_server_id, is_valid_mcp_tool_name,
+};
 pub use crate::media::{
     MEDIA_ALLOWED_TYPES, MEDIA_DEFAULT_PAGE_LIMIT, MEDIA_MAX_BYTES, MEDIA_MAX_FILENAME_CHARS,
     MEDIA_PAGE_MAX_LIMIT, MEDIA_UPLOAD_MAX_BASE64_BYTES, MediaAsset, MediaContent, MediaPage,
     MediaQuery, UploadMediaRequest,
+};
+pub use crate::media_library::{
+    MEDIA_FOLDER_NAME_MAX_CHARS, MEDIA_MAX_TAGS_PER_ASSET, MEDIA_SEARCH_MAX_CHARS,
+    MEDIA_SHARE_DEFAULT_TTL_SECONDS, MEDIA_SHARE_MAX_TTL_SECONDS, MEDIA_SHARE_MIN_TTL_SECONDS,
+    MEDIA_SHARE_TOKEN_HEX_CHARS, MEDIA_TAG_NAME_MAX_CHARS, MediaCopyConflict, MediaFolder,
+    MediaFolderDeleted, MediaFolderUpdate, MediaProperties, MediaShare, MediaShareCreated,
+    MediaTag, MediaTagMode,
 };
 pub use crate::memory::{
     MEMORY_CONTENT_MAX_CHARS, MEMORY_DEFAULT_PAGE_LIMIT, MEMORY_MAX_TAGS, MEMORY_PAGE_MAX_LIMIT,

@@ -564,7 +564,7 @@ async fn turn_exposes_only_use_mcp_and_requires_chat_approval_before_real_call()
     );
     assert!(!turn_task.is_finished(), "turn must wait for Chat approval");
 
-    // 第一回合的模型请求：只看到 use_mcp（+13 个现有工作区/核心工具），绝不出现原始 MCP 工具名。
+    // 第一回合的模型请求：只看到 use_mcp（+17 个现有工作区/核心工具），绝不出现原始 MCP 工具名。
     let first_request = h.provider.recorded_requests().remove(0);
     let names = h.tool_names(&first_request);
     assert!(names.iter().any(|name| name == "use_mcp"), "{names:?}");
@@ -578,6 +578,10 @@ async fn turn_exposes_only_use_mcp_and_requires_chat_approval_before_real_call()
         "web_fetch",
         "git_status",
         "git_diff",
+        "git_log",
+        "git_commit",
+        "git_branch",
+        "git_restore",
         "run_in_background",
         "job_output",
         "job_kill",

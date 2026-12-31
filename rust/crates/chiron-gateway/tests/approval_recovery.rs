@@ -343,6 +343,26 @@ async fn wait_for_status(
     }
 }
 
+/// 等到 `approval` 运行事件已落库。审批门先同步登记进程内票据、再写 waiting 记录，运行时
+/// 随后才发出该事件，因此这里返回时票据与 waiting 记录都必然已就绪，不会在尚未登记的窗口里抢跑。
+async fn wait_for_approval_event(setup: &ApprovalSetup) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let events = setup
+            .store
+            .list_events_after_for(&setup.scope(), &setup.session_id, 0, -1)
+            .expect("list stored run events");
+        if events.iter().any(|event| event.kind == "approval") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the persisted approval event"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn create_key(app: &Router, session_token: &str, name: &str, scopes: &[&str]) -> String {
     let (status, body) = send(
         app,
@@ -929,4 +949,289 @@ async fn pending_approvals_and_decisions_are_scoped_and_api_key_scopes_hold() {
     let data = setup.finish_turn().await;
     assert_eq!(data["status"], "completed", "{data}");
     assert_eq!(setup.calls(), vec![json!({"value": "original"})]);
+}
+
+/// 失配窗口回归：reject 已经把 SQLite 写成 `completed`、但还没来得及把拒绝交付给内存票据时，
+/// 迟到的 approve 看到 store `NotFound`。此时绝不能再回退批准内存票据（旧缺陷会先交付 approve，
+/// 造成“持久拒绝但工具已执行”），也不能因此消费/丢弃这张仍在等待的票据。
+#[tokio::test]
+async fn persisted_reject_blocks_a_later_approve_before_ticket_delivery() {
+    let mut setup = approval_setup(Duration::from_secs(10)).await;
+    wait_for_status(&setup, "call_1", "waiting_approval").await;
+    wait_for_approval_event(&setup).await;
+
+    // 只消费 store（不经过路由），停在“reject 已持久化、拒绝尚未交付票据”的窗口。
+    let ApprovalDecisionOutcome::Decided(rejected) = setup
+        .store
+        .decide_turn_approval_for(
+            &setup.scope(),
+            &setup.session_id,
+            "call_1",
+            "reject",
+            None,
+            Some("denied"),
+        )
+        .expect("persisted reject")
+    else {
+        panic!("the waiting record must accept the reject");
+    };
+    assert_eq!(rejected.status, "completed");
+
+    // 并发的 approve 看到非 waiting 的终态：404，且不得走内存票据回退。
+    let (status, body) = setup
+        .submit("call_1", &json!({"decision": "approve"}))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "store NotFound must never fall back to the in-memory ticket: {body}"
+    );
+    assert_eq!(body["code"], "not_found", "{body}");
+
+    // 若票据被错误批准，内存中的工具会立刻执行并结束回合；给足时间后仍应保持悬挂。
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !setup.turn_task.is_finished(),
+        "the pending memory ticket must not be approved while the store record is rejected"
+    );
+    assert!(
+        setup.calls().is_empty(),
+        "a persisted reject must never execute the tool"
+    );
+
+    // 重复 reject 同样按 NotFound 处理，不改变已终态记录、不再次交付。
+    let (status, body) = setup
+        .submit("call_1", &json!({"decision": "reject", "reason": "again"}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let after = setup.approval("call_1").expect("record");
+    assert_eq!(after.status, "completed");
+    assert_eq!(after.decision.as_deref(), Some("reject"));
+    assert_eq!(after.decision_reason.as_deref(), Some("denied"));
+
+    // 收尾：取消仍在等待的回合，工具从未执行，持久终态保持 reject/completed。
+    let cancel_uri = format!("/v1/sessions/{}/cancel", setup.session_id);
+    let (status, body) = send(
+        &setup.app,
+        with_token(post_json(&cancel_uri, &json!({})), &setup.token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = setup.finish_turn().await;
+    assert_eq!(data["status"], "cancelled", "{data}");
+    assert!(setup.calls().is_empty());
+    let after_cancel = setup.approval("call_1").expect("record");
+    assert_eq!(after_cancel.status, "completed");
+    assert_eq!(after_cancel.decision.as_deref(), Some("reject"));
+}
+
+/// 并发 reject 与 approve 由 store 的 IMMEDIATE 事务裁决：最多/恰好一个决定被接受并交付，
+/// 持久记录只对应胜出的那个决定；reject 胜出时工具绝不执行。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_reject_and_approve_deliver_at_most_one_decision() {
+    let mut setup = approval_setup(Duration::from_secs(10)).await;
+    wait_for_status(&setup, "call_1", "waiting_approval").await;
+    wait_for_approval_event(&setup).await;
+
+    let (approve_result, reject_result) = {
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let spawn_decision = |decision: &'static str| {
+            let app = setup.app.clone();
+            let token = setup.token.clone();
+            let session_id = setup.session_id.clone();
+            let barrier = Arc::clone(&barrier);
+            tokio::spawn(async move {
+                barrier.wait().await;
+                submit_approval(
+                    &app,
+                    &token,
+                    &session_id,
+                    "call_1",
+                    &json!({"decision": decision}),
+                )
+                .await
+            })
+        };
+        let approve_task = spawn_decision("approve");
+        let reject_task = spawn_decision("reject");
+        let (approve_result, reject_result) = tokio::join!(approve_task, reject_task);
+        (
+            approve_result.expect("approve task must not panic"),
+            reject_result.expect("reject task must not panic"),
+        )
+    };
+
+    let results = [("approve", approve_result), ("reject", reject_result)];
+    let mut accepted = Vec::new();
+    for (decision, (status, body)) in &results {
+        if *status == StatusCode::OK {
+            assert_eq!(body["data"]["accepted"], true, "{decision}: {body}");
+            accepted.push(*decision);
+        } else {
+            assert_eq!(*status, StatusCode::NOT_FOUND, "{decision}: {body}");
+            assert_eq!(body["code"], "not_found", "{decision}: {body}");
+        }
+    }
+    assert_eq!(
+        accepted.len(),
+        1,
+        "exactly one concurrent decision may be accepted: {results:?}"
+    );
+    let winner = accepted[0];
+
+    let data = setup.finish_turn().await;
+    assert_eq!(data["status"], "completed", "{data}");
+    let record = setup.approval("call_1").expect("record");
+    assert_eq!(record.status, "completed");
+    assert_eq!(
+        record.decision.as_deref(),
+        Some(winner),
+        "the persisted decision must match the only accepted request"
+    );
+    match winner {
+        "approve" => assert_eq!(setup.calls(), vec![json!({"value": "original"})]),
+        "reject" => assert!(
+            setup.calls().is_empty(),
+            "a persisted reject must never be overridden by a concurrent approve"
+        ),
+        other => panic!("unexpected winning decision: {other}"),
+    }
+}
+
+/// 并发决定与“先在内存登记票据、再落 waiting 记录”的窗口竞争：落库前到达的决定只能是
+/// 404（不消费票据、不执行工具），落库后重试必定成功交付；已持久化的决定不会落在无人
+/// 决定的悬挂票据上，工具也绝不执行两次。多个决定同时到达时由 store 裁决，至多一个被接受。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decisions_racing_approval_registration_never_leave_an_orphaned_ticket() {
+    for attempt in 0..3 {
+        let mut setup = approval_setup(Duration::from_secs(20)).await;
+        let decisions = ["approve", "reject", "approve", "reject"];
+        let barrier = Arc::new(tokio::sync::Barrier::new(decisions.len()));
+        let mut tasks = Vec::new();
+        for decision in decisions {
+            let app = setup.app.clone();
+            let token = setup.token.clone();
+            let session_id = setup.session_id.clone();
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let result = submit_approval(
+                    &app,
+                    &token,
+                    &session_id,
+                    "call_1",
+                    &json!({"decision": decision}),
+                )
+                .await;
+                (decision, result)
+            }));
+        }
+
+        let mut accepted = Vec::new();
+        for task in tasks {
+            let (decision, (status, body)) = task.await.expect("decision task must not panic");
+            match status {
+                StatusCode::OK => {
+                    assert_eq!(
+                        body["data"]["accepted"], true,
+                        "attempt {attempt} ({decision}): {body}"
+                    );
+                    accepted.push(decision);
+                }
+                StatusCode::NOT_FOUND => {
+                    assert_eq!(
+                        body["code"], "not_found",
+                        "attempt {attempt} ({decision}): {body}"
+                    );
+                }
+                other => panic!(
+                    "attempt {attempt} ({decision}): unexpected decision status {other}: {body}"
+                ),
+            }
+        }
+        assert!(
+            accepted.len() <= 1,
+            "attempt {attempt}: at most one concurrent decision may be accepted: {accepted:?}"
+        );
+
+        if accepted.is_empty() {
+            // 所有决定都在 waiting 落库前到达：票据必须仍然登记着并可被再次决定；等记录
+            // 出现后重试 approve 必须成功交付（旧实现会因记录被提前消费/放弃而永久失败）。
+            wait_for_status(&setup, "call_1", "waiting_approval").await;
+            let (status, body) = setup
+                .submit("call_1", &json!({"decision": "approve"}))
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "attempt {attempt}: retrying after the waiting record persisted must be accepted: {body}"
+            );
+            assert_eq!(body["data"]["accepted"], true, "attempt {attempt}: {body}");
+            accepted.push("approve");
+        }
+
+        let data = setup.finish_turn().await;
+        assert_eq!(
+            data["status"], "completed",
+            "attempt {attempt}: the turn must finish after the accepted decision: {data}"
+        );
+        let record = setup.approval("call_1").expect("record");
+        assert_eq!(record.status, "completed", "attempt {attempt}");
+        assert_eq!(
+            record.decision.as_deref(),
+            Some(accepted[0]),
+            "attempt {attempt}: the persisted decision must be the only accepted one"
+        );
+        match accepted[0] {
+            "approve" => assert_eq!(
+                setup.calls(),
+                vec![json!({"value": "original"})],
+                "attempt {attempt}: the approved tool must execute exactly once"
+            ),
+            "reject" => assert!(
+                setup.calls().is_empty(),
+                "attempt {attempt}: a persisted reject must never execute the tool"
+            ),
+            other => panic!("unexpected accepted decision: {other}"),
+        }
+    }
+}
+
+/// store 已将记录置为 `expired`（此处模拟交付前的失配窗口）：approve 返回 409，并且仍在
+/// 等待的内存票据被撤销，运行时按 fail-closed 结束，工具绝不执行。
+#[tokio::test]
+async fn store_expired_record_discards_the_pending_ticket_without_executing() {
+    let mut setup = approval_setup(Duration::from_secs(10)).await;
+    wait_for_status(&setup, "call_1", "waiting_approval").await;
+    wait_for_approval_event(&setup).await;
+
+    assert!(
+        setup
+            .store
+            .abandon_turn_approval_for(
+                &setup.scope(),
+                &setup.session_id,
+                "call_1",
+                "expired before decision"
+            )
+            .expect("expire persisted approval"),
+        "the waiting record must be expired"
+    );
+    let (status, body) = setup
+        .submit("call_1", &json!({"decision": "approve"}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "approval_expired", "{body}");
+
+    // 内存票据被丢弃后，等待中的 runtime 收到关闭错误，工具不会执行，回合可正常收尾。
+    let data = setup.finish_turn().await;
+    assert_eq!(data["status"], "completed", "{data}");
+    assert!(
+        setup.calls().is_empty(),
+        "an expired approval must never execute the tool"
+    );
+    let record = setup.approval("call_1").expect("record");
+    assert_eq!(record.status, "expired");
+    assert!(record.decision.is_none());
+    assert!(record.decided_at.is_none());
 }

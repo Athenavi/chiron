@@ -23,6 +23,8 @@ use crate::workspace::Workspace;
 use crate::{Tool, ToolContext, ToolDefinition, ToolError, ToolFuture};
 
 use super::args::{optional_string, optional_u64, reject_unknown_arguments, required_string};
+#[cfg(windows)]
+use super::process::CREATE_SUSPENDED;
 use super::process::{ForegroundRun, ManagedChild, OutputLimits, RunStop, run_foreground};
 use super::shell::resolve_workspace_cwd;
 
@@ -332,7 +334,8 @@ fn build_python_command(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        // 先挂起启动：ManagedChild 将其加入 Job 后才恢复执行。
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED);
     }
     #[cfg(unix)]
     {

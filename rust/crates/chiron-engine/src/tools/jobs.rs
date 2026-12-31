@@ -1,8 +1,8 @@
 //! 最小后台作业闭环：`run_in_background` / `job_output` / `job_kill` / `job_list`。
 //!
 //! 每个作业都是真实子进程（与 `shell_exec` 相同的 shell 与工作区 cwd 守卫），stdout/stderr
-//! 分别捕获并限制大小，超限后继续排空但只保留前 N 字节并标记 `truncated`。作业按创建它的
-//! 会话隔离：其他会话既看不到也读不到、杀不掉；回合结束时运行时调用 [`Tool::on_turn_end`]，
+//! 分别捕获并限制大小，超限后继续排空但只保留前 N 字节；超限、读取错误或收尾超时都会标记
+//! `truncated`。作业按创建它的会话隔离：其他会话既看不到也读不到、杀不掉；回合结束时运行时调用 [`Tool::on_turn_end`]，
 //! 清理该会话名下的全部后台进程树。
 //!
 //! 作业不会因为读取输出而阻塞或被提前回收；只有进程退出、被 `job_kill` 终止、回合结束清理
@@ -20,7 +20,10 @@ use crate::workspace::Workspace;
 use crate::{Tool, ToolContext, ToolDefinition, ToolError, ToolFuture};
 
 use super::args::{optional_string, reject_unknown_arguments, required_string};
-use super::process::{Captured, KillFlag, ManagedChild, OutputLimits, ProcessTree, read_limited};
+use super::process::{
+    Captured, KillFlag, ManagedChild, OUTPUT_DRAIN_TIMEOUT, OutputLimits, ProcessTree,
+    capture_output, finish_output,
+};
 use super::shell::{build_shell_command, resolve_workspace_cwd, validate_command};
 
 /// 工具名。
@@ -81,15 +84,19 @@ struct JobRecord {
 
 impl JobRecord {
     fn finish(&self, status: JobStatus, exit_code: Option<i32>, error: Option<String>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.status == JobStatus::Running {
-            state.status = status;
-            state.exit_code = exit_code;
-            state.error = error;
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.status == JobStatus::Running {
+                state.status = status;
+                state.exit_code = exit_code;
+                state.error = error;
+            }
         }
+        // 进入终态后清空 Unix PGID；之后的 job_kill、回合清理或管理器 Drop 都不得再 killpg。
+        self.tree.disarm();
     }
 
     fn output_value(&self) -> Value {
@@ -355,28 +362,17 @@ async fn run_job(mut managed: ManagedChild, record: Arc<JobRecord>) {
         stdout: JOB_MAX_OUTPUT_BYTES,
         stderr: JOB_MAX_OUTPUT_BYTES,
     };
-    let stdout_reader = managed.child.stdout.take();
-    let stderr_reader = managed.child.stderr.take();
-    let stdout = Arc::clone(&record.stdout);
-    let stderr = Arc::clone(&record.stderr);
-    let readers = async {
-        match (stdout_reader, stderr_reader) {
-            (Some(out), Some(err)) => {
-                tokio::join!(
-                    read_limited(out, stdout, limits.stdout),
-                    read_limited(err, stderr, limits.stderr)
-                );
-            }
-            (Some(out), None) => read_limited(out, stdout, limits.stdout).await,
-            (None, Some(err)) => read_limited(err, stderr, limits.stderr).await,
-            (None, None) => {}
-        }
-    };
-    tokio::pin!(readers);
+    let mut readers = capture_output(
+        managed.child.stdout.take(),
+        managed.child.stderr.take(),
+        Arc::clone(&record.stdout),
+        Arc::clone(&record.stderr),
+        limits,
+    );
     let mut readers_done = false;
     let status = tokio::select! {
         status = managed.child.wait() => status,
-        _ = &mut readers => {
+        _ = readers.as_mut() => {
             readers_done = true;
             managed.child.wait().await
         }
@@ -384,9 +380,9 @@ async fn run_job(mut managed: ManagedChild, record: Arc<JobRecord>) {
     // 直接子进程已退出或被终止：清理可能仍占有管道的后代，再排空输出。
     managed.tree().terminate();
     let _ = managed.child.start_kill();
-    if !readers_done {
-        let _ = tokio::time::timeout(Duration::from_secs(2), &mut readers).await;
-    }
+    // 子进程已回收、进程树已终止：清空 PGID，之后的清理与 Drop 不得再次 killpg。
+    managed.tree().disarm();
+    let _ = finish_output(readers, readers_done, OUTPUT_DRAIN_TIMEOUT).await;
     match status {
         Ok(status) => {
             if record.kill_requested.requested() {
@@ -622,5 +618,125 @@ impl Tool for JobListTool {
 
     fn on_turn_end(&self, session_id: &str) {
         self.manager.kill_session(session_id);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::Value;
+
+    use super::*;
+
+    fn fake_job(
+        manager: &JobManager,
+        session_id: &str,
+        job_id: &str,
+        kill_calls: &Arc<AtomicUsize>,
+    ) -> Arc<JobRecord> {
+        let calls = Arc::clone(kill_calls);
+        let tree = Arc::new(ProcessTree::fake_for_test(999_999, move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        let record = Arc::new(JobRecord {
+            id: job_id.to_owned(),
+            session_id: session_id.to_owned(),
+            command: "fake job".to_owned(),
+            cwd: ".".to_owned(),
+            seq: 1,
+            tree,
+            stdout: Arc::new(Mutex::new(Captured::default())),
+            stderr: Arc::new(Mutex::new(Captured::default())),
+            state: Mutex::new(JobState {
+                status: JobStatus::Running,
+                exit_code: None,
+                error: None,
+            }),
+            kill_requested: KillFlag::default(),
+        });
+        manager
+            .inner
+            .jobs
+            .lock()
+            .expect("jobs lock")
+            .insert(job_id.to_owned(), Arc::clone(&record));
+        record
+    }
+
+    #[test]
+    fn finished_job_ignores_repeated_kill_and_turn_end_cleanup() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let manager = JobManager::new();
+        let record = fake_job(&manager, "session-finished", "job-finished", &calls);
+        record.finish(JobStatus::Exited, Some(0), None);
+
+        let killed: Value = serde_json::from_str(
+            &manager
+                .kill("session-finished", "job-finished")
+                .expect("killing a finished job is not an error"),
+        )
+        .expect("kill JSON");
+        assert_eq!(killed["status"], "exited", "{killed}");
+        assert_eq!(killed["killed"], false, "{killed}");
+
+        manager.kill_session("session-finished");
+        drop(record);
+        drop(manager);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "a finished job must not kill its old process group on kill, turn end, or Drop"
+        );
+    }
+
+    #[test]
+    fn dropping_manager_does_not_terminate_a_finished_job() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let manager = JobManager::new();
+        let record = fake_job(&manager, "session-drop", "job-drop", &calls);
+        record.finish(JobStatus::Exited, Some(0), None);
+        drop(record);
+        drop(manager);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "JobManagerInner::drop must not kill a finished job's old process group"
+        );
+    }
+
+    #[test]
+    fn killing_running_job_terminates_once_and_disarms_later_cleanup() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let manager = JobManager::new();
+        let _record = fake_job(&manager, "session-kill", "job-kill", &calls);
+
+        let first: Value = serde_json::from_str(
+            &manager
+                .kill("session-kill", "job-kill")
+                .expect("first kill must succeed"),
+        )
+        .expect("kill JSON");
+        assert_eq!(first["status"], "killed", "{first}");
+        assert_eq!(first["killed"], true, "{first}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let second: Value = serde_json::from_str(
+            &manager
+                .kill("session-kill", "job-kill")
+                .expect("repeated kill must be a no-op"),
+        )
+        .expect("kill JSON");
+        assert_eq!(second["status"], "killed", "{second}");
+        assert_eq!(second["killed"], false, "{second}");
+        manager.kill_session("session-kill");
+        drop(manager);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "later kill/turn-end/Drop cleanup must not kill the process group again"
+        );
     }
 }

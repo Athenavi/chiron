@@ -679,15 +679,9 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn off_windows_is_unsupported_and_never_verified() {
-        assert!(matches!(
-            availability(),
-            Ok(HelloAvailability::Unsupported)
-        ));
+        assert!(matches!(availability(), Ok(HelloAvailability::Unsupported)));
         assert!(!is_available());
-        assert!(matches!(
-            verify("confirm"),
-            Ok(HelloResult::Unsupported)
-        ));
+        assert!(matches!(verify("confirm"), Ok(HelloResult::Unsupported)));
         assert!(matches!(
             WindowsHello::new()
                 .with_owner_hwnd(1234)

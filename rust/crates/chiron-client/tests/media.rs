@@ -86,6 +86,7 @@ fn asset(id: &str, filename: &str, media_type: &str, size: u64) -> MediaAsset {
         size,
         sha256: SHA.to_owned(),
         created_at: 1_700_000_000_000,
+        folder_id: None,
     }
 }
 
@@ -473,19 +474,18 @@ async fn media_round_trip_over_real_sqlite_gateway_and_client() {
     assert_eq!(uploaded.size, text.len() as u64);
     assert_eq!(uploaded.sha256, SHA);
     assert!(uploaded.created_at > 0);
+    let stored_files: Vec<_> = std::fs::read_dir(&media_root)
+        .expect("media root exists")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .collect();
     assert_eq!(
-        std::fs::read_dir(&media_root)
-            .expect("media root exists")
-            .count(),
+        stored_files.len(),
         1,
         "the gateway stores the real bytes in the configured media root"
     );
-    let stored = std::fs::read_dir(&media_root)
-        .expect("media root")
-        .next()
-        .expect("one blob")
-        .expect("blob entry")
-        .path();
+    let stored = stored_files[0].clone();
     assert_eq!(std::fs::read(&stored).expect("blob bytes"), text);
     assert!(
         stored
@@ -743,11 +743,12 @@ async fn media_round_trip_over_real_sqlite_gateway_and_client() {
             .iter()
             .any(|item| item.id == png.id || item.id == second.id)
     );
-    assert_eq!(
-        std::fs::read_dir(&media_root).expect("media root").count(),
-        2,
-        "delete cleaned the real blob"
-    );
+    let remaining_blobs = std::fs::read_dir(&media_root)
+        .expect("media root")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .count();
+    assert_eq!(remaining_blobs, 2, "delete cleaned the real blob");
 
     // Logout drops the stored token; the next media call is locally Unauthenticated.
     alice.logout().await.expect("logout");

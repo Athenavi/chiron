@@ -9,7 +9,8 @@
 //!
 //! 已实现并接线：
 //! - 真实列表 + 类型筛选（全部 / text/plain / image/png / image/jpeg / image/webp /
-//!   image/gif）+ offset 分页（"加载更多"，显示已加载 / 总数）；
+//!   image/gif）+ offset 分页（"加载更多"，显示已加载 / 总数）；另可按文件夹（全部 /
+//!   未归档 / 具体文件夹）、标签与文件名关键字过滤（见 `media_library.rs`）；
 //! - 真实详情：按 id 读取元数据，再读取真实内容；`text/plain` 用 `CodeBlock` 渲染文本预览，
 //!   PNG / JPEG / WebP / GIF 用 gpui 图片元素渲染真实预览（直接解码服务端返回的真实字节）；
 //! - 真实删除确认（二次确认后先删文件、再删行，成功后重新加载列表）；
@@ -20,14 +21,22 @@
 //!   大小，用户确认后才通过真实 `POST /v1/media` 上传（`media-upload-file` / `media-upload-selected`
 //!   无障碍 id），支持 PNG / JPEG / WebP / GIF / UTF-8 文本，单文件 ≤ 512 KiB；
 //! - 加载 / 空 / 错误 / 重试 / 401 事件；`MediaEvent::Unauthenticated` 通知宿主切到登录流程；
+//! - 媒体库管理（`media_library.rs`，同一页面实体）：文件夹导航 / 创建 / 重命名 / 移动 /
+//!   删除（空文件夹直接确认；级联删除需两次确认并显示服务端返回的真实删除数）、标签 CRUD
+//!   与资产标签增删、资产移动 / 复制（rename / fail / overwrite，overwrite 与级联删除均需
+//!   确认）、属性面板（真实 filename / mime / size / sha256 / 文件夹路径 / tags / 时间）、
+//!   下载真实字节（`content?download=1`；Web 用真实数据 URL 触发浏览器下载；桌面端当前没有
+//!   保存对话框，只提供复制文本 / Base64 与导出说明，不伪造保存成功）、只读分享（TTL 选择，
+//!   token / URL 仅创建后显示一次并可复制，列表与撤销）、缩略图按钮（服务端 501 时明确显示
+//!   "不支持"，不显示假图）；上传可选当前文件夹；所有新错误 / 空 / 加载状态均为三语；
 //! - 文案为页内 `zh-CN` / `en-US` / `ar` 小表，不改共享 `i18n.rs`；颜色、字体、圆角、间距
 //!   来自 `DshPalette` / `dsh_tokens`，按钮 / 徽标 / 输入框 / 代码块复用共享 DSH 组件，RTL
 //!   通过 `flex_row_dir(cx)` 与方向感知布局处理。
 //!
 //! # 未实现（界面明确标注，不提供假按钮）
 //!
-//! - 列表缩略图（列表只有真实元数据；图片预览在详情中）、拖拽上传、原图二进制下载 / 保存、
-//!   签名 URL、文件夹 / 标签 / 重命名 / 移动 / 复制 / 分享、分块上传；
+//! - 列表缩略图（当前网关返回 501，按钮会如实显示"不支持"；图片预览在详情中）、拖拽上传、
+//!   分块上传、签名 URL、桌面端保存对话框接线（只提供复制 / 导出说明，不声称已写入磁盘）；
 //! - 桌面文件对话框由 gpui 平台实现（Windows 原生 IFileOpenDialog）；Web 由浏览器文件 input
 //!   实现。二者均不在单元测试中真实打开；未做真实窗口 / 浏览器像素验收；
 //! - 不把 base64 文本框冒充友好上传：文本资产用普通文件名 + 文本输入框，客户端内部编码；
@@ -55,13 +64,19 @@
 //! 只替换 palette / 文案。`set_client` 未提供：登录 / 登出导致 client 变化时由 Shell 重建
 //! 页面实体。
 
+// 组件文件与 `media.rs` 同级（`pages/media_library.rs`）；用 `#[path]` 避免新增 `pages/media/` 目录。
+#[path = "media_library.rs"]
+mod media_library;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use chiron_client::{
     ChironClient, ClientError, MEDIA_ALLOWED_TYPES, MEDIA_DEFAULT_PAGE_LIMIT, MEDIA_MAX_BYTES,
-    MEDIA_MAX_FILENAME_CHARS, MediaAsset, MediaContent, MediaPage as MediaPageData, MediaQuery,
+    MEDIA_MAX_FILENAME_CHARS, MEDIA_SEARCH_MAX_CHARS, MEDIA_SHARE_DEFAULT_TTL_SECONDS, MediaAsset,
+    MediaContent, MediaCopyConflict, MediaFolder, MediaFolderUpdate, MediaPage as MediaPageData,
+    MediaProperties, MediaQuery, MediaShare, MediaShareCreated, MediaTag, MediaTagMode,
     TransportErrorKind, UploadMediaRequest,
 };
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
@@ -84,6 +99,11 @@ use crate::dsh_tokens::{
 use crate::i18n::{Lang, Msg, tr};
 use crate::icons::{Icon, IconKind};
 use crate::theme::ThemeName;
+
+use self::media_library::{
+    DownloadPhase, FolderEdit, LibraryActionPhase, LibraryConfirm, LibraryFormProblem, LibraryLoad,
+    PendingAction, PropertiesPhase, TagEdit, ThumbnailPhase, library_manage_label,
+};
 
 /// Media 内容列最大宽度（与 Home 同级的 settings-like 容器）。
 const MEDIA_CONTENT_WIDTH: f32 = 960.0;
@@ -317,7 +337,18 @@ fn pick_local_file(
     })
 }
 
-/// Media 页面的最小数据源：与网关 / client 的五个真实方法一一对应。
+/// 供未被覆写的数据源方法返回的真实"不支持"错误（不是假成功）。
+fn unsupported_library<T: 'static>() -> MediaFuture<'static, Result<T, ClientError>> {
+    Box::pin(async {
+        Err(ClientError::Unsupported(
+            "this media source does not implement the media library operation".to_owned(),
+        ))
+    })
+}
+
+/// Media 页面的数据源：基础五个方法与 [`ChironClient`] 一一对应，库管理方法（文件夹 /
+/// 标签 / 过滤 / 移动复制 / 属性 / 下载 / 分享 / 缩略图）默认返回 `Unsupported`，由
+/// [`ClientMediaSource`] 或测试数据源覆写。
 ///
 /// 没有"上传图片 / 生成缩略图 / 签名 URL"之类不存在的方法——页面不能伪装这些能力。
 pub trait MediaSource: Send + Sync {
@@ -334,6 +365,131 @@ pub trait MediaSource: Send + Sync {
     ) -> MediaFuture<'_, Result<MediaAsset, ClientError>>;
     /// `DELETE /v1/media/{id}`：删除元数据 + 真实文件。
     fn delete_media(&self, id: String) -> MediaFuture<'_, Result<(), ClientError>>;
+
+    /// `GET /v1/media/folders`：列出文件夹。
+    fn list_folders(&self) -> MediaFuture<'_, Result<Vec<MediaFolder>, ClientError>> {
+        unsupported_library()
+    }
+    /// `POST /v1/media/folders`：创建文件夹。
+    fn create_folder(
+        &self,
+        name: String,
+        parent_id: Option<String>,
+    ) -> MediaFuture<'_, Result<MediaFolder, ClientError>> {
+        let _ = (name, parent_id);
+        unsupported_library()
+    }
+    /// `PUT /v1/media/folders/{id}`：重命名 / 移动文件夹。
+    fn update_folder(
+        &self,
+        id: String,
+        update: MediaFolderUpdate,
+    ) -> MediaFuture<'_, Result<MediaFolder, ClientError>> {
+        let _ = (id, update);
+        unsupported_library()
+    }
+    /// `DELETE /v1/media/folders/{id}[?cascade=1]`：删除文件夹并返回真实删除数。
+    fn delete_folder(
+        &self,
+        id: String,
+        cascade: bool,
+    ) -> MediaFuture<'_, Result<chiron_client::MediaFolderDeleted, ClientError>> {
+        let _ = (id, cascade);
+        unsupported_library()
+    }
+    /// `GET /v1/media/tags`：列出标签。
+    fn list_tags(&self) -> MediaFuture<'_, Result<Vec<MediaTag>, ClientError>> {
+        unsupported_library()
+    }
+    /// `POST /v1/media/tags`：创建标签。
+    fn create_tag(&self, name: String) -> MediaFuture<'_, Result<MediaTag, ClientError>> {
+        let _ = name;
+        unsupported_library()
+    }
+    /// `PUT /v1/media/tags/{id}`：重命名标签。
+    fn update_tag(
+        &self,
+        id: String,
+        name: String,
+    ) -> MediaFuture<'_, Result<MediaTag, ClientError>> {
+        let _ = (id, name);
+        unsupported_library()
+    }
+    /// `DELETE /v1/media/tags/{id}`：删除标签。
+    fn delete_tag(&self, id: String) -> MediaFuture<'_, Result<(), ClientError>> {
+        let _ = id;
+        unsupported_library()
+    }
+    /// `GET /v1/media/{id}/tags`：读取资产当前标签。
+    fn get_media_tags(&self, id: String) -> MediaFuture<'_, Result<Vec<MediaTag>, ClientError>> {
+        let _ = id;
+        unsupported_library()
+    }
+    /// `POST /v1/media/{id}/tags`：设置 / 增加 / 移除资产标签。
+    fn set_media_tags(
+        &self,
+        id: String,
+        tags: Vec<String>,
+        mode: MediaTagMode,
+    ) -> MediaFuture<'_, Result<Vec<MediaTag>, ClientError>> {
+        let _ = (id, tags, mode);
+        unsupported_library()
+    }
+    /// `GET /v1/media/{id}/properties`：读取真实属性。
+    fn get_media_properties(
+        &self,
+        id: String,
+    ) -> MediaFuture<'_, Result<MediaProperties, ClientError>> {
+        let _ = id;
+        unsupported_library()
+    }
+    /// `GET /v1/media/{id}/content?download=1`：读取真实下载字节（JSON + base64）。
+    fn download_media(&self, id: String) -> MediaFuture<'_, Result<MediaContent, ClientError>> {
+        let _ = id;
+        unsupported_library()
+    }
+    /// `POST /v1/media/{id}/move`：移动到目标文件夹（`None` 为根）。
+    fn move_media(
+        &self,
+        id: String,
+        folder_id: Option<String>,
+    ) -> MediaFuture<'_, Result<MediaAsset, ClientError>> {
+        let _ = (id, folder_id);
+        unsupported_library()
+    }
+    /// `POST /v1/media/{id}/copy`：复制到目标文件夹并按冲突策略处理同名资产。
+    fn copy_media(
+        &self,
+        id: String,
+        folder_id: Option<String>,
+        conflict: MediaCopyConflict,
+    ) -> MediaFuture<'_, Result<MediaAsset, ClientError>> {
+        let _ = (id, folder_id, conflict);
+        unsupported_library()
+    }
+    /// `POST /v1/media/{id}/shares`：创建只读分享（明文 token 只返回一次）。
+    fn create_share(
+        &self,
+        id: String,
+        ttl_seconds: Option<u64>,
+    ) -> MediaFuture<'_, Result<MediaShareCreated, ClientError>> {
+        let _ = (id, ttl_seconds);
+        unsupported_library()
+    }
+    /// `GET /v1/media/shares`：列出分享（不含 token）。
+    fn list_shares(&self) -> MediaFuture<'_, Result<Vec<MediaShare>, ClientError>> {
+        unsupported_library()
+    }
+    /// `DELETE /v1/media/shares/{id}`：撤销分享。
+    fn revoke_share(&self, id: String) -> MediaFuture<'_, Result<(), ClientError>> {
+        let _ = id;
+        unsupported_library()
+    }
+    /// `GET /v1/media/{id}/thumbnail`：读取缩略图真实字节；当前网关返回 501。
+    fn get_media_thumbnail(&self, id: String) -> MediaFuture<'_, Result<Vec<u8>, ClientError>> {
+        let _ = id;
+        unsupported_library()
+    }
 }
 
 /// 用真实 `ChironClient` 实现 [`MediaSource`]。
@@ -371,6 +527,119 @@ impl MediaSource for ClientMediaSource {
     fn delete_media(&self, id: String) -> MediaFuture<'_, Result<(), ClientError>> {
         Box::pin(async move { self.client.delete_media(&id).await })
     }
+
+    fn list_folders(&self) -> MediaFuture<'_, Result<Vec<MediaFolder>, ClientError>> {
+        Box::pin(async move { self.client.list_folders().await })
+    }
+
+    fn create_folder(
+        &self,
+        name: String,
+        parent_id: Option<String>,
+    ) -> MediaFuture<'_, Result<MediaFolder, ClientError>> {
+        Box::pin(async move { self.client.create_folder(&name, parent_id.as_deref()).await })
+    }
+
+    fn update_folder(
+        &self,
+        id: String,
+        update: MediaFolderUpdate,
+    ) -> MediaFuture<'_, Result<MediaFolder, ClientError>> {
+        Box::pin(async move { self.client.update_folder(&id, &update).await })
+    }
+
+    fn delete_folder(
+        &self,
+        id: String,
+        cascade: bool,
+    ) -> MediaFuture<'_, Result<chiron_client::MediaFolderDeleted, ClientError>> {
+        Box::pin(async move { self.client.delete_folder(&id, cascade).await })
+    }
+
+    fn list_tags(&self) -> MediaFuture<'_, Result<Vec<MediaTag>, ClientError>> {
+        Box::pin(async move { self.client.list_tags().await })
+    }
+
+    fn create_tag(&self, name: String) -> MediaFuture<'_, Result<MediaTag, ClientError>> {
+        Box::pin(async move { self.client.create_tag(&name).await })
+    }
+
+    fn update_tag(
+        &self,
+        id: String,
+        name: String,
+    ) -> MediaFuture<'_, Result<MediaTag, ClientError>> {
+        Box::pin(async move { self.client.update_tag(&id, &name).await })
+    }
+
+    fn delete_tag(&self, id: String) -> MediaFuture<'_, Result<(), ClientError>> {
+        Box::pin(async move { self.client.delete_tag(&id).await })
+    }
+
+    fn get_media_tags(&self, id: String) -> MediaFuture<'_, Result<Vec<MediaTag>, ClientError>> {
+        Box::pin(async move { self.client.get_media_tags(&id).await })
+    }
+
+    fn set_media_tags(
+        &self,
+        id: String,
+        tags: Vec<String>,
+        mode: MediaTagMode,
+    ) -> MediaFuture<'_, Result<Vec<MediaTag>, ClientError>> {
+        Box::pin(async move { self.client.set_media_tags(&id, &tags, mode).await })
+    }
+
+    fn get_media_properties(
+        &self,
+        id: String,
+    ) -> MediaFuture<'_, Result<MediaProperties, ClientError>> {
+        Box::pin(async move { self.client.get_media_properties(&id).await })
+    }
+
+    fn download_media(&self, id: String) -> MediaFuture<'_, Result<MediaContent, ClientError>> {
+        Box::pin(async move { self.client.download_media(&id).await })
+    }
+
+    fn move_media(
+        &self,
+        id: String,
+        folder_id: Option<String>,
+    ) -> MediaFuture<'_, Result<MediaAsset, ClientError>> {
+        Box::pin(async move { self.client.move_media(&id, folder_id.as_deref()).await })
+    }
+
+    fn copy_media(
+        &self,
+        id: String,
+        folder_id: Option<String>,
+        conflict: MediaCopyConflict,
+    ) -> MediaFuture<'_, Result<MediaAsset, ClientError>> {
+        Box::pin(async move {
+            self.client
+                .copy_media(&id, folder_id.as_deref(), conflict)
+                .await
+        })
+    }
+
+    fn create_share(
+        &self,
+        id: String,
+        ttl_seconds: Option<u64>,
+    ) -> MediaFuture<'_, Result<MediaShareCreated, ClientError>> {
+        Box::pin(async move { self.client.create_share(&id, ttl_seconds).await })
+    }
+
+    fn list_shares(&self) -> MediaFuture<'_, Result<Vec<MediaShare>, ClientError>> {
+        Box::pin(async move { self.client.list_shares().await })
+    }
+
+    fn revoke_share(&self, id: String) -> MediaFuture<'_, Result<(), ClientError>> {
+        Box::pin(async move { self.client.revoke_share(&id).await })
+    }
+
+    fn get_media_thumbnail(&self, id: String) -> MediaFuture<'_, Result<Vec<u8>, ClientError>> {
+        Box::pin(async move { self.client.get_media_thumbnail(&id).await })
+    }
 }
 
 impl From<Arc<dyn ChironClient>> for ClientMediaSource {
@@ -400,6 +669,8 @@ pub enum MediaErrorKind {
     Forbidden,
     /// 404：资产不存在或属于他人 / 其它租户。
     NotFound,
+    /// 409：同名文件夹 / 标签，非空文件夹，或复制冲突策略为 fail。
+    Conflict,
     /// 413：媒体或请求体超过上限。
     PayloadTooLarge,
     /// 429：请求过于频繁。
@@ -412,6 +683,8 @@ pub enum MediaErrorKind {
     ResponseTooLarge,
     /// 成功状态码但响应格式不符合契约。
     InvalidResponse,
+    /// 501：服务端未实现该能力（例如当前构建的缩略图）。
+    NotImplemented,
     /// 当前客户端不支持该操作。
     Unsupported,
 }
@@ -441,8 +714,10 @@ impl MediaError {
                     401 => MediaErrorKind::Unauthenticated,
                     403 => MediaErrorKind::Forbidden,
                     404 => MediaErrorKind::NotFound,
+                    409 => MediaErrorKind::Conflict,
                     413 => MediaErrorKind::PayloadTooLarge,
                     429 => MediaErrorKind::RateLimited,
+                    501 => MediaErrorKind::NotImplemented,
                     500..=599 => MediaErrorKind::Server,
                     _ => MediaErrorKind::Http,
                 };
@@ -719,6 +994,9 @@ fn file_problem_from_pick(error: PickedFileError) -> MediaFileProblem {
 pub struct MediaController {
     source: Arc<dyn MediaSource>,
     filter: Option<String>,
+    folder_filter: Option<String>,
+    tag_filter: Option<String>,
+    search_query: Option<String>,
     list: MediaLoad,
     items: Vec<MediaAsset>,
     total: u64,
@@ -735,6 +1013,30 @@ pub struct MediaController {
     upload_epoch: u64,
     file: MediaFilePhase,
     file_epoch: u64,
+    // ---- 媒体库管理（实现在 media_library.rs）----
+    folders: LibraryLoad<Vec<MediaFolder>>,
+    folders_epoch: u64,
+    tags: LibraryLoad<Vec<MediaTag>>,
+    tags_epoch: u64,
+    shares: LibraryLoad<Vec<MediaShare>>,
+    shares_epoch: u64,
+    selected: Option<MediaAsset>,
+    properties: PropertiesPhase,
+    properties_epoch: u64,
+    thumbnail: ThumbnailPhase,
+    thumbnail_epoch: u64,
+    download: DownloadPhase,
+    download_epoch: u64,
+    confirm: LibraryConfirm,
+    pending: Option<PendingAction>,
+    action: LibraryActionPhase,
+    action_epoch: u64,
+    share_created: Option<MediaShareCreated>,
+    share_ttl_seconds: u64,
+    folder_edit: Option<FolderEdit>,
+    tag_edit: Option<TagEdit>,
+    copy_conflict: MediaCopyConflict,
+    form_problem: Option<LibraryFormProblem>,
 }
 
 impl MediaController {
@@ -743,6 +1045,9 @@ impl MediaController {
         Self {
             source,
             filter: None,
+            folder_filter: None,
+            tag_filter: None,
+            search_query: None,
             list: MediaLoad::Idle,
             items: Vec::new(),
             total: 0,
@@ -759,6 +1064,29 @@ impl MediaController {
             upload_epoch: 0,
             file: MediaFilePhase::Idle,
             file_epoch: 0,
+            folders: LibraryLoad::Idle,
+            folders_epoch: 0,
+            tags: LibraryLoad::Idle,
+            tags_epoch: 0,
+            shares: LibraryLoad::Idle,
+            shares_epoch: 0,
+            selected: None,
+            properties: PropertiesPhase::Closed,
+            properties_epoch: 0,
+            thumbnail: ThumbnailPhase::Idle,
+            thumbnail_epoch: 0,
+            download: DownloadPhase::Idle,
+            download_epoch: 0,
+            confirm: LibraryConfirm::None,
+            pending: None,
+            action: LibraryActionPhase::Idle,
+            action_epoch: 0,
+            share_created: None,
+            share_ttl_seconds: MEDIA_SHARE_DEFAULT_TTL_SECONDS,
+            folder_edit: None,
+            tag_edit: None,
+            copy_conflict: MediaCopyConflict::Rename,
+            form_problem: None,
         }
     }
 
@@ -800,6 +1128,21 @@ impl MediaController {
     /// 当前类型筛选（`None` 表示全部）。
     pub fn filter(&self) -> Option<&str> {
         self.filter.as_deref()
+    }
+
+    /// 当前文件夹过滤（`None` 全部；`Some("root")` 未归档；`Some(folder_id)` 具体文件夹）。
+    pub fn folder_filter(&self) -> Option<&str> {
+        self.folder_filter.as_deref()
+    }
+
+    /// 当前标签过滤（规范化后的标签名）。
+    pub fn tag_filter(&self) -> Option<&str> {
+        self.tag_filter.as_deref()
+    }
+
+    /// 当前文件名搜索关键字。
+    pub fn search_query(&self) -> Option<&str> {
+        self.search_query.as_deref()
     }
 
     /// 当前详情阶段。
@@ -846,6 +1189,9 @@ impl MediaController {
             limit: MEDIA_PAGE_SIZE,
             offset,
             media_type: self.filter.clone(),
+            folder_id: self.folder_filter.clone(),
+            tag: self.tag_filter.clone(),
+            query: self.search_query.clone(),
         }
     }
 
@@ -860,6 +1206,48 @@ impl MediaController {
             return false;
         }
         self.filter = next;
+        true
+    }
+
+    /// 设置文件夹过滤；空白表示全部。`"root"` / `"unfiled"` 表示未归档。
+    pub fn set_folder_filter(&mut self, folder_id: Option<&str>) -> bool {
+        let next = folder_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        if self.folder_filter == next {
+            return false;
+        }
+        self.folder_filter = next;
+        true
+    }
+
+    /// 设置标签过滤（按标签名）；空白表示全部。
+    pub fn set_tag_filter(&mut self, tag: Option<&str>) -> bool {
+        let next = tag
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        if self.tag_filter == next {
+            return false;
+        }
+        self.tag_filter = next;
+        true
+    }
+
+    /// 设置文件名搜索关键字；空白表示全部；超过 200 字符被拒绝并保持原值。
+    pub fn set_search_query(&mut self, query: Option<&str>) -> bool {
+        let next = query.map(str::trim).filter(|value| !value.is_empty());
+        if let Some(value) = next
+            && value.chars().count() > MEDIA_SEARCH_MAX_CHARS
+        {
+            return false;
+        }
+        let next = next.map(str::to_owned);
+        if self.search_query == next {
+            return false;
+        }
+        self.search_query = next;
         true
     }
 
@@ -1240,8 +1628,10 @@ enum MediaTextKey {
     AuthBody,
     ErrorForbidden,
     ErrorNotFound,
+    ErrorConflict,
     ErrorBadRequest,
     ErrorPayloadTooLarge,
+    ErrorNotImplemented,
     ErrorServer,
     ErrorRateLimited,
     ErrorNetwork,
@@ -1323,8 +1713,10 @@ impl MediaTextKey {
         Self::AuthBody,
         Self::ErrorForbidden,
         Self::ErrorNotFound,
+        Self::ErrorConflict,
         Self::ErrorBadRequest,
         Self::ErrorPayloadTooLarge,
+        Self::ErrorNotImplemented,
         Self::ErrorServer,
         Self::ErrorRateLimited,
         Self::ErrorNetwork,
@@ -1395,9 +1787,9 @@ impl MediaTextKey {
 const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
     (
         MediaTextKey::Subtitle,
-        "按用户与租户隔离的真实媒体资产。当前切片展示安全元数据、真实文本与图片预览、文本与本地文件上传；文件夹、标签与签名 URL 尚未实现。",
-        "Real media assets isolated per user and tenant. This slice shows safe metadata, real text and image previews, and text / local-file uploads; folders, tags and signed URLs are not implemented yet.",
-        "أصول وسائط حقيقية معزولة حسب المستخدم والمستأجر. يعرض هذا الإصدار البيانات الوصفية الآمنة ومعاينات النصوص والصور الحقيقية ورفع النصوص والملفات المحلية؛ المجلدات والوسوم وعناوين URL الموقّعة غير منفّذة بعد.",
+        "按用户与租户隔离的真实媒体资产。可管理文件夹与标签、移动 / 复制资产、查看真实属性、下载真实内容（桌面端复制导出、Web 端浏览器下载）并创建只读分享；签名 URL 仍未实现。",
+        "Real media assets isolated per user and tenant. Manage folders and tags, move / copy assets, inspect real properties, download real content (clipboard export on desktop, browser download on Web) and create read-only shares; signed URLs are still not implemented.",
+        "أصول وسائط حقيقية معزولة حسب المستخدم والمستأجر. يمكنك إدارة المجلدات والوسوم ونقل / نسخ الأصول وفحص الخصائص الحقيقية وتنزيل المحتوى الحقيقي (تصدير عبر الحافظة على سطح المكتب، وتنزيل المتصفح على الويب) وإنشاء مشاركات للقراءة فقط؛ أما عناوين URL الموقّعة فغير منفّذة بعد.",
     ),
     (
         MediaTextKey::ListTitle,
@@ -1466,6 +1858,12 @@ const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
         "أصل الوسائط غير موجود أو لا يخص هذا المستخدم / المستأجر.",
     ),
     (
+        MediaTextKey::ErrorConflict,
+        "媒体库资源冲突（409）：同级文件夹或标签同名、文件夹非空，或复制目标已存在同名资产。",
+        "Media library conflict (409): a sibling folder or tag has the same name, the folder is not empty, or the copy target already contains a same-named asset.",
+        "تعارض في مكتبة الوسائط (409): يوجد مجلد أو وسم مماثل الاسم، أو المجلد غير فارغ، أو هدف النسخ يحتوي أصلًا بالاسم نفسه.",
+    ),
+    (
         MediaTextKey::ErrorBadRequest,
         "媒体请求非法：文件名、类型、内容校验（含伪装类型）或 base64 未通过服务端校验。",
         "Invalid media request: filename, type, content sniffing (including disguised types) or base64 was rejected by the server.",
@@ -1476,6 +1874,12 @@ const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
         "内容超过 512 KiB 媒体上限，或请求体超过网关配置上限。",
         "The content exceeds the 512 KiB media limit, or the request body exceeds the gateway limit.",
         "يتجاوز المحتوى حد الوسائط البالغ 512 KiB، أو يتجاوز جسم الطلب حد البوابة.",
+    ),
+    (
+        MediaTextKey::ErrorNotImplemented,
+        "服务端当前构建未实现该能力（501），例如缩略图；页面不会伪造结果。",
+        "The gateway build does not implement this capability (501), for example thumbnails; the page does not fabricate a result.",
+        "بناء البوابة الحالي لا ينفّذ هذه الإمكانية (501)، مثل المصغّرات؛ ولا تعرض الصفحة نتيجة وهمية.",
     ),
     (
         MediaTextKey::ErrorServer,
@@ -1705,9 +2109,9 @@ const MEDIA_TEXT: &[(MediaTextKey, &str, &str, &str)] = &[
     ),
     (
         MediaTextKey::UploadBinaryNote,
-        "上方可直接创建文本资产；下方“选择文件”在桌面打开系统文件对话框、在 Web 打开浏览器文件选择。支持 PNG / JPEG / WebP / GIF 与 UTF-8 文本，单个文件最大 512 KiB；类型由真实字节嗅探，服务端再次校验。列表缩略图、拖拽上传与文件下载/签名 URL 尚未实现。",
-        "The form above creates text assets directly; “Choose file” below opens the system file dialog on desktop and the browser file picker on Web. PNG / JPEG / WebP / GIF and UTF-8 text are supported, up to 512 KiB per file; the type is sniffed from real bytes and re-validated by the server. List thumbnails, drag-and-drop and file download / signed URLs are not implemented yet.",
-        "ينشئ النموذج أعلاه أصول النصوص مباشرة؛ زر «اختيار ملف» أدناه يفتح مربع حوار ملفات النظام على سطح المكتب ومنتقي ملفات المتصفح على الويب. تُدعم PNG / JPEG / WebP / GIF والنصوص بترميز UTF-8، بحد أقصى 512 KiB لكل ملف؛ يُستنتج النوع من البايتات الحقيقية ويعيد الخادم التحقق منه. مصغّرات القائمة والسحب والإفلات وتنزيل الملفات / عناوين URL الموقّعة غير منفّذة بعد.",
+        "上方可直接创建文本资产；下方“选择文件”在桌面打开系统文件对话框、在 Web 打开浏览器文件选择。支持 PNG / JPEG / WebP / GIF 与 UTF-8 文本，单个文件最大 512 KiB；类型由真实字节嗅探，服务端再次校验。上传会进入当前选中的具体文件夹（全部 / 未归档时为根目录）。列表缩略图由服务端决定（当前返回 501 时明确提示不支持）、拖拽上传与签名 URL 尚未实现。",
+        "The form above creates text assets directly; “Choose file” below opens the system file dialog on desktop and the browser file picker on Web. PNG / JPEG / WebP / GIF and UTF-8 text are supported, up to 512 KiB per file; the type is sniffed from real bytes and re-validated by the server. Uploads go into the concrete folder currently selected (the root while viewing all / unfiled). List thumbnails depend on the server (HTTP 501 is shown as unsupported), and drag-and-drop and signed URLs are not implemented yet.",
+        "ينشئ النموذج أعلاه أصول النصوص مباشرة؛ زر «اختيار ملف» أدناه يفتح مربع حوار ملفات النظام على سطح المكتب ومنتقي ملفات المتصفح على الويب. تُدعم PNG / JPEG / WebP / GIF والنصوص بترميز UTF-8، بحد أقصى 512 KiB لكل ملف؛ يُستنتج النوع من البايتات الحقيقية ويعيد الخادم التحقق منه. يذهب الرفع إلى المجلد المحدد حاليًا (الجذر عند عرض الكل / غير المؤرشفة). تعتمد مصغّرات القائمة على الخادم (تظهر HTTP 501 كغير مدعومة)، والسحب والإفلات وعناوين URL الموقّعة غير منفّذة بعد.",
     ),
     (
         MediaTextKey::FileUploadTitle,
@@ -1823,9 +2227,11 @@ fn error_text(lang: Lang, error: &MediaError) -> String {
         MediaErrorKind::BadRequest => MediaTextKey::ErrorBadRequest,
         MediaErrorKind::Forbidden => MediaTextKey::ErrorForbidden,
         MediaErrorKind::NotFound => MediaTextKey::ErrorNotFound,
+        MediaErrorKind::Conflict => MediaTextKey::ErrorConflict,
         MediaErrorKind::PayloadTooLarge => MediaTextKey::ErrorPayloadTooLarge,
         MediaErrorKind::RateLimited => MediaTextKey::ErrorRateLimited,
         MediaErrorKind::Server => MediaTextKey::ErrorServer,
+        MediaErrorKind::NotImplemented => MediaTextKey::ErrorNotImplemented,
         MediaErrorKind::Http => MediaTextKey::ErrorHttp,
         MediaErrorKind::ResponseTooLarge => MediaTextKey::ErrorResponseTooLarge,
         MediaErrorKind::InvalidResponse => MediaTextKey::ErrorInvalidResponse,
@@ -1950,6 +2356,10 @@ pub struct MediaPage {
     text_input: Option<Entity<TextareaState>>,
     input_lang: Option<Lang>,
     form_reset_pending: bool,
+    folder_input: Option<Entity<InputState>>,
+    tag_input: Option<Entity<InputState>>,
+    search_input: Option<Entity<InputState>>,
+    library_input_lang: Option<Lang>,
 }
 
 impl EventEmitter<MediaEvent> for MediaPage {}
@@ -1970,6 +2380,10 @@ impl MediaPage {
             text_input: None,
             input_lang: None,
             form_reset_pending: false,
+            folder_input: None,
+            tag_input: None,
+            search_input: None,
+            library_input_lang: None,
         }
     }
 
@@ -2026,6 +2440,7 @@ impl MediaPage {
         if *self.controller.list() == MediaLoad::Idle {
             self.start_refresh(cx);
         }
+        self.ensure_library_loaded(cx);
     }
 
     /// 强制重新加载当前筛选下的第一页；正在加载时返回 `false`。
@@ -2291,6 +2706,8 @@ impl MediaPage {
         let body = self.body_text(cx);
         match build_text_upload(&filename, &body) {
             Ok(request) => {
+                let folder = self.controller.upload_folder();
+                let request = request.with_folder(folder.as_deref());
                 self.form_reset_pending = false;
                 self.start_upload(request, true, cx);
             }
@@ -2328,6 +2745,8 @@ impl MediaPage {
             file.media_type.clone(),
             &file.bytes,
         );
+        let folder = self.controller.upload_folder();
+        let request = request.with_folder(folder.as_deref());
         self.start_upload(request, false, cx);
     }
 
@@ -2861,6 +3280,13 @@ impl MediaPage {
                     .child(text_slot),
             )
             .child(actions)
+            .child(Self::notice_row(
+                palette,
+                cx,
+                self.controller.upload_folder_notice(lang),
+                IconKind::Folder,
+                palette.label.secondary,
+            ))
             .child(file_section);
 
         if let Some(problem) = self.controller.upload_problem() {
@@ -3406,6 +3832,7 @@ impl MediaPage {
                     ),
             )
             .child(toolbar)
+            .child(self.filter_bar(palette, lang, cx))
             .child(count);
         if let Some(detail) = self.detail_section(palette, lang, cx) {
             section = section.child(detail);
@@ -3423,6 +3850,7 @@ impl MediaPage {
     ) -> AnyElement {
         let view_id = asset.id.clone();
         let delete_id = asset.id.clone();
+        let manage_asset = asset.clone();
         let deleting = matches!(delete_phase, MediaDeletePhase::Deleting(id) if *id == asset.id);
         let confirming =
             matches!(delete_phase, MediaDeletePhase::Confirming(id) if *id == asset.id);
@@ -3447,6 +3875,14 @@ impl MediaPage {
             .disabled(deleting)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.on_delete_click(delete_id.clone(), event, window, cx)
+            }));
+        let manage_button = Button::outline(format!("media-manage-{index}"), palette)
+            .size(ButtonSize::Sm)
+            .icon(IconKind::Settings)
+            .label(library_manage_label(lang))
+            .accessibility_id(format!("media.manage.{index}"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.on_manage_click(manage_asset.clone(), cx)
             }));
 
         let main = div()
@@ -3504,6 +3940,7 @@ impl MediaPage {
                             ),
                     ),
             )
+            .child(manage_button.into_any_element())
             .child(view_button.into_any_element())
             .child(delete_button.into_any_element());
 
@@ -3649,6 +4086,7 @@ impl MediaPage {
     ) -> AnyElement {
         let _ = window;
         let upload = self.upload_card(palette, lang, cx);
+        let library = self.library_view(palette, lang, cx);
         let list = self.list_section(palette, lang, cx);
         div()
             .v_flex()
@@ -3656,6 +4094,7 @@ impl MediaPage {
             .min_w_0()
             .gap(px(DSH_SPACE_16))
             .child(upload)
+            .child(library)
             .child(list)
             .into_any_element()
     }
@@ -3665,6 +4104,7 @@ impl Render for MediaPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_loaded(cx);
         self.ensure_inputs(window, cx);
+        self.ensure_library_inputs(window, cx);
         let palette = self.theme.palette;
         let lang = self.lang;
         let content = self.content(window, palette, lang, cx);
@@ -3840,6 +4280,7 @@ mod tests {
             size,
             sha256: SHA.to_owned(),
             created_at: 1_700_000_000_000,
+            folder_id: None,
         }
     }
 
@@ -4092,7 +4533,10 @@ mod tests {
             MediaQuery {
                 limit: 20,
                 offset: 5,
-                media_type: Some("text/plain".to_owned())
+                media_type: Some("text/plain".to_owned()),
+                folder_id: None,
+                tag: None,
+                query: None,
             }
         );
         assert!(

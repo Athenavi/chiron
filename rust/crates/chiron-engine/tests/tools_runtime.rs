@@ -1141,6 +1141,10 @@ fn tool_registry_marks_shell_background_and_kill_as_approval_required() {
         ("web_fetch", false),
         ("git_status", false),
         ("git_diff", false),
+        ("git_log", false),
+        ("git_commit", true),
+        ("git_branch", true),
+        ("git_restore", true),
         ("run_in_background", true),
         ("job_output", false),
         ("job_kill", true),
@@ -1173,6 +1177,10 @@ fn tool_registry_marks_shell_background_and_kill_as_approval_required() {
         ("job_list", false),
         ("git_status", false),
         ("git_diff", false),
+        ("git_log", false),
+        ("git_commit", true),
+        ("git_branch", true),
+        ("git_restore", true),
         ("execute_python", true),
         ("todo_write", false),
     ] {
@@ -1184,7 +1192,7 @@ fn tool_registry_marks_shell_background_and_kill_as_approval_required() {
     }
     assert_eq!(
         full.definitions().len(),
-        15,
-        "5 file tools + 8 core tools + execute_python + todo_write"
+        19,
+        "5 file tools + 8 core tools + execute_python + todo_write + 4 git tools"
     );
 }
