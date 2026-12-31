@@ -5,11 +5,13 @@ on:
     paths:
       - "rust/**"
       - "contracts/**"
+      - "scripts/check_parity.py"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
       - "contracts/**"
+      - "scripts/check_parity.py"
       - ".github/workflows/rust.yml"
 
 permissions:
@@ -37,6 +39,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Parity ledger
+        working-directory: .
+        run: python scripts/check_parity.py
       - name: Docs
         env:
           RUSTDOCFLAGS: "-D warnings"

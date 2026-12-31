@@ -1,0 +1,1323 @@
+{
+  "schema": 1,
+  "kind": "static_tools",
+  "generated_by": "P0-0 parity control plane",
+  "frozen": {
+    "branch": "main",
+    "commit": "614145f8a201e6e72259e595388f1050b86741092660707f6e59ff98dbf25d83",
+    "commit_short": "614145f8a2",
+    "source_snapshot": "contracts/parity/sources/tools.json",
+    "date": "2026-12-31"
+  },
+  "rust_baseline": {
+    "branch": "gpui-kit",
+    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
+    "commit_short": "6ea7b6e7eb",
+    "worktree_in_flight_counted": false,
+    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+  },
+  "counts": {
+    "items": 74,
+    "by_status": {
+      "done": 0,
+      "partial": 6,
+      "retired": 0,
+      "pending": 68
+    },
+    "by_work_package": {
+      "P0-1": 74,
+      "P0-2": 0,
+      "P0-3": 0,
+      "P0-4": 0,
+      "P0-5A": 0,
+      "P0-5B": 0,
+      "P1": 0,
+      "P2": 0
+    },
+    "groups": 18
+  },
+  "items": [
+    {
+      "id": "tool:memory/recall",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "memory",
+        "group_title": "记忆",
+        "tool": "recall"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 memory/recall 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:memory/remember",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "memory",
+        "group_title": "记忆",
+        "tool": "remember"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 memory/remember 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:memory/forget",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "memory",
+        "group_title": "记忆",
+        "tool": "forget"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 memory/forget 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:memory/memory_search",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "memory",
+        "group_title": "记忆",
+        "tool": "memory_search"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 memory/memory_search 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:skills/skill_list",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "skills",
+        "group_title": "技能",
+        "tool": "skill_list"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 skills/skill_list 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:skills/skill_run",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "skills",
+        "group_title": "技能",
+        "tool": "skill_run"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 skills/skill_run 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:skills/skill_install",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "skills",
+        "group_title": "技能",
+        "tool": "skill_install"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 skills/skill_install 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:skills/skill_generate",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "skills",
+        "group_title": "技能",
+        "tool": "skill_generate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 skills/skill_generate 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:skills/skill_discover",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "skills",
+        "group_title": "技能",
+        "tool": "skill_discover"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 skills/skill_discover 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:web/web_search",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "web",
+        "group_title": "联网",
+        "tool": "web_search"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 web/web_search 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:web/web_fetch",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "web",
+        "group_title": "联网",
+        "tool": "web_fetch"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 web/web_fetch 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:fs_read/read_file",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "read_file"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-1",
+      "rust_counterpart": "engine workspace tool read_file",
+      "implementation": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust 工作区工具 read_file 已注册且 Agent 可调用（路径守卫/大小限制/内联测试）；旧参数语义未逐项等价。"
+    },
+    {
+      "id": "tool:fs_read/outline_file",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "outline_file"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 fs_read/outline_file 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:fs_read/ls",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "ls"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-1",
+      "rust_counterpart": "engine workspace tool list_files",
+      "implementation": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust 工作区工具 list_files 已注册且 Agent 可调用；与旧 ls 的参数/结果未逐项等价。"
+    },
+    {
+      "id": "tool:fs_read/grep_files",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "grep_files"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-1",
+      "rust_counterpart": "engine workspace tool search_files",
+      "implementation": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "retirement": null,
+      "notes": "内容检索由 Rust search_files 承担；旧 grep_files 名称/参数未保留。"
+    },
+    {
+      "id": "tool:fs_read/search_files",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "search_files"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-1",
+      "rust_counterpart": "engine workspace tool search_files",
+      "implementation": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust 工作区工具 search_files 已注册且 Agent 可调用；旧别名语义未逐项等价。"
+    },
+    {
+      "id": "tool:fs_read/glob_files",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "glob_files"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 fs_read/glob_files 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:fs_read/read_image",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "read_image"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 fs_read/read_image 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:fs_read/read_archive",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_read",
+        "group_title": "文件读取",
+        "tool": "read_archive"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 fs_read/read_archive 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:fs_write/write_file",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_write",
+        "group_title": "文件写入",
+        "tool": "write_file"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-1",
+      "rust_counterpart": "engine workspace tool write_file",
+      "implementation": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust 工作区工具 write_file 已注册且需审批；旧参数语义未逐项等价。"
+    },
+    {
+      "id": "tool:fs_write/edit_file",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_write",
+        "group_title": "文件写入",
+        "tool": "edit_file"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-1",
+      "rust_counterpart": "engine workspace tool edit_file",
+      "implementation": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-engine/src/workspace.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust 工作区工具 edit_file 已注册且需审批；旧参数语义未逐项等价。"
+    },
+    {
+      "id": "tool:fs_write/replace_in_files",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_write",
+        "group_title": "文件写入",
+        "tool": "replace_in_files"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 fs_write/replace_in_files 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:fs_write/delete_file",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "fs_write",
+        "group_title": "文件写入",
+        "tool": "delete_file"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 fs_write/delete_file 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:shell/shell_exec",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "shell",
+        "group_title": "命令执行",
+        "tool": "shell_exec"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 shell/shell_exec 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:shell/execute_python",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "shell",
+        "group_title": "命令执行",
+        "tool": "execute_python"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 shell/execute_python 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:shell/persistent_shell",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "shell",
+        "group_title": "命令执行",
+        "tool": "persistent_shell"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 shell/persistent_shell 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:jobs/run_in_background",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "jobs",
+        "group_title": "后台作业",
+        "tool": "run_in_background"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 jobs/run_in_background 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:jobs/job_output",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "jobs",
+        "group_title": "后台作业",
+        "tool": "job_output"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 jobs/job_output 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:jobs/job_kill",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "jobs",
+        "group_title": "后台作业",
+        "tool": "job_kill"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 jobs/job_kill 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:jobs/job_list",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "jobs",
+        "group_title": "后台作业",
+        "tool": "job_list"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 jobs/job_list 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:code_exec/run_code",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "code_exec",
+        "group_title": "程序化执行",
+        "tool": "run_code"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 code_exec/run_code 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:git/git_status",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "git",
+        "group_title": "版本控制",
+        "tool": "git_status"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 git/git_status 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:git/git_diff",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "git",
+        "group_title": "版本控制",
+        "tool": "git_diff"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 git/git_diff 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:git/git_log",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "git",
+        "group_title": "版本控制",
+        "tool": "git_log"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 git/git_log 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:git/git_commit",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "git",
+        "group_title": "版本控制",
+        "tool": "git_commit"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 git/git_commit 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:git/git_branch",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "git",
+        "group_title": "版本控制",
+        "tool": "git_branch"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 git/git_branch 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:delegation/subagent",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "delegation",
+        "group_title": "委派",
+        "tool": "subagent"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 delegation/subagent 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:delegation/list_subagent_runs",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "delegation",
+        "group_title": "委派",
+        "tool": "list_subagent_runs"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 delegation/list_subagent_runs 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:delegation/read_subagent_result",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "delegation",
+        "group_title": "委派",
+        "tool": "read_subagent_result"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 delegation/read_subagent_result 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:delegation/rerun_subagent",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "delegation",
+        "group_title": "委派",
+        "tool": "rerun_subagent"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 delegation/rerun_subagent 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:delegation/resume_subagent",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "delegation",
+        "group_title": "委派",
+        "tool": "resume_subagent"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 delegation/resume_subagent 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_navigate",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_navigate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_navigate 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_click",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_click"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_click 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_type",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_type"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_type 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_read",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_read"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_read 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_screenshot",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_screenshot"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_screenshot 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_scroll",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_scroll"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_scroll 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_get_state",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_get_state"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_get_state 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_tab_list",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_tab_list"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_tab_list 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_tab_create",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_tab_create"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_tab_create 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_tab_switch",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_tab_switch"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_tab_switch 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:browser/browser_tab_close",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "browser",
+        "group_title": "浏览器",
+        "tool": "browser_tab_close"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 browser/browser_tab_close 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/media_create",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "media_create"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/media_create 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/image_generate",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "image_generate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/image_generate 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/vision_analyze",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "vision_analyze"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/vision_analyze 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/video_analyze",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "video_analyze"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/video_analyze 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/speech_to_text",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "speech_to_text"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/speech_to_text 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/text_to_speech",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "text_to_speech"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/text_to_speech 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:media/file_analyzer",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "media",
+        "group_title": "多媒体",
+        "tool": "file_analyzer"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 media/file_analyzer 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:kb/kb_list",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "kb",
+        "group_title": "知识库",
+        "tool": "kb_list"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 kb/kb_list 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:kb/kb_search",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "kb",
+        "group_title": "知识库",
+        "tool": "kb_search"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 kb/kb_search 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:pm/prd_generate",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "pm",
+        "group_title": "需求工程",
+        "tool": "prd_generate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 pm/prd_generate 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:pm/tech_design",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "pm",
+        "group_title": "需求工程",
+        "tool": "tech_design"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 pm/tech_design 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:pm/task_decompose",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "pm",
+        "group_title": "需求工程",
+        "tool": "task_decompose"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 pm/task_decompose 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:pm/requirement_validate",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "pm",
+        "group_title": "需求工程",
+        "tool": "requirement_validate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 pm/requirement_validate 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:lsp/lsp_definition",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "lsp",
+        "group_title": "语言服务",
+        "tool": "lsp_definition"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 lsp/lsp_definition 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:lsp/lsp_diagnostics",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "lsp",
+        "group_title": "语言服务",
+        "tool": "lsp_diagnostics"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 lsp/lsp_diagnostics 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:planning/compact_conversation",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "planning",
+        "group_title": "规划与上下文",
+        "tool": "compact_conversation"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 planning/compact_conversation 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:planning/todo_write",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "planning",
+        "group_title": "规划与上下文",
+        "tool": "todo_write"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 planning/todo_write 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:capability/use_capability",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "capability",
+        "group_title": "能力入口",
+        "tool": "use_capability"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 capability/use_capability 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:capability/tool_search",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "capability",
+        "group_title": "能力入口",
+        "tool": "tool_search"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 capability/tool_search 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:utilities/best_of_n",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "utilities",
+        "group_title": "通用辅助",
+        "tool": "best_of_n"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 utilities/best_of_n 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:utilities/ask_user",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "utilities",
+        "group_title": "通用辅助",
+        "tool": "ask_user"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 utilities/ask_user 尚未接入 Rust Agent 注册表；当前未做。"
+    },
+    {
+      "id": "tool:utilities/read_tool_result",
+      "legacy": {
+        "source": "main:python-engine/app/tools/groups.py",
+        "group": "utilities",
+        "group_title": "通用辅助",
+        "tool": "read_tool_result"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "旧静态工具 utilities/read_tool_result 尚未接入 Rust Agent 注册表；当前未做。"
+    }
+  ]
+}

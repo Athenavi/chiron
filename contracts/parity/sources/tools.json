@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "kind": "static_tools",
+  "generated_by": "P0-0 parity control plane (frozen from main)",
+  "frozen": {
+    "branch": "main",
+    "commit": "614145f8a201e6e72259e595388f1050b86741092660707f6e59ff98dbf25d83",
+    "commit_short": "614145f8a2",
+    "source": "main:python-engine/app/tools/groups.py",
+    "date": "2026-12-31"
+  },
+  "groups": [
+    {
+      "id": "memory",
+      "title": "记忆",
+      "description": "跨会话记忆的检索、写入与清理",
+      "tools": [
+        "recall",
+        "remember",
+        "forget",
+        "memory_search"
+      ]
+    },
+    {
+      "id": "skills",
+      "title": "技能",
+      "description": "技能的发现、安装、生成与执行",
+      "tools": [
+        "skill_list",
+        "skill_run",
+        "skill_install",
+        "skill_generate",
+        "skill_discover"
+      ]
+    },
+    {
+      "id": "web",
+      "title": "联网",
+      "description": "联网搜索与 URL 正文抓取",
+      "tools": [
+        "web_search",
+        "web_fetch"
+      ]
+    },
+    {
+      "id": "fs_read",
+      "title": "文件读取",
+      "description": "目录列举、文件读取、骨架与内容检索",
+      "tools": [
+        "read_file",
+        "outline_file",
+        "ls",
+        "grep_files",
+        "search_files",
+        "glob_files",
+        "read_image",
+        "read_archive"
+      ]
+    },
+    {
+      "id": "fs_write",
+      "title": "文件写入",
+      "description": "新建、整体覆盖、精确编辑与跨文件替换",
+      "tools": [
+        "write_file",
+        "edit_file",
+        "replace_in_files",
+        "delete_file"
+      ]
+    },
+    {
+      "id": "shell",
+      "title": "命令执行",
+      "description": "一次性命令、常驻 shell 与 Python 执行",
+      "tools": [
+        "shell_exec",
+        "execute_python",
+        "persistent_shell"
+      ]
+    },
+    {
+      "id": "jobs",
+      "title": "后台作业",
+      "description": "长命令后台运行、轮询、终止与清单",
+      "tools": [
+        "run_in_background",
+        "job_output",
+        "job_kill",
+        "job_list"
+      ]
+    },
+    {
+      "id": "code_exec",
+      "title": "程序化执行",
+      "description": "在受限沙箱内运行批量脚本（run_code）",
+      "tools": [
+        "run_code"
+      ]
+    },
+    {
+      "id": "git",
+      "title": "版本控制",
+      "description": "工作区状态、差异、日志、提交与分支（本地写操作受策略约束）",
+      "tools": [
+        "git_status",
+        "git_diff",
+        "git_log",
+        "git_commit",
+        "git_branch"
+      ]
+    },
+    {
+      "id": "delegation",
+      "title": "委派",
+      "description": "子代理派发、运行列表、结果读取、重跑与恢复",
+      "tools": [
+        "subagent",
+        "list_subagent_runs",
+        "read_subagent_result",
+        "rerun_subagent",
+        "resume_subagent"
+      ]
+    },
+    {
+      "id": "browser",
+      "title": "浏览器",
+      "description": "Playwright 后端的浏览器自动化",
+      "tools": [
+        "browser_navigate",
+        "browser_click",
+        "browser_type",
+        "browser_read",
+        "browser_screenshot",
+        "browser_scroll",
+        "browser_get_state",
+        "browser_tab_list",
+        "browser_tab_create",
+        "browser_tab_switch",
+        "browser_tab_close"
+      ]
+    },
+    {
+      "id": "media",
+      "title": "多媒体",
+      "description": "产物生成、图像/视频/语音理解与本地语音合成",
+      "tools": [
+        "media_create",
+        "image_generate",
+        "vision_analyze",
+        "video_analyze",
+        "speech_to_text",
+        "text_to_speech",
+        "file_analyzer"
+      ]
+    },
+    {
+      "id": "kb",
+      "title": "知识库",
+      "description": "知识库条目列举与检索",
+      "tools": [
+        "kb_list",
+        "kb_search"
+      ]
+    },
+    {
+      "id": "pm",
+      "title": "需求工程",
+      "description": "PRD、技术设计、任务拆解与需求校验",
+      "tools": [
+        "prd_generate",
+        "tech_design",
+        "task_decompose",
+        "requirement_validate"
+      ]
+    },
+    {
+      "id": "lsp",
+      "title": "语言服务",
+      "description": "代码跳转定义与诊断",
+      "tools": [
+        "lsp_definition",
+        "lsp_diagnostics"
+      ]
+    },
+    {
+      "id": "planning",
+      "title": "规划与上下文",
+      "description": "任务清单与模型自主整理上下文",
+      "tools": [
+        "compact_conversation",
+        "todo_write"
+      ]
+    },
+    {
+      "id": "capability",
+      "title": "能力入口",
+      "description": "外部能力代理与按需工具发现",
+      "tools": [
+        "use_capability",
+        "tool_search"
+      ]
+    },
+    {
+      "id": "utilities",
+      "title": "通用辅助",
+      "description": "并排择优、向用户提问、取回工具结果原文",
+      "tools": [
+        "best_of_n",
+        "ask_user",
+        "read_tool_result"
+      ]
+    }
+  ],
+  "counts": {
+    "groups": 18,
+    "tools": 74
+  }
+}

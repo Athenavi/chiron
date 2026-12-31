@@ -1,0 +1,379 @@
+{
+  "schema": 1,
+  "kind": "pages",
+  "generated_by": "P0-0 parity control plane (frozen from main)",
+  "frozen": {
+    "branch": "main",
+    "commit": "614145f8a201e6e72259e595388f1050b86741092660707f6e59ff98dbf25d83",
+    "commit_short": "614145f8a2",
+    "views": "main:frontend-vue/src/views/*.vue (top level)",
+    "router": "main:frontend-vue/src/router/index.ts",
+    "date": "2026-12-31"
+  },
+  "views": [
+    {
+      "view": "AgentsView",
+      "file": "frontend-vue/src/views/AgentsView.vue",
+      "routes": [
+        {
+          "name": "Agents",
+          "path": "/agents",
+          "router_line": 85
+        }
+      ]
+    },
+    {
+      "view": "BillingView",
+      "file": "frontend-vue/src/views/BillingView.vue",
+      "routes": [
+        {
+          "name": "Billing",
+          "path": "/billing",
+          "router_line": 99
+        }
+      ]
+    },
+    {
+      "view": "ChangePasswordView",
+      "file": "frontend-vue/src/views/ChangePasswordView.vue",
+      "routes": [
+        {
+          "name": "ChangePassword",
+          "path": "/change-password",
+          "router_line": 34
+        }
+      ]
+    },
+    {
+      "view": "ChatView",
+      "file": "frontend-vue/src/views/ChatView.vue",
+      "routes": [
+        {
+          "name": "Chat",
+          "path": "/chat",
+          "router_line": 50
+        }
+      ]
+    },
+    {
+      "view": "HomeView",
+      "file": "frontend-vue/src/views/HomeView.vue",
+      "routes": [
+        {
+          "name": "Home",
+          "path": "/",
+          "router_line": 10
+        }
+      ]
+    },
+    {
+      "view": "InviteAcceptView",
+      "file": "frontend-vue/src/views/InviteAcceptView.vue",
+      "routes": [
+        {
+          "name": "InviteAccept",
+          "path": "/invite/:token",
+          "router_line": 27
+        }
+      ]
+    },
+    {
+      "view": "KnowledgeDetailView",
+      "file": "frontend-vue/src/views/KnowledgeDetailView.vue",
+      "routes": [
+        {
+          "name": "KnowledgeDetail",
+          "path": "/knowledge/:id",
+          "router_line": 177
+        }
+      ]
+    },
+    {
+      "view": "KnowledgeSettingsView",
+      "file": "frontend-vue/src/views/KnowledgeSettingsView.vue",
+      "routes": [
+        {
+          "name": "KnowledgeSettings",
+          "path": "/knowledge/settings",
+          "router_line": 155
+        }
+      ]
+    },
+    {
+      "view": "KnowledgeView",
+      "file": "frontend-vue/src/views/KnowledgeView.vue",
+      "routes": [
+        {
+          "name": "Knowledge",
+          "path": "/knowledge",
+          "router_line": 140
+        }
+      ]
+    },
+    {
+      "view": "LoginView",
+      "file": "frontend-vue/src/views/LoginView.vue",
+      "routes": [
+        {
+          "name": "Login",
+          "path": "/login",
+          "router_line": 20
+        }
+      ]
+    },
+    {
+      "view": "MarketView",
+      "file": "frontend-vue/src/views/MarketView.vue",
+      "routes": [
+        {
+          "name": "Market",
+          "path": "/market",
+          "router_line": 149
+        }
+      ]
+    },
+    {
+      "view": "MediaView",
+      "file": "frontend-vue/src/views/MediaView.vue",
+      "routes": [
+        {
+          "name": "Media",
+          "path": "/media",
+          "router_line": 128
+        }
+      ]
+    },
+    {
+      "view": "MemoryView",
+      "file": "frontend-vue/src/views/MemoryView.vue",
+      "routes": [
+        {
+          "name": "Memory",
+          "path": "/memory",
+          "router_line": 161
+        }
+      ]
+    },
+    {
+      "view": "ModelsView",
+      "file": "frontend-vue/src/views/ModelsView.vue",
+      "routes": [
+        {
+          "name": "Models",
+          "path": "/models",
+          "router_line": 60
+        }
+      ]
+    },
+    {
+      "view": "NotFoundView",
+      "file": "frontend-vue/src/views/NotFoundView.vue",
+      "routes": [
+        {
+          "name": "NotFound",
+          "path": "/:pathMatch(.*)*",
+          "router_line": 342
+        }
+      ]
+    },
+    {
+      "view": "NotificationsView",
+      "file": "frontend-vue/src/views/NotificationsView.vue",
+      "routes": [
+        {
+          "name": "Notifications",
+          "path": "/notifications",
+          "router_line": 171
+        }
+      ]
+    },
+    {
+      "view": "PluginsView",
+      "file": "frontend-vue/src/views/PluginsView.vue",
+      "routes": [
+        {
+          "name": "Plugins",
+          "path": "/plugins",
+          "router_line": 134
+        }
+      ]
+    },
+    {
+      "view": "PricesView",
+      "file": "frontend-vue/src/views/PricesView.vue",
+      "routes": [
+        {
+          "name": "BillingPrices",
+          "path": "/billing/prices",
+          "router_line": 107
+        }
+      ]
+    },
+    {
+      "view": "ProfileView",
+      "file": "frontend-vue/src/views/ProfileView.vue",
+      "routes": [
+        {
+          "name": "Profile",
+          "path": "/profile",
+          "router_line": 113
+        }
+      ]
+    },
+    {
+      "view": "SchemaMismatchView",
+      "file": "frontend-vue/src/views/SchemaMismatchView.vue",
+      "routes": [
+        {
+          "name": "SchemaMismatch",
+          "path": "/schema-mismatch",
+          "router_line": 327
+        }
+      ]
+    },
+    {
+      "view": "ShareView",
+      "file": "frontend-vue/src/views/ShareView.vue",
+      "routes": [
+        {
+          "name": "ShareShort",
+          "path": "/s/:token",
+          "router_line": 73
+        },
+        {
+          "name": "Share",
+          "path": "/share/:id",
+          "router_line": 79
+        }
+      ]
+    },
+    {
+      "view": "SkillsView",
+      "file": "frontend-vue/src/views/SkillsView.vue",
+      "routes": [
+        {
+          "name": "Skills",
+          "path": "/skills",
+          "router_line": 91
+        }
+      ]
+    },
+    {
+      "view": "StartupCenterView",
+      "file": "frontend-vue/src/views/StartupCenterView.vue",
+      "routes": [
+        {
+          "name": "StartupCenter",
+          "path": "/startup",
+          "router_line": 335
+        }
+      ]
+    },
+    {
+      "view": "UserApiKeysView",
+      "file": "frontend-vue/src/views/UserApiKeysView.vue",
+      "routes": [
+        {
+          "name": "UserApiKeys",
+          "path": "/api-keys",
+          "router_line": 122
+        }
+      ]
+    },
+    {
+      "view": "WelcomeView",
+      "file": "frontend-vue/src/views/WelcomeView.vue",
+      "routes": [
+        {
+          "name": "Welcome",
+          "path": "/welcome",
+          "router_line": 44
+        }
+      ]
+    }
+  ],
+  "admin_routes": [
+    {
+      "name": "AdminProviders",
+      "path": "/admin/providers",
+      "component": "frontend-vue/src/views/admin/ProvidersView.vue",
+      "router_line": 202
+    },
+    {
+      "name": "AdminMonitor",
+      "path": "/admin/monitor",
+      "component": "frontend-vue/src/views/admin/MonitorView.vue",
+      "router_line": 211
+    },
+    {
+      "name": "AdminUsers",
+      "path": "/admin/users",
+      "component": "frontend-vue/src/views/admin/UsersView.vue",
+      "router_line": 231
+    },
+    {
+      "name": "AdminAudit",
+      "path": "/admin/audit",
+      "component": "frontend-vue/src/views/admin/AuditView.vue",
+      "router_line": 238
+    },
+    {
+      "name": "AdminPersonas",
+      "path": "/admin/personas",
+      "component": "frontend-vue/src/views/admin/PersonasView.vue",
+      "router_line": 245
+    },
+    {
+      "name": "AdminSettings",
+      "path": "/admin/settings",
+      "component": "frontend-vue/src/views/admin/SettingsView.vue",
+      "router_line": 251
+    },
+    {
+      "name": "AdminShares",
+      "path": "/admin/shares",
+      "component": "frontend-vue/src/views/admin/SharesView.vue",
+      "router_line": 267
+    },
+    {
+      "name": "AdminDataStores",
+      "path": "/admin/datastores",
+      "component": "frontend-vue/src/views/admin/DataStoresView.vue",
+      "router_line": 273
+    },
+    {
+      "name": "AdminDiagnostics",
+      "path": "/admin/diagnostics",
+      "component": "frontend-vue/src/views/admin/DiagnosticsView.vue",
+      "router_line": 280
+    },
+    {
+      "name": "AdminService",
+      "path": "/admin/service",
+      "component": "frontend-vue/src/views/admin/ServiceView.vue",
+      "router_line": 288
+    },
+    {
+      "name": "AdminKnowledgeConfig",
+      "path": "/admin/knowledge",
+      "component": "frontend-vue/src/views/admin/KnowledgeConfigView.vue",
+      "router_line": 296
+    },
+    {
+      "name": "AdminMarketSources",
+      "path": "/admin/market",
+      "component": "frontend-vue/src/views/admin/MarketSourcesPanel.vue",
+      "router_line": 304
+    },
+    {
+      "name": "AdminDeps",
+      "path": "/admin/deps",
+      "component": "frontend-vue/src/views/admin/DepsView.vue",
+      "router_line": 312
+    }
+  ],
+  "counts": {
+    "top_level_views": 25,
+    "admin_named_routes": 13
+  }
+}

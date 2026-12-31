@@ -1,0 +1,1165 @@
+{
+  "schema": 1,
+  "kind": "desktop_ipc",
+  "generated_by": "P0-0 parity control plane",
+  "frozen": {
+    "branch": "main",
+    "commit": "614145f8a201e6e72259e595388f1050b86741092660707f6e59ff98dbf25d83",
+    "commit_short": "614145f8a2",
+    "source_contract": "contracts/desktop-ipc.json",
+    "date": "2026-12-31"
+  },
+  "rust_baseline": {
+    "branch": "gpui-kit",
+    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
+    "commit_short": "6ea7b6e7eb",
+    "worktree_in_flight_counted": false,
+    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+  },
+  "counts": {
+    "items": 65,
+    "by_status": {
+      "done": 0,
+      "partial": 4,
+      "retired": 0,
+      "pending": 61
+    },
+    "by_work_package": {
+      "P0-1": 0,
+      "P0-2": 0,
+      "P0-3": 3,
+      "P0-4": 0,
+      "P0-5A": 50,
+      "P0-5B": 10,
+      "P1": 0,
+      "P2": 2
+    }
+  },
+  "items": [
+    {
+      "id": "ipc:desktop:begin-two-factor",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:begin-two-factor",
+        "method": "beginTwoFactor"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-attach",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-attach",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-back",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-back",
+        "method": "back"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-close-tab",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-close-tab",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-create-tab",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-create-tab",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-detach",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-detach",
+        "method": "detach"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-forward",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-forward",
+        "method": "forward"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-get-state",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-get-state",
+        "method": "getState"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-list-tabs",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-list-tabs",
+        "method": "listTabs"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-navigate",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-navigate",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-network-policy",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-network-policy",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-reload",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-reload",
+        "method": "reload"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-set-bounds",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-set-bounds",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-set-visible",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-set-visible",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-state",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-state",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-status",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:browser-view-status",
+        "method": "status"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:browser-view-switch-tab",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:browser-view-switch-tab",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "BrowserView 内嵌浏览器未实现，16 个通道无接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:check-update",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:check-update",
+        "method": "checkUpdate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "更新库存在但 HEAD 未接入桌面启动/设置页（在途工作树改动不计）。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:clear-token",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:clear-token",
+        "method": "clearToken"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-5B",
+      "rust_counterpart": "native DpapiTokenPersistence (token_store.rs)",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/token_store.rs",
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/token_store.rs"
+      ],
+      "retirement": null,
+      "notes": "清除由原生 TokenPersistence 实现承担（含测试）；无 IPC 层。"
+    },
+    {
+      "id": "ipc:desktop:confirm-two-factor",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:confirm-two-factor",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:copy-text",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:copy-text",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:disable-two-factor",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:disable-two-factor",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-app-info",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-app-info",
+        "method": "getAppInfo"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-device-bridge-status",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-device-bridge-status",
+        "method": "getDeviceBridgeStatus"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-3",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "设备桥桌面客户端/数据面未完成。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-device-id",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-device-id",
+        "method": "getDeviceId"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-3",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "设备桥桌面客户端/数据面未完成。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-device-settings",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-device-settings",
+        "method": "getDeviceSettings"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-3",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "设备桥桌面客户端/数据面未完成。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-engine-env-settings",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-engine-env-settings",
+        "method": "getEngineEnvSettings"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-global-shortcuts",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-global-shortcuts",
+        "method": "getGlobalShortcuts"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "全局快捷键未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-hello-availability",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-hello-availability",
+        "method": "getHelloAvailability"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Windows Hello 解锁未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-model-config",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-model-config",
+        "method": "getModelConfig"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-os-account",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-os-account",
+        "method": "getOsAccount"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:get-token",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-token",
+        "method": "getToken"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-5B",
+      "rust_counterpart": "native DpapiTokenPersistence (token_store.rs)",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/token_store.rs",
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/token_store.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust 原生 DPAPI token 持久化已接入客户端（按 server URL 隔离，含测试）；无 IPC 层，通道由后端 TokenPersistence 替代。"
+    },
+    {
+      "id": "ipc:desktop:get-two-factor-status",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:get-two-factor-status",
+        "method": "getTwoFactorStatus"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "2FA/恢复码未实现，无通道接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:grant-project-root",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:grant-project-root",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "项目根授权/撤销未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:install-mount-dep",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:install-mount-dep",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "依赖安装/状态通道未接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:install-update",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:install-update",
+        "method": "installUpdate"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "更新库存在但 HEAD 未接入桌面启动/设置页（在途工作树改动不计）。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:mount-deps-status",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:mount-deps-status",
+        "method": "getMountDepsStatus"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "依赖安装/状态通道未接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:notify-native",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:notify-native",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "chiron-platform 原生通知库存在但未接入桌面。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:open-path",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:open-path",
+        "method": "openPath"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:open-setup",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:open-setup",
+        "method": "openSetup"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:pick-directory",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:pick-directory",
+        "method": "pickDirectory"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "目录选择器未接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:pick-document",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:pick-document",
+        "method": "pickDocument"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "文档选择器未接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:project-roots",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:project-roots",
+        "method": "listProjectRoots"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "项目根授权/撤销未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:regenerate-recovery-codes",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:regenerate-recovery-codes",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:relaunch-app",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:relaunch-app",
+        "method": "relaunchApp"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "重拉应用通道无对应实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:restart",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:restart",
+        "method": "restart"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "重启/组件重启通道无对应实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:restart-component",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:restart-component",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "重启/组件重启通道无对应实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:restart-local-backend",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:restart-local-backend",
+        "method": "restartLocalBackend"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "重启/组件重启通道无对应实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:revoke-project-root",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:revoke-project-root",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "项目根授权/撤销未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:runtime-stage",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:runtime-stage",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "运行时阶段状态通道未接线。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:save-engine-env-settings",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:save-engine-env-settings",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:save-model-config",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:save-model-config",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:save-token",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:save-token",
+        "method": null
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-5B",
+      "rust_counterpart": "native DpapiTokenPersistence (token_store.rs)",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/token_store.rs",
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/token_store.rs"
+      ],
+      "retirement": null,
+      "notes": "保存由原生 DPAPI 持久化承担（按 server URL 隔离，含测试）；无 IPC 层。"
+    },
+    {
+      "id": "ipc:desktop:set-api-url",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:set-api-url",
+        "method": "setApiUrl"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:set-global-shortcut",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:set-global-shortcut",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "全局快捷键未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:set-mode",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:set-mode",
+        "method": "setMode"
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-5A",
+      "rust_counterpart": "config v2 ConnectionSettings.mode (local/remote)",
+      "implementation": [
+        "rust/crates/chiron-desktop/src/main.rs",
+        "rust/crates/chiron-desktop/src/config.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-desktop/src/main.rs"
+      ],
+      "retirement": null,
+      "notes": "桌面连接设置的 local/remote 模式已接线并有测试；旧 IPC 通道被配置/settings 页替代。"
+    },
+    {
+      "id": "ipc:desktop:shell-graphics",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:shell-graphics",
+        "method": "shellGraphics"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:shell-process-memory",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:shell-process-memory",
+        "method": "shellProcessMemory"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:test-api-url",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:test-api-url",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:tray-unread",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:tray-unread",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "托盘未接入桌面。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:update-status",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:update-status",
+        "method": "getUpdateStatus"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "更新库存在但 HEAD 未接入桌面启动/设置页（在途工作树改动不计）。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:verify-lock-password",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:verify-lock-password",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "桌面原生壳尚无对应调用与测试；当前未做。"
+    },
+    {
+      "id": "ipc:desktop:voice-listen",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:voice-listen",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P2",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "语音通道未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:voice-status",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": "invoke",
+        "channel": "desktop:voice-status",
+        "method": "voiceStatus"
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P2",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "语音通道未实现。当前未做。"
+    },
+    {
+      "id": "ipc:desktop:wipe-local-data",
+      "legacy": {
+        "contract": "contracts/desktop-ipc.json",
+        "call": null,
+        "channel": "desktop:wipe-local-data",
+        "method": null
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5A",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "清空本地数据未实现。当前未做。"
+    }
+  ]
+}

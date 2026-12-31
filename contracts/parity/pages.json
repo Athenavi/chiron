@@ -1,0 +1,976 @@
+{
+  "schema": 1,
+  "kind": "pages",
+  "generated_by": "P0-0 parity control plane",
+  "frozen": {
+    "branch": "main",
+    "commit": "614145f8a201e6e72259e595388f1050b86741092660707f6e59ff98dbf25d83",
+    "commit_short": "614145f8a2",
+    "source_snapshot": "contracts/parity/sources/pages.json",
+    "date": "2026-12-31"
+  },
+  "rust_baseline": {
+    "branch": "gpui-kit",
+    "commit": "6ea7b6e7eb84f094aa67fafed0d9d96652914de74cd7207340dabffa9e55a8e0",
+    "commit_short": "6ea7b6e7eb",
+    "worktree_in_flight_counted": false,
+    "note": "done/partial 证据取 gpui-kit HEAD 6ea7b6e；未把并行 agent 的未提交工作树改动计为完成。"
+  },
+  "counts": {
+    "items": 38,
+    "by_status": {
+      "done": 0,
+      "partial": 18,
+      "retired": 0,
+      "pending": 20
+    },
+    "by_work_package": {
+      "P0-1": 0,
+      "P0-2": 1,
+      "P0-3": 0,
+      "P0-4": 2,
+      "P0-5A": 0,
+      "P0-5B": 3,
+      "P1": 32,
+      "P2": 0
+    },
+    "top_level_views": 25,
+    "admin_named_routes": 13
+  },
+  "items": [
+    {
+      "id": "view:AgentsView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/AgentsView.vue",
+        "kind": "top_level_view",
+        "view": "AgentsView",
+        "routes": [
+          {
+            "name": "Agents",
+            "path": "/agents",
+            "router_line": 85
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page AgentsView (agents.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/agents.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/agents.rs"
+      ],
+      "retirement": null,
+      "notes": "Agents CRUD/启停/instructions/同步 one-shot 已接线；model/tools 仅保存不生效，异步/历史/共享缺失。"
+    },
+    {
+      "id": "view:BillingView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/BillingView.vue",
+        "kind": "top_level_view",
+        "view": "BillingView",
+        "routes": [
+          {
+            "name": "Billing",
+            "path": "/billing",
+            "router_line": 99
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page BillingView (billing.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/billing.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/billing.rs"
+      ],
+      "retirement": null,
+      "notes": "仅 usage 聚合与只读展示；价格/成本/预算/付款/发票/导出缺失。"
+    },
+    {
+      "id": "view:ChangePasswordView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/ChangePasswordView.vue",
+        "kind": "top_level_view",
+        "view": "ChangePasswordView",
+        "routes": [
+          {
+            "name": "ChangePassword",
+            "path": "/change-password",
+            "router_line": 34
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 ChangePasswordView 视图/路由；旧路由 ChangePassword=/change-password 当前未做。"
+    },
+    {
+      "id": "view:ChatView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/ChatView.vue",
+        "kind": "top_level_view",
+        "view": "ChatView",
+        "routes": [
+          {
+            "name": "Chat",
+            "path": "/chat",
+            "router_line": 50
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-4",
+      "rust_counterpart": "Rust page ChatView (chat.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/chat.rs",
+        "rust/crates/chiron-ui/src/shell/chat_view.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/chat.rs"
+      ],
+      "retirement": null,
+      "notes": "Chat 主链（SSE/工具/审批/取消/历史）已接线；附件/审批跨刷新恢复/上下文控制/断流恢复缺失。"
+    },
+    {
+      "id": "view:HomeView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/HomeView.vue",
+        "kind": "top_level_view",
+        "view": "HomeView",
+        "routes": [
+          {
+            "name": "Home",
+            "path": "/",
+            "router_line": 10
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-4",
+      "rust_counterpart": "Rust page HomeView (home.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/home.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/home.rs"
+      ],
+      "retirement": null,
+      "notes": "Home 页已接入 AppShell（真实会话/用量/创建会话）；旧首页的工作台式入口与更多洞察未等价。"
+    },
+    {
+      "id": "view:InviteAcceptView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/InviteAcceptView.vue",
+        "kind": "top_level_view",
+        "view": "InviteAcceptView",
+        "routes": [
+          {
+            "name": "InviteAccept",
+            "path": "/invite/:token",
+            "router_line": 27
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 InviteAcceptView 视图/路由；旧路由 InviteAccept=/invite/:token 当前未做。"
+    },
+    {
+      "id": "view:KnowledgeDetailView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/KnowledgeDetailView.vue",
+        "kind": "top_level_view",
+        "view": "KnowledgeDetailView",
+        "routes": [
+          {
+            "name": "KnowledgeDetail",
+            "path": "/knowledge/:id",
+            "router_line": 177
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 KnowledgeDetailView 视图/路由；旧路由 KnowledgeDetail=/knowledge/:id 当前未做。"
+    },
+    {
+      "id": "view:KnowledgeSettingsView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/KnowledgeSettingsView.vue",
+        "kind": "top_level_view",
+        "view": "KnowledgeSettingsView",
+        "routes": [
+          {
+            "name": "KnowledgeSettings",
+            "path": "/knowledge/settings",
+            "router_line": 155
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 KnowledgeSettingsView 视图/路由；旧路由 KnowledgeSettings=/knowledge/settings 当前未做。"
+    },
+    {
+      "id": "view:KnowledgeView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/KnowledgeView.vue",
+        "kind": "top_level_view",
+        "view": "KnowledgeView",
+        "routes": [
+          {
+            "name": "Knowledge",
+            "path": "/knowledge",
+            "router_line": 140
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page KnowledgeView (knowledge.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/knowledge.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/knowledge.rs"
+      ],
+      "retirement": null,
+      "notes": "KB/文档 CRUD 与关键词检索已接线；上传解析/分块/索引/向量/引用/权限/分享缺失。"
+    },
+    {
+      "id": "view:LoginView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/LoginView.vue",
+        "kind": "top_level_view",
+        "view": "LoginView",
+        "routes": [
+          {
+            "name": "Login",
+            "path": "/login",
+            "router_line": 20
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-5B",
+      "rust_counterpart": "Rust page LoginView (login.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/login.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/login.rs"
+      ],
+      "retirement": null,
+      "notes": "密码登录/local bootstrap 已接线；2FA/恢复码/邀请/API key 登录等缺失。"
+    },
+    {
+      "id": "view:MarketView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/MarketView.vue",
+        "kind": "top_level_view",
+        "view": "MarketView",
+        "routes": [
+          {
+            "name": "Market",
+            "path": "/market",
+            "router_line": 149
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page MarketView (market.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/market.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/market.rs"
+      ],
+      "retirement": null,
+      "notes": "本地 JSON 索引/搜索/纯 Skill 安装已接线；远程源/Plugin/Agent/代码安装/升级卸载/签名信任缺失。"
+    },
+    {
+      "id": "view:MediaView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/MediaView.vue",
+        "kind": "top_level_view",
+        "view": "MediaView",
+        "routes": [
+          {
+            "name": "Media",
+            "path": "/media",
+            "router_line": 128
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page MediaView (media.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/media.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/media.rs"
+      ],
+      "retirement": null,
+      "notes": "基础列表/上传/详情/删除/内容已接线；文件夹/标签/移动/复制/分享/签名 URL/分块缺失。"
+    },
+    {
+      "id": "view:MemoryView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/MemoryView.vue",
+        "kind": "top_level_view",
+        "view": "MemoryView",
+        "routes": [
+          {
+            "name": "Memory",
+            "path": "/memory",
+            "router_line": 161
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page MemoryView (memory.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/memory.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/memory.rs"
+      ],
+      "retirement": null,
+      "notes": "手动 CRUD/作用域/标签/关键词/purge 已接线；自动抽取/摘要/向量/冲突合并/保留/导出/分享缺失。"
+    },
+    {
+      "id": "view:ModelsView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/ModelsView.vue",
+        "kind": "top_level_view",
+        "view": "ModelsView",
+        "routes": [
+          {
+            "name": "Models",
+            "path": "/models",
+            "router_line": 60
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page ModelsView (models.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/models.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/models.rs"
+      ],
+      "retirement": null,
+      "notes": "Provider CRUD/探活/默认路由已接线；密钥库、会话级模型、动态模型发现等缺失。"
+    },
+    {
+      "id": "view:NotFoundView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/NotFoundView.vue",
+        "kind": "top_level_view",
+        "view": "NotFoundView",
+        "routes": [
+          {
+            "name": "NotFound",
+            "path": "/:pathMatch(.*)*",
+            "router_line": 342
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 NotFoundView 视图/路由；旧路由 NotFound=/:pathMatch(.*)* 当前未做。"
+    },
+    {
+      "id": "view:NotificationsView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/NotificationsView.vue",
+        "kind": "top_level_view",
+        "view": "NotificationsView",
+        "routes": [
+          {
+            "name": "Notifications",
+            "path": "/notifications",
+            "router_line": 171
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page NotificationsView (notifications.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/notifications.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/notifications.rs"
+      ],
+      "retirement": null,
+      "notes": "应用内 DB 通知分页/已读/删除/清空已接线；原生推送/托盘/点击路由缺失。"
+    },
+    {
+      "id": "view:PluginsView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/PluginsView.vue",
+        "kind": "top_level_view",
+        "view": "PluginsView",
+        "routes": [
+          {
+            "name": "Plugins",
+            "path": "/plugins",
+            "router_line": 134
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-2",
+      "rust_counterpart": "Rust page PluginsView (plugins.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/plugins.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/plugins.rs"
+      ],
+      "retirement": null,
+      "notes": "运行时工具清单与按用户启停已接线；MCP/安装/OAuth/allowlist/卸载缺失。"
+    },
+    {
+      "id": "view:PricesView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/PricesView.vue",
+        "kind": "top_level_view",
+        "view": "PricesView",
+        "routes": [
+          {
+            "name": "BillingPrices",
+            "path": "/billing/prices",
+            "router_line": 107
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 PricesView 视图/路由；旧路由 BillingPrices=/billing/prices 当前未做。"
+    },
+    {
+      "id": "view:ProfileView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/ProfileView.vue",
+        "kind": "top_level_view",
+        "view": "ProfileView",
+        "routes": [
+          {
+            "name": "Profile",
+            "path": "/profile",
+            "router_line": 113
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P0-5B",
+      "rust_counterpart": "Rust page ProfileView (profile.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/profile.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/profile.rs"
+      ],
+      "retirement": null,
+      "notes": "身份/偏好/改名/改密与 logout 已接线；2FA/Hello/API keys/设备管理缺失。"
+    },
+    {
+      "id": "view:SchemaMismatchView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/SchemaMismatchView.vue",
+        "kind": "top_level_view",
+        "view": "SchemaMismatchView",
+        "routes": [
+          {
+            "name": "SchemaMismatch",
+            "path": "/schema-mismatch",
+            "router_line": 327
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 SchemaMismatchView 视图/路由；旧路由 SchemaMismatch=/schema-mismatch 当前未做。"
+    },
+    {
+      "id": "view:ShareView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/ShareView.vue",
+        "kind": "top_level_view",
+        "view": "ShareView",
+        "routes": [
+          {
+            "name": "ShareShort",
+            "path": "/s/:token",
+            "router_line": 73
+          },
+          {
+            "name": "Share",
+            "path": "/share/:id",
+            "router_line": 79
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 ShareView 视图/路由；旧路由 ShareShort=/s/:token / Share=/share/:id 当前未做。"
+    },
+    {
+      "id": "view:SkillsView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/SkillsView.vue",
+        "kind": "top_level_view",
+        "view": "SkillsView",
+        "routes": [
+          {
+            "name": "Skills",
+            "path": "/skills",
+            "router_line": 91
+          }
+        ]
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust page SkillsView (skills.rs) + AppShell wiring",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/skills.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/skills.rs"
+      ],
+      "retirement": null,
+      "notes": "Skills CRUD/启停/System 注入已接线；发现/安装/生成/升级/动态工具沙箱缺失。"
+    },
+    {
+      "id": "view:StartupCenterView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/StartupCenterView.vue",
+        "kind": "top_level_view",
+        "view": "StartupCenterView",
+        "routes": [
+          {
+            "name": "StartupCenter",
+            "path": "/startup",
+            "router_line": 335
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 StartupCenterView 视图/路由；旧路由 StartupCenter=/startup 当前未做。"
+    },
+    {
+      "id": "view:UserApiKeysView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/UserApiKeysView.vue",
+        "kind": "top_level_view",
+        "view": "UserApiKeysView",
+        "routes": [
+          {
+            "name": "UserApiKeys",
+            "path": "/api-keys",
+            "router_line": 122
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P0-5B",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 UserApiKeysView 视图/路由；旧路由 UserApiKeys=/api-keys 当前未做。"
+    },
+    {
+      "id": "view:WelcomeView",
+      "legacy": {
+        "source": "main:frontend-vue/src/views/WelcomeView.vue",
+        "kind": "top_level_view",
+        "view": "WelcomeView",
+        "routes": [
+          {
+            "name": "Welcome",
+            "path": "/welcome",
+            "router_line": 44
+          }
+        ]
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust 无对应 WelcomeView 视图/路由；旧路由 Welcome=/welcome 当前未做。"
+    },
+    {
+      "id": "admin:AdminProviders",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminProviders",
+        "path": "/admin/providers",
+        "component": "frontend-vue/src/views/admin/ProvidersView.vue",
+        "router_line": 202
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust Models page provider management (models.rs); not /admin/providers",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/models.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/models.rs"
+      ],
+      "retirement": null,
+      "notes": "Provider 管理由 Models 页承接，不是 /admin/providers 路由；部分等价。"
+    },
+    {
+      "id": "admin:AdminMonitor",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminMonitor",
+        "path": "/admin/monitor",
+        "component": "frontend-vue/src/views/admin/MonitorView.vue",
+        "router_line": 211
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminMonitor 命名子路由/页面；旧路由 /admin/monitor 当前未做。"
+    },
+    {
+      "id": "admin:AdminUsers",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminUsers",
+        "path": "/admin/users",
+        "component": "frontend-vue/src/views/admin/UsersView.vue",
+        "router_line": 231
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust Admin page Users tab (admin.rs)",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/admin.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/admin.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust Admin 的 Users 分区（搜索/分页/角色修改/审计）已接线；旧 AdminUsers 的创建/禁用/重置/邀请等未全等价。"
+    },
+    {
+      "id": "admin:AdminAudit",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminAudit",
+        "path": "/admin/audit",
+        "component": "frontend-vue/src/views/admin/AuditView.vue",
+        "router_line": 238
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust Admin page Audit tab (admin.rs)",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/admin.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/admin.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust Admin 的 Audit 分区已接线；旧审计查询/筛选/导出等未完全等价。"
+    },
+    {
+      "id": "admin:AdminPersonas",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminPersonas",
+        "path": "/admin/personas",
+        "component": "frontend-vue/src/views/admin/PersonasView.vue",
+        "router_line": 245
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminPersonas 命名子路由/页面；旧路由 /admin/personas 当前未做。"
+    },
+    {
+      "id": "admin:AdminSettings",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminSettings",
+        "path": "/admin/settings",
+        "component": "frontend-vue/src/views/admin/SettingsView.vue",
+        "router_line": 251
+      },
+      "status": "partial",
+      "disposition": "alternative",
+      "work_package": "P1",
+      "rust_counterpart": "Rust Admin page Settings tab (admin.rs)",
+      "implementation": [
+        "rust/crates/chiron-ui/src/pages/admin.rs",
+        "rust/crates/chiron-ui/src/shell/page_host.rs",
+        "rust/crates/chiron-ui/src/shell/pages.rs"
+      ],
+      "tests": [
+        "rust/crates/chiron-ui/src/pages/admin.rs"
+      ],
+      "retirement": null,
+      "notes": "Rust Admin 的 Settings 分区（typed runtime settings/CAS/RBAC/audit）已接线；旧管理员设置键值面未完全等价。"
+    },
+    {
+      "id": "admin:AdminShares",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminShares",
+        "path": "/admin/shares",
+        "component": "frontend-vue/src/views/admin/SharesView.vue",
+        "router_line": 267
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminShares 命名子路由/页面；旧路由 /admin/shares 当前未做。"
+    },
+    {
+      "id": "admin:AdminDataStores",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminDataStores",
+        "path": "/admin/datastores",
+        "component": "frontend-vue/src/views/admin/DataStoresView.vue",
+        "router_line": 273
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminDataStores 命名子路由/页面；旧路由 /admin/datastores 当前未做。"
+    },
+    {
+      "id": "admin:AdminDiagnostics",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminDiagnostics",
+        "path": "/admin/diagnostics",
+        "component": "frontend-vue/src/views/admin/DiagnosticsView.vue",
+        "router_line": 280
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminDiagnostics 命名子路由/页面；旧路由 /admin/diagnostics 当前未做。"
+    },
+    {
+      "id": "admin:AdminService",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminService",
+        "path": "/admin/service",
+        "component": "frontend-vue/src/views/admin/ServiceView.vue",
+        "router_line": 288
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminService 命名子路由/页面；旧路由 /admin/service 当前未做。"
+    },
+    {
+      "id": "admin:AdminKnowledgeConfig",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminKnowledgeConfig",
+        "path": "/admin/knowledge",
+        "component": "frontend-vue/src/views/admin/KnowledgeConfigView.vue",
+        "router_line": 296
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminKnowledgeConfig 命名子路由/页面；旧路由 /admin/knowledge 当前未做。"
+    },
+    {
+      "id": "admin:AdminMarketSources",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminMarketSources",
+        "path": "/admin/market",
+        "component": "frontend-vue/src/views/admin/MarketSourcesPanel.vue",
+        "router_line": 304
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminMarketSources 命名子路由/页面；旧路由 /admin/market 当前未做。"
+    },
+    {
+      "id": "admin:AdminDeps",
+      "legacy": {
+        "source": "main:frontend-vue/src/router/index.ts",
+        "kind": "admin_named_route",
+        "name": "AdminDeps",
+        "path": "/admin/deps",
+        "component": "frontend-vue/src/views/admin/DepsView.vue",
+        "router_line": 312
+      },
+      "status": "pending",
+      "disposition": "pending",
+      "work_package": "P1",
+      "rust_counterpart": "",
+      "implementation": [],
+      "tests": [],
+      "retirement": null,
+      "notes": "Rust Admin 无 AdminDeps 命名子路由/页面；旧路由 /admin/deps 当前未做。"
+    }
+  ]
+}
