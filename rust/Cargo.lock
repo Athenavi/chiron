@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-cli"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "axum",
  "chiron-engine",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-client"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-contract"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1147,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-desktop"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-engine"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "chiron-platform",
  "futures-util",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-gateway"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-platform"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-server"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-store"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-ui"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "async-trait",
  "chiron-client",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-update"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "chiron-web"
-version = "2.270101.1"
+version = "2.270101.2"
 dependencies = [
  "chiron-client",
  "chiron-ui",

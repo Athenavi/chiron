@@ -6278,7 +6278,7 @@ mod tests {
             assert!(!text(lang, T::VersionDescription).is_empty());
         }
         assert_eq!(crate::VERSION, env!("CARGO_PKG_VERSION"));
-        assert_eq!(crate::VERSION, "2.270101.1");
+        assert_eq!(crate::VERSION, "2.270101.2");
     }
 
     #[test]

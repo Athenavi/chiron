@@ -3,10 +3,10 @@ Unicode true
 !include "LogicLib.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.270101.1"
+!define VERSION "2.270101.2"
 !endif
 !ifndef FILE_VERSION
-  !define FILE_VERSION "2.27.101.1"
+!define FILE_VERSION "2.27.101.2"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be supplied by scripts/build-windows-installer.ps1"
