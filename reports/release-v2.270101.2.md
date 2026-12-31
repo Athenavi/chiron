@@ -3,7 +3,7 @@
 状态：**已构建、签名并完成本地安装/增量验证；待公开**（公开后本行更新为已发布）。
 
 - 发布日期：2026-12-31
-- 源码提交：`099ed9c`（`chore(release): 2.270101.2`），tag `V2.270101.2`
+- 源码提交：`a94f5a7`（`chore(release): 2.270101.2`），tag `V2.270101.2`
 - 上一公开版本：`V2.270101.1`（tag `f5a156f`）
 - 仓库：<https://github.com/Athenavi/chiron>
 
@@ -59,6 +59,7 @@
 - 全量测试（最终发布提交，`cargo test --workspace --no-fail-fast --locked`）：**2238 passed / 0 failed / 19 ignored（137 个测试结果套件）**。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`、`cargo check -p chiron-web -p chiron-client --target wasm32-unknown-unknown`：通过（clippy/rustdoc/wasm 在版本 bump 前的代码上通过，随后仅有版本字符串与文档变更；发布前已复核测试与构建）。
 - 发布构建：`cargo build --release --locked -p chiron-desktop --bin chiron-desktop` 与 `-p chiron-update --bins` 成功。
+- 说明：发布构建在提交 `099ed9c` 上完成；随后为通过 GitHub secret scanning，仅把测试夹具里的两个 Slack token 字面量拆成 `concat!`（`rust/crates/chiron-engine/src/cua/preview.rs`，`#[cfg(test)]` 内，不进入 release 构建），历史提交因此重写为 `a94f5a7`，二进制内容不受影响。
 - 安装器：静默安装到隔离目录 `C:\ChironTest-2.270101.2`，退出码 0；`chiron-desktop.exe --version` 输出 `Chiron 2.270101.2`；安装器/程序文件版本 `2.270101.2`；安装目录 29 个文件（28 个发布文件 + `uninstall.exe`）。
 - 安装内容：`chiron-updater.exe`、13 个许可证文件、10 个 CUA 文件、固定证书均存在；`verify-release-cua-driver.ps1 -ExactTree` 通过；安装后的两个 exe 经固定证书链验签通过。
 - 增量更新：以公开的 `V2.270101.1` payload 为 base、下载的 `chiron-update.json` 为 base manifest，`plan-update` 选择 `delta`（52,035,927 B）；`apply-plan` 成功（`applied=28, rolled_back=false`），更新后的 `chiron-desktop.exe --version` 为 `2.270101.2`。

@@ -89,7 +89,7 @@ PostgreSQL、真实多租户/团队 Web、IM、superagent、ACP、多副本设�
 
 ## 4. 验证与发布状态
 
-- 当前发布提交：`099ed9c`（`chore(release): 2.270101.2`），tag `V2.270101.2` 已本地创建。
+- 当前发布提交：`a94f5a7`（`chore(release): 2.270101.2`），tag `V2.270101.2` 已本地创建。
 - 全量 `cargo test --workspace --no-fail-fast --locked`：**2238 passed / 0 failed / 19 ignored（137 个测试结果套件）**。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`、`cargo check -p chiron-web -p chiron-client --target wasm32-unknown-unknown`：均已在本次发布代码上通过。
 - 公开发布仍是 `V2.270101.1`；`V2.270101.2` 正在本地构建/签名/安装验证，未公开前不得写成已发布。发布证据见 [reports/release-v2.270101.2.md](../reports/release-v2.270101.2.md)。
