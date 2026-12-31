@@ -76,5 +76,6 @@
 - **未追平 main**：见 [docs/overhand.md](../docs/overhand.md)；不得把“骨架/后端已实现”表述为“已追平”。
 - 真实 GUI 首次启动、托盘/通知/热键/Quick Ask、IME/高 DPI/RTL/SmartScreen、远程模式登录与设备桥、真实 CUA 同意弹窗、应用内更新完整 UI 流程尚未在本轮做人工交互验收。
 - 本轮验证了离线 `plan-update`/`apply-plan`（delta 与 full）及静默安装；未在真实桌面会话中点击完成应用内更新并重启。
+- 默认路径 `%LOCALAPPDATA%\Programs\Chiron Desktop` 的历史 V2.270101.1 安装未被覆盖升级；本次静默安装使用隔离目录 `C:\ChironTest-2.270101.2`（未带 `/D` 的再次安装因已有注册项复用了该隔离目录），因此不把默认路径覆盖升级列为已验证。
 - 知识库无 PDF/Office/向量；媒体缩略图 501；Memory 自动化无 UI/向量/注入；Admin 监控/诊断无 UI；MCP 无 OAuth/安装生命周期；Windows Hello 未接入登录；PostgreSQL/多租户/团队 Web/IM/superagent/ACP 未做。
 - 发布使用本地构建与自签，未依赖 GitHub Actions；托管 CI 结果不作为本版验证依据。
