@@ -8,7 +8,7 @@
 # `pip install pytest ruff` —— 三处各说各话，等于没有单一来源。
 pytest>=8.4.0
 pytest-asyncio>=1.5.0
-pytest-cov>=6.0.0
+pytest-cov>=7.1.0
 # 并行跑用例：稳定子集串行约 22 分钟，按文件分发到多 worker 后降到分钟级。
 # 必须是 `--dist loadfile` —— 同文件的用例留在同一 worker，减少并行敏感冲突。
 pytest-xdist>=3.8.0
