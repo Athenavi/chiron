@@ -1,5 +1,5 @@
 # Python AI
-fastapi==0.165.0
+fastapi==0.170.4
 uvicorn==0.55.0
 # LLM Provider SDK
 anthropic==2.8.0
