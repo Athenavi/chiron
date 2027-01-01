@@ -10,7 +10,7 @@
 pageindex==0.4.4
 
 # 服务与 worker 共用的最小依赖（不引引擎的任何东西）
-fastapi==0.143.0
+fastapi==0.170.4
 uvicorn==0.54.0
 pydantic==2.14.1
 pydantic-settings==2.15.0
